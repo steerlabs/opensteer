@@ -15,7 +15,8 @@ import { homeRelativePath } from "@opensteer/shared/homeRelativePath";
 import { sql, type Kysely, type Transaction } from "kysely";
 import { leftBehindNotices } from "./background-work-store.js";
 import { commitPersonalMutation, wakeTriggerSchedules, wakeWatches } from "./personal-mutation.js";
-import { lockThreadProjectionParents } from "./run-projection-locks.js";
+import { lockThreadProjectionParents, lockThreadProviderSession } from "./run-projection-locks.js";
+import { beginConversationAnew, readConversationStart } from "./run-recovery.js";
 import type { DatabaseSchema } from "./schema.js";
 import { sidebarTaskSql } from "./sidebar-task.js";
 import { personalSettings } from "./personal-settings-store.js";
@@ -265,6 +266,46 @@ export async function placeFollowingTasks(
 }
 
 /**
+ * A Run that goes on after it was cut off had a conversation with its engine on the computer it
+ * leaves. It begins one at the other computer, with the task's history; a Run that never started
+ * gets its own as it is claimed.
+ */
+async function leaveConversations(
+  tx: Transaction<DatabaseSchema>,
+  threadIds: readonly ThreadId[],
+  now: Date,
+): Promise<void> {
+  const cutOff = await tx
+    .selectFrom("runs")
+    .innerJoin("providerSessions", "providerSessions.id", "runs.providerSessionId")
+    .selectAll("runs")
+    .where("runs.threadId", "in", threadIds)
+    .where("runs.status", "=", "queued")
+    .whereRef("providerSessions.harnessInstanceId", "!=", "runs.harnessInstanceId")
+    .where(({ exists, selectFrom }) =>
+      exists(
+        selectFrom("runAttempts")
+          .select("runAttempts.id")
+          .whereRef("runAttempts.runId", "=", "runs.id")
+          .where("runAttempts.bindingGeneration", "is not", null),
+      ),
+    )
+    .orderBy("runs.id")
+    .execute();
+  for (const run of cutOff) {
+    const session = await lockThreadProviderSession(tx, run.threadId, run.providerSessionId);
+    if (!session?.active) continue;
+    const start = await readConversationStart(tx, run);
+    if (start)
+      await beginConversationAnew(tx, run, session, start, {
+        bindingGeneration: session.bindingGeneration,
+        harnessInstanceId: run.harnessInstanceId,
+        now,
+      });
+  }
+}
+
+/**
  * Moves tasks onto the main computer, with what is queued in them. One that runs somewhere now, or
  * whose watch was never confirmed as ended there, is left as it is. Personal mutations are
  * serialized, so nothing starts or is queued meanwhile; rows are taken table by table in the lock
@@ -413,6 +454,7 @@ async function placeTasks(
         })
         .where("id", "=", run.id)
         .execute();
+  await leaveConversations(tx, ids, now);
   const due = occurrences.filter((row) => ids.includes(row.anchorThreadId)).map(({ id }) => id);
   if (due.length > 0)
     await tx

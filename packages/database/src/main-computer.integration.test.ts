@@ -522,6 +522,68 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
     expect(settled.failure).toMatchObject({ code: "execution_termination_unproven" });
   });
 
+  for (const forMove of [true, false])
+    it(`${forMove ? "lets a Run stopped for a move go on, told what it was doing" : "ends a Run a person stopped"}`, async ({
+      storeFixture,
+    }) => {
+      const { database, store, startRunFixture } = storeFixture;
+      const f = await startRunFixture("main-computer-stop");
+      const report = (
+        event: Pick<Parameters<typeof pendingEvent>[0], "ordinal" | "type" | "data">,
+      ) =>
+        store.commitRunnerEvent({
+          environmentId: f.environmentId,
+          runnerBootId: f.runnerBootId,
+          runnerId: f.runnerId,
+          event: pendingEvent({
+            environmentId: f.environmentId,
+            bindingGeneration: f.bindingGeneration,
+            runId: f.run.id,
+            threadId: f.threadId,
+            ...event,
+          } as Parameters<typeof pendingEvent>[0]),
+        });
+      await report({
+        ordinal: 1,
+        type: "tool.started",
+        data: {
+          callId: "mail",
+          tool: { namespace: "claude", name: "Bash" },
+          arguments: { command: "send-the-report --to ada" },
+        },
+      });
+      await store.enqueueRunnerControl({
+        type: "run.interrupt",
+        idempotencyKey: "main-computer-stop",
+        keepQueueRunning: true,
+        ...(forMove ? { forMove } : {}),
+        requestedBy: f.userId,
+        runId: f.run.id,
+        threadId: f.threadId,
+      });
+      await report({ ordinal: 2, type: "run.interrupted", data: { status: "interrupted" } });
+      expect((await readHomeWorkInFlight(database)).runs).toEqual([]);
+      const run = await database
+        .selectFrom("runs")
+        .select(["status", "interruptedCause"])
+        .where("id", "=", f.run.id)
+        .executeTakeFirstOrThrow();
+      expect(run).toEqual({ status: forMove ? "queued" : "interrupted", interruptedCause: null });
+      const notes = JSON.stringify(
+        await database
+          .selectFrom("messages")
+          .select("content")
+          .where("threadId", "=", f.threadId)
+          .where("kind", "=", "continuation")
+          .execute(),
+      );
+      if (!forMove) return expect(notes).toBe("[]");
+      expect(notes).toContain("to switch to another computer");
+      // What it had begun may have happened: it is told so, and what it was.
+      expect(notes).toContain("check before repeating anything with side effects");
+      expect(notes).toContain("send-the-report --to ada");
+    });
+
   it("never finishes a task's delegation as failed when the seal could not confirm its Run stopped", async ({
     storeFixture,
   }) => {

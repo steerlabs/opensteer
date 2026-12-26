@@ -107,6 +107,7 @@ import { tellTurnReply } from "./person-message-store.js";
 import {
   revokeRunGrants,
   runHasActiveGrant,
+  runMakesWayForMove,
   runWasStopped,
   type RevokedRunGrant,
 } from "./run-grants.js";
@@ -1762,7 +1763,12 @@ export async function commitRunnerEvent(
           await releaseLostAnswers(tx, run.id, together?.events ?? [event]);
         if (together) together.answersReleased = true;
         const thread = together?.thread ?? (await lockStatementThread(tx, event.threadId));
-        if (lostExecution) {
+        // Stopped only to switch computers: it ended here, and goes on like a lost one.
+        const forMove =
+          event.type === "run.interrupted" &&
+          !event.data.cause &&
+          (await runMakesWayForMove(tx, run.id));
+        if (lostExecution || forMove) {
           assertRunnerEventTransition(run, event);
           const recovery = await recoverLostRunTransaction(tx, {
             failure: {
@@ -1771,6 +1777,7 @@ export async function commitRunnerEvent(
               retryable: false,
               status: "failed",
             },
+            forMove,
             links,
             // This boot reports it, and refuses a task whose engine it has not seen end.
             mayStillRun: false,

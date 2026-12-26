@@ -32,6 +32,7 @@ import { readRequestSettlementActor, requestSettlementActor } from "./request-se
 import { lockRunProjectionRows } from "./run-projection-locks.js";
 import "./connection.js";
 import {
+  moveStopAuthority,
   revokeRunGrants,
   runHasActiveGrant,
   runWasStopped,
@@ -142,6 +143,8 @@ export type RunnerControlInput =
       readonly threadId: ThreadId;
       readonly type: "run.interrupt";
       readonly keepQueueRunning?: true;
+      /** Opensteer switches computers: the Run ends here and goes on, at the other one. */
+      readonly forMove?: true;
       readonly expectedBindingGeneration?: number | null;
       readonly stop?: { readonly id: CommandRow["id"]; readonly bootId: string };
       readonly authority?: ThreadCallerAuthority;
@@ -1213,6 +1216,9 @@ async function applyRunnerControl(
   const endsHere =
     input.type === "run.interrupt" &&
     (targetRunStatus === "queued" || (targetRunStatus === "starting" && !targetRunMayHaveBeenSent));
+  // Nothing of it ran yet: whoever was to start it finds the Home sealed and puts it back.
+  if (endsHere && input.type === "run.interrupt" && input.forMove)
+    throw new OpensteerError({ code: "conflict", message: "The Run has not started" });
   if (input.type === "run.interrupt") {
     await lockThreadRow(transaction, thread.id);
     if (thread.purpose === "voice") {
@@ -1226,8 +1232,9 @@ async function applyRunnerControl(
     } else if (!input.keepQueueRunning) {
       await pauseThreadQueueForStop(transaction, thread.id, input.requestedBy);
     }
-    // Finalizing a Run that ends here settles its Requests and Thread state.
-    if (!endsHere) {
+    // Finalizing a Run that ends here settles its Requests and Thread state; one that goes on is
+    // told of what it asked first (`recoverLostRunTransaction`).
+    if (!endsHere && !input.forMove) {
       // Nothing a stopped Run asked for can be answered any more, nor any command it proposed.
       await cancelPending(transaction, {
         reason: "run-ended",
@@ -1297,12 +1304,16 @@ async function applyRunnerControl(
     actorPrincipalId,
     authoritySource: jsonValue(
       taskStopAuthority ??
-        (input.type === "run.interrupt" && input.teamCancel
-          ? { kind: "team-cancel", ...input.teamCancel }
-          : callerAuthoritySource(
-              input.type === "request.respond" ? input.agentResponder?.authority : input.authority,
-              input.requestedBy,
-            )),
+        (input.type === "run.interrupt" && input.forMove
+          ? moveStopAuthority
+          : input.type === "run.interrupt" && input.teamCancel
+            ? { kind: "team-cancel", ...input.teamCancel }
+            : callerAuthoritySource(
+                input.type === "request.respond"
+                  ? input.agentResponder?.authority
+                  : input.authority,
+                input.requestedBy,
+              )),
     ),
     dispatcherId: null,
     environmentId: thread.environmentId,
