@@ -182,6 +182,7 @@ function service(
     local?: Local;
     phase?: MenuBarInput["stop"]["phase"];
     keepAwake?: (on: boolean) => void;
+    movingAway?: (on: boolean) => void;
   } = {},
 ) {
   const local: Local = input.local ?? { apps: [], tabs: [] };
@@ -194,6 +195,7 @@ function service(
     stop: () => ({ phase: input.phase ?? "running", stoppedAt: null, problem: null }),
     openAtLogin: async () => ({ on: true, available: true }),
     onPowerStateObserved: (state) => input.keepAwake?.(state.keepAwakeWhilePluggedIn),
+    onMovingAway: (on) => input.movingAway?.(on),
     log: vi.fn(),
   });
 }
@@ -716,4 +718,28 @@ describe("menu bar item", () => {
       1440 - menuBarPopoverSize.width - 8,
     );
   });
+});
+
+it("says for as long as this Mac's own Opensteer is on its way to another computer", async () => {
+  const { host } = fakeHost();
+  let change: object | null = { step: "backing-up", fraction: 0.4, whileWorking: true };
+  const shell = vi.fn(async () => ({
+    ok: true as const,
+    data: { mainComputer: { state: "ok", change }, tasks: [] },
+  }));
+  const movingAway = vi.fn();
+  const menuBar = service(
+    { ...host, "personal.shell.get": shell as unknown as HomeHost["personal.shell.get"] },
+    { movingAway },
+  );
+  await menuBar.refresh();
+  expect(movingAway).toHaveBeenLastCalledWith(true);
+  change = null;
+  await menuBar.refresh();
+  expect(movingAway).toHaveBeenLastCalledWith(false);
+  // Gone, or this Mac is only a device: nothing here moves away.
+  const device = service(host, { hosted: null, movingAway });
+  movingAway.mockClear();
+  await device.refresh();
+  expect(movingAway).toHaveBeenLastCalledWith(false);
 });

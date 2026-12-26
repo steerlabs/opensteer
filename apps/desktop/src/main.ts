@@ -1523,7 +1523,7 @@ async function runDesktop(
     packaged: app.isPackaged,
     resources: process.resourcesPath,
     dataDirectory: loaded.config.dataDirectory,
-    hold: (active) => powerKeepAwake.setExitCarrying(active),
+    hold: (active) => powerKeepAwake.hold("browser-exit", active),
     confirm: async (homeName) =>
       (
         await dialog.showMessageBox({
@@ -2141,6 +2141,9 @@ async function runDesktop(
     log: reportNonFatal,
   });
   shutdown.signal.addEventListener("abort", () => mainComputerMove.dispose(), { once: true });
+  mainComputerMove.subscribe(() =>
+    powerKeepAwake.hold("switch-here", mainComputerMove.holdsUpdate),
+  );
   /**
    * The old main computer is an ordinary device of that Opensteer now, with its own key: this Mac
    * carries on as that device, never added again. The shelf wrote the handoff down before the
@@ -3316,6 +3319,7 @@ async function runDesktop(
       if (keepAwakeWhilePluggedIn !== powerKeepAwake.enabled)
         void powerKeepAwake.setEnabled(keepAwakeWhilePluggedIn);
     },
+    onMovingAway: (moving) => powerKeepAwake.hold("switch-away", moving),
     log: reportEvent,
   });
   const syncKeepAwakePolicy = () => {
