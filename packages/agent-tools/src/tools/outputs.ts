@@ -672,6 +672,7 @@ export const ThreadReadOutputSchema = z
   .object({
     subagent: ExecutionNodeViewSchema.optional(),
     task: ThreadDetailSchema,
+    next: z.string().optional(),
     recentRuns: z
       .array(
         z.object({
