@@ -59,7 +59,7 @@ import { endLiveExecutionNodes } from "./execution-nodes.js";
 import { endOpenAttempts } from "./run-attempts.js";
 import { runStopCause, runWasStopped } from "./run-grants.js";
 import { isOfflineSettlement } from "./personal-transaction.js";
-import { completeRunReplacement } from "./run-recovery.js";
+import { commitRunRecovery, completeRunReplacement } from "./run-recovery.js";
 import { pendingReplacementAttempt } from "./run-attempts.js";
 interface FinalizeRunRequest {
   readonly requestCancellationReason?: RequestCancellationReason;
@@ -519,7 +519,7 @@ export async function drainRunFinish(
 ) {
   let result: "more" | "settled";
   do {
-    result = await commitPersonalMutation(database, async (tx, mutation) => {
+    result = await commitRunRecovery(database, async (tx, mutation, refused) => {
       const run = await tx
         .selectFrom("runs")
         .selectAll()
@@ -527,6 +527,23 @@ export async function drainRunFinish(
         .forNoKeyUpdate()
         .executeTakeFirst();
       if (!run?.finishIntent) return "settled";
+      if (refused) {
+        const intent = run.finishIntent;
+        if (
+          refused.runId !== runId ||
+          intent.mode !== "recovery" ||
+          intent.attemptId !== refused.attemptId ||
+          intent.bindingGeneration !== refused.generation
+        )
+          throw refused.cause;
+        await tx
+          .updateTable("runs")
+          .set({
+            finishIntent: { ...intent, mode: "host", interruptedCause: "lease-lost" },
+          })
+          .where("id", "=", runId)
+          .execute();
+      }
       const thread = await tx
         .selectFrom("threads")
         .selectAll()

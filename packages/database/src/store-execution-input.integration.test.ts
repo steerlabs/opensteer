@@ -975,69 +975,123 @@ describeStore("PostgreSQL store", (it) => {
       },
     ]);
   });
-  it("retries an attach after lock contention and interrupts only a refused expired binding", async ({
-    storeFixture,
-  }) => {
-    const { startRunFixture, store, database } = storeFixture;
-    const task = await startRunFixture("refused-attachment");
-    const { run, runnerBootId, runnerId, bindingGeneration, environmentId, threadId } = task;
-    const steer = await store.enqueueThreadInput({
-      content: [{ text: "A message in flight", type: "text" }],
-      idempotencyKey: "in-flight",
-      policy: "steer",
-      requestedBy: task.userId,
-      source: { kind: "human" },
-      threadId,
-    });
-    if (!steer.command) throw new Error("Expected a steer command");
-    await store.claimCommand(steer.command.id, "before-attach");
-    await store.markSteerUnknown(steer.command.id, "Disconnected after dispatch");
-    await database
-      .updateTable("providerSessions")
-      .set({ leaseExpiresAt: new Date(0) })
-      .where("id", "=", run.providerSessionId)
-      .execute();
-    const attach = () =>
-      store.attachRunnerExecutions({
-        dispatchingRunIds: [],
-        executions: [{ bindingGeneration, environmentId, nextOrdinal: 1, runId: run.id, threadId }],
-        leaseExpiresAt: new Date(Date.now() + 60_000),
-        runnerBootId,
-        runnerId,
+  it.for([0, 129])(
+    "retries lock contention and interrupts only a refused expired binding with %i open tools",
+    async (tools, { storeFixture }) => {
+      const { startRunFixture, store, database } = storeFixture;
+      const task = await startRunFixture("refused-attachment");
+      const { run, runnerBootId, runnerId, bindingGeneration, environmentId, threadId } = task;
+      if (tools) {
+        await sql`insert into tool_calls(id,thread_id,run_id,call_id,origin,tool,step,arguments,status,started_at)
+        select 'open-'||n,${threadId},${run.id},'harness:open-'||n,'host-harness',
+          '{"name":"read","namespace":"harness"}','{"kind":"other","effect":"write","name":"read"}','{}','open',clock_timestamp()
+        from generate_series(1,${tools}::integer) n`.execute(database);
+      }
+      const steer = await store.enqueueThreadInput({
+        content: [{ text: "A message in flight", type: "text" }],
+        idempotencyKey: "in-flight",
+        policy: "steer",
+        requestedBy: task.userId,
+        source: { kind: "human" },
+        threadId,
       });
-    const state = () =>
-      database
-        .selectFrom("runs")
-        .select(["status", "interruptedCause"])
-        .where("id", "=", run.id)
-        .executeTakeFirstOrThrow();
-    await sql`create function block_recovery() returns trigger language plpgsql as $$
+      if (!steer.command) throw new Error("Expected a steer command");
+      await store.claimCommand(steer.command.id, "before-attach");
+      await store.markSteerUnknown(steer.command.id, "Disconnected after dispatch");
+      await database
+        .updateTable("providerSessions")
+        .set({ leaseExpiresAt: new Date(0) })
+        .where("id", "=", run.providerSessionId)
+        .execute();
+      const attach = () =>
+        store.attachRunnerExecutions({
+          dispatchingRunIds: [],
+          executions: [
+            { bindingGeneration, environmentId, nextOrdinal: 1, runId: run.id, threadId },
+          ],
+          leaseExpiresAt: new Date(Date.now() + 60_000),
+          runnerBootId,
+          runnerId,
+        });
+      const state = () =>
+        database
+          .selectFrom("runs")
+          .select(["status", "interruptedCause", "finishIntent"])
+          .where("id", "=", run.id)
+          .executeTakeFirstOrThrow();
+      await sql`create function block_recovery() returns trigger language plpgsql as $$
       begin raise lock_not_available; end $$`.execute(database);
-    await sql`create trigger block_recovery before insert on commands
-      for each row when (new.type = 'run.execute') execute function block_recovery()`.execute(
-      database,
-    );
-    await expect(attach()).rejects.toMatchObject({ code: "55P03" });
-    expect(await state()).toMatchObject({ status: "running" });
-    await sql`create or replace function block_recovery() returns trigger language plpgsql as $$
-      begin raise check_violation; end $$`.execute(database);
-    expect((await attach()).results).toMatchObject([{ runId: run.id, status: "revoked" }]);
-    expect(await state()).toEqual({ status: "interrupted", interruptedCause: "lease-lost" });
-    expect(
-      await database
-        .selectFrom("threadInputs")
-        .select("state")
-        .where("messageId", "=", steer.message.id)
-        .executeTakeFirstOrThrow(),
-    ).toEqual({ state: "unknown" });
-    expect(
-      await database
-        .selectFrom("commands")
-        .select("status")
-        .where("id", "=", steer.command.id)
-        .executeTakeFirstOrThrow(),
-    ).toEqual({ status: "unknown" });
-  });
+      await sql`create trigger block_recovery before insert on commands
+      for each row when (new.type = 'run.execute' and new.run_id = ${sql.lit(run.id)}) execute function block_recovery()`.execute(
+        database,
+      );
+      if (tools) {
+        expect((await attach()).results).toMatchObject([{ runId: run.id, status: "revoked" }]);
+        expect((await state()).finishIntent).toMatchObject({ mode: "recovery", bindingGeneration });
+      }
+      const finish = () => (tools ? store.drainRunFinish(run.id) : attach());
+      await expect(finish()).rejects.toMatchObject({ code: "55P03" });
+      expect(await state()).toMatchObject({ status: "running" });
+      // The same constraint code at another write must not interrupt the Run.
+      await sql`create or replace function block_recovery() returns trigger language plpgsql as $$
+        begin raise check_violation; end $$`.execute(database);
+      await sql`create trigger block_attempt before insert on run_attempts
+        for each row when (new.run_id = ${sql.lit(run.id)}) execute function block_recovery()`.execute(
+        database,
+      );
+      await expect(finish()).rejects.toMatchObject({ code: "23514" });
+      expect(await state()).toMatchObject({ status: "running" });
+      await sql`drop trigger block_attempt on run_attempts`.execute(database);
+      if (tools) await store.drainRunFinish(run.id);
+      else expect((await attach()).results).toMatchObject([{ runId: run.id, status: "revoked" }]);
+      expect(await state()).toEqual({
+        status: "interrupted",
+        interruptedCause: "lease-lost",
+        finishIntent: null,
+      });
+      expect(
+        await database.selectFrom("runAttempts").select("id").where("runId", "=", run.id).execute(),
+      ).toHaveLength(1);
+      expect(
+        await database
+          .selectFrom("toolCalls")
+          .select("id")
+          .where("runId", "=", run.id)
+          .where("status", "=", "interrupted")
+          .execute(),
+      ).toHaveLength(tools);
+      expect(
+        await database
+          .selectFrom("threadInputs")
+          .select("state")
+          .where("messageId", "=", steer.message.id)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ state: "unknown" });
+      expect(
+        await database
+          .selectFrom("commands")
+          .select("status")
+          .where("id", "=", steer.command.id)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ status: "unknown" });
+      expect(
+        await database
+          .selectFrom("threadInputs")
+          .innerJoin("messages", "messages.id", "threadInputs.messageId")
+          .select("threadInputs.state")
+          .where("threadInputs.runId", "=", run.id)
+          .where("messages.kind", "=", "continuation")
+          .execute(),
+      ).toEqual(tools ? [{ state: "cancelled" }] : []);
+      const next = await storeFixture.enqueueHumanTrigger({
+        content: [{ text: "Continue", type: "text" }],
+        idempotencyKey: "continue-after-refusal",
+        requestedBy: task.userId,
+        threadId,
+      });
+      expect(next.run.id).not.toBe(run.id);
+    },
+  );
   it.for(["live", "expired"] as const)(
     "requeues a same-boot omission as it was only with a live lease, and else with the note (%s)",
     async (lease, { storeFixture }) => {

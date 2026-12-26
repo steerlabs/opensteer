@@ -19,7 +19,8 @@ import {
   type RunId,
   type RunAttemptId,
 } from "@opensteer/core";
-import { sql, type Transaction } from "kysely";
+import { sql, type Kysely, type Transaction } from "kysely";
+import { isConstraintViolation } from "./connection.js";
 import { assignmentActivityEventsForRun } from "./assignment-store.js";
 import {
   computeFreshSessionInitialContext,
@@ -617,6 +618,7 @@ export async function recoverLostRunTransaction(
       mode: "recovery",
       attemptId: lost.id,
       bindingGeneration: run.bindingGeneration,
+      ...(input.mayStillRun ? { rotateBrokenSession: true } : {}),
       outcome: "interrupted",
       completedAt: input.now.toISOString(),
       replyMessageId: null,
@@ -657,6 +659,66 @@ export async function recoverLostRunTransaction(
     });
   });
   return { status: "recovered", revokedGrants: [] };
+}
+
+class RefusedReplacement extends Error {
+  readonly runId: RunId;
+  readonly generation: number;
+  readonly currentId: RunAttemptId;
+  readonly attemptId: RunAttemptId;
+
+  constructor(
+    runId: RunId,
+    generation: number,
+    currentId: RunAttemptId,
+    attemptId: RunAttemptId,
+    cause: unknown,
+  ) {
+    super("Opensteer could not resume a Run", { cause });
+    this.runId = runId;
+    this.generation = generation;
+    this.currentId = currentId;
+    this.attemptId = attemptId;
+  }
+}
+
+/**
+ * Roll back the entire rejected replacement, then recheck the binding and the
+ * current attempt under the Run lock. An attach checks the lease again. A drain
+ * must finish the Run itself, including its original receipt, instead of just
+ * ending the attempt. Any failure of this second transaction still propagates.
+ */
+export async function commitRunRecovery<Result>(
+  database: Kysely<DatabaseSchema>,
+  action: (
+    tx: Transaction<DatabaseSchema>,
+    mutation: PersonalMutation,
+    refused?: RefusedReplacement,
+  ) => Promise<Result>,
+): Promise<Result> {
+  try {
+    return await commitPersonalMutation(database, action);
+  } catch (error) {
+    if (!(error instanceof RefusedReplacement)) throw error;
+    return commitPersonalMutation(database, async (tx, mutation) => {
+      const run = await tx
+        .selectFrom("runs")
+        .select("bindingGeneration")
+        .where("id", "=", error.runId)
+        .forNoKeyUpdate()
+        .executeTakeFirst();
+      if (run?.bindingGeneration !== error.generation) throw error.cause;
+      const current = await tx
+        .selectFrom("runAttempts")
+        .select("id")
+        .where("runId", "=", error.runId)
+        .where("status", "=", "current")
+        .executeTakeFirst();
+      if (current?.id !== error.currentId) throw error.cause;
+      console.warn(error.message);
+      return action(tx, mutation, error);
+    });
+  }
 }
 
 export async function completeRunReplacement(
@@ -800,7 +862,19 @@ export async function completeRunReplacement(
       threadId: run.threadId,
       type: "run.execute",
     })
-    .execute();
+    .execute()
+    .catch((error: unknown) => {
+      // Only a refusal of this recovery command. Lock errors, outages and
+      // unrelated writes must still fail the transaction for a later retry.
+      if (
+        mode === "recovery" &&
+        run.bindingGeneration !== null &&
+        (isConstraintViolation(error) ||
+          (error instanceof Error && "code" in error && error.code === "P0001"))
+      )
+        throw new RefusedReplacement(run.id, run.bindingGeneration, current.id, attemptId, error);
+      throw error;
+    });
   await updateExecutionThread(tx, run.threadId, now);
   await recordExecutionRunChange(tx, mutation, {
     runId: run.id,
