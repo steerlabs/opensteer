@@ -16988,9 +16988,6 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
     taskIdAvailable: true,
     harnessUpdateAvailable: true,
 
-    tabReopenAvailable: true,
-    tabCloseGenerationAvailable: true,
-    tabPinsAvailable: true,
     browserProfileManageAvailable: true,
     browserSignInCopyAvailable: true,
     searchSuggestionsAvailable: true,

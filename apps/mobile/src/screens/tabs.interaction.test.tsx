@@ -1436,14 +1436,6 @@ describe("pinned tabs", () => {
     await press(button(container, "Cancel"));
     expect(shelf(container)).not.toBeNull();
   });
-
-  it("offers no pin where the Home keeps none", async () => {
-    const { container } = await mount("tabs", null, (host) => {
-      const before = { ...host.getSnapshot(), tabPinsAvailable: false };
-      vi.spyOn(host, "getSnapshot").mockReturnValue(before);
-    });
-    expect(choices(container, "Q4 roadmap – Linear")).not.toContain("Pin tab");
-  });
 });
 
 describe("the floating bar", () => {

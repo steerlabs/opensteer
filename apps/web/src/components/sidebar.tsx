@@ -298,24 +298,20 @@ export function Sidebar({
   const motion = useRef<RowMotion | null>(null);
   const pinsGrid = useRef<HTMLUListElement | null>(null);
   const pinsMotion = useRef<RowMotion | null>(null);
-  const canPin = useHostSelector(hostClient, selectTabPinsAvailable);
-  const pins = useMemo<TabSortPins | null>(
-    () =>
-      canPin
-        ? {
-            grid: pinsGrid,
-            motion: pinsMotion,
-            divider: newTabRow,
-            section: tabsSection,
-            refusal: (tabId) => {
-              const { tabs } = hostClient.getSnapshot();
-              const tab = tabs.get(tabId);
-              return tab ? pinRefusal(tabs.layout, tab) : null;
-            },
-            refused: popUps.failed,
-          }
-        : null,
-    [canPin, hostClient, popUps],
+  const pins = useMemo<TabSortPins>(
+    () => ({
+      grid: pinsGrid,
+      motion: pinsMotion,
+      divider: newTabRow,
+      section: tabsSection,
+      refusal: (tabId) => {
+        const { tabs } = hostClient.getSnapshot();
+        const tab = tabs.get(tabId);
+        return tab ? pinRefusal(tabs.layout, tab) : null;
+      },
+      refused: popUps.failed,
+    }),
+    [hostClient, popUps],
   );
   const announcer = useRef<HTMLParagraphElement | null>(null);
   const sort = useTabSort({
@@ -2434,7 +2430,6 @@ function CloseTabButton({
 
 const selectThreadRenameAvailable = (snapshot: HostSnapshot) => snapshot.threadRenameAvailable;
 const selectTaskMarksAvailable = (snapshot: HostSnapshot) => snapshot.taskMarksAvailable;
-const selectTabPinsAvailable = (snapshot: HostSnapshot) => snapshot.tabPinsAvailable === true;
 
 /** Every tab row and group header in layout order, as drag-and-drop sees them. */
 function sortRowsOf(strip: TabStrip): SortRow[] {

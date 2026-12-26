@@ -2330,8 +2330,7 @@ describe("mobile pages", () => {
         { ...firstPage, profile },
         { id: "page-2", profile, title: "Next", url: "https://next.example.com" },
       ]),
-    ]) as HostSnapshot & { tabPinsAvailable: boolean };
-    pages.tabPinsAvailable = true;
+    ]);
     const { render } = await setup({ sessionId: "chosen" }, { snapshot: pages });
     await pressAsync(menu(), "Pin tab");
     expect(organizeTabs).toHaveBeenCalledExactlyOnceWith(
@@ -2397,7 +2396,7 @@ describe("mobile pages", () => {
       say: vi.fn(),
       stands: () => () => undefined,
     };
-    const guest = { ...twoPages(), tabPinsAvailable: true };
+    const guest = twoPages();
     await setup({ sessionId: "chosen" }, { snapshot: guest });
     expect(menu().textContent).toContain("Close tab");
     expect(menu().textContent).not.toContain("Pin tab");
@@ -3423,7 +3422,7 @@ describe("a plugin page open as a tab", () => {
     await openApp();
     const organizeTabs = vi.fn(async () => undefined);
     Object.assign(state.hostClient, { organizeTabs });
-    state.snapshot = { ...withAgents([]), tabPinsAvailable: true };
+    state.snapshot = withAgents([]);
     syncTabs();
     act(() => {
       for (const listener of clientListeners) listener();

@@ -1147,10 +1147,6 @@ export interface HostSnapshot {
   /** Undefined until the Host has said what it can do. */
   agentImagesAvailable?: boolean | undefined;
   transcriptMediaAvailable?: boolean;
-  tabReopenAvailable?: boolean;
-  /** This Host keeps pinned tabs. An older one lists tabs without pins, so apps offer none. */
-  tabPinsAvailable?: boolean;
-  tabCloseGenerationAvailable?: boolean;
   /** The Host serves `browser-profile-manage-v1`: a person can rename and delete profiles. */
   browserProfileManageAvailable?: boolean;
   /** The Host serves `browser-sign-in-copy-v1`: a person can copy sign-ins between browsers. */
