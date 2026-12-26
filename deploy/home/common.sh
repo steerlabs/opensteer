@@ -1292,10 +1292,19 @@ check_units() {
   rm -rf -- "$units"
 }
 
-# Only PostgreSQL runs between the last write under the old release and this dump.
+# A live dump is safe to keep only when no migration will run. Read the exact list from the
+# pinned candidate without mounting any of the Home. Any doubt costs a stopped dump instead.
+same_migrations() {
+  local image wanted applied
+  image=$(sed -n 's/^OPENSTEER_HOME_HOST_IMAGE=//p' "$1/images.env") && [[ -n $image ]] &&
+    wanted=$(docker run --rm --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+      --entrypoint node "$image" dist/deployment-transfer.js migration-names) && [[ -n $wanted ]] &&
+    applied=$(postgres_tool psql -XAtc 'select name from public.kysely_migration order by name collate "C"') &&
+    [[ $wanted == "$applied" ]]
+}
+
 snapshot_for_update() {
-  compose up -d --wait --wait-timeout 240 --pull never postgres &&
-    postgres_tool pg_dump --format=custom > "$1/database.dump.new" &&
+  postgres_tool pg_dump --format=custom > "$1/database.dump.new" &&
     [[ -s "$1/database.dump.new" ]] && publish_file "$1/database.dump.new" "$1/database.dump"
 }
 
@@ -1359,7 +1368,9 @@ cutover() {
   fi
   local rejected=false
   if ! { release_dir=$from compose down &&
-    { [[ ${OPENSTEER_HOME_UPDATING:-} != 1 ]] || release_dir=$from snapshot_for_update "$to"; } &&
+    { [[ ${OPENSTEER_HOME_UPDATING:-} != 1 ]] ||
+      { release_dir=$from compose up -d --wait --wait-timeout 240 --pull never postgres &&
+        release_dir=$from snapshot_for_update "$to"; }; } &&
     { run_release "$to" release-gate || { rejected=true && false; }; } &&
     sync -f -- "$to" && { [[ -z ${3:-} ]] || prepare_rollback "$from" "$3"; } &&
     switch_link "releases/${to##*/}" "$home_dir/current"; } && [[ $(current_release) != "$to" ]]; then

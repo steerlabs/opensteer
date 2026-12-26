@@ -1900,3 +1900,38 @@ it("serves only after the switch is durable, even on recovery", () => {
   expect(said()).not.toContain("pg_restore");
   expect(existsSync(join(home, "current", "database.undo"))).toBe(false);
 });
+
+it.each([
+  ["the same migrations", "printf 'one\\ntwo\\n'", true],
+  ["a different migration with the same count", "printf 'one\\nthree\\n'", false],
+  ["a missing migration list", "return 1", false],
+] as const)("updates with %s", (_case, list, live) => {
+  pinned(release("B"));
+  const result = update(
+    newer,
+    "scheduled-update",
+    undefined,
+    `
+    eval "stub_$(declare -f docker)"
+    docker() {
+      if [[ $1 == run && $* == *'--network none'* && \${!#} == migration-names ]]; then
+        echo 'read candidate migrations' >> "${log}"
+        ${list}
+      else stub_docker "$@"; fi
+    }
+    eval "stub_$(declare -f compose)"
+    compose() {
+      if [[ $1 == exec && $* == *kysely_migration* ]]; then printf 'one\\ntwo\\n'
+      else stub_compose "$@"; fi
+    }
+  `,
+  );
+  expect(result.status, result.stderr).toBe(0);
+  const steps = said();
+  expect(steps).toContain("read candidate migrations");
+  const stop = steps.indexOf(`compose down (${running})`);
+  expect(steps.indexOf("read candidate migrations")).toBeLessThan(stop);
+  expect(steps.indexOf("pg_dump") < stop).toBe(live);
+  expect(steps.match(/pg_dump/gu)).toHaveLength(1);
+  expect(inCurrent("database.dump")).toBe("dump of the database\n");
+});

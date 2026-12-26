@@ -64,7 +64,7 @@ settled() {
 # the running one (nothing outside it is written), then switched to by cutover.
 update_home() (
   [[ $# -le 2 ]] || fail "Usage: opensteer-home update [MANIFEST.json]"
-  local feed old_version new_version bundle_version change identity remembered since why first unit old_suffix='' pinned=false unwritten='The release could not be written. Nothing was changed.'
+  local feed old_version new_version bundle_version change identity remembered since why first unit pod offline=1 old_suffix='' pinned=false unwritten='The release could not be written. Nothing was changed.'
   if [[ -f "$home_dir/managed" ]]; then
     pinned=true
     [[ $# == 1 ]] || fail 'Managed Homes update only to the release their Opensteer account names.'
@@ -143,7 +143,7 @@ update_home() (
     record_update_result not-retried "$old_version" "$new_version" "$since"
     return 0
   fi
-  pod_state >/dev/null || fail 'Docker could not say whether this Home runs. Nothing was changed.'
+  pod=$(pod_state) || fail 'Docker could not say whether this Home runs. Nothing was changed.'
   if [[ $change == same ]]; then room_for_release; else room_for_release images; fi ||
     fail 'There is not enough room on this machine for the release. Nothing was changed.'
   to=$(new_release "$new_version") || fail "$unwritten"
@@ -171,12 +171,16 @@ update_home() (
   images_present || fail "The running release's images are not all on this machine for a rollback. Nothing was changed."
   # The release readies itself with its own code: its images, sandbox policies and units.
   run_release "$to" release-prepare || fail 'The release could not be prepared. Nothing was changed.'
+  if [[ $pod == running ]] && same_migrations "$to"; then
+    snapshot_for_update "$to" || fail 'The database could not be dumped before the update. Nothing was changed.'
+    offline=0
+  fi
   prepared=true
   # A Home a person stopped is switched and left stopped; one whose start failed is started through
   # its main unit afterwards.
   unit=$(main_state)
   local status=0
-  OPENSTEER_HOME_UPDATING=1 cutover "$from" "$to" || status=$?
+  OPENSTEER_HOME_UPDATING=$offline cutover "$from" "$to" || status=$?
   case $status in
     0 | 4)
       # A rename can succeed but fail to sync. Make the decision durable before serving.

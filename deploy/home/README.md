@@ -41,8 +41,9 @@ options. The default configuration is `/etc/opensteer-home/config.env`.
 
 ## Failed updates
 
-An update stops the Home, saves the database and checks migrations offline. If a
-migration fails or the switch is interrupted before the new release becomes current,
+An update saves a copy of the database while the Home is running if the new release
+has the same migrations. Otherwise it stops the Home before saving and checks
+migrations offline. If a migration fails or the switch is interrupted before the new release becomes current,
 the updater restores that copy before restarting the old Home. If recovery stops,
 run `sudo opensteer-home start` to continue it.
 

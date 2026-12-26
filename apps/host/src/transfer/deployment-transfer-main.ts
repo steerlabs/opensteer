@@ -22,6 +22,7 @@ import { homeMigrationNames } from "../runtime/home-migrations.js";
 import { receiveCopies, receiveHostCopy } from "./arrived-copies.js";
 
 const usage = `Usage, with the Host's own configuration in the environment:
+  deployment-transfer migration-names
   deployment-transfer check-update
   deployment-transfer restored [--epoch <n> --host-credential-file <0600-file>
       | --transfer-id <id> --completion-token-file <0600-file> --from-epoch <n>
@@ -147,6 +148,10 @@ export async function deploymentTransferMain(
   environment: NodeJS.ProcessEnv = process.env,
 ): Promise<number> {
   const [command, ...rest] = argv;
+  if (command === "migration-names" && rest.length === 0) {
+    process.stdout.write(`${(await homeMigrationNames()).join("\n")}\n`);
+    return 0;
+  }
   if (command === "check-update" && rest.length === 0) {
     process.stdout.write(`${await checkDeploymentUpdate(parseHostConfig(environment))}\n`);
     return 0;
