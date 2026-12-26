@@ -2820,11 +2820,15 @@ describe("a chat", () => {
       chatFor({ earlier: true, entries: [...talk, ...older, ...quiet], run: null }),
     ];
     let empty = false;
-    host.loadEarlierTranscript.mockImplementation(async () => {
+    // The pane asks from an effect. Let the current act finish the page instead of
+    // starting another act with host.move while React is committing.
+    const loadEarlier = host.loadEarlierTranscript.getMockImplementation()!;
+    host.loadEarlierTranscript.mockImplementation(async (...args) => {
       empty ||= text(document.body).includes("What would you like to do?");
       const next = pages.shift();
-      if (next) host.move(next);
-      return next !== undefined;
+      if (!next) return false;
+      host.holdEarlier(next);
+      return loadEarlier(...args);
     });
     const { container } = await mount(host, chatId);
     await settle();
