@@ -4,8 +4,10 @@ import { DesktopTelemetryGroup } from "./desktop-telemetry.js";
 import { RemoteDesktopUpdateSection } from "./remote-desktop-update.js";
 import { InterfaceGroup } from "./interface.js";
 import { ProblemsGroup } from "./problems.js";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { QuietTaskDaysSchema, type QuietTaskDays } from "@opensteer/core";
+import { chatStanding, managerWords, taskMark, type TaskRow } from "@opensteer/client/host";
+import { useHostSelector, useMinuteClock, useSuggestsManager } from "@opensteer/client/react";
 import {
   requestNotificationPermission,
   resolveNotificationAvailability,
@@ -17,6 +19,9 @@ import { useDesktopUpdateActivity } from "../../../desktop/update-store.js";
 import { desktopUpdateSummary } from "../../../desktop/app-update-model.js";
 import { useDesktopUpdatesBridge } from "../../app-update.js";
 import { Icon } from "../../icon.js";
+import { useFocusRescue } from "../../workspace/occupant-marks.js";
+import { ContactAvatar } from "../../workspace/task-mark.js";
+import { personTasks } from "../../workspace/task-switcher.js";
 import {
   SectionHeader,
   SettingsError,
@@ -35,6 +40,7 @@ export function GeneralSection({ view }: { readonly view: SettingsView }) {
       <SectionHeader title="General" />
       <SettingsGroup heading="Behavior" headingId="settings-general-behavior">
         <QuietTasksRow />
+        <ManagerRows />
         <SearchSuggestionsRow />
         <NotificationsRow />
         <DesktopPointRows bridge={desktopBridge?.point} />
@@ -161,6 +167,73 @@ function SearchSuggestionsRow() {
           }}
         />
       }
+    />
+  );
+}
+
+/**
+ * Everyone the person texts, each with the way to end it; with nobody yet, whether this device
+ * suggests a manager.
+ */
+function ManagerRows() {
+  const { hostClient } = useShell();
+  const { chats } = useHostSelector(hostClient, useMemo(personTasks, []));
+  const suggested = useSuggestsManager(hostClient, chats);
+  const known = useHostSelector(
+    hostClient,
+    (snapshot) => snapshot.chatTasksAvailable === true && snapshot.tasks !== null,
+  );
+  if (!known) return null;
+  if (chats.length > 0)
+    return chats.map((row, index) => (
+      <ManagerRow key={row.threadId} row={row} {...(index === 0 ? { id: managerRowId } : {})} />
+    ));
+  return (
+    <SettingsRow
+      action={
+        <SettingsSwitch
+          checked={suggested}
+          label={managerWords.suggest}
+          onChange={(on) => {
+            hostClient.browserPreferences.suggestsManager = on;
+          }}
+        />
+      }
+      detail={managerWords.suggestDetail}
+      id={managerRowId}
+      title={managerWords.suggest}
+    />
+  );
+}
+
+const managerRowId = "settings-manager";
+
+function ManagerRow({ id, row }: { readonly id?: string; readonly row: TaskRow }) {
+  const { setTaskDone } = useShell();
+  const now = useMinuteClock(row.usageLimit !== undefined);
+  const button = useRef<HTMLButtonElement | null>(null);
+  // It leaves with its row: the keyboard goes on from what stands here then.
+  const next = useRef(() =>
+    document.querySelector<HTMLElement>(`#${managerRowId} :is(button, input)`),
+  );
+  useFocusRescue(button, next);
+  return (
+    <SettingsRow
+      action={
+        <button
+          aria-label={`${managerWords.turnOff} ${row.title}`}
+          className="btn btn--secondary btn--small"
+          onClick={() => setTaskDone(row.threadId, true)}
+          ref={button}
+          type="button"
+        >
+          {managerWords.turnOff}
+        </button>
+      }
+      detail={chatStanding(row, now)}
+      mark={<ContactAvatar mark={taskMark(row)} name={row.title} size={30} />}
+      title={row.title}
+      {...(id ? { id } : {})}
     />
   );
 }

@@ -10,11 +10,20 @@ import type { HarnessId } from "@opensteer/core";
 export const pccRunTakesFolder = (tools = "/opt/opensteer-pcc") =>
   existsSync(join(tools, "pcc_run.py"));
 
+const comesBack =
+  "Project changes come back from that computer. Other files, such as in /tmp, do not. It cannot reach servers or databases running here.";
 // One command for heavy work, whether or not the person lets it use other computers.
 const heavyElsewhere = [
   'Other tasks run on this computer at the same time, and heavy commands (a test suite, a large typecheck or build) side by side miss test time limits or run out of memory ("Killed", exit code 137).',
-  "`pcc run -- <command>` runs one on a computer of its own, on a copy of this project with its installed packages.",
-  "Files it changes in the project come back; others, such as in /tmp, do not, and it cannot reach servers or databases running here.",
+  "Use `pcc run -- <command>`. If extra computers are off, it waits its turn here. Otherwise it runs on a separate computer, on a copy of this project with its installed packages.",
+  comesBack,
+].join(" ");
+// Asked for heavy commands, agents kept the type check of one package here: 1 to 11 GB each, and with
+// forty agents that was what filled the computer. So where others are to be had, name the small ones.
+const heavyAway = [
+  'Dozens of tasks can share this computer. A type check, a build, a wide lint and more than three test files belong on one of their own, small as they look: side by side they fill it, miss test time limits or end with "Killed" (exit code 137).',
+  "`pcc run -- <command>` runs one there, on a copy of this project with its installed packages, after 5 to 40 s. Several run at once.",
+  comesBack,
 ].join(" ");
 // `-o` keeps a daemon the command leaves behind from holding the lock.
 const heavyInTurn =
@@ -28,10 +37,10 @@ const heavyInTurn =
  */
 export function sharedComputerNotice(workers: boolean, takesFolder: boolean): string {
   return [
-    takesFolder ? heavyElsewhere : heavyInTurn,
-    "What a command leaves running with `nohup` or `tmux` can end minutes after your reply. `XDG_RUNTIME_DIR=/run/user/$(id -u) systemd-run --user --unit=<name> <command>` goes on until it is done, and an enabled service in ~/.config/systemd/user also starts again after a restart.",
+    takesFolder ? (workers ? heavyAway : heavyElsewhere) : heavyInTurn,
+    "Jobs left with `nohup` or `tmux` can end minutes after your reply. To keep one running use `XDG_RUNTIME_DIR=/run/user/$(id -u) systemd-run --user --unit=<name> <command>`. If it fails, check `systemctl --user show <name> -p Result`. `oom-kill` means out of memory. Enabled services in ~/.config/systemd/user also start after reboot.",
     "The computer sleeps when none of your programs and no container runs on it. cron and timers do not wake it, an automation does (opensteer:automations).",
-    "Neither the person nor the Opensteer browser can open this computer's localhost. A dev server reaches the person's computer and phone as a plugin page: a `start` server on this computer with `page` and `sourceOnTarget` (opensteer:plugins). A terminal on this computer is the same with `ttyd -W -O -i 127.0.0.1 -p $PORT tmux new -A -s main`, an editor with `code-server`. Keep `-O`: without it any website open in a browser here can type into the terminal.",
+    "The person and Opensteer browser cannot reach localhost. Publish a dev server as a plugin page using a `start` server here with `page` and `sourceOnTarget` (opensteer:plugins). For a terminal use `ttyd -W -O -i 127.0.0.1 -p $PORT tmux new -A -s main`. Keep `-O` so websites open in a browser here cannot type into the terminal. For an editor use `code-server`.",
     "`docker` needs `sudo`. With no disk space left no new task can start: see `df -h /` before many gigabytes.",
     workers &&
       !takesFolder &&

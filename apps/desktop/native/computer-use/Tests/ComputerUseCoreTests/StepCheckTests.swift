@@ -53,7 +53,7 @@ final class StepCheckTests: XCTestCase {
       setAttribute: { _, attribute, _ in
         record.writes.append(attribute)
         return .success
-      }, offersPress: { _ in false })
+      }, caret: { _ in nil }, ask: { _, _ in }, parent: { _ in nil }, offersPress: { _ in false })
   }
 
   @WorkActor

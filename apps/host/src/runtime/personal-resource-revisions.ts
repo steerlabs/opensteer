@@ -7,6 +7,16 @@ import type {
 } from "@opensteer/protocol/resources";
 
 /**
+ * What a Runner's connection, modules or readiness change in what the Home answers. The model list
+ * is not among them: it is what the last inspection stored, and the commit that stores another says
+ * so. Any phone that opens the app is a Runner that connects, and the list is many pages long.
+ */
+export const runnerResources = {
+  readiness: ["machine", "environment", "tab"],
+  connection: ["machine", "environment", "browser-availability", "browser-placement", "tab"],
+} as const satisfies Record<string, readonly PersonalResourceKind[]>;
+
+/**
  * Each kind's current revision. A durable revision is the sequence of the
  * commit that last changed the kind; a runtime fact (a Runner, a browser
  * placement, a plugin) bumps an in-memory counter tagged with this boot, so it

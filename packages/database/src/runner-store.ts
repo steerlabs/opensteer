@@ -25,7 +25,11 @@ import {
 import { getRunnerHomeDeviceId, upsertSelfDeviceInTransaction } from "./device-inventory-store.js";
 import { isDeepStrictEqual } from "node:util";
 import { canonicalRunnerPublicKeyPem } from "@opensteer/runner-auth";
-import { commitPersonalMutation, wakeExecutionCommands } from "./personal-mutation.js";
+import {
+  commitPersonalMutation,
+  markOwnWorkChanged,
+  wakeExecutionCommands,
+} from "./personal-mutation.js";
 import { assertHomeTakesChanges } from "./resource-access.js";
 
 import { lockBrowserProfile } from "./browser-profile-storage-store.js";
@@ -491,6 +495,18 @@ function safeRunnerConnectionGeneration(value: string): number {
   return connectionGeneration;
 }
 
+/** Tasks with a stop this computer still has to prove. Once it is removed, nobody can. */
+async function tasksUnprovenOn(transaction: Transaction<DatabaseSchema>, runnerId: RunnerId) {
+  const rows = await transaction
+    .selectFrom("threads")
+    .innerJoin("executionEnvironments", "executionEnvironments.id", "threads.environmentId")
+    .select("threads.id")
+    .where("executionEnvironments.runnerId", "=", runnerId)
+    .where("threads.unconfirmedStopRunId", "is not", null)
+    .execute(databaseOperationOptions());
+  return rows.map(({ id }) => id);
+}
+
 /**
  * Fails the work that was waiting for a computer that no longer exists.
  *
@@ -523,15 +539,14 @@ async function failRunsForRevokedRunner(
     .orderBy("runs.id", "asc")
     .forNoKeyUpdate("runs")
     .execute(databaseOperationOptions());
-  if (affected.length) {
+  const unproven = await tasksUnprovenOn(transaction, runnerId);
+  for (const id of unproven) markOwnWorkChanged(transaction, id);
+  const threadIds = [...new Set([...affected.map(({ threadId }) => threadId), ...unproven])];
+  if (threadIds.length) {
     await transaction
       .selectFrom("threads")
       .select("id")
-      .where(
-        "id",
-        "in",
-        affected.map(({ threadId }) => threadId),
-      )
+      .where("id", "in", threadIds)
       .orderBy("id", "asc")
       .forNoKeyUpdate()
       .execute(databaseOperationOptions());
@@ -540,7 +555,7 @@ async function failRunsForRevokedRunner(
     ...(extraCommandIds.length > 0 ? { commandIds: extraCommandIds } : {}),
     removedRunnerId: runnerId,
     runIds: affected.map(({ id }) => id),
-    threadIds: affected.map(({ threadId }) => threadId),
+    threadIds,
   });
   if (affected.length) await lockRunnerBrowserProfileRemoval(transaction, runnerId);
   for (const run of affected) {
@@ -1360,18 +1375,19 @@ export async function revokeRunner(
         await recheck(transaction);
         // Lock threads of affected runs (188) before triggers (189) and trigger_watch_activations (190),
         // which precede failRunsForRevokedRunner's provider_sessions (192) and commands (218).
-        const affectedRunThreadIds = [
-          ...new Set(
-            (
+        const affectedThreadIds = [
+          ...new Set([
+            ...(
               await runs(transaction).select("runs.threadId").execute(databaseOperationOptions())
             ).map(({ threadId }) => threadId),
-          ),
+            ...(await tasksUnprovenOn(transaction, runnerId)),
+          ]),
         ];
-        if (affectedRunThreadIds.length > 0) {
+        if (affectedThreadIds.length > 0) {
           await transaction
             .selectFrom("threads")
             .select("id")
-            .where("id", "in", affectedRunThreadIds)
+            .where("id", "in", affectedThreadIds)
             .orderBy("id", "asc")
             .forNoKeyUpdate()
             .execute(databaseOperationOptions());

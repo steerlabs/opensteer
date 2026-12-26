@@ -66,7 +66,7 @@ export const plugin_search = defineAgentTool({
   access: "read",
   callers: discoveryCallers,
   description:
-    "Find tools by path, description or label. Results show the exact paths plugin_call and plugin_describe take, inputs, linked accounts and what a call still needs. Filter by namespace; pass next to continue. A plugin on several computers, and what an iPhone lends, has a namespace for each device.",
+    "Find tools by path, description or label. Results show exact paths, inputs, linked accounts and any action needed before a call. Use the paths with plugin_call or plugin_describe. Filter by namespace or pass the next input to continue. A plugin on several computers, and what an iPhone lends, has a namespace for each device.",
   input: searchInput,
   output: z.object({
     items: z.array(
@@ -269,7 +269,7 @@ export const opensteer_plugin_publish = defineAgentTool({
   callers: ["run", "program"],
   capability: "apps",
   description:
-    "Publish a sandbox, a page, a server, or a combination. Pass pluginId to publish a new version. Choose pageSource when several parts serve a page. Read opensteer:plugins for source paths, PORT, persistent data and connection grants. A version with a page shows a card in this task; one without shows nothing to open. Use tab_open with kind plugin to open a page.",
+    "Publish a sandbox, a page, a server, or a combination. Pass pluginId to publish a new version, with the expectedVersion your files were made from. Choose pageSource when several parts serve a page. Read opensteer:plugins for source paths, PORT, persistent data and connection grants. A version with a page shows a card in this task; one without shows nothing to open. Use tab_open with kind plugin to open a page.",
   input: publishCommand.omit({ type: true, idempotencyKey: true }),
   output: opensteer_command.output,
 });

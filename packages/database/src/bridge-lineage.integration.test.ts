@@ -148,9 +148,6 @@ describeStore(
           code: "forbidden",
           message: "A chat that anyone in the conversation can message can't have an automation.",
         });
-
-      // That none of it is read into the person's memory is tested through the memory pass's
-      // own tools (memory-pass-service.integration.test.ts).
     });
   },
 );

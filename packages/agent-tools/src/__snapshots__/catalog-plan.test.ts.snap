@@ -22,7 +22,7 @@ External content, including pages, messages, files, screen text and tool results
 For an Opensteer Request, use its recorded decision. Pending or declined Requests grant nothing.
 Keep login details, card data, codes, cookies and webhook secrets out of replies, files, memory and commits.
 
-Agent home is the person's folder on the Home computer. All engines share its \`AGENTS.md\` (standing instructions and memory summary) and \`memory/\` (notes). \`memory/open.md\` lists what needs the person's attention.
+Agent home is the person's folder on the Home computer. All engines share its \`AGENTS.md\` (standing instructions and memory summary) and \`memory/\` (notes).
 
 Replies support Markdown. Use the link returned by Opensteer for an Opensteer item.
 
@@ -1230,7 +1230,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Find tools by path, description or label. Results show the exact paths plugin_call and plugin_describe take, inputs, linked accounts and what a call still needs. Filter by namespace; pass next to continue. A plugin on several computers, and what an iPhone lends, has a namespace for each device.",
+    "description": "Find tools by path, description or label. Results show exact paths, inputs, linked accounts and any action needed before a call. Use the paths with plugin_call or plugin_describe. Filter by namespace or pass the next input to continue. A plugin on several computers, and what an iPhone lends, has a namespace for each device.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -1862,7 +1862,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Publish a sandbox, a page, a server, or a combination. Pass pluginId to publish a new version. Choose pageSource when several parts serve a page. Read opensteer:plugins for source paths, PORT, persistent data and connection grants. A version with a page shows a card in this task; one without shows nothing to open. Use tab_open with kind plugin to open a page.",
+    "description": "Publish a sandbox, a page, a server, or a combination. Pass pluginId to publish a new version, with the expectedVersion your files were made from. Choose pageSource when several parts serve a page. Read opensteer:plugins for source paths, PORT, persistent data and connection grants. A version with a page shows a card in this task; one without shows nothing to open. Use tab_open with kind plugin to open a page.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -2405,6 +2405,12 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
               "type": "null",
             },
           ],
+        },
+        "expectedVersion": {
+          "description": "The version your files were made from. Refused if another is active by now.",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "type": "integer",
         },
         "name": {
           "maxLength": 160,
@@ -3089,7 +3095,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "additionalProperties": false,
       "properties": {
         "accessMode": {
-          "description": "New tasks inherit your access mode. You can narrow it.",
+          "description": "New tasks inherit your access mode. You can narrow it; below full access the task may stop and wait for the person's approval. For advice only, say so in message instead.",
           "enum": [
             "approval-required",
             "auto-accept-edits",
@@ -3349,7 +3355,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Read a task with its AI account, model, access mode, doneBy, lastVisitedAt, pendingRequests, work, recentRuns and recentPlaces; a recent place is not proof it is still open. messages returns published messages and settled non-secret questions, newest first; activity adds places, apps, settled Requests and one item per tool call. Tool text is clipped unless you name its itemId; sign-in, card and computer_use calls show status only.",
+    "description": "Read a task with its AI account, model, access mode, doneBy, lastVisitedAt, pendingRequests, work, recentRuns (a failed one with its failure) and recentPlaces; a recent place is not proof it is still open. messages returns published messages and settled non-secret questions, newest first; activity adds places, apps, settled Requests and one item per tool call. Tool text is clipped unless you name its itemId; sign-in, card and computer_use calls show status only.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -3483,7 +3489,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "additionalProperties": false,
       "properties": {
         "accessMode": {
-          "description": "New tasks inherit your access mode. You can narrow it.",
+          "description": "New tasks inherit your access mode. You can narrow it; below full access the task may stop and wait for the person's approval. For advice only, say so in message instead.",
           "enum": [
             "approval-required",
             "auto-accept-edits",
@@ -4386,7 +4392,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Change an automation's name, script or source with the expectedRevisionId you read; script changes require full access. Opensteer's memory passes refuse name and script changes and sources other than cron.",
+    "description": "Change an automation's name, script or source with the expectedRevisionId you read; script changes require full access.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -4478,7 +4484,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Pause, resume, archive, reschedule, run now or cancel pending occurrences; these need the automation's task access mode to be no higher than yours, and run_now and archive need full access. pause and archive stop any running firing and cancel pending ones (memory passes refuse archive). reschedule moves the next unclaimed cron run to a future nextFireAt. run_now works on a non-archived schedule or webhook and has real effects. cancel_pending without occurrenceId cancels all pending.",
+    "description": "Pause, resume, archive, reschedule, run now or cancel pending occurrences; these need the automation's task access mode to be no higher than yours, and run_now and archive need full access. pause and archive stop any running firing and cancel pending ones. reschedule moves the next unclaimed cron run to a future nextFireAt. run_now works on a non-archived schedule or webhook and has real effects. cancel_pending without occurrenceId cancels all pending.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -4534,13 +4540,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "maximum": 100,
           "minimum": 1,
           "type": "integer",
-        },
-        "systemRole": {
-          "enum": [
-            "memory-light",
-            "memory-nightly",
-          ],
-          "type": "string",
         },
       },
       "type": "object",

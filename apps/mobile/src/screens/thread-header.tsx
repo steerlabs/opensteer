@@ -19,7 +19,6 @@ import { useBarConnectionStatus } from "../ui/connection-status.js";
 import { GlassSurface, useLiquidGlass } from "../ui/glass.js";
 import { useHostUserId } from "../ui/mobile-client-context.js";
 import { useConnectionInBar } from "../ui/shell-gate.js";
-import { useTalkRoom } from "../ui/talk-room.js";
 
 interface ScopedHeader {
   readonly header: ThreadHeaderState;
@@ -156,7 +155,7 @@ function ThreadTitle(
   const navigation = useNavigation();
   // Live folded pages live in the thumb-zone FloatingWorkingControl above the composer,
   // giving the navigation bar its full width for the thread title on narrow & Duo screens.
-  const maxWidth = useBarTitleWidth(useTalkRoom());
+  const maxWidth = useBarTitleWidth(0);
   const { deploymentId, hostClient, threadId } = props;
   useLayoutEffect(() => {
     navigation.setOptions(trailingOptions(null));
@@ -234,6 +233,7 @@ export function ThreadTitlePill(
       icon={props.icon}
       color={props.color}
       isVoice={props.isVoice}
+      isChat={props.chat !== undefined}
       trailing={
         <>
           {(glass || props.floating === true) && props.task !== null ? (
@@ -246,6 +246,7 @@ export function ThreadTitlePill(
   );
   const menu = (children: ReactNode, maxWidth: number) => (
     <ThreadMenu
+      chat={props.chat}
       chevronInChildren
       computerName={props.computerName}
       connectionLabel={connectionLabel}
@@ -269,11 +270,13 @@ export function ThreadTitlePill(
   const compactHeaderContent = (
     <View style={[styles.words, styles.wordsLeading]}>
       {name}
-      {/* The one state worth a second line: nothing will answer until it is back. */}
-      {connectionLabel === null && stopLine === null ? null : (
+      {/* The states worth a second line: nothing will answer until it is back, or this is a
+          chat's work log. */}
+      {connectionLabel === null && stopLine === null && !props.chat?.whole ? null : (
         <ThreadSubtitle
           connectionLabel={connectionLabel}
           {...(connectionKeepsEnd === undefined ? {} : { connectionKeepsEnd })}
+          log={props.chat?.whole === true}
           line={stopLine}
           task={null}
         />
@@ -305,6 +308,7 @@ export function ThreadTitlePill(
             connectionLabel={connectionLabel}
             {...(connectionKeepsEnd === undefined ? {} : { connectionKeepsEnd })}
             line={stopLine}
+            log={props.chat?.whole === true}
             // iOS says "Completed" in the menu's heading and its accessible
             // name, so the bar keeps one line for the title. Android's menu
             // has no heading, and every other state stays here.

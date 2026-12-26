@@ -107,6 +107,17 @@ describe("Owner worker allowance", () => {
     expect(
       LinuxWorkspaceSchema.safeParse({ ...workspace, idleBlocker: "private process name" }).success,
     ).toBe(false);
+    // A program's plain name may stand beside it. Anything more is dropped, and the rest still reads.
+    for (const [idleProgram, kept] of [
+      ["T3 Code's terminal", true],
+      ["node", true],
+      ["node --token=secret", false],
+      ["/home/opensteer/run", false],
+      ["n".repeat(33), false],
+    ] as const)
+      expect(
+        LinuxWorkspaceSchema.parse({ ...workspace, idleBlocker: "program", idleProgram }),
+      ).toEqual({ ...workspace, idleBlocker: "program", ...(kept ? { idleProgram } : {}) });
     const idleCheckAt = "2029-02-04T08:21:00.000Z";
     expect(LinuxWorkspaceSchema.parse({ ...workspace, idleCheckAt, process: "private" })).toEqual({
       ...workspace,

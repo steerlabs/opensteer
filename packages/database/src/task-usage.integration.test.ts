@@ -2,12 +2,9 @@ import { createId, ModelIdSchema } from "@opensteer/core";
 import { expect } from "vitest";
 import { jsonValue } from "./store-primitives.js";
 import { describeStore } from "./store.integration.test-support.js";
-import { personTaskReader, type TaskListReader } from "./task-reader.js";
 import { readTaskUsage } from "./task-usage.js";
-import { TriggerStore } from "./trigger-store.js";
 
 const hour = 60 * 60_000;
-const person: TaskListReader = { reader: personTaskReader };
 
 describeStore("what tasks consumed", (it) => {
   it("adds up what engines stated, by task and model, over a day and a week", async ({
@@ -22,7 +19,7 @@ describeStore("what tasks consumed", (it) => {
       outputTokens: 0,
       costUsd: null,
     };
-    expect(await readTaskUsage(database, person)).toEqual({
+    expect(await readTaskUsage(database)).toEqual({
       lastDay: nothing,
       lastWeek: nothing,
       tasks: [],
@@ -54,7 +51,7 @@ describeStore("what tasks consumed", (it) => {
     await spend(2, { inputTokens: 1, outputTokens: 100 }, otherModel);
     // Older than the week.
     await spend(200, { inputTokens: 5_000, outputTokens: 5_000, costUsd: 9 });
-    const usage = await readTaskUsage(database, person, now);
+    const usage = await readTaskUsage(database, false, now);
     const task = {
       taskId: lead.thread.id,
       title: lead.thread.title,
@@ -140,7 +137,7 @@ describeStore("what tasks consumed", (it) => {
         .execute();
       return made.thread.id;
     };
-    // A chat anyone may speak in: a memory pass does not read it as the person's.
+    // A chat anyone may speak in.
     const chat = await createBridgeFixture("usage-readers-chat", {
       senders: "anyone",
       conversation: { id: "C-usage-readers", name: "Open room" },
@@ -149,29 +146,7 @@ describeStore("what tasks consumed", (it) => {
     await task("Nested", { parentThreadId: thread.id, lineageRootThreadId: thread.id });
     await task("Open room", { originConnectionId: chat.bridge.id });
     await task("Removed", { removedAt: new Date() });
-    const memory = await task("Memory pass");
-    const { trigger } = await new TriggerStore(database).create({
-      actorThreadId: null,
-      anchorThreadId: memory,
-      createdBy: userId,
-      idempotencyKey: "usage-memory-pass",
-      name: "Light pass",
-      script: { interpreter: null, text: "console.log('ok')" },
-      source: {
-        kind: "schedule",
-        schedule: { kind: "cron", expression: "*/30 * * * *", timezone: "UTC" },
-      },
-    });
-    await database
-      .updateTable("triggers")
-      .set({ systemRole: "memory-light" })
-      .where("id", "=", trigger.id)
-      .execute();
-    await database
-      .updateTable("threads")
-      .set({ purpose: "background-job" })
-      .where("id", "=", memory)
-      .execute();
+    await task("Background job", { purpose: "background-job" });
     // Every task's Run used the same, so the totals say how many are counted.
     await database.updateTable("runAttempts").set({ endedAt: null }).execute();
     const runs = await database.selectFrom("runs").select(["id", "threadId"]).execute();
@@ -190,14 +165,14 @@ describeStore("what tasks consumed", (it) => {
         })
         .execute();
     const worked = new Set(runs.map(({ threadId }) => threadId));
-    const seen = async (reader: TaskListReader) => {
+    const seen = async (listedOnly = false) => {
       const listed = await store.agentThreadPageForOwner({
         ownerId: userId,
         scope: { kind: "personal" },
         scopeId: "usage-readers",
-        ...reader,
+        listedOnly,
       });
-      const usage = await readTaskUsage(database, reader);
+      const usage = await readTaskUsage(database, listedOnly);
       const names = usage.tasks.map(({ title }) => title).sort();
       expect(names).toEqual(
         listed.threads
@@ -208,15 +183,12 @@ describeStore("what tasks consumed", (it) => {
       expect(usage.lastDay.turns).toBe(names.length);
       return names;
     };
-    const everything = await seen(person);
-    expect(everything).toEqual(expect.arrayContaining(["Memory pass", "Nested", "Open room"]));
+    const everything = await seen();
+    expect(everything).toEqual(expect.arrayContaining(["Background job", "Nested", "Open room"]));
     expect(everything).not.toContain("Removed");
-    const plugin = await seen({ reader: { kind: "connection" }, listedOnly: true });
+    const plugin = await seen(true);
     expect(plugin).toContain("Open room");
     expect(plugin).not.toContain("Nested");
-    expect(plugin).not.toContain("Memory pass");
-    const pass = await seen({ reader: { kind: "work", threadId: memory } });
-    expect(pass).toContain("Nested");
-    expect(pass).not.toContain("Open room");
+    expect(plugin).not.toContain("Background job");
   });
 });

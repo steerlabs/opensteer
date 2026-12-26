@@ -160,6 +160,7 @@ export interface TranscriptPreview {
   readonly retry?: RunRetry;
   readonly usage?: RunUsage;
   readonly attempt?: number;
+  readonly personWaited?: boolean;
   readonly messageKind?: Extract<MessageKind, "input" | "assistant" | "continuation">;
   readonly messageAuthor?: MessageAuthor;
   readonly direct?: true;

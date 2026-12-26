@@ -129,6 +129,7 @@ export class DesktopHomeUi {
   #recheckNeeded = false;
   #recheckApply = false;
   #lastCheckAt = Number.NEGATIVE_INFINITY;
+  #revivedAt = Number.NEGATIVE_INFINITY;
   #disposed = false;
 
   constructor(options: {
@@ -507,11 +508,22 @@ export class DesktopHomeUi {
    * The served Home UI crashed, failed to load, or failed its preload script:
    * keep that build out of automatic startup until a retry or selection change.
    */
-  async rendererFailed(url: string, error: unknown): Promise<void> {
-    if (this.#disposed || !this.#served) return;
-    const servedOrigin = desktopHomeUiOrigin(this.#served.home);
+  async rendererFailed(
+    url: string,
+    error: unknown,
+    reason?: Electron.RenderProcessGoneDetails["reason"],
+  ): Promise<void> {
+    if (this.#disposed) return;
     const origin = desktopUrlOrigin(url);
+    if (!this.#served) {
+      // Opensteer's own page whose process ended shows nothing until it is loaded again.
+      if (reason && origin === desktopAppOrigin && this.#mayRevive()) await this.#revive();
+      return;
+    }
+    const servedOrigin = desktopHomeUiOrigin(this.#served.home);
     if (origin !== servedOrigin && !(this.#booting && (url === "" || url === emptyPage))) return;
+    // A process ended from outside says nothing about the build, unless it keeps ending.
+    if (reason === "killed" && this.#mayRevive()) return this.#revive();
     const generation = ++this.#loadGeneration;
     this.#fail(this.#served.build, error);
     this.#serve(null);
@@ -530,6 +542,16 @@ export class DesktopHomeUi {
     await this.#trackSwitch(
       this.#load(window, `${desktopAppOrigin}${place}`, generation, { kind: "standard" }),
     );
+  }
+
+  /** A page whose process ended again within a minute is not loaded again by itself. */
+  #mayRevive(): boolean {
+    return this.#now() - this.#revivedAt >= 60_000;
+  }
+
+  #revive(): Promise<void> {
+    this.#revivedAt = this.#now();
+    return this.#trackSwitch(this.#apply("reload", true));
   }
 
   dispose(): void {

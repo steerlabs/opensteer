@@ -210,6 +210,7 @@ const withoutTool: Readonly<Record<string, string>> = {
     "opensteer_plugin_stop sends this command through the door itself: there is no other tool path to compare",
   "viewer.quietTasks.update":
     "only opensteer_command sends it, with readback through opensteer_state settings",
+  "thread.chat.set": "only opensteer_command sends it, with readback through opensteer_task_read",
   "thread.group.set":
     "only opensteer_command sends it, with readback through opensteer_task_read; opensteer_task_create starts a task in a group",
   "task.group.create":

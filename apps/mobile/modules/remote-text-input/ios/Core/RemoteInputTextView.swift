@@ -524,13 +524,15 @@ import UniformTypeIdentifiers
   public override func copy(_ sender: Any?) { gate.notify(["type": "copy"]) }
   public override func cut(_ sender: Any?) { gate.notify(["type": "cut"]) }
   /// Pastes what the pasteboard held when the person pressed Paste: it is read now, not at the
-  /// paste's turn, when it may hold what they copied after.
+  /// paste's turn, when it may hold what they copied after. What does not fit is left out alone: a
+  /// large picture never takes the text copied with it along.
   public override func paste(_ sender: Any?) {
     var items: [[String: Any]] = []
     var bytes = 0
     func append(_ type: String, _ data: Data) {
+      guard items.count < 16, bytes + data.count <= 16 * 1024 * 1024 else { return }
       bytes += data.count
-      if bytes <= 16 * 1024 * 1024 && items.count < 16 { items.append(["type": type, "data": data.base64EncodedString()]) }
+      items.append(["type": type, "data": data.base64EncodedString()])
     }
     for item in pasteboardItems() {
       for (key, mime) in [(UTType.utf8PlainText.identifier, "text/plain"), (UTType.html.identifier, "text/html"), (UTType.png.identifier, "image/png"), (UTType.jpeg.identifier, "image/jpeg")] {
@@ -539,8 +541,7 @@ import UniformTypeIdentifiers
         else if let image = item[key] as? UIImage, let data = mime == "image/jpeg" ? image.jpegData(compressionQuality: 1) : image.pngData() { append(mime, data) }
       }
     }
-    let pasted = bytes > 16 * 1024 * 1024 ? [] : items
-    gate.notify(["type": "paste", "items": pasted])
+    gate.notify(["type": "paste", "items": items])
   }
   /// CW7: nothing of the system's acts on the hidden text, which nobody sees: the view's own Paste
   /// alone, and the page's undo and redo (RemoteInputUndo). Copy, Cut and Select All reach the

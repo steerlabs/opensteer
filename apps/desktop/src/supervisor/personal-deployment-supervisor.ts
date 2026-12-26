@@ -138,6 +138,7 @@ import {
 
 import {
   PersonalOldDatabaseError,
+  isNewerDatabaseDiagnostic,
   isOldDatabaseDiagnostic,
   type PersonalDataReset,
   type PersonalOldDataState,
@@ -2896,13 +2897,9 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
             running.exit.then(async (exit) => {
               running.logs.flush();
               running.stderr.flush();
-              if (
-                running.component === "host" &&
-                isOldDatabaseDiagnostic(running.stderr.text || running.logs.text)
-              ) {
-                throw new PersonalOldDatabaseError();
-              }
               if (running.component === "host") {
+                const refusal = databaseRefusal(running.stderr.text || running.logs.text);
+                if (refusal) throw refusal;
                 const conversion = await this.#conversionFailure(
                   `${running.stderr.text}\n${running.logs.text}`,
                 );
@@ -2933,13 +2930,14 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
         signal.aborted ||
         error instanceof PersonalChildExitedError ||
         error instanceof PersonalOldDatabaseError ||
+        error instanceof PersonalUpdateRequiredError ||
         error instanceof PersonalConversionError
       )
         throw error;
       const hostDiagnostic = this.#children.get("host");
       hostDiagnostic?.stderr.flush();
-      if (hostDiagnostic && isOldDatabaseDiagnostic(hostDiagnostic.stderr.text))
-        throw new PersonalOldDatabaseError();
+      const refusal = hostDiagnostic && databaseRefusal(hostDiagnostic.stderr.text);
+      if (refusal) throw refusal;
       const diagnostic = [...this.#children.values()]
         .map((running) => {
           running.logs.flush();
@@ -3624,6 +3622,18 @@ class PersonalUpdateRequiredError extends Error {
     super(message);
     this.name = "PersonalUpdateRequiredError";
   }
+}
+
+/** Why the Host refused its database before it wrote anything, by its own last words. */
+function databaseRefusal(
+  diagnostic: string,
+): PersonalOldDatabaseError | PersonalUpdateRequiredError | null {
+  if (isOldDatabaseDiagnostic(diagnostic)) return new PersonalOldDatabaseError();
+  if (isNewerDatabaseDiagnostic(diagnostic))
+    return new PersonalUpdateRequiredError(
+      "A newer Opensteer updated this computer’s data. Nothing is lost: update Opensteer to open it.",
+    );
+  return null;
 }
 
 export type PostgresPrivilege = "elevated" | "unprivileged";

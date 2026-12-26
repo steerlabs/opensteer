@@ -2322,6 +2322,154 @@ it("refuses publish, stage, install and activate before reserving, fencing, snap
   expect(dispatches).toEqual([]);
 });
 
+/**
+ * A program on a computer that went away with it running, and comes back as one plugin connection
+ * after the computer itself: what a `ServerPart` sees of it, a step at a time.
+ */
+async function leftRunning(test: TestContext) {
+  const f = await fixture(test);
+  const publishKey = `left-running-${randomUUID()}`;
+  const draft = await f.plugins.reserve({
+    ownerId: f.home.userId,
+    callerKey: "left-running",
+    publishKey,
+    name: "Left running",
+  });
+  if (draft.kind !== "reserved") throw new Error("Expected reserved draft");
+  const { pluginId } = draft;
+  const descriptor = {
+    kind: "attach" as const,
+    launch: { type: "streamable-http" as const, url: "http://127.0.0.1:4123/mcp", headers: {} },
+  };
+  const connection = () => ({
+    runnerId: f.home.runnerId,
+    runnerBootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
+    runnerConnectionId: RunnerAuxiliaryStreamIdSchema.parse(`rax_${randomUUID()}`),
+  });
+  const before = connection();
+  await commitPersonalMutation(f.database, async (tx) => {
+    const staged = await new PluginServerStore(tx).stage({
+      ownerId: f.home.userId,
+      pluginId,
+      computerId: f.home.runnerId,
+      descriptor,
+      version: 1,
+      expectedGeneration: null,
+      handoff: async (innerTx, row) => {
+        await new PluginServerStore(innerTx).recordHandoff(
+          innerTx,
+          {
+            backend: "mcp",
+            resourceId: pluginId,
+            transportResourceId: null,
+            generation: row.generation,
+            ...before,
+          },
+          undefined,
+          randomUUID(),
+        );
+      },
+    });
+    await f.plugins.commitVersion(tx, {
+      ownerId: f.home.userId,
+      pluginId,
+      nextVersion: 1,
+      name: "Left running",
+      callerKey: "left-running",
+      publishKey,
+      pageSource: null,
+      pages: null,
+      sandbox: null,
+      server: descriptor,
+      stagedServer: { computerId: f.home.runnerId, generation: staged.generation, tools: [] },
+    });
+  });
+  let stream: ReturnType<typeof connection> | undefined;
+  const openMcpSession = vi.fn(async () => {
+    throw new Error("It was started");
+  });
+  const stopMcpServer = vi.fn(async () => {});
+  const part = new ServerPart({
+    store: f.store,
+    sources: f.sources,
+    tunnels: new PluginTunnel({
+      appConnection: () => undefined,
+      syncApps: async () => {
+        throw new Error("Unused");
+      },
+      requestApp: async () => {
+        throw new Error("Unused");
+      },
+    }),
+    computer: {
+      withRunnerAdmission: async (_id, work) => work(),
+      withDeviceAdmission: async (_id, work) => work(),
+      requireAgentAccess: async () => {},
+      openMcpSession,
+      stopMcpServer,
+      mcpServerFence: () => stream,
+      removePluginData: async () => {},
+    },
+    vault: new AesGcmSecretVault(
+      new StaticEncryptionKeyProvider(new Map([[1, randomBytes(32)]]), 1),
+    ),
+    notices: { pluginChanged: () => {}, dataChanged: () => {} },
+    agentHome: async () => f.home.agentHome,
+    files: async () => {
+      throw new Error("Unused");
+    },
+    runnerForDevice: async () => f.home.runnerId,
+    deviceId: async () => f.deviceId,
+  });
+  test.onTestFinished(() => part.close());
+  await part.onRunnerDisconnected(f.home.runnerId, before.runnerConnectionId);
+  return {
+    ...f,
+    openMcpSession,
+    part,
+    pluginId,
+    startedOnceAfterTheOldEnded: () => {
+      expect(openMcpSession).toHaveBeenCalledOnce();
+      expect(stopMcpServer).toHaveBeenCalledBefore(openMcpSession);
+    },
+    stopMcpServer,
+    comesBack: () => void (stream = connection()),
+    /** Its plugin connection comes back under a pass that began without one, and has its own pass. */
+    comesBackUnderAPass: async () => {
+      const list = f.store.list.bind(f.store);
+      const held = Promise.withResolvers<void>();
+      const looking = Promise.withResolvers<void>();
+      vi.spyOn(f.store, "list").mockImplementationOnce(async (...args) => {
+        looking.resolve();
+        await held.promise;
+        return list(...args);
+      });
+      const early = part.reconcile(f.home.runnerId);
+      await looking.promise;
+      stream = connection();
+      held.resolve();
+      await early;
+      await part.reconcile(f.home.runnerId);
+    },
+  };
+}
+
+it("starts what the person started while its computer was away, though its plugin connection comes back under a pass", async (test) => {
+  const f = await leftRunning(test);
+  await f.part.start({
+    owner: f.home.userId,
+    pluginId: f.pluginId,
+    command: {
+      type: "plugins.server.start",
+      pluginId: f.pluginId,
+      idempotencyKey: "started-away",
+    },
+  });
+  await f.comesBackUnderAPass();
+  expect(await f.store.get(f.home.userId, f.pluginId)).toMatchObject({ desiredState: "running" });
+  f.startedOnceAfterTheOldEnded();
+});
+
 it("keeps a replacement Start stopped when the earlier generation could not be stopped", async (test) => {
   const f = await fixture(test);
   const server = await f.first();

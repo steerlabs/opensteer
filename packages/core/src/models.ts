@@ -228,6 +228,10 @@ export const RunnerCapabilitySchema = z.enum([
   "run-placement-v1",
   // Reads the task's title on a Run's context.
   "task-title-v1",
+  "code-skill-v1",
+  // Has `opensteer:manager`, and passes over a bundled skill it doesn't have. An older Runner fails
+  // the whole Run that names one.
+  "manager-skill-v1",
   // Reports persisted signed device facts (`runner.device.facts`); v2 also accepts
   // `host.device.look`. A released Runner is v1.
   "runner-device-facts-v1",
@@ -541,6 +545,12 @@ export const ThreadSchema = z.object({
    * Only a top-level task is in one. Absent from older Homes, whose lists have no groups.
    */
   groupId: TaskGroupIdSchema.nullable().optional(),
+  /**
+   * The person talks with this task as with someone they text. They read its replies to them and
+   * what it sends them (`send_to_person`); a Run nobody wrote to finishes quietly. Absent from
+   * older Homes: absent reads as not a chat.
+   */
+  chat: z.boolean().optional(),
   updatedAt: IsoDateTimeSchema,
   lastVisitedAt: IsoDateTimeSchema.nullable().default(null),
   latestRunCompletedAt: IsoDateTimeSchema.nullable().default(null),
@@ -562,6 +572,7 @@ export const ThreadViewSchema = z.object({
   pinned: z.boolean().optional().catch(undefined),
   orderKey: TaskOrderKeySchema.optional().catch(undefined),
   groupId: TaskGroupIdSchema.nullable().optional().catch(null),
+  chat: z.boolean().optional().catch(undefined),
   doneReason: ThreadDoneReasonSchema.nullable().default(null).catch(null),
   doneBy: ThreadDoneBySchema.nullable().optional().catch(null),
   folder: ThreadFolderSchema.nullable().optional().catch(null),
@@ -1089,6 +1100,11 @@ const runFailureShape = {
   status: z.literal("failed"),
   /** Reported ISO-8601 reset timestamp when the Run failed on a usage limit. */
   usageLimitResetAt: IsoDateTimeSchema.nullable().optional(),
+  /**
+   * The Host's: nobody waited for the Run, and the one before it failed too, so the person has
+   * heard. A chat says such a failure no more, until one of its Runs succeeds.
+   */
+  repeated: z.literal(true).optional(),
 } as const;
 export const RunFailureSchema = z.strictObject(runFailureShape);
 export const RunFailureViewSchema = z.object(runFailureShape);
@@ -1524,6 +1540,8 @@ function cancellationReason(input: {
   readonly policy: ThreadInputPolicy;
 }): string {
   if (input.cancelReason === "stopped") return "Not sent: you stopped the reply.";
+  if (input.cancelReason === "run-ended-before-start")
+    return "The run ended before Opensteer could confirm delivery.";
   if (input.cancelReason === teamWorkEndedCancelReason) return teamWorkEndedSentence;
   if (input.cancelReason === computerRemovedCancelReason)
     return `Not sent: ${taskComputerRemovedSentence.charAt(0).toLowerCase()}${taskComputerRemovedSentence.slice(1)}`;

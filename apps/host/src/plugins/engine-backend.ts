@@ -36,6 +36,7 @@ import {
   ElicitationFailed,
   invocationAccounts,
   words,
+  type AppAccounts,
   type OwnerId,
   type PluginEngine,
   type ToolSearchInput,
@@ -158,6 +159,46 @@ export interface EngineHostCallbacks {
 }
 export const accountSelectionDigest = (accounts: unknown) =>
   createHash("sha256").update(canonicalJson(accounts)).digest("hex");
+
+/** The account a tool call names in its input, or undefined when none is named. */
+function requestedAccountIdOf(supplied: unknown): string | undefined {
+  const accountId =
+    supplied && typeof supplied === "object" && "accountId" in supplied
+      ? supplied.accountId
+      : undefined;
+  // One that can be no account's ID still names none, so that nobody is asked about another.
+  return accountId === undefined
+    ? undefined
+    : typeof accountId === "string" && accountId && accountId.length <= 240
+      ? accountId
+      : "unknown";
+}
+
+/**
+ * A selection with just these of its user accounts, so that plugin code running for one never gets
+ * another's credentials. A slot that holds none of them keeps what it has.
+ */
+export function confineAccounts(selection: AppAccounts, named: readonly string[]): AppAccounts {
+  if (!selection.user) return selection;
+  return {
+    ...selection,
+    user: Object.fromEntries(
+      Object.entries(selection.user).map(([slot, ids]) => {
+        const kept = ids.filter((id) => named.includes(id));
+        return [slot, kept.length ? kept : ids];
+      }),
+    ),
+  };
+}
+
+/** The linked accounts a call names: its `accountId`, and any other its input holds beside it. */
+function namedAccounts(selection: AppAccounts, supplied: unknown): readonly string[] {
+  if (!requestedAccountIdOf(supplied)) return [];
+  const input = JSON.stringify(supplied);
+  return Object.values(selection.user ?? {})
+    .flat()
+    .filter((id) => input.includes(JSON.stringify(id)));
+}
 
 function sameBlocked(left: Blocked, right: Blocked) {
   return left.code === right.code && left.message === right.message && left.next === right.next;
@@ -830,18 +871,7 @@ export function compositeBackend(
       }),
     callTool: (input, options) =>
       Effect.gen(function* () {
-        const supplied = input.input;
-        const accountId =
-          supplied && typeof supplied === "object" && "accountId" in supplied
-            ? supplied.accountId
-            : undefined;
-        // One that can be no account's ID still names none, so that nobody is asked about another.
-        const requestedAccountId =
-          accountId === undefined
-            ? undefined
-            : typeof accountId === "string" && accountId && accountId.length <= 240
-              ? accountId
-              : "unknown";
+        const requestedAccountId = requestedAccountIdOf(input.input);
         let permission = yield* permissionFor("callTool", input.app, input.tool, {
           ...(requestedAccountId ? { requestedAccountId } : {}),
           version: input.version,
@@ -968,12 +998,13 @@ export function compositeBackend(
           if (waiting) return yield* refused(waiting);
           if (!permission.allowed) return yield* Effect.fail(forbidden());
         }
-        const selection = yield* selectionFor(
+        const permitted = yield* selectionFor(
           { app: input.app, version: selectedVersion ?? engineVersion },
           permission,
           write,
           input.tool,
         );
+        const selection = confineAccounts(permitted, namedAccounts(permitted, input.input));
         const userAccounts = Object.values(selection.user ?? {}).flat();
         yield* authorizeTool(
           input.app,
@@ -995,6 +1026,7 @@ export function compositeBackend(
           if (write && context.mode === "ask") {
             yield* reviewWrite(target, input.input, options?.elicitation);
             const fresh = yield* permissionFor("callTool", input.app, input.tool, {
+              ...(requestedAccountId ? { requestedAccountId } : {}),
               version: selectedVersion,
               write,
             });
@@ -1003,11 +1035,14 @@ export function compositeBackend(
               (yield* engine.apps.get({ app: input.app, owner })).activeVersion !==
                 selectedVersion ||
               accountSelectionDigest(
-                yield* selectionFor(
-                  { app: input.app, version: selectedVersion },
-                  fresh,
-                  write,
-                  input.tool,
+                confineAccounts(
+                  yield* selectionFor(
+                    { app: input.app, version: selectedVersion },
+                    fresh,
+                    write,
+                    input.tool,
+                  ),
+                  userAccounts,
                 ),
               ) !== target.accountSelection
             )
@@ -1015,30 +1050,37 @@ export function compositeBackend(
             yield* authorizeTool(input.app, input.tool, selectedVersion, write, userAccounts);
           }
         } else if (write && context.mode === "ask") return yield* Effect.fail(forbidden());
-        return yield* engine.tools
-          .call(
+        const run = (kind = input.kind) =>
+          engine.tools.call(
             {
               ...input,
+              ...(kind ? { kind } : {}),
               ...(selectedVersion === null ? {} : { version: selectedVersion }),
               accounts: selection,
             },
             options,
-          )
-          .pipe(
-            Effect.map(wrapDirectResult),
-            // The tools of accounts that ask first are listed, and not there for a call without one.
-            Effect.catchTag("ToolNotFound", (error) =>
-              Effect.gen(function* () {
-                const asks = requestedAccountId ? [] : askingAccounts(permission, input.app, tool);
-                if (!asks.length) return yield* Effect.fail(error);
-                return yield* refused({
-                  code: "access_denied",
-                  message: "The plugin call did not run.",
-                  next: nameOneAccount(asks),
-                });
-              }),
-            ),
           );
+        return yield* run().pipe(
+          Effect.map(wrapDirectResult),
+          // A tool is listed as a write if it is one for any account. This one's may only read.
+          Effect.catchTag("ToolKindMismatch", (error) =>
+            write && error.actual === "query"
+              ? Effect.map(run("query"), wrapDirectResult)
+              : Effect.fail(error),
+          ),
+          // The tools of accounts that ask first are listed, and not there for a call without one.
+          Effect.catchTag("ToolNotFound", (error) =>
+            Effect.gen(function* () {
+              const asks = requestedAccountId ? [] : askingAccounts(permission, input.app, tool);
+              if (!asks.length) return yield* Effect.fail(error);
+              return yield* refused({
+                code: "access_denied",
+                message: "The plugin call did not run.",
+                next: nameOneAccount(asks),
+              });
+            }),
+          ),
+        );
       }),
     resumeInvocation: (pending, response, options) =>
       Effect.gen(function* () {
@@ -1058,12 +1100,15 @@ export function compositeBackend(
             new PluginServiceError("invalid", "The plugin changed after review"),
           );
         // Revalidate the reviewed account selection through the current product adapter too.
-        const current = yield* accounts.accounts(
-          pending.invocation.app,
-          pending.invocation.version,
-          permission.accountAccess?.[app],
-          pending.invocation.kind !== "query",
-          tool,
+        const current = confineAccounts(
+          yield* accounts.accounts(
+            pending.invocation.app,
+            pending.invocation.version,
+            permission.accountAccess?.[app],
+            pending.invocation.kind !== "query",
+            tool,
+          ),
+          Object.values(invocationAccounts(pending.invocation).user ?? {}).flat(),
         );
         if (JSON.stringify(current) !== JSON.stringify(invocationAccounts(pending.invocation)))
           return yield* Effect.fail(

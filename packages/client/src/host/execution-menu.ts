@@ -12,7 +12,7 @@ import type {
 import { accessModeConflict } from "./access-modes.js";
 import { engineAccessMode } from "./composer-execution.js";
 import { observedAccountConnection } from "./connection-usage.js";
-import { planLimits, type PlanLimit } from "./conversation-meter.js";
+import { planLimits, type PlanLimit } from "./plan-limits.js";
 import { usageLimitReached } from "./usage-notice.js";
 import type { ExecutionSelection } from "./execution-preferences.js";
 import {

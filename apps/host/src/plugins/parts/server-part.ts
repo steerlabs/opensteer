@@ -1601,7 +1601,9 @@ export class ServerPart {
         throw unknown("The computer did not confirm the plugin server started.");
     } catch (error) {
       if (error instanceof OperationOutcomeUnknown) {
-        await store.fenceAttempt(attempt, submitted ? "preserve" : "stop");
+        // Only a person's or an agent's own Start ends as stopped: they read why. The Home's own never
+        // takes back what they chose, and the next pass tries again.
+        await store.fenceAttempt(attempt, submitted || !input ? "preserve" : "stop");
         if (!submitted) await this.#confirmAttempt(attempt);
         throw error;
       }

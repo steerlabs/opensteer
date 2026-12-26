@@ -48,6 +48,7 @@ function sameTaskList(left: TaskList, right: TaskList): boolean {
     left === right ||
     (left.running === right.running &&
       left.hasMore === right.hasMore &&
+      sameRows(left.chats, right.chats) &&
       sameRows(left.open, right.open) &&
       sameRows(left.snoozed, right.snoozed) &&
       sameItems(left.pinned, right.pinned) &&
@@ -109,6 +110,7 @@ function sameTaskDirectory(left: TaskDirectory, right: TaskDirectory): boolean {
     a.doneTasks === b.doneTasks &&
     a.quietTasksAvailable === b.quietTasksAvailable &&
     a.taskMarksAvailable === b.taskMarksAvailable &&
+    a.chatTasksAvailable === b.chatTasksAvailable &&
     tasksArrangeable(a) === tasksArrangeable(b) &&
     a.taskGroupsAvailable === b.taskGroupsAvailable &&
     a.taskGroupPinsAvailable === b.taskGroupPinsAvailable &&
@@ -143,8 +145,9 @@ function taskDirectory(
 ): TaskDirectory {
   const list = taskList(snapshot, { openThreadId, previous });
   const rows = new Map<string, TaskRow>();
-  for (const row of [...list.open, ...list.snoozed, ...list.done]) rows.set(row.threadId, row);
-  const order = list.open.map((row) => row.threadId);
+  const open = [...list.chats, ...list.open];
+  for (const row of [...open, ...list.snoozed, ...list.done]) rows.set(row.threadId, row);
+  const order = open.map((row) => row.threadId);
   const asks = taskAttention(snapshot);
   const attentionByThread = new Map(asks.map((ask) => [ask.threadId, ask]));
   const attention = order.flatMap((threadId) => {
@@ -182,7 +185,9 @@ export function useTaskStanding(hostClient: HostClient, threadId: string): TaskS
       if (source === null || !sameTaskListSource(source, snapshot)) {
         source = snapshot;
         const list = taskList(snapshot);
-        rows = new Map([...list.open, ...list.done].map((row) => [row.threadId, row]));
+        rows = new Map(
+          [...list.chats, ...list.open, ...list.done].map((row) => [row.threadId, row]),
+        );
       }
       const row = rows.get(threadId);
       if (!row) return null;

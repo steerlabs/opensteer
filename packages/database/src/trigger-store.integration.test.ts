@@ -1,5 +1,4 @@
 import { scheduleRanLateAfterMs } from "./trigger-store.js";
-import { personTaskReader } from "./task-reader.js";
 import { personalFixtureOwner } from "./personal-run-fixture.test-support.js";
 import { withPersonalTransaction } from "./personal-transaction.js";
 import { installPersonalMutationHooks } from "./personal-mutation.js";
@@ -270,7 +269,7 @@ integration.sequential("Trigger failure auto-pause", () => {
       });
     }
     async function detail(triggerId: TriggerId, userId: ReturnType<typeof createId<"user">>) {
-      const value = await triggers.getForOwner(triggerId, userId, 25, personTaskReader);
+      const value = await triggers.getForOwner(triggerId, userId, 25);
       if (!value) throw new Error("Expected Trigger detail");
       return value;
     }
@@ -573,7 +572,6 @@ integration.sequential("Trigger failure auto-pause", () => {
       .execute();
     await create("Worker's", worker.id);
     const family = await triggers.listForOwner({
-      reader: personTaskReader,
       anchorThreadId: f.threadId,
       ownerId: f.userId,
     });
@@ -590,7 +588,6 @@ integration.sequential("Trigger failure auto-pause", () => {
     expect(
       (
         await triggers.listForOwner({
-          reader: personTaskReader,
           anchorThreadId: f.threadId,
           limit: 2,
           ownerId: f.userId,
@@ -1690,6 +1687,155 @@ integration.sequential("Trigger failure auto-pause", () => {
       }),
     ]);
   });
+  it("wakes a task that can't start once, however often its schedule came due meanwhile", async ({
+    storeFixture,
+  }) => {
+    const { createFixture, createScheduleTrigger, database, markRunning, store, triggers } =
+      storeFixture;
+    const fixture = await createFixture("waiting-schedule");
+    const { trigger } = await createScheduleTrigger(fixture, "waiting-schedule");
+    const wakes = async (text: string, by: "manual" | "schedule" = "schedule") => {
+      await database
+        .updateTable("triggers")
+        .set({ nextFireAt: new Date(Date.now() - 1_000) })
+        .where("id", "=", trigger.id)
+        .execute();
+      const occurrence =
+        by === "manual"
+          ? await triggers.enqueueManual({
+              actorThreadId: null,
+              ownerId: fixture.userId,
+              triggerId: trigger.id,
+            })
+          : (await triggers.claimDueSchedules(new Date())).occurrences[0]!;
+      await store.claimCommand(occurrence.commandId, "waiting-schedule");
+      const runner = { runnerBootId: "boot-waiting-schedule", runnerId: fixture.runnerId };
+      const { executionGeneration } = await triggers.startExecution({
+        commandId: occurrence.commandId,
+        ...runner,
+      });
+      const woken = await store.enqueueThreadInput({
+        content: [{ type: "text", text }],
+        idempotencyKey: `wake-${occurrence.id}`,
+        policy: "queue",
+        requestedBy: fixture.userId,
+        source: { kind: "trigger", occurrenceId: occurrence.id },
+        threadId: fixture.threadId,
+      });
+      await triggers.completeExecution({
+        executionGeneration,
+        output: {
+          completedAt: new Date().toISOString(),
+          error: null,
+          exitCode: 0,
+          occurrenceId: occurrence.id,
+          result: null,
+          status: "succeeded",
+          stderr: "",
+          stdout: "",
+        },
+        ...runner,
+      });
+      return woken;
+    };
+    const first = await wakes("Write the brief");
+    expect((await wakes("Write the brief")).message.id).toBe(first.message.id);
+    // What it found is news each time, and a person who starts it by hand means it.
+    const found = await wakes("Two new letters");
+    const byHand = await wakes("Write the brief", "manual");
+    const waiting = () =>
+      database
+        .selectFrom("threadInputs")
+        .select("messageId")
+        .where("threadId", "=", fixture.threadId)
+        .where("state", "=", "pending")
+        .orderBy("queueRank")
+        .execute();
+    expect(await waiting()).toEqual(
+      [first, found, byHand].map(({ message }) => ({ messageId: message.id })),
+    );
+    // Once it went out, the next time it comes due is a wake of its own.
+    await markRunning(fixture, first.run!.id);
+    await database
+      .updateTable("threadInputs")
+      .set({ state: "claimed", runId: first.run!.id })
+      .where("messageId", "=", first.message.id)
+      .execute();
+    await database
+      .updateTable("threadInputs")
+      .set({ state: "cancelled", cancelReason: "withdrawn" })
+      .where("messageId", "=", byHand.message.id)
+      .execute();
+    const next = await wakes("Write the brief");
+    expect([first.message.id, byHand.message.id]).not.toContain(next.message.id);
+  });
+  it("gives a wake whose answer was lost its own message once the one it was answered with went out", async ({
+    storeFixture,
+  }) => {
+    const { createFixture, createScheduleTrigger, database, markRunning, store, triggers } =
+      storeFixture;
+    const fixture = await createFixture("lost-answer");
+    const { trigger } = await createScheduleTrigger(fixture, "lost-answer");
+    const runner = { runnerBootId: "boot-lost-answer", runnerId: fixture.runnerId };
+    const fires = async () => {
+      await database
+        .updateTable("triggers")
+        .set({ nextFireAt: new Date(Date.now() - 1_000) })
+        .where("id", "=", trigger.id)
+        .execute();
+      const { id, commandId } = (await triggers.claimDueSchedules(new Date())).occurrences[0]!;
+      await store.claimCommand(commandId, "lost-answer");
+      const { executionGeneration } = await triggers.startExecution({ commandId, ...runner });
+      const send = () =>
+        store.enqueueThreadInput({
+          content: [{ type: "text", text: "Write the brief" }],
+          idempotencyKey: `wake-${id}`,
+          policy: "queue",
+          requestedBy: fixture.userId,
+          source: { kind: "trigger", occurrenceId: id },
+          threadId: fixture.threadId,
+        });
+      const ends = () =>
+        triggers.completeExecution({
+          executionGeneration,
+          output: {
+            completedAt: new Date().toISOString(),
+            error: null,
+            exitCode: 0,
+            occurrenceId: id,
+            result: null,
+            status: "succeeded",
+            stderr: "",
+            stdout: "",
+          },
+          ...runner,
+        });
+      return { ends, send };
+    };
+    const first = await fires();
+    const one = await first.send();
+    await first.ends();
+    const second = await fires();
+    expect((await second.send()).message.id).toBe(one.message.id);
+    await markRunning(fixture, one.run!.id);
+    await database
+      .updateTable("threadInputs")
+      .set({ state: "claimed", runId: one.run!.id })
+      .where("messageId", "=", one.message.id)
+      .execute();
+    // As if it came due only now: one message of its own, however often it asks.
+    const own = await second.send();
+    expect(own.message.id).not.toBe(one.message.id);
+    expect((await second.send()).message.id).toBe(own.message.id);
+    expect(
+      await database
+        .selectFrom("threadInputs")
+        .select("messageId")
+        .where("threadId", "=", fixture.threadId)
+        .where("state", "=", "pending")
+        .execute(),
+    ).toEqual([{ messageId: own.message.id }]);
+  });
   it("associates a Trigger message that steers a Run from another causal chain", async ({
     storeFixture,
   }) => {
@@ -2655,9 +2801,7 @@ integration.sequential("Trigger failure auto-pause", () => {
       expect(row.result).toBeNull();
       expect(row.webhookBody).toBeNull();
     }
-    const retainedDetail = await triggers.getForOwner(hook.trigger.id, fixture.userId, 100, {
-      kind: "person",
-    });
+    const retainedDetail = await triggers.getForOwner(hook.trigger.id, fixture.userId, 100);
     expect(retainedDetail?.occurrences).toHaveLength(100);
     for (const occ of retainedDetail!.occurrences) {
       expect(occ.outputPrunedAt).toBeNull();
@@ -2670,9 +2814,7 @@ integration.sequential("Trigger failure auto-pause", () => {
         retained.map(({ id }) => id),
       )
       .execute();
-    const prunedDetail = await triggers.getForOwner(hook.trigger.id, fixture.userId, 100, {
-      kind: "person",
-    });
+    const prunedDetail = await triggers.getForOwner(hook.trigger.id, fixture.userId, 100);
     expect(prunedDetail?.occurrences).toHaveLength(4);
     for (const occ of prunedDetail!.occurrences) {
       expect(occ.status).toBe("succeeded");
@@ -3371,18 +3513,12 @@ integration.sequential("Trigger failure auto-pause", () => {
 
     const listed = await triggers.listForOwner({
       ownerId: fixture.userId,
-      reader: personTaskReader,
     });
     const summary = listed.find((item) => item.id === created.trigger.id);
     expect(summary?.watch?.observed).toBe("running");
     expect(summary?.watch?.contactLostAt).toEqual(expect.any(String));
 
-    const detail = await triggers.getForOwner(
-      created.trigger.id,
-      fixture.userId,
-      5,
-      personTaskReader,
-    );
+    const detail = await triggers.getForOwner(created.trigger.id, fixture.userId, 5);
     expect(detail?.activation?.contactLostAt).toEqual(expect.any(String));
 
     // Reconnecting on the same boot clears contactLostAt so it returns to healthy Watching.
@@ -3394,12 +3530,7 @@ integration.sequential("Trigger failure auto-pause", () => {
       runnerConnectionGeneration: 2,
       runnerId: fixture.runnerId,
     });
-    const afterReconnect = await triggers.getForOwner(
-      created.trigger.id,
-      fixture.userId,
-      5,
-      personTaskReader,
-    );
+    const afterReconnect = await triggers.getForOwner(created.trigger.id, fixture.userId, 5);
     expect(afterReconnect?.activation?.contactLostAt).toBeNull();
   });
 
@@ -3492,18 +3623,12 @@ integration.sequential("Trigger failure auto-pause", () => {
       .where("id", "=", occurrence.id)
       .executeTakeFirstOrThrow();
     expect(row).toEqual({ status: "pending", executionGeneration: 0 });
-    const detail = await triggers.getForOwner(
-      created.trigger.id,
-      fixture.userId,
-      5,
-      personTaskReader,
-    );
+    const detail = await triggers.getForOwner(created.trigger.id, fixture.userId, 5);
     expect(detail?.trigger.waitingReason).toBe(
       "Waiting until Opensteer confirms its task stopped on that device.",
     );
     const listed = await triggers.listForOwner({
       ownerId: fixture.userId,
-      reader: personTaskReader,
     });
     expect(listed.find((item) => item.id === created.trigger.id)?.waitingReason).toBe(
       "Waiting until Opensteer confirms its task stopped on that device.",
@@ -3619,12 +3744,7 @@ integration.sequential("Trigger failure auto-pause", () => {
     expect(reactions).toContain("watchesChanged");
 
     // Waiting sentence clears.
-    const detailAfter = await triggers.getForOwner(
-      webhook.trigger.id,
-      fixture.userId,
-      5,
-      personTaskReader,
-    );
+    const detailAfter = await triggers.getForOwner(webhook.trigger.id, fixture.userId, 5);
     expect(detailAfter?.trigger.waitingReason).toBeNull();
 
     // Second firing is still blocked behind first (FIFO order kept).
