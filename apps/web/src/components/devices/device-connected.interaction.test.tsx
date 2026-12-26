@@ -90,7 +90,7 @@ it("waits while Add a device is open, which says a phone joined itself", async (
     (entry) => entry.textContent?.trim() === "Cancel",
   )!;
   await click(cancel);
-  await vi.waitFor(() => {
-    expect(notice()?.textContent ?? "").toContain(`${other.name} joined`);
-  });
+  // Devices lists it, so nothing lies over the page to say it again.
+  await vi.waitFor(() => expect(client.getSnapshot().deviceConnectedNotices).toEqual([]));
+  expect(notice()).toBeNull();
 });

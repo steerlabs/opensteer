@@ -45,6 +45,7 @@ import { ChangeMainComputer } from "./change-main-computer.js";
 import { selectMachinesLoaded } from "./device-page-model.js";
 import { mainComputerRows } from "./main-computer-model.js";
 import {
+  besideSwitch,
   mainComputerChangeCommand,
   mainComputerStopCommand,
   mainComputerWords,
@@ -325,7 +326,7 @@ export function DevicesSettingsController(): ReactNode {
             onResume: (id) => void resumeRestore.run(id),
           }),
         }
-      : section,
+      : { ...section, rows: besideSwitch(mainComputer, section.rows, (row) => row.label) },
   );
   return (
     <>

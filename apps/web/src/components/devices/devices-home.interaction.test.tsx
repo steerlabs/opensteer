@@ -394,6 +394,8 @@ describe("Devices: the main computer card", () => {
         expect(switchRow(container)?.textContent).toBe(`Alex's MacBook Pro${words}Stop`),
       );
       expect(button("Change…")).toBeUndefined();
+      // One computer, one row.
+      expect(container.textContent!.split("Alex's MacBook Pro")).toHaveLength(rests ? 3 : 2);
       expect(container.querySelector(".composer-notice")?.textContent).toBe(
         rests ? "Switching to Alex's MacBook Pro.Your agents go on in a moment." : undefined,
       );
