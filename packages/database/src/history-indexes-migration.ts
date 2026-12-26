@@ -21,7 +21,7 @@ export async function applyHistoryIndexes(database: Kysely<unknown>): Promise<vo
   `.execute(database);
 }
 
-export const retainedHistoryIndexesMigrationName = "0271_retained_history_indexes";
+export const retainedHistoryIndexesMigrationName = "0270_retained_history_indexes";
 
 /**
  * The ordered task index from 0264 covers every visible root item, including the same
