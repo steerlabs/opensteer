@@ -102,7 +102,7 @@ export class KeptUnits {
         ],
       });
     }
-    for (const report of this.#note.owed) this.#background.tell({ ...report, wakes: false });
+    for (const report of this.#note.owed) this.#background.tell({ ...report, wakes: false }, true);
     if (!this.#due) this.#wait();
   }
 

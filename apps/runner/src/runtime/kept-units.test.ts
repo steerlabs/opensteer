@@ -54,13 +54,16 @@ it("tells each task what a restart of the computer ended, until the Home has it"
   const restarted = runner("two", { units: [] });
   await restarted.kept.close();
   expect(restarted.tell).toHaveBeenCalledTimes(2);
-  expect(restarted.tell).toHaveBeenCalledWith({
-    reportId: expect.any(String),
-    runId: run,
-    threadId: first,
-    text: "This computer was started again. No longer running:\n- build.service\n- sync.service",
-    wakes: false,
-  });
+  expect(restarted.tell).toHaveBeenCalledWith(
+    {
+      reportId: expect.any(String),
+      runId: run,
+      threadId: first,
+      text: "This computer was started again. No longer running:\n- build.service\n- sync.service",
+      wakes: false,
+    },
+    true,
+  );
 
   // Not acknowledged, both are told again. Then one is.
   const again = runner("two", { units: [] });

@@ -138,6 +138,19 @@ it("lists what the agent detached, stays for none of it, and tells the task when
   tracker.close();
 });
 
+it("lets this Runner restart while only news that is on disk waits for the Home", async () => {
+  const { tracker, publish, binding } = setup();
+  publish({ type: "ended", id: "one", outcome: "completed" });
+  await vi.advanceTimersByTimeAsync(0);
+  const report = { ...binding, text: "gone", wakes: false };
+  tracker.tell({ ...report, reportId: "kept" }, true);
+  tracker.tell({ ...report, reportId: "only here" });
+  expect(tracker.canRestart()).toBe(false);
+  tracker.acknowledge("only here");
+  expect(tracker.canRestart()).toBe(true);
+  tracker.close();
+});
+
 it("continues the Run that started the work while another Run has the session", () => {
   const { tracker, reports, binding } = setup();
   const publish = tracker.bind("scope", { ...binding, runId: createId("run") }, String);

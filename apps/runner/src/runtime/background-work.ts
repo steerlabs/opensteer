@@ -51,6 +51,8 @@ export class BackgroundWork {
   readonly #sessions = new Map<string, Session>();
   readonly #latest = new Map<ThreadId, Snapshot>();
   readonly #reports = new Map<string, Report>();
+  /** Those a later Runner tells again by itself. */
+  readonly #onDisk = new Set<string>();
   readonly #send: (report: Snapshot | Report) => Promise<void> | undefined;
   #sequence = 0;
   #retry: NodeJS.Timeout | undefined;
@@ -136,8 +138,9 @@ export class BackgroundWork {
     this.#deliver(snapshot);
   }
 
-  /** Tells a task something of its work, until the Home has it. */
-  tell(report: Omit<Report, "type">) {
+  /** Tells a task something of its work, until the Home has it. With `onDisk` a restart may come. */
+  tell(report: Omit<Report, "type">, onDisk = false) {
+    if (onDisk) this.#onDisk.add(report.reportId);
     const owed: Report = { ...report, type: "runner.background-report" };
     this.#reports.set(owed.reportId, owed);
     this.#deliver(owed);
@@ -244,7 +247,7 @@ export class BackgroundWork {
     for (const session of this.#sessions.values()) if (holds(session)) return false;
     // Only what an agent detached is still listed then. It ends with this process, and is told so.
     const told = [...this.#latest.values()].every(({ items }) => items.length > 0);
-    return told && this.#reports.size === 0;
+    return told && [...this.#reports.keys()].every((id) => this.#onDisk.has(id));
   }
 
   /** Quiet work keeps its engine, but may let the computer sleep. */
@@ -263,6 +266,7 @@ export class BackgroundWork {
 
   acknowledge(id: string) {
     this.#reports.delete(id);
+    this.#onDisk.delete(id);
     if (this.#reports.size) return;
     clearInterval(this.#retry);
     this.#retry = undefined;
