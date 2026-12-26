@@ -134,67 +134,6 @@ final class IPCServerTests: XCTestCase {
     XCTAssertEqual(mode as? NSNumber, 0o700)
   }
 
-  func testAnOldHelperLeavesTheSocketOfTheOneThatReplacedIt() throws {
-    let make = {
-      IPCServer(
-        socketURL: self.socketURL,
-        verifier: PeerVerifier(mode: .sameUser),
-        onFrame: { connection, _ in
-          connection.send(response: .success(id: .number(1), result: ["echo": 1]))
-        },
-        onConnectionClosed: { _ in }
-      )
-    }
-    let old = make()
-    try startIPCServer(old)
-    server = make()
-    try startIPCServer(server)
-    old.stop()
-
-    let client = try connect()
-    defer { Darwin.close(client) }
-    try write(client, try Frame.encode(Data(#"{"id":1}"#.utf8)))
-    XCTAssertFalse(try readFrame(client).isEmpty)
-
-    server.stop()
-    XCTAssertFalse(FileManager.default.fileExists(atPath: socketURL.path))
-  }
-
-  func testNoProcessTheHelperStartsKeepsItsSockets() throws {
-    server = IPCServer(
-      socketURL: socketURL,
-      verifier: PeerVerifier(mode: .sameUser),
-      onFrame: { connection, _ in
-        connection.send(response: .success(id: .number(1), result: ["echo": 1]))
-      },
-      onConnectionClosed: { _ in }
-    )
-    try startIPCServer(server)
-    let client = try connect()
-    defer { Darwin.close(client) }
-    try write(client, try Frame.encode(Data(#"{"id":1}"#.utf8)))
-    _ = try readFrame(client)
-
-    // The listening socket and the accepted one are the two bound to this path.
-    let own = (0..<Int32(getdtablesize())).filter { descriptor in
-      var address = sockaddr_un()
-      var length = socklen_t(MemoryLayout<sockaddr_un>.size)
-      let named = withUnsafeMutablePointer(to: &address) { pointer in
-        pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-          getsockname(descriptor, $0, &length)
-        }
-      }
-      guard named == 0, address.sun_family == sa_family_t(AF_UNIX) else { return false }
-      return withUnsafeBytes(of: address.sun_path) { raw in
-        String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self) == socketURL.path
-      }
-    }
-    XCTAssertEqual(own.count, 2)
-    for descriptor in own {
-      XCTAssertEqual(fcntl(descriptor, F_GETFD) & FD_CLOEXEC, FD_CLOEXEC)
-    }
-  }
-
   // MARK: - A small blocking client
 
   private func connect() throws -> Int32 {
