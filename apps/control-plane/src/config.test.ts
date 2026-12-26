@@ -364,6 +364,9 @@ it("loads optional managed Home settings from the Account runtime directory", ()
       });
     expect(loadControlPlaneConfig(environment).browserApps).toBeUndefined();
     expect(withApps([app]).browserApps).toEqual([app]);
+    expect(withApps([{ ...app, loopback: true }]).browserApps).toEqual([
+      { ...app, loopback: true },
+    ]);
     expect(withApps([{ ...app, ended: true }]).browserApps).toEqual([{ ...app, ended: true }]);
     // The Account does not start. It never goes on without the apps.
     for (const wrong of [
@@ -371,6 +374,7 @@ it("loads optional managed Home settings from the Account runtime directory", ()
       "",
       "null",
       [{ ...app, ended: false }],
+      [{ ...app, loopback: "http://127.0.0.1" }],
       [],
       [{ ...app, redirectUri: "https://example.com/callback" }],
       [{ ...app, scopes: ["deployments:write"] }],
