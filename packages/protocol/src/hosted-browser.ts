@@ -180,6 +180,7 @@ export const HostedBrowserEventSchema = z.union([
       id,
       name: z.string(),
       state: z.enum(["begun", "coming", "done", "failed"]),
+      missing: z.literal(true).optional(),
       received: z.number(),
       total: z.number(),
     }),

@@ -12,9 +12,12 @@ interface Transfer {
   next: number;
   bytes: number;
   ready: boolean;
+  sharing?: boolean;
+  shareFailed?: boolean;
   timer?: ReturnType<typeof setTimeout>;
 }
-const interrupted = "Download interrupted. Keep this page open and try again.";
+const interrupted = "The download was interrupted.";
+const resuming = "Resuming download… Keeping this page open helps it finish faster.";
 const limit = 512 * 1024 * 1024;
 
 function remove(dir: Directory) {
@@ -44,7 +47,12 @@ export class HostedDownloads {
     this.changed = changed;
   }
   get ready() {
-    for (const [id, file] of this.files) if (file.ready) return { id, name: filename(file.name) };
+    for (const [id, file] of this.files)
+      if (file.ready && !file.sharing)
+        return {
+          id,
+          name: file.shareFailed ? "Couldn’t share " + filename(file.name) : filename(file.name),
+        };
     return null;
   }
   private discard(id: string) {
@@ -52,7 +60,7 @@ export class HostedDownloads {
     if (!file) return;
     clearTimeout(file.timer);
     this.files.delete(id);
-    remove(file.dir);
+    if (!file.sharing) remove(file.dir);
   }
   dismiss(id?: string) {
     if (id) this.discard(id);
@@ -61,17 +69,22 @@ export class HostedDownloads {
   }
   async share(id: string) {
     const file = this.files.get(id);
-    if (!file?.ready) return;
+    if (!file?.ready || file.sharing) return;
     // A share sheet may background or unmount this page while it reads the file.
-    this.files.delete(id);
+    file.sharing = true;
     this.changed();
     try {
       await shareAsync(file.file.uri);
     } catch {
-      this.fail(id, "Couldn’t share this file. Try downloading it again.");
-    } finally {
-      remove(file.dir);
+      if (this.files.get(id) === file) {
+        file.sharing = false;
+        file.shareFailed = true;
+        this.changed();
+        return;
+      }
     }
+    if (this.files.get(id) === file) this.files.delete(id);
+    remove(file.dir);
   }
   clear() {
     for (const id of this.files.keys()) this.discard(id);
@@ -81,12 +94,17 @@ export class HostedDownloads {
   }
   interrupt(pending?: string) {
     if (pending && pending !== this.stopped && !this.files.has(pending))
-      this.fail(pending, interrupted);
-    for (const [id, file] of this.files) if (!file.ready) this.fail(id, interrupted);
+      this.fail(pending, resuming);
+    for (const [id, file] of this.files) if (!file.ready) this.fail(id, resuming);
   }
-  failed(id: string) {
+  failed(id: string, missing = false) {
     const file = this.files.get(id);
-    if (file && !file.ready) this.fail(id, interrupted);
+    if (missing && !file?.ready) {
+      this.fail(id, "This file is no longer available in the cloud browser.");
+      return;
+    }
+    if ((file && !file.ready) || (this.stopped === id && this.error === resuming))
+      this.fail(id, "The cloud browser couldn’t deliver this file.");
   }
   private fail(id: string, message: string) {
     this.discard(id);
@@ -98,7 +116,13 @@ export class HostedDownloads {
   write(piece: Piece): boolean {
     const { id, i, name, data, size, last } = piece;
     let entry = this.files.get(id);
-    if (entry?.ready || (!entry && i !== 0)) return false;
+    if (entry?.ready) return entry.name === name && entry.size === size;
+    if (!entry && i !== 0) return false;
+    // A show or a replacement socket can restart before the local timer fires.
+    if (entry && i === 0) {
+      this.discard(id);
+      entry = undefined;
+    }
     if (size > limit) return this.fail(id, "This file is larger than the 512 MB limit.");
     if (!entry) {
       if (this.files.size >= 3) return this.fail(id, "Finish another download first.");
@@ -144,7 +168,7 @@ export class HostedDownloads {
     if (last) {
       entry.ready = true;
       this.changed();
-    } else entry.timer = setTimeout(() => this.fail(id, interrupted), 30000);
+    } else entry.timer = setTimeout(() => this.fail(id, resuming), 30000);
     return true;
   }
 }

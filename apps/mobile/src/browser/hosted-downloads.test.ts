@@ -122,10 +122,41 @@ it("rejects oversize files, storage failures and stalls, and accepts an empty fi
   disk.full = false;
   downloads.write(start);
   vi.advanceTimersByTime(30001);
-  expect(downloads.error).toContain("interrupted");
+  expect(downloads.error).toContain("Resuming download");
   expect(downloads.write(end)).toBe(false);
   expect(disk.remove).toHaveBeenCalledTimes(2);
   expect(downloads.write({ ...start, size: 0, last: true, data: "" })).toBe(true);
   downloads.clear();
   expect(disk.remove).toHaveBeenCalledTimes(3);
+});
+
+it("restarts at zero if the guest returns before the local timer, never appending to old bytes", () => {
+  const downloads = new HostedDownloads(() => {});
+  downloads.write(start);
+  expect(downloads.write(start)).toBe(true);
+  expect(downloads.write(end)).toBe(true);
+  expect(downloads.ready?.name).toBe("file.pdf");
+  expect(disk.remove).toHaveBeenCalledOnce();
+  downloads.clear();
+});
+
+it("keeps a finished copy when the share sheet fails and lets the person share again", async () => {
+  const downloads = new HostedDownloads(() => {});
+  downloads.write(start);
+  downloads.write(end);
+  disk.share.mockRejectedValueOnce(new Error("busy"));
+  await downloads.share(start.id);
+  expect(downloads.ready?.name).toBe("Couldn’t share file.pdf");
+  expect(disk.remove).not.toHaveBeenCalled();
+  await downloads.share(start.id);
+  expect(disk.remove).toHaveBeenCalledOnce();
+});
+
+it("reports a missing cloud file only on explicit notice from the guest", () => {
+  const downloads = new HostedDownloads(() => {});
+  downloads.write(start);
+  downloads.interrupt();
+  expect(downloads.error).toContain("Resuming download");
+  downloads.failed(start.id, true);
+  expect(downloads.error).toContain("no longer available");
 });

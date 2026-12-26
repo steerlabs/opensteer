@@ -228,7 +228,7 @@ it("uses the top-level native carrier once, checks the sender and hides a backgr
     await draw();
     message(current, started);
     expect(native.remove).toHaveBeenCalledTimes(2);
-    expect(container.textContent).toContain("Download interrupted");
+    expect(container.textContent).toContain("Resuming download");
     expect(container.textContent).not.toContain("Downloading");
     message(current, { ...piece, id: "id2", i: 1, data: "ISE=", last: true });
     expect(container.textContent).not.toContain("Share");
@@ -242,8 +242,14 @@ it("uses the top-level native carrier once, checks the sender and hides a backgr
     message(current, ready);
     message(current, { t: "connected", v: 1, caps: { files: true, downloadChunks: true } });
     message(current, { t: "tabs", active: "one", tabs });
-    expect(container.textContent).toContain("Download interrupted");
+    expect(container.textContent).toContain("Resuming download");
     expect(browser.getSnapshot().download).toBeUndefined();
+    message(current, { ...piece, id: "id2" });
+    expect(container.textContent).not.toContain("Resuming download");
+    message(current, { ...piece, id: "id2", i: 1, last: true, data: "ISE=" });
+    expect(container.textContent).toContain("guide.pdf");
+    expect(container.textContent).toContain("Share");
+    expect(native.write).toHaveBeenCalledTimes(5);
     await act(async () => browser.signOut());
     expect(native.deactivate).toHaveBeenLastCalledWith(next);
     expect(native.injectJavaScript).toHaveBeenLastCalledWith(
