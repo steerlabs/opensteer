@@ -15,9 +15,22 @@ ours to pass on.
 A failed image build or push never holds the apps back. After a failed build, `release.json` has no
 `home`. After a failed push it names images nobody can fetch. Run the failed `home-publish` job again
 within 14 days, while no other release waits, because the rerun would take its place in the queue. Or leave it
-and use the next Insider. No release reaches Cloud Computers by itself: an operator selects one in Account's
-`OPENSTEER_CLOUD_COMPUTER_RELEASE_JSON`, and nothing there checks that its images exist. Fetch each one by digest without a
-login first.
+and use the next Insider.
+
+**How a release reaches Cloud Computers.** Every five minutes Account looks for a newer Insider and names it as the
+one every Cloud Computer is given; each Home takes it within the hour. It does so only when all of this holds:
+
+- `release.json.sigstore.json` proves that `release.yml` on `main` drafted this very `release.json`. The job `sign`
+  makes it, and nothing else runs there. When that fails, or when an earlier run made the draft and did not sign it,
+  the apps go out all the same with a warning in the run, and Cloud Computers wait for the next Insider.
+- Account's own restore was read up to this Home: `home.restore` in `release.json` names its newest migration and its
+  PostgreSQL, and `OPENSTEER_CLOUD_COMPUTER_RESTORE_READ_JSON` says how far somebody read. Without that setting Account
+  follows nothing and gives out `OPENSTEER_CLOUD_COMPUTER_RELEASE_JSON`.
+- Its images can be fetched without a login.
+
+`cloud-computer-operator-main.js home-releases` shows what is given out and why a release is not.
+`home-release-hold <x.y.z> <reason>` stops a bad one for every Home that does not run it yet. Nothing ever goes back
+by itself.
 
 ## Keeping devices in sync
 

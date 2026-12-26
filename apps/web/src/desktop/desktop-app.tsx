@@ -38,6 +38,7 @@ import { observeLocalExecutionStatus } from "./local-execution-status.js";
 import { DesktopPlacesProvider, type DesktopPlaces } from "./places-context.js";
 import { ComputerFactsStore, readComputerFacts } from "./computer-facts.js";
 import { placeCount, thisComputerLabel } from "./places.js";
+import { followSwitchToAMac } from "./switch-to-a-mac.js";
 import { pendingSetupStep } from "../components/first-run/setup-memory.js";
 import {
   AddThisMacScreen,
@@ -500,6 +501,11 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       ? cloudHomeId
       : null,
     Boolean(snapshot?.directoryFailure),
+  );
+  useEffect(
+    () =>
+      hostClient ? followSwitchToAMac(hostClient, () => bridge.refreshDirectory()) : undefined,
+    [bridge, hostClient],
   );
   // Every place this window has been in, so the chooser never reopens one by itself.
   const visited = useRef(new Set<string>());

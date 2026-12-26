@@ -1,5 +1,12 @@
 import { CloudBrowsers, browserErased, issueCloudBrowser } from "./cloud-browser.js";
 import { FleetEgress } from "./fleet-egress.js";
+import {
+  currentHomeRelease,
+  endHomeReleaseHold,
+  holdHomeRelease,
+  listHomeReleases,
+  type HomeRelease,
+} from "./home-releases.js";
 import { givenBilling, givenSubscription, isGiven } from "./given.js";
 import { CloudComputerInvitations } from "./invitations.js";
 import { provenDeployment } from "./proven-opensteer.js";
@@ -860,12 +867,17 @@ export class CloudComputerStore {
           else await defer();
           return;
         }
+        const release = await currentHomeRelease(tx, this.#options.config.release);
         await tx
           .updateTable("cloudComputers")
           .where("id", "=", existing.id)
           .set({
             ...(returning
-              ? { ...this.#nextGeneration(existing, now), backupKeyVersion: null, leftAt: null }
+              ? {
+                  ...this.#nextGeneration(existing, now, release),
+                  backupKeyVersion: null,
+                  leftAt: null,
+                }
               : {}),
             ...(!existing.deploymentId && !existing.adoptDeploymentId && owned
               ? { adoptDeploymentId: owned.id }
@@ -1012,7 +1024,7 @@ export class CloudComputerStore {
         hostname: `${paid.id.replace("_", "-")}.${config.domain}`,
         region: config.region,
         serverType: config.serverType,
-        release: JSON.stringify(config.release),
+        release: JSON.stringify(await currentHomeRelease(tx, config.release)),
         setupCodeDigest: digestSecret(setupCode),
         sealedSetupCode: cipher.seal(paid.id, 1, setupCode),
         bootstrapDigest: null,
@@ -1125,12 +1137,15 @@ export class CloudComputerStore {
         });
         return { id, given: true };
       }
+      const release = await currentHomeRelease(tx, config.release);
       await tx
         .updateTable("cloudComputers")
         .where("id", "=", existing.id)
         .set({
           ...billing,
-          ...(existing.leftAt ? { ...this.#nextGeneration(existing, now), leftAt: null } : {}),
+          ...(existing.leftAt
+            ? { ...this.#nextGeneration(existing, now, release), leftAt: null }
+            : {}),
           ...(adopts && !existing.adoptDeploymentId ? { adoptDeploymentId: adopts } : {}),
           billingStatus: "active",
           billingLapsedAt: null,
@@ -2659,11 +2674,31 @@ export class CloudComputerStore {
     return appsDomain ? `${row.id.replace("_", "-")}.${appsDomain}` : null;
   }
 
+  /** For the operator: the releases this Account looked at, and the one every computer is given. */
+  async operatorHomeReleases() {
+    const { version } = await currentHomeRelease(this.#db, this.#options.config.release);
+    return { given: version, releases: await listHomeReleases(this.#db) };
+  }
+
+  /** Stops a release for every Home that does not run it yet. */
+  async holdHomeRelease(version: string, why: string) {
+    await holdHomeRelease(this.#db, version, why, this.#now());
+    return this.operatorHomeReleases();
+  }
+
+  async endHomeReleaseHold(version: string) {
+    await endHomeReleaseHold(this.#db, version);
+    return this.operatorHomeReleases();
+  }
+
   /** The feed this account gives now, to a booted Home that proves its credentials. */
   async releaseFeedForHome(id: CloudComputerId, authorization: string | undefined) {
     return this.#db.transaction().execute(async (tx) => {
       const row = await this.#requireBootedHome(tx, id, authorization, "share");
-      const { images, installerSha256, installerUrl, version } = this.#options.config.release;
+      const { images, installerSha256, installerUrl, version } = await currentHomeRelease(
+        tx,
+        this.#options.config.release,
+      );
       return {
         release: { version, images },
         ...this.#portal(),
@@ -3035,7 +3070,7 @@ export class CloudComputerStore {
           .set({
             ...clearBootToken,
             generation,
-            release: JSON.stringify(this.#options.config.release),
+            release: JSON.stringify(await currentHomeRelease(tx, this.#options.config.release)),
             generationReady: false,
             adoptDeploymentId: existingOther.id,
             deploymentId: null,
@@ -3688,7 +3723,11 @@ export class CloudComputerStore {
         if (row.state !== "active")
           throw new ControlPlaneError("conflict", "Resume the Cloud Computer before rebuilding");
         const credentialsIssued = Boolean(row.sealedHostCredential);
-        changes = this.#nextGeneration(row, now);
+        changes = this.#nextGeneration(
+          row,
+          now,
+          await currentHomeRelease(tx, this.#options.config.release),
+        );
         if (!row.adoptDeploymentId) {
           // A fresh Home that never became ready is forgotten. The next one's claim retires its
           // browser (`cloud_browser_retire`).
@@ -3771,7 +3810,7 @@ export class CloudComputerStore {
   }
 
   /** A new Home for this computer, with nothing of the last one's: machine, identity or secrets. */
-  #nextGeneration(row: Computer, now: Date): Updateable<CloudComputerTable> {
+  #nextGeneration(row: Computer, now: Date, release: HomeRelease): Updateable<CloudComputerTable> {
     const generation = row.generation + 1;
     const setupCode = newSecret();
     return {
@@ -3779,7 +3818,7 @@ export class CloudComputerStore {
       generation,
       // What is given out now, not what its first Home was made with: Opensteer has been updated
       // since, and an older Home refuses a newer one's data.
-      release: JSON.stringify(this.#options.config.release),
+      release: JSON.stringify(release),
       generationReady: false,
       bootCompletedAt: null,
       completedBootDigest: null,

@@ -1,3 +1,4 @@
+import * as stoppedDirectory from "./copy-stopped-directory.js";
 import { DesktopBrowserProfileErasure } from "./browser-profile-erasure.js";
 import { DesktopHostApiError } from "../connections/desktop-host-api.js";
 import { desktopDeploymentPaths } from "../app/application-paths.js";
@@ -1439,6 +1440,86 @@ describe("LocalRunnerService", () => {
       running.children.forEach((child) => child.kill());
       await stopped;
       running.service.dispose();
+    }
+  });
+
+  it("keeps a new session opened during the copy of the former main computer", async () => {
+    const directory = await temporaryDirectory();
+    const config = await configuration(directory);
+    const targets = mutableTargetAuthority();
+    const { deploymentId } = targets.add("https://moved.opensteer.test");
+    const source = path.join(directory, "moved", "runner");
+    await mkdir(source, { recursive: true });
+    writeTestIdentity(source, true);
+    const input = { deploymentId, identityDirectory: source, runnerName: "Mac" };
+    let session: string | null = "former";
+    const clearDeploymentSession = vi.fn(async () => {
+      session = null;
+    });
+    const copy = stoppedDirectory.copyStoppedDirectory;
+    const allowStartup = vi.fn(() => {
+      expect(session).toBeNull();
+    });
+    const copying = vi
+      .spyOn(stoppedDirectory, "copyStoppedDirectory")
+      .mockImplementation(async (...args) => {
+        expect(allowStartup).toHaveBeenCalledOnce();
+        expect(session).toBeNull();
+        session = "new";
+        await copy(...args);
+      });
+    const running = fixture(config, targets, undefined, undefined, { clearDeploymentSession });
+    try {
+      await running.service.continueAsDevice({ ...input, onSessionCleared: allowStartup });
+      expect(session).toBe("new");
+      await running.service.continueAsDevice(input);
+      expect(clearDeploymentSession).toHaveBeenCalledExactlyOnceWith(deploymentId);
+      expect(session).toBe("new");
+    } finally {
+      copying.mockRestore();
+      const stopped = running.service.shutdown();
+      running.children.forEach((child) => child.kill());
+      await stopped;
+      running.service.dispose();
+    }
+  });
+
+  it("recovers the same identity after a quit between clearing the old session and publishing the copy", async () => {
+    const directory = await temporaryDirectory();
+    const config = await configuration(directory);
+    const targets = mutableTargetAuthority();
+    const { deploymentId } = targets.add("https://moved.opensteer.test");
+    const source = path.join(directory, "moved", "runner");
+    const live = path.join(config.localExecution.dataDirectory, "deployments", deploymentId);
+    await mkdir(source, { recursive: true });
+    writeTestIdentity(source, true);
+    const former = readTestIdentity(source)!;
+    const input = { deploymentId, identityDirectory: source, runnerName: "Mac" };
+    const clearDeploymentSession = vi.fn(async () => undefined);
+    const first = fixture(config, targets, undefined, undefined, { clearDeploymentSession });
+    const copying = vi
+      .spyOn(stoppedDirectory, "copyStoppedDirectory")
+      .mockRejectedValueOnce(new Error("quit"));
+    try {
+      await expect(first.service.continueAsDevice(input)).rejects.toThrow("quit");
+      expect(clearDeploymentSession).toHaveBeenCalledExactlyOnceWith(deploymentId);
+      expect(existsSync(live)).toBe(false);
+      expect(readTestIdentity(source)).toEqual(former);
+    } finally {
+      copying.mockRestore();
+      await first.service.shutdown();
+      first.service.dispose();
+    }
+    const restarted = fixture(config, targets);
+    try {
+      await restarted.service.continueAsDevice(input);
+      expect(readTestIdentity(live)).toEqual(former);
+      expect([...(await restarted.service.joinedDeploymentIds())]).toEqual([deploymentId]);
+    } finally {
+      const stopped = restarted.service.shutdown();
+      restarted.children.forEach((child) => child.kill());
+      await stopped;
+      restarted.service.dispose();
     }
   });
 

@@ -813,6 +813,24 @@ const migrationProvider = {
           `.execute(db);
         },
       },
+      // Only adds. An Account of before goes on giving out the release in its settings.
+      "0082_home_releases": {
+        up: async (db) => {
+          await sql`
+            create table home_releases (
+              version text primary key check (version ~ '^[0-9]+\\.[0-9]+\\.[0-9]+$'),
+              release jsonb,
+              source_sha text check (source_sha ~ '^[0-9a-f]{40}$'),
+              state text not null check (state in ('named', 'held', 'refused')),
+              why text,
+              looked_at timestamptz not null,
+              named_at timestamptz,
+              check (state <> 'named' or (release is not null and source_sha is not null and named_at is not null)),
+              check (state = 'named' or why is not null)
+            )
+          `.execute(db);
+        },
+      },
     };
   },
 };

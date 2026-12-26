@@ -297,7 +297,7 @@ test("read-only preflight, secret-free discovery and only stable publication app
         "build-windows": "windows-2025",
       }[name] ?? "ubuntu-latest",
     );
-    assert.deepEqual(job.permissions ?? workflow.permissions, {
+    const permissions = {
       contents: ["discover", "draft", "publish-insider", "publish-stable"].includes(name)
         ? "write"
         : "read",
@@ -305,7 +305,11 @@ test("read-only preflight, secret-free discovery and only stable publication app
       // Account and Windows signing federate the run's identity; neither holds a secret.
       ...(["account", "build-windows"].includes(name) ? { "id-token": "write" } : {}),
       ...(name === "home-publish" ? { packages: "write" } : {}),
-    });
+    };
+    assert.deepEqual(
+      job.permissions ?? workflow.permissions,
+      name === "sign" ? { "id-token": "write", attestations: "write" } : permissions,
+    );
     assert.equal(
       job.environment,
       {
@@ -1157,6 +1161,45 @@ test("insiders auto-publish from green main CI, dispatch stops at draft unless p
   assert.equal(enabled("publish-stable", { publish: true }), false);
   assert.equal(workflow.jobs["publish-insider"].environment, undefined);
   assert.equal(workflow.jobs["publish-stable"].environment, "publish");
+});
+
+test("the job whose signature Cloud Computers trust runs nothing of ours and stops no release", () => {
+  const { sign, "publish-insider": publish, draft } = workflow.jobs;
+  const enabled = ({ channel = "beta", event = "workflow_run", list = "a".repeat(64) } = {}) =>
+    Boolean(
+      runInNewContext(sign.if.replace(/^\$\{\{\s*|\s*\}\}$/g, ""), {
+        needs: { preflight: { outputs: { channel } }, draft: { outputs: { list } } },
+        github: { event_name: event },
+        inputs: { publish: false },
+        cancelled: () => false,
+      }),
+    );
+  assert.equal(enabled(), true);
+  // Nobody drafted here: the draft failed, was skipped, or is a preview.
+  assert.equal(enabled({ list: "" }), false);
+  assert.equal(enabled({ channel: "stable" }), false);
+  assert.equal(enabled({ event: "workflow_dispatch" }), false);
+  assert.match(
+    draft.steps.find(({ id }) => id === "list").if,
+    /^needs\.preflight\.outputs\.preview != 'true'$/,
+  );
+  // The Account knows it from the other jobs with an identity by having no environment.
+  assert.equal(sign.environment, undefined);
+  assert.deepEqual(
+    sign.steps.map(({ uses }) => uses?.split("@")[0]),
+    ["actions/attest", undefined, "actions/upload-artifact"],
+  );
+  assert.doesNotMatch(JSON.stringify(sign), /checkout|ci-setup|npm|secrets\./);
+  assert.equal(sign["continue-on-error"], true);
+  assert.ok(publish.needs.includes("sign"));
+  assert.doesNotMatch(publish.if, /needs\.sign/);
+  assert.equal(publish.permissions["id-token"], undefined);
+  const about = publish.steps.filter((step) => JSON.stringify(step).includes("proof"));
+  assert.equal(about.length, 2);
+  for (const step of about) {
+    assert.equal(step["continue-on-error"], true);
+    assert.ok(step["timeout-minutes"] <= 5);
+  }
 });
 
 test("publication needs no certificate and verifies the resolved source", () => {

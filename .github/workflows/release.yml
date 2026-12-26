@@ -901,6 +901,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      list: ${{ steps.list.outputs.sha256 }}
     steps:
       # Drafting tooling comes from verified main, like publishing: an older source's
       # stricter manifest schema must not refuse fields newer checks record. The tag still
@@ -949,14 +951,48 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: pnpm desktop:public-release draft --dir "$RUNNER_TEMP/prepared" --repo steerlabs/opensteer
+      # What `sign` signs.
+      - id: list
+        if: needs.preflight.outputs.preview != 'true'
+        run: echo "sha256=$(shasum -a 256 "$RUNNER_TEMP/prepared/release.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Draft preview release
         if: needs.preflight.outputs.preview == 'true'
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PREVIEW_ID: ${{ github.run_id }}-${{ github.run_attempt }}
         run: pnpm desktop:public-release draft --dir "$RUNNER_TEMP/prepared" --repo steerlabs/opensteer --preview "$PREVIEW_ID"
+  # The Account gives Cloud Computers a Beta only with GitHub's signature that this workflow, on main,
+  # drafted its list. A job of its own that checks out and installs nothing: whatever runs beside
+  # `id-token: write` could sign for this workflow. It must never get an `environment:`. The Account
+  # tells it by that from the other jobs that may ask for an identity. It holds no Beta back.
+  sign:
+    needs: [preflight, draft]
+    if: ${{ !cancelled() && needs.draft.outputs.list != '' && needs.preflight.outputs.channel == 'beta' && (github.event_name == 'workflow_run' || inputs.publish) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      # The list this run drafted, not what lies in the draft now: anybody who may write here can edit
+      # that. The signature then does not fit it, and the Account refuses it.
+      - id: proof
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-name: release.json
+          subject-digest: sha256:${{ needs.draft.outputs.list }}
+          create-storage-record: false
+      - env:
+          BUNDLE: ${{ steps.proof.outputs.bundle-path }}
+        run: mkdir "$RUNNER_TEMP/proof" && cp "$BUNDLE" "$RUNNER_TEMP/proof/release.json.sigstore.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-proof
+          path: ${{ runner.temp }}/proof/
+          if-no-files-found: error
   publish-insider:
-    needs: [preflight, discover, draft, account]
+    needs: [preflight, discover, draft, sign, account]
     if: ${{ !cancelled() && needs.discover.result == 'success' && needs.account.result == 'success' && needs.preflight.outputs.channel == 'beta' && needs.preflight.outputs.preview != 'true' && (github.event_name == 'workflow_run' || inputs.publish) && needs.discover.outputs.skip == 'false' && (needs.draft.result == 'success' || needs.discover.outputs.reuse == 'true') }}
     runs-on: ubuntu-latest
     permissions:
@@ -973,6 +1009,37 @@ jobs:
       - uses: ./.github/actions/ci-setup
         with:
           go: "false"
+      # Neither of these two may hold a Beta: not by failing, and not by a connection that hangs.
+      - if: needs.sign.result == 'success'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: release-proof
+          path: ${{ runner.temp }}/proof
+      # A published release can't be changed any more, so this is the last moment for its signature. A
+      # draft an earlier run made keeps the one that run gave it.
+      - name: Put the signature beside the list
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: steerlabs/opensteer
+          TAG: ${{ needs.preflight.outputs.tag }}
+        run: |
+          name=release.json.sigstore.json
+          if [[ -s "$RUNNER_TEMP/proof/$name" ]]; then
+            gh release upload "$TAG" "$RUNNER_TEMP/proof/$name" --clobber ||
+              gh release delete-asset "$TAG" "$name" --yes || true
+          fi
+          # With the Account's own rule, on what lies in the draft now.
+          mkdir "$RUNNER_TEMP/signed" && cd "$RUNNER_TEMP/signed"
+          if ! gh release download "$TAG" --pattern release.json --pattern "$name" || [[ ! -s $name ]]; then
+            echo "::warning::$TAG goes out unsigned. Cloud Computers wait for the next Beta."
+          elif ! why=$(cd "$GITHUB_WORKSPACE" && pnpm exec tsx scripts/check-release-proof.ts \
+            "$RUNNER_TEMP/signed/release.json" "$RUNNER_TEMP/signed/$name" 2>&1); then
+            echo "::warning::Cloud Computers refuse $TAG and wait for the next Beta: $why"
+          fi
       - env:
           GITHUB_TOKEN: ${{ github.token }}
           TAG: ${{ needs.preflight.outputs.tag }}
