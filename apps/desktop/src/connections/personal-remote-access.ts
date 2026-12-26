@@ -14,6 +14,7 @@ import type {
 } from "../supervisor/personal-host-connect-orchestrator.js";
 import {
   PersonalHostRuntimeRecordSchema,
+  assertSamePersonalHostAuthority,
   type PersonalHostRuntimeRecord,
   type PersonalHostRuntimeSource,
 } from "../supervisor/personal-host-runtime.js";
@@ -36,8 +37,11 @@ export class DesktopPersonalRemoteAccessService {
   readonly #connectFactory: (runtime: PersonalHostRuntimeRecord) => PersonalHostConnectComponents;
   #connectInstance: {
     readonly authority: string;
+    readonly runtime: PersonalHostRuntimeRecord;
     readonly value: PersonalHostConnectComponents;
   } | null = null;
+  /** Those another one took the place of, until their connector is seen to have ended. */
+  readonly #replacedConnects = new Set<PersonalHostConnectComponents>();
   readonly #connectUnavailableDetail: string | null;
   readonly #host: Pick<
     DesktopPersonalHostRemoteAdapter,
@@ -244,12 +248,13 @@ export class DesktopPersonalRemoteAccessService {
 
   resumeDesiredConnect(): Promise<DesktopPersonalRemoteAccessStatus> {
     if (this.#shutdown) return Promise.resolve(this.#status);
-    const management = this.#connectInstance?.value.management;
-    if (!management) return this.initialize();
+    if (!this.#connectInstance?.value.management) return this.initialize();
     return this.#serialize(async () => {
       const runtime = await this.#runtime.current();
       if (!runtime) return this.#set(emptyStatus());
       const parsedRuntime = PersonalHostRuntimeRecordSchema.parse(runtime);
+      const { management } = this.#connectFor(parsedRuntime);
+      if (!management) throw new Error("Connect is unavailable in this build.");
       const result = await management.nudge();
       const hostStatus = await this.#host.status();
       if (result.state !== "disabled" && result.state !== "enabled") {
@@ -283,16 +288,16 @@ export class DesktopPersonalRemoteAccessService {
     this.#shutdown = true;
     if (this.#handoffCheck) clearTimeout(this.#handoffCheck);
     this.#shutdownPromise ??= (async () => {
-      if (this.#connectInstance) {
-        const { management, teardown } = this.#connectInstance.value;
-        if (management) await management.shutdown(signal);
-        else await teardown.stopConnector(signal);
-      }
+      const replaced = Promise.allSettled(
+        [...this.#replacedConnects].map((components) => endConnect(components, signal)),
+      );
+      if (this.#connectInstance) await endConnect(this.#connectInstance.value, signal);
       // The Host stops with this app; the next start restores the handler
       // once the Host's route says it is still wanted.
       await this.#tailscale
         ?.stop()
         .catch((error: unknown) => this.#log?.("desktop.personal.tailscale.stop-failed", error));
+      await replaced;
     })();
     return this.#shutdownPromise;
   }
@@ -355,10 +360,23 @@ export class DesktopPersonalRemoteAccessService {
   #connectFor(runtime: PersonalHostRuntimeRecord): PersonalHostConnectComponents {
     if (this.#shutdown) throw new Error("Personal remote access is stopping.");
     const authority = JSON.stringify(runtime);
-    if (this.#connectInstance?.authority === authority) return this.#connectInstance.value;
-    const value = this.#connectFactory(runtime);
-    this.#connectInstance = { authority, value };
+    const existing = this.#connectInstance;
+    if (existing?.authority === authority) return existing.value;
+    // A Home that restarted keeps a connector that is up, tunnel and all.
+    const kept = existing?.value.management?.isHealthy && isSameHome(existing.runtime, runtime);
+    const value = kept ? existing.value : this.#connectFactory(runtime);
+    if (existing && !kept) this.#replaceConnect(existing.value);
+    this.#connectInstance = { authority, runtime, value };
     return value;
+  }
+
+  /** From here on it starts, retries and reports nothing more. Nobody waits for it to end. */
+  #replaceConnect(components: PersonalHostConnectComponents): void {
+    this.#replacedConnects.add(components);
+    void endConnect(components).then(
+      () => this.#replacedConnects.delete(components),
+      (error: unknown) => this.#log?.("desktop.personal.remote-access.stop-failed", error),
+    );
   }
 
   async #quiesceConnect(components: PersonalHostConnectComponents): Promise<void> {
@@ -428,6 +446,25 @@ export class DesktopPersonalRemoteAccessService {
     this.#status = DesktopPersonalRemoteAccessStatusSchema.parse(status);
     for (const listener of this.#listeners) listener(this.#status);
     return this.#status;
+  }
+}
+
+/** For good: unlike a quiesced one, it cannot be brought up again. */
+async function endConnect(
+  { management, teardown }: PersonalHostConnectComponents,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (management) await management.shutdown(signal);
+  else await teardown.stopConnector(signal);
+}
+
+/** Whether both are one Home, whenever each was seen to run. */
+function isSameHome(left: PersonalHostRuntimeRecord, right: PersonalHostRuntimeRecord): boolean {
+  try {
+    assertSamePersonalHostAuthority(left, right);
+    return true;
+  } catch {
+    return false;
   }
 }
 
