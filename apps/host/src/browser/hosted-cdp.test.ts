@@ -8,7 +8,7 @@ import { HostedCdp } from "./hosted-cdp.js";
 afterEach(() => {
   vi.useRealTimers();
 });
-async function fixture() {
+async function fixture(standard = true) {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const socket = new EventEmitter();
   const receive = (frame: unknown) => socket.emit("message", JSON.stringify(frame));
@@ -45,7 +45,7 @@ async function fixture() {
     },
   });
   const cdp = new HostedCdp({
-    standard: true,
+    standard,
     grant: async () => "ws://example.test",
     authorize: async () => {},
     connect: () => wire as unknown as WebSocket,
@@ -66,8 +66,115 @@ async function fixture() {
           ? { targetInfo: { type: "iframe", targetId: "frame", parentId } }
           : { targetId: "frame" },
     });
-  return { cdp, send, frame, receive, held };
+  return { cdp, send, frame, receive, held, sessionId, socket };
 }
+
+it.each([false, true])(
+  "answers a pending tab call from its close alone (confirmed %s)",
+  async (confirmed) => {
+    const f = await fixture(false);
+    try {
+      const { result } = await f.cdp.dispatch({
+        method: "Runtime.evaluate",
+        sessionId: f.sessionId,
+        parameters: { expression: "submit()" },
+        ...(confirmed ? { replyBudget: { maxBytes: 2048, maxEntries: 64, maxDepth: 8 } } : {}),
+      });
+      const answer = result.catch((error: unknown) => error);
+      f.receive({ method: "Target.targetDestroyed", params: { targetId: "page" } });
+      // No advance of the clock and no answer from the destroyed page.
+      const error = await Promise.race([answer, new Promise((resolve) => setImmediate(resolve))]);
+      expect(error).toBeInstanceOf(OperationOutcomeUnknown);
+      expect(error).toMatchObject({ message: "the tab was closed while this ran" });
+      expect(f.held).toHaveLength(1);
+    } finally {
+      f.cdp.close();
+    }
+  },
+);
+
+it.each([false, true])(
+  "keeps a write answered just before its tab closes (confirmed %s)",
+  async (confirmed) => {
+    const f = await fixture(false);
+    try {
+      const { result } = await f.cdp.dispatch({
+        method: "Input.insertText",
+        parameters: { text: "a" },
+        sessionId: f.sessionId,
+        ...(confirmed ? { replyBudget: { maxBytes: 2048, maxEntries: 64, maxDepth: 8 } } : {}),
+      });
+      f.receive({ id: f.held[0], result: { received: true } });
+      f.receive({ method: "Target.targetDestroyed", params: { targetId: "page" } });
+      await expect(result).resolves.toEqual({ received: true });
+    } finally {
+      f.cdp.close();
+    }
+  },
+);
+
+it("ends a read on the closed tab without implying it might have acted", async () => {
+  const f = await fixture(false);
+  try {
+    const { result } = await f.cdp.dispatch({
+      method: "Runtime.evaluate",
+      parameters: { expression: "document" },
+      sessionId: f.sessionId,
+    });
+    f.receive({ method: "Target.targetDestroyed", params: { targetId: "page" } });
+    await expect(result).rejects.toMatchObject({
+      code: "conflict",
+      message: "the tab was closed while this ran",
+    });
+  } finally {
+    f.cdp.close();
+  }
+});
+
+it("answers a pending write on explicit detach without saying the tab closed", async () => {
+  const f = await fixture(false);
+  try {
+    const { result } = await f.send();
+    const answer = result.catch((error: unknown) => error);
+    await f.cdp.request({
+      method: "Target.detachFromTarget",
+      parameters: { sessionId: f.sessionId },
+    });
+    const error = await Promise.race([answer, new Promise((resolve) => setImmediate(resolve))]);
+    expect(error).toBeInstanceOf(OperationOutcomeUnknown);
+    expect(error).not.toMatchObject({ message: "the tab was closed while this ran" });
+  } finally {
+    f.cdp.close();
+  }
+});
+
+it("keeps an interrupted write unknown when the connection breaks, unlike a read", async () => {
+  const f = await fixture(false);
+  try {
+    const write = await f.send();
+    const read = await f.cdp.dispatch({
+      method: "Runtime.evaluate",
+      parameters: { expression: "document" },
+      sessionId: f.sessionId,
+    });
+    const answers = Promise.allSettled([write.result, read.result]);
+    f.socket.emit("close");
+    const [sent, observed] = await answers;
+    expect(sent).toMatchObject({ status: "rejected", reason: expect.any(OperationOutcomeUnknown) });
+    expect(sent).toMatchObject({
+      reason: {
+        message:
+          "the connection broke while this ran; it may have happened. Look at the page before doing it again.",
+      },
+    });
+    expect(observed.status).toBe("rejected");
+    if (observed.status === "rejected")
+      expect(observed.reason).not.toBeInstanceOf(OperationOutcomeUnknown);
+    expect(f.held).toHaveLength(2);
+  } finally {
+    f.cdp.close();
+  }
+});
 
 it.each(["targetInfoChanged", "targetDestroyed", "targetCrashed"])(
   "ends only outstanding input one second after %s",
