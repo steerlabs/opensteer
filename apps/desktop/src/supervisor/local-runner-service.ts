@@ -2852,6 +2852,7 @@ export class LocalRunnerService {
     readonly deploymentId: string;
     readonly identityDirectory: string;
     readonly runnerName: string;
+    readonly onSessionCleared?: () => void;
   }): Promise<void> {
     const deploymentId = DeploymentIdSchema.parse(input.deploymentId);
     const directory = this.#deploymentDataDirectory(deploymentId);
@@ -2867,6 +2868,10 @@ export class LocalRunnerService {
       if (row && (row.state !== "removed" || row.erasePending)) return preference;
       const present = await this.#inspectIdentity(directory);
       if (present && present.runnerId !== source.runnerId) return preference;
+      // Drop the former session before the slow copy. The new Home can already
+      // be open by the time the identity is published, even if only to read notifications.
+      await this.#clearSession(deploymentId);
+      input.onSessionCleared?.();
       if (!present) {
         // A previous version could quit while writing directly into the live folder.
         // Preserve any such files apart instead of merging them into a new identity.
@@ -2888,9 +2893,6 @@ export class LocalRunnerService {
         );
         await syncDirectory(path.dirname(directory));
       }
-      // A session left from an earlier time as its device is worth nothing at the new Home. Kept,
-      // its refusal would read as a session lost, and ask the person to sign in again.
-      await this.#clearSession(deploymentId);
       carried = true;
       return {
         ...preference,
