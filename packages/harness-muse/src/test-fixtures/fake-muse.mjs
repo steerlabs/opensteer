@@ -115,6 +115,7 @@ function serve() {
   const lines = createInterface({ input: process.stdin });
   let sessionId = "019a1111-1111-7111-8111-111111111111";
   let turnId = "019a2222-2222-7222-8222-222222222222";
+  let changedBack = false;
   /** An approval at one stage, as it is while its one choice grants `rule`. */
   const changing = (rule) => ({
     approvalId: "chg-1",
@@ -132,6 +133,7 @@ function serve() {
     sessionId,
     subject: {
       access: "write",
+      command: "x".repeat(30_000),
       host: "api.example.test",
       kind: "network",
       port: 8443,
@@ -566,7 +568,7 @@ function serve() {
           });
           return;
         }
-        if (scenario === "approval-changed-in-flight" || scenario === "approval-rule-changed") {
+        if (/^approval-(changed-in-flight|changed-back|rule-changed)$/u.test(scenario)) {
           send({
             jsonrpc: "2.0",
             id: 203,
@@ -1309,8 +1311,14 @@ function serve() {
         }, 25);
         return;
       }
-      if (scenario === "approval-changed-in-flight" && params.choiceId === "git status:*") {
+      const back = scenario === "approval-changed-back" && !changedBack;
+      if (
+        back ||
+        (scenario === "approval-changed-in-flight" && params.choiceId === "git status:*")
+      ) {
         notification("approval/updated", changing("git:*"));
+        if (back) notification("approval/updated", changing("git status:*"));
+        changedBack = back;
         send({
           jsonrpc: "2.0",
           id,
@@ -1322,7 +1330,11 @@ function serve() {
         });
         return;
       }
-      if (scenario === "approval-changed-in-flight" || scenario === "approval-updated-same-stage") {
+      if (
+        scenario === "approval-changed-in-flight" ||
+        scenario === "approval-changed-back" ||
+        scenario === "approval-updated-same-stage"
+      ) {
         response(id, {
           approvalId: params.approvalId,
           commandId: params.commandId,

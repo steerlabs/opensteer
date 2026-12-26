@@ -506,6 +506,15 @@ describe("menu bar service", () => {
     asked.length = 0;
     expect(await says()).toEqual([false]);
     expect(asked).toEqual(["dep_lab"]);
+    // Nor has one that was left, though the Home that remains never said anything.
+    wishes.dep_lab = "silent";
+    devices.splice(0, 2, { ...lab, deploymentId: "dep_new" }, lab);
+    wishes.dep_new = true;
+    expect(await says()).toEqual([true]);
+    devices.splice(0, 2, { ...lab, deploymentId: "dep_quiet" });
+    wishes.dep_quiet = "silent";
+    expect(await says()).toEqual([false]);
+    devices.splice(0, 1, lab);
     // After the last Home this Mac may sleep.
     wishes.dep_lab = true;
     expect(await says()).toEqual([true]);

@@ -2151,7 +2151,7 @@ describe("Muse Code MSP lifecycle, approvals, and userInput parity", () => {
         [second, "Allow: git:*"],
       ] as const)
         expect(
-          (event.data.request.presentation as { detail: string }).detail.split("\n").slice(0, 3),
+          (event.data.request.presentation as { detail: string }).detail.split("\n").slice(1, 4),
         ).toEqual(["https://api.example.test:8443", "Access: write", rule]);
     } finally {
       await session.stop();
@@ -2161,8 +2161,12 @@ describe("Muse Code MSP lifecycle, approvals, and userInput parity", () => {
     }
   });
 
-  it("asks again when an approval changed while its answer was on its way", async () => {
-    const fixture = await setup("approval-changed-in-flight");
+  it.each([
+    ["approval-changed-in-flight", "git:*"],
+    // Changed twice, it offers what it did at first; the first Request is used up all the same.
+    ["approval-changed-back", "git status:*"],
+  ])("asks again when an approval changed under its answer (%s)", async (scenario, offered) => {
+    const fixture = await setup(scenario);
     const adapter = await fixture.driver.create({
       config: {},
       instanceId: fixture.context.harnessInstanceId,
@@ -2190,7 +2194,7 @@ describe("Muse Code MSP lifecycle, approvals, and userInput parity", () => {
         data: { reason: "source-closed", requestId: first.data.request.id },
         type: "request.cancelled",
       });
-      await session.resolveRequest(second.data.request.id, { kind: "choice", optionId: "git:*" });
+      await session.resolveRequest(second.data.request.id, { kind: "choice", optionId: offered });
       await running;
       expect(await observer.waitFor("run.completed")).toBeTruthy();
     } finally {

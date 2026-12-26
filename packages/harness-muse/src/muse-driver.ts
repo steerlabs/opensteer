@@ -1290,10 +1290,11 @@ class MuseHarnessSession implements HarnessSession {
           current.stageDecided = true;
         }
       } catch (error) {
-        // Muse refused it because the stage had changed: the person is asked about what it is now.
+        // Muse refused it because the stage had changed: the person is asked about what it is now,
+        // in a Request of its own, since this one has had its answer.
         if (isMuseMspError(error) && pending.since && this.#pending.get(requestId) === pending) {
           this.#answering.delete(nativeKey);
-          this.#openApproval(pending.since);
+          this.#openApproval(pending.since, true);
         }
         throw error;
       } finally {
@@ -2373,7 +2374,7 @@ class MuseHarnessSession implements HarnessSession {
       );
     } catch (error) {
       const since = this.#autoApprovals.get(request.approvalId);
-      if (!isMuseMspError(error) || !since || since === request) throw error;
+      if (!isMuseMspError(error) || !since || asksTheSame(since, request)) throw error;
       // It changed while the decision was on its way. A new stage has had its own already.
       if (since.currentRequirementId.sourceIndex === request.currentRequirementId.sourceIndex)
         await this.#approveTool(since);
@@ -2394,7 +2395,8 @@ class MuseHarnessSession implements HarnessSession {
     if (choice.decision === "approved" && choice.scope !== "once") this.#approvalOutlivesRun = true;
   }
 
-  #openApproval(request: ApprovalRequestParams): void {
+  /** `anew`: also when it asks for the same as before, whose Request is used up. */
+  #openApproval(request: ApprovalRequestParams, anew = false): void {
     const active = this.#active;
     if (!active || active.terminal) return;
     const nativeKey = nativeApprovalKey(request.approvalId);
@@ -2402,7 +2404,6 @@ class MuseHarnessSession implements HarnessSession {
 
     const existingId = this.#pendingByNativeId.get(nativeKey);
     const existing = existingId ? this.#pending.get(existingId) : undefined;
-    const presentation = approvalPresentation(request);
     if (existing?.kind === "approval" && existingId) {
       const { sourceIndex } = existing.request.currentRequirementId;
       const wasAnswered = existing.stageDecided || this.#answering.get(nativeKey) === sourceIndex;
@@ -2411,8 +2412,8 @@ class MuseHarnessSession implements HarnessSession {
           existing.since = request;
           return;
         }
-        // The person answers what they see: anything else at this stage is asked anew.
-        if (isDeepStrictEqual(approvalPresentation(existing.request), presentation)) {
+        // The person answers what they were asked: anything else at this stage is asked anew.
+        if (!anew && asksTheSame(existing.request, request)) {
           existing.request = request;
           return;
         }
@@ -2447,7 +2448,7 @@ class MuseHarnessSession implements HarnessSession {
           id,
           request.toolCallId,
           "harness.approval",
-          presentation,
+          approvalPresentation(request),
           nodeId,
         ),
       },
@@ -3205,25 +3206,32 @@ function normalizeResumeError(error: unknown, resume: boolean): unknown {
   });
 }
 
+/** Whether two states of an approval ask for the same thing, and offer the same for it. */
+function asksTheSame(one: ApprovalRequestParams, other: ApprovalRequestParams): boolean {
+  return (
+    isDeepStrictEqual(one.subject, other.subject) &&
+    isDeepStrictEqual(one.availableChoices, other.availableChoices)
+  );
+}
+
 /** What the person is shown of an approval, with the rule each choice makes. */
 function approvalPresentation(request: ApprovalRequestParams): PendingRequest["presentation"] {
   const { access, command, host, path, port, protocol, target } = request.subject;
+  const lines = (values: readonly (string | false | null | undefined)[], most: number) =>
+    values.filter(Boolean).join("\n").slice(0, most);
+  const rules = request.availableChoices.map(
+    ({ label, rulePreview }) => rulePreview && `${label}: ${rulePreview}`,
+  );
+  const subject = [
+    command?.slice(0, 10_000),
+    path,
+    host && `${protocol ? `${protocol}://` : ""}${host}${port === undefined ? "" : `:${port}`}`,
+    target,
+    access && `Access: ${access}`,
+  ];
   return {
-    detail: [
-      command,
-      path,
-      host && `${protocol ? `${protocol}://` : ""}${host}${port === undefined ? "" : `:${port}`}`,
-      target,
-      access && `Access: ${access}`,
-      // Before the arguments, whose length has no limit.
-      ...request.availableChoices.map(
-        ({ label, rulePreview }) => rulePreview && `${label}: ${rulePreview}`,
-      ),
-      request.rawArgs,
-    ]
-      .filter((value): value is string => Boolean(value))
-      .join("\n")
-      .slice(0, 20_000),
+    // A long command or its arguments never push the rules out.
+    detail: lines([lines(subject, 12_000), lines(rules, 6_000), request.rawArgs], 20_000),
     kind: "choice",
     options: request.availableChoices.map((choice) => ({
       hint:

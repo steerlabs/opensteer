@@ -469,6 +469,8 @@ export class BrowserCdpRelay {
   }
 
   async #dispose(): Promise<void> {
+    // First, so that none that waits for its token opens a Host connection any more.
+    for (const connection of this.#connections) connection.dispose();
     await this.#listening?.catch(() => undefined);
     await Promise.allSettled(this.#agentRequests);
     const closed = [
@@ -476,7 +478,6 @@ export class BrowserCdpRelay {
       ...Array.from(this.#connections, (connection) => connection.closed),
     ];
     if (this.#http.listening) closed.push(closeHttpServerNow(this.#http));
-    for (const connection of this.#connections) connection.dispose();
     await Promise.all(closed);
   }
 

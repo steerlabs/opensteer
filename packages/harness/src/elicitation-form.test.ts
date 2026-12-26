@@ -437,6 +437,7 @@ describe("parseElicitationForm", () => {
     ["client-secret", true],
     ["myAPIKey2", true],
     ["db.passwords", true],
+    ["passwordconfirmation", true],
     ["tokenizer", false],
     ["secretary", false],
     ["max_tokens", false],
@@ -493,7 +494,14 @@ describe("parseElicitationForm", () => {
       note: "hello",
       tags: ["one"],
     });
+    // What the schema says of an item holds for the one that is typed.
+    const items = { format: "password", minLength: 3, type: "string" };
+    const codes = parseElicitationForm({ properties: { codes: { items, type: "array" } } }, "Set")!;
+    expect(codes.fields[0]!.secret).toBe(true);
+    expect(codes.content({ codes: ["ab"] })).toBeUndefined();
+    expect(codes.content({ codes: ["abc"] })).toEqual({ codes: ["abc"] });
     for (const property of [
+      { items: false, type: "array" },
       { items: { type: "integer" }, type: "array" },
       { items: { type: "string" }, minItems: 2, type: "array" },
       { $ref: "#/$defs/region" },

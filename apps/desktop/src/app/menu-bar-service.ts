@@ -301,7 +301,8 @@ export class DesktopMenuBarService {
           : [[deploymentId, runnerId] as const],
       ),
     );
-    for (const id of this.#keepAwake.keys()) if (!working.has(id)) this.#keepAwake.delete(id);
+    const left = [...this.#keepAwake.keys()].filter((id) => !working.has(id));
+    for (const id of left) this.#keepAwake.delete(id);
     await Promise.allSettled(
       [...working].map(async ([id, runnerId]) => {
         const row = (await machines(id)).machines.find((entry) => isThisMac(entry, runnerId));
@@ -309,7 +310,7 @@ export class DesktopMenuBarService {
       }),
     );
     const wanted = [...this.#keepAwake.values()].includes(true);
-    if (this.#keepAwake.size > 0 || working.size === 0)
+    if (this.#keepAwake.size > 0 || left.length > 0 || working.size === 0)
       this.#options.onPowerStateObserved?.({ keepAwakeWhilePluggedIn: wanted });
   }
 

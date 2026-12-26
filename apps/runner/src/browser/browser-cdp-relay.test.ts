@@ -1513,15 +1513,13 @@ it("awaits async upstream token providers for browser-only renewals (Z6 / Findin
 });
 
 it("ends clients that wait for a token at once, and counts them", async () => {
-  const relay = new BrowserCdpRelay({
-    mode: "watch",
-    // A renewal that never answers.
-    token: () => new Promise<string>(() => undefined),
-    hostTransport: createHostTransport({
-      ...developmentTransport,
-      hostOrigin: new URL("http://127.0.0.1:9"),
-    }),
+  const hostTransport = createHostTransport({
+    ...developmentTransport,
+    hostOrigin: new URL("http://127.0.0.1:9"),
   });
+  const toHost = vi.spyOn(hostTransport, "webSocket");
+  const renewal = Promise.withResolvers<string>();
+  const relay = new BrowserCdpRelay({ mode: "watch", token: () => renewal.promise, hostTransport });
   const url = await relay.start();
   const join = async () => {
     const client = new WebSocket(url);
@@ -1543,8 +1541,11 @@ it("ends clients that wait for a token at once, and counts them", async () => {
     expect(end).toEqual({ code: 1001, reason: "Run ended" });
   relay.resume();
   const last = closeOf(await join());
-  await relay.close();
+  const closed = relay.close();
+  renewal.resolve("too-late");
+  await closed;
   expect(await last).toEqual({ code: 1001, reason: "Run ended" });
+  expect(toHost).not.toHaveBeenCalled();
 });
 
 it("keeps what a client sends while its token is still being renewed", async () => {

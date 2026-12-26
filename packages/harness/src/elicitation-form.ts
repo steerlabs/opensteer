@@ -51,8 +51,9 @@ type ParsedFieldSpec =
   | { readonly kind: "choice"; readonly wireToSchema: ReadonlyMap<string, string> }
   | {
       readonly kind: "multiChoice";
-      /** Absent where the schema offers no choices: the one answer typed is the one item. */
       readonly wireToSchema?: ReadonlyMap<string, string>;
+      /** Where the schema offers no choices: what the one item, typed as text, has to fit. */
+      readonly item?: Extract<ParsedFieldSpec, { kind: "text" }>;
       readonly minItems: number;
       readonly maxItems: number;
     };
@@ -303,7 +304,8 @@ function asksForCredential(id: string, property: Readonly<Record<string, unknown
     .replace(/[^a-z\d]+/giu, " ");
   return (
     property.format === "password" ||
-    /(?:(?:password|passwd|passphrase|secret|credential)s?|token|(?:api|access|private|secret) ?keys?)\d*\b/iu.test(
+    (isRecord(property.items) && property.items.format === "password") ||
+    /password|passwd|passphrase|(?:secrets?|credentials?|token|(?:api|access|private|secret) ?keys?)\d*\b/iu.test(
       words,
     )
   );
@@ -339,10 +341,13 @@ function parseField(
       };
     }
     case "array": {
-      const items = isRecord(property.items) ? property.items : {};
-      if (items.type !== undefined && items.type !== "string") return undefined;
+      const items = property.items ?? {};
+      if (!isRecord(items) || (items.type !== undefined && items.type !== "string"))
+        return undefined;
       const offered = offeredChoices(items);
       if (offered === undefined) return undefined;
+      const item = offered ? undefined : parseField(items)?.spec;
+      if (!offered && item?.kind !== "text") return undefined;
       const minItems =
         typeof property.minItems === "number" &&
         Number.isInteger(property.minItems) &&
@@ -364,6 +369,7 @@ function parseField(
           maxItems,
           minItems,
           ...(offered ? { wireToSchema: offered.wireToSchema } : {}),
+          ...(item?.kind === "text" ? { item } : {}),
         },
       };
     }
@@ -612,7 +618,10 @@ export function parseElicitationForm(
           const selected: string[] = [];
           const seen = new Set<string>();
           for (const wireValue of values) {
-            const mapped = spec.wireToSchema ? spec.wireToSchema.get(wireValue) : wireValue;
+            const { item } = spec;
+            const typed =
+              item && wireValue.length >= item.minLength && wireValue.length <= item.maxLength;
+            const mapped = typed ? wireValue : spec.wireToSchema?.get(wireValue);
             if (mapped === undefined) return undefined;
             if (!seen.has(mapped)) {
               seen.add(mapped);
