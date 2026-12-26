@@ -728,3 +728,98 @@ it("replaces a lost web process on the same tab, pauses on a repeat and waits fo
     vi.unstubAllGlobals();
   }
 });
+
+it.each(["partial", "finished"])(
+  "reopens the same tab after native process loss with a %s download",
+  async (stage) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    native.foreground = true;
+    native.remove.mockClear();
+    native.share.mockClear();
+    const element = document.createElement("div");
+    const root = createRoot(element);
+    const client = new MockHostClient({ latencyMs: 0 });
+    let ticket = 0;
+    const url = "https://frame.example/run/";
+    const open = vi.fn(async () => ({ url: url + "?ticket=" + ++ticket }));
+    const browser = new HostedBrowser(
+      client,
+      { browserId: "cloud", profileId: createId("browserProfile"), computerId: createId("runner") },
+      { open, hint: vi.fn() },
+    );
+    const send = (payload: unknown, view = native.props!) =>
+      act(() =>
+        view.onMessage?.({
+          nativeEvent: { url, data: JSON.stringify(payload) },
+        } as WebViewMessageEvent),
+      );
+    const connect = () => {
+      send({ os: "browser", t: "ready", speaks: [1] });
+      send({ t: "connected", v: 1, caps: { files: true, downloadChunks: true } });
+      send({
+        t: "tabs",
+        active: "one",
+        tabs: [
+          {
+            id: "one",
+            title: "Page",
+            icon: "",
+            url,
+            canGoBack: false,
+            canGoForward: false,
+            openerId: null,
+            popup: false,
+            crashed: false,
+            unresponsive: false,
+          },
+        ],
+      });
+    };
+    const first = {
+      t: "download-chunk",
+      tabId: "one",
+      id: "export",
+      name: "export.pdf",
+      size: 6,
+      i: 0,
+      data: "Ym9vaw==",
+      last: false,
+    };
+    const last = { ...first, i: 1, last: true, data: "ISE=", receipt: true };
+    try {
+      await act(async () =>
+        root.render(<NativeFrame browser={browser} tabId={browser.id("one")} focused shown />),
+      );
+      connect();
+      send(first);
+      if (stage === "finished") send(last);
+      const gone = native.props!;
+      await act(async () => {
+        if (stage === "partial") gone.onContentProcessDidTerminate!(null!);
+        else gone.onRenderProcessGone!(null!);
+      });
+      expect(native.props!.source).toEqual({ uri: url + "browser.html?ticket=2&tab=one" });
+      connect();
+      send(last, gone);
+      if (stage === "partial") {
+        expect(native.remove).toHaveBeenCalledOnce();
+        expect(element.textContent).toContain("Resuming download");
+        expect(element.textContent).not.toContain("Share");
+        send(first);
+        send(last);
+      } else expect(native.remove).not.toHaveBeenCalled();
+      expect(element.textContent).toContain("export.pdf");
+      await act(async () =>
+        Array.from(element.querySelectorAll("button"))
+          .find((b) => b.textContent === "Share")!
+          .click(),
+      );
+      expect(native.share).toHaveBeenCalledOnce();
+      expect(native.remove).toHaveBeenCalledTimes(stage === "partial" ? 2 : 1);
+    } finally {
+      act(() => root.unmount());
+      client.dispose();
+      vi.unstubAllGlobals();
+    }
+  },
+);
