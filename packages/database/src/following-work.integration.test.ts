@@ -277,6 +277,114 @@ describeStore("work that follows the main computer", (test) => {
       { active: false, providerSessionReference: "native-there" },
       { active: true, providerSessionReference: null },
     ]);
+    // The stop for the switch was for the former computer: what ends here ends for good.
+    await f.store.commitRunnerEvent({
+      environmentId: there.environmentId,
+      runnerBootId: "boot-there",
+      runnerId: there.runnerId,
+      event: pendingEvent({
+        environmentId: there.environmentId,
+        bindingGeneration: bound.bindingGeneration,
+        runId: task.run.id,
+        threadId: task.threadId,
+        ordinal: 2,
+        type: "run.interrupted",
+        data: { status: "interrupted" },
+      }),
+    });
+    expect(
+      await f.database
+        .selectFrom("runs")
+        .select("status")
+        .where("id", "=", task.run.id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ status: "interrupted" });
+  });
+
+  test("goes on in every Run that was cut off, beside what else waits in their tasks", async ({
+    storeFixture: f,
+  }) => {
+    const tasks = [];
+    for (const name of ["follow-many-1", "follow-many-2", "follow-many-3"])
+      tasks.push(await f.startRunFixture(name));
+    const [first] = tasks;
+    const triggers = new TriggerStore(f.database);
+    for (const [index, task] of tasks.entries()) {
+      await triggers.create({
+        actorThreadId: null,
+        anchorThreadId: task.threadId,
+        createdBy: task.userId,
+        idempotencyKey: `follow-many-watch-${index}`,
+        name: `Watch ${index}`,
+        script: { interpreter: null, text: "console.log('ok')" },
+        source: { kind: "watch" },
+      });
+      const { harnessInstance, thread } = task;
+      await f.store.enqueueThreadInput({
+        requestedBy: task.userId,
+        threadId: task.threadId,
+        content: [{ type: "text", text: "Waiting behind it" }],
+        idempotencyKey: `follow-many-waiting-${index}`,
+        policy: "queue",
+        source: { kind: "human" },
+        execution: {
+          harnessInstanceId: harnessInstance.id,
+          modelSelection: thread.modelSelection,
+        },
+      });
+      await f.store.enqueueRunnerControl({
+        type: "run.interrupt",
+        idempotencyKey: `follow-many-stop-${index}`,
+        keepQueueRunning: true,
+        forMove: true,
+        requestedBy: task.userId,
+        runId: task.run.id,
+        threadId: task.threadId,
+      });
+      await f.store.commitRunnerEvent({
+        environmentId: task.environmentId,
+        runnerBootId: task.runnerBootId,
+        runnerId: task.runnerId,
+        event: pendingEvent({
+          environmentId: task.environmentId,
+          bindingGeneration: task.bindingGeneration,
+          runId: task.run.id,
+          threadId: task.threadId,
+          ordinal: 1,
+          type: "run.interrupted",
+          data: { status: "interrupted" },
+        }),
+      });
+      await mark(f, task.environmentId);
+    }
+    const there = await newComputer(f, first!.userId);
+    const accounts = new Map<HarnessInstanceId, FollowingAccount>();
+    for (const task of tasks)
+      for (const [id, one] of await account(f, there.environmentId, task.harnessInstance.id))
+        accounts.set(id, one);
+
+    // The lock-order checker reads every row this takes.
+    expect(
+      await placeFollowingTasks(f.database, {
+        environmentId: there.environmentId,
+        accounts,
+        after: null,
+      }),
+    ).toMatchObject({ placed: 3 });
+
+    for (const task of tasks)
+      expect(
+        await f.database
+          .selectFrom("runs")
+          .innerJoin("providerSessions", "providerSessions.id", "runs.providerSessionId")
+          .select(["runs.environmentId", "runs.status", "providerSessions.harnessInstanceId"])
+          .where("runs.id", "=", task.run.id)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({
+        environmentId: there.environmentId,
+        status: "queued",
+        harnessInstanceId: accounts.get(task.harnessInstance.id)!.harnessInstanceId,
+      });
   });
 
   test("has the person's choices name the accounts of the new main computer, once", async ({

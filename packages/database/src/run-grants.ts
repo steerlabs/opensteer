@@ -140,8 +140,15 @@ function runStops(database: Kysely<DatabaseSchema>, runId: RunId) {
     );
 }
 
-/** The authority of a stop nobody asked for: Opensteer switches computers, and the Run goes on. */
-export const moveStopAuthority = { kind: "main-computer-move" } as const;
+const moveStop = "main-computer-move";
+/**
+ * The authority of a stop nobody asked for: Opensteer switches computers, and the Run goes on. It
+ * is for the attempt it stops; the Run may end otherwise once it went on.
+ */
+export const moveStopAuthority = (bindingGeneration: number | null) => ({
+  kind: moveStop,
+  bindingGeneration,
+});
 const stopKind = sql<string | null>`commands.authority_source->>'kind'`;
 
 /** Whether someone asked this Run to stop: the person, or a cancelled Assignment. */
@@ -151,20 +158,30 @@ export async function runWasStopped(
 ): Promise<boolean> {
   return (
     (await runStops(database, runId)
-      .where(stopKind, "is distinct from", moveStopAuthority.kind)
+      .where(stopKind, "is distinct from", moveStop)
       .select("commands.id")
       .limit(1)
       .executeTakeFirst()) !== undefined
   );
 }
 
-/** Whether this Run was only stopped to switch computers. */
+/** Whether this attempt of the Run was only stopped to switch computers. */
 export async function runMakesWayForMove(
   database: Kysely<DatabaseSchema>,
   runId: RunId,
 ): Promise<boolean> {
-  const stops = await runStops(database, runId).select(stopKind.as("kind")).execute();
-  return stops.length > 0 && stops.every(({ kind }) => kind === moveStopAuthority.kind);
+  const stops = await runStops(database, runId)
+    .select([
+      stopKind.as("kind"),
+      sql<boolean>`coalesce(
+        commands.authority_source->>'bindingGeneration' = runs.binding_generation::text, false)`.as(
+        "ofThisAttempt",
+      ),
+    ])
+    .execute();
+  return (
+    stops.some(({ ofThisAttempt }) => ofThisAttempt) && stops.every(({ kind }) => kind === moveStop)
+  );
 }
 
 /** The cause a stop by this authority gives the Run it ends; none for a stop someone asked for. */
