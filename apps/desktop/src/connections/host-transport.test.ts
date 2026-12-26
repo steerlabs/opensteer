@@ -639,6 +639,46 @@ describe("DesktopHostTransport", () => {
     }
   });
 
+  it("names the actual desktop renderer only when opening a hosted browser", async () => {
+    const selected = deployment("Home", "https://home.connect.opensteer.test", "personal");
+    const id = selected.authority.document.deploymentId;
+    const request = vi.fn(async (_: HostNetworkRequest) => Response.json({ ok: true, data: {} }));
+    const transport = desktopHostTransport({
+      catalog: catalogStore([selected], id),
+      network: { openWebSocket: () => socket(), request },
+    });
+    try {
+      for (const initiatorOrigin of ["app://opensteer", desktopHomeUiOrigin(id)]) {
+        for (const rpc of ["browser.hosted.open", "browser.hosted.hint"]) {
+          const path = "/v1/rpc/" + rpc;
+          await transport.forward(
+            id,
+            path,
+            Object.assign(
+              new Request(initiatorOrigin + "/host/" + id + path, {
+                method: "POST",
+                body: "{}",
+                headers: {
+                  "content-type": "application/json",
+                  [desktopHostRequestIdHeader]: crypto.randomUUID(),
+                  "x-opensteer-browser-parent": "https://other.example",
+                },
+              }),
+              { initiatorOrigin },
+            ),
+          );
+          expect(
+            request.mock.calls.at(-1)?.[0].request.headers.additional?.[
+              "x-opensteer-browser-parent"
+            ],
+          ).toBe(rpc === "browser.hosted.open" ? initiatorOrigin : undefined);
+        }
+      }
+    } finally {
+      transport.dispose();
+    }
+  });
+
   it("enrolls this computer for whichever UI the window shows, and sends other commands as they are", async () => {
     const selected = deployment("Home", "https://home.connect.opensteer.test", "personal");
     const id = selected.authority.document.deploymentId;
