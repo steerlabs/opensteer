@@ -2915,7 +2915,7 @@ export async function createHostRuntime(
       realtime.broadcast({ type: "host.connections-changed" });
       tabs?.changed();
       announceResources("machine", "tab");
-      void channelService?.syncRuntimes();
+      channelService?.syncRuntimes();
       // A bridge whose source is gone ends. A temporary loss of access pauses it.
       connectionMaintenance?.wake();
     };
@@ -2985,7 +2985,7 @@ export async function createHostRuntime(
       runnerActivity,
       look: (runnerId) => runnerRegistry?.lookAtDevices(runnerId, { force: true }),
       // The iMessage channel goes to the version its Mac is on.
-      tookOver: () => void channelService?.syncRuntimes(),
+      tookOver: () => channelService?.syncRuntimes(),
       outdated: () => pluginUpdates?.check(),
       restorePending,
     });
@@ -5996,7 +5996,7 @@ export async function createHostRuntime(
     });
     if (restorePending())
       void afterRestore(async () => {
-        await channels.syncRuntimes();
+        channels.syncRuntimes();
         const owner = await personalDeploymentOwner(database);
         if (owner) await publisher.finishRemovals(owner);
         await servers.resume();

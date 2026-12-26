@@ -168,15 +168,15 @@ describe("ChannelService", () => {
       store: {} as never,
     });
     try {
-      await service.syncRuntimes();
-      expect(request).toHaveBeenLastCalledWith(runnerId, "connections.sync", {
-        connections: [slack],
-      });
+      const told = (connections: unknown[]) =>
+        vi.waitFor(() =>
+          expect(request).toHaveBeenLastCalledWith(runnerId, "connections.sync", { connections }),
+        );
+      service.syncRuntimes();
+      await told([slack]);
       restorePending = false;
-      await service.syncRuntimes();
-      expect(request).toHaveBeenLastCalledWith(runnerId, "connections.sync", {
-        connections: [slack, iMessage],
-      });
+      service.syncRuntimes();
+      await told([slack, iMessage]);
     } finally {
       await service.close();
     }
@@ -190,8 +190,7 @@ describe("ChannelService", () => {
       message: "Messaging service did not answer in time",
       retryable: true,
     });
-    const refusal = new OpensteerError({ code: "bad_request", message: "It refused" });
-    const answers = [failure, refusal];
+    const answers = [failure];
     const request = vi.fn(async (runnerId: string) => {
       const error = runnerId === slow ? answers.shift() : undefined;
       if (error) throw error;
@@ -216,10 +215,11 @@ describe("ChannelService", () => {
       store: {} as never,
     });
     try {
-      await service.syncRuntimes();
+      service.syncRuntimes();
+      await vi.advanceTimersByTimeAsync(0);
       expect(onError).toHaveBeenCalledExactlyOnceWith(failure);
       await vi.advanceTimersByTimeAsync(5_000);
-      // One that heard is left alone, also when it refused.
+      // One that heard is left alone.
       expect([told(slow), told(healthy)]).toEqual([2, 1]);
       await vi.advanceTimersByTimeAsync(600_000);
       expect([told(slow), told(healthy)]).toEqual([2, 1]);

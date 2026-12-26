@@ -96,8 +96,8 @@ export class RunnerModuleConnection {
   readonly #auxiliaryFence = new RunnerAuxiliaryFenceLedger();
   #identity: RunnerIdentity;
   #enrolled: boolean;
-  /** When the module's stream opened; undefined while it is not open. */
-  #servingSince: number | undefined;
+  /** How long the module's stream was open in the last connection. */
+  #servedMs = 0;
 
   constructor(options: RunnerModuleConnectionOptions) {
     this.#options = options;
@@ -118,15 +118,14 @@ export class RunnerModuleConnection {
   async run(signal: AbortSignal): Promise<void> {
     let failures = 0;
     while (!signal.aborted) {
-      this.#servingSince = undefined;
+      this.#servedMs = 0;
       try {
         await this.#connectOnce(signal);
         failures = 0;
       } catch (error) {
         if (signal.aborted) break;
         // One that served for longer than the longest wait was no failed attempt in a row.
-        const served = performance.now() - (this.#servingSince ?? Infinity);
-        failures = served > maximumReconnectDelayMs ? 1 : failures + 1;
+        failures = this.#servedMs > maximumReconnectDelayMs ? 1 : failures + 1;
         this.#options.logger.error("Runner module connection closed", {
           module: this.#options.module,
           reason: error instanceof Error ? error.message : String(error),
@@ -156,15 +155,19 @@ export class RunnerModuleConnection {
       );
       try {
         await this.#openStream(auxiliary, auxiliaryFrames, ticket, signal);
-        this.#servingSince = performance.now();
-        await this.#pump(
-          primary,
-          primaryFrames,
-          auxiliary,
-          auxiliaryFrames,
-          welcome.heartbeatIntervalMs,
-          signal,
-        );
+        const openedAt = performance.now();
+        try {
+          await this.#pump(
+            primary,
+            primaryFrames,
+            auxiliary,
+            auxiliaryFrames,
+            welcome.heartbeatIntervalMs,
+            signal,
+          );
+        } finally {
+          this.#servedMs = performance.now() - openedAt;
+        }
       } finally {
         this.#auxiliaryFence.release();
         auxiliaryFrames.dispose();

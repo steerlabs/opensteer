@@ -1007,7 +1007,10 @@ export class ServerPart {
         connection,
         ready: this.#sync(runnerId, connection).catch((error: unknown) => {
           next.behind = true;
-          console.warn("A computer was not told which plugin servers it runs", error);
+          console.warn(
+            "A computer was not told which plugin servers it runs",
+            safeMessage(error, { fallback: "It did not answer" }),
+          );
           return false;
         }),
       };
@@ -1028,6 +1031,7 @@ export class ServerPart {
     for (const named of await this.#options.store.list(runnerId)) {
       if (pluginId !== undefined && named.pluginId !== pluginId) continue;
       await this.#mutations.run(named.pluginId, async () => {
+        if (this.#closed) return;
         let blocked = false;
         for (const attempt of staleMcp?.get(named.installationId) ?? []) {
           if (this.#unconfirmedMcpStops.get(attempt.id) === mcpFence!.runnerConnectionId) {

@@ -5349,7 +5349,7 @@ function runnerAuxiliaryModuleDispatch(options: {
         );
       },
       onRenew: (lease) => options.messagingRelay.renew(messagingPeer, lease),
-      onWelcomed: () => void options.channels.syncRuntimes(),
+      onWelcomed: () => options.channels.syncRuntimes(),
       parseMessage: (frame) => MessagingRelayToHostMessageSchema.parse(frame),
       peer: messagingPeer,
       send: (message) => messagingPeer.send(message),

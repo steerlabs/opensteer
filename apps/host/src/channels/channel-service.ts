@@ -329,7 +329,7 @@ export class ChannelService {
       createdBy: input.createdBy,
       credential,
     });
-    await this.syncRuntimes();
+    this.syncRuntimes();
     return created;
   }
 
@@ -422,7 +422,7 @@ export class ChannelService {
       createdBy: input.createdBy,
       credential: null,
     });
-    await this.syncRuntimes();
+    this.syncRuntimes();
     return created;
   }
 
@@ -478,7 +478,7 @@ export class ChannelService {
       ownerId: input.ownerUserId,
       secrets: credentials,
     });
-    await this.syncRuntimes();
+    this.syncRuntimes();
   }
 
   async checkConnection(connectionIdInput: string, ownerUserId: UserId) {
@@ -563,7 +563,7 @@ export class ChannelService {
     }
     await this.#channels.setConnectionStatus(connectionId, ownerUserId, "connected");
     await this.#wakeHeld(connectionId);
-    await this.syncRuntimes();
+    this.syncRuntimes();
     return inspection;
   }
 
@@ -577,7 +577,7 @@ export class ChannelService {
     await this.#channels.setConnectionStatus(parsed, ownerUserId, status, administration);
     if (status === "connected") await this.#wakeHeld(parsed);
     if (status === "revoked") this.#onAccountEnded();
-    await this.syncRuntimes();
+    this.syncRuntimes();
     this.#onChanged();
   }
 
@@ -585,11 +585,11 @@ export class ChannelService {
    * Tells every connected messaging runtime what it holds now: one just connected, and all after
    * any change. A computer app's removal revokes the channels that were a use of it, in the same
    * transaction, and this is how the computer carrying them hears. One that did not is told again.
+   * Nobody waits for it: what each account does by then, its computer reports.
    */
-  async syncRuntimes(): Promise<void> {
+  syncRuntimes(): void {
     for (const runnerId of this.#relay.connectedRunnerIds()) this.#untold.add(runnerId);
     this.#telling.wake();
-    await this.#telling.settled();
   }
 
   async #tellRuntimes(): Promise<typeof retryWithBackoff | null> {
@@ -611,8 +611,7 @@ export class ChannelService {
           await this.#syncRuntime(runnerId);
         } catch (error) {
           this.#onError?.(error);
-          // One that answered has heard, though it refused.
-          if (!(error instanceof OpensteerError) || error.retryable) this.#untold.add(runnerId);
+          this.#untold.add(runnerId);
         }
       }),
     );
