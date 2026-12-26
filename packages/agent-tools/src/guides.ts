@@ -40,7 +40,7 @@ export function platformGuideSectionsForRun(input: {
   const lifetime = [
     voiceCall
       ? "Work in this call ends when the person hangs up."
-      : "After your reply, only your tools' background work can go on; its result starts your next turn. A process detached with nohup or & ends with the reply.",
+      : "After your reply, only your tools' background work can go on; its result starts your next turn. A process detached with nohup or & ends with the reply, and you are told.",
     "Stop only processes you started, by ID: pkill and killall can hit other agents.",
     automations && "Automations can run later.",
     delegates &&

@@ -155,6 +155,37 @@ function sharedLister(list: ProcessLister): ProcessLister {
 
 type ProcessProbe = (pid: number) => "alive" | "gone" | "unknown";
 
+const count = (roots: readonly ListedProcess[] | "unverifiable") =>
+  roots === "unverifiable" ? roots : roots.length;
+
+/** When Linux started a process, in clock ticks since the computer did. */
+const startOf = ({ identity }: ListedProcess) => Number(identity.slice(identity.indexOf("@") + 1));
+
+/** The command line of each process that still runs. */
+async function commandLines(
+  pids: readonly number[],
+  platform: NodeJS.Platform,
+): Promise<ReadonlyMap<number, string>> {
+  if (platform === "linux")
+    return new Map(
+      await Promise.all(
+        pids.map(async (pid) => {
+          const line = await readFile(`/proc/${pid}/cmdline`, "utf8").catch(() => "");
+          return [pid, line.replaceAll("\0", " ")] as const;
+        }),
+      ),
+    );
+  if (platform !== "darwin") return new Map();
+  const { stdout } = await execFileAsync(
+    "/bin/ps",
+    ["-ww", "-o", "pid=,command=", "-p", pids.join(",")],
+    { signal: AbortSignal.timeout(2_000) },
+  );
+  return new Map(
+    [...stdout.matchAll(/^\s*(\d+) (.*)$/gmu)].map(([, pid, line]) => [Number(pid), line!]),
+  );
+}
+
 function normalizeInventory(result: readonly ListedProcess[] | ProcessInventory): {
   readonly processes: readonly ListedProcess[];
   readonly incomplete: boolean;
@@ -327,6 +358,7 @@ export class ExecutionContainment {
     "pid" | "environment"
   >[];
   readonly #readProcStat: (pid: number) => string;
+  readonly #commands: (pids: readonly number[]) => Promise<ReadonlyMap<number, string>>;
   readonly #selfPid: number;
   readonly #terminationGraceMs: number;
   readonly #cgroups: LinuxExecutionCgroups | null;
@@ -349,6 +381,7 @@ export class ExecutionContainment {
       "pid" | "environment"
     >[];
     readonly readProcStat?: (pid: number) => string;
+    readonly commands?: (pids: readonly number[]) => Promise<ReadonlyMap<number, string>>;
     readonly selfPid?: number;
     readonly platform?: NodeJS.Platform;
     readonly terminationGraceMs?: number;
@@ -376,6 +409,7 @@ export class ExecutionContainment {
     this.#supervisedProcesses = options.supervisedProcesses ?? runningSupervisedProcesses;
     this.#readProcStat =
       options.readProcStat ?? ((pid) => readFileSync(`/proc/${pid}/stat`, "latin1"));
+    this.#commands = options.commands ?? ((pids) => commandLines(pids, platform));
     this.#selfPid = options.selfPid ?? process.pid;
     this.#terminationGraceMs = options.terminationGraceMs ?? terminationGraceMs;
     this.#cgroups = options.cgroups ?? null;
@@ -526,7 +560,7 @@ export class ExecutionContainment {
    * subreaper-adopted orphans must be counted separately.
    */
   liveRoots(executionId: string): Promise<number | "unverifiable"> {
-    return this.#countRoots(executionId, false);
+    return this.#roots(executionId, false).then(count);
   }
 
   /**
@@ -539,13 +573,40 @@ export class ExecutionContainment {
    * engine parking.
    */
   liveProcessRoots(executionId: string): Promise<number | "unverifiable"> {
-    return this.#countRoots(executionId, true);
+    return this.#roots(executionId, true).then(count);
   }
 
-  async #countRoots(
+  /**
+   * What `executionId` runs beside its engine: each process tree its agent detached, by command
+   * line. The engine is its supervisor, or on Linux the first child of that supervisor, which
+   * adopts what is detached later. Undefined when the trees cannot be told apart.
+   */
+  async detached(
+    executionId: string,
+  ): Promise<readonly { readonly id: string; readonly command: string }[] | undefined> {
+    const roots = await this.#roots(executionId, true);
+    if (roots === "unverifiable") return;
+    const supervisors = [...this.#supervisorPids()];
+    const engines = new Set(supervisors);
+    for (const supervisor of supervisors) {
+      const [engine] = roots
+        .filter(({ ppid }) => ppid === supervisor)
+        .sort((left, right) => startOf(left) - startOf(right));
+      if (engine) engines.add(engine.pid);
+    }
+    const left = roots.filter(({ pid }) => !engines.has(pid));
+    if (!left.length) return [];
+    const commands = await this.#commands(left.map(({ pid }) => pid));
+    return left.flatMap(({ identity, pid }) => {
+      const command = commands.get(pid)?.trim();
+      return command ? [{ id: `detached:${identity}`, command }] : [];
+    });
+  }
+
+  async #roots(
     executionId: string,
     unwrapSubreaper: boolean,
-  ): Promise<number | "unverifiable"> {
+  ): Promise<readonly ListedProcess[] | "unverifiable"> {
     const list = this.#list;
     if (!list) return "unverifiable";
     const scope = this.scope(executionId);
@@ -592,7 +653,7 @@ export class ExecutionContainment {
     );
     return members.filter(
       ({ pid, ppid }) => !unwrappedSupervisors.has(pid) && !parentPids.has(ppid),
-    ).length;
+    );
   }
 
   /**

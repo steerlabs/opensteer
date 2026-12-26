@@ -5077,6 +5077,69 @@ describe("RunnerRuntime", () => {
     },
   );
 
+  it.each([
+    [true, "Stopped with the task."],
+    [false, "Stopped because the AI session ended."],
+  ])(
+    "tells a task what its agent detached and lost with the engine (kept after the Run: %s)",
+    async (kept, reason) => {
+      const registry = new HarnessRegistry();
+      const environmentId = createId("environment");
+      const driver = new FakeHarnessDriver("detached-test", () =>
+        Object.assign(new FakeHarnessSession(), {
+          engineProcess: "own" as const,
+          releaseForReuse: async () => kept,
+        }),
+      );
+      driver.capabilities = { ...driver.capabilities, warmReuse: true };
+      registry.registerDriver(driver);
+      const containment = new ExecutionContainment({
+        bootId: "detached-work",
+        dataDirectory: testPrivateStateRoot,
+        listProcesses: async () => [],
+      });
+      vi.spyOn(containment, "liveRoots").mockResolvedValue(1);
+      vi.spyOn(containment, "detached").mockResolvedValue([
+        { id: "detached:9@1", command: "nohup build" },
+      ]);
+      const runtime = configuredRuntime({ environmentId, registry, containment });
+      runtime.setHostBackgroundWork(true);
+      const command = executeCommand(environmentId, driver.kind);
+      const messages: RunnerOperationalReport[] = [];
+      try {
+        await reconcile(registry, command);
+        await runtime.handleCommand(command, {
+          send: async (report) => void messages.push(report),
+        });
+        await waitUntil(
+          () => runtime.activeRunIds().length === 0 && hasEvent(messages, "run.completed"),
+        );
+        const items = [{ id: "detached:9@1", kind: "command", label: "nohup build" }];
+        await waitUntil(() =>
+          messages.some((sent) => sent.type === "runner.background-work" && sent.items.length > 0),
+        );
+        expect(messages).toContainEqual(
+          expect.objectContaining({ type: "runner.background-work", items }),
+        );
+        const reports = () => messages.filter((sent) => sent.type === "runner.background-report");
+        if (kept) {
+          expect(reports()).toEqual([]);
+          await runtime.stopBackgroundWork(command.context.threadId, 1);
+        }
+        expect(reports()).toMatchObject([
+          {
+            runId: command.context.runId,
+            text: `${reason}\n- nohup build`,
+            threadId: command.context.threadId,
+            wakes: false,
+          },
+        ]);
+      } finally {
+        await runtime.close();
+      }
+    },
+  );
+
   it("keeps an interrupted healthy shared session after proving that no task process remains", async () => {
     const registry = new HarnessRegistry();
     const environmentId = createId("environment");
@@ -7492,6 +7555,7 @@ describe("RunnerRuntime", () => {
       OPENSTEER_AGENT_WORKSPACE: "/runner/runs/test/workspace",
       OPENSTEER_BROWSER_CDP_WS: driver.context?.environment.OPENSTEER_BROWSER_CDP_WS,
       OPENSTEER_BROWSER_HARNESS: testBrowserHarnessExecutable,
+      OPENSTEER_TASK: command.context.threadId,
       [executionScopeVariable]: expect.stringMatching(
         new RegExp(`\\.${command.context.runId}-${command.context.bindingGeneration}$`, "u"),
       ),

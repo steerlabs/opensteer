@@ -150,6 +150,7 @@ import {
   type HostTransport,
   type ProviderContinuationIdentityProjector,
 } from "@opensteer/runner-client";
+import { KeptUnits, taskVariable } from "./kept-units.js";
 import { BackgroundWork } from "./background-work.js";
 import { CommandLedger, type CommandDecision } from "../agent/command-ledger.js";
 import {
@@ -181,6 +182,7 @@ import { EngineStarts } from "./engine-starts.js";
 import {
   ExecutionContainment,
   executionScopeVariable,
+  readMachineBootId,
   type TerminationProof,
   type RunnerShutdownProof,
 } from "./execution-containment.js";
@@ -774,6 +776,7 @@ export class RunnerRuntime {
       ? this.#connection?.send(report, { waitForDelivery: true })
       : undefined;
   });
+  readonly #keptUnits: KeptUnits | undefined;
   /** Shared engine scopes (`engine-<harnessInstanceId>`) prepared by this boot. */
   readonly #sharedEngineScopes = new Set<string>();
   readonly #pluginPackageLeases = new Map<string, () => Promise<void>>();
@@ -1054,6 +1057,14 @@ export class RunnerRuntime {
       this.#privateStateDirectory,
       options.automaticEngineUpdates,
     );
+    const machineBootId = process.platform === "linux" ? readMachineBootId() : undefined;
+    this.#keptUnits = machineBootId
+      ? new KeptUnits({
+          background: this.#background,
+          file: join(this.#privateStateDirectory, "kept-units.json"),
+          machineBootId,
+        })
+      : undefined;
     this.#voice = new VoiceCalls(join(this.#privateStateDirectory, "voice"));
     this.#modelServerHome = options.modelServerHome;
     this.#projectContinuationIdentity = options.projectContinuationIdentity;
@@ -3717,6 +3728,7 @@ export class RunnerRuntime {
 
   acknowledgeBackgroundReport(id: string): void {
     this.#background.acknowledge(id);
+    void this.#keptUnits?.acknowledge(id);
   }
 
   readBackgroundWork(threadId: ThreadId) {
@@ -4740,6 +4752,7 @@ export class RunnerRuntime {
     ]);
     await this.#renewalsFinished();
     this.#background.close();
+    await this.#keptUnits?.close();
     await this.#sessions.stopAll();
     await this.#harnesses.close();
     for (const hold of this.#uncontainedThreads.values()) hold.cancel();
@@ -5560,6 +5573,7 @@ export class RunnerRuntime {
         OPENSTEER_AGENT_WORKSPACE: workingDirectory,
         OPENSTEER_BROWSER_CDP_WS: browserCdpUrl,
         OPENSTEER_BROWSER_HARNESS: this.#browserHarnessExecutable,
+        [taskVariable]: context.threadId,
       };
       const environment = Object.freeze({
         ...(launch?.environment ?? baseEnvironment),
@@ -5902,6 +5916,7 @@ export class RunnerRuntime {
         await settleBy(Promise.allSettled(active.steerTasks), Date.now() + executionStopGraceMs);
         // A refresh still on its way changes nothing once the execution is over.
         active.credentialLifetime.abort();
+        void this.#keptUnits?.look(context.threadId, context.runId);
         // A reusable session keeps its task work and loses this Run’s authority.
         const kept = warmEngine ? await this.#keepWarmEngine(active, warmEngine, terminal) : false;
         if (warmEngine && !kept) {
@@ -6116,6 +6131,7 @@ export class RunnerRuntime {
     engine.credentialProxy.suspend();
     engine.browserCdpRelay.suspend();
     engine.authority.credentials = undefined;
+    void this.#background.follow(engine.scope, () => this.#containment.detached(engine.scope));
     await this.#warm.put(engine, {
       required: this.#runMemory?.required(),
       othersRunning: [...this.#runs.keys()].some((runId) => runId !== active.command.context.runId),
@@ -6128,6 +6144,8 @@ export class RunnerRuntime {
     engine: WarmEngine,
     options?: { readonly holdThread?: boolean; readonly reason?: string },
   ): Promise<EngineSessionEndResult> {
+    // What the agent detached ends with its engine. Seen once more now, its task hears of it.
+    await this.#background.follow(engine.scope, () => this.#containment.detached(engine.scope));
     this.#background.retiring(engine.scope);
     const ended = await this.#endEngineSession({
       abortLifetime: () => engine.lifetime.abort(new Error("Warm engine retired")),

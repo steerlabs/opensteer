@@ -303,6 +303,51 @@ describe("ExecutionContainment.liveRoots", () => {
     await expect(containment.liveRoots("run_1")).resolves.toBe(1);
   });
 
+  it("names what an agent detached from its engine, by the command line of each tree", async () => {
+    const listed: { identity: string; pid: number; ppid: number; scope: string | null }[] = [];
+    let supervisors = [20];
+    const commands = vi.fn(
+      async (pids: readonly number[]) =>
+        new Map(pids.filter((pid) => pid !== 32).map((pid) => [pid, `command ${pid} `])),
+    );
+    const containment = new ExecutionContainment({
+      bootId: "rbt_a",
+      dataDirectory: "/data",
+      listProcesses: async () => listed,
+      supervisorPids: () => supervisors,
+      commands,
+    });
+    const scope = containment.scope("run_1");
+    // Linux: the engine is the supervisor's first child, and has a child of its own.
+    listed.push(
+      { identity: "20@100", pid: 20, ppid: 5, scope },
+      { identity: "22@120", pid: 22, ppid: 21, scope: null },
+      { identity: "21@99999", pid: 21, ppid: 20, scope },
+    );
+    await expect(containment.detached("run_1")).resolves.toEqual([]);
+    expect(commands).not.toHaveBeenCalled();
+    // 19 was given out again: the lower number started later. 32 ended before it was read.
+    listed.push(
+      { identity: "19@100000", pid: 19, ppid: 20, scope },
+      { identity: "32@100001", pid: 32, ppid: 20, scope },
+      { identity: "33@100002", pid: 33, ppid: 19, scope },
+    );
+    await expect(containment.detached("run_1")).resolves.toEqual([
+      { id: "detached:19@100000", command: "command 19" },
+    ]);
+
+    // A Mac: the supervisor is the engine, and what is detached goes to launchd.
+    listed.splice(1);
+    listed.push({ identity: "30@Sat Dec 26", pid: 30, ppid: 1, scope });
+    await expect(containment.detached("run_1")).resolves.toEqual([
+      { id: "detached:30@Sat Dec 26", command: "command 30" },
+    ]);
+    // An engine that several Runs share stands outside.
+    supervisors = [];
+    listed.shift();
+    await expect(containment.detached("run_1")).resolves.toHaveLength(1);
+  });
+
   it("includes cgroup members that scrubbed their scope marker when counting liveRoots", async () => {
     const listed: { identity: string; pid: number; ppid: number; scope: string | null }[] = [];
     let cgroupProcs = "21\n";

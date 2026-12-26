@@ -102,6 +102,42 @@ it("tells the task what ended without it, and never claims an unproven end", () 
   }
 });
 
+it("lists what the agent detached, stays for none of it, and tells the task when it is ended", async () => {
+  const { tracker, lists, reports, publish } = setup();
+  publish({ type: "ended", id: "one", outcome: "completed" });
+  const build = { id: "a", command: "nohup build private" };
+  const look = vi
+    .fn<() => Promise<{ id: string; command: string }[] | undefined>>()
+    .mockResolvedValue([build])
+    .mockResolvedValueOnce([build, { id: "b", command: "tmux new -d" }])
+    .mockResolvedValueOnce(undefined)
+    .mockRejectedValueOnce(new Error("ps took too long"));
+  await tracker.follow("scope", look);
+  const both = [
+    { id: "a", kind: "command", label: "nohup build hidden" },
+    { id: "b", kind: "command", label: "tmux new -d" },
+  ];
+  expect(lists().at(-1)).toMatchObject({ items: both });
+  expect(tracker.running("scope")).toBe(false);
+  expect(tracker.holdsComputer()).toBe(false);
+  expect(tracker.canRestart()).toBe(true);
+
+  // Two looks without an answer change nothing. The next one finds that one has ended by itself.
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(lists().at(-1)).toMatchObject({ items: both });
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(lists().at(-1)).toMatchObject({ items: [both[0]] });
+  expect(reports()).toEqual([]);
+
+  tracker.retire("scope", true, "Stopped to make room for another engine.");
+  expect(reports()).toMatchObject([
+    { text: "Stopped to make room for another engine.\n- nohup build hidden", wakes: false },
+  ]);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(look).toHaveBeenCalledTimes(4);
+  tracker.close();
+});
+
 it("continues the Run that started the work while another Run has the session", () => {
   const { tracker, reports, binding } = setup();
   const publish = tracker.bind("scope", { ...binding, runId: createId("run") }, String);
