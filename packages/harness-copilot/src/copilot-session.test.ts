@@ -185,6 +185,33 @@ describe("a GitHub Copilot turn", () => {
     expect(seen.all("run.completed")).toHaveLength(1);
   });
 
+  it("gives Copilot its time to read a message that took long to write", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const copilot = new FakeCopilot();
+    const { seen, session } = await start(copilot);
+    const listing = Promise.withResolvers<void>();
+    const writing = Promise.withResolvers<void>();
+    copilot.listing = listing.promise;
+    copilot.owes = "commands.invoke";
+    copilot.owed = writing.promise;
+    const running = session.execute(runInput([humanInput("hi")]));
+    await vi.waitFor(() => expect(copilot.called("tasks")).toHaveLength(1));
+    const steering = session.steer!({ input: humanInput("/review it") });
+    await vi.advanceTimersByTimeAsync(10_000);
+    // The Run is about to end without the message, which is ready just then.
+    let id = "";
+    copilot.onSend = ({ clientTurnId }) => void (id = clientTurnId);
+    writing.resolve();
+    await vi.waitFor(() => expect(id).not.toBe(""));
+    listing.resolve();
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(seen.all("run.completed")).toEqual([]);
+    copilot.read(id);
+    await steering;
+    copilot.emit("assistant.idle", {});
+    await running;
+  });
+
   it("does not send a message its sender was told is refused, or took back", async () => {
     for (const how of ["refused", "taken back"]) {
       const copilot = new FakeCopilot();
@@ -670,6 +697,24 @@ describe("a turn with subagents", () => {
     }
   });
 
+  it("lets one that Copilot itself reports on work, although the list fails", async () => {
+    const { child, conclude, copilot, seen } = await delegating("a");
+    copilot.tasks = [{ id: "a", status: "running", type: "agent" }];
+    copilot.emit("session.background_tasks_changed", {});
+    await settle();
+    copilot.refuse = (call) => (call === "tasks" ? new Error("No list") : undefined);
+    copilot.emit("session.background_tasks_changed", {});
+    child("b", "subagent.started", { agentDescription: "d" });
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(seen.all("run.failed")).toEqual([]);
+    copilot.refuse = () => undefined;
+    copilot.tasks = [];
+    child("a", "subagent.completed");
+    child("b", "subagent.completed");
+    await conclude();
+    expect(seen.events.at(-1)?.type).toBe("run.completed");
+  });
+
   it("needs no list for one whose end Copilot told", async () => {
     const { child, copilot, running, seen, session } = await delegating("a");
     child("a", "subagent.completed");
@@ -793,6 +838,53 @@ describe("work Copilot leaves running", () => {
     const { background, session } = await start(copilot);
     await session.execute(runInput([humanInput("run it")]));
     expect(background).toMatchObject([{ id: "0", type: "running" }]);
+  });
+
+  it("asks for the list again as the Run ends, although an earlier one was given up on", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const copilot = new FakeCopilot();
+    let prompt = "";
+    copilot.onSend = ({ clientTurnId }) => copilot.read((prompt = clientTurnId));
+    const { background, session } = await start(copilot);
+    const running = session.execute(runInput([humanInput("run it")]));
+    await vi.waitFor(() => expect(prompt).not.toBe(""));
+    copilot.refuse = (call) => (call === "tasks" ? new Error("No list") : undefined);
+    copilot.emit("session.background_tasks_changed", {});
+    await vi.advanceTimersByTimeAsync(4_999);
+    copilot.refuse = () => undefined;
+    copilot.tasks = [{ ...shell, status: "running" }];
+    copilot.emit("assistant.idle", {});
+    await vi.advanceTimersByTimeAsync(1_000);
+    await running;
+    expect(background).toMatchObject([{ id: "0", type: "running" }]);
+  });
+
+  it("gives each command its own time to say how it ended", async () => {
+    const { background, copilot } = await leaveRunning();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const other = { ...shell, description: "tests", id: "1" };
+    const ends = (shellId: string, exitCode: number) =>
+      copilot.emit("system.notification", {
+        content: "",
+        kind: { exitCode, shellId, type: "shell_completed" },
+      });
+    const list = async (...running: object[]) => {
+      copilot.tasks = running.map((task) => ({ ...shell, ...task, status: "running" }));
+      copilot.emit("session.background_tasks_changed", {});
+      await settle();
+    };
+    await list(shell, other);
+    await list(other);
+    ends("0", 0);
+    await vi.advanceTimersByTimeAsync(4_000);
+    await list();
+    await vi.advanceTimersByTimeAsync(4_000);
+    ends("1", 1);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(background.filter(({ type }) => type === "ended")).toMatchObject([
+      { id: "0", outcome: "completed" },
+      { id: "1", outcome: "failed" },
+    ]);
   });
 
   it("shows Copilot's own turn first when the person writes before it is taken", async () => {

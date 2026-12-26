@@ -46,8 +46,10 @@ export class CopilotSessionWork {
   readonly #shells = new Map<string, BackgroundShell>();
   readonly #taken = new Set<string>();
   /** Commands that ended, until it is known how, and whether Copilot starts a turn for them. */
-  readonly #ended = new Map<string, Outcome>();
-  #graceTimer: NodeJS.Timeout | undefined;
+  readonly #ended = new Map<
+    string,
+    { readonly grace: NodeJS.Timeout; readonly outcome: Outcome }
+  >();
   #wake: Wake | undefined;
 
   constructor(report: () => Report | undefined) {
@@ -151,7 +153,7 @@ export class CopilotSessionWork {
 
   /** The process is gone, and everything it kept with it. */
   end(): void {
-    this.#settleEnded();
+    for (const [id, { outcome }] of this.#ended) this.#end(id, outcome);
     for (const held of this.#wake?.held ?? []) if (held.type === "request") held.cancel();
     this.#wake = undefined;
     for (const id of this.#shells.keys()) this.#end(id, "cancelled");
@@ -159,12 +161,12 @@ export class CopilotSessionWork {
 
   #finish(id: string, outcome: Outcome): void {
     if (!this.#shells.has(id)) return;
-    this.#ended.set(id, outcome);
-    this.#graceTimer ??= setTimeout(() => {
-      this.#settleEnded();
-      if (this.#wake?.offered === false) this.#wake = undefined;
-    }, wakeGraceMs);
-    this.#graceTimer.unref();
+    clearTimeout(this.#ended.get(id)?.grace);
+    const grace = setTimeout(() => {
+      this.#end(id, outcome);
+      if (this.#ended.size === 0 && this.#wake?.offered === false) this.#wake = undefined;
+    }, wakeGraceMs).unref();
+    this.#ended.set(id, { grace, outcome });
   }
 
   /** Asks the Home for the Run that shows this turn, on the work that caused it. */
@@ -172,11 +174,11 @@ export class CopilotSessionWork {
     if (wake.offered) return;
     wake.offered = true;
     // The Home does not start a Run for work that was cancelled.
-    const cause = [...this.#ended].find(([, outcome]) => outcome !== "cancelled")?.[0];
+    const cause = [...this.#ended].find(([, { outcome }]) => outcome !== "cancelled");
     if (cause !== undefined) {
-      this.#settleEnded({
-        id: cause,
-        wake: `${this.#shells.get(cause)!.label} finished`,
+      const [id, { outcome }] = cause;
+      this.#end(id, outcome, {
+        wake: `${this.#shells.get(id)!.label} finished`,
         wakeId: wake.id,
       });
       return;
@@ -187,22 +189,12 @@ export class CopilotSessionWork {
     this.#report()?.({ id, outcome: "completed", type: "ended", wake: label, wakeId: wake.id });
   }
 
-  /** Reports what ended, with the wake on the command that caused it. */
-  #settleEnded(cause?: { readonly id: string; readonly wake: string; readonly wakeId: string }) {
-    clearTimeout(this.#graceTimer);
-    this.#graceTimer = undefined;
-    for (const [id, outcome] of this.#ended)
-      this.#end(
-        id,
-        outcome,
-        cause?.id === id ? { wake: cause.wake, wakeId: cause.wakeId } : undefined,
-      );
-  }
-
+  /** Reports how a command ended, with the turn that Copilot started for it. */
   #end(id: string, outcome: Outcome, wake?: { readonly wake: string; readonly wakeId: string }) {
     const shell = this.#shells.get(id);
     if (!shell) return;
     this.#shells.delete(id);
+    clearTimeout(this.#ended.get(id)?.grace);
     this.#ended.delete(id);
     this.#calls.delete(id);
     this.#report()?.({

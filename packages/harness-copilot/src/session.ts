@@ -163,6 +163,7 @@ export class CopilotHarnessSession implements HarnessSession {
   #tasksReading: Promise<void> | undefined;
   /** Copilot's tasks changed since the list that is being read was asked for. */
   #tasksStale = false;
+  #tasksUnknownAt = 0;
   #todoRevision = 0;
   #turn: CopilotTurn | undefined;
   /** Copilot compares folders by their real path, so one reached through a link would lose its trust. */
@@ -737,6 +738,8 @@ export class CopilotHarnessSession implements HarnessSession {
     // Before Copilot has read the prompt, this message would come first.
     await turn.begun.promise;
     const message = await this.#message(native, [input.input], input.attachments);
+    // Copilot gets the whole time to read it, however long it took to write.
+    this.#reconsider(turn);
     // Its sender was told already when the Run ended first.
     if (!turn.steers.has(id) || turn.interrupted || turn.compacting || input.signal?.aborted)
       throw notSteerable();
@@ -805,7 +808,10 @@ export class CopilotHarnessSession implements HarnessSession {
     const turn = this.#turn?.terminal === false ? this.#turn : undefined;
     // A command keeps its own output and end, whichever Run they come in.
     if (this.#work.observe(event, turn !== undefined)) return;
-    if (event.type === "session.background_tasks_changed") void this.#refreshTasks();
+    if (event.type === "session.background_tasks_changed") {
+      this.#tasksStale = true;
+      if (!this.#tasksReading) void this.#refreshTasks();
+    }
     if (turn) this.#observeTurn(turn, event);
     else this.#work.hold(event);
   }
@@ -985,11 +991,12 @@ export class CopilotHarnessSession implements HarnessSession {
   #refreshTasks(): Promise<void> | undefined {
     if (!this.#native || !this.usable) return undefined;
     this.#tasksStale = true;
+    // Whoever asks gets the whole time, whatever a reading under way has used up.
+    this.#tasksUnknownAt = Date.now() + tasksUnknownMs;
     return (this.#tasksReading ??= this.#readTasks(this.#native));
   }
 
   async #readTasks(native: CopilotSession): Promise<void> {
-    const unknownAt = Date.now() + tasksUnknownMs;
     try {
       while (this.#tasksStale && this.usable) {
         this.#tasksStale = false;
@@ -1010,7 +1017,7 @@ export class CopilotHarnessSession implements HarnessSession {
           await delay(taskRetryMs);
         }
         this.#tasksStale = true;
-        if (Date.now() < unknownAt) continue;
+        if (Date.now() < this.#tasksUnknownAt) continue;
         // No later Run may inherit what still runs unseen, and this one cannot wait for it.
         this.#reusable = false;
         const turn = this.#turn;

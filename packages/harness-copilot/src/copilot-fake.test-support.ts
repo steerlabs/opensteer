@@ -51,8 +51,9 @@ export class FakeCopilot {
     this.emit("assistant.idle", {});
   };
   options: Options | undefined;
-  /** A call the runtime takes and never answers. */
+  /** A call the runtime takes and does not answer until `owed` settles, which is never by default. */
   owes: string | undefined;
+  owed: Promise<void> = new Promise(() => undefined);
   ownModels: { models: Data[]; providers: Data[] } = { models: [], providers: [] };
   quota: Data = {};
   refuse: (call: string) => Error | undefined = () => undefined;
@@ -110,7 +111,7 @@ export class FakeCopilot {
       this.calls.push({ args, name });
       const refusal = this.refuse(name);
       if (refusal) throw refusal;
-      if (this.owes === name) await new Promise(() => undefined);
+      if (this.owes === name) await this.owed;
       return answer(args);
     };
   }

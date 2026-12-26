@@ -217,7 +217,10 @@ export class CopilotTurn {
 
   /** Whether one is whose end only Copilot's list of tasks may tell. */
   get awaitsTasks(): boolean {
-    return this.#reopened.size > 0 || this.#working.size > 0;
+    return (
+      this.#reopened.size > 0 ||
+      [...this.#working].some((id) => this.nodes.nodeId(id) === undefined)
+    );
   }
 
   endAgent(id: string, status: ExecutionNodeOutcome, options?: { readonly result: string }): void {
