@@ -975,6 +975,8 @@ export const HarnessModelSettingsSchema = z
 export type HarnessModelSettings = z.infer<typeof HarnessModelSettingsSchema>;
 /** One account catalog cannot exceed this many native model ids. */
 export const maxHarnessModelsPerCatalog = 8_192;
+/** A person can add this many models to an account, listed after the engine's own. */
+export const maxExtraHarnessModels = 64;
 export const HarnessModelSettingsMapSchema = z
   .record(z.string().min(1).max(255), HarnessModelSettingsSchema)
   .refine(
