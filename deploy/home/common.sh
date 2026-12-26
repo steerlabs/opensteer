@@ -1332,7 +1332,9 @@ same_migrations() {
 }
 
 snapshot_for_update() {
-  postgres_tool pg_dump --format=custom > "$1/database.dump.new" &&
+  # The pinned PostgreSQL image reads and writes zstd archives. Default gzip keeps
+  # writers offline for most of an update with migrations.
+  postgres_tool pg_dump --format=custom --compress=zstd:1 > "$1/database.dump.new" &&
     [[ -s "$1/database.dump.new" ]] && publish_file "$1/database.dump.new" "$1/database.dump"
 }
 

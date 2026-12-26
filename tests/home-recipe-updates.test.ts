@@ -1689,6 +1689,7 @@ it("takes the database copy only once the old Home has stopped writing", () => {
   const result = update(newer);
   expect(result.status, result.stderr).toBe(0);
   const steps = said();
+  expect(steps).toContain("pg_dump --format=custom --compress=zstd:1");
   const dump = steps.indexOf("pg_dump");
   expect(dump).toBeGreaterThan(steps.indexOf(`compose down (${running})`));
   expect(dump).toBeLessThan(steps.indexOf("release B release-gate"));
