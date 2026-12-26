@@ -669,16 +669,263 @@ integration("PostgreSQL global lock order checker", () => {
     }
   });
   it("rolls back a lone statement when checker setup fails after BEGIN", async () => {
-    // Shadow the catalog for this session so the checker's first read after BEGIN fails.
-    await client.query("create temporary table pg_attribute (dummy int)");
+    // A connection of its own: on one that planned the read before, the plan keeps the real catalog.
+    const shadowed = new Client({ connectionString: process.env.OPENSTEER_TEST_DATABASE_URL });
+    await shadowed.connect();
     try {
+      // Shadow the catalog for this session so the checker's first read after BEGIN fails.
+      await shadowed.query("create temporary table pg_attribute (dummy int)");
       await expect(
-        checker.issuedByProduct(() => client.query("update threads set name='x' where id='a'")),
+        checker.issuedByProduct(() => shadowed.query("update threads set name='x' where id='a'")),
       ).rejects.toMatchObject({ code: "42703", message: expect.stringContaining("attrelid") });
-      expect(client.getTransactionStatus()).toBe("I");
+      expect(shadowed.getTransactionStatus()).toBe("I");
     } finally {
-      if (client.getTransactionStatus() !== "I") await client.query("rollback");
-      await client.query("drop table pg_temp.pg_attribute");
+      await shadowed.end();
+    }
+  });
+  it("checks the table a name means now, after a temporary one took it", async () => {
+    const lock = (id: string) => `select * from attachments where id='${id}' for no key update`;
+    const shadowing = new Client({ connectionString: process.env.OPENSTEER_TEST_DATABASE_URL });
+    await shadowing.connect();
+    try {
+      await shadowing.query("create temporary table unrelated (id text)");
+      // The checker plans its reads of the public table on this connection.
+      await shadowing.query("begin");
+      await shadowing.query(lock("b"));
+      await shadowing.query("rollback");
+      await shadowing.query("create temporary table attachments (id text primary key)");
+      await shadowing.query("insert into attachments values ('a'), ('b')");
+      await shadowing.query("begin");
+      await shadowing.query(lock("b"));
+      await expect(shadowing.query(lock("a"))).rejects.toThrow(/descending attachments IDs/u);
+    } finally {
+      await shadowing.end();
+    }
+  });
+  describe("a table whose key or name changes meaning", () => {
+    const connect = async () => {
+      const own = new Client({ connectionString: process.env.OPENSTEER_TEST_DATABASE_URL });
+      await own.connect();
+      return own;
+    };
+    const lock = (own: Client, column: string, value: string) =>
+      own.query(`select * from attachments where ${column}='${value}' for no key update`);
+    /** Rows ('a','z') and ('b','y'): ascending by id is descending by position. */
+    const withTable = async (own: Client, name: string) => {
+      await own.query(`create table ${name} (id text primary key, position text not null)`);
+      await own.query(`insert into ${name} values ('a', 'z'), ('b', 'y')`);
+    };
+    const warm = async (own: Client) => {
+      await own.query("begin");
+      await lock(own, "id", "b");
+      await own.query("rollback");
+    };
+    const changeKey = (table: string) =>
+      `alter table ${table} drop constraint attachments_pkey, add primary key (position)`;
+
+    it("follows a key column whose name another column took", async () => {
+      const own = await connect();
+      try {
+        await withTable(own, "pg_temp.attachments");
+        await warm(own);
+        await own.query("alter table attachments rename column id to swap");
+        await own.query("alter table attachments rename column position to id");
+        await own.query("alter table attachments rename column swap to position");
+        await own.query("begin");
+        await lock(own, "position", "b");
+        await expect(lock(own, "position", "a")).rejects.toThrow(/descending attachments IDs/u);
+      } finally {
+        await own.end();
+      }
+    });
+    it("follows a key another session, or a function of this one, changes after BEGIN", async () => {
+      const own = await connect();
+      const other = await connect();
+      const schema = `lock_order_keys_${process.pid}`;
+      try {
+        await other.query(`create schema ${schema}`);
+        await withTable(other, `${schema}.attachments`);
+        await own.query(`set search_path = ${schema}, public`);
+        await warm(own);
+        await own.query("begin");
+        await other.query(changeKey(`${schema}.attachments`));
+        await lock(own, "id", "a");
+        // By its new key this row comes first.
+        await expect(lock(own, "id", "b")).rejects.toThrow(/descending attachments IDs/u);
+        await own.query("rollback");
+
+        await withTable(own, "pg_temp.attachments");
+        await own.query(
+          `create function pg_temp.change_key() returns void language plpgsql as $$ begin ${changeKey("pg_temp.attachments")}; end $$`,
+        );
+        await warm(own);
+        await own.query("begin");
+        await own.query("select pg_temp.change_key()");
+        await lock(own, "id", "a");
+        await expect(lock(own, "id", "b")).rejects.toThrow(/descending attachments IDs/u);
+        await own.query("rollback");
+      } finally {
+        await own.end();
+        await other.query(`drop schema if exists ${schema} cascade`);
+        await other.end();
+      }
+    });
+  });
+  describe("functions two sessions see differently", () => {
+    const schema = `lock_order_functions_${process.pid}`;
+    const body = `returns void language plpgsql as $$ begin perform id from attachments where id='a' for no key update; end $$`;
+    /** Both read `attachments` in a permanent schema: no temporary table tells the sessions apart. */
+    const sessions = async (run: (one: Client, two: Client) => Promise<void>) => {
+      const connectionString = process.env.OPENSTEER_TEST_DATABASE_URL;
+      const [one, two] = [new Client({ connectionString }), new Client({ connectionString })];
+      await Promise.all([one.connect(), two.connect()]);
+      try {
+        await one.query(`create schema ${schema}`);
+        await one.query(`create table ${schema}.attachments (id text primary key)`);
+        await one.query(`insert into ${schema}.attachments values ('a'), ('b')`);
+        for (const session of [one, two])
+          await session.query(`set search_path = ${schema}, public`);
+        await run(one, two);
+      } finally {
+        await one.end();
+        await two.query("rollback");
+        await two.query(`drop schema if exists ${schema} cascade`);
+        await two.query("drop function if exists public.lock_order_replaced()");
+        await two.end();
+      }
+    };
+    it("keeps one session's temporary functions from another's", () =>
+      sessions(async (one, two) => {
+        await one.query(`create function pg_temp.lock_lower() ${body}`);
+        await two.query("begin");
+        await two.query("rollback");
+        await one.query("begin");
+        await one.query("select * from attachments where id='b' for no key update");
+        await expect(one.query("select pg_temp.lock_lower()")).rejects.toThrow(
+          /descending attachments IDs/u,
+        );
+      }));
+    it("reads a function another session replaced until BEGIN", () =>
+      sessions(async (one, two) => {
+        await two.query(
+          "create function public.lock_order_replaced() returns void language plpgsql as $$ begin end $$",
+        );
+        await one.query("begin");
+        await one.query("rollback");
+        await two.query("begin");
+        await two.query(`create or replace function public.lock_order_replaced() ${body}`);
+        // The other session commits after all the checker asks before BEGIN, and before BEGIN is sent.
+        const wire = (one as unknown as { connection: { query(text: string): void } }).connection;
+        const send = wire.query.bind(wire);
+        wire.query = (text) => {
+          if (text !== "begin") return send(text);
+          wire.query = send;
+          void two.query("commit").then(() => send(text));
+        };
+        await one.query("begin");
+        await one.query("select * from attachments where id='b' for no key update");
+        await expect(one.query("select public.lock_order_replaced()")).rejects.toThrow(
+          /descending attachments IDs/u,
+        );
+      }));
+  });
+  it("plans its reads once for a connection, whatever else is prepared or discarded", async () => {
+    const own = new Client({ connectionString: process.env.OPENSTEER_TEST_DATABASE_URL });
+    await own.connect();
+    const planned = async () => {
+      await own.query("begin");
+      await own.query("select * from attachments where id='b' for no key update");
+      await own.query("rollback");
+      const { rows } = await own.query(
+        "select count(*)::int as plans from pg_prepared_statements where name like 'lock_order_%'",
+      );
+      return rows[0]!.plans as number;
+    };
+    try {
+      const first = await planned();
+      for (const between of [
+        "discard plans",
+        "select 'discard all'",
+        "prepare own_read as select 1; deallocate own_read",
+      ])
+        await own.query(between);
+      expect(await planned()).toBe(first);
+    } finally {
+      await own.end();
+    }
+  });
+  it("sees what a function it never read writes inside a locking read", async () => {
+    const own = new Client({ connectionString: process.env.OPENSTEER_TEST_DATABASE_URL });
+    await own.connect();
+    try {
+      await own.query("create temporary table commands (id text primary key, name text)");
+      await own.query("insert into commands values ('a', 'A'), ('b', 'B')");
+      await own.query("begin");
+      // Created inside the transaction, so it is in no list the checker made at BEGIN.
+      await own.query(
+        "create function pg_temp.bump() returns int language plpgsql as $$ begin update pg_temp.commands set name='x' where id='a'; return 1; end $$",
+      );
+      await own.query("select * from commands where id='b' for no key update");
+      await expect(
+        own.query("select pg_temp.bump() from commands where id='b' for no key update"),
+      ).rejects.toThrow(/descending commands IDs/u);
+    } finally {
+      await own.end();
+    }
+  });
+  it("sees the rows a function writes inside a locking read", async () => {
+    await client.query(
+      "create function pg_temp.parity_adds_thread() returns text language plpgsql as $$ begin insert into pg_temp.threads values ('0', 'new'); update pg_temp.client_sync_state set name='written' where id='a'; return 'b'; end $$",
+    );
+    try {
+      await client.query("begin");
+      // The new row is private to the transaction; the changed one is a lock taken out of order.
+      await expect(
+        client.query(
+          "select * from threads where id=(select pg_temp.parity_adds_thread()) for no key update",
+        ),
+      ).rejects.toThrow(/lock order.*threads.*client_sync_state/is);
+    } finally {
+      await client.query("rollback");
+      await client.query("drop function pg_temp.parity_adds_thread()");
+    }
+  });
+  it.each([
+    "deallocate all",
+    "select 1; deallocate /* pool reset */ prepare all",
+    "discard plans",
+    "discard -- pool reset\n all",
+  ])("checks on after %s dropped its prepared reads", async (drop) => {
+    const own = new Client({ connectionString: process.env.OPENSTEER_TEST_DATABASE_URL });
+    await own.connect();
+    const descend = async () => {
+      await own.query("create temporary table if not exists attachments (id text primary key)");
+      await own.query("insert into attachments values ('a'), ('b') on conflict do nothing");
+      await own.query("begin");
+      await own.query("select * from attachments where id='b' for no key update");
+      await expect(
+        own.query("select * from attachments where id='a' for no key update"),
+      ).rejects.toThrow(/descending attachments IDs/u);
+      await own.query("rollback");
+    };
+    try {
+      await descend();
+      await own.query(drop);
+      await descend();
+      await checker.withLockOrderMode("off", () => own.query(drop));
+      await descend();
+      if (!drop.endsWith("\n all")) {
+        // DISCARD ALL cannot run inside a transaction.
+        await own.query("begin");
+        await own.query(drop);
+        await own.query("select * from attachments where id='b' for no key update");
+        await expect(
+          own.query("select * from attachments where id='a' for no key update"),
+        ).rejects.toThrow(/descending attachments IDs/u);
+        await own.query("rollback");
+      }
+    } finally {
+      await own.end();
     }
   });
   it("checks the engine's qualified table both alone and inside a transaction", async () => {
@@ -980,6 +1227,88 @@ integration("PostgreSQL global lock order checker", () => {
       }
     } finally {
       await client.query("drop function pg_temp.parity_replaced()");
+    }
+  });
+  it("reads a table's key again once it changed, inside a transaction and between two", async () => {
+    await client.query("create temporary table attachments (id text, position text not null)");
+    await client.query("insert into attachments values ('a', 'z'), ('b', 'y')");
+    // Ascending by id, descending by position.
+    const lockBoth = async () => {
+      await client.query("select * from attachments where id='a' for no key update");
+      await client.query("select * from attachments where id='b' for no key update");
+    };
+    const change =
+      "alter table attachments drop constraint attachments_pkey, add primary key (position)";
+    try {
+      await client.query("alter table attachments add primary key (id)");
+      await client.query("begin");
+      await lockBoth();
+      await client.query("rollback");
+
+      await client.query("begin");
+      await client.query(change);
+      await expect(lockBoth()).rejects.toThrow(/descending attachments IDs/u);
+      await client.query("rollback");
+
+      await client.query("begin");
+      await lockBoth();
+      await client.query("rollback");
+
+      await client.query(change);
+      await client.query("begin");
+      await expect(lockBoth()).rejects.toThrow(/descending attachments IDs/u);
+      await client.query("rollback");
+    } finally {
+      await client.query("drop table attachments");
+    }
+  });
+  it("follows a function to a table that did not exist when it was read", async () => {
+    // No table may have the name while the function is read, so the public one steps aside.
+    await client.query("alter table public.attachments rename to attachments_aside");
+    await client.query(
+      "create function pg_temp.parity_later() returns void language plpgsql as $$ begin perform id from pg_temp.attachments where id='a' for no key update; end $$",
+    );
+    try {
+      await client.query("begin");
+      await client.query("rollback");
+      await client.query("create temporary table attachments (id text primary key)");
+      await client.query("insert into attachments values ('a'), ('b')");
+      await client.query("begin");
+      await client.query("select * from attachments where id='b' for no key update");
+      await expect(client.query("select pg_temp.parity_later()")).rejects.toThrow(
+        /descending attachments IDs/u,
+      );
+    } finally {
+      await client.query("rollback");
+      await client.query("drop function pg_temp.parity_later()");
+      await client.query("drop table if exists pg_temp.attachments");
+      await client.query("alter table public.attachments_aside rename to attachments");
+    }
+  });
+  it("rereads the triggers of a table that already had one", async () => {
+    await client.query(
+      "create function pg_temp.parity_quiet() returns trigger language plpgsql as $$ begin return new; end $$; create function pg_temp.parity_locks() returns trigger language plpgsql as $$ begin perform id from pg_temp.client_sync_state where id='a' for share; return new; end $$",
+    );
+    const rename = "update threads set name='renamed' where id='a'";
+    try {
+      await client.query(
+        "create trigger parity_first after update on threads for each row execute function pg_temp.parity_quiet()",
+      );
+      await client.query("begin");
+      await client.query(rename);
+      await client.query("rollback");
+      await client.query(
+        "create trigger parity_second after update on threads for each row execute function pg_temp.parity_locks()",
+      );
+      await client.query("begin");
+      await expect(client.query(rename)).rejects.toThrow(
+        /lock order.*threads.*client_sync_state/is,
+      );
+      await client.query("rollback");
+    } finally {
+      if (client.getTransactionStatus() !== "I") await client.query("rollback");
+      await client.query("drop function pg_temp.parity_quiet() cascade");
+      await client.query("drop function pg_temp.parity_locks() cascade");
     }
   });
   it("leaves a migration's batches unchecked and checks the next transaction", async () => {
