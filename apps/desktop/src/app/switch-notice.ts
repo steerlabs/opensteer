@@ -15,22 +15,32 @@ interface SwitchNoticeOptions {
  */
 export class SwitchNotice {
   readonly #options: SwitchNoticeOptions;
-  #switching = false;
+  #previous: { deploymentId: string; stayedAt: string | undefined } | null = null;
+  #departedHost: string | undefined;
 
   constructor(options: SwitchNoticeOptions) {
     this.#options = options;
   }
 
-  /** What this computer's own Opensteer says of a switch away; null when it could not be read. */
-  observe(deploymentId: string, status: MainComputerStatus | null, computer: string): void {
-    if (!status) return;
-    const line = this.#switching ? mainComputerStayedLine(status, computer) : null;
-    this.#switching = status.change !== null;
+  /** A switch can start and end between reads. Its Home records when it stayed. */
+  observe(deploymentId: string | null, status: MainComputerStatus | null, computer: string): void {
+    if (this.#previous?.deploymentId !== deploymentId) this.#previous = null;
+    if (!deploymentId || !status) return;
+    const previous = this.#previous;
+    const stayedAt = status.stayed?.at;
+    this.#previous = { deploymentId, stayedAt };
+    if (!previous || previous.stayedAt === stayedAt) return;
+    const line = mainComputerStayedLine(status, computer);
     if (line) this.#say(deploymentId, line);
   }
 
-  done(deploymentId: string, computer: string | null): void {
-    this.#switching = false;
+  done(deploymentId: string, computer: string | null, departedHost?: string): void {
+    // The old Host and the Account can both report the same departure.
+    if (departedHost) {
+      if (this.#departedHost === departedHost) return;
+      this.#departedHost = departedHost;
+    }
+    this.#previous = null;
     this.#say(
       deploymentId,
       mainComputerWords("switch.done", {

@@ -33,6 +33,39 @@ describe("the one notification about a switch", () => {
     ]);
   });
 
+  it("announces the same handoff once however many paths saw the old Host leave", () => {
+    const { says, show } = notice();
+    says.done(home, "Mac mini", "hin_first");
+    says.done(home, null, "hin_first");
+    says.done(home, "this computer");
+    says.done(home, "Mac mini", "hin_next");
+    expect(show.mock.calls.flat()).toEqual([
+      "Your agents run on Mac mini now.",
+      "Your agents run on this computer now.",
+      "Your agents run on Mac mini now.",
+    ]);
+  });
+
+  it("remembers a new failure even if the whole switch fit between two reads", () => {
+    const { says, show } = notice();
+    says.observe(home, mockMainComputerStatus("ok"), "Mac");
+    says.observe(home, stayed, "Mac");
+    says.observe(home, stayed, "Mac");
+    const later = { ...stayed, stayed: { ...stayed.stayed, at: "2026-12-26T01:01:00.000Z" } };
+    says.observe(home, later, "Mac");
+    expect(show).toHaveBeenCalledTimes(2);
+  });
+
+  it("forgets the previous reading when the Home disappears or changes", () => {
+    const { says, show } = notice();
+    says.observe(home, mockMainComputerStatus("moving"), "Mac");
+    says.observe(null, null, "Mac");
+    says.observe(home, stayed, "Mac");
+    says.observe(home, mockMainComputerStatus("moving"), "Mac");
+    says.observe("another-home", stayed, "Mac");
+    expect(show).not.toHaveBeenCalled();
+  });
+
   it("says once that it stayed, and nothing of one that was stopped or is long over", () => {
     const { says, show } = notice();
     // It ended before this app was opened.

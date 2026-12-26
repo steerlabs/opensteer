@@ -2198,7 +2198,11 @@ async function runDesktop(
     // Not throttled: the list read before the move still names this Mac.
     await accountDirectoryRefresh.refreshNow("app-focus").catch(() => undefined);
     const now = listedOpensteer?.activeHostInstanceId !== home.hostInstanceId;
-    switchNotice.done(home.deploymentId, (now && listedOpensteer?.mainComputer?.name) || null);
+    switchNotice.done(
+      home.deploymentId,
+      (now && listedOpensteer?.mainComputer?.name) || null,
+      home.hostInstanceId,
+    );
   };
   /** A Change made this Mac the main computer of an Opensteer it was a device of. */
   const settleDeviceBecameMain = async () => {
@@ -3351,12 +3355,11 @@ async function runDesktop(
     },
     onHostedRead: (read) => {
       powerKeepAwake.hold("switch-away", Boolean(read?.mainComputer?.change));
-      if (read)
-        switchNotice.observe(
-          read.deploymentId,
-          read.mainComputer,
-          read.machine?.name ?? mainComputerWords("target.thisComputer"),
-        );
+      switchNotice.observe(
+        read?.deploymentId ?? null,
+        read?.mainComputer ?? null,
+        read?.machine?.name ?? mainComputerWords("target.thisComputer"),
+      );
     },
     log: reportEvent,
   });
