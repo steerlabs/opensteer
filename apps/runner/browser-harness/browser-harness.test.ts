@@ -1,9 +1,17 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import {
+  existsSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, it, vi, afterEach } from "vitest";
+import { expect, it, vi, afterEach, onTestFinished } from "vitest";
 // @ts-expect-error Standalone JavaScript executable.
 import { CdpClient, createBrowserHarness, networkIdle } from "./cdp.mjs";
 // @ts-expect-error Standalone JavaScript executable.
@@ -15,7 +23,11 @@ class Client {
   closers = new Set<(error: Error) => void>();
   closed = false;
   constructor(readonly target = "target") {}
-  async command(method: string, params: Record<string, unknown> = {}, sessionId?: string) {
+  async command(
+    method: string,
+    params: Record<string, unknown> = {},
+    sessionId?: string,
+  ): Promise<Record<string, unknown>> {
     this.calls.push({ method, params, sessionId });
     if (method === "Opensteer.resumeTab")
       return {
@@ -287,3 +299,141 @@ it.skipIf(process.platform === "win32")(
     }
   },
 );
+
+function cloudPage(
+  files: Array<{ id: string; name: string; tabId: string; size: number; done: boolean }>,
+  read: (offset: number) => Promise<{ data: string; eof: boolean }>,
+) {
+  const client = new Client();
+  const send = client.command.bind(client);
+  vi.spyOn(client, "command").mockImplementation(async (method, params = {}, sessionId) => {
+    if (method === "Opensteer.downloads" || method === "Opensteer.readDownload") {
+      expect(sessionId).toBeUndefined();
+      if (method === "Opensteer.downloads") return { files: structuredClone(files) };
+      expect(params.id).toBe("new");
+      return read(Number(params.offset));
+    }
+    return send(method, params, sessionId);
+  });
+  vi.spyOn(CdpClient, "connect").mockResolvedValue(client);
+  const tabId = "hbt::x-profile:page:42";
+  const harness = createFacade("ws://127.0.0.1/relay", async () =>
+    Response.json({ tabId, sessionId: "session", backend: "cdp" }),
+  );
+  return { harness, tabId, client };
+}
+
+it("waits for a new cloud download on this page and saves it atomically across a chunk boundary", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "save-"));
+  onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
+  const path = join(directory, "résumé.csv");
+  const first = Buffer.alloc(256 * 1024, 17);
+  const next = {
+    id: "new",
+    name: "site.csv",
+    tabId: "page:42",
+    size: first.length + 1,
+    done: false,
+  };
+  const files = [{ ...next, id: "old", done: true }];
+  const { harness, tabId, client } = cloudPage(files, async (offset) => {
+    expect(existsSync(path)).toBe(false);
+    if (offset === 0) return { data: first.toString("base64"), eof: false };
+    expect(offset).toBe(first.length);
+    return { data: "YQ==", eof: true };
+  });
+  onTestFinished(() => harness.close());
+  const page = await harness.facade.openPage(tabId);
+  const waiting = page.waitForEvent("download");
+  await page.evaluate("1");
+  files.push({ ...next, tabId: "page:43", id: "other", done: true }, next);
+  const download = await waiting;
+  expect(download.suggestedFilename()).toBe("site.csv");
+  expect((await page.downloads()).map((d: { id: string }) => d.id)).toEqual(["old"]);
+  const saving = download.saveAs(path);
+  next.done = true;
+  await saving;
+  expect(readFileSync(path).equals(Buffer.concat([first, Buffer.from("a")]))).toBe(true);
+  expect(readdirSync(directory)).toEqual(["résumé.csv"]);
+  expect(client.calls.some((c) => c.method === "Runtime.evaluate")).toBe(true);
+});
+
+it.each(["lost", "short", "empty"])(
+  "keeps an existing file intact until a cloud download is complete (%s)",
+  async (kind) => {
+    const dir = mkdtempSync(join(tmpdir(), "save-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const path = join(dir, "invoice.pdf");
+    writeFileSync(path, "old");
+    const { harness, tabId } = cloudPage(
+      [
+        {
+          id: "new",
+          name: "invoice.pdf",
+          size: kind === "empty" ? 0 : 1,
+          tabId: "page:42",
+          done: true,
+        },
+      ],
+      async () => {
+        if (kind === "lost") throw new Error("disconnected");
+        return { data: "", eof: true };
+      },
+    );
+    onTestFinished(() => harness.close());
+    const page = await harness.facade.openPage(tabId);
+    const [download] = await page.downloads();
+    if (kind === "empty") await download.saveAs(path);
+    else await expect(download.saveAs(path)).rejects.toThrow(/disconnected|incomplete/iu);
+    expect(readFileSync(path, "utf8")).toBe(kind === "empty" ? "" : "old");
+    expect(readdirSync(dir)).toEqual(["invoice.pdf"]);
+  },
+);
+
+it("times out without treating an existing download as new", async () => {
+  const { harness, tabId } = cloudPage(
+    [{ id: "old", name: "prior", size: 1, done: true, tabId: "page:42" }],
+    async () => {
+      throw new Error("unexpected");
+    },
+  );
+  onTestFinished(() => harness.close());
+  const page = await harness.facade.openPage(tabId);
+  await expect(page.waitForEvent("download", { timeout: 20 })).rejects.toThrow(/timed out/iu);
+});
+
+it("stops before publication if this page closes during the last read", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "save-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const { harness, tabId, client } = cloudPage(
+    [{ id: "new", name: "closed", size: 1, done: true, tabId: "page:42" }],
+    async () => {
+      client.close();
+      return { data: "YQ==", eof: true };
+    },
+  );
+  onTestFinished(() => harness.close());
+  const page = await harness.facade.openPage(tabId);
+  const [download] = await page.downloads();
+  await expect(download.saveAs(join(dir, "closed"))).rejects.toThrow(/closed/u);
+  expect(readdirSync(dir)).toEqual([]);
+});
+
+it("honours a download timeout even when the initial list stalls", async () => {
+  vi.useFakeTimers();
+  const { harness, tabId, client } = cloudPage([], async () => {
+    throw new Error("unexpected");
+  });
+  onTestFinished(() => harness.close());
+  const page = await harness.facade.openPage(tabId);
+  const slow = Promise.withResolvers<Record<string, unknown>>();
+  vi.mocked(client.command).mockReturnValueOnce(slow.promise);
+  const result = vi.fn();
+  const waiting = page.waitForEvent("download", { timeout: 25 }).catch(result);
+  await vi.advanceTimersByTimeAsync(26);
+  expect(result).toHaveBeenCalledWith(
+    expect.objectContaining({ message: expect.stringMatching(/timed out/i) }),
+  );
+  slow.resolve({ files: [] });
+  await waiting;
+});

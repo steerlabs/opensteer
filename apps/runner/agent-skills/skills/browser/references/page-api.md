@@ -36,7 +36,17 @@ PowerShell: `@' ... '@ | & $env:OPENSTEER_BROWSER_HARNESS --tab $TabId`
 - `cdp(method, params)` reaches Network, Fetch, Log, Storage, cookies, Runtime, and owned frame/worker targets (`drainEvents()` reads events). Targets outside the page fail as foreign.
 - `waitForNetworkIdle({ timeout, idleMs })` resolves `true` after `idleMs` (default 500ms) with no in-flight requests started after the call (ignoring WebSockets/SSE), else `false` at `timeout` (10s).
 - Uploads: `await setInputFiles("input[type=file]", ["/path/file"])` or `setInputFiles({ x, y }, [...])` (file chooser button). For raw CDP (`DOM.setFileInputFiles`, drag `data.files`), stage paths first with `stageFiles` (the browser may run on another machine).
-- Downloads stay on the computer running the browser, not necessarily this agent's computer.
+- Cloud browser downloads can go straight to this task's computer. Start the wait before clicking. It watches this tab for a new download (30 seconds by default, or pass `{timeout}` in ms). `saveAs` waits for completion and replaces the destination only when the whole file is ready. Choose a path in an existing writable folder.
+
+  ```js
+  const pending = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download" }).click();
+  const download = await pending;
+  await download.saveAs("invoice.pdf");
+  await page.setInputFiles("input[type=file]", ["invoice.pdf"]);
+  ```
+
+- `await page.downloads()` lists finished downloads still available on this cloud tab. Each has `id`, `suggestedFilename()` and `saveAs(path)`. After a timeout, check this list before clicking again. Other browsers keep downloads on the browser computer.
 - JS dialogs (`alert`/`confirm`/`prompt`/`beforeunload`) block all other page commands and screenshots; triggering actions throw with `err.dialog` (`{ id, type, message }`) and unchecked effect. Answer via `await respondDialog({ accept, promptText?, dialogId? })`; stale IDs fail if the person answered first.
 
 ## Person interleaving, resizing & screenshots
