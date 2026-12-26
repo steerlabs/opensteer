@@ -23,6 +23,7 @@ import {
   downloadBase,
   draft,
   manifestSchema,
+  PROOF_NAME,
   prepare,
   publicFeedURL,
   publish,
@@ -360,6 +361,12 @@ it("creates alpha drafts beside legacy releases, reuses exact assets, refuses dr
   const missing = release.assets.pop()!;
   await expect(draft(dir, "steerlabs/opensteer", run)).rejects.toThrow("metadata/assets disagree");
   release.assets.push(missing);
+  // The signature under release.json comes after the draft, and nothing else may.
+  release.assets.push({ name: PROOF_NAME });
+  await draft(dir, "steerlabs/opensteer", run);
+  release.assets.push({ name: "another.sigstore.json" });
+  await expect(draft(dir, "steerlabs/opensteer", run)).rejects.toThrow("metadata/assets disagree");
+  release.assets.splice(-2);
   remoteDrift = "release.json";
   await expect(draft(dir, "steerlabs/opensteer", run)).rejects.toThrow("release.json differs");
   remoteDrift = assetNames[0];

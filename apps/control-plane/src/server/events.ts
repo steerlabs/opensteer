@@ -35,6 +35,10 @@ export const accountEvents = {
   "account.backup.erasure_pending": "error",
   /** The settings of an instance leave out a native browser app that is registered. */
   "account.browser_apps.paused": "warn",
+  /** Every Cloud Computer is given this release from now on. */
+  "account.home_release.named": "info",
+  /** The newest public release is given to nobody. Said once for each reason. */
+  "account.home_release.refused": "warn",
   /** A heartbeat request was not answered with success. */
   "account.heartbeat.failed": "warn",
 } as const satisfies Record<string, "error" | "warn" | "info">;
