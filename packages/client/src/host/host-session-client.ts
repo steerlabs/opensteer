@@ -1,4 +1,5 @@
 import { releaseWorkspaceBrowsers } from "./browser-controller.js";
+import { listAutomations } from "./list-automations.js";
 import { unwrapRpcResult, rpcErrorStatus, mutationIdempotencyKey } from "./rpc-result.js";
 import { getAccess, setAccess } from "../access/client.js";
 import { presenceSubject, sendWithPresence, type PresenceProver } from "./presence.js";
@@ -1050,7 +1051,6 @@ export class HttpHostClient {
       this.#resources,
       options.cacheDeploymentId,
       () => this.#sweepSoon(),
-      () => this.#capabilities?.includes("transcript-deferred-work-v1") === true,
       undefined,
       options.savedStart,
       options.savedTabs && {
@@ -1983,6 +1983,7 @@ export class HttpHostClient {
             context: row.context ?? null,
             nextExecution: row.nextExecution ?? null,
             personWaiting: row.personWaiting,
+            latestRunStatus: row.latestRunStatus,
             ...(row.originConnectionId ? { originConnectionId: row.originConnectionId } : {}),
             ...(row.retry === undefined ? {} : { retry: row.retry }),
           },
@@ -2485,6 +2486,7 @@ export class HttpHostClient {
               inputQueuePaused: row.inputQueuePaused ?? held.inputQueuePaused,
               runQueued: row.runQueued,
               personWaiting: row.personWaiting,
+              latestRunStatus: row.latestRunStatus,
               runStartHoldReason: row.runStartHoldReason ?? null,
               failureCode: row.failureCode ?? null,
               failureProviderCode: row.failureProviderCode ?? null,
@@ -3209,8 +3211,7 @@ export class HttpHostClient {
   }
 
   #ensureAutomations(threadId: string): void {
-    if (this.#disposed || this.#snapshot.session !== "authenticated" || !this.#flags.taskFamily)
-      return;
+    if (this.#disposed || this.#snapshot.session !== "authenticated") return;
     const signal = this.#detailReadSignal(threadId);
     if (!signal) return;
     const pending = this.#automationReads.get(threadId);
@@ -3237,14 +3238,12 @@ export class HttpHostClient {
     const generation = this.#viewerGeneration;
     const userId = this.#snapshot.user?.id;
     try {
-      const response = unwrapRpcResult(
-        await this.#readDetailSideChannel(signal, () =>
-          this.rpc["triggers.list"]({ anchorThreadId: threadId }, { signal }),
-        ),
+      const response = await this.#readDetailSideChannel(signal, () =>
+        listAutomations(this, threadId, signal),
       );
       if (signal.aborted || !this.#viewerStillCurrent(generation, userId)) return;
       if (this.#automationReads.get(threadId) !== read) return;
-      const automations = familyAutomations(response.triggers, threadId);
+      const automations = familyAutomations(response, threadId);
       // None is an answer too: until it is held, nobody knows whether the task has one.
       const held = this.#snapshot.threadAutomations[threadId];
       if (held && JSON.stringify(held) === JSON.stringify(automations)) return;
@@ -3269,7 +3268,7 @@ export class HttpHostClient {
   /**
    * The newest page, which is all the history a family shows, and, when that page is not the
    * whole family, every open Assignment however far back it was handed out, so work under way is
-   * never missing. A Host without `task-family-v1` gives the newest page alone.
+   * never missing.
    */
   /**
    * Reads a task's assignments: its newest page and, when that left some out, every open one. The
@@ -3307,7 +3306,7 @@ export class HttpHostClient {
     const newest = await list(false, null);
     const found = [...newest.assignments];
     let complete = !newest.window.hasMore;
-    if (newest.window.hasMore && this.#flags.taskFamily) {
+    if (newest.window.hasMore) {
       let before: string | null = null;
       do {
         const page = await list(true, before);
@@ -5043,6 +5042,9 @@ export class HttpHostClient {
               ...thread,
               ...(entry.runQueued === undefined ? {} : { runQueued: entry.runQueued }),
               ...(entry.personWaiting === undefined ? {} : { personWaiting: entry.personWaiting }),
+              ...(entry.latestRunStatus === undefined
+                ? {}
+                : { latestRunStatus: entry.latestRunStatus }),
               ...(entry.retry === undefined ? {} : { retry: entry.retry }),
             },
             page.asOfSequence,
@@ -6353,8 +6355,6 @@ export class HttpHostClient {
       } else if (key && finishedAiSetup.has(key))
         snapshot = { ...snapshot, personalSettings: { ...personalSettings, aiSetup: "done" } };
     }
-    if (!this.#flags.taskFamily && Object.keys(snapshot.threadAutomations).length > 0)
-      snapshot = { ...snapshot, threadAutomations: {} };
     const tabRows = this.#tabs.rows;
     const tabsChanged = tabRows !== this.#tabRows;
     const inventoryCompleted = this.#tabs.complete && !this.#tabInventoryComplete;
@@ -6542,7 +6542,6 @@ const sendsMessages: ReadonlySet<HostApiCommand["type"]> = new Set([
 function capabilityFlags(capabilities: readonly HostCapability[] | null) {
   const available = new Set(capabilities);
   return {
-    taskFamily: available.has("task-family-v1"),
     snapshot: {
       threadRenameAvailable: available.has("thread-titles-v1"),
       workFollowsMainComputerAvailable: available.has("work-follows-main-computer-v1"),
@@ -6759,6 +6758,7 @@ function compactThread(
     harnessInstanceId: row.harnessInstanceId,
     runQueued: row.runQueued,
     ...(row.personWaiting === undefined ? {} : { personWaiting: row.personWaiting }),
+    ...(row.latestRunStatus === undefined ? {} : { latestRunStatus: row.latestRunStatus }),
     runStartHoldReason: row.runStartHoldReason ?? null,
     failureCode: row.failureCode ?? null,
     failureProviderCode: row.failureProviderCode ?? null,

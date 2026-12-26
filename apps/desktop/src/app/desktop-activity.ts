@@ -74,11 +74,13 @@ export async function readHome(
   };
 }
 
+/** This Mac's own row. It also drives the screen of an iPhone, which is a device of its own. */
 export function isThisMac(machine: MachineSummary, runnerId: string): boolean {
   return (
     machine.id === runnerId ||
     machine.selfRunnerId === runnerId ||
-    machine.drivers?.some((driver) => driver.runnerId === runnerId) === true
+    machine.drivers?.some((driver) => driver.role === "self" && driver.runnerId === runnerId) ===
+      true
   );
 }
 

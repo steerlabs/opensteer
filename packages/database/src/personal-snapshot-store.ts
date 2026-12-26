@@ -34,6 +34,7 @@ import {
   readInitialTaskWindows,
   taskPageThreadSelections,
   taskPageThreadsFromRows,
+  threadLatestRunStatus,
   threadPersonWaiting,
   threadProviderRetry,
   threadRunQueued,
@@ -88,6 +89,7 @@ export function taskView(
     harnessInstanceId: task.harnessInstanceId,
     runQueued: task.runQueued,
     personWaiting: task.personWaiting,
+    latestRunStatus: task.latestRunStatus,
     ...(task.runStartHoldReason ? { runStartHoldReason: task.runStartHoldReason } : {}),
     retry: task.retry ?? null,
   };
@@ -186,6 +188,7 @@ export async function detailThreadValue(
     .select(taskPageThreadSelections())
     .select(threadRunQueued.as("runQueued"))
     .select(threadPersonWaiting.as("personWaiting"))
+    .select(threadLatestRunStatus.as("latestRunStatus"))
     .select(threadProviderRetry.as("retry"))
     .select(queuedExecutions.as("queuedExecutions"))
     .select((eb) =>

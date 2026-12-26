@@ -198,8 +198,12 @@ describe("Connected agents: the page", () => {
       exposure: "networked",
       throughWebsite: { email: "alex@example.com", homeKind: "cloud-computer" },
     });
-    host.connectRemoteAccess("https://main.connect.example");
     const page = await mount(host);
+    await vi.waitFor(() =>
+      expect(page.querySelector(".reach-strip")?.textContent).toContain("Connecting…"),
+    );
+    expect(page.querySelector(".reach-strip button")).toBeNull();
+    await act(async () => host!.connectRemoteAccess("https://main.connect.example"));
     await act(async () =>
       buttonIn(page.querySelector(".connect-hero")!, "Connect an agent").click(),
     );

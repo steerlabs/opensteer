@@ -2502,6 +2502,28 @@
   "rpc triggers.list": {
    "type": "object",
    "properties": {
+    "after": {
+     "type": "object",
+     "properties": {
+      "archived": {
+       "type": "boolean"
+      },
+      "updatedAt": {
+       "type": "string",
+       "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$",
+       "format": "date-time"
+      },
+      "id": {
+       "type": "string",
+       "pattern": "^trg_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      }
+     },
+     "required": [
+      "archived",
+      "updatedAt",
+      "id"
+     ]
+    },
     "anchorThreadId": {
      "type": "string",
      "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
@@ -49822,6 +49844,25 @@
        "personWaiting": {
         "type": "boolean"
        },
+       "latestRunStatus": {
+        "anyOf": [
+         {
+          "type": "string",
+          "enum": [
+           "queued",
+           "starting",
+           "running",
+           "waiting",
+           "completed",
+           "failed",
+           "interrupted"
+          ]
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
        "retry": {
         "anyOf": [
          {
@@ -50677,6 +50718,25 @@
        },
        "personWaiting": {
         "type": "boolean"
+       },
+       "latestRunStatus": {
+        "anyOf": [
+         {
+          "type": "string",
+          "enum": [
+           "queued",
+           "starting",
+           "running",
+           "waiting",
+           "completed",
+           "failed",
+           "interrupted"
+          ]
+         },
+         {
+          "type": "null"
+         }
+        ]
        },
        "retry": {
         "anyOf": [
@@ -56720,6 +56780,10 @@
             "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$",
             "format": "date-time"
            },
+           "environmentId": {
+            "type": "string",
+            "pattern": "^env_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+           },
            "error": {
             "type": [
              "string",
@@ -56968,6 +57032,28 @@
        "watch"
       ]
      }
+    },
+    "next": {
+     "type": "object",
+     "properties": {
+      "archived": {
+       "type": "boolean"
+      },
+      "updatedAt": {
+       "type": "string",
+       "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$",
+       "format": "date-time"
+      },
+      "id": {
+       "type": "string",
+       "pattern": "^trg_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      }
+     },
+     "required": [
+      "archived",
+      "updatedAt",
+      "id"
+     ]
     }
    },
    "required": [
@@ -57416,6 +57502,25 @@
        },
        "personWaiting": {
         "type": "boolean"
+       },
+       "latestRunStatus": {
+        "anyOf": [
+         {
+          "type": "string",
+          "enum": [
+           "queued",
+           "starting",
+           "running",
+           "waiting",
+           "completed",
+           "failed",
+           "interrupted"
+          ]
+         },
+         {
+          "type": "null"
+         }
+        ]
        },
        "runStartHoldReason": {
         "anyOf": [
@@ -58514,6 +58619,25 @@
       },
       "personWaiting": {
        "type": "boolean"
+      },
+      "latestRunStatus": {
+       "anyOf": [
+        {
+         "type": "string",
+         "enum": [
+          "queued",
+          "starting",
+          "running",
+          "waiting",
+          "completed",
+          "failed",
+          "interrupted"
+         ]
+        },
+        {
+         "type": "null"
+        }
+       ]
       },
       "runStartHoldReason": {
        "anyOf": [
@@ -142017,6 +142141,25 @@
            "personWaiting": {
             "type": "boolean"
            },
+           "latestRunStatus": {
+            "anyOf": [
+             {
+              "type": "string",
+              "enum": [
+               "queued",
+               "starting",
+               "running",
+               "waiting",
+               "completed",
+               "failed",
+               "interrupted"
+              ]
+             },
+             {
+              "type": "null"
+             }
+            ]
+           },
            "runStartHoldReason": {
             "anyOf": [
              {
@@ -143093,6 +143236,25 @@
           },
           "personWaiting": {
            "type": "boolean"
+          },
+          "latestRunStatus": {
+           "anyOf": [
+            {
+             "type": "string",
+             "enum": [
+              "queued",
+              "starting",
+              "running",
+              "waiting",
+              "completed",
+              "failed",
+              "interrupted"
+             ]
+            },
+            {
+             "type": "null"
+            }
+           ]
           },
           "runStartHoldReason": {
            "anyOf": [
@@ -158021,6 +158183,25 @@
            "personWaiting": {
             "type": "boolean"
            },
+           "latestRunStatus": {
+            "anyOf": [
+             {
+              "type": "string",
+              "enum": [
+               "queued",
+               "starting",
+               "running",
+               "waiting",
+               "completed",
+               "failed",
+               "interrupted"
+              ]
+             },
+             {
+              "type": "null"
+             }
+            ]
+           },
            "runStartHoldReason": {
             "anyOf": [
              {
@@ -159015,6 +159196,25 @@
            },
            "personWaiting": {
             "type": "boolean"
+           },
+           "latestRunStatus": {
+            "anyOf": [
+             {
+              "type": "string",
+              "enum": [
+               "queued",
+               "starting",
+               "running",
+               "waiting",
+               "completed",
+               "failed",
+               "interrupted"
+              ]
+             },
+             {
+              "type": "null"
+             }
+            ]
            },
            "runStartHoldReason": {
             "anyOf": [

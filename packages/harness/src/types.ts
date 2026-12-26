@@ -174,7 +174,11 @@ export interface HarnessProcessLaunch {
  * every provider flag is in place: sign-in, inspection, and sign-out run
  * Runner-side and are not model-driven.
  */
-export type HarnessProcessLaunchWrapper = (launch: HarnessProcessLaunch) => HarnessProcessLaunch;
+export type HarnessProcessLaunchWrapper = (
+  launch: HarnessProcessLaunch,
+  /** Mark a command whose result the engine or service waits for. */
+  role?: "engine" | "service" | "command",
+) => HarnessProcessLaunch;
 
 /** What a driver needs to launch one command the way the model's commands run in a Run. */
 export interface HarnessModelCommandContext {

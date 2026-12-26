@@ -105,7 +105,7 @@ export class PluginFixture {
         return this.#list(args);
       default: {
         const view = (await (name === "plugin_call"
-          ? run("call", { calls: args.calls })
+          ? run("call", { calls: args.calls, preview: true })
           : run("execute", { code: args.code }))) as PluginExecution;
         return PluginExecutions.prototype.result.call(
           undefined as never,

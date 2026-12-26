@@ -42,7 +42,13 @@ interface CallParams {
   readonly name: string;
 }
 
-async function setup(options: { readonly files?: RunFiles; readonly home?: string } = {}) {
+async function setup(
+  options: {
+    readonly files?: RunFiles;
+    readonly home?: string;
+    readonly remove?: () => Promise<void>;
+  } = {},
+) {
   const app = await startFakePluginAppBridge();
   closers.push(() => app.close());
   const sent: LocalMcpFrame[] = [];
@@ -52,6 +58,7 @@ async function setup(options: { readonly files?: RunFiles; readonly home?: strin
       bridge: app.bridge,
       homeDirectory: options.home,
       remove: async (id) => {
+        await options.remove?.();
         removed.push(id);
       },
     },
@@ -300,6 +307,23 @@ describe("a plugin that is a Mac app", () => {
       type: "runner.integrations.plugin-data.removed",
     });
     await vi.waitFor(() => expect(f.app.sessions).toBe(0));
+  });
+
+  it("opens a plugin that is back only once its removal is over", async () => {
+    const removal = Promise.withResolvers<void>();
+    const f = await setup({ remove: () => removal.promise });
+    const removing = [f.servers.removePluginData(bundleId), f.servers.removePluginData(bundleId)];
+    const opening = f.open();
+    // Another plugin asked for later is open already, so this one is waiting and not just slow.
+    await f.servers.open({
+      sessionId: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+      launch: { ...launch, bundleId: "com.opensteer.plugin.apple-notes" },
+    } as unknown as Parameters<LocalMcpServers["open"]>[0]);
+    expect(f.app.sessions).toBe(1);
+    removal.resolve();
+    await Promise.all([...removing, opening]);
+    expect(f.removed).toEqual([bundleId, bundleId]);
+    expect(f.app.sessions).toBe(2);
   });
 
   it("confirms no removal that nothing here could make", async () => {

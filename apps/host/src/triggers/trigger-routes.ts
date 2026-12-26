@@ -39,21 +39,29 @@ export function createTriggerRpcHandlers(
       const detail = await triggers.get(requireUserId(context), input.triggerId, 25);
       return rpcSuccess(hostApi["triggers.get"].success.parse(detail));
     },
-    "triggers.list": async (input, context) =>
-      rpcSuccess(
+    "triggers.list": async (input, context) => {
+      const limit = 100;
+      const page = await triggers.list(requireUserId(context), {
+        limit,
+        ...(input.after ? { after: input.after } : {}),
+        ...(input.anchorThreadId ? { anchorThreadId: input.anchorThreadId } : {}),
+      });
+      const last = page.length === limit ? page.at(-1) : undefined;
+      return rpcSuccess(
         hostApi["triggers.list"].success.parse({
-          // The Automations page groups everything its owner has; the list
-          // answers as many as the response carries.
-          triggers: await triggers.list(requireUserId(context), {
-            limit: 100,
-            ...(input.anchorThreadId
-              ? {
-                  anchorThreadId: input.anchorThreadId,
-                }
-              : {}),
-          }),
+          triggers: page,
+          ...(last
+            ? {
+                next: {
+                  id: last.id,
+                  updatedAt: last.updatedAt,
+                  archived: last.status === "archived",
+                },
+              }
+            : {}),
         }),
-      ),
+      );
+    },
   };
 }
 type TriggerCommand = Extract<

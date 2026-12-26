@@ -393,7 +393,9 @@ describe("compressed Web files", () => {
       const socket = connect(Number(port), "127.0.0.1");
       const request = (url: string, last = "") =>
         `GET ${url} HTTP/1.1\r\nHost: home\r\nAccept-Encoding: gzip\r\n${last}\r\n`;
-      socket.write(request(`/${file}`) + request("/start.js", "Connection: close\r\n"));
+      socket.write(request(`/${file}`));
+      // Asked for together, the second file could be the first one opened.
+      socket.once("data", () => socket.write(request("/start.js", "Connection: close\r\n")));
       const [failed, next] = (await readText(socket)).split(/(?=HTTP\/1\.1 )/u);
       expect(failed).toMatch(/^HTTP\/1\.1 500 /u);
       expect(failed).toMatch(/^cache-control: no-store\r$/mu);

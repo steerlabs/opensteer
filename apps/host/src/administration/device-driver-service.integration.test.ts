@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { createId, TabIdSchema } from "@opensteer/core";
-import { TabStore } from "@opensteer/database";
+import { AgentConnectionStore, TabStore } from "@opensteer/database";
 import {
   createStoreFixture,
   testRunnerDescriptor,
@@ -247,4 +247,66 @@ it("requires confirmed negotiation, pairs an approved agent's attach as the owne
   await expect(
     f.service.execute(f.actor, { ...f.command, idempotencyKey: randomUUID() }),
   ).rejects.toMatchObject({ code: "conflict" });
+});
+
+it("detaches a screen for an agent once, and not at all once its rights have ended", async () => {
+  const f = await setup();
+  const admin = new AdministrationService(
+    { store: f.store, deviceDrivers: f.port } as unknown as AdministrationDependencies,
+    () => {},
+  );
+  const connections = new AgentConnectionStore(fixture.database);
+  const connection = await connections.create({
+    userId: f.actor.userId,
+    label: "Agent",
+    clientName: "Client",
+    accessMode: "full-access",
+    resource: "https://screen-management.invalid/mcp",
+    expiresAt: new Date(Date.now() + 60_000),
+    grant: { scope: "everything" },
+  });
+  await connections.connect(connection.id, { accessHash: randomUUID() });
+  const agent = {
+    kind: "connection",
+    key: `connection:${connection.id}`,
+    userId: f.actor.userId,
+  } as AgentCaller;
+  const subject = {
+    kind: "connection",
+    agentConnectionId: connection.id,
+    delegated: true,
+  } as const;
+  const attach = () =>
+    f.service.execute(f.actor, {
+      ...f.command,
+      idempotencyKey: randomUUID(),
+      target: { kind: "new" as const, name: "Travel iPhone" },
+    });
+  const detach = (screen: Awaited<ReturnType<typeof attach>>, idempotencyKey: string) =>
+    admin.execute(
+      agent,
+      {
+        type: "iphone.screen.detach",
+        idempotencyKey,
+        deviceId: screen.deviceId,
+        driverRunnerId: f.runnerId,
+        expectedGeneration: screen.generation,
+      },
+      undefined,
+      subject,
+    );
+  const [first, second] = [await attach(), await attach()];
+  const done = await detach(first, "first");
+  expect(done).toMatchObject({ deviceId: first.deviceId, remainingDrivers: 0 });
+  expect(await detach(first, "first")).toEqual(done);
+
+  await fixture.database
+    .updateTable("agentConnections")
+    .set({ revokedAt: new Date() })
+    .where("id", "=", connection.id)
+    .execute();
+  await expect(detach(second, "second")).rejects.toBeDefined();
+  expect(
+    await f.store.listDeviceDrivers({ deviceId: second.deviceId, includeDetached: false }),
+  ).toHaveLength(1);
 });

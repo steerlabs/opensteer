@@ -99,6 +99,10 @@ export class ChannelService {
   #replyOpen = false;
   readonly #ingress: DeadlineDrain;
   readonly #deliveries: DeadlineDrain;
+  /** Tells each connected computer which chat accounts it carries, until it has heard. */
+  readonly #telling: DeadlineDrain;
+  /** The computers that have yet to hear. */
+  readonly #untold = new Set<RunnerId>();
   #nextPruneAt = 0;
 
   constructor(options: ChannelServiceOptions) {
@@ -121,6 +125,10 @@ export class ChannelService {
       drain: () => this.#announceDeliveries(),
       ...(options.onError ? { onError: options.onError } : {}),
     });
+    this.#telling = new DeadlineDrain({
+      drain: () => this.#tellRuntimes(),
+      ...(options.onError ? { onError: options.onError } : {}),
+    });
   }
 
   start(): void {
@@ -131,7 +139,7 @@ export class ChannelService {
 
   async close(): Promise<void> {
     this.#closed = true;
-    await Promise.all([this.#ingress.close(), this.#deliveries.close()]);
+    await Promise.all([this.#ingress.close(), this.#deliveries.close(), this.#telling.close()]);
   }
 
   /** The Home may start work again, or a chat is back: what came in and what goes out go on. */
@@ -321,15 +329,7 @@ export class ChannelService {
       createdBy: input.createdBy,
       credential,
     });
-    await this.#syncRuntime(runnerId).catch(async (error: unknown) => {
-      await this.#channels.setRuntimeConnectionHealth({
-        connectionId: created.connection.id,
-        detail: safeMessage(error, safeMessageOptions),
-        reason: "transport",
-        runnerId,
-        status: "needs-attention",
-      });
-    });
+    this.syncRuntimes();
     return created;
   }
 
@@ -422,15 +422,7 @@ export class ChannelService {
       createdBy: input.createdBy,
       credential: null,
     });
-    await this.#syncRuntime(runnerId).catch(async (error: unknown) => {
-      await this.#channels.setRuntimeConnectionHealth({
-        connectionId: created.connection.id,
-        detail: safeMessage(error, safeMessageOptions),
-        reason: "transport",
-        runnerId,
-        status: "needs-attention",
-      });
-    });
+    this.syncRuntimes();
     return created;
   }
 
@@ -481,12 +473,12 @@ export class ChannelService {
         message: `These credentials belong to a different ${manifest.label} account`,
       });
     }
-    const runnerId = await this.#credentials.replaceChannelConnection({
+    await this.#credentials.replaceChannelConnection({
       connectionId,
       ownerId: input.ownerUserId,
       secrets: credentials,
     });
-    await this.#syncRuntime(runnerId);
+    this.syncRuntimes();
   }
 
   async checkConnection(connectionIdInput: string, ownerUserId: UserId) {
@@ -571,7 +563,7 @@ export class ChannelService {
     }
     await this.#channels.setConnectionStatus(connectionId, ownerUserId, "connected");
     await this.#wakeHeld(connectionId);
-    await this.#syncRuntime(connection.runnerId);
+    this.syncRuntimes();
     return inspection;
   }
 
@@ -585,19 +577,48 @@ export class ChannelService {
     await this.#channels.setConnectionStatus(parsed, ownerUserId, status, administration);
     if (status === "connected") await this.#wakeHeld(parsed);
     if (status === "revoked") this.#onAccountEnded();
-    await this.syncRuntimes();
+    this.syncRuntimes();
     this.#onChanged();
   }
 
   /**
-   * Tells every connected messaging runtime what it holds now. A computer
-   * app's removal revokes the channels that were a use of it, in the same
-   * transaction, and this is how the computer carrying them hears.
+   * Tells every connected messaging runtime what it holds now: one just connected, and all after
+   * any change. A computer app's removal revokes the channels that were a use of it, in the same
+   * transaction, and this is how the computer carrying them hears. One that did not is told again.
+   * Nobody waits for it: what each account does by then, its computer reports.
    */
-  async syncRuntimes(): Promise<void> {
-    await Promise.allSettled(
-      this.#relay.connectedRunnerIds().map((runnerId) => this.#syncRuntime(runnerId)),
+  syncRuntimes(): void {
+    for (const runnerId of this.#relay.connectedRunnerIds()) this.#untold.add(runnerId);
+    this.#telling.wake();
+  }
+
+  async #tellRuntimes(): Promise<typeof retryWithBackoff | null> {
+    const connected = new Set(this.#relay.connectedRunnerIds());
+    const told = [...this.#untold];
+    await Promise.all(
+      told.map(async (runnerId) => {
+        this.#untold.delete(runnerId);
+        // One that went away is told as it connects again.
+        if (!connected.has(runnerId)) return;
+        try {
+          // Assignment follows what may hold an account, not what is reachable this
+          // instant: a computer whose stream blinked keeps its accounts rather than
+          // handing them to another machine and back.
+          await this.#channels.reassignDisconnectedRuntimeConnections({
+            capabilities: this.#relay.capabilities(runnerId),
+            connectedRunnerIds: this.#relay.assignableRunnerIds(),
+            runnerId,
+          });
+          await this.#syncRuntime(runnerId);
+        } catch (error) {
+          this.#onError?.(error);
+          this.#untold.add(runnerId);
+        }
+      }),
     );
+    // What waits to go out may be another computer's now.
+    if (told.length) this.wakeDeliveries();
+    return this.#untold.size ? retryWithBackoff : null;
   }
 
   /**
@@ -756,22 +777,6 @@ export class ChannelService {
     // What waited behind it can go now, on whichever computer has the account by now; or its retry
     // is a deadline the drain keeps, or it reached the retry limit and is settled.
     this.wakeDeliveries();
-  }
-
-  async runtimeConnected(runnerIdInput: string): Promise<void> {
-    const runnerId = RunnerIdSchema.parse(runnerIdInput);
-    // Assignment follows what may hold an account, not what is reachable this
-    // instant: a computer whose stream blinked keeps its accounts rather than
-    // handing them to another machine and back.
-    await this.#channels.reassignDisconnectedRuntimeConnections({
-      capabilities: this.#relay.capabilities(runnerId),
-      connectedRunnerIds: this.#relay.assignableRunnerIds(),
-      runnerId,
-    });
-    this.wakeDeliveries();
-    await Promise.all(
-      this.#relay.connectedRunnerIds().map((connectedId) => this.#syncRuntime(connectedId)),
-    );
   }
 
   async handleRuntimeRequest(runnerIdInput: string, request: RuntimeChannelRequest) {

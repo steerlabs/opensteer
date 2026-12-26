@@ -508,6 +508,10 @@ export function externalAgentsReach(input: {
     status === null
       ? ({ kind: "off" } as const)
       : remoteRoute(status, (input.now ?? new Date()).getTime());
+  // The Cloud Computer brings up and repairs its own route. Only a desktop can
+  // carry out a person's request to turn it on or try again.
+  if (input.identity.homeKind === "cloud-computer" && route.kind !== "live")
+    return { kind: "connecting", since: null, stalled: false, thisComputer: null };
   if (route.kind === "off") return { kind: "off", thisComputer };
   if (route.kind === "connecting" || remote === null)
     return {

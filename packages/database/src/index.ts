@@ -94,6 +94,7 @@ export {
   readConnectionChildResult,
   beginAssignmentResultWait,
   endAssignmentResultWait,
+  isTaskInboxFull,
   recoverAssignmentResultWaits,
 } from "./thread-inbox.js";
 

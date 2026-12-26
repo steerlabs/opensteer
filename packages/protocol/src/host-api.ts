@@ -192,6 +192,7 @@ import {
   CreateTriggerHttpBodySchema,
   TriggerOccurrenceViewSchema,
   TriggerRevisionViewSchema,
+  TriggerListCursorSchema,
   TriggerSummaryViewSchema,
   TriggerViewSchema,
   TriggerWatchActivationViewSchema,
@@ -2723,13 +2724,17 @@ const hostApiGroup4 = defineRpc({
   "triggers.list": declaration(
     "GET",
     z.strictObject({
+      after: TriggerListCursorSchema.optional(),
       /**
        * This conversation's family: what runs in it, then what runs in tasks
        * linked under it, ended ones included and listed last. Needs `task-family-v1`.
        */
       anchorThreadId: ThreadIdSchema.optional(),
     }),
-    z.object({ triggers: z.array(TriggerSummaryViewSchema).max(100) }),
+    z.object({
+      triggers: z.array(TriggerSummaryViewSchema).max(100),
+      next: TriggerListCursorSchema.optional(),
+    }),
   ),
 } as const);
 

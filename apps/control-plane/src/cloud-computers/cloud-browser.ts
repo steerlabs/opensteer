@@ -4,6 +4,7 @@ import {
   furtherBrowserMark,
   mainBrowserName,
 } from "@opensteer/control-plane-protocol/browser-exit";
+import { outsideName } from "@opensteer/shared/outsideName";
 import { browserColours } from "./browser-colour.js";
 import { BrowserOperations, type BrowserJob, type BrowserOperation } from "./browser-operations.js";
 import { fleetExit, sameExit } from "./applied-exit.js";
@@ -24,11 +25,12 @@ export const browserExit = z.discriminatedUnion("kind", [
 export type BrowserExit = z.infer<typeof browserExit>;
 
 /** What a person may call a browser's profile. */
+const nameLimit = 120;
 const browserName = z
   .string()
   .trim()
   .min(1)
-  .max(120)
+  .max(nameLimit)
   .regex(/^\P{Cc}*$/u);
 export const makeBrowserInput = z.strictObject({
   key: z.string().regex(/^[A-Za-z0-9_-]{16,64}$/u),
@@ -219,6 +221,32 @@ const listed = (row: {
   ...(row.name === null ? {} : { name: row.name }),
   ...(row.state === "first" || row.state === "open" ? {} : { erased: true }),
 });
+
+/** Use the spelling the Home displays and compares. Reserve explicit names in list order before
+ * numbering doubles or naming the main browser. Never write a temporary name back to the Account. */
+function browserNames(browsers: readonly ToldBrowser[]) {
+  const taken = new Set<string>();
+  const pending: number[] = [];
+  const names = browsers.map(({ name, main, erased }, at) => {
+    if (erased || (!main && name === undefined)) return name;
+    const base =
+      name === undefined ? mainBrowserName : outsideName(name, nameLimit) || "Browser profile";
+    if (name === undefined || taken.has(base.toLowerCase())) pending.push(at);
+    else taken.add(base.toLowerCase());
+    return base;
+  });
+  for (const at of pending) {
+    const base = names[at]!;
+    let name = base;
+    for (let next = 2; taken.has(name.toLowerCase()); next++) {
+      const suffix = ` ${next}`;
+      name = (outsideName(base, nameLimit - suffix.length) || "Browser profile") + suffix;
+    }
+    names[at] = name;
+    taken.add(name.toLowerCase());
+  }
+  return names;
+}
 
 export async function browserErased(tx: Tx, computerId: CloudComputerId) {
   return !(await tx
@@ -437,10 +465,7 @@ export class CloudBrowsers {
     return main?.main ? { browserId: main.browserId } : null;
   }
   /** Every browser of the Home, the main one first, then as they were made. The further ones stay
-   * on it when they are erased: that they are is the Account's word, and nobody else has it. A main
-   * one that nobody has named has a name here, too, so that every app calls it the same: "Personal",
-   * or "Personal 2" while the person calls another so. It is always said: a Home takes no name for
-   * no change and would go on with the first. */
+   * on it when they are erased. Always name the main one: a Home reads omission as no change. */
   async list(deploymentId: string): Promise<ListedBrowser[]> {
     if (!this.options.controller) return [];
     const rows = await this.#kept(this.db, deploymentId)
@@ -455,20 +480,12 @@ export class CloudBrowsers {
       .orderBy("b.createdAt")
       .orderBy("b.browser")
       .execute();
-    const taken = new Set(
-      rows
-        .filter(({ state }) => state === "first" || state === "open")
-        .map(({ name }) => name?.trim().toLowerCase()),
-    );
-    let given = mainBrowserName;
-    for (let next = 2; taken.has(given.toLowerCase()); next++) given = `${mainBrowserName} ${next}`;
-    const browsers = rows.map(({ kept, ...row }) => ({
-      ...listed({ ...row, name: row.name ?? (row.main ? given : null) }),
-      kept,
-    }));
+    const browsers = rows.map(({ kept, ...row }) => ({ ...listed(row), kept }));
+    const names = browserNames(browsers);
     const colours = browserColours(browsers);
     return browsers.map(({ kept, ...browser }, at) => ({
       ...browser,
+      ...(names[at] === undefined ? {} : { name: names[at] }),
       colour: colours[at]!,
       ...(browser.erased && kept ? { erasedByPerson: true } : {}),
     }));

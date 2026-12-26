@@ -105,7 +105,7 @@ function fixture(cache?: PersonalStreamCache, resources?: PersonalResourcePort) 
     subscriptionId: "shell" as const,
     generation: attach.generation,
   };
-  const { cursor: _cursor, ...address } = attach.selected!;
+  const { acceptDeferredWork: _folds, cursor: _cursor, ...address } = attach.selected!;
   const shellSnapshot = (throughSequence = "1", replacementEpoch = epoch) => ({
     ...shell,
     type: "host.snapshot" as const,
@@ -365,6 +365,32 @@ test("a task let go for recency still saves its pending checkpoint", async () =>
       ),
     ).toBe(true),
   );
+});
+
+test("a task saved by an app that did not ask for folded work is read whole, once", async () => {
+  const { cache, storage } = await savedCache();
+  const [key, entry] = [...storage.values].find(([, { value }]) =>
+    value.includes('"folded":true'),
+  )!;
+  storage.values.set(key, { ...entry, value: entry.value.replace('"folded":true,', "") });
+  const start = async () => {
+    const stream = new ScopedPersonalStream(cache);
+    stream.select(threadScope);
+    await stream.restore();
+    let attach: Extract<ScopedClientMessage, { type: "client.attach" }> | undefined;
+    stream.attach((frame) => {
+      if (frame.type === "client.attach") attach = frame;
+    });
+    stream.clear(false);
+    return attach!;
+  };
+  const first = await start();
+  // The list is resumed; only the task is read again.
+  expect(first.cursor).toBeDefined();
+  expect(first.selected).toMatchObject({ acceptDeferredWork: true });
+  expect(first.selected!.cursor).toBeUndefined();
+  storage.values.set(key, entry);
+  expect((await start()).selected!.cursor).toBeDefined();
 });
 
 async function savedCache() {
@@ -1473,7 +1499,6 @@ test("disconnect drops a revoked late shell and does not re-probe its fence", as
     { ...cache, latestShell: () => late.promise, fence },
     undefined,
     deploymentId,
-    undefined,
     undefined,
     undefined,
     "immediate",

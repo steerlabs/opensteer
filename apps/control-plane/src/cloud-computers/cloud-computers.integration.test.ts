@@ -1790,6 +1790,37 @@ integration("Cloud Computer Account service", () => {
     ).toBeNull();
   });
 
+  it("sells again on a replica that is always second to the billing pass", async () => {
+    const second = createBillingStore();
+    stripe.validateOffer.mockRejectedValueOnce(new Error("Stripe unavailable"));
+    await expect(second.checkOffer()).rejects.toThrow("Stripe unavailable");
+    const inPass = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    await cloud.checkOffer();
+    const pass = database.connection().execute(async (db) => {
+      await sql`select pg_advisory_lock(hashtextextended('cloud-computer-billing-reconcile',0))`.execute(
+        db,
+      );
+      inPass.resolve();
+      await release.promise;
+      await sql`select pg_advisory_unlock(hashtextextended('cloud-computer-billing-reconcile',0))`.execute(
+        db,
+      );
+    });
+    await inPass.promise;
+    try {
+      const failed = vi.fn();
+      expect(await second.reconcileBilling(failed)).toBe(false);
+      expect(failed).not.toHaveBeenCalled();
+      const customer = await createAccount();
+      const order = purchase(customer.id);
+      await expect(second.checkout(customer.id, order.requestId)).resolves.toBeDefined();
+    } finally {
+      release.resolve();
+      await pass;
+    }
+  });
+
   it("blocks sales on an invalid Stripe offer and recovers missed completion, paused collection and payment", async () => {
     const customer = await createAccount();
     const order = purchase(customer.id);

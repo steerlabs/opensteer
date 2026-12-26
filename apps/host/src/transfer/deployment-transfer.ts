@@ -128,6 +128,22 @@ function openDatabase(config: HostConfig) {
   });
 }
 
+/** Run the candidate's migrations alone, before any Host or agent may take work. */
+export async function checkDeploymentUpdate(config: HostConfig): Promise<"changed" | "unchanged"> {
+  const database = openDatabase(config);
+  let authority: DeploymentAuthorityLease | undefined;
+  try {
+    authority = await acquireDeploymentAuthorityLease(database);
+    if (await deploymentAdoptionUnfinished(database))
+      throw new Error("This Home has not finished moving.");
+    const result = await migrateToLatest(database, homeMigrations);
+    return result.results?.length ? "changed" : "unchanged";
+  } finally {
+    await authority?.close().catch(() => undefined);
+    await database.destroy();
+  }
+}
+
 /**
  * Run only against an isolated restored database, before starting its Host. A Cloud Computer's
  * comes with the fence its Account gave this machine alone. With `reclaim` it is the copy a Mac

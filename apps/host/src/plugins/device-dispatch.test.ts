@@ -125,6 +125,31 @@ it("reviews a write once, then resumes the device's own question", async (t) => 
   expect(call).toHaveBeenCalledTimes(1);
 });
 
+it("ends an execution whose resume was cancelled, since its answer is used up", async (t) => {
+  const answered = Promise.withResolvers<void>();
+  const service = fixture(t, {
+    providerCall: async (_, signal, elicit) => {
+      await elicit(
+        { mode: "form", message: "Continue?", requestedSchema: { type: "object", properties: {} } },
+        signal,
+      );
+      answered.resolve();
+      return new Promise((_, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+      );
+    },
+  });
+  const execution = randomUUID();
+  await service.call({ calls: { path: path(app), input: {} }, executionId: execution }, caller);
+  await service.answer({ execution, response: { action: "accept" } }, caller);
+  const cancelled = new AbortController();
+  const resumed = service.resume({ execution }, caller, cancelled.signal);
+  await answered.promise;
+  cancelled.abort(new Error("The agent let go of the call"));
+  await expect(resumed).rejects.toThrow();
+  await vi.waitFor(() => expect(service.listExecutions()).toEqual([]));
+});
+
 it("aborts and drains the device transport when stopped", async (t) => {
   const started = Promise.withResolvers<void>();
   const stopped = vi.fn();

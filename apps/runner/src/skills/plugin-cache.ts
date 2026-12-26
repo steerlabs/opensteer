@@ -1,7 +1,6 @@
-import { lock } from "proper-lockfile";
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, rename, rm as remove, utimes, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
   maximumPluginPackageFiles,
   retryPluginFileOperation,
@@ -13,6 +12,7 @@ import type { HarnessSkill } from "@opensteer/harness";
 import { hostInternalRoutePaths, hostRoute, type RunPluginsPlan } from "@opensteer/protocol";
 import type { HostTransport } from "@opensteer/runner-client";
 import { readBoundedResponse } from "@opensteer/shared/boundedJson";
+import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
 import { z } from "zod";
 
 const rm = (...args: Parameters<typeof remove>) => retryPluginFileOperation(() => remove(...args));
@@ -179,11 +179,9 @@ export async function launchPluginPackage(input: {
   }
 }
 
-async function cacheLock(stateDirectory: string) {
-  const root = join(stateDirectory, "plugins");
-  await mkdir(root, { recursive: true, mode: 0o700 });
-  return lock(root, { realpath: false, retries: { retries: 50, minTimeout: 10, maxTimeout: 100 } });
-}
+// Only the Runner holding the data directory lease writes here. Serialize
+// selection, retention and pruning within it, with no second lease to recover.
+const cacheMutations = new KeyedMutationQueue();
 
 export async function retainPluginPackages(
   stateDirectory: string,
@@ -196,41 +194,37 @@ async function retainSelectedPluginPackages(
   stateDirectory: string,
   select: () => readonly string[] | Promise<readonly string[]>,
 ): Promise<() => Promise<void>> {
-  const unlock = await cacheLock(stateDirectory);
-  let digests: readonly string[];
+  const key = resolve(stateDirectory);
   const leases: string[] = [];
-  try {
-    digests = [...new Set(await select())];
-    for (const digest of digests) {
-      if (!/^[a-f0-9]{64}$/u.test(digest)) throw new Error("Invalid plugin digest");
-      const directory = join(stateDirectory, "plugin-cache-references", digest);
-      await mkdir(directory, { recursive: true, mode: 0o700 });
-      const lease = join(directory, `${process.pid}-${randomUUID()}`);
-      await writeFile(lease, "", { flag: "wx", mode: 0o600 });
-      leases.push(lease);
+  const digests = await cacheMutations.run(key, async () => {
+    const selected = [...new Set(await select())];
+    try {
+      for (const digest of selected) {
+        if (!/^[a-f0-9]{64}$/u.test(digest)) throw new Error("Invalid plugin digest");
+        const directory = join(stateDirectory, "plugin-cache-references", digest);
+        await mkdir(directory, { recursive: true, mode: 0o700 });
+        const lease = join(directory, `${process.pid}-${randomUUID()}`);
+        await writeFile(lease, "", { flag: "wx", mode: 0o600 });
+        leases.push(lease);
+      }
+    } catch (error) {
+      await Promise.allSettled(leases.map((lease) => rm(lease, { force: true })));
+      throw error;
     }
-  } catch (error) {
-    await Promise.allSettled(leases.map((lease) => rm(lease, { force: true })));
-    throw error;
-  } finally {
-    await unlock();
-  }
+    return selected;
+  });
   if (leases.length === 0) return async () => {};
   let released = false;
-  return async () => {
-    if (released) return;
-    const unlock = await cacheLock(stateDirectory);
-    try {
+  return () =>
+    cacheMutations.run(key, async () => {
+      if (released) return;
       for (const digest of digests) {
         const now = new Date();
         await utimes(join(stateDirectory, "plugins", digest), now, now).catch(() => undefined);
       }
       for (const lease of leases) await rm(lease, { force: true });
       released = true;
-    } finally {
-      await unlock();
-    }
-  };
+    });
 }
 
 async function hasProcessReference(stateDirectory: string, digest: string): Promise<boolean> {
@@ -263,12 +257,7 @@ async function entriesOf(directory: string): Promise<string[]> {
 }
 
 export async function prunePluginCache(stateDirectory: string, now = Date.now()): Promise<void> {
-  const unlock = await cacheLock(stateDirectory);
-  try {
-    await pruneUnreferenced(stateDirectory, now);
-  } finally {
-    await unlock();
-  }
+  await cacheMutations.run(resolve(stateDirectory), () => pruneUnreferenced(stateDirectory, now));
 }
 
 async function pruneUnreferenced(stateDirectory: string, now: number): Promise<void> {
@@ -319,7 +308,7 @@ export async function resolveCachedRunPlugins(input: {
   const directories = new Set<string>();
   const missing: PinnedPlugin[] = [];
   const available: PinnedPlugin[] = [];
-  // Selection and lease creation share the pruner's lock.
+  // Keep selection and lease creation in the same queue entry.
   const release = await retainSelectedPluginPackages(stateDirectory, async () => {
     for (const version of plan.versions) {
       signal?.throwIfAborted();

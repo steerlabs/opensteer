@@ -222,7 +222,10 @@ export function CloudComputerPage() {
           {elsewhere ? (
             <Notice live>
               {cloudComputerReasonSentence("account-opensteer-exists")}{" "}
-              {cloudComputerReasonNext("account-opensteer-exists")}
+              {/* Devices only leads back here from another computer: it is sold and moved there. */}
+              {shell.deploymentAccess?.mainComputer?.elsewhere?.kind === "computer"
+                ? "To get a Cloud Computer, open Opensteer on that computer and go to Account in Settings."
+                : cloudComputerReasonNext("account-opensteer-exists")}
             </Notice>
           ) : null}
           <div className="form-actions">

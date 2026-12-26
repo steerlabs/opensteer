@@ -60,6 +60,7 @@ import {
   type TriggerScriptEvent,
   type TriggerRevision,
   type TriggerSource,
+  type TriggerListCursor,
   type TriggerSummary,
   type TriggerWatchActivation,
 } from "@opensteer/triggers";
@@ -921,7 +922,11 @@ export class TriggerStore {
             .returningAll()
             .executeTakeFirstOrThrow();
           if (nextFireAt) await wakeTriggerSchedules(transaction);
-          if (input.status === "active") await wakeLimitRecovery(transaction);
+          if (input.status === "active") {
+            await wakeLimitRecovery(transaction);
+            // An unsent firing held by a move may be waiting behind the pause.
+            await wakeExecutionCommands(transaction);
+          }
           if (trigger.kind === "watch") {
             await stopActiveWatchActivation(transaction, trigger.id, updatedRow.updatedAt);
             if (input.status === "active") {
@@ -1119,6 +1124,7 @@ export class TriggerStore {
     });
   }
   async listForOwner(input: {
+    readonly after?: TriggerListCursor;
     readonly anchorThreadId?: ThreadId;
     readonly limit?: number;
     readonly ownerId: UserId;
@@ -1163,9 +1169,19 @@ export class TriggerStore {
           ]),
         )
       : query.where("triggers.status", "!=", "archived");
+    // Cursors travel as ISO strings with millisecond precision. Use the same
+    // precision for ordering, including rows written with a database timestamp.
+    const live = sql<boolean>`triggers.status <> 'archived'`;
+    const updated = sql<Date>`date_trunc('milliseconds', triggers.updated_at)`;
+    if (input.after) {
+      const { archived, updatedAt, id } = input.after;
+      query = query.where(
+        sql<boolean>`(${live}, ${updated}, triggers.id) < (${!archived}, ${new Date(updatedAt)}, ${id})`,
+      );
+    }
     const rows = await query
-      .orderBy(sql<boolean>`triggers.status = 'archived'`, "asc")
-      .orderBy("triggers.updatedAt", "desc")
+      .orderBy(live, "desc")
+      .orderBy(updated, "desc")
       .orderBy("triggers.id", "desc")
       .limit(Math.min(Math.max(input.limit ?? 50, 1), 100))
       .execute();
@@ -1189,6 +1205,7 @@ export class TriggerStore {
           "triggerOccurrences.contactLostAt",
           "triggerOccurrences.createdAt",
           "triggerOccurrences.error",
+          "triggerOccurrences.environmentId",
           "triggerOccurrences.event",
           "triggerOccurrences.exitCode",
           "triggerOccurrences.id",
@@ -1199,6 +1216,7 @@ export class TriggerStore {
         .distinctOn("triggerOccurrences.triggerId")
         .where("triggerOccurrences.triggerId", "in", triggerIds)
         .orderBy("triggerOccurrences.triggerId")
+        .orderBy(sql<boolean>`trigger_occurrences.status = 'running'`, "desc")
         .orderBy("triggerOccurrences.createdAt", "desc")
         .orderBy("triggerOccurrences.id", "desc")
         .execute(),
@@ -1229,6 +1247,9 @@ export class TriggerStore {
               contactLostAt: occurrence.contactLostAt?.toISOString() ?? null,
               createdAt: occurrence.createdAt.toISOString(),
               error: triggerOccurrenceErrorMessage(occurrence.error),
+              ...(occurrence.status === "pending" && input.originConnectionId === undefined
+                ? { environmentId: occurrence.environmentId }
+                : {}),
               exitCode: occurrence.exitCode,
               id: occurrence.id,
               sent: occurrence.frameSentAt !== null,
@@ -2039,6 +2060,7 @@ export class TriggerStore {
         .selectAll("triggerOccurrences")
         .select("commands.frameSentAt")
         .where("triggerOccurrences.triggerId", "=", trigger.id)
+        .orderBy(sql<boolean>`trigger_occurrences.status = 'running'`, "desc")
         .orderBy("triggerOccurrences.createdAt", "desc")
         .orderBy("triggerOccurrences.id", "desc")
         .limit(Math.min(Math.max(occurrenceLimit, 1), 100))

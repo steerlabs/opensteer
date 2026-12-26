@@ -155,6 +155,11 @@ export function AccountSignInDialog({
         url={link}
       />
     );
+  /** To the paste box, from a page already open somewhere else. */
+  const pasteHere = () => {
+    setOpened(true);
+    setHere(true);
+  };
   const submit = () => {
     if (!pending || value.length === 0 || submitting) return;
     setSubmitting(true);
@@ -401,7 +406,7 @@ export function AccountSignInDialog({
             {copyLink()}
             <button
               className="btn btn--ghost btn--small account-sign-in__fallback"
-              onClick={() => setHere(true)}
+              onClick={pasteHere}
               type="button"
             >
               Didn’t finish automatically? Paste code or link
@@ -409,7 +414,7 @@ export function AccountSignInDialog({
           </>
         ) : (
           // Opened elsewhere, the page cannot come back by itself; its answer is pasted.
-          copyLink(() => setHere(true))
+          copyLink(pasteHere)
         )}
       </div>
     );
@@ -452,7 +457,7 @@ export function AccountSignInDialog({
         {failure !== null || homeBrowser.error !== null ? (
           <InlineFailure>{failure ?? homeBrowser.error}</InlineFailure>
         ) : null}
-        {copyLink(() => setHere(true))}
+        {copyLink(pasteHere)}
       </div>
     );
   } else if (pending && signingIn?.isLocalLoopback && pending.verificationUrl && !here) {
@@ -508,9 +513,9 @@ export function AccountSignInDialog({
             ? openPage(pending.verificationUrl, "Open again", false)
             : openPage(pending.verificationUrl, "Open sign-in page", true)
           : null}
-        {opened || !pending.verificationUrl ? (
+        {opened || here || value.length > 0 || !pending.verificationUrl ? (
           <button
-            className="btn btn--primary"
+            className={opened || !pending.verificationUrl ? "btn btn--primary" : "btn"}
             disabled={value.length === 0 || submitting}
             form="account-sign-in-form"
             type="submit"

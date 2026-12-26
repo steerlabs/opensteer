@@ -991,7 +991,6 @@ export class ReconnectingHostConnection {
     }
     const socket = this.#hostTransport.webSocket(hostInternalRoutePaths.runners, {
       over,
-      handshakeTimeout: handshakeTimeoutMs,
       maxPayload: maximumFrameBytes,
     });
     const absorbSocketError = (): void => undefined;

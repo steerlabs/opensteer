@@ -1,6 +1,7 @@
-import { OpensteerError, type ThreadId } from "@opensteer/core";
+import type { ThreadId } from "@opensteer/core";
 import {
   backgroundWorkToStop,
+  isTaskInboxFull,
   recordBackgroundReport,
   type DatabaseSchema,
 } from "@opensteer/database";
@@ -33,7 +34,7 @@ export async function keepBackgroundReport(
     await recordBackgroundReport(database, identity.environmentIds, report);
     return true;
   } catch (error) {
-    if (error instanceof OpensteerError && error.code === "resource_exhausted") return false;
+    if (isTaskInboxFull(error)) return false;
     throw error;
   }
 }

@@ -56,6 +56,8 @@ import {
 } from "@opensteer/protocol";
 import type { Command } from "@opensteer/protocol/command-table";
 import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
+import { DeadlineDrain, retryWithBackoff } from "@opensteer/shared/deadlineDrain";
+import { safeMessage } from "@opensteer/shared/safeMessage";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import type { Kysely, Transaction } from "kysely";
 import { OperationOutcomeUnknown } from "../../agent-work/agent-work-service.js";
@@ -179,6 +181,8 @@ const person = (ownerUserId: UserId) =>
 interface Computer {
   readonly connection: PluginRunnerConnection;
   readonly ready: Promise<boolean>;
+  /** It was not brought in line, and is asked again. */
+  behind?: true;
 }
 
 interface Observation {
@@ -195,6 +199,7 @@ export class ServerPart {
   readonly secrets: ServerSecrets;
   readonly #mutations = new KeyedMutationQueue();
   readonly #computers = new Map<RunnerId, Computer>();
+  readonly #keepers = new Map<RunnerId, DeadlineDrain>();
   readonly #actual = new Map<string, Observation>();
   /** The live connections of a computer whose servers were brought up to what they should be. */
   readonly #reconciled = new Map<RunnerId, ReadonlySet<string>>();
@@ -965,18 +970,52 @@ export class ServerPart {
   async resume(): Promise<void> {
     const computers = new Set((await this.#options.store.list()).map((row) => row.computerId));
     await Promise.all(
-      [...computers].filter((id) => this.online(id)).map((id) => this.reconcile(id)),
+      [...computers].filter((id) => this.online(id)).map((id) => this.connected(id)),
     );
     await this.deliverDataRemovals();
+  }
+
+  /**
+   * A computer connected: its plugins are brought to what the Home wants, as often as it takes.
+   * Resolves once the passes under way have ended.
+   */
+  async connected(runnerId: RunnerId): Promise<void> {
+    if (this.#closed) return;
+    let keeper = this.#keepers.get(runnerId);
+    if (!keeper) {
+      keeper = new DeadlineDrain({
+        drain: async () => {
+          await this.reconcile(runnerId);
+          return this.#computers.get(runnerId)?.behind ? retryWithBackoff : null;
+        },
+        onError: (error) => console.warn("Plugin server reconcile failed", error),
+      });
+      this.#keepers.set(runnerId, keeper);
+    }
+    keeper.wake();
+    await keeper.settled();
   }
 
   /** Brings a computer's plugins to what the Home wants of them, or the one that is named. */
   async reconcile(runnerId: RunnerId, pluginId?: string): Promise<boolean> {
     const connection = this.#options.tunnels.connection(runnerId);
     let computer = this.#computers.get(runnerId);
-    if (connection && computer?.connection.connectionId !== connection.connectionId) {
-      const ready = this.#sync(runnerId, connection);
-      computer = { connection, ready };
+    if (
+      connection &&
+      (computer?.connection.connectionId !== connection.connectionId || computer.behind)
+    ) {
+      const next: Computer = {
+        connection,
+        ready: this.#sync(runnerId, connection).catch((error: unknown) => {
+          next.behind = true;
+          console.warn(
+            "A computer was not told which plugin servers it runs",
+            safeMessage(error, { fallback: "It did not answer" }),
+          );
+          return false;
+        }),
+      };
+      computer = next;
       this.#computers.set(runnerId, computer);
     }
     const httpReady = computer ? await computer.ready : false;
@@ -993,6 +1032,7 @@ export class ServerPart {
     for (const named of await this.#options.store.list(runnerId)) {
       if (pluginId !== undefined && named.pluginId !== pluginId) continue;
       await this.#mutations.run(named.pluginId, async () => {
+        if (this.#closed) return;
         let blocked = false;
         for (const attempt of staleMcp?.get(named.installationId) ?? []) {
           if (this.#unconfirmedMcpStops.get(attempt.id) === mcpFence!.runnerConnectionId) {
@@ -1267,6 +1307,8 @@ export class ServerPart {
 
   async close(): Promise<void> {
     this.#closed = true;
+    // A pass under way ends with its computer's connection, which this Home closes next.
+    for (const keeper of this.#keepers.values()) void keeper.close();
     await this.mcp.close();
     await Promise.all([...this.#attending.values()].map(({ done }) => done));
   }
@@ -1803,53 +1845,50 @@ export class ServerPart {
   }
 
   async #sync(runnerId: RunnerId, connection: PluginRunnerConnection): Promise<boolean> {
-    try {
-      const { store, tunnels } = this.#options;
-      if (!connection.bootId) return false;
-      const rows = await store.list(runnerId);
-      const starts = rows.filter(
-        (row) => row.computerId === runnerId && row.descriptor?.kind === "start" && !row.retired,
-      );
-      const specs = await Promise.all(
-        starts.flatMap((row) => {
-          const server = currentGeneration(row);
-          return server
-            ? [this.#spec(server).then((spec) => ({ spec, desiredState: "stopped" as const }))]
-            : [];
-        }),
-      );
-      const open = await this.#attempts({ computerId: runnerId });
-      const result = await tunnels.sync(
-        runnerId,
-        connection,
-        specs.filter(
-          ({ spec }) =>
-            !rows.some(
-              (row) =>
-                row.staged?.descriptor.kind === "start" &&
-                row.staged.computerId === runnerId &&
-                row.pluginId === spec.appId,
-            ),
-        ),
-      );
-      if (!result.ok || connection.signal.aborted) return false;
-      for (const attempt of open) {
-        if (attempt.backend === "mcp") continue;
-        if (attempt.backend === "http") await store.fenceAttempt(attempt, "preserve");
-        else if (
-          !sameFence(attempt, {
-            runnerId,
-            runnerBootId: connection.bootId,
-            runnerConnectionId: connection.connectionId,
-          })
-        )
-          await store.recordContactLost(attempt.id);
-        await this.#confirmAttempt(attempt);
-      }
-      return true;
-    } catch {
-      return false;
+    const { store, tunnels } = this.#options;
+    if (!connection.bootId || connection.withoutApps) return false;
+    const rows = await store.list(runnerId);
+    const starts = rows.filter(
+      (row) => row.computerId === runnerId && row.descriptor?.kind === "start" && !row.retired,
+    );
+    const specs = await Promise.all(
+      starts.flatMap((row) => {
+        const server = currentGeneration(row);
+        return server
+          ? [this.#spec(server).then((spec) => ({ spec, desiredState: "stopped" as const }))]
+          : [];
+      }),
+    );
+    const open = await this.#attempts({ computerId: runnerId });
+    const result = await tunnels.sync(
+      runnerId,
+      connection,
+      specs.filter(
+        ({ spec }) =>
+          !rows.some(
+            (row) =>
+              row.staged?.descriptor.kind === "start" &&
+              row.staged.computerId === runnerId &&
+              row.pluginId === spec.appId,
+          ),
+      ),
+    );
+    if (connection.signal.aborted) return false;
+    if (!result.ok) throw new Error(result.error);
+    for (const attempt of open) {
+      if (attempt.backend === "mcp") continue;
+      if (attempt.backend === "http") await store.fenceAttempt(attempt, "preserve");
+      else if (
+        !sameFence(attempt, {
+          runnerId,
+          runnerBootId: connection.bootId,
+          runnerConnectionId: connection.connectionId,
+        })
+      )
+        await store.recordContactLost(attempt.id);
+      await this.#confirmAttempt(attempt);
     }
+    return true;
   }
 
   async #refreshSecrets(input: ServerCommand) {

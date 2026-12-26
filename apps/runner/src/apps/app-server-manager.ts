@@ -498,7 +498,10 @@ export class AppServerManager {
     const shell = planShellLaunch(command, { environment, platform: hostCommandPlatform() });
     signal.throwIfAborted();
     const child = spawnSupervised({
-      ...wrap({ executable: shell.executable, args: shell.args, cwd: folder, environment }),
+      ...wrap(
+        { executable: shell.executable, args: shell.args, cwd: folder, environment },
+        "command",
+      ),
       output: "raw",
       stdin: "closed",
       ...(shell.windowsCommandLine ? { windowsCommandLine: shell.windowsCommandLine } : {}),

@@ -2785,6 +2785,11 @@ interface ResolvedThreadInputFacts {
   readonly replyTarget: ReplyTarget | null;
 }
 
+/** The task holds all the undelivered inputs it may. Its next Run makes room, so a sender waits. */
+export function isTaskInboxFull(error: unknown): boolean {
+  return error instanceof OpensteerError && error.code === "resource_exhausted";
+}
+
 export async function assertThreadInputCapacity(
   transaction: Transaction<DatabaseSchema>,
   threadId: ThreadId,
@@ -5934,8 +5939,7 @@ async function drainAssignmentReturnOutcome(
       .where("id", "=", assignmentId)
       .where("resultStatus", "=", "pending")
       .execute();
-    if (error instanceof OpensteerError && error.code === "resource_exhausted")
-      return { status: "waiting" };
+    if (isTaskInboxFull(error)) return { status: "waiting" };
     throw error;
   }
 }

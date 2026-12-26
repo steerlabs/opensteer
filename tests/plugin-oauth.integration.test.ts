@@ -708,7 +708,7 @@ beforeAll(async () => {
     deploymentId: personal.deploymentId,
     plugins: oauth,
   });
-  registerPluginOAuthRoutes(web, oauth, authenticator);
+  registerPluginOAuthRoutes(web, oauth, authenticator, personal.deploymentId);
   await deadline(service.start(), "OAuth supervisor did not start");
   await withTimeout(service.health({}, ownerContext), 20000, {
     timeoutError: () => new Error("OAuth engine did not initialize before its cases"),

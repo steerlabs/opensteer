@@ -37,7 +37,8 @@ import { taskUsageLimitLabel, type TaskUsageLimit } from "./usage-limit-recovery
  * What a task is doing, in the order a reader has to care. `idle`: its Run is still active but
  * nothing of it works (an unawaited command); still under way, not working.
  */
-export type TaskTone = "asking" | "working" | "waiting" | "idle" | "failed" | "finished";
+export type TaskTone =
+  "asking" | "working" | "waiting" | "idle" | "failed" | "stopped" | "finished";
 
 export interface ChatLine {
   /** When either last said something. */
@@ -54,6 +55,8 @@ export interface TaskRow {
   readonly icon: IconName | null;
   readonly color: MarkColor | null;
   readonly tone: TaskTone;
+  /** A later direct message can be unread even after the failure was read. */
+  readonly failureSeen?: boolean;
   /** Machine failure code while surfaced as a failure or unconfirmed stop hold. */
   readonly failureCode?: string | null;
   /** Stopped on a usage limit: `taskUsageLimitLabel` says it as the row draws, for it passes. */
@@ -664,7 +667,10 @@ function rowOf(
   // A chat goes on by itself until it is Done.
   const stopped = chat
     ? done
-    : tone === "finished" || tone === "failed" || (tone === "waiting" && unprovenStop);
+    : tone === "finished" ||
+      tone === "stopped" ||
+      tone === "failed" ||
+      (tone === "waiting" && unprovenStop);
   const surface = tone === "working" ? workingSurface(snapshot, thread.id) : null;
   const workLine = chat || onlyStalledChildren ? null : work.line;
   const place = taskPlaceOf(thread);
@@ -677,6 +683,7 @@ function rowOf(
     color: held.color,
     tone,
     ...(failureCode ? { failureCode } : {}),
+    ...(tone === "failed" && !usageLimit && !unseenFailure ? { failureSeen: true } : {}),
     ...(tone === "failed" && usageLimit
       ? {
           usageLimit: {
@@ -766,14 +773,14 @@ function taskTone(
   if (thread.status === "waiting") return "waiting";
   if (thread.status === "failed") {
     if (options.unprovenStop) return "waiting";
-    if (options.usageLimit || options.unseenFailure) return "failed";
+    if (!thread.chat || options.usageLimit || options.unseenFailure) return "failed";
     return "finished";
   }
   // Unawaited commands can leave the Run active while the task is idle.
   if (work.outstanding && work.stoppable) return "idle";
   if (thread.status === "running") return "working";
-  if (options.onlyStalledChildren) return "finished";
-  return work.outstanding ? "waiting" : "finished";
+  if (work.outstanding && !options.onlyStalledChildren) return "waiting";
+  return thread.latestRunStatus === "interrupted" ? "stopped" : "finished";
 }
 
 function taskLine(
@@ -806,6 +813,8 @@ function taskLine(
       if (code === harnessUsageLimitFailureCode) return "Limited";
       return entry.failure ?? "Couldn’t finish";
     }
+    case "stopped":
+      return "Stopped";
     case "finished":
       return entry.lastReply ?? "Finished";
   }
@@ -861,6 +870,8 @@ function stateWord(tone: TaskTone): string | null {
       return null;
     case "failed":
       return "couldn’t finish";
+    case "stopped":
+      return "stopped";
     case "finished":
       return "finished";
   }
@@ -876,6 +887,7 @@ export function sameTaskRow(left: TaskRow, right: TaskRow): boolean {
     left.icon === right.icon &&
     left.color === right.color &&
     left.tone === right.tone &&
+    left.failureSeen === right.failureSeen &&
     (left.failureCode ?? null) === (right.failureCode ?? null) &&
     (left.usageLimit?.resetAt ?? null) === (right.usageLimit?.resetAt ?? null) &&
     left.usageLimit?.scheduled === right.usageLimit?.scheduled &&

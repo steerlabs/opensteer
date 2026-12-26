@@ -60,7 +60,6 @@
     "@opensteer/shared": "workspace:*",
     "@opensteer/triggers": "workspace:*",
     "@opencode/cli": "catalog:",
-    "proper-lockfile": "4.1.2",
     "sharp": "catalog:",
     "typebox": "1.3.7",
     "ws": "catalog:",
@@ -68,7 +67,6 @@
   },
   "devDependencies": {
     "@types/node": "catalog:",
-    "@types/proper-lockfile": "4.1.4",
     "@types/ws": "catalog:",
     "tsup": "catalog:",
     "tsx": "catalog:",

@@ -718,6 +718,22 @@ describeStore("chat tasks", (it) => {
         held: true,
         last: { status: what === "a usage limit" ? "failed" : "interrupted" },
       });
+      const { tasks } = await readPersonalTaskPage(f.database, {
+        viewerId: chat.task.userId,
+        window: "recent",
+      });
+      const latestRunStatus = what === "a usage limit" ? "failed" : "interrupted";
+      expect(tasks.find(({ id }) => id === chat.task.threadId)).toMatchObject({ latestRunStatus });
+      const change = await f.database
+        .selectFrom("clientChanges")
+        .select("payload")
+        .where("scopeKey", "=", "shell")
+        .where("entityKind", "=", "task")
+        .where("entityId", "=", chat.task.threadId)
+        .orderBy("sequence", "desc")
+        .limit(1)
+        .executeTakeFirstOrThrow();
+      expect(change.payload).toMatchObject({ latestRunStatus });
     },
   );
 

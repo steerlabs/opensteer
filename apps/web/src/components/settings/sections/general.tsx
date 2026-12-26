@@ -6,7 +6,13 @@ import { InterfaceGroup } from "./interface.js";
 import { ProblemsGroup } from "./problems.js";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { QuietTaskDaysSchema, type QuietTaskDays } from "@opensteer/core";
-import { chatStanding, managerWords, taskMark, type TaskRow } from "@opensteer/client/host";
+import {
+  chatStanding,
+  managerWords,
+  taskMark,
+  type HostSnapshot,
+  type TaskRow,
+} from "@opensteer/client/host";
 import { usePageVisible } from "../../../ui-utils.js";
 import {
   useHostSelector,
@@ -106,10 +112,11 @@ export function DiagnosticsAndAbout({ mainComputer }: { readonly mainComputer: b
  * to raise it. Whether the desktop can notify at all is the main process's
  * answer, so the row waits for it rather than assuming either way.
  */
-function NotificationsRow() {
+export function NotificationsRow() {
   const [availability, setAvailability] = useState<NotificationAvailability | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
+  const [refused, setRefused] = useState(false);
   useEffect(() => {
     let live = true;
     void resolveNotificationAvailability().then(
@@ -146,8 +153,9 @@ function NotificationsRow() {
             disabled={asking}
             onClick={() => {
               setAsking(true);
+              setRefused(false);
               void requestNotificationPermission()
-                .then(setAvailability, () => setFailure("Couldn’t ask to turn on notifications."))
+                .then(setAvailability, () => setRefused(true))
                 .finally(() => setAsking(false));
             }}
             type="button"
@@ -156,7 +164,7 @@ function NotificationsRow() {
           </button>
         ) : undefined
       }
-      detail={detail}
+      detail={refused ? "Couldn’t ask to turn on notifications." : detail}
       title="Notifications"
     />
   );
@@ -259,12 +267,16 @@ const quietTaskChoices = [
   { value: "7", label: "After 1 week" },
 ] as const;
 
+const selectQuietTaskDays = (snapshot: HostSnapshot) => snapshot.quietTaskDays;
+
 /** When the Host moves this person's untouched tasks to Done, for every device they use. */
 function QuietTasksRow() {
   const { hostClient, snapshot } = useShell();
   const [pending, setPending] = useState<QuietTaskDays | null>(null);
   const [error, setError] = useState<string | null>(null);
-  if (!snapshot.quietTasksAvailable || snapshot.quietTaskDays === null) return null;
+  // The shell's own snapshot doesn't follow this field.
+  const saved = useHostSelector(hostClient, selectQuietTaskDays);
+  if (!snapshot.quietTasksAvailable || saved === null) return null;
   const choose = (value: string) => {
     const days = QuietTaskDaysSchema.parse(Number(value));
     setPending(days);
@@ -284,7 +296,7 @@ function QuietTasksRow() {
             label="Move quiet tasks to Done"
             onChange={choose}
             options={quietTaskChoices}
-            value={String(pending ?? snapshot.quietTaskDays)}
+            value={String(pending ?? saved)}
           />
         }
         id="settings-quiet-tasks"

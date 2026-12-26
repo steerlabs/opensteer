@@ -3,8 +3,10 @@ import {
   commandAgentStatus,
   commandStartedWork,
   formatAnswerAttachments,
+  MessageContentSchema,
   requestFormAttachmentParts,
   type ArtifactContentPart,
+  type ContentPart,
 } from "@opensteer/core";
 import { createHash } from "node:crypto";
 import {
@@ -14,7 +16,7 @@ import {
   type RunId,
   type ThreadId,
 } from "@opensteer/core";
-import type { OpensteerStore } from "@opensteer/database";
+import { isTaskInboxFull, type OpensteerStore } from "@opensteer/database";
 import type { CommandService } from "@opensteer/orchestration";
 import {
   PasswordSignInRequestResponseSchema,
@@ -204,13 +206,21 @@ export class ContinuationService {
             publishing = true;
             break;
           }
-          outcomes.push({
+          const answer = {
             request,
             text: [shownWithAnsweredQuestion(outcome.request), outcome.text]
               .filter((part) => part !== null)
               .join("\n\n"),
             files: answerAttachments(outcome.request),
-          });
+          };
+          outcomes.push(
+            fitsOneMessage([answer])
+              ? answer
+              : {
+                  ...answer,
+                  text: `The person answered Request ${request.id} with more text than a message can hold, so none of it is here. Ask for it as a file.`,
+                },
+          );
         } catch (error) {
           this.#onError(error);
           outcomes.push({
@@ -255,15 +265,7 @@ export class ContinuationService {
     let disposition: ThreadInputDisposition;
     try {
       const delivered = await this.#commands.enqueueThreadInput({
-        // The person's files ride the continuation as a message's do, so the
-        // engine reads them as it reads any file the person sends.
-        content: [
-          {
-            text: outcomes.map((outcome) => outcome.text).join("\n\n"),
-            type: "text",
-          },
-          ...outcomes.flatMap((outcome) => outcome.files),
-        ],
+        content: continuationContent(outcomes),
         idempotencyKey: `request-continuation:${key}`,
         policy: "queue",
         requestedBy: request.requestedBy,
@@ -312,6 +314,7 @@ interface ContinuationOutcome {
  * A Run's settled outcomes as the messages that carry them. Each answer's files
  * already fit one message, but two answers' together may not: so a message holds
  * the files of at most one answer, and every outcome without files goes with the first.
+ * Where their words together are more than a message can hold, each has its own.
  */
 export function continuationBatches(
   outcomes: readonly ContinuationOutcome[],
@@ -326,7 +329,24 @@ export function continuationBatches(
       firstHasFiles = true;
     } else rest.push([outcome]);
   }
-  return [first, ...rest].filter((batch) => batch.length > 0);
+  return [first, ...rest]
+    .filter((batch) => batch.length > 0)
+    .flatMap((batch) => (fitsOneMessage(batch) ? [batch] : batch.map((one) => [one])));
+}
+
+/**
+ * The person's files ride the continuation as a message's do, so the engine reads them as it reads
+ * any file the person sends.
+ */
+function continuationContent(outcomes: readonly ContinuationOutcome[]): ContentPart[] {
+  return [
+    { text: outcomes.map(({ text }) => text).join("\n\n"), type: "text" },
+    ...outcomes.flatMap(({ files }) => files),
+  ];
+}
+
+function fitsOneMessage(outcomes: readonly ContinuationOutcome[]): boolean {
+  return MessageContentSchema.safeParse(continuationContent(outcomes)).success;
 }
 
 export function continuationMessage(request: Request, loginRef?: string): string {
@@ -426,7 +446,7 @@ export function continuationMessage(request: Request, loginRef?: string): string
   }
 }
 function isPermanentContinuationFailure(error: unknown): boolean {
-  return error instanceof OpensteerError && !error.retryable;
+  return error instanceof OpensteerError && !error.retryable && !isTaskInboxFull(error);
 }
 function continuationFailureReason(error: unknown): string {
   const message = error instanceof Error ? error.message : "Continuation delivery failed";

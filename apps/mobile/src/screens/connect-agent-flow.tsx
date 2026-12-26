@@ -13,6 +13,7 @@ import {
   connectAddress,
   connectAgent,
   createAccessToken,
+  makeDraftProfile,
   expectAgentConnection,
   agentsUseRemoteAccess,
   externalAgentsReach,
@@ -202,11 +203,15 @@ export function useConnectAgentFlow(input: {
     setCreatingToken(true);
     setTokenError(null);
     try {
+      const draft = await makeDraftProfile(host, form.name, tokenDraft);
+      if (sheet.current !== opening) return;
+      // Once made, the profile is part of this draft, including on a retry.
+      if (draft !== tokenDraft) setTokenForm({ ...form, draft });
       const created = await createAccessToken(host, {
         idempotencyKey: (tokenKey.current ??= accessTokenIdempotencyKey()),
         label: form.name,
         accessMode: form.mode,
-        grant: grantFromDraft(tokenDraft),
+        grant: grantFromDraft(draft),
       });
       // The sheet closed while the Home answered: nothing is left to show the token in. Nor
       // does a late answer replace a token already shown.

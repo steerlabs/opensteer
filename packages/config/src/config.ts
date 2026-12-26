@@ -656,14 +656,17 @@ export function parseHostConfig(environment: NodeJS.ProcessEnv): HostConfig {
     bindAddress: parsed.OPENSTEER_BIND_ADDRESS,
     canonicalOrigin,
   });
+  const managedHome = parseManagedHome(parsed);
   // A bearer token minted by the Host's own OAuth server skips every origin
   // check, and on a loopback Personal Host the canonical-origin fence is what
   // stands in for "the owner is at this keyboard". That Host therefore does not
   // serve the surface at all, and saying otherwise is refused by
-  // assertHostConfigInvariants rather than quietly ignored. A networked Home
-  // signs its owner in at a public origin, so its phone and desktop apps use it.
+  // assertHostConfigInvariants rather than quietly ignored. Only a self-hosted
+  // server signs native apps in at its own origin. A Cloud Computer uses the
+  // Account for sign-in and leaves root OAuth discovery to MCP on Connect.
   const nativeOAuthEnabled =
-    parsed.OPENSTEER_NATIVE_OAUTH_ENABLED ?? !hostExposurePolicy(exposure).localOwnerClaim;
+    !managedHome &&
+    (parsed.OPENSTEER_NATIVE_OAUTH_ENABLED ?? !hostExposurePolicy(exposure).localOwnerClaim);
   // Navigation metadata, not trust material: any Deployment may name the apex
   // portal it belongs to; absent metadata renders no portal link.
   const portalOrigin = parsed.OPENSTEER_PORTAL_ORIGIN
@@ -677,7 +680,6 @@ export function parseHostConfig(environment: NodeJS.ProcessEnv): HostConfig {
   ) {
     throw new Error("OPENSTEER_PORTAL_ORIGIN must use HTTPS except for loopback development");
   }
-  const managedHome = parseManagedHome(parsed);
   const dataDirectory = resolve(parsed.OPENSTEER_HOST_DATA_DIR);
   const environmentId =
     parsed.OPENSTEER_HOSTING_ENVIRONMENT_ID ??

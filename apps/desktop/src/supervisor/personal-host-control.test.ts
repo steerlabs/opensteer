@@ -13,6 +13,7 @@ import {
   NativePersonalRemoteHostControl,
   PersonalHostRefusalError,
 } from "./personal-host-control.js";
+import type { PersonalHostRuntimeRecord } from "./personal-host-runtime.js";
 import { testPersonalHostRuntime } from "./personal-host-runtime-test-support.js";
 
 const hostOrigin = "http://127.0.0.1:4310";
@@ -671,7 +672,10 @@ describe("NativePersonalRemoteHostControl Account-link failures", () => {
     linkGeneration: AccountLinkGenerationSchema.parse("g".repeat(43)),
   } as const;
   const control = (body: unknown, status: number) =>
-    new NativePersonalRemoteHostControl({ fetch: async () => json(body, status) });
+    new NativePersonalRemoteHostControl({
+      fetch: async () => json(body, status),
+      runtime: { current: async () => runtime },
+    });
   const refusal = (reason: string, status: number) =>
     control({ error: { code: "conflict", message: "reworded prose", reason } }, status);
 
@@ -689,6 +693,7 @@ describe("NativePersonalRemoteHostControl Account-link failures", () => {
     const requests: Request[] = [];
     const host = new NativePersonalRemoteHostControl({
       executorAuthorization: () => capability,
+      runtime: { current: async () => runtime },
       fetch: async (_deploymentId, input, init) => {
         requests.push(new Request(input, init));
         return json(credential);
@@ -723,6 +728,7 @@ describe("NativePersonalRemoteHostControl Account-link failures", () => {
     const requests: Request[] = [];
     const host = new NativePersonalRemoteHostControl({
       executorAuthorization: () => capability,
+      runtime: { current: async () => runtime },
       fetch: async (_deploymentId, input, init) => {
         requests.push(new Request(input, init));
         return new Response(null, { status: 204 });
@@ -740,6 +746,31 @@ describe("NativePersonalRemoteHostControl Account-link failures", () => {
       expect(request.headers.get("authorization")).toBe(capability);
       expect(request.credentials).toBe("omit");
     }
+  });
+
+  // Failure mode: Opensteer came back to this Mac at the same address, with the same sign-in. What
+  // was still under way for the one before changed the new one.
+  it("sends nothing to a Home that took the place of the one it is for", async () => {
+    const discovery = { ...runtime.discovery, hostInstanceId: createId("hostInstance") };
+    let running: PersonalHostRuntimeRecord | null = testPersonalHostRuntime({
+      ...runtime,
+      discovery,
+    });
+    const fetch = vi.fn(async () => new Response(null, { status: 204 }));
+    const host = new NativePersonalRemoteHostControl({
+      fetch,
+      runtime: { current: async () => running },
+    });
+    await expect(host.removeAccountLinkForUnlink(runtime)).rejects.toMatchObject({
+      code: "personal_host_authority_fenced",
+    });
+    running = null;
+    await expect(host.removeAccountLinkForUnlink(runtime)).rejects.toThrow("isn’t running");
+    expect(fetch).not.toHaveBeenCalled();
+    // The same Home, started again.
+    running = { ...runtime, observedAt: new Date().toISOString() };
+    await host.removeAccountLinkForUnlink(runtime);
+    expect(fetch).toHaveBeenCalledOnce();
   });
 
   it("maps a rejected grant to the refreshable recovery and nothing else to it", async () => {

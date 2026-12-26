@@ -217,6 +217,27 @@ describe("NotificationDeliveryWorker", () => {
     );
   });
 
+  it("lets no phone wait for another's answer, and keeps one phone's alerts in order", async () => {
+    const [slow, next, other] = [delivery(), delivery(), delivery()];
+    const answer = Promise.withResolvers<{ outcome: string; status: "delivered" }>();
+    const sent: string[] = [];
+    const harness = worker({
+      claimed: [slow, { ...next, deviceId: slow.deviceId }, other],
+      sender: async ({ message }) => {
+        sent.push(message.data.threadId!);
+        return message.data.threadId === slow.threadId
+          ? answer.promise
+          : { outcome: "accepted", status: "delivered" };
+      },
+    });
+    const delivering = harness.instance.deliverOnce();
+    await vi.waitFor(() => expect(harness.settleDelivery).toHaveBeenCalledOnce());
+    expect(sent).toEqual([slow.threadId, other.threadId]);
+    answer.resolve({ outcome: "accepted", status: "delivered" });
+    await expect(delivering).resolves.toBe(3);
+    expect(sent).toEqual([slow.threadId, other.threadId, next.threadId]);
+  });
+
   it("keeps a thrown sender from stalling the queue", async () => {
     const claimed = delivery({ attempts: 1 });
     const harness = worker({

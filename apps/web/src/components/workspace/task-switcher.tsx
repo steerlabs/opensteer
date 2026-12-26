@@ -182,7 +182,9 @@ function TaskSwitcherRow({
         )}
       </span>
       <span className="picker__label">{row.title}</span>
-      {tone === "working" ? null : <TaskState state={state} unread={row.unread} />}
+      {tone === "working" ? null : (
+        <TaskState state={state} unread={row.unread} failureSeen={row.failureSeen} />
+      )}
     </button>
   );
 }

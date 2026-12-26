@@ -79,7 +79,7 @@ describe("schedules", () => {
       mark: { icon: defaultTaskSymbol, color: null },
     });
   });
-  it("does no eager reads, bounds many rows to the Host's 100 cap, and stops when hidden", async () => {
+  it("does no eager reads, reads every page of 100, and stops when hidden", async () => {
     const f = fixture();
     const store = schedulesClient(f.client);
     expect(f.list).not.toHaveBeenCalled();
@@ -89,15 +89,23 @@ describe("schedules", () => {
       id: createId("trigger"),
       name: `Schedule ${i}`,
     }));
-    f.list.mockResolvedValue({ ok: true, data: { triggers: many } });
+    const last = many.at(-1)!;
+    const next = { id: last.id, updatedAt: last.updatedAt, archived: false };
+    f.list.mockImplementation(async (input) =>
+      input.after
+        ? { ok: true, data: { triggers: [seed] } }
+        : { ok: true, data: { triggers: many, next } },
+    );
+
     const stop = store.list.subscribe(() => {});
-    expect(await ready(store.list.getSnapshot)).toHaveLength(100);
+    expect(await ready(store.list.getSnapshot)).toHaveLength(101);
+    expect(f.list.mock.calls[1]?.[0]).toEqual({ after: next });
     stop();
     f.emit({ triggerRevision: 1 });
-    expect(f.list).toHaveBeenCalledTimes(1);
+    expect(f.list).toHaveBeenCalledTimes(2);
     const again = store.list.subscribe(() => {});
     await ready(store.list.getSnapshot);
-    expect(f.list).toHaveBeenCalledTimes(2);
+    expect(f.list).toHaveBeenCalledTimes(4);
     again();
   });
   it.each([
@@ -230,6 +238,54 @@ describe("schedules", () => {
       refreshing: false,
     });
     stop();
+  });
+  it("names the computer with tasks off only for an unsent pending script, including its run history", async () => {
+    const f = fixture();
+    const summary = unwrapRpcResult(await f.mock.rpc["triggers.list"]({})).triggers.find(
+      (s) => s.name === "Morning email summary",
+    )!;
+    const wire = unwrapRpcResult(await f.mock.rpc["triggers.get"]({ triggerId: summary.id }));
+    const env = f.snapshot().environments[0]!;
+    const computer = {
+      ...env,
+      id: createId("environment"),
+      name: "Studio",
+      connected: true,
+      can: { ...env.can, executeTasks: false },
+      harnessDrivers: [],
+    };
+    const snapshot = { ...f.snapshot(), environments: [computer] };
+    const occurrence = {
+      ...wire.occurrences[0]!,
+      environmentId: computer.id,
+      status: "pending" as const,
+      sent: false,
+    };
+    const latestOccurrence = {
+      ...summary.latestOccurrence!,
+      environmentId: computer.id,
+      status: "pending" as const,
+      sent: false,
+    };
+    const pending = { ...summary, latestOccurrence };
+    const why = "Waiting: tasks are turned off on Studio. Turn them on for it in Devices.";
+    expect(scheduleList([pending], snapshot)[0]?.waitingReason).toBe(why);
+    const detail = scheduleDetail({ ...wire, occurrences: [occurrence] }, snapshot);
+    expect(detail.item.waitingReason).toBe(why);
+    expect(detail.occurrences[0]?.outcome).toBe(why);
+    for (const other of [
+      { ...latestOccurrence, sent: true },
+      { ...latestOccurrence, status: "running" as const },
+      { ...latestOccurrence, environmentId: createId("environment") },
+    ]) {
+      expect(
+        scheduleList([{ ...summary, latestOccurrence: other }], snapshot)[0]?.waitingReason,
+      ).toBeNull();
+    }
+    expect(
+      scheduleList([pending], { ...snapshot, environments: [{ ...computer, connected: false }] })[0]
+        ?.waitingReason,
+    ).toBeNull();
   });
   it("reads definition, failures and downstream replies, and confirms actions through Host state", async () => {
     const f = fixture();

@@ -66,6 +66,18 @@ const pending = Object.values(base.requests)
   .flat()
   .find((request) => request.status === "pending")!;
 
+it("says stopped only for an interrupted run with no newer work", () => {
+  const task = entry(1, "Review", "idle", 1, 1);
+  const current = (change: Partial<ThreadSummary>) =>
+    taskList(snapshot([{ ...task, thread: { ...task.thread, ...change } }])).open[0]!;
+  const stopped = current({ latestRunStatus: "interrupted" });
+  expect(stopped).toMatchObject({ tone: "stopped", stopped: true, line: "Stopped" });
+  expect(taskRowLabel(stopped)).toMatch(/, stopped$/u);
+  expect(current({ latestRunStatus: "interrupted", status: "running" }).tone).toBe("working");
+  expect(current({ latestRunStatus: "completed" }).tone).toBe("finished");
+  expect(current({ inputQueuePaused: true }).tone).toBe("finished");
+});
+
 it("moves a snoozed row out of its group until the Home wakes it", () => {
   const task = entry(1, "Review", "idle", 1, 1);
   const snoozed = taskList(
@@ -923,7 +935,7 @@ describe("taskWaitingReason", () => {
     expect(taskRowLabel(unprovenRow).toLowerCase()).not.toContain("couldn’t finish");
   });
 
-  it("dismisses a genuine failure badge once visited and does not resurrect it on direct messages", () => {
+  it("keeps a read failure distinct from success without announcing it again on a direct message", () => {
     const failedEntry: TaskEntry = {
       ...entry(101, "Broken task", "failed", 1, 1, {
         failure: "Provider error",
@@ -942,13 +954,14 @@ describe("taskWaitingReason", () => {
 
     const seen = taskList(snapshot([failedEntry])).open[0]!;
     expect(seen).toMatchObject({
-      tone: "finished",
-      line: "Checked the logs.",
+      tone: "failed",
+      failureSeen: true,
+      line: "Provider error",
       unread: false,
       stopped: true,
       quiet: true,
     });
-    expect(seen.failureCode).toBeUndefined();
+    expect(taskRowLabel(seen)).toContain("couldn’t finish");
 
     const withDirectMessage = snapshot([failedEntry]);
     const dmEntry = withDirectMessage.tasks!.entries[0]!;
@@ -968,12 +981,13 @@ describe("taskWaitingReason", () => {
       },
     }).open[0]!;
     expect(afterDirectMessage).toMatchObject({
-      tone: "finished",
+      tone: "failed",
+      failureSeen: true,
       unread: true,
       stopped: true,
       quiet: false,
     });
-    expect(afterDirectMessage.failureCode).toBeUndefined();
+    expect(taskRowLabel(afterDirectMessage)).toContain("unread");
   });
 
   it("settles a stopped parent with only stalled children quietly", () => {

@@ -17,7 +17,7 @@ export { isLoopbackHostname };
 
 /** Exact public HTTPS origin without wildcards, credentials, path, query, fragment, or loopback. */
 export const AgentDirectoryOriginSchema = z
-  .url()
+  .url({ abort: true })
   .max(256)
   .superRefine((value, context) => {
     const url = new URL(value);
@@ -37,7 +37,7 @@ export const AgentDirectoryOriginSchema = z
 export type AgentDirectoryOrigin = z.infer<typeof AgentDirectoryOriginSchema>;
 
 const AccountIssuerOriginSchema = z
-  .url()
+  .url({ abort: true })
   .max(256)
   .superRefine((value, context) => {
     const url = new URL(value);

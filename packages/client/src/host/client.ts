@@ -299,6 +299,8 @@ export interface ThreadSummary {
    * without `chat-tasks-v1`.
    */
   personWaiting?: boolean | undefined;
+  /** Newest non-maintenance Run after rewind. Older Homes omit it. */
+  latestRunStatus?: Run["status"] | null | undefined;
   /** Why a queued Run is being held back from starting on its device. */
   runStartHoldReason?: import("@opensteer/core").RunStartHoldReason | null;
   /** Machine failure code when the task's latest Run failed. */
@@ -594,6 +596,8 @@ export interface RequestReceiptEntry {
   createdAt: string;
   /** It was declined, so nothing it asked for was given. */
   declined?: true;
+  /** The request ended without a decision. */
+  unanswered?: true;
   id: string;
   kind: "request";
   outcome: string;

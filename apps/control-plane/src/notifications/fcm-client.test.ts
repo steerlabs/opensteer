@@ -26,19 +26,23 @@ function accessTokenResponse(): Response {
   });
 }
 
-function client(sendResponse: () => Response | Promise<Response>) {
+function client(
+  sendResponse: () => Response | Promise<Response>,
+  tokenResponse = accessTokenResponse,
+  clock = now,
+) {
   const calls: { readonly body: string; readonly url: string }[] = [];
   const fetchStub: typeof globalThis.fetch = async (input, init) => {
     const url = input instanceof Request ? input.url : input.toString();
     calls.push({ body: String(init?.body ?? ""), url });
-    return url === tokenUri ? accessTokenResponse() : sendResponse();
+    return url === tokenUri ? tokenResponse() : sendResponse();
   };
   return {
     calls,
     instance: new FcmClient({
       clientEmail: "push@example-project.iam.gserviceaccount.com",
       fetch: fetchStub,
-      now,
+      now: clock,
       privateKeyPem,
       projectId: "example-project",
       tokenUri,
@@ -72,6 +76,30 @@ describe("FcmClient", () => {
       iss: "push@example-project.iam.gserviceaccount.com",
       scope: "https://www.googleapis.com/auth/firebase.messaging",
     });
+  });
+
+  it("asks for one access token for all alerts sent at once, and anew when it is old or was refused", async () => {
+    let time = now();
+    let refuse = true;
+    const { calls, instance } = client(
+      () => new Response("{}", { status: 200 }),
+      () => (refuse ? new Response(null, { status: 503 }) : accessTokenResponse()),
+      () => time,
+    );
+    const asked = () => calls.filter((call) => call.url === tokenUri).length;
+    const sendTen = async () =>
+      (await Promise.all(Array.from({ length: 10 }, () => send(instance)))).map(
+        ({ status }) => status,
+      );
+
+    expect(new Set(await sendTen())).toEqual(new Set(["retry"]));
+    expect(asked()).toBe(1);
+    refuse = false;
+    expect(new Set(await sendTen())).toEqual(new Set(["delivered"]));
+    expect(asked()).toBe(2);
+    time = new Date("2026-09-14T13:30:00.000Z");
+    await sendTen();
+    expect(asked()).toBe(3);
   });
 
   it("posts a high-priority message that replaces its Thread's alert and expires with it", async () => {

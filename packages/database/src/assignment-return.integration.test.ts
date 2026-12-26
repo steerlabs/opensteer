@@ -892,7 +892,7 @@ describeStore("Assignment result delivery", (it) => {
     ).toEqual({ assignmentId: child.assignment.id });
   });
 
-  it.for(["nested", "cancel", "resume"] as const)(
+  it.for(["nested", "cancel", "resume", "other model"] as const)(
     "reports a child's usage limit only after recovery is settled (%s)",
     async (action, { storeFixture }) => {
       const s = await deliveryFixture(storeFixture, "limit-" + action);
@@ -909,7 +909,7 @@ describeStore("Assignment result delivery", (it) => {
           .set({ parentThreadId: null })
           .where("id", "=", child.thread.id)
           .execute();
-      if (action === "resume")
+      if (action === "resume" || action === "other model")
         await s.database
           .updateTable("threads")
           .set({
@@ -949,6 +949,18 @@ describeStore("Assignment result delivery", (it) => {
             resetAt,
             idempotencyKey: "cancel-schedule",
             autoResume: false,
+          });
+        } else if (action === "other model") {
+          // The schedule was for the limit it moves away from, and picking a model starts nothing.
+          await s.store.updateThreadExecutionSelection({
+            ...target,
+            harnessInstanceId: child.run.harnessInstanceId,
+            continuationIdentity: testContinuationIdentity,
+            idempotencyKey: "other-model",
+            modelSelection: ModelSelectionSchema.parse({
+              ...testModelSelection,
+              modelId: "other-model",
+            }),
           });
         } else {
           const past = new Date(Date.now() - 1000).toISOString();

@@ -311,6 +311,7 @@ it("keeps subject, state, unread, time, quiet styling and long-press actions ind
         onSetDone={move}
       />,
     );
+  expect(draw("stopped", false).textContent).toContain("Stopped");
   for (const tone of ["asking", "working", "waiting", "failed", "finished"] as const) {
     const view = draw(tone, true);
     expect(view.querySelector("svg")?.getAttribute("color")).toBe(markColorPaint.teal.glyph);
@@ -542,6 +543,10 @@ it("draws a plain row: the title at reading size with one mark of state and no o
   const pressable = container.querySelector("button")!;
   expect(pressable.dataset.style).toContain('"minHeight":52');
   expect(pressable.getAttribute("aria-label")).not.toContain("Slack");
+
+  draw({ ...base, tone: "stopped", line: "Stopped" });
+  expect(container.textContent).toContain("Stopped");
+  expect(container.querySelector("button")?.getAttribute("aria-label")).toContain("stopped");
 
   // Finished and unread: bright, with the ember dot as its one mark.
   draw({ ...base, tone: "finished", unread: true });

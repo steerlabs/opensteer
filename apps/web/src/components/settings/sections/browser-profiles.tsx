@@ -8,7 +8,6 @@ import {
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router";
 import {
-  browserSignInCopyDefaults,
   profileHomeChoice,
   profileRoomRefusal,
   browserProfileDeleteConsequence,
@@ -25,7 +24,6 @@ import { useShell } from "../../app-shell.js";
 import { DeviceLabel } from "../../computers/device-label.js";
 import { useHereId } from "../../computers/here.js";
 import { Popover } from "../../popover.js";
-import { ProfileHomeControl } from "../../profile-home-control.js";
 import { Icon } from "../../icon.js";
 import { ProfileAvatar } from "../../workspace/identity.js";
 import { InlineFailure } from "../../notice.js";
@@ -41,7 +39,7 @@ export function BrowserProfilesSection() {
   // A profile list that could not be read says so, rather than showing none or an old list.
   const profilesRead = useUnreadableResources(hostClient, profileKinds);
   const hereId = useHereId();
-  const rows = browserProfileSettingsRows(snapshot, hereId);
+  const rows = browserProfileSettingsRows(snapshot);
   const copyRows = rows.filter((row) => !row.missing);
   const engineRows = engineSignInSettingsRows(snapshot, hereId);
   const deletions = browserProfileDeletionRows({
@@ -81,7 +79,6 @@ export function BrowserProfilesSection() {
               rows.map((row) => (
                 <BrowserProfileRow
                   allRows={copyRows}
-                  hereId={hereId}
                   key={row.profile.id}
                   row={row}
                   copied={signIns.result?.to === row.profile.id ? signIns.result : null}
@@ -89,13 +86,7 @@ export function BrowserProfilesSection() {
               ))
             )}
             {engineRows.map((row) => (
-              <BrowserProfileRow
-                allRows={copyRows}
-                engineSignIn
-                hereId={hereId}
-                key={row.profile.id}
-                row={row}
-              />
+              <BrowserProfileRow allRows={copyRows} engineSignIn key={row.profile.id} row={row} />
             ))}
             {deletions.map((deletion) => (
               <div className="settings-item" key={deletion.profileId}>
@@ -145,7 +136,7 @@ function NewProfileForm({
   noRoom,
   onDone,
 }: {
-  /** Null when there is nothing to choose, and the Host keeps it where it can. */
+  /** Null when the Home provides no eligible destination. */
   readonly homes: ProfileHomeChoice | null;
   readonly signIns: ReturnType<typeof useNewProfileSignIns>;
   /** Why none can be made, while there is room nowhere. */
@@ -183,38 +174,38 @@ function NewProfileForm({
   return (
     <>
       <form className="settings-item__rename browser-profile-settings__create" onSubmit={create}>
-        <span className="text-input profile-name-field">
-          <input
-            aria-label="New profile name"
-            disabled={pending}
-            maxLength={120}
-            onChange={(event) => setName(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                event.preventDefault();
-                onDone();
-              }
-            }}
-            placeholder="Work, Personal, Shopping…"
-            ref={inputRef}
-            value={name}
-          />
-          {homes && home ? (
-            <ProfileHomeControl
-              disabled={pending}
-              home={home}
-              homes={homes}
-              onChoose={(id) => {
-                setHome(id);
-                inputRef.current?.focus();
-              }}
+        <input
+          className="text-input"
+          aria-label="New profile name"
+          disabled={pending}
+          maxLength={120}
+          onChange={(event) => setName(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              onDone();
+            }
+          }}
+          placeholder="Work, Personal, Shopping…"
+          ref={inputRef}
+          value={name}
+        />
+        {homes && home ? (
+          <div className="browser-profile-settings__copy-field">
+            <span>Create on</span>
+            <ProfileSelect
+              ariaLabel="Create on"
+              disabled={pending || homes.options.length === 1}
+              onChoose={setHome}
+              options={homes.options.map(({ id, name }) => ({ id, label: name }))}
+              value={home}
             />
-          ) : null}
-        </span>
+          </div>
+        ) : null}
         {signIns.choices.length > 1 || signIns.unavailable ? (
           <div className="browser-profile-settings__copy-field">
             <span>With sign-ins from</span>
-            <CopySignInSelect
+            <ProfileSelect
               ariaLabel="With sign-ins from"
               disabled={pending}
               onChoose={signIns.choose}
@@ -253,14 +244,12 @@ function BrowserProfileRow({
   allRows,
   copied,
   engineSignIn = false,
-  hereId,
   row,
 }: {
   readonly allRows: readonly BrowserProfileSettingsRow[];
   readonly copied?: ReturnType<typeof useBrowserSignInCopy>["result"];
   /** What a device keeps from signing its AI engines in: erased here, never browsed with or named. */
   readonly engineSignIn?: boolean;
-  readonly hereId: string | null;
   readonly row: BrowserProfileSettingsRow;
 }) {
   const { hostClient, snapshot } = useShell();
@@ -474,14 +463,7 @@ function BrowserProfileRow({
           ) : null}
         </div>
       ) : null}
-      {mode === "copy" && canCopy ? (
-        <CopySignInsForm
-          allRows={allRows}
-          hereId={hereId}
-          onClose={close}
-          rowProfileId={profile.id}
-        />
-      ) : null}
+      {mode === "copy" && canCopy ? <CopySignInsForm allRows={allRows} onClose={close} /> : null}
       {mode === "delete" ? (
         <div
           aria-label={engineSignIn ? `Erase ${subject}` : `Delete ${profile.name}`}
@@ -510,13 +492,13 @@ function BrowserProfileRow({
   );
 }
 
-interface CopySignInOption {
+interface ProfileOption {
   readonly disabled?: boolean;
   readonly id: string;
   readonly label: string;
 }
 
-function CopySignInSelect({
+function ProfileSelect({
   ariaLabel,
   buttonRef,
   disabled,
@@ -528,7 +510,7 @@ function CopySignInSelect({
   readonly buttonRef?: React.RefObject<HTMLButtonElement | null>;
   readonly disabled: boolean;
   readonly onChoose: (id: string) => void;
-  readonly options: readonly CopySignInOption[];
+  readonly options: readonly ProfileOption[];
   readonly value: string;
 }) {
   const [open, setOpen] = useState(false);
@@ -549,7 +531,7 @@ function CopySignInSelect({
         type="button"
       >
         <span className="browser-profile-settings__copy-select-value">
-          {selected?.label ?? "Unavailable"}
+          {selected?.label ?? (value ? "Unavailable" : "Choose…")}
         </span>
         <Icon className="browser-profile-settings__copy-select-chevron" name="chevron-down" />
       </button>
@@ -607,52 +589,28 @@ function CopyResult({
 
 function CopySignInsForm({
   allRows,
-  hereId,
   onClose,
-  rowProfileId,
 }: {
   readonly allRows: readonly BrowserProfileSettingsRow[];
-  readonly hereId: string | null;
   readonly onClose: () => void;
-  readonly rowProfileId: string;
 }) {
-  const { hostClient, snapshot } = useShell();
-  const { chrome: chromeSources, profiles, options } = useSignInSources(hostClient, allRows, true);
+  const { hostClient } = useShell();
+  const { available, profiles, options } = useSignInSources(hostClient, allRows, true);
   const { copy, clear, pending, result } = useBrowserSignInCopy(hostClient);
-  const [chosenFrom, setChosenFrom] = useState<string | null>(null);
-  const [chosenTo, setChosenTo] = useState<string | null>(null);
+  // The list cannot tell us which profile is signed in. Never guess either end.
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
   const fromRef = useRef<HTMLButtonElement>(null);
   useEffect(() => fromRef.current?.focus(), []);
 
-  const defaults = browserSignInCopyDefaults(
-    allRows,
-    snapshot,
-    hereId,
-    rowProfileId,
-    chromeSources,
-  );
-  const validFromIds = new Set([
-    ...allRows.map((entry) => entry.profile.id),
-    ...chromeSources.filter((source) => source.connected).map((source) => source.id),
-  ]);
-  const validToIds = new Set(allRows.map((entry) => entry.profile.id));
-
-  // Keep an explicit user selection instead of silently redirecting it if a profile disappears.
-  const from = chosenFrom ?? defaults?.from ?? "";
-  const fallbackTo =
-    defaults?.to && defaults.to !== from
-      ? defaults.to
-      : (allRows.find((entry) => entry.profile.id !== from)?.profile.id ?? "");
-  const to = chosenTo ?? fallbackTo;
-  const canSubmit = !pending && validFromIds.has(from) && validToIds.has(to) && from !== to;
-
+  const target = allRows.find((entry) => entry.profile.id === to)?.profile;
+  const canSubmit = !pending && !!target && from !== to && available.some(({ id }) => id === from);
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const target = allRows.find((entry) => entry.profile.id === to);
-    if (canSubmit && target) void copy(from, target.profile);
+    if (canSubmit && target) void copy(from, target);
   };
 
-  if (!defaults && !chosenFrom && !chosenTo) {
+  if (available.length < 2 && !from && !to) {
     return (
       <div aria-label="Copy sign-ins" className="browser-profile-settings__copy" role="group">
         <p className="card__row-detail">
@@ -682,17 +640,14 @@ function CopySignInsForm({
       <div className="browser-profile-settings__copy-fields">
         <div className="browser-profile-settings__copy-field">
           <span>From</span>
-          <CopySignInSelect
+          <ProfileSelect
             ariaLabel="Copy sign-ins from"
             buttonRef={fromRef}
             disabled={pending}
             onChoose={(nextFrom) => {
-              setChosenFrom(nextFrom);
+              setFrom(nextFrom);
+              if (nextFrom === to) setTo("");
               clear();
-              if (nextFrom === to) {
-                const other = allRows.find((entry) => entry.profile.id !== nextFrom);
-                if (other) setChosenTo(other.profile.id);
-              }
             }}
             options={options}
             value={from}
@@ -700,11 +655,11 @@ function CopySignInsForm({
         </div>
         <div className="browser-profile-settings__copy-field">
           <span>To</span>
-          <CopySignInSelect
+          <ProfileSelect
             ariaLabel="Copy sign-ins to"
             disabled={pending}
             onChoose={(nextTo) => {
-              setChosenTo(nextTo);
+              setTo(nextTo);
               clear();
             }}
             options={profiles.map((option) => ({ ...option, disabled: option.id === from }))}
@@ -712,6 +667,11 @@ function CopySignInsForm({
           />
         </div>
       </div>
+      {target ? (
+        <span className="browser-profile-settings__replace card__row-detail" role="status">
+          This replaces sign-ins in {target.name} for the sites you copy.
+        </span>
+      ) : null}
       <div className="settings-item__confirm-actions">
         <button className="btn btn--small" onClick={onClose} type="button">
           {result?.outcome ? "Done" : pending ? "Close" : "Cancel"}

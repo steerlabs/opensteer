@@ -42,6 +42,34 @@ describe("phone browser manager", () => {
     ).toMatchObject({ sessionId: fixture.sessionId });
   });
 
+  test.each(["ios", "android"] as const)(
+    "offers finished downloads once on %s",
+    async (platform) => {
+      const f = await setup(platform);
+      await f.present();
+      const file = {
+        type: "download",
+        downloadId: uuid(),
+        name: "report.csv",
+        received: 24,
+      } as const;
+      await f.native.emit({ ...f.reference(), ...file, state: "receiving" });
+      expect(f.presentation().download).toBeNull();
+      await f.native.emit({ ...f.reference(), ...file, state: "complete" });
+      if (platform === "ios") {
+        expect(f.presentation()).toMatchObject({
+          download: { downloadId: file.downloadId, name: file.name },
+        });
+        const other = uuid();
+        await f.native.emit({ ...f.reference(), ...file, downloadId: other, state: "failed" });
+        f.manager.dismissDownload(f.surfaceId, file.downloadId);
+        expect(f.presentation().download).toMatchObject({ downloadId: other, state: "failed" });
+        f.manager.dismissDownload(f.surfaceId, other);
+      }
+      expect(f.presentation().download).toBeNull();
+    },
+  );
+
   test("remounts a visible tab when the same host becomes ready again", async () => {
     const fixture = await setup();
     await fixture.present();

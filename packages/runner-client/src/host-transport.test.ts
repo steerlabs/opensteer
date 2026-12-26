@@ -767,6 +767,31 @@ describe("HostTransport", () => {
       expect(() => transport.webSocket("wss://evil.example/ws")).toThrow(/left its Host origin/);
     });
 
+    it("gives up on a Home that takes the connection and never answers it", async () => {
+      const asked = Promise.withResolvers<unknown>();
+      const silent = createTcpServer((taken) => taken.once("data", asked.resolve));
+      silent.listen(0, "127.0.0.1");
+      await once(silent, "listening");
+      const { port } = silent.address() as AddressInfo;
+      const over = connect(port, "127.0.0.1");
+      await once(over, "connect");
+      const limits = vi.spyOn(over, "setTimeout");
+      const hostOrigin = new URL(`http://127.0.0.1:${String(port)}`);
+      const socket = createHostTransport({ hostOrigin, mode: "development" }).webSocket("/ws", {
+        over,
+      });
+      try {
+        await asked.promise;
+        expect(limits.mock.calls[0]?.[0]).toBe(15_000);
+        over.emit("timeout");
+        const [error] = (await once(socket, "error")) as [Error];
+        expect(error.message).toBe("Opening handshake has timed out");
+      } finally {
+        over.destroy();
+        silent.close();
+      }
+    });
+
     it("goes over a connection that is open already, and still checks who answers", async () => {
       const directory = await mkdtemp(join(tmpdir(), "opensteer-over-"));
       const openssl =

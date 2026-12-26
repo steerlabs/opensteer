@@ -204,7 +204,10 @@ async function claimObservedCommand(
   // never on the shared listPendingCommands dispatch query.
   let triggerAuthorityLost = false;
   if (observed.type === "trigger.execute") {
-    if (await triggerCommandHeld(transaction, observed.id)) return null;
+    const { held } = await transaction
+      .selectNoFrom(firingHeld(observed.id).as("held"))
+      .executeTakeFirstOrThrow();
+    if (held) return null;
     const candidate = await transaction
       .selectFrom("triggerOccurrences")
       .innerJoin("triggers", "triggers.id", "triggerOccurrences.triggerId")
@@ -1811,7 +1814,7 @@ export async function listPendingCommands(
       .where(sql<boolean>`not ${workFollowsMainComputer()}`)
       // A paused chat's work waits for the chat, not for time: it is not listed until it is back.
       .where(sql<boolean>`not ${chatRuns ? chatRunHeld() : sql`(${chatLinkedRun()})`}`)
-      .$if(ticks, (query) => query.where(sql<boolean>`not ${chatTriggerHeld()}`))
+      .$if(ticks, (query) => query.where(sql<boolean>`not ${triggerWorkHeld()}`))
       // Work this Home may not start now (lease, seal, moved) waits until it may; controls go on.
       .where((expression) =>
         expression.or([
@@ -1849,7 +1852,7 @@ function workFollowsMainComputer() {
  */
 function chatWorkHeld() {
   return sql<boolean>`(${chatRunHeld()}
-    or ${chatTriggerHeld()})`;
+    or ${triggerWorkHeld()})`;
 }
 /** A Run in a chat's lineage, or a message steered into one. */
 function chatLinkedRun() {
@@ -1864,34 +1867,23 @@ function chatRunHeld() {
           and agent_connections.bridge_account_id is not null
           and ${connectionState()} = 'waiting'))`;
 }
-/** The automation side of `chatWorkHeld`. */
-function chatTriggerHeld() {
-  return sql<boolean>`(commands.type = 'trigger.execute' and exists (
+/** A move can pause an automation with a scheduled or webhook firing already
+ * queued. A deliberate Run now stays available while paused, as before.
+ * A paused chat holds all its work. Check both at listing and again at claim. */
+function firingHeld(commandId: ReturnType<typeof sql.ref> | CommandRow["id"]) {
+  return sql<boolean>`exists (
         select 1 from trigger_occurrences held_occurrence
         join triggers held_trigger on held_trigger.id = held_occurrence.trigger_id
-        join agent_connections
+        left join agent_connections
           on agent_connections.id = coalesce(held_occurrence.connection_id,
             held_trigger.origin_connection_id)
-        where held_occurrence.command_id = commands.id
-          and agent_connections.bridge_account_id is not null
-          and ${connectionState()} = 'waiting'))`;
+        where held_occurrence.command_id = ${commandId}
+          and ((held_trigger.status = 'paused' and held_occurrence.event #>> '{source,kind}' <> 'manual')
+            or (agent_connections.bridge_account_id is not null
+              and ${connectionState()} = 'waiting')))`;
 }
-/** The automation tick belongs to a chat (its own lineage) that is paused. */
-async function triggerCommandHeld(
-  transaction: Transaction<DatabaseSchema>,
-  commandId: CommandRow["id"],
-): Promise<boolean> {
-  const { rows } = await sql<{ held: boolean }>`
-    select exists (
-      select 1 from trigger_occurrences held_occurrence
-      join triggers held_trigger on held_trigger.id = held_occurrence.trigger_id
-      join agent_connections
-        on agent_connections.id = coalesce(held_occurrence.connection_id,
-          held_trigger.origin_connection_id)
-      where held_occurrence.command_id = ${commandId}
-        and agent_connections.bridge_account_id is not null
-        and ${connectionState()} = 'waiting') as held`.execute(transaction);
-  return rows[0]?.held === true;
+function triggerWorkHeld() {
+  return sql<boolean>`(commands.type = 'trigger.execute' and ${firingHeld(sql.ref("commands.id"))})`;
 }
 export function claimCommand(
   database: Kysely<DatabaseSchema>,

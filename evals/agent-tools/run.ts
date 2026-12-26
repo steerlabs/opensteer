@@ -22,6 +22,7 @@ import { allCases } from "./cases.js";
 import {
   effortOf,
   grade,
+  gradeCommands,
   gradeSaid,
   gradeSkills,
   gradeTabs,
@@ -323,6 +324,7 @@ async function main() {
                 previousAutomations,
               );
               const said: string[] = [];
+              let files: Check[] = [];
               const result = await runEngine({
                 prepared: p,
                 testCase: stage,
@@ -330,6 +332,12 @@ async function main() {
                 selection,
                 checkout,
                 signal: AbortSignal.any([stop.signal, AbortSignal.timeout(180_000)]),
+                onFinished: async () => {
+                  if (clock) timing.push(clock.finish(performance.now()));
+                  clock = undefined;
+                  if (!stage.fireReminders)
+                    files = await gradeWorkspaceFiles(stage.expect, p.workspace);
+                },
                 onTurnStart: () => {
                   if (clock) timing.push(clock.finish(performance.now()));
                   clock = new TurnClock(performance.now());
@@ -360,12 +368,10 @@ async function main() {
                   }
                 },
               });
-              if (clock) timing.push(clock.finish(performance.now()));
-              clock = undefined;
               finalText = result.finalText;
               treatment = result.treatment;
               spent.push(...result.spent);
-              if (stage.fireReminders)
+              if (stage.fireReminders) {
                 await host.automations!.fireReminders({
                   checkout,
                   environment: p.environment,
@@ -375,12 +381,15 @@ async function main() {
                   workingDirectory: join(p.workspace, stage.folder ?? ""),
                   wrapProcessLaunch: p.wrapProcessLaunch,
                 });
+                files = await gradeWorkspaceFiles(stage.expect, p.workspace);
+              }
               const stageChecks = [
                 ...grade(stage.expect, host.calls, finalText),
                 ...gradeSaid(stage.expect, said),
-                ...(await gradeWorkspaceFiles(stage.expect, p.workspace)),
+                ...files,
                 ...gradeSkills(stage.expect, nativeCalls),
                 ...gradeTabs(stage.expect, host.tabs.read().tabs),
+                ...gradeCommands(stage.expect, nativeCalls),
                 ...(stage.expect.nativeApproval === "requested"
                   ? [{ name: "nativeApproval:requested", pass: result.nativeApprovalRequested }]
                   : []),

@@ -683,7 +683,16 @@ const ThreadView = memo(function ThreadView({
   );
   const activity = threadActivity({ entries, runQueue: runQueue, thread });
   const stopTarget = threadStopTarget({ runQueue: runQueue, thread });
-  const workView = taskWorkView(thread);
+  // Until helper cards arrive, the summary can be the only sign of them.
+  const workView = taskWorkView(thread, {
+    subagentsShown:
+      !voiceThread &&
+      thread.work.subagents > 0 &&
+      entries.some(
+        (entry) =>
+          entry.kind === "node" && entry.nodeKind === "subagent" && entry.status === "running",
+      ),
+  });
   // A Voice conversation stops the reply it is giving; anything else, all it has at work.
   const stopsReply = thread.purpose === "voice";
   const stoppable = stopTarget !== null || (!stopsReply && workView.stoppable);
@@ -1272,6 +1281,20 @@ const ThreadView = memo(function ThreadView({
   );
 
   const canRespond = useHostSelector(hostClient, selectCanRespond) && detailCurrent;
+  const moreSubagents = moreNodes ? (
+    <button
+      className="trace__earlier"
+      disabled={!canRespond}
+      type="button"
+      onClick={() =>
+        void hostClient
+          .loadMoreOverlays(thread.id, "nodes")
+          .catch(reportFailure("load more subagents"))
+      }
+    >
+      Show more subagents
+    </button>
+  ) : null;
   const connectionLive = useConnectionLive(hostClient.connection);
   const current = detailCurrent && connectionLive;
   const live = current && environmentStatus === "connected";
@@ -1924,6 +1947,7 @@ const ThreadView = memo(function ThreadView({
                   <div className="running-now-slot">
                     {thread.taskList ? <TaskListCard list={thread.taskList} /> : null}
                     <RunningNow
+                      more={moreSubagents}
                       live={live}
                       onOpenChange={showRunning}
                       open={nowOpen}
@@ -1959,27 +1983,21 @@ const ThreadView = memo(function ThreadView({
                     tone="failed"
                   />
                 ) : null}
-                {(["tools", "nodes"] as const).map((kind) =>
-                  (kind === "tools" ? moreTools : moreNodes) ? (
-                    <button
-                      key={kind}
-                      className="btn"
-                      type="button"
-                      disabled={!canRespond}
-                      onClick={() =>
-                        void hostClient
-                          .loadMoreOverlays(thread.id, kind)
-                          .catch(
-                            reportFailure(
-                              kind === "tools" ? "load more tools" : "load more subagents",
-                            ),
-                          )
-                      }
-                    >
-                      {kind === "tools" ? "Show more tools" : "Show more subagents"}
-                    </button>
-                  ) : null,
-                )}
+                {voiceThread ? moreSubagents : null}
+                {moreTools ? (
+                  <button
+                    className="btn"
+                    type="button"
+                    disabled={!canRespond}
+                    onClick={() =>
+                      void hostClient
+                        .loadMoreOverlays(thread.id, "tools")
+                        .catch(reportFailure("load more tools"))
+                    }
+                  >
+                    Show more tools
+                  </button>
+                ) : null}
                 {moreRequests ? (
                   <button
                     className="btn"

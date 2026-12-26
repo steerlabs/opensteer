@@ -80,19 +80,39 @@ function sameTaskMarkProps(
 /** A stable trailing slot; unread does not change a task's lifecycle. */
 export function TaskState({
   state,
+  sidebar = false,
+  failureSeen = false,
   unread = false,
 }: {
   readonly state: TaskTone;
+  readonly sidebar?: boolean;
+  readonly failureSeen?: boolean | undefined;
   readonly unread?: boolean;
 }) {
+  // The list stays still while the ring in the open conversation turns.
   return (
     <span aria-hidden="true" className={`task-state task-state--${state}`} data-state={state}>
       {state === "working" ? (
-        <WorkingRing />
+        sidebar ? (
+          <svg className="task-state__activity" viewBox="0 0 12 12">
+            <path
+              d="M2 4v4M6 1v10M10 3v6"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+            />
+          </svg>
+        ) : (
+          <WorkingRing />
+        )
       ) : state === "asking" ? (
-        <span className="task-state__dot" />
-      ) : state === "failed" ? (
-        <span className="task-state__disc">
+        sidebar ? (
+          "Your turn"
+        ) : (
+          <span className="task-state__dot" />
+        )
+      ) : state === "failed" && !(failureSeen && unread) ? (
+        <span className="task-state__disc" data-seen={failureSeen || undefined}>
           <svg viewBox="0 0 12 12">
             <path
               d="m4 4 4 4M8 4 4 8"
@@ -111,6 +131,8 @@ export function TaskState({
             strokeWidth="1.7"
           />
         </svg>
+      ) : state === "stopped" && sidebar ? (
+        <>Stopped{unread ? <span className="task-row__unread" /> : null}</>
       ) : unread ? (
         <span className="task-row__unread" />
       ) : null}
@@ -165,6 +187,8 @@ export function taskStateWords(state: TaskTone): string {
       return "waiting";
     case "idle":
       return "idle";
+    case "stopped":
+      return "stopped";
     case "finished":
       return "finished";
     case "failed":
