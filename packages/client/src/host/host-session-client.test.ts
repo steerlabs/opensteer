@@ -7,6 +7,7 @@ import {
   lastTabIcon,
   unsupportedVersionCloseCode,
 } from "@opensteer/protocol";
+import type { ScopedClientMessage } from "@opensteer/protocol/personal-sync";
 import type { ClientLifecycle, ClientNetworkPath, ClientNetworkState } from "./lifecycle.js";
 import { MockPersonalHost, MockPersonalSocket } from "../mock/mock-personal-host.js";
 import { HostTransportError } from "../connections/host-transport-error.js";
@@ -802,7 +803,7 @@ it("refreshes unchanged detail cursors after synchronization with at most two si
   let peak = 0;
   const client = new HttpHostClient({
     baseUrl: "http://scoped-host",
-    capabilities: ["task-family-v1"],
+    capabilities: [],
     fetch: async (input, init) => {
       const method = new URL(String(input)).pathname.split("/").at(-1)!;
       if (!sideMethods.includes(method)) return host.fetch(input, init);
@@ -872,6 +873,42 @@ it("refreshes unchanged detail cursors after synchronization with at most two si
   }
 });
 
+it("reads a task whole at once, not knowing yet what its Home can do", async () => {
+  const host = new MockPersonalHost();
+  const threadId = host.client.getSnapshot().threads.find(({ listed }) => listed)!.id;
+  const calls: string[] = [];
+  const reads: object[] = [];
+  const client = new HttpHostClient({
+    baseUrl: "http://scoped-host",
+    capabilities: () => new Promise(() => {}),
+    fetch: (input, init) => {
+      calls.push(new URL(String(input)).pathname.split("/").at(-1)!);
+      return host.fetch(input, init);
+    },
+    webSocketFactory: () => {
+      const socket = host.connect();
+      const send = socket.send.bind(socket);
+      socket.send = (data) => {
+        const frame = JSON.parse(String(data)) as ScopedClientMessage;
+        if (frame.type === "client.attach" && frame.selected) reads.push(frame.selected);
+        if (frame.type === "client.subscribe" && frame.scope.kind === "thread") reads.push(frame);
+        send(data);
+      };
+      return socket;
+    },
+  });
+  try {
+    client.activateThread(threadId);
+    await client.load();
+    await vi.waitFor(() => expect(client.getSnapshot().threadAutomations[threadId]).toBeDefined());
+    expect(calls.filter((name) => name === "triggers.list")).toHaveLength(1);
+    expect(reads).toMatchObject([{ acceptDeferredWork: true }]);
+  } finally {
+    client.dispose();
+    host.dispose();
+  }
+});
+
 it("holds that a task has no automation once that was read, and nothing while it wasn't", async () => {
   const host = new MockPersonalHost();
   const threadId = host.client.getSnapshot().threads.find(({ listed }) => listed)!.id;
@@ -879,7 +916,7 @@ it("holds that a task has no automation once that was read, and nothing while it
   let asked = 0;
   const client = new HttpHostClient({
     baseUrl: "http://scoped-host",
-    capabilities: ["task-family-v1"],
+    capabilities: [],
     fetch: async (input, init) => {
       if (!String(input).includes("/triggers.list")) return host.fetch(input, init);
       asked++;

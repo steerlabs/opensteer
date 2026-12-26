@@ -599,12 +599,11 @@ export class ScopedThreadReader implements ThreadViewSource {
         return pages > 0;
       }
       const token = transcript.beginRead();
-      const supportsDeferredWork = this.#detail.acceptDeferredWork();
       try {
         const page = await this.#page(read.signal, before, {
-          ...(supportsDeferredWork ? { acceptDeferredWork: true } : {}),
+          acceptDeferredWork: true,
           ...(throughItemId
-            ? { ...(supportsDeferredWork ? { throughItemId } : {}), limit: 100 }
+            ? { throughItemId, limit: 100 }
             : chat
               ? { view: "chat" as const }
               : {}),

@@ -113,18 +113,8 @@ const cursor: TranscriptOrderCursor = {
   beforePosition: item.position,
 };
 
-function fixture(
-  cache?: PersonalStreamCache,
-  resources?: PersonalResourcePort,
-  acceptDeferredWork: () => boolean = () => true,
-) {
-  const stream = new ScopedPersonalStream(
-    cache,
-    resources,
-    undefined,
-    undefined,
-    acceptDeferredWork,
-  );
+function fixture(cache?: PersonalStreamCache, resources?: PersonalResourcePort) {
+  const stream = new ScopedPersonalStream(cache, resources, undefined, undefined);
   const sent: ScopedClientMessage[] = [];
   const detail = stream.detail(threadScope);
   stream.select(threadScope);
@@ -648,50 +638,6 @@ test("subscriptions opt into deferred work and never send anchors or client.anch
   expect(resubscribe.acceptDeferredWork).toBe(true);
   expect(resubscribe.anchorItemId).toBeUndefined();
   expect(f.sent.some((frame) => frame.type === "client.anchor")).toBe(false);
-});
-
-test("omits deferred-work and throughItemId wire fields when the Host lacks transcript-deferred-work-v1", async () => {
-  const f = fixture(undefined, undefined, () => false);
-  f.syncShell();
-  f.syncDetail();
-  const initialAttach = f.sent[0] as Extract<ScopedClientMessage, { type: "client.attach" }>;
-  expect(initialAttach.selected && "acceptDeferredWork" in initialAttach.selected).toBe(false);
-
-  f.stream.setBackground(true);
-  f.stream.setBackground(false);
-  const resubscribe = f.sent.at(-1) as Extract<ScopedClientMessage, { type: "client.subscribe" }>;
-  expect("acceptDeferredWork" in resubscribe).toBe(false);
-  const address = {
-    scope: resubscribe.scope,
-    subscriptionId: resubscribe.subscriptionId,
-    generation: resubscribe.generation,
-  };
-  f.stream.receive({ ...f.detailSnapshot(), ...address });
-  f.stream.receive({ ...address, type: "host.synchronized", throughSequence: "1" });
-
-  const earlier = { ...item, id: "older", messageId: createId("message"), position: "0" };
-  const read = vi.fn().mockResolvedValue({
-    ok: true,
-    data: {
-      kind: "page",
-      threadId,
-      nodeId: null,
-      revision: "1",
-      hasMore: false,
-      nextBefore: null,
-      items: [earlier],
-    },
-  });
-  const reader = new ScopedThreadReader(
-    f.detail,
-    { "thread.items.page": read } as unknown as import("@opensteer/protocol").HostApiClient,
-    new TranscriptBodies(),
-  );
-  await expect(reader.loadEarlier({ throughItemId: earlier.messageId })).resolves.toBe(true);
-  expect(read).toHaveBeenCalledTimes(1);
-  expect("acceptDeferredWork" in read.mock.calls[0]![0]).toBe(false);
-  expect("throughItemId" in read.mock.calls[0]![0]).toBe(false);
-  reader.dispose();
 });
 
 test("pages read for a chat leave gaps, which the whole transcript and a jump read again without", async () => {
@@ -3580,7 +3526,7 @@ test("opening a task reads each follow-up once, beside its snapshot, and the fam
     baseUrl: "http://scoped-host",
     fetch,
     webSocketFactory: connect,
-    capabilities: ["task-family-v1"],
+    capabilities: [],
   });
   try {
     await client.load();
@@ -3694,7 +3640,7 @@ test("a conversation's browsers that could not be read say so in the app's words
     baseUrl: "http://scoped-host",
     fetch,
     webSocketFactory: connect,
-    capabilities: ["task-family-v1"],
+    capabilities: [],
   });
   try {
     await client.load();
@@ -5499,6 +5445,7 @@ test("warms one disk checkpoint on press-in and reuses it when the task opens", 
   stream.select(threadScope);
   checkpoint.resolve({
     kind: "detail",
+    folded: true,
     scope: key,
     cursor: {
       deploymentId,

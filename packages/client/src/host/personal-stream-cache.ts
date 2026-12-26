@@ -37,6 +37,8 @@ export type PersonalStreamCheckpoint = {
   | {
       readonly kind: "detail";
       readonly cursor: PersonalResumeCursor;
+      /** Read with its long work folded. Absent, some of its steps may be missing without a mark. */
+      readonly folded?: true;
       readonly state: NonNullable<TranscriptState["snapshot"]>;
     }
   /**
