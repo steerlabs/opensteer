@@ -13,6 +13,7 @@ export const accountWire = [
   "packages/control-plane-protocol/src",
   "packages/deployment-authority/src",
   "packages/protocol/src/problems.ts",
+  "deploy/home/machine-status.sh",
   "deploy/home/update.sh",
   "deploy/home/install.sh",
   "deploy/home/managed-boot.sh",
