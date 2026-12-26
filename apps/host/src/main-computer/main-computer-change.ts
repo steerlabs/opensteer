@@ -22,6 +22,7 @@ import type { Command } from "@opensteer/protocol/command-table";
 import { mainComputerDevices, type MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import type { MachineSummary } from "@opensteer/protocol";
 import { AccountRequestError } from "../access/account-directory-client.js";
+import type { CopyPause } from "./spare-network.js";
 import type { MoveCopies, MoveCopyOffer } from "./move-copies.js";
 import { AccountRetry } from "../access/account-retry.js";
 import {
@@ -80,6 +81,8 @@ export interface MainComputerChangePorts {
   readonly resolveTarget: (target: MainComputerChangeTarget) => Promise<TransferTarget>;
   /** Roughly how many bytes the move's archive takes, for its progress; null when unknown. */
   readonly estimateBytes?: () => Promise<number | null>;
+  /** A reason to defer a background copy, never a move the person started. */
+  readonly copyPause?: () => Promise<CopyPause | null>;
   /** Asks the Account for the lease now: its answer says whether the transfer is still open. */
   readonly renewLease: () => Promise<void>;
   readonly onError?: (error: unknown) => void;
@@ -123,6 +126,9 @@ interface StoredChange {
    * finish a move that was "copying" without anybody having asked for one.
    */
   readonly ahead?: "beginning" | "copying" | "copied";
+  readonly waitingFor?: CopyPause | null;
+  /** Not now applies to this preparation, not a later one requested from Devices. */
+  readonly dismissed?: true;
   /** Ended because this computer could not write the archive, or the Account would not take it. */
   readonly failure?: "disk-full" | "write-failed" | "archive-refused";
 }
@@ -153,6 +159,7 @@ export function offeredMoveCopies(
   if (
     change?.transferId !== transferId ||
     change.step === "cancelling" ||
+    change.waitingFor ||
     // Not of files that are all there: whoever still asks ends, and is offered them again once the
     // person starts the move.
     !(stepOf(change) === "copying" || change.copied) ||
@@ -372,7 +379,7 @@ export class MainComputerChange {
       throw refused("This move has ended. Start it again if you still want it.");
     if (ahead) {
       // From here on it is an ordinary move, most of whose files are there already.
-      const { ahead: at, ...move } = ahead;
+      const { ahead: at, waitingFor: _waitingFor, ...move } = ahead;
       await this.#ports.state.writeChange({
         ...move,
         step: at === "beginning" ? "beginning" : "copying",
@@ -432,8 +439,17 @@ export class MainComputerChange {
 
   /** Dismissing the notice leaves any preparation alone. Stop is in Devices. */
   async notNow(computerId: string): Promise<MainComputerStatus> {
-    await this.#ports.state.recordDeclinedCloudComputer(computerId);
-    return mainComputerStatus(await this.#ports.state.read())!;
+    return this.#exclusive(async () => {
+      const change = await this.#read();
+      if (
+        change?.ahead &&
+        change.target.kind === "cloud-computer" &&
+        change.target.computerId === computerId
+      )
+        await this.#ports.state.writeChange({ ...change, dismissed: true });
+      else await this.#ports.state.recordDeclinedCloudComputer(computerId);
+      return mainComputerStatus(await this.#ports.state.read())!;
+    });
   }
 
   async cancel(copyTo?: string): Promise<MainComputerStatus> {
@@ -665,6 +681,12 @@ export class MainComputerChange {
   }
 
   async #advance(change: StoredChange, signal: AbortSignal): Promise<void> {
+    // An ordinary move can put everything in the final archive. Preparation must never seal,
+    // including when a restart no longer has the service that copies files.
+    if (change.ahead && !this.#ports.copies && change.step !== "cancelling") {
+      await this.#endAfterFailure(change, "write-failed");
+      return;
+    }
     switch (stepOf(change)) {
       case "beginning": {
         let begun;
@@ -719,19 +741,41 @@ export class MainComputerChange {
           downloadToken: downloadToken!,
           agentHome: await this.#ports.copies!.agentHome(),
         };
-        try {
-          await this.#ports.account.offerTransferCopy(change.transferId!, offer);
-        } catch (error) {
-          if (accountUnavailable(error)) throw error;
-          // Perhaps the transfer is over: the lease's answer says so, and ends the move first.
-          await this.#ports.renewLease().catch(() => undefined);
-          this.#ports.onError?.(
-            staysHere("Your Opensteer account didn't pass on the copies", error),
-          );
-          await this.#endAfterFailure(change, "write-failed");
-          return;
-        }
+        const offerCopy = async (resting: boolean) => {
+          try {
+            await this.#ports.account.offerTransferCopy(
+              change.transferId!,
+              resting ? { ...offer, resting: true } : offer,
+            );
+            return true;
+          } catch (error) {
+            if (accountUnavailable(error)) throw error;
+            // An older Account may not know how to rest. Never keep a receiver running for days.
+            await this.#ports.renewLease().catch(() => undefined);
+            this.#ports.onError?.(
+              staysHere("Your Opensteer account didn't pass on the copies", error),
+            );
+            await this.#endAfterFailure(change, "write-failed");
+            return false;
+          }
+        };
+        let hold = change.ahead && (await this.#ports.copyPause?.());
+        if (hold) {
+          if (change.waitingFor !== hold) await this.#transition(change, { waitingFor: hold });
+          if (!(await offerCopy(true))) return;
+          while (hold) {
+            signal.throwIfAborted();
+            await this.#pause(15_000);
+            signal.throwIfAborted();
+            const next = await this.#ports.copyPause!();
+            if (next !== hold) await this.#transition(change, { waitingFor: next });
+            hold = next;
+          }
+        } else if (change.waitingFor) await this.#transition(change, { waitingFor: null });
+        signal.throwIfAborted();
+        if (!(await offerCopy(false))) return;
         const copied = await this.#untilCopied(change, signal);
+        if (copied === "pause") return;
         if (copied !== "copied") {
           // Nothing paused yet, and nothing does: all of it in the archive would keep the agents
           // waiting for as long as it travels, for a computer that may not work at all.
@@ -747,12 +791,7 @@ export class MainComputerChange {
         }
         if (change.ahead) {
           // The Cloud Computer may sleep, and nothing looks over the files here any more.
-          await this.#ports.account
-            .offerTransferCopy(change.transferId!, { ...offer, resting: true })
-            .catch((error: unknown) => {
-              // An Account from before keeps the Cloud Computer awake; the files are there anyway.
-              if (accountUnavailable(error)) throw error;
-            });
+          if (!(await offerCopy(true))) return;
           await this.#transition(change, { ahead: "copied", fraction: 1 });
           return;
         }
@@ -904,7 +943,7 @@ export class MainComputerChange {
   async #untilCopied(
     change: StoredChange,
     signal: AbortSignal,
-  ): Promise<"copied" | "never-asked" | "too-old"> {
+  ): Promise<"copied" | "never-asked" | "too-old" | "pause"> {
     const copies = this.#ports.copies!;
     copies.begin();
     const since = this.#now();
@@ -918,6 +957,7 @@ export class MainComputerChange {
       signal.throwIfAborted();
       if (copies.tooOld(change.transferId!)) return "too-old";
       if (copies.caughtUp) return "copied";
+      if (change.ahead && (await this.#ports.copyPause?.())) return "pause";
       if (!copies.asked && late()) return "never-asked";
       const fraction = Math.min(copies.fraction ?? reported, 0.99);
       if (Math.abs(fraction - reported) >= 0.01) {

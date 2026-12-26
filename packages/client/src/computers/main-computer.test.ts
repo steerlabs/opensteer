@@ -152,6 +152,13 @@ describe("Opensteer moving or paused", () => {
     expect(view.detail).toContain("Devices");
     expect(view.detail).toContain("files already copied");
     expect(view.detail).toContain("subscription");
+    for (const waitingFor of ["battery", "network"] as const) {
+      expect(waitingCloudComputerView({ ...waiting, waitingFor, copied: 0.42 })).toMatchObject({
+        action: null,
+        canStop: true,
+        detail: expect.stringContaining(waitingFor === "battery" ? "power" : "network"),
+      });
+    }
     expect(waitingCloudComputerCommand("prepare", "cc_1")).toMatchObject({
       type: "mainComputer.change.prepare",
       computerId: "cc_1",

@@ -237,7 +237,7 @@ describe("a move whose files travel first", () => {
       expect(await change.copyAhead("cc_1", "new-press")).toMatchObject({
         state: "ok",
         change: null,
-        waitingCloudComputer: { copied: 0 },
+        waitingCloudComputer: { copied: 0, notNow: false },
       });
       await change.cancel("cc_1");
       await change.idle();
@@ -355,7 +355,70 @@ describe("a move whose files travel first", () => {
       expect(account.transfers).toHaveLength(1);
     });
 
-    it("is there for the press with an Account from before, which refuses to let anything rest", async () => {
+    it("never falls back to a full move if a restarted Home cannot copy ahead", async () => {
+      const { state, change, account, steps } = await harness({ seal: async () => change.close() });
+      await state.writeChange({
+        step: "waiting",
+        ahead: "beginning",
+        target: cloud,
+        transferId: null,
+        fraction: 0,
+      });
+      await change.resume();
+      await change.idle();
+      expect(steps).not.toContain("seal:trf_1");
+      expect(state.row!.sealedAt).toBeNull();
+      expect(account.transfer?.state).not.toBe("ready");
+      expect(state.row!.change).toBeNull();
+    });
+
+    it("lets the other computer sleep on battery or a costly network, even across a restart", async () => {
+      let hold: "battery" | "network" | null = "battery";
+      const copies = fakeCopies();
+      const { state, account, ports } = await harness({ copies });
+      const start = () => new MainComputerChange({ ...ports, copyPause: async () => hold });
+      const first = start();
+      await first.copyAhead("cc_1", "prepare");
+      try {
+        await vi.waitFor(() => expect(offered(state)?.waitingFor).toBe("battery"));
+        expect(account.copies.every((copy) => copy.resting)).toBe(true);
+        expect(offeredMoveCopies(state.row, "trf_1")).toBeNull();
+        hold = null;
+        await vi.waitFor(() => expect(offeredMoveCopies(state.row, "trf_1")).not.toBeNull());
+        copies.fraction = 0.35;
+        await vi.waitFor(() => expect(offered(state)?.copied).toBe(0.35));
+        hold = "network";
+        await vi.waitFor(() =>
+          expect(offered(state)).toMatchObject({ waitingFor: "network", copied: 0.35 }),
+        );
+        expect(account.copies.at(-1)?.resting).toBe(true);
+      } finally {
+        first.close();
+        await first.idle();
+      }
+      const second = start();
+      try {
+        await second.resume();
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(offeredMoveCopies(state.row, "trf_1")).toBeNull();
+        expect(state.row!.sealedAt).toBeNull();
+        hold = null;
+        copies.caughtUp = true;
+        await second.idle();
+        expect(offered(state)).toMatchObject({ copied: 1 });
+        expect(account.transfers).toHaveLength(1);
+        expect(account.copies.at(-1)?.resting).toBe(true);
+        hold = "battery";
+        copies.done = "always";
+        await second.start(cloud);
+        await second.idle();
+        expect(account.transfer?.state).toBe("ready");
+      } finally {
+        second.close();
+      }
+    });
+
+    it("ends preparation if an earlier Account cannot let the receiving computer rest", async () => {
       const copies = fakeCopies();
       copies.caughtUp = true;
       copies.done = "always";
@@ -369,11 +432,13 @@ describe("a move whose files travel first", () => {
       const { change, state } = await harness({ copies, account });
       await change.copyAhead("cc_1", "prepare");
       await change.idle();
-      expect(offered(state)).toMatchObject({ copied: 1 });
+      expect(account.transfer?.state).toBe("cancelled");
+      expect(offered(state)?.copied).toBeUndefined();
+      expect(state.row!.sealedAt).toBeNull();
       await change.start(cloud);
       await change.idle();
       expect(account.transfer?.state).toBe("ready");
-      expect(account.transfers).toHaveLength(1);
+      expect(account.transfers).toHaveLength(2);
     });
 
     it("gives way to a move to another computer", async () => {
