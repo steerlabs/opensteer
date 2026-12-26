@@ -63,6 +63,7 @@ export const mainComputerCopy = {
   "switch.network": "Paused on this network",
   "switch.unmeasured": "Switches when your files are there",
   "switch.measured": "Switches in about {time}",
+  "switch.signIn": "Sign in on {computer} to go on",
   "switch.now": "Switching now",
   "switch.stopping": "Stopping…",
   "switch.full": "Couldn’t switch. {computer} is out of space.",
@@ -224,20 +225,24 @@ export function mainComputerSwitch(
   const now = status.state === "moving";
   if (change || now) {
     const stopping = change?.step === "stopping";
-    const minutes = change?.step === "backing-up" ? change.minutesLeft : undefined;
+    const copying = change?.step === "backing-up" ? change : undefined;
+    const minutes = copying?.minutesLeft;
+    const name =
+      target?.kind === "mac"
+        ? target.name
+        : mainComputerWords(target ? "change.cloud" : "target.other");
     return {
-      name:
-        target?.kind === "mac"
-          ? target.name
-          : mainComputerWords(target ? "change.cloud" : "target.other"),
+      name,
       cloud: target?.kind === "cloud-computer",
       line: stopping
         ? mainComputerWords("switch.stopping")
         : now
           ? mainComputerWords("switch.now")
-          : minutes
-            ? mainComputerWords("switch.measured", { time: spokenTime(minutes) })
-            : mainComputerWords("switch.unmeasured"),
+          : copying?.waitsForTarget
+            ? mainComputerWords("switch.signIn", { computer: name })
+            : minutes
+              ? mainComputerWords("switch.measured", { time: spokenTime(minutes) })
+              : mainComputerWords("switch.unmeasured"),
       now: now && !stopping,
       target: null,
       stops: change && !stopping ? {} : null,

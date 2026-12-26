@@ -790,6 +790,42 @@ describe("a move whose files travel first", () => {
     again.change.close();
   });
 
+  it("says that the other Mac waits for its person, until it asks for the first file", async () => {
+    const copies = { ...fakeCopies(), asked: false };
+    const { change, state, advance } = await harness({ copies });
+    const said = async () => mainComputerStatus(await state.read())?.change;
+    await change.start(mac);
+    await vi.waitFor(async () => expect(await said()).toMatchObject({ step: "backing-up" }));
+    expect(await said()).not.toHaveProperty("waitsForTarget");
+    advance(10_001);
+    await vi.waitFor(async () => expect(await said()).toMatchObject({ waitsForTarget: true }));
+    copies.asked = true;
+    await vi.waitFor(async () => expect(await said()).not.toHaveProperty("waitsForTarget"));
+    change.close();
+  });
+
+  it("says no such thing of a Cloud Computer, which nobody signs in on, or of one that had asked", async () => {
+    const copies = { ...fakeCopies(), asked: false };
+    const cloudly = await harness({ copies });
+    await cloudly.change.start(cloud);
+    await vi.waitFor(() => expect(recorded(cloudly.state).step).toBe("copying"));
+    const first = await harness({ copies: { ...fakeCopies(), fraction: 0.4 } });
+    await first.change.start(mac);
+    await vi.waitFor(() => expect(recorded(first.state).fraction).toBe(0.4));
+    first.change.close();
+    // This computer started again, and the other sleeps.
+    const again = await harness({ copies, state: first.state, account: first.account });
+    await again.change.resume();
+    for (const one of [cloudly, again]) one.advance(60_000);
+    for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+    for (const one of [cloudly, again]) {
+      expect(mainComputerStatus(await one.state.read())?.change).not.toHaveProperty(
+        "waitsForTarget",
+      );
+      one.change.close();
+    }
+  });
+
   it("waits for a Mac whose person has yet to sign in there: nobody is kept from working", async () => {
     let [looks, caughtUp] = [0, false];
     const copies = {

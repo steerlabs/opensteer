@@ -126,6 +126,8 @@ interface StoredChange {
   readonly fraction: number;
   /** About how many minutes the files still take, while that is measured (`TimeLeft`). */
   readonly minutesLeft?: number | undefined;
+  /** The other Mac has asked for nothing yet: its person has to do something there. */
+  readonly waitsForTarget?: true | undefined;
   readonly startedAt: string;
   /** Since when the agents stand still for this move: the files may have travelled for hours before. */
   readonly pausedSince?: string;
@@ -197,6 +199,8 @@ const progressEveryMs = 1_000;
  * it may sleep, or its person has yet to sign in there.
  */
 const firstPartsAskedMs = 15 * 60_000;
+/** A Mac that can asks for its first part within seconds of the press. */
+const macAsksMs = 10_000;
 /**
  * How long agents may stay paused for the last of the copies. Then they go on, the copying too, and
  * the pause is tried again.
@@ -951,20 +955,24 @@ export class MainComputerChange {
     const copies = this.#ports.copies!;
     copies.begin();
     const since = this.#now();
-    const late = () =>
-      change.target.kind === "cloud-computer" &&
-      // One that has files of this move did ask, before this Home last started.
-      change.fraction === 0 &&
-      this.#now() - since > firstPartsAskedMs;
+    // One that has files of this move did ask, before this Home last started.
+    const late = (ms: number) => !copies.asked && change.fraction === 0 && this.#now() - since > ms;
+    const cloud = change.target.kind === "cloud-computer";
     let reported = change.fraction;
     let said = change.minutesLeft;
+    let waited = change.waitsForTarget === true;
     const timeLeft = new TimeLeft();
     for (;;) {
       signal.throwIfAborted();
       if (copies.tooOld(change.transferId!)) return "too-old";
       if (copies.caughtUp) return "copied";
       if (change.ahead && (await this.#ports.copyPause?.())) return "pause";
-      if (!copies.asked && late()) return "never-asked";
+      if (cloud && late(firstPartsAskedMs)) return "never-asked";
+      const waits = !cloud && late(macAsksMs);
+      if (waits !== waited) {
+        waited = waits;
+        await this.#transition(change, { waitsForTarget: waits || undefined });
+      }
       const fraction = Math.min(copies.fraction ?? reported, 0.99);
       if (Math.abs(fraction - reported) >= 0.01) {
         reported = fraction;
