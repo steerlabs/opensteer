@@ -1943,6 +1943,38 @@ export class CloudComputerStore {
     });
   }
 
+  /** First handoff, or its replacement after a hold. The computer is locked and has never
+   * received its boot answer. A VM already requested may have the old installer on its disk. */
+  async #issueFirstBoot(tx: TransactionDb, row: Computer) {
+    const release = await findHomeRelease(tx, this.#options.config);
+    if (!release) {
+      // Even if the same release comes back, do not leave it with an expired token.
+      if (row.bootstrapDigest)
+        await tx
+          .updateTable("cloudComputers")
+          .where("id", "=", row.id)
+          .set(clearBootToken)
+          .execute();
+      return undefined;
+    }
+    const replace = row.createAttempted || !needsVm(row);
+    const generation = replace ? row.generation + 1 : row.generation;
+    const token = newSecret();
+    return tx
+      .updateTable("cloudComputers")
+      .where("id", "=", row.id)
+      .set({
+        ...(replace
+          ? this.#nextGeneration(row, this.#now(), release)
+          : { release: JSON.stringify(release) }),
+        bootstrapDigest: bootDigest({ id: row.id, generation }, token),
+        sealedBootstrapToken: this.#options.cipher.seal(`boot:${row.id}`, generation, token),
+        bootstrapExpiresAt: null,
+      })
+      .returningAll()
+      .executeTakeFirstOrThrow();
+  }
+
   async desired(
     after?: CloudComputerId,
     limit = 100,
@@ -1960,30 +1992,15 @@ export class CloudComputerStore {
     const computers = await Promise.all(
       page.map(async (snapshot) => {
         let row = snapshot;
-        if (needsVm(row) && !row.bootstrapDigest) {
+        if (awaitsFirstBoot(row)) {
           const issued = await this.#db.transaction().execute(async (tx) => {
             const current = await lockedComputer(tx, snapshot.id);
-            if (!needsVm(current) || current.bootstrapDigest) return current;
-            // A hold may have come since payment. Pin the installer and images together when
-            // the provisioner first gets them. Without a release this one waits for the next poll.
-            const release = await findHomeRelease(tx, this.#options.config);
-            if (!release) return undefined;
-            const token = newSecret();
-            return tx
-              .updateTable("cloudComputers")
-              .where("id", "=", current.id)
-              .set({
-                release: JSON.stringify(release),
-                bootstrapDigest: bootDigest(current, token),
-                sealedBootstrapToken: this.#options.cipher.seal(
-                  `boot:${current.id}`,
-                  current.generation,
-                  token,
-                ),
-                bootstrapExpiresAt: null,
-              })
-              .returningAll()
-              .executeTakeFirstOrThrow();
+            if (
+              !awaitsFirstBoot(current) ||
+              (current.bootstrapDigest && !(await homeReleaseHeld(tx, current.release.version)))
+            )
+              return current;
+            return this.#issueFirstBoot(tx, current);
           });
           if (!issued) return undefined;
           row = issued;
@@ -2317,7 +2334,7 @@ export class CloudComputerStore {
     input: CloudComputerBootRequest,
     acceptsSnapshots = false,
   ): Promise<CloudComputerNegotiatedBoot> {
-    return this.#db.transaction().execute(async (tx) => {
+    const answer = await this.#db.transaction().execute(async (tx) => {
       await sql`select pg_advisory_xact_lock(hashtextextended(${`cloud-computer-boot:${id}`},0))`.execute(
         tx,
       );
@@ -2356,6 +2373,14 @@ export class CloudComputerStore {
         );
       const owner = snapshot.accountId;
       if (!owner || owner !== locked?.accountId) throw invalidBoot();
+      if (awaitsFirstBoot(snapshot) && (await homeReleaseHeld(tx, snapshot.release.version))) {
+        const current = await lockedComputer(tx, id);
+        if (current.revision !== snapshot.revision || !awaitsFirstBoot(current))
+          throw invalidBoot();
+        return (await this.#issueFirstBoot(tx, current))
+          ? new ControlPlaneError("conflict", "This Home installer was replaced.")
+          : new ControlPlaneError("unavailable", "This Home release is held for now.");
+      }
       const { managedHome, credentials } = await this.#prepareManagedHome(tx, snapshot, owner);
       const row = await tx
         .selectFrom("cloudComputers")
@@ -2371,10 +2396,6 @@ export class CloudComputerStore {
       )
         throw invalidBoot();
       if (credentials) {
-        // The installer has left already. Never pair it with another release's images or
-        // change the answer on a retry once this generation has received its first boot.
-        if (await homeReleaseHeld(tx, row.release.version))
-          throw new ControlPlaneError("unavailable", "This Home release is held for now.");
         await tx
           .updateTable("cloudComputers")
           .where("id", "=", id)
@@ -2400,6 +2421,9 @@ export class CloudComputerStore {
           : { backup: await this.#repositoryCredentials(tx, row) }),
       };
     });
+    // Commit the replacement or the cleared token even if no provisioner saw the hold.
+    if (answer instanceof ControlPlaneError) throw answer;
+    return answer;
   }
 
   async #repositoryCredentials(tx: TransactionDb, row: Computer) {
@@ -4308,6 +4332,16 @@ function validBoot(
 
 function invalidBoot() {
   return new ControlPlaneError("unauthorized", "Invalid or expired Cloud Computer bootstrap token");
+}
+
+function awaitsFirstBoot(row: Computer) {
+  return (
+    row.state === "active" &&
+    !row.deletionRequestedAt &&
+    !row.deploymentId &&
+    !row.bootCompletedAt &&
+    !row.sealedHostCredential
+  );
 }
 
 function needsVm(row: Computer) {

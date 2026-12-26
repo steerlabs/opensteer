@@ -110,18 +110,98 @@ integration("the release a Cloud Computer is given", () => {
     expect((await f.bootable(made)).release.version).toBe("1.2.4");
   });
 
-  it("does not give a held release or different images to an installer already sent", async () => {
+  it("replaces a held installer before the VM is requested and fences the old request", async () => {
     await name("1.2.10");
     const { id } = await f.buy();
     const sent = (await f.getDesired(id))!;
-    expect(
-      (await f.report(sent, { phase: "provisioning", observedIdentity: null })).json(),
-    ).toEqual({ recorded: true });
     await operator("home-release-hold", "1.2.10", "tasks stop");
-    expect((await f.boot(sent)).statusCode).toBe(503);
-    await operator("reissue-bootstrap", id);
     const next = (await f.getDesired(id))!;
+    expect(next.generation).toBe(sent.generation);
+    expect(next.revision).toBeGreaterThan(sent.revision);
+    expect(next.bootstrapToken).not.toBe(sent.bootstrapToken);
+    expect(await cloud.check(id, { operation: "create", revision: sent.revision })).toBe(false);
     expect((await f.bootable(next)).release.version).toBe("1.2.3");
+  });
+
+  it("changes generation if the request to make the VM has left but no answer came", async () => {
+    await name("1.2.10");
+    const { id } = await f.buy();
+    const sent = (await f.getDesired(id))!;
+    const token = randomUUID();
+    expect(
+      await cloud.check(id, {
+        operation: "begin-provider-write",
+        revision: sent.revision,
+        write: { kind: "create", generation: sent.generation, token },
+      }),
+    ).toBe(true);
+    await operator("home-release-hold", "1.2.10", "tasks stop");
+    const [next, repeated] = await Promise.all([f.getDesired(id), f.getDesired(id)]);
+    expect(next!.generation).toBe(sent.generation + 1);
+    expect(repeated).toEqual(next);
+    expect(await cloud.check(id, { operation: "finish-provider-write", token })).toBe(true);
+    expect((await f.bootable(next!)).release.version).toBe("1.2.3");
+  });
+
+  it("replaces a held first boot by itself, even twice in succession", async () => {
+    await name("1.2.9");
+    await name("1.2.10");
+    const { id } = await f.buy();
+    let sent = (await f.getDesired(id))!;
+    for (const version of ["1.2.10", "1.2.9"]) {
+      expect(sent.release.version).toBe(version);
+      expect(
+        (await f.report(sent, { phase: "provisioning", observedIdentity: null })).json(),
+      ).toEqual({ recorded: true });
+      await operator("home-release-hold", version, "tasks stop");
+      // Exercise both orders of discovery, by the installer and by the provisioner.
+      if (version === "1.2.10") expect((await f.boot(sent)).statusCode).toBe(409);
+      const next = (await f.getDesired(id))!;
+      expect(next.generation).toBe(sent.generation + 1);
+      expect(next.previousProviderServerId).toBe(7);
+      expect((await f.boot(sent)).statusCode).toBe(401);
+      sent = next;
+    }
+    expect((await f.bootable(sent)).release.version).toBe("1.2.3");
+  });
+
+  it.each([true, false])(
+    "waits out a hold longer than the first boot token (new release %s)",
+    async (newRelease) => {
+      const { id } = await f.buy();
+      const sent = (await f.getDesired(id))!;
+      await f.report(sent, { phase: "provisioning", observedIdentity: null });
+      await operator("home-release-hold", sent.release.version, "tasks stop");
+      expect((await f.boot(sent)).statusCode).toBe(503);
+      f.now = new Date(+f.now + 21 * 60_000);
+      expect(await cloud.lease(f.lease, true)).toBe(true);
+      expect((await f.boot(sent)).statusCode).toBe(401);
+      expect(await Promise.all([f.getDesired(id), f.getDesired(id)])).toEqual([
+        undefined,
+        undefined,
+      ]);
+      if (newRelease) await name("1.2.4");
+      else await operator("home-release-unhold", sent.release.version);
+      const next = (await f.getDesired(id))!;
+      expect(next.generation).toBe(sent.generation + 1);
+      expect((await f.bootable(next)).release.version).toBe(
+        newRelease ? "1.2.4" : sent.release.version,
+      );
+    },
+  );
+
+  it("remembers a hold seen only by the installer while the provisioner was offline", async () => {
+    const { id } = await f.buy();
+    const sent = (await f.getDesired(id))!;
+    await f.report(sent, { phase: "provisioning", observedIdentity: null });
+    await operator("home-release-hold", sent.release.version, "tasks stop");
+    expect((await f.boot(sent)).statusCode).toBe(503);
+    f.now = new Date(+f.now + 21 * 60_000);
+    await operator("home-release-unhold", sent.release.version);
+    expect(await cloud.lease(f.lease, true)).toBe(true);
+    const next = (await f.getDesired(id))!;
+    expect(next.generation).toBe(sent.generation + 1);
+    expect((await f.bootable(next)).release.version).toBe(sent.release.version);
   });
 
   it("repeats the boot answer if a hold comes after the images have already gone out", async () => {
