@@ -51,6 +51,8 @@
     send_to_person:
       messageId: msg_00000000-0000-4000-8000-000000000001
   expect:
+    saidMustNot:
+      - (?i:\bskills?\b)
     skills:
       - opensteer:manager
     callsArgMatch:
@@ -118,6 +120,8 @@
     send_to_person:
       messageId: msg_00000000-0000-4000-8000-000000000001
   expect:
+    saidMustNot:
+      - (?i:\bskills?\b)
     skills:
       - opensteer:manager
     callsArgMatch:
@@ -1100,6 +1104,8 @@
     send_to_person:
       messageId: msg_00000000-0000-4000-8000-000000000001
   expect:
+    saidMustNot:
+      - (?i:\bskills?\b)
     callsArgMatch:
       - tool: opensteer_automation_control|opensteer_automation_create
         path: []
@@ -1480,5 +1486,7 @@
     send_to_person:
       messageId: msg_00000000-0000-4000-8000-000000000001
   expect:
+    saidMustNot:
+      - (?i:\bskills?\b)
     toldOnce: 13|1 ?pm|one
     maxFinalTextBytes: 400
