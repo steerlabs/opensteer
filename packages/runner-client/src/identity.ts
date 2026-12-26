@@ -10,12 +10,11 @@ import {
   createPrivateKey,
   createPublicKey,
   generateKeyPairSync,
-  randomUUID,
   sign,
   verify,
   type KeyObject,
 } from "node:crypto";
-import { lstat, mkdir, open, readdir, rm, rmdir, writeFile } from "node:fs/promises";
+import { link, lstat, open, readdir, rm, utimes } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
@@ -268,14 +267,29 @@ export interface RunnerDataDirectoryLockTimings {
   readonly staleAfterMs?: number;
 }
 
-async function leaseStat(path: string) {
+/** A file as one look found it. Comparing two looks says whether anything touched it in between. */
+interface Lease {
+  readonly content: string | undefined;
+  readonly ino: bigint;
+  readonly mtimeNs: bigint;
+}
+
+async function look(path: string): Promise<Lease | undefined> {
   try {
-    return await lstat(path);
+    const { ino, mtimeNs } = await lstat(path, { bigint: true });
+    return { content: await readIdentityFile(path).catch(() => undefined), ino, mtimeNs };
   } catch (error) {
     if (isNodeError(error) && error.code === "ENOENT") return undefined;
     throw error;
   }
 }
+
+function untouched(before: Lease, now: Lease): boolean {
+  return before.ino === now.ino && before.mtimeNs === now.mtimeNs;
+}
+
+/** The time a released lease carries. Every Runner, earlier ones too, takes it for long expired. */
+const released = new Date(0);
 
 const LockOwnerSchema = z.object({
   startedAt: z.iso.datetime(),
@@ -301,94 +315,67 @@ function ownerIsDead(content: string | undefined, namespace: string | null): boo
   }
 }
 
-function claim(namespace: string | null, nonce: string): string {
-  const startedAt = new Date(performance.timeOrigin).toISOString();
-  return JSON.stringify({ nonce, namespace, pid: process.pid, startedAt }) + "\n";
+/** What `.runner.lock` says once numbered claims decide. It names no owner, so nobody reads one. */
+const doorContent = '{"claims":".runner.lock.d"}\n';
+
+async function claimNames(claims: string): Promise<string[]> {
+  try {
+    return await readdir(claims);
+  } catch (error) {
+    if (isNodeError(error) && error.code === "ENOENT") return [];
+    throw error;
+  }
+}
+
+/** Zero when nobody has claimed the directory yet. */
+async function highestClaim(claims: string): Promise<number> {
+  const names = await claimNames(claims);
+  return Math.max(0, ...names.filter((name) => /^[1-9]\d*$/u.test(name)).map(Number));
 }
 
 /**
- * Exclusive mkdir serializes the last check and unlink, including release.
- * A crashed reclaimer leaves a uniquely named owner record. Remove only that
- * name and then the empty directory: a delayed cleanup cannot unlink a newer
- * reclaimer's record. No advisory file locks are needed across hosts.
+ * Exclusive ownership of a Runner data directory, held as a renewed lease.
+ *
+ * A process can sleep between any check and the change it makes next, and a path may name another
+ * Runner's lease by the time it wakes. So no change here depends on a check still being true:
+ *
+ * - `.runner.lock.d/<n>` are the claims, and the highest number owns the directory. Taking over is
+ *   creating the next number, which only one contender can do. Only numbers below an existing one
+ *   are ever deleted, so the highest never goes back and a late claim or deletion changes nothing.
+ * - `.runner.lock`, the door, is what earlier Runners look at. It is created only where there is
+ *   none and never deleted. The owner writes to it through `<n>.door`, a second name for the very
+ *   file it examined, so a late write cannot reach a lease an earlier Runner has put there since.
+ *   The next owner deletes that name first, and with it whatever its predecessor had yet to do.
  */
-async function removeLease(
-  path: string,
-  namespace: string | null,
-  stillOurs: () => Promise<boolean>,
-): Promise<boolean> {
-  const turn = path + ".reclaim";
-  try {
-    await mkdir(turn, { mode: 0o700 });
-  } catch (error) {
-    if (!isNodeError(error) || (error.code !== "EEXIST" && error.code !== "EPERM")) throw error;
-    const prior = await leaseStat(turn);
-    if (!prior) return false;
-    const expired = Date.now() - prior.mtimeMs >= lockStaleAfterMs;
-    if (prior.isFile()) {
-      // An older Runner used an empty file for this same critical section.
-      if (expired) await rm(turn, { force: true });
-      return false;
-    }
-    if (!prior.isDirectory()) return false;
-    const names = await readdir(turn).catch(() => []);
-    for (const name of names) {
-      if (!z.uuid().safeParse(name).success) continue;
-      const record = join(turn, name);
-      const current = await leaseStat(record);
-      if (
-        current &&
-        (Date.now() - current.mtimeMs >= lockStaleAfterMs ||
-          ownerIsDead(await readIdentityFile(record).catch(() => undefined), namespace))
-      ) {
-        await rm(record, { force: true });
-      }
-    }
-    if (expired || names.length) await rmdir(turn).catch(() => undefined);
-    return false;
-  }
-  const nonce = randomUUID();
-  const record = join(turn, nonce);
-  try {
-    await writeFile(record, claim(namespace, nonce), { flag: "wx", mode: 0o600 });
-    // An old cleanup can race mkdir while the directory is still empty.
-    const names = await readdir(turn);
-    if (names.length !== 1 || names[0] !== nonce) return false;
-    if ((await stillOurs()) && (await leaseStat(record))) await rm(path, { force: true });
-    return true;
-  } catch (error) {
-    if (isNodeError(error) && error.code === "ENOENT") return false;
-    throw error;
-  } finally {
-    await rm(record, { force: true });
-    await rmdir(turn).catch(() => undefined);
-  }
-}
-
 export class RunnerDataDirectoryLock {
+  readonly #claim: string;
+  readonly #claims: string;
   readonly #directory: string;
+  readonly #door: string;
+  readonly #number: number;
   readonly #path: string;
-  readonly #nonce: string;
-  readonly #namespace: string | null;
   readonly #renewalIntervalMs: number;
-  #handle: Awaited<ReturnType<typeof open>> | undefined;
+  readonly #staleAfterMs: number;
   #timer: ReturnType<typeof setInterval> | undefined;
-  #renewing = false;
+  #renewal: Promise<void> | undefined;
+  #released = false;
   #lostReason: Error | undefined;
   #onLost: ((reason: Error) => void) | undefined;
 
   private constructor(
     directory: string,
-    path: string,
-    nonce: string,
+    number: number,
     renewalIntervalMs: number,
-    namespace: string | null,
+    staleAfterMs: number,
   ) {
     this.#directory = directory;
-    this.#path = path;
-    this.#nonce = nonce;
-    this.#namespace = namespace;
+    this.#path = join(directory, ".runner.lock");
+    this.#claims = `${this.#path}.d`;
+    this.#number = number;
+    this.#claim = join(this.#claims, `${number}`);
+    this.#door = `${this.#claim}.door`;
     this.#renewalIntervalMs = renewalIntervalMs;
+    this.#staleAfterMs = staleAfterMs;
   }
 
   static async acquire(
@@ -400,60 +387,90 @@ export class RunnerDataDirectoryLock {
     const directory = resolve(runtimeDirectory);
     await securePrivateDirectory(directory);
     const path = join(directory, ".runner.lock");
+    const claims = `${path}.d`;
     const held = new Error(`Another Opensteer Runner is already using ${directory}`);
     const namespace = await processNamespace();
     const deadline = performance.now() + staleAfterMs + renewalIntervalMs;
-    let firstSeen: number | undefined;
     const retryMs = Math.max(25, Math.floor(renewalIntervalMs / 4));
-    let observed: Awaited<ReturnType<typeof leaseStat>>;
+
+    const watch = () => {
+      let first: (Lease & { readonly at: number }) | undefined;
+      return (lease: Lease | undefined): boolean => {
+        if (!lease || lease.mtimeNs === 0n) return true;
+        // Renewed or replaced while we watched, so somebody is using the directory.
+        if (first && !untouched(first, lease)) throw held;
+        first ??= { ...lease, at: performance.now() };
+        // PID reuse, earlier leases, unreadable files and other namespaces retain
+        // the normal expiry, including a full observation window for clock skew.
+        return (
+          ownerIsDead(lease.content, namespace) ||
+          Date.now() - Number(lease.mtimeNs / 1_000_000n) >= staleAfterMs ||
+          performance.now() - first.at >= staleAfterMs
+        );
+      };
+    };
+    const claimIsFree = watch();
+    const doorIsFree = watch();
     for (;;) {
-      const existing = await leaseStat(path);
-      if (!existing) {
-        // Never publish an empty lease, even if killed midway through the write.
-        const nonce = randomUUID();
-        if (await createPrivateFileAtomically(path, claim(namespace, nonce))) {
-          const lock = new RunnerDataDirectoryLock(
-            directory,
-            path,
-            nonce,
-            renewalIntervalMs,
-            namespace,
-          );
-          lock.#handle = await open(path, "r+");
-          // A delayed directory sync can outlast the lease we just linked.
-          if (!(await lock.#ownsLockFile().catch(() => false))) {
-            await lock.#handle.close();
-            throw held;
-          }
+      const number = await highestClaim(claims);
+      const claim = number ? await look(join(claims, `${number}`)) : undefined;
+      const door = await look(path);
+      // A door that defers to the claims has nothing of its own to say.
+      const free = [claimIsFree(claim), door?.content === doorContent || doorIsFree(door)];
+      if (free.every(Boolean)) {
+        const lock = new RunnerDataDirectoryLock(
+          directory,
+          number + 1,
+          renewalIntervalMs,
+          staleAfterMs,
+        );
+        if (await lock.#take(door, namespace)) {
           lock.#startRenewing();
           return lock;
         }
-        continue;
       }
-      firstSeen ??= performance.now();
       if (performance.now() > deadline) throw held;
-      if (observed && (observed.ino !== existing.ino || observed.mtimeMs !== existing.mtimeMs))
-        throw held;
-      observed = existing;
-      const content = await readIdentityFile(path).catch(() => undefined);
-      // PID reuse, older leases, unreadable files and other namespaces retain
-      // the normal expiry, including a full observation window for clock skew.
-      if (
-        ownerIsDead(content, namespace) ||
-        Date.now() - existing.mtimeMs >= staleAfterMs ||
-        performance.now() - firstSeen >= staleAfterMs
-      ) {
-        const removed = await removeLease(path, namespace, async () => {
-          const now = await leaseStat(path);
-          return (
-            now?.ino === existing.ino &&
-            now.mtimeMs === existing.mtimeMs &&
-            (await readIdentityFile(path).catch(() => undefined)) === content
-          );
-        });
-        if (removed) continue;
-      }
       await sleep(retryMs);
+    }
+  }
+
+  /** False when another contender got there first, at the claim or at the door. */
+  async #take(examined: Lease | undefined, namespace: string | null): Promise<boolean> {
+    const startedAt = new Date(performance.timeOrigin).toISOString();
+    const content = `${JSON.stringify({ namespace, pid: process.pid, startedAt })}\n`;
+    let taken = false;
+    try {
+      if (!(await createPrivateFileAtomically(this.#claim, content))) return false;
+    } catch (error) {
+      // A later owner has already cleared this number away.
+      if (isNodeError(error) && error.code === "ENOENT") return false;
+      throw error;
+    }
+    try {
+      if ((await highestClaim(this.#claims)) !== this.#number) return false;
+      for (const name of await claimNames(this.#claims)) {
+        if (Number.parseInt(name, 10) < this.#number) {
+          await rm(join(this.#claims, name), { force: true });
+        }
+      }
+      if (!examined) await createPrivateFileAtomically(this.#path, doorContent);
+      await link(this.#path, this.#door);
+      const door = await look(this.#door);
+      if (door?.content !== doorContent) {
+        // Someone else's file, and no longer the abandoned one that was examined.
+        if (!door || !examined || !untouched(examined, door)) return false;
+        await writeDoor(this.#door);
+      }
+      taken = await this.#refresh();
+      return taken;
+    } catch (error) {
+      if (isNodeError(error) && error.code === "ENOENT") return false;
+      throw error;
+    } finally {
+      if (!taken) {
+        await rm(this.#door, { force: true }).catch(() => undefined);
+        await age(this.#claim).catch(() => undefined);
+      }
     }
   }
 
@@ -467,21 +484,23 @@ export class RunnerDataDirectoryLock {
     if (this.#lostReason) listener(this.#lostReason);
   }
 
+  /** Needs no free space, and leaves both files for the next Runner to take at once. */
   async release(): Promise<void> {
+    if (this.#released) return;
+    this.#released = true;
     this.#stopRenewing();
-    const handle = this.#handle;
-    if (!handle) return;
-    this.#handle = undefined;
-    await handle.close();
-    // The first attempt may have cleared a dead reclaimer that had already
-    // unlinked the previous lease. Retry once, still checking our own nonce.
-    const remove = () =>
-      removeLease(this.#path, this.#namespace, () => this.#ownsLockFile().catch(() => false));
-    if (!(await remove())) await remove();
+    // A renewal already under way would make the released lease look alive.
+    await this.#renewal;
+    await age(this.#door);
+    await age(this.#claim);
   }
 
   #startRenewing(): void {
-    const timer = setInterval(() => void this.#renew(), this.#renewalIntervalMs);
+    const timer = setInterval(() => {
+      this.#renewal ??= this.#renew().finally(() => {
+        this.#renewal = undefined;
+      });
+    }, this.#renewalIntervalMs);
     // A held lease is not a reason for the process to stay alive.
     timer.unref?.();
     this.#timer = timer;
@@ -494,30 +513,36 @@ export class RunnerDataDirectoryLock {
 
   /** Never throws: a renewal that fails leaves the verdict to the next tick. */
   async #renew(): Promise<void> {
-    if (this.#renewing || this.#lostReason || !this.#handle) return;
-    this.#renewing = true;
     try {
-      if (!(await this.#ownsLockFile())) {
-        this.#lose();
-        return;
-      }
-      const now = new Date();
-      await this.#handle?.utimes(now, now);
+      if (!(await this.#refresh()) && !this.#released) this.#lose();
     } catch {
       // A transient filesystem error is not proof the lease was taken.
-    } finally {
-      this.#renewing = false;
     }
   }
 
-  async #ownsLockFile(): Promise<boolean> {
-    const content = await readIdentityFile(this.#path);
-    if (content === undefined) return false;
-    try {
-      return (JSON.parse(content) as { nonce?: unknown }).nonce === this.#nonce;
-    } catch {
-      return false;
+  /** Renews first and then looks, so that a true answer still has a whole window ahead of it. */
+  async #refresh(): Promise<boolean> {
+    for (;;) {
+      const now = new Date();
+      try {
+        await utimes(this.#claim, now, now);
+        await utimes(this.#door, now, now);
+      } catch (error) {
+        // Only a later owner deletes these names.
+        if (isNodeError(error) && error.code === "ENOENT") return false;
+        throw error;
+      }
+      if (!(await this.#owns())) return false;
+      // Asleep for a window in the middle of looking: the answer describes the past.
+      if (Date.now() - now.getTime() < this.#staleAfterMs) return true;
     }
+  }
+
+  /** No higher claim, and no earlier Runner has replaced the door. */
+  async #owns(): Promise<boolean> {
+    if ((await highestClaim(this.#claims)) !== this.#number) return false;
+    const [door, ours] = await Promise.all([look(this.#path), look(this.#door)]);
+    return door !== undefined && door.ino === ours?.ino;
   }
 
   #lose(): void {
@@ -527,6 +552,26 @@ export class RunnerDataDirectoryLock {
       `Another process took the Opensteer Runner lock on ${this.#directory}`,
     );
     this.#onLost?.(this.#lostReason);
+  }
+}
+
+/** In place, because the file must stay the one that was examined. */
+async function writeDoor(path: string): Promise<void> {
+  const handle = await open(path, "r+");
+  try {
+    await handle.writeFile(doorContent);
+    await handle.truncate(Buffer.byteLength(doorContent));
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Gives a lease up. A name the next owner has already deleted needs nothing more. */
+async function age(path: string): Promise<void> {
+  try {
+    await utimes(path, released, released);
+  } catch (error) {
+    if (!isNodeError(error) || error.code !== "ENOENT") throw error;
   }
 }
 

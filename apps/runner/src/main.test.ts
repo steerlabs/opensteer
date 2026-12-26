@@ -4,7 +4,7 @@ import { inspectRunnerIdentity } from "@opensteer/runner-client";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { closeSync, openSync } from "node:fs";
-import { chmod, mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
@@ -162,7 +162,8 @@ it("contains the Runner, reports shutdown proof, and releases the lock when plug
   expect(onShutdown).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ termination: "proven" }),
   );
-  expect(await readdir(directory)).not.toContain(".runner.lock");
+  // Released: the next Runner, of this version or an earlier one, takes it for long abandoned.
+  expect((await stat(join(directory, ".runner.lock"))).mtimeMs).toBe(0);
 });
 
 it("stops work at once but stays connected until the Home records a planned stop", async () => {
@@ -473,7 +474,7 @@ describe("reach-only Runner startup", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
     // Shutdown flushes the optional macOS hardware cache, including any pending rename.
-    const files = await readdir(directory);
+    const files = (await readdir(directory)).filter((name) => !name.startsWith(".runner.lock"));
     if (process.platform === "darwin" && files.includes("private")) {
       expect(await readdir(join(directory, "private"))).toEqual(["startup-cache.v1.json"]);
       const cache = await readFile(join(directory, "private", "startup-cache.v1.json"), "utf8");
