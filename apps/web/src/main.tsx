@@ -1,3 +1,4 @@
+import { browserHostAccess } from "./host/browser-host-access.js";
 import { initializeBrowserMessageOutbox } from "./host/message-outbox.js";
 import { AppErrorBoundary } from "./components/app-error-boundary.js";
 import { AppUpdateProvider } from "./components/app-update.js";
@@ -18,7 +19,7 @@ import { installPageVisibilityAttribute, syncPageVisibilityBridge } from "./page
 import { markStandardInterface } from "./standard-interface.js";
 
 import { AuthSessionIdSchema } from "@opensteer/core";
-import { hostApiVersions, personalWebBuildId } from "@opensteer/protocol";
+import { personalWebBuildId } from "@opensteer/protocol";
 import {
   chromeConnectPagePath,
   realtimeIdleProbeDeadlineMs,
@@ -429,43 +430,18 @@ async function renderOpensteer(): Promise<void> {
             }
           },
         )
-      : import("./host/browser-host-client.js").then(async ({ createBrowserHostClient }) => {
-          const { verifyAccessEndpoint, CapabilityVerificationError, HostVersionMismatchError } =
-            await import("@opensteer/client/connections");
-          const verify = async (previous?: Awaited<ReturnType<typeof verifyAccessEndpoint>>) => {
-            const next = await verifyAccessEndpoint({
-              // A remote page uses an access route while its Home retains its loopback origin.
-              kind: "direct",
-              origin: window.location.origin,
-              ...(previous ? { expectedDiscovery: previous.discovery } : {}),
-            }).catch((error: unknown) => {
-              if (error instanceof HostVersionMismatchError) throw error;
-              throw new CapabilityVerificationError("unreachable");
-            });
-            if (
-              previous &&
-              previous.discoveryEnvelope.publicKey.spki !== next.discoveryEnvelope.publicKey.spki
-            )
-              throw new CapabilityVerificationError("identity-mismatch");
-            return next;
-          };
-          // Only a build with a choice of attach versions needs discovery before the first socket.
-          let verified =
-            hostApiVersions.minimum < hostApiVersions.current
-              ? await verify().catch(() => undefined)
-              : undefined;
-          return createBrowserHostClient({
+      : Promise.all([
+          import("./host/browser-host-client.js"),
+          browserHostAccess(window.location.origin),
+        ]).then(([{ createBrowserHostClient }, access]) =>
+          createBrowserHostClient({
+            ...access,
             realtimeLiveness: {
               idleMs: realtimeIdleProbeMs,
               deadlineMs: realtimeIdleProbeDeadlineMs,
             },
-            currentApiVersion: () => verified?.currentApiVersion,
-            capabilities: async (options) => {
-              if (!verified || options?.revalidate) verified = await verify(verified);
-              return verified.capabilities;
-            },
-          });
-        }),
+          }),
+        ),
   ]);
   window.addEventListener("pagehide", () => hostClient.dispose(), { once: true });
   reactRoot.render(
