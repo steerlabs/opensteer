@@ -1092,7 +1092,7 @@ interface BrowserServiceOptions {
   readonly connectTimeoutMs?: number;
   readonly onSessionsChanged: (
     sessionIds: readonly BrowserSessionId[],
-    options?: { readonly tabs?: boolean },
+    options?: { readonly tabs?: boolean; readonly placement?: boolean },
   ) => void;
   /**
    * What a person sees about one browser changed: its page, or whether an
@@ -1303,7 +1303,7 @@ export class BrowserService {
   readonly #connectTimeoutMs: number;
   readonly #onSessionsChanged: (
     sessionIds: readonly BrowserSessionId[],
-    options?: { readonly tabs?: boolean },
+    options?: { readonly tabs?: boolean; readonly placement?: boolean },
   ) => void;
   /** Sessions being stopped after their profile's archive already retired and announced their tabs. */
   readonly #onUsageChanged: NonNullable<BrowserServiceOptions["onUsageChanged"]>;
@@ -5377,7 +5377,12 @@ export class BrowserService {
       const records =
         await this.#repository.listActiveBrowserSessionsForAgentBinding(agentBindingId);
       const detached = await this.#repository.detachBrowserSessionAttachments(agentBindingId);
-      this.#onSessionsChanged(records.map((record) => record.id));
+      // A Run that held no browser may still have held a window or a phone: its tabs change.
+      const tabsOnly = agentBindingId.startsWith("run:") && !records.length && !detached.length;
+      this.#onSessionsChanged(
+        records.map((record) => record.id),
+        tabsOnly ? { placement: false } : undefined,
+      );
       return detached;
     });
   }
