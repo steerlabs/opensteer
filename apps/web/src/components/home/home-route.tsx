@@ -436,19 +436,19 @@ function NewTaskComposer({
     }
     return cleared;
   };
-  // One that stands here again brings what was written in its task meanwhile.
+  // One that stands here again brings what was written in its task meanwhile, as a draft of its own
+  // where something else is being written.
   const heldBack = starts.rows.filter((row) => row.command.threadId && startHeldBack(row, phase));
   const bringWritten = useEffectEvent(() => {
+    const draft = (target: Parameters<typeof composerDraftKeyFor>[2]) =>
+      composerDraftKeyFor(deploymentId, userId, target);
     for (const { command } of heldBack) {
-      const draftId =
-        command.type === "thread.start" && command.chat ? managerDraftId : homeDraftId;
-      const [from, to] = [
-        composerDraftKeyFor(deploymentId, userId, { kind: "thread", threadId: command.threadId! }),
-        composerDraftKeyFor(deploymentId, userId, { kind: "task", draftId }),
-      ];
-      const join = (held: string, written: string) =>
-        [held, written].filter((words) => words.trim()).join("\n\n");
-      if (from && to) void composerDrafts.move(from, to, join).catch(() => undefined);
+      const threadId = command.threadId!;
+      const chat = command.type === "thread.start" && command.chat;
+      const from = draft({ kind: "thread", threadId });
+      const to = draft({ kind: "task", draftId: chat ? managerDraftId : homeDraftId });
+      const own = draft({ kind: "task", draftId: threadId });
+      if (from && to && own) void composerDrafts.moveApart(from, to, own).catch(() => undefined);
     }
   });
   useEffect(() => bringWritten(), [heldBack.map(({ localId }) => localId).join()]);

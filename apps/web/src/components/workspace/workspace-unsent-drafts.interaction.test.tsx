@@ -281,6 +281,52 @@ describe("what a person has written and not sent", () => {
     expect(document.body.textContent).toContain("notes.txt");
   });
 
+  it("never sends what was written in a refused task with another one", async () => {
+    await mounted("/");
+    const refused = deferred<void>();
+    const dispatch = client.dispatch.bind(client);
+    const sent: unknown[] = [];
+    vi.spyOn(client, "dispatch").mockImplementation(async (...args) => {
+      if (args[0].type !== "thread.start") return dispatch(...args);
+      sent.push(args[0].content);
+      if (sent.length > 1) return dispatch(...args);
+      await refused.promise;
+      throw new HostClientRequestError({ code: "forbidden", message: "No.", status: 403 });
+    });
+    await write(field(), "Do the thing");
+    await click(element(".composer__send"));
+    await until("The task never opened", () => expect(place().path).toMatch(/^\/tasks\//u));
+    await write(field(), "And tell Ada");
+    await attach("notes.txt");
+    await until("The file was never uploaded", () =>
+      expect(document.querySelector(".composer__send")?.hasAttribute("disabled")).toBe(false),
+    );
+    await newTask();
+    await write(field(), "Plan the holiday");
+    await saved("Plan the holiday");
+    await act(async () => refused.resolve());
+    await until("The refused task never stood on Home", () =>
+      expect(element(".tasks-home__starts").textContent).toContain("Do the thing"),
+    );
+    const own = await until("What was written in it was never a draft of its own", () => {
+      const reopen = [
+        ...document.querySelectorAll<HTMLButtonElement>(".side-section--tasks details button"),
+      ].find((button) => button.textContent === "And tell Ada");
+      expect(reopen).toBeDefined();
+      return reopen!;
+    });
+    expect(composerText(field())).toBe("Plan the holiday");
+    await click(element(".composer__send"));
+    await until("The other task was never sent", () => expect(sent).toHaveLength(2));
+    expect(sent[1]).toEqual([{ text: "Plan the holiday", type: "text" }]);
+
+    await click(own);
+    await until("Its own draft never opened", () =>
+      expect(composerText(field())).toBe("And tell Ada"),
+    );
+    expect(document.body.textContent).toContain("notes.txt");
+  });
+
   it("asks the Home for a task whose start this window lost sight of, and never replies to none", async () => {
     await mounted("/");
     const create = watchStarts(() => new Promise<never>(() => undefined));
