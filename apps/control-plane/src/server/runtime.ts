@@ -547,6 +547,8 @@ export async function startControlPlane(
           await notificationDelivery?.close();
           apns?.close();
           await server.close();
+          // Last, since it may wait for an answer from the Internet. It ends with a write.
+          await releasePass;
           await database.destroy();
         })();
         return closePromise;

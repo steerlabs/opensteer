@@ -17,6 +17,9 @@ it("compares versions as numbers", () => {
 integration("the release a Cloud Computer is given", () => {
   const f = cloudComputerFixture();
   const { cloud, config, database } = f;
+  Object.assign(config, {
+    restoreRead: { database: "0001_read", postgres: `postgres:18-alpine@sha256:${"e".repeat(64)}` },
+  });
   const operator = (...args: string[]) => runCloudComputerOperator(cloud, args);
   const name = async (version: string) => {
     const digest = version.replaceAll(".", "").padEnd(64, "b");
@@ -41,7 +44,7 @@ integration("the release a Cloud Computer is given", () => {
       .execute();
     return release;
   };
-  const given = async () => ((await operator("home-releases")) as { given: string }).given;
+  const given = async () => ((await operator("home-releases")) as { given: string | null }).given;
 
   it("is the newest one named, never older than the settings', and falls back on a hold", async () => {
     expect(await given()).toBe("1.2.3");
@@ -64,6 +67,24 @@ integration("the release a Cloud Computer is given", () => {
     expect(await given()).toBe("1.2.9");
     await expect(operator("home-release-unhold", "1.2.9")).rejects.toThrow("Nobody holds");
     await expect(operator("home-release-hold", "latest", "why")).rejects.toThrow("x.y.z");
+  });
+
+  it("is none, and a Home is told nothing, while the only one there is is held", async () => {
+    const { id } = await f.buy();
+    const made = (await f.getDesired(id))!;
+    const booted = await f.bootable(made);
+    expect((await f.complete(made)).statusCode).toBe(200);
+    const { clientId, clientSecret } = booted.managedHome!.oidc;
+    const authorization = `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString("base64")}`;
+    const feed = () =>
+      f.http({ method: "GET", url: cloudComputerReleaseFeedPath(id), headers: { authorization } });
+    expect((await feed()).statusCode).toBe(200);
+    expect(await operator("home-release-hold", "1.2.3", "tasks stop")).toMatchObject({
+      given: null,
+    });
+    expect((await feed()).statusCode).toBe(503);
+    await operator("home-release-unhold", "1.2.3");
+    expect((await feed()).statusCode).toBe(200);
   });
 
   it("reaches a new computer, and a running Home through its feed", async () => {

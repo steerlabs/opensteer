@@ -29,8 +29,9 @@ one every Cloud Computer is given; each Home takes it within the hour. It does s
 - Its images can be fetched without a login.
 
 `cloud-computer-operator-main.js home-releases` shows what is given out and why a release is not.
-`home-release-hold <x.y.z> <reason>` stops a bad one for every Home that does not run it yet. Nothing ever goes back
-by itself.
+`home-release-hold <x.y.z> <reason>` stops a bad one for every Home that does not run it yet, also when it is the one in
+the settings. The last good release is given out instead, or none, and then a new Cloud Computer waits. Nothing ever goes
+back by itself.
 
 ## Keeping devices in sync
 

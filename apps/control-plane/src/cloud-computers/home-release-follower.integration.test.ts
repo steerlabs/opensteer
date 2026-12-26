@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { cloudComputerFixture, integration } from "./cloud-computers.test-support.js";
 import { followHomeReleases } from "./home-release-follower.js";
-import { currentHomeRelease, holdHomeRelease } from "./home-releases.js";
+import { currentHomeRelease, endHomeReleaseHold, holdHomeRelease } from "./home-releases.js";
 
 const releases = "https://github.com/steerlabs/opensteer/releases";
 const digest = (letter: string) => `sha256:${letter.repeat(64)}`;
@@ -38,7 +38,7 @@ integration("following the public list of releases", () => {
       (answers[`${releases}.atom`] ?? "");
   };
   const requireProof = vi.fn();
-  const look = () =>
+  const look = (instead: (url: string) => Promise<Response | undefined> = async () => undefined) =>
     followHomeReleases({
       database,
       configured: config.release,
@@ -47,6 +47,8 @@ integration("following the public list of releases", () => {
       requireProof,
       fetch: async (input, init) => {
         const url = String(input);
+        const other = await instead(url);
+        if (other) return other;
         if (url.startsWith("https://ghcr.io/v2/"))
           expect(new Headers(init?.headers).get("authorization")).toBe("Bearer anybody");
         const body = url.startsWith("https://ghcr.io/token?")
@@ -55,7 +57,8 @@ integration("following the public list of releases", () => {
         return new Response(body ?? "none", { status: body === undefined ? 404 : 200 });
       },
     });
-  const given = async () => (await currentHomeRelease(database, config.release)).version;
+  const following = { release: config.release, restoreRead };
+  const given = async () => (await currentHomeRelease(database, following)).version;
 
   beforeEach(() => {
     requireProof.mockReset();
@@ -77,7 +80,7 @@ integration("following the public list of releases", () => {
     expect(await look()).toEqual({ version: "1.2.10", state: "named", why: null });
     const [list] = requireProof.mock.calls[0]!;
     expect(JSON.parse(new TextDecoder().decode(list))).toEqual(listOf("1.2.10"));
-    expect(await currentHomeRelease(database, config.release)).toEqual({
+    expect(await currentHomeRelease(database, following)).toEqual({
       version: "1.2.10",
       installerUrl: `${releases}/download/v1.2.10-insider/opensteer-home.sh`,
       installerSha256: "d".repeat(64),
@@ -212,5 +215,47 @@ integration("following the public list of releases", () => {
     await look();
     await holding;
     expect(await given()).toBe("1.2.3");
+  });
+
+  it("gives out the one in the settings again when nobody follows the list any more", async () => {
+    publish("1.2.9");
+    await look();
+    expect(await given()).toBe("1.2.9");
+    expect(await currentHomeRelease(database, { release: config.release })).toEqual(config.release);
+  });
+
+  it("never gives out one that is held, also when the settings name it", async () => {
+    await holdHomeRelease(database, "1.2.3", "tasks stop", f.now);
+    await expect(given()).rejects.toMatchObject({ code: "unavailable" });
+    await expect(currentHomeRelease(database, { release: config.release })).rejects.toMatchObject({
+      code: "unavailable",
+    });
+
+    // The next good one ends that, and a hold on it gives nothing back to the one before.
+    publish("1.2.9");
+    expect(await look()).toMatchObject({ version: "1.2.9", state: "named" });
+    expect(await given()).toBe("1.2.9");
+    await holdHomeRelease(database, "1.2.9", "worse", f.now);
+    await expect(given()).rejects.toMatchObject({ code: "unavailable" });
+    await endHomeReleaseHold(database, "1.2.3");
+    expect(await given()).toBe("1.2.3");
+  });
+
+  it("goes back to the last good one, older than the settings, while theirs is held", async () => {
+    publish("1.2.2");
+    await holdHomeRelease(database, "1.2.3", "tasks stop", f.now);
+    expect(await look()).toMatchObject({ version: "1.2.2", state: "named" });
+    expect(await given()).toBe("1.2.2");
+  });
+
+  it("keeps a release another replica named while this one could not read it", async () => {
+    publish("1.2.9");
+    const news = await look(async (url) => {
+      if (!url.endsWith("/release.json")) return undefined;
+      expect(await look()).toMatchObject({ version: "1.2.9", state: "named" });
+      return new Response("none", { status: 504 });
+    });
+    expect(news).toBeUndefined();
+    expect(await given()).toBe("1.2.9");
   });
 });

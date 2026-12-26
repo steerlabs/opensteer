@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import { requireReleaseProof } from "./home-release-proof.js";
 import {
-  currentHomeRelease,
+  findHomeRelease,
   newerVersion,
   RestoreReadSchema,
   type HomeRelease,
@@ -47,16 +47,19 @@ export interface FollowerOptions {
  * Whatever fails leaves the last good release named and says why; the next look tries again.
  */
 export async function followHomeReleases(options: FollowerOptions) {
-  const { database, configured } = options;
+  const { database, configured, restoreRead } = options;
   const now = options.now?.() ?? new Date();
-  const current = await currentHomeRelease(database, configured);
+  const current = await findHomeRelease(database, { release: configured, restoreRead });
   const known = new Map(
     (await database.selectFrom("homeReleases").select(["version", "state", "why"]).execute()).map(
       (row) => [row.version, row],
     ),
   );
   const [version] = published(await read(options, `${releases}.atom`, 1_000_000))
-    .filter((found) => newerVersion(found, current.version) && known.get(found)?.state !== "held")
+    .filter(
+      (found) =>
+        (!current || newerVersion(found, current.version)) && known.get(found)?.state !== "held",
+    )
     .sort((left, right) => (newerVersion(left, right) ? -1 : 1));
   if (!version) return undefined;
   const before = known.get(version);
@@ -80,17 +83,19 @@ export async function followHomeReleases(options: FollowerOptions) {
       namedAt: null,
     }),
   );
-  await database
+  const { numInsertedOrUpdatedRows } = await database
     .insertInto("homeReleases")
     .values({ version, lookedAt: now, ...outcome })
-    // An operator may have held it meanwhile.
+    // Meanwhile an operator may have held it, or another replica named it: what kept this one from
+    // reading it takes it from nobody.
     .onConflict((conflict) =>
       conflict
         .column("version")
         .doUpdateSet({ lookedAt: now, ...outcome })
-        .where("homeReleases.state", "!=", "held"),
+        .where("homeReleases.state", "in", outcome.release ? ["named", "refused"] : ["refused"]),
     )
-    .execute();
+    .executeTakeFirstOrThrow();
+  if (!numInsertedOrUpdatedRows) return undefined;
   if (before?.state === "refused" && before.why === outcome.why) return undefined;
   return { version, state: outcome.state, why: outcome.why };
 }

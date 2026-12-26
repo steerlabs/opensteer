@@ -17,6 +17,7 @@ integration("the heartbeat of the billing pass", () => {
   const asked = vi.fn<(path: string) => void>();
   const real = globalThis.fetch;
   let broken: string | undefined;
+  let releases: PromiseWithResolvers<Response>;
   let service: Awaited<ReturnType<typeof startControlPlane>> | undefined;
 
   function stripe(path: string): unknown {
@@ -49,11 +50,16 @@ integration("the heartbeat of the billing pass", () => {
   }
   beforeEach(() => {
     broken = undefined;
+    releases = Promise.withResolvers();
     heartbeat.mockClear();
     asked.mockClear();
     vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(input instanceof Request ? input.url : input);
       if (url.hostname === "127.0.0.1") return real(input, init);
+      if (url.pathname === "/steerlabs/opensteer/releases.atom") {
+        asked(url.pathname);
+        return releases.promise;
+      }
       if (url.hostname === "heartbeat.example.test") {
         heartbeat();
         return new Response("");
@@ -72,7 +78,7 @@ integration("the heartbeat of the billing pass", () => {
   });
 
   const key = () => randomBytes(32).toString("base64url");
-  async function start() {
+  async function start(more: Partial<ControlPlaneConfig["cloudComputers"]> = {}) {
     service = await startControlPlane(
       {
         environment: "test",
@@ -91,6 +97,7 @@ integration("the heartbeat of the billing pass", () => {
         cloudComputers: {
           ...f.config,
           heartbeatUrl: new URL("https://heartbeat.example.test/billing"),
+          ...more,
         },
       } as unknown as ControlPlaneConfig,
       { connectProvider: new MemoryConnectProvider() },
@@ -162,5 +169,22 @@ integration("the heartbeat of the billing pass", () => {
       }
     });
     expect(heartbeat).not.toHaveBeenCalled();
+  });
+
+  it("ends only after the look at the public releases, which still needs the database", async () => {
+    await start({
+      restoreRead: {
+        database: "0001_read",
+        postgres: `postgres:18-alpine@sha256:${"e".repeat(64)}`,
+      },
+    });
+    await vi.waitFor(() =>
+      expect(asked).toHaveBeenCalledWith("/steerlabs/opensteer/releases.atom"),
+    );
+    const ended = vi.fn();
+    const closing = service!.close().then(ended);
+    await expect(vi.waitFor(() => expect(ended).toHaveBeenCalled())).rejects.toThrow();
+    releases.resolve(new Response("<feed/>"));
+    await closing;
   });
 });

@@ -2,6 +2,7 @@ import { CloudBrowsers, browserErased, issueCloudBrowser } from "./cloud-browser
 import { FleetEgress } from "./fleet-egress.js";
 import {
   currentHomeRelease,
+  findHomeRelease,
   endHomeReleaseHold,
   holdHomeRelease,
   listHomeReleases,
@@ -867,7 +868,7 @@ export class CloudComputerStore {
           else await defer();
           return;
         }
-        const release = await currentHomeRelease(tx, this.#options.config.release);
+        const release = await currentHomeRelease(tx, this.#options.config);
         await tx
           .updateTable("cloudComputers")
           .where("id", "=", existing.id)
@@ -1024,7 +1025,7 @@ export class CloudComputerStore {
         hostname: `${paid.id.replace("_", "-")}.${config.domain}`,
         region: config.region,
         serverType: config.serverType,
-        release: JSON.stringify(await currentHomeRelease(tx, config.release)),
+        release: JSON.stringify(await currentHomeRelease(tx, config)),
         setupCodeDigest: digestSecret(setupCode),
         sealedSetupCode: cipher.seal(paid.id, 1, setupCode),
         bootstrapDigest: null,
@@ -1137,7 +1138,7 @@ export class CloudComputerStore {
         });
         return { id, given: true };
       }
-      const release = await currentHomeRelease(tx, config.release);
+      const release = await currentHomeRelease(tx, config);
       await tx
         .updateTable("cloudComputers")
         .where("id", "=", existing.id)
@@ -2677,8 +2678,8 @@ export class CloudComputerStore {
 
   /** For the operator: the releases this Account looked at, and the one every computer is given. */
   async operatorHomeReleases() {
-    const { version } = await currentHomeRelease(this.#db, this.#options.config.release);
-    return { given: version, releases: await listHomeReleases(this.#db) };
+    const given = await findHomeRelease(this.#db, this.#options.config);
+    return { given: given?.version ?? null, releases: await listHomeReleases(this.#db) };
   }
 
   /** Stops a release for every Home that does not run it yet. */
@@ -2698,7 +2699,7 @@ export class CloudComputerStore {
       const row = await this.#requireBootedHome(tx, id, authorization, "share");
       const { images, installerSha256, installerUrl, version } = await currentHomeRelease(
         tx,
-        this.#options.config.release,
+        this.#options.config,
       );
       return {
         release: { version, images },
@@ -3071,7 +3072,7 @@ export class CloudComputerStore {
           .set({
             ...clearBootToken,
             generation,
-            release: JSON.stringify(await currentHomeRelease(tx, this.#options.config.release)),
+            release: JSON.stringify(await currentHomeRelease(tx, this.#options.config)),
             generationReady: false,
             adoptDeploymentId: existingOther.id,
             deploymentId: null,
@@ -3727,7 +3728,7 @@ export class CloudComputerStore {
         changes = this.#nextGeneration(
           row,
           now,
-          await currentHomeRelease(tx, this.#options.config.release),
+          await currentHomeRelease(tx, this.#options.config),
         );
         if (!row.adoptDeploymentId) {
           // A fresh Home that never became ready is forgotten. The next one's claim retires its

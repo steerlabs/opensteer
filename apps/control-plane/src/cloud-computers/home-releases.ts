@@ -34,23 +34,51 @@ export function newerVersion(left: string, right: string): boolean {
   return false;
 }
 
+/** What this Account's settings say of releases: the one they name, and whether it follows the list. */
+export interface HomeReleaseSettings {
+  readonly release: HomeRelease;
+  readonly restoreRead?: RestoreRead | undefined;
+}
+
 /**
  * The release every Cloud Computer is given now: the newest one this Account took from the public
- * list and nobody holds, or the one in its settings while that is as new. This is the only place
- * that chooses it. A Home refuses an older one by itself, so holding a release keeps it from Homes
- * that don't run it yet, and takes nothing back from the others.
+ * list, or the one in its settings while that is as new or the list is not followed. Never one that
+ * somebody holds, wherever it is named: then the last good one, or none. This is the only place that
+ * chooses it. A Home refuses an older one by itself, so holding a release keeps it from Homes that
+ * don't run it yet, and takes nothing back from the others.
  */
-export async function currentHomeRelease(db: Db, configured: HomeRelease): Promise<HomeRelease> {
-  const row = await db
+export async function findHomeRelease(
+  db: Db,
+  { release: configured, restoreRead }: HomeReleaseSettings,
+): Promise<HomeRelease | undefined> {
+  const held = await db
     .selectFrom("homeReleases")
-    .select("release")
-    .where("state", "=", "named")
-    .orderBy(sql`string_to_array(version, '.')::integer[]`, "desc")
-    .limit(1)
+    .select("version")
+    .where("version", "=", configured.version)
+    .where("state", "=", "held")
     .executeTakeFirst();
-  if (!row?.release) return configured;
-  const followed = HomeReleaseSchema.parse(row.release);
-  return newerVersion(followed.version, configured.version) ? followed : configured;
+  const row = restoreRead
+    ? await db
+        .selectFrom("homeReleases")
+        .select("release")
+        .where("state", "=", "named")
+        .orderBy(sql`string_to_array(version, '.')::integer[]`, "desc")
+        .limit(1)
+        .executeTakeFirst()
+    : undefined;
+  const followed = row?.release ? HomeReleaseSchema.parse(row.release) : undefined;
+  if (followed && (held || newerVersion(followed.version, configured.version))) return followed;
+  return held ? undefined : configured;
+}
+
+/** The release a Cloud Computer is given now. Without one it waits: it is never given a held one. */
+export async function currentHomeRelease(
+  db: Db,
+  settings: HomeReleaseSettings,
+): Promise<HomeRelease> {
+  const release = await findHomeRelease(db, settings);
+  if (!release) throw new ControlPlaneError("unavailable", "Every release for it is held for now.");
+  return release;
 }
 
 /** What the operator sees: each release looked at, newest first, and why one is not given out. */
