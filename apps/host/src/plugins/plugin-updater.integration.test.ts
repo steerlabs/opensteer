@@ -101,11 +101,12 @@ function suggestionsCall(host: PrivateMachineHost, pluginId: string) {
   return async (
     tool: string,
     input: Parameters<PrivateMachineHost["api"]["plugins.call"]>[0]["input"] = {},
+    idempotencyKey: string = randomUUID(),
   ) => {
     const { result } = await testRpcData(
       host.origin,
       "plugins.call",
-      { pluginId, tool, input, idempotencyKey: randomUUID() },
+      { pluginId, tool, input, idempotencyKey },
       { headers: host.ownerHeaders },
     );
     const call = PluginCallResultSchema.parse(result);
@@ -315,6 +316,80 @@ it("installs Suggestions once, keeps a removal, and installs it again from the c
   expect(again.ok).toBe(false);
   if (!again.ok) expect(again.error).toMatchObject({ code: "conflict" });
   expect((await list()).plugins?.map(({ id }) => id)).toEqual([other, reinstalled]);
+}, 180_000);
+
+it("opens the app again without starting the engine, and never shows what was dismissed", async (test) => {
+  const { host, defaults } = await startHome(test, [suggestions]);
+  const { origin, ownerHeaders } = host;
+  const auth = { headers: ownerHeaders };
+  const pluginId = await waitForDefault(defaults);
+  const call = suggestionsCall(host, pluginId);
+  const engine = host.runtime.plugins;
+  const engineStops = () =>
+    vi.waitFor(async () => expect(await engine.stopIfIdle()).toBe(true), { timeout: 30_000 });
+  const item = (id: string) => ({ id, title: id, detail: "", text: id });
+  await call("upsert", { items: [item("a"), item("b")] });
+  await call("setSetup", { state: "done" });
+
+  // The first visit asks the plugin. The second is answered by the Home, to a surface that reads
+  // by itself (a phone layout's sidebar) too.
+  const first = await call("get");
+  expect(first).toEqual({ setup: "done", items: [item("a"), item("b")] });
+  await engineStops();
+  const { generation } = engine.state();
+  expect(await call("get")).toEqual(first);
+  const read = async () => {
+    const { result } = await testRpcData(
+      origin,
+      "plugins.call",
+      { pluginId, tool: "get", input: {}, idempotencyKey: randomUUID(), readOnly: true },
+      auth,
+    );
+    return PluginCallResultSchema.parse(result);
+  };
+  expect(await read()).toEqual({ status: "completed", value: first });
+  expect(engine.state()).toMatchObject({ status: "idle", generation });
+
+  // What the person dismisses is gone from the next read, whoever reads, though the engine had to
+  // start to record it.
+  await call("dismiss", { id: "a" });
+  expect(await call("get")).toEqual({ setup: "done", items: [item("b")] });
+
+  // What an agent saves is there on the next visit.
+  await call("upsert", { items: [item("c")] });
+  expect(await call("get")).toEqual({ setup: "done", items: [item("c"), item("b")] });
+
+  // The same command sent again changes nothing: neither what is kept, nor what was done since.
+  const key = randomUUID();
+  await call("setSetup", { state: "dismissed" }, key);
+  await call("setSetup", { state: "started" });
+  const started = { setup: "started", items: [item("c"), item("b")] };
+  expect(await call("get")).toEqual(started);
+  expect(await call("setSetup", { state: "dismissed" }, key)).toEqual({ setup: "dismissed" });
+  expect(await call("get")).toEqual(started);
+  await engineStops();
+
+  // A plugin the person switched off answers nothing that was kept, and one removed nothing at all.
+  const command = (body: Record<string, unknown> & { readonly type: string }) =>
+    testRpcData(
+      origin,
+      "commands.dispatch",
+      { idempotencyKey: randomUUID(), ...body } as never,
+      auth,
+    );
+  await command({
+    type: "access.set",
+    change: { kind: "plugin", pluginId, source: { kind: "plugin" }, rule: "refuse" },
+  });
+  expect(await read()).toMatchObject({ status: "refused", code: "plugin_off" });
+  await expect(call("get")).rejects.toThrow();
+  await command({
+    type: "access.set",
+    change: { kind: "plugin", pluginId, source: { kind: "plugin" }, rule: null },
+  });
+  expect(await call("get")).toEqual(started);
+  await command({ type: "plugins.remove", pluginId });
+  await expect(call("get")).rejects.toThrow();
 }, 180_000);
 
 it("keeps a plugin from the catalog at its newest release, on its own app, until somebody changes it", async (test) => {

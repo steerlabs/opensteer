@@ -83,7 +83,7 @@ public final class IPCServer: @unchecked Sendable {
     }
     address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
 
-    // A stale socket file from a helper that was killed would refuse the bind.
+    // The file of a helper before this one would refuse the bind.
     unlink(path)
 
     let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
@@ -106,7 +106,6 @@ public final class IPCServer: @unchecked Sendable {
 
     guard Darwin.listen(descriptor, 8) == 0 else {
       Darwin.close(descriptor)
-      unlink(path)
       throw HelperError(.failed, "The helper could not listen on its local socket.")
     }
 
@@ -118,6 +117,8 @@ public final class IPCServer: @unchecked Sendable {
     Log.ipc.notice("Listening for the desktop app.")
   }
 
+  /// The socket's file stays: the next start replaces it, and by now it may be that of a helper
+  /// that has replaced this one.
   public func stop() {
     acceptSource?.cancel()
     acceptSource = nil
@@ -125,7 +126,6 @@ public final class IPCServer: @unchecked Sendable {
       Darwin.close(listenDescriptor)
       listenDescriptor = -1
     }
-    unlink(socketURL.path)
     lock.lock()
     let open = Array(connections.values)
     lock.unlock()

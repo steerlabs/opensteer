@@ -17,6 +17,8 @@ type shellShareRoot = os.Root
 
 func openShellShareRoot(value string) (*shellShareRoot, error) { return os.OpenRoot(value) }
 
+func shellVolumeRoots() []string { return []string{"/"} }
+
 func shellMissing(err error) bool {
 	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ENOTDIR)
 }
@@ -172,7 +174,7 @@ func (share *shellShare) readlink(relative string) (string, error) {
 	if err != nil {
 		return "", shellErrorFromOS(err)
 	}
-	if path.IsAbs(target) || escapesShellRoot(path.Join(path.Dir(resolved), target)) {
+	if share.path != "/" && (path.IsAbs(target) || escapesShellRoot(path.Join(path.Dir(resolved), target))) {
 		return "", &shellSFTPError{code: sftpStatusPermissionDenied, message: "Absolute or escaping symbolic links are not shared."}
 	}
 	return target, nil
@@ -183,14 +185,23 @@ func resolveShellSharePath(share *shellShare, relative string, followFinal, allo
 	if escapesShellRoot(cleaned) || path.IsAbs(cleaned) {
 		return "", &shellSFTPError{code: sftpStatusPermissionDenied, message: "Path escapes its shared folder."}
 	}
-	if cleaned == "." {
-		return cleaned, nil
-	}
+	// One step at a time, as the system goes: ".." after a link is the parent of where the link leads.
 	components := strings.Split(cleaned, "/")
 	resolved := make([]string, 0, len(components))
 	for links := 0; len(components) > 0; {
 		component := components[0]
 		components = components[1:]
+		if component == "" || component == "." {
+			continue
+		}
+		if component == ".." {
+			if len(resolved) > 0 {
+				resolved = resolved[:len(resolved)-1]
+			} else if share.path != "/" {
+				return "", &shellSFTPError{code: sftpStatusPermissionDenied, message: "Symbolic link escapes its shared folder."}
+			}
+			continue
+		}
 		candidate := path.Join(append(resolved, component)...)
 		info, err := share.root.Lstat(candidate)
 		if err != nil {
@@ -210,19 +221,21 @@ func resolveShellSharePath(share *shellShare, relative string, followFinal, allo
 				return "", shellErrorFromOS(err)
 			}
 			if path.IsAbs(target) {
-				return "", &shellSFTPError{code: sftpStatusPermissionDenied, message: "Absolute symbolic links are not shared."}
+				// Only where the whole volume is shared does every absolute path lie in it.
+				if share.path != "/" {
+					return "", &shellSFTPError{code: sftpStatusPermissionDenied, message: "Absolute symbolic links are not shared."}
+				}
+				resolved = resolved[:0]
 			}
-			combined := path.Join(append(resolved, target)...)
-			if escapesShellRoot(combined) {
-				return "", &shellSFTPError{code: sftpStatusPermissionDenied, message: "Symbolic link escapes its shared folder."}
-			}
-			components = append(strings.Split(combined, "/"), components...)
-			resolved = resolved[:0]
+			components = append(strings.Split(target, "/"), components...)
 			continue
+		}
+		if !isFinal && !info.IsDir() {
+			return "", shellErrorFromOS(unix.ENOTDIR)
 		}
 		resolved = append(resolved, component)
 	}
-	return path.Join(resolved...), nil
+	return path.Clean(path.Join(resolved...)), nil
 }
 
 func escapesShellRoot(value string) bool {

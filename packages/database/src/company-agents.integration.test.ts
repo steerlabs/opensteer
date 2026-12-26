@@ -3,6 +3,8 @@ import { expect } from "vitest";
 import { AgentConnectionStore } from "./agent-connection-store.js";
 import { putCompanyInForce } from "./company.test-support.js";
 import { openCleanups } from "./connection-disconnect.js";
+import { decideBridgeIngress } from "./bridge-ingress.js";
+import { runOnMessages } from "./messages-chat.test-support.js";
 import { describeStore, testMessagingRunnerId } from "./store.integration.test-support.js";
 import { refreshAgentQueues } from "./thread-store.js";
 
@@ -194,5 +196,72 @@ describeStore("Other agents and chats where the company allows only its own", (i
     expect(await claimed()).toBeNull();
     putCompanyInForce(database, null);
     expect(await claimed()).toBe(id);
+  });
+
+  it("keeps what waits in a chat through a plugin it does not allow, both ways", async ({
+    storeFixture,
+  }) => {
+    const { insertChannelDelivery, database } = storeFixture;
+    const { channels, conversationId, configured, fixture } =
+      await storeFixture.createChannelDeliveryFixture("company-messages");
+    const { runnerId } = fixture;
+    await runOnMessages(database, fixture, configured.connection.id);
+    const claimed = () => channels.claimDelivery(runnerId);
+    const status = async (id: string) =>
+      (
+        await database
+          .selectFrom("bridgeDeliveries")
+          .select("status")
+          .where("id", "=", id as never)
+          .executeTakeFirstOrThrow()
+      ).status;
+    const reply = await insertChannelDelivery({
+      accountId: configured.account.id,
+      conversationId,
+      status: "pending",
+    });
+    const { ingressId } = await channels.commitIngress(configured.connection.id, {
+      accountExternalId: "T-company-messages",
+      actor: { displayName: "Ann", externalUserId: "U-ann" },
+      content: [{ type: "text", text: "Do this later" }],
+      conversation: {
+        displayName: "#delivery-company-messages",
+        externalConversationId: "C-delivery-company-messages",
+        externalScopeId: "T-company-messages",
+        externalThreadId: null,
+        type: "channel",
+      },
+      eventId: "held",
+      occurredAt: new Date().toISOString(),
+      provider: "slack",
+      providerMessageId: "held",
+      trigger: "mention",
+    });
+    // On its way as the limit comes: it goes back unsent, and is not for good.
+    const under = (await claimed())!;
+    const message = (await channels.claimIngress("company-worker"))!;
+    putCompanyInForce(database, { name: "Acme", limits: { companyOnly: ["plugins"] } });
+    await expect(
+      channels.startDeliveryAttempt(under.delivery.id, under.claimToken),
+    ).rejects.toMatchObject({ code: "conflict" });
+    expect(await status(reply)).toBe("pending");
+    expect(
+      await decideBridgeIngress(database, {
+        ingressId: message.id,
+        claimToken: message.claimToken,
+      }),
+    ).toEqual({ kind: "waiting" });
+    // Nobody is offered it meanwhile, and nothing is due that would have anybody look again.
+    expect(await channels.claimableDeliveryRunners()).toEqual({ nextDue: null, runnerIds: [] });
+    expect(await claimed()).toBeNull();
+    expect(await channels.claimIngress("company-worker")).toBeNull();
+    expect(await channels.nextIngressDeadline(new Date())).toBeNull();
+
+    putCompanyInForce(database, null);
+    const again = (await claimed())!;
+    expect(again.delivery.id).toBe(reply);
+    await channels.startDeliveryAttempt(again.delivery.id, again.claimToken);
+    expect(await status(reply)).toBe("attempt-started");
+    expect((await channels.claimIngress("company-worker"))?.id).toBe(ingressId);
   });
 });

@@ -164,29 +164,24 @@ interface EngineInput {
 type Accounts = Pick<
   HostSnapshot,
   "environments" | "executionPreferences" | "harnesses" | "machines"
-> & {
-  readonly harnessUpdateAvailable: boolean;
-};
+>;
 
 const selectAccounts = ({
   environments,
   executionPreferences,
   harnesses,
-  harnessUpdateAvailable,
   machines,
 }: HostSnapshot): Accounts => ({
   environments,
   executionPreferences,
   harnesses,
-  harnessUpdateAvailable: harnessUpdateAvailable === true,
   machines,
 });
 const sameAccounts = (left: Accounts, right: Accounts) =>
   left.environments === right.environments &&
   left.executionPreferences === right.executionPreferences &&
   left.harnesses === right.harnesses &&
-  left.machines === right.machines &&
-  left.harnessUpdateAvailable === right.harnessUpdateAvailable;
+  left.machines === right.machines;
 
 type CopyResult = { readonly command: string; readonly copied: boolean };
 
@@ -334,8 +329,11 @@ export function useAiAccounts(
   readonly form: AiSettingsAccounts;
   readonly sheet: ReactNode;
 } {
-  const { environments, executionPreferences, harnesses, harnessUpdateAvailable, machines } =
-    useHostSelector(host, selectAccounts, sameAccounts);
+  const { environments, executionPreferences, harnesses, machines } = useHostSelector(
+    host,
+    selectAccounts,
+    sameAccounts,
+  );
   const company = useCompany(host);
   const accountsRead = useUnreadableResources(host, accountKinds);
   const [requestedEnvironment, setRequestedEnvironment] = useState<string | null>(null);
@@ -580,7 +578,6 @@ export function useAiAccounts(
     engineStatus({
       engine,
       environment: environment!,
-      hostTakesUpdates: harnessUpdateAvailable,
       pending:
         enginePending?.environmentId === environment?.id &&
         enginePending?.driverKind === engine.driverKind
@@ -861,9 +858,7 @@ export function useAiAccounts(
             line: [given, row.line].filter(Boolean).join(" · ") || null,
             menu: [
               ...actions.menu.flatMap(offered),
-              ...(profile.refused === undefined &&
-              host.getSnapshot().messageExecutionAvailable &&
-              actions.menu.some(({ id }) => id === "rename")
+              ...(profile.refused === undefined && actions.menu.some(({ id }) => id === "rename")
                 ? [{ id: "extra-models" as const, label: "Other model IDs" }]
                 : []),
               ...(environment &&

@@ -180,10 +180,6 @@ function testPort(options: {
           if (property === "getSnapshot") {
             return () => ({
               ...target.getSnapshot(),
-              integrationAppFinishAvailable:
-                typeof options.verification === "object" &&
-                "capabilities" in options.verification &&
-                options.verification.capabilities.includes("integration-app-finish-v1"),
               ...(refused ? { session: "authentication-required" as const } : {}),
             });
           }
@@ -1903,6 +1899,7 @@ describe("MobileClient Account directory state", () => {
     const unavailable = [
       {
         deploymentId: DeploymentIdSchema.parse(serverId),
+        computer: "Mac mini",
         name: "Unavailable Host",
         reason: "host-unavailable" as const,
         kind: "computer" as const,
@@ -1940,6 +1937,7 @@ describe("MobileClient Account directory state", () => {
       readonly syncedDeploymentIds: readonly never[];
       readonly unavailable: readonly {
         readonly deploymentId: ReturnType<typeof DeploymentIdSchema.parse>;
+        readonly computer: string;
         readonly name: string;
         readonly reason: "host-unavailable";
         readonly kind: "computer";
@@ -1965,7 +1963,8 @@ describe("MobileClient Account directory state", () => {
       unavailable: [
         {
           deploymentId: DeploymentIdSchema.parse(serverId),
-          name: "Prior Account Host",
+          computer: "Prior Account Host",
+          name: "Its first computer",
           reason: "host-unavailable",
           kind: "computer",
         },
@@ -2981,6 +2980,80 @@ describe("MobileClient sign-in", () => {
     expect(port.attached).toEqual([]);
     client.dispose();
   });
+
+  it.each([true, false])(
+    "checks a changed Connect identity against the Account before signing in (move confirmed: %s)",
+    async (confirmed) => {
+      const original = testDeploymentConnection({
+        deploymentId: serverId,
+        route: { kind: "connect" },
+        source: { kind: "account", issuer: accountOrigin, subject: accountSubject },
+      });
+      const moved = testDeploymentConnection({
+        deploymentId: serverId,
+        route: { kind: "connect" },
+        source: original.source,
+        authorityKeys: testHostAuthorityKeys(),
+      });
+      const port = testPort({ held: false, realCredentials: true });
+      const { client, opened } = open(
+        (options) => ({
+          ...port.factory(options),
+          verifyEpoch: async (_resolved, connection) =>
+            connection.authority.publicKey.spki === moved.authority.publicKey.spki
+              ? { status: "compatible", capabilities: [] }
+              : "identity-mismatch",
+        }),
+        undefined,
+        {
+          accountOrigin,
+          fetch: accountFetch(),
+          iphoneApps: {
+            enrolledDeploymentId: () => serverId,
+            stop: () => null,
+            tellHost: async () => "unconfirmed",
+            sessionBound: () => false,
+            onRemoved: () => () => {},
+          },
+        },
+      );
+      const establish = vi
+        .spyOn(client.sessionExchange, "establish")
+        .mockResolvedValue(sessionExchangeResponse());
+      const directory = vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
+        ownedDeploymentIds: [],
+        mainComputers: [],
+        syncedDeploymentIds: [],
+        unavailable: [],
+        destination: { kind: "where" },
+      });
+      try {
+        await client.initialize();
+        await signInTestAccount(client, opened);
+        await settle();
+        await client.catalog.upsert(asInput(original));
+        directory.mockImplementation(async () => {
+          await client.catalog.upsert(asInput(confirmed ? moved : original));
+          return {
+            ownedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
+            mainComputers: [],
+            syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
+            unavailable: [],
+            destination: { kind: "where" },
+          };
+        });
+        await client.signIn(serverId);
+        await vi.waitFor(() =>
+          expect(client.getSnapshot().selection.row?.status).toBe(
+            confirmed ? "connected" : "unverified",
+          ),
+        );
+        expect(establish).toHaveBeenCalledTimes(confirmed ? 1 : 0);
+      } finally {
+        client.dispose();
+      }
+    },
+  );
 
   it("does not open Host OAuth when opening discovers an identity mismatch", async () => {
     const port = testPort({ held: false, verification: "identity-mismatch" });
@@ -4849,7 +4922,8 @@ describe("pending computer destination", () => {
             ? [
                 {
                   deploymentId: DeploymentIdSchema.parse(serverId),
-                  name: "Mac",
+                  computer: "Mac",
+                  name: "Its first computer",
                   reason: "host-unavailable",
                   kind: "computer",
                 },
@@ -5939,12 +6013,26 @@ it("marks row.signedOut only after a real sign-out or Host refusal, not on first
   }
 });
 
+/** A Home that has not said which computers it has, until `read`. */
+function devicesUnread(host: MockHostClient, read = () => false): void {
+  const said = host.getSnapshot.bind(host);
+  let last = said();
+  let unread = { ...last, machines: [] };
+  vi.spyOn(host, "getSnapshot").mockImplementation(() => {
+    const now = said();
+    if (read()) return now;
+    if (now !== last) [last, unread] = [now, { ...now, machines: [] }];
+    return unread;
+  });
+}
+
 it("does not re-apply stale mainComputerAsleep after wake and a network drop until a newer directory read completes", async () => {
   let connectAttempt = 0;
   const firstLeaseClosed = Promise.withResolvers<never>();
   const port = testPort({
     held: true,
     configureClient: (host) => {
+      devicesUnread(host);
       host.openConnection = async () => {
         connectAttempt += 1;
         if (connectAttempt === 1) {
@@ -5968,7 +6056,7 @@ it("does not re-apply stale mainComputerAsleep after wake and a network drop unt
       asInput({
         ...testDeploymentConnection({
           kind: "personal",
-          name: "Studio Mac",
+          name: "Its first computer",
           source: { kind: "account", issuer: accountOrigin, subject: accountSubject },
         }),
         ...(directoryReportsAsleep ? { mainComputerAsleep: true } : {}),
@@ -5979,7 +6067,16 @@ it("does not re-apply stale mainComputerAsleep after wake and a network drop unt
       mainComputers: [],
       syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
       unavailable: [],
-      destination: { kind: "where" },
+      destination: {
+        kind: "open",
+        opensteer: {
+          cantOpen: null,
+          computer: "Studio Mac",
+          deploymentId: DeploymentIdSchema.parse(serverId),
+          kind: "computer",
+          name: "Its first computer",
+        },
+      },
     };
   });
   try {
@@ -6015,6 +6112,89 @@ it("does not re-apply stale mainComputerAsleep after wake and a network drop unt
     );
   } finally {
     vi.useRealTimers();
+    client.dispose();
+  }
+});
+
+it("names an open connection as the account's list says, until its Home says so, and again after a switch", async () => {
+  let read = false;
+  const port = testPort({
+    held: true,
+    configureClient: (host) => devicesUnread(host, () => read),
+  });
+  const { client, opened } = open(port.factory, undefined, {
+    accountOrigin,
+    fetch: accountFetch(),
+  });
+  let computer: string | null = null;
+  let authorityKeys: ReturnType<typeof testHostAuthorityKeys> | undefined;
+  vi.spyOn(client.accountDirectory, "sync").mockImplementation(async () => {
+    await client.catalog.upsert(
+      asInput({
+        ...testDeploymentConnection({
+          ...(authorityKeys ? { authorityKeys } : {}),
+          kind: "personal",
+          name: "Its first computer",
+          source: { kind: "account", issuer: accountOrigin, subject: accountSubject },
+        }),
+      }),
+    );
+    return {
+      ownedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
+      mainComputers: [],
+      syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
+      unavailable: [],
+      destination: computer
+        ? {
+            kind: "open",
+            opensteer: {
+              cantOpen: null,
+              computer,
+              deploymentId: DeploymentIdSchema.parse(serverId),
+              kind: "computer",
+              name: "Its first computer",
+            },
+          }
+        : { kind: "where" },
+    };
+  });
+  try {
+    await client.initialize();
+    await signInTestAccount(client, opened);
+    await vi.waitFor(() => expect(client.getSnapshot().selection.session).not.toBeNull());
+    const { connection } = client.getSnapshot().selection.session!;
+    expect(connection.getSnapshot().name).toBeNull();
+
+    computer = "Studio Mac";
+    await client.refreshDirectory();
+    await vi.waitFor(() => expect(connection.getSnapshot().name).toBe("Studio Mac"));
+
+    // The list says nothing for a moment: the name that is known stays.
+    computer = null;
+    await client.refreshDirectory();
+    await settle();
+    expect(connection.getSnapshot().name).toBe("Studio Mac");
+
+    // Its Home's own word counts more than the list's, also while the Home says nothing.
+    read = true;
+    computer = "Studio Mac";
+    await client.refreshDirectory();
+    await vi.waitFor(() => expect(connection.getSnapshot().name).toBe("Mac mini"));
+    read = false;
+    await client.refreshDirectory();
+    await settle();
+    expect(connection.getSnapshot().name).toBe("Mac mini");
+
+    // Opensteer runs on another computer now, which has not said its name.
+    authorityKeys = testHostAuthorityKeys();
+    computer = "MacBook Pro";
+    await client.refreshDirectory();
+    await vi.waitFor(() =>
+      expect(client.getSnapshot().selection.session?.connection.getSnapshot().name).toBe(
+        "MacBook Pro",
+      ),
+    );
+  } finally {
     client.dispose();
   }
 });
@@ -6425,6 +6605,88 @@ describe("mobile offline attachment", () => {
         ([command]) => command.type === "thread.sendMessage" && command.idempotencyKey,
       ),
     ).toEqual(["queued", "offline", reply]);
+  });
+
+  it("shows what waited before the Opensteer moved, and sends it only when asked", async () => {
+    const { client, selection, verifyEpoch, threadId, deploymentId, files } = await fixture();
+    await client.waitForInitialShell();
+    const { viewerId } = selection().hostClient!.connection.getSnapshot().scope!;
+    const folder = "/private/message-outbox";
+    await files.ensureDirectory(folder);
+    const write = async (viewer: string, id: string) => {
+      const key = JSON.stringify([
+        JSON.stringify(["the Home before the move", "its key"]),
+        deploymentId,
+        viewer,
+        "login",
+        null,
+      ]);
+      const path = `${folder}/message-outbox-v1-${messageStorageFingerprint(key)}.json`;
+      const entry = {
+        command: message(threadId, id),
+        localId: id,
+        createdAt: new Date().toISOString(),
+        order: 1,
+        attempted: true,
+        uncertain: true,
+        phase: "waiting",
+      };
+      await files.writeFileAtomic(
+        path,
+        JSON.stringify({ version: 1, scope: key, entries: [entry] }),
+      );
+      return path;
+    };
+    const mine = await write(viewerId, "mine");
+    const theirs = await write("someone else", "theirs");
+    await client.retrySelection();
+    await vi.waitFor(() => expect(selection().hostClient).not.toBeNull());
+    const host = selection().hostClient!;
+    const outbox = hostMessageOutbox(host)!;
+    const dispatch = vi.spyOn(host, "dispatch");
+    verifyEpoch.mockResolvedValue({ status: "compatible", capabilities: [] });
+    host.connection.retry();
+    await vi.waitFor(() => expect(host.connection.getSnapshot().phase).toBe("ready"));
+    await vi.waitFor(() =>
+      expect(outbox.getSnapshot().messages).toMatchObject([
+        { localId: "mine", phase: "rejected", rejection: { code: "unconfirmed" } },
+      ]),
+    );
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(await files.readFile(mine, 1024 * 1024)).toBeNull();
+    expect(await files.readFile(theirs, 1024 * 1024)).not.toBeNull();
+    await outbox.retry("mine");
+    await vi.waitFor(() => expect(outbox.getSnapshot().messages).toEqual([]));
+    expect(dispatch).toHaveBeenCalledOnce();
+  });
+
+  it("lets go of a start's files where the draft it was written in keeps them", async () => {
+    const { client, deploymentId, forgetMessageFiles, selection } = await fixture();
+    await client.waitForInitialShell();
+    const host = selection().hostClient!;
+    const outbox = hostMessageOutbox(host)!;
+    const { viewerId: userId } = host.connection.getSnapshot().scope!;
+    for (const chat of [false, true]) {
+      const id = `start-${chat}`;
+      await outbox.enqueue(
+        {
+          type: "thread.start",
+          environmentId: createId("environment"),
+          content: [{ type: "text", text: "Hello" }],
+          ...(chat ? { chat } : {}),
+          idempotencyKey: id,
+        },
+        { localAttachmentUris: [`file:///${id}.draft`] },
+      );
+      await outbox.discard(id);
+    }
+    expect(forgetMessageFiles.mock.calls).toEqual([
+      [{ deploymentId, draftId: "home", kind: "new-task", userId }, ["file:///start-false.draft"]],
+      [
+        { deploymentId, draftId: "manager", kind: "new-task", userId },
+        ["file:///start-true.draft"],
+      ],
+    ]);
   });
 
   it.each(["connection", "sidebar", "open"] as const)(

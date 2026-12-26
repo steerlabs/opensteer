@@ -5,6 +5,8 @@
  * Browser and display streams share the same viewer-link congestion policy.
  */
 
+/** Browser RATE reserved for viewerless linger. Keep capture current for an immediate IDR. */
+export const MEDIA_BROWSER_WARM_FPS = 1;
 export const MEDIA_MIN_BITRATE_BPS = 150_000;
 export const MEDIA_MAX_BITRATE_BPS = 20_000_000;
 export const MEDIA_INITIAL_BITRATE_BPS = 2_500_000;
@@ -480,19 +482,35 @@ export class MediaLinkEstimator {
     }
   }
 
+  /** Earliest blind cut for this backlog, including the post-ACK drain and cut holds. */
+  nextStallAt(baseRtt: number, oldestSentAtMs: number): number {
+    const cap = this.capBps ?? this.#limits.maximumBitrateBps;
+    if (cap <= MEDIA_MIN_BITRATE_BPS) return Infinity;
+    return Math.max(
+      this.#stallConfirmationAt(baseRtt, oldestSentAtMs),
+      this.#decidedAtMs +
+        (MEDIA_MIN_BITRATE_BPS >= cap * 0.95
+          ? Math.max(1_000, 4 * baseRtt)
+          : Math.max(500, baseRtt)),
+    );
+  }
+
+  // A measured cut waits for pre-cut traffic to drain while ACKs still arrive.
+  #stallConfirmationAt(baseRtt: number, oldestSentAtMs: number): number {
+    return Math.max(
+      oldestSentAtMs + baseRtt + Math.max(400, 2 * baseRtt),
+      oldestSentAtMs <= this.#sampleCutAtMs
+        ? (this.#lastAckMs ?? this.#sampleCutAtMs) + Math.max(2_000, 4 * baseRtt)
+        : -Infinity,
+    );
+  }
+
   stalled(nowMs: number, oldestSentAtMs: number): void {
     const baseRtt = this.baseRttMs(nowMs);
     const queue = nowMs - oldestSentAtMs - baseRtt;
     if (queue <= QUEUED_MS) return;
     this.#clearSinceMs = null;
-    if (queue < Math.max(400, 2 * baseRtt)) return;
-    // Pre-cut backlog draining after a measured cut should not trigger extra blind cuts
-    // while ACKs are still arriving.
-    if (
-      oldestSentAtMs <= this.#sampleCutAtMs &&
-      nowMs - (this.#lastAckMs ?? this.#sampleCutAtMs) < Math.max(2_000, 4 * baseRtt)
-    )
-      return;
+    if (nowMs < this.#stallConfirmationAt(baseRtt, oldestSentAtMs)) return;
     if (!this.#queue?.confirmed) {
       this.#queue = { ...observeQueue(this.#queue, nowMs, queue), confirmed: true };
     }

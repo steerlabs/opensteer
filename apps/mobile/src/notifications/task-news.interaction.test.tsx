@@ -2,7 +2,7 @@
 
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import type { NotificationView } from "@opensteer/core";
+import { createId, type NotificationView } from "@opensteer/core";
 import { agentRequestQuestion, taskList } from "@opensteer/client/host";
 import { MockHostClient, mockAgentWorkAgents, mockConnectedAgents } from "@opensteer/client/mock";
 import { afterEach, expect, it, vi } from "vitest";
@@ -94,7 +94,7 @@ async function open() {
           deepLink: `com.opensteer.mobile:/deployments/${deploymentId}/threads/${row.threadId}?requestId=${ask.id}`,
         },
       }),
-    tell: () =>
+    tell: (extra: Partial<NotificationView> = {}) =>
       act(async () => {
         for (const listener of listeners)
           listener({
@@ -107,6 +107,7 @@ async function open() {
             requestId: ask.id,
             runId: null,
             threadId: row.threadId,
+            ...extra,
           } as NotificationView);
       }),
   };
@@ -129,6 +130,26 @@ it("says another task's question itself while the phone is in hand, never the sy
   act(() => root?.unmount());
   root = undefined;
   expect(scene.alert()).toBe(true);
+});
+
+it("keeps one completion on the phone without dropping a question, failure or message", async () => {
+  const { tell } = await open();
+  const alreadyShown = new Set(state.shown.keys());
+  for (let i = 0; i < 40; i++)
+    await tell({
+      kind: "reply-published",
+      threadId: createId("thread"),
+      runId: createId("run"),
+      requestId: null,
+    });
+  await tell();
+  await tell({ kind: "run-failed", threadId: createId("thread"), requestId: null });
+  await tell({ kind: "reply-published", threadId: createId("thread"), requestId: null });
+  expect(
+    [...state.shown]
+      .filter(([key]) => !alreadyShown.has(key))
+      .map(([, item]) => (item as PopUp).title),
+  ).toEqual(["Finished", "Input needed", "Couldn’t finish", "New message"]);
 });
 
 it("says nothing of the task on screen", async () => {

@@ -16,14 +16,7 @@ import { phoneOffersCloudComputer } from "../computers/cloud-computer-offer.js";
 import { space } from "../theme.js";
 import { useScreenAction } from "../ui/client-feedback.js";
 import { useMobileClient } from "../ui/mobile-client-context.js";
-import {
-  AppText,
-  ChoiceRow,
-  Notice,
-  PrimaryButton,
-  RowGroup,
-  SectionLabel,
-} from "../ui/primitives.js";
+import { AppText, ChoiceRow, PrimaryButton, RowGroup, SectionLabel } from "../ui/primitives.js";
 
 /**
  * Change main computer on the phone: where Opensteer can live, what moving it does, and Move
@@ -122,14 +115,6 @@ export function ChangeMainComputer(props: {
       ) : null}
     </View>
   );
-}
-
-/** Above the phone's composer while Opensteer moves or is paused. */
-export function MainComputerHoldNotice(props: {
-  readonly title: string;
-  readonly detail: string;
-}): ReactNode {
-  return <Notice detail={props.detail} title={props.title} tone="neutral" />;
 }
 
 const styles = StyleSheet.create({

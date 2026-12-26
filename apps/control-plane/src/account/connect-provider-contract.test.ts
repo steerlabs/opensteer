@@ -113,14 +113,11 @@ describe.each(providers)("the Connect provider contract: $name", ({ create }) =>
       hostname,
       localOrigin,
     });
-    await provider.delete({ deploymentId, expected: stored, hostname });
+    await provider.delete({ deploymentId, hostname });
     await expect(provider.readConnectorToken(stored)).rejects.toThrow(
       connectResourceNotFoundMessage,
     );
-    // Deleting again, or with nothing stored, finds nothing to delete and is not a failure.
-    await expect(provider.delete({ deploymentId, expected: stored, hostname })).resolves.toBe(
-      undefined,
-    );
+    // Deleting again finds nothing to delete and is not a failure.
     await expect(provider.delete({ deploymentId, hostname })).resolves.toBe(undefined);
     // A fresh ensure makes a new tunnel.
     const again = await provider.ensure({ deploymentId, hostname, localOrigin });

@@ -1512,6 +1512,76 @@ it("awaits async upstream token providers for browser-only renewals (Z6 / Findin
   }
 });
 
+it("ends clients that wait for a token at once, and counts them", async () => {
+  const hostTransport = createHostTransport({
+    ...developmentTransport,
+    hostOrigin: new URL("http://127.0.0.1:9"),
+  });
+  const toHost = vi.spyOn(hostTransport, "webSocket");
+  const renewal = Promise.withResolvers<string>();
+  const relay = new BrowserCdpRelay({ mode: "watch", token: () => renewal.promise, hostTransport });
+  const url = await relay.start();
+  const join = async () => {
+    const client = new WebSocket(url);
+    await once(client, "open");
+    return client;
+  };
+  const waiting = await Promise.all(Array.from({ length: 16 }, join));
+  expect(await rejectedUpgradeStatus(url)).toBe(503);
+  // One that leaves by itself makes room, though its token never came.
+  const left = waiting.pop()!;
+  const leaving = closeOf(left);
+  left.close(1000, "Done");
+  expect(await leaving).toMatchObject({ code: 1000 });
+  waiting.push(await join());
+
+  const ended = waiting.map(closeOf);
+  relay.suspend();
+  for (const end of await Promise.all(ended))
+    expect(end).toEqual({ code: 1001, reason: "Run ended" });
+  relay.resume();
+  const last = closeOf(await join());
+  const closed = relay.close();
+  renewal.resolve("too-late");
+  await closed;
+  expect(await last).toEqual({ code: 1001, reason: "Run ended" });
+  expect(toHost).not.toHaveBeenCalled();
+});
+
+it("keeps what a client sends while its token is still being renewed", async () => {
+  const upstream = await fakeCdpServer(() => ({}));
+  const asked = Promise.withResolvers<void>();
+  const renewed = Promise.withResolvers<string>();
+  const relay = new BrowserCdpRelay({
+    mode: "watch",
+    token: () => {
+      asked.resolve();
+      return renewed.promise;
+    },
+    hostTransport: createHostTransport({
+      ...developmentTransport,
+      hostOrigin: new URL(new URL(upstream.url).origin),
+    }),
+  });
+  try {
+    const url = await relay.start();
+    const client = new WebSocket(url);
+    await once(client, "open");
+    await asked.promise;
+    await new Promise<void>((resolve) =>
+      client.send(JSON.stringify({ id: 1, method: "Runtime.enable" }), () => resolve()),
+    );
+    // Answered after the relay had its chance to read that command.
+    await fetch(url.replace(/^ws/u, "http"));
+    renewed.resolve("renewed-browser-token");
+    const [reply] = (await once(client, "message")) as [Buffer];
+    expect(JSON.parse(reply.toString())).toEqual({ id: 1, result: {} });
+    client.close();
+  } finally {
+    await relay.close();
+  }
+});
+
 it("answers every one of many tool calls a script starts at once, and frees those still waiting on Stop", async () => {
   let open = 0;
   let most = 0;

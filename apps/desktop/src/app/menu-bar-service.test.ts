@@ -181,6 +181,7 @@ function service(
     selected?: string;
     local?: Local;
     phase?: MenuBarInput["stop"]["phase"];
+    keepAwake?: (on: boolean) => void;
   } = {},
 ) {
   const local: Local = input.local ?? { apps: [], tabs: [] };
@@ -192,6 +193,7 @@ function service(
     local: () => local,
     stop: () => ({ phase: input.phase ?? "running", stoppedAt: null, problem: null }),
     openAtLogin: async () => ({ on: true, available: true }),
+    onPowerStateObserved: (state) => input.keepAwake?.(state.keepAwakeWhilePluggedIn),
     log: vi.fn(),
   });
 }
@@ -434,6 +436,90 @@ describe("menu bar service", () => {
     const status = await menu.status();
     expect(status.thisMac?.machineId).toBe(runnerId);
     expect(status.rightNow.length).toBeGreaterThan(0);
+  });
+
+  it("stays awake while any Home wants it to, whichever one is shown or answers", async () => {
+    const wishes: Record<string, boolean | "silent" | "without this Mac"> = {
+      dep_office: "silent",
+      dep_lab: "silent",
+    };
+    const { host } = fakeHost();
+    const asked: string[] = [];
+    const wanting = (row: MachineSummary, wish: boolean) => ({
+      ...row,
+      access: {
+        ...row.access!,
+        policy: { ...row.access!.policy, keepAwakeWhilePluggedIn: wish },
+      },
+    });
+    // An iPhone whose screen this Mac drives has a wish of its own, and never this Mac's.
+    const driven = {
+      ...wanting(machine(createId("runner"), 1), true),
+      drivers: [{ role: "screen", runnerId }],
+    };
+    const hostFor = (deploymentId: string): HomeHost => ({
+      ...host,
+      "machines.list": vi.fn(async () => {
+        asked.push(deploymentId);
+        const wish = wishes[deploymentId];
+        if (wish === "silent") throw new Error("Host unreachable");
+        return {
+          ok: true as const,
+          data: {
+            machines: [
+              driven,
+              ...(typeof wish === "boolean" ? [wanting(machine(runnerId, 1), wish)] : []),
+            ],
+          },
+        };
+      }) as unknown as HomeHost["machines.list"],
+    });
+    const lab = { ...office(), deploymentId: "dep_lab", name: "Lab" };
+    const devices: MenuBarDeviceHome[] = [office(), lab];
+    const observed: boolean[] = [];
+    const menu = service(hostFor, {
+      hosted: null,
+      devices,
+      selected: "dep_lab",
+      keepAwake: (on) => observed.push(on),
+    });
+    const says = async () => {
+      observed.length = 0;
+      await menu.refresh();
+      return observed;
+    };
+    expect(await says()).toEqual([]);
+    // A Home that has not said anything yet, perhaps gone for good, holds up nobody's change.
+    wishes.dep_lab = false;
+    expect(await says()).toEqual([false]);
+    wishes.dep_office = true;
+    expect(await says()).toEqual([true]);
+    wishes.dep_office = "silent";
+    expect(await says()).toEqual([true]);
+    // One that answers without this Mac wants nothing of it any more.
+    wishes.dep_office = "without this Mac";
+    expect(await says()).toEqual([false]);
+    // Nor has one a say that was signed out, and it is not asked for this alone.
+    wishes.dep_office = true;
+    expect(await says()).toEqual([true]);
+    devices[0] = { ...office(), signedOut: true };
+    asked.length = 0;
+    expect(await says()).toEqual([false]);
+    expect(asked).toEqual(["dep_lab"]);
+    // Nor has one that was left, though the Home that remains never said anything.
+    wishes.dep_lab = "silent";
+    devices.splice(0, 2, { ...lab, deploymentId: "dep_new" }, lab);
+    wishes.dep_new = true;
+    expect(await says()).toEqual([true]);
+    devices.splice(0, 2, { ...lab, deploymentId: "dep_quiet" });
+    wishes.dep_quiet = "silent";
+    expect(await says()).toEqual([false]);
+    devices.splice(0, 1, lab);
+    // After the last Home this Mac may sleep.
+    wishes.dep_lab = true;
+    expect(await says()).toEqual([true]);
+    devices.length = 0;
+    expect(await says()).toEqual([false]);
   });
 
   it("keeps shown Home switches populated when personal.shell.get fails while machines.list succeeds", async () => {

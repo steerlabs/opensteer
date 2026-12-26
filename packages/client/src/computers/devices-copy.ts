@@ -30,6 +30,9 @@ export const devicesCopy = {
     "Get the Opensteer app on the phone and sign in with the same Opensteer account.",
   "add.phone.scan": "Scan this with your phone’s camera to get Opensteer and sign in.",
   "add.phone.address": "Or open this address on your phone:",
+  "add.phone.scanOrOpen":
+    "Scan this with your phone’s camera, or open phone setup if you’re on the phone now.",
+  "add.phone.open": "Open phone setup",
   "add.phone.waiting": "Waiting for your phone to sign in…",
   "add.phone.cable": "Set up screen control by cable",
   "add.phone.cableDetail":

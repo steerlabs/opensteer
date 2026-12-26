@@ -499,11 +499,9 @@ internal class PhoneBrowserRuntime(
     pool.applyFence(fullSuspend = pending.fullSuspend) { tab ->
       cdp.retire(tab); input.retire(tab)
     }
-    if (pending.fullSuspend || !foreground) {
-      pool.foreground(false)
-    } else if (foreground) {
-      pool.foreground(true); downloads.foreground(true)
-    }
+    val active = pending.epoch == gate.epoch && pending.resume(foreground && lifecycle.current().phase == PhoneLifecyclePhase.ACTIVE)
+    pool.foreground(active)
+    if (active) downloads.foreground(true)
   }
   fun stop() { foreground = false; media.close(); chrome.stop(); cdp.stop(); downloads.stop() }
   fun setForeground(input: ForegroundRecord): CompletableFuture<Unit> {

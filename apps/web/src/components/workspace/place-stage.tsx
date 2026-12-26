@@ -5,7 +5,9 @@ import {
   actingOccupants,
   tabAskStep,
   tabAsleepAfterAnswer,
+  tabOpenWaits,
   tabViewerStands,
+  tabViewerWaitsMs,
   type TabAsk,
 } from "@opensteer/client/host";
 import {
@@ -52,7 +54,7 @@ import { usePopUpToolbar } from "../pop-up.js";
 import { SidebarRestoreButton, useSidebarPutAway } from "../sidebar-chrome.js";
 import { ChatToggle } from "./chat-toggle.js";
 import { AppTab } from "./app-tab.js";
-import { useListedBrowserPresentations } from "./identity.js";
+import { ProfileChip } from "./profile-chip.js";
 import { OwnerView } from "./owner-view.js";
 import { StartPage } from "./start-page.js";
 import { TaskAppWatchPane } from "./task-app-watch.js";
@@ -228,7 +230,6 @@ function SelectedPlace({
 }) {
   const { drawer, nav, phone, selection, localMachine, work } = useWorkspace();
   const toolbarRef = usePopUpToolbar();
-  const presentations = useListedBrowserPresentations(hostClient);
   const pageVisible = usePageVisible();
   const { pathname, state: entryState } = useLocation();
   // Whose work the middle shows the place of: the task open, or the connected agent whose view is.
@@ -302,8 +303,8 @@ function SelectedPlace({
   const [retry, setRetry] = useState(0);
   // The person's Open of this tab: spent by its first activation, renewed by Try again or Reopen.
   // Only it may wake a phone; reactivating an expired view never does.
-  const open = useRef({ tabId: placeKey, wake: true, retries: 0 });
-  if (open.current.tabId !== placeKey) open.current = { tabId: placeKey, wake: true, retries: 0 };
+  const open = useRef({ tabId: placeKey, wake: true, waits: 0 });
+  if (open.current.tabId !== placeKey) open.current = { tabId: placeKey, wake: true, waits: 0 };
   const tabState = live?.tab.state;
   const kind = live?.kind;
   const reconnect = useOwnerViewReconnect(
@@ -366,7 +367,7 @@ function SelectedPlace({
         answeredState: TabAsk["answeredState"];
       } = { tabId: placeKey, done: Promise.resolve(), answeredState: null };
       const wake = open.current.wake;
-      if (wake) open.current.retries = 0;
+      if (wake) open.current.waits = 0;
       const activate = () =>
         workspaceBrowsers(hostClient)
           .forTab(placeKey)
@@ -401,7 +402,7 @@ function SelectedPlace({
           ended();
           return;
         }
-        open.current.retries = 0;
+        open.current.waits = 0;
         setActivation(null);
         setAsk({
           tabId: placeKey,
@@ -417,16 +418,25 @@ function SelectedPlace({
           ended();
           return;
         }
-        // The page is already open here. Retry only its Host binding, never the navigation.
-        const delay = [500, 1_000][open.current.retries];
-        if (
-          delay !== undefined &&
-          localOpening(hostClient, placeKey)?.sessionId &&
-          classifyClientFailure(error).retryable
-        ) {
-          ended();
-          open.current.retries += 1;
-          timer = setTimeout(() => setRetry((value) => value + 1), delay);
+        const waits = open.current.waits;
+        // A page already open here shows meanwhile: only its Host binding is asked for, twice,
+        // and then its notice offers to. Any other tab has nothing to show, so a refusal that will
+        // pass is waited out, waking nothing.
+        const here = Boolean(localOpening(hostClient, placeKey)?.sessionId);
+        const delay = here
+          ? classifyClientFailure(error).retryable
+            ? [500, 1_000][waits]
+            : undefined
+          : tabOpenWaits(error)
+            ? tabViewerWaitsMs[Math.min(waits, tabViewerWaitsMs.length - 1)]
+            : undefined;
+        if (delay !== undefined) {
+          if (here) ended();
+          open.current.waits += 1;
+          timer = setTimeout(() => {
+            timer = undefined;
+            setRetry((value) => value + 1);
+          }, delay);
           return;
         }
         setActivation({ tabId: placeKey, state: "failed", message: "This tab could not open." });
@@ -434,7 +444,10 @@ function SelectedPlace({
     );
     return () => {
       cancelled = true;
-      clearTimeout(timer);
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        ended();
+      }
     };
   }, [hostClient, needsActivation, placeKey, reconnect.getSnapshot, retry]);
   const activationError = opening?.failed
@@ -519,11 +532,7 @@ function SelectedPlace({
             browser={browser}
             client={hostClient}
             selected={browser === active}
-            tabId={
-              live?.kind === "page" && hosted === browser && browser === active
-                ? live.tab.tabId
-                : null
-            }
+            place={live?.kind === "page" && hosted === browser && browser === active ? live : null}
             leading={browser === active ? leading : null}
             trailing={
               browser === active ? (
@@ -553,6 +562,7 @@ function SelectedPlace({
       <section aria-label={place.title} data-place-key={placeKey} className="place place--page">
         <div className="browser-view" data-browser-tab={place.key}>
           <BrowserToolbar
+            place={place}
             activeTab={{ active: true, id: place.key, title: place.title, url }}
             leading={leading}
             trailing={trailing}
@@ -698,6 +708,7 @@ function SelectedPlace({
         <div className="browser-view">
           <div className="browser-toolbar surface-row" ref={toolbarRef}>
             {leading}
+            <ProfileChip disabled hostClient={hostClient} place={place} />
             <span className="launcher__spacer" />
             {trailing}
           </div>
@@ -753,7 +764,6 @@ function SelectedPlace({
           onLeavePage={leaveToComposer}
           reportFailure={reportFailure}
           place={place}
-          presentation={presentations.byTab.get(tabId) ?? null}
           sessionId={pageSession}
           tabId={tabId}
           trailing={trailing}

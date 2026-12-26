@@ -917,6 +917,39 @@ const reportDefect = (cause: Cause.Cause<unknown>) =>
       });
   });
 
+/**
+ * A defect after the hand-off, such as in PluginEngine's own code, does not establish what the
+ * app's code did either. A call that may write reports it as a failure that records the write, and
+ * the defect is still reported as one. Interruption is unchanged.
+ */
+export const defectMayHaveWritten =
+  <RE, RR>(
+    identity: Pick<ToolCallFailed, "app" | "version" | "tool">,
+    enteredApp: () => boolean,
+    read: Effect.Effect<boolean, RE, RR>,
+  ) =>
+  <A, E, R>(call: Effect.Effect<A, E, R>) =>
+    Effect.catchCause(call, (cause) =>
+      !enteredApp() || !Cause.hasDies(cause) || Cause.hasInterrupts(cause)
+        ? Effect.failCause(cause)
+        : Effect.flatMap(read, (read): Effect.Effect<never, E | ToolCallFailed> =>
+            read
+              ? Effect.failCause(cause)
+              : reportDefect(cause).pipe(
+                  Effect.andThen(observeFailure("runtime")),
+                  Effect.andThen(
+                    Effect.fail(
+                      new ToolCallFailed({
+                        ...identity,
+                        reason: "PluginEngine failed unexpectedly while handling this tool call.",
+                        mayHaveWritten: true,
+                      }),
+                    ),
+                  ),
+                ),
+          ),
+    );
+
 /** A listed tool without its schemas. */
 const summarizeTool = ({
   inputSchema: _input,
@@ -1848,30 +1881,7 @@ export const makeTools = (
                   Effect.fail(appCode.callFailure(read, enteredApp)(failure)),
                 ),
           ),
-          // A defect after the hand-off, such as in PluginEngine's own code, does not establish what
-          // the app's code did either. A call that may write reports it as a failure that records
-          // the write, and the defect is still reported as one. Interruption is unchanged.
-          Effect.catchCause((cause) =>
-            !enteredApp || !Cause.hasDies(cause) || Cause.hasInterrupts(cause)
-              ? Effect.failCause(cause)
-              : Effect.flatMap(read, (read) =>
-                  read
-                    ? Effect.failCause(cause)
-                    : reportDefect(cause).pipe(
-                        Effect.andThen(observeFailure("runtime")),
-                        Effect.andThen(
-                          Effect.fail(
-                            new ToolCallFailed({
-                              ...identity,
-                              reason:
-                                "PluginEngine failed unexpectedly while handling this tool call.",
-                              mayHaveWritten: true,
-                            }),
-                          ),
-                        ),
-                      ),
-                ),
-          ),
+          defectMayHaveWritten(identity, () => enteredApp, read),
           Effect.provideService(AppCodeEntered, appCode),
         );
       }).pipe(Effect.withSpan("sdk.tools.call")),
@@ -2033,6 +2043,11 @@ export const makeTools = (
                         : Effect.flatMap(read, (read) =>
                             Effect.fail(appCode.callFailure(read, enteredApp)(failure)),
                           ),
+                    ),
+                    defectMayHaveWritten(
+                      { app: saved.app, version: saved.version, tool: saved.tool },
+                      () => enteredApp,
+                      read,
                     ),
                     Effect.provideService(AppCodeEntered, appCode),
                   );

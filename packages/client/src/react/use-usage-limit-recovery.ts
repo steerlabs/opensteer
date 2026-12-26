@@ -1,5 +1,6 @@
+import { useScreenVisible } from "./screen-visible.js";
 import { createContext, useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { defaultUsageLimitRecoveryPolicy, type UsageLimitRecoveryPolicy } from "@opensteer/core";
+import type { UsageLimitRecoveryPolicy } from "@opensteer/core";
 import { clientIssue, presentClientIssue } from "../feedback/client-issue.js";
 import type { HostClient } from "../host/client.js";
 import type { TaskRow } from "../host/task-list.js";
@@ -20,9 +21,10 @@ import {
  * least once a minute, for a timer does not run down while a computer sleeps.
  */
 function useTimeAt(deadlineMs: number | null): number {
+  const visible = useScreenVisible(deadlineMs !== null);
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
-    if (deadlineMs === null || !Number.isFinite(deadlineMs)) return;
+    if (!visible || deadlineMs === null || !Number.isFinite(deadlineMs)) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const wait = () => {
       clearTimeout(timer);
@@ -30,17 +32,9 @@ function useTimeAt(deadlineMs: number | null): number {
       if (left > 0) timer = setTimeout(wait, Math.min(left, 60_000));
       else setNow((last) => (last < deadlineMs ? Date.now() : last));
     };
-    const visible = () => {
-      if (typeof document !== "undefined" && document.visibilityState === "visible") wait();
-    };
     wait();
-    if (typeof document !== "undefined") document.addEventListener("visibilitychange", visible);
-    return () => {
-      clearTimeout(timer);
-      if (typeof document !== "undefined")
-        document.removeEventListener("visibilitychange", visible);
-    };
-  }, [deadlineMs]);
+    return () => clearTimeout(timer);
+  }, [deadlineMs, visible]);
   return now;
 }
 
@@ -153,9 +147,9 @@ export function useUsageLimitSteps(input: {
   };
 }
 
+/** Null where the Home has no such setting: one from before it says nothing of it. */
 export function useUsageLimitRecoverySettings(client: HostClient | null) {
-  const readPolicy = () =>
-    client?.getSnapshot().personalSettings?.usageLimitRecovery ?? defaultUsageLimitRecoveryPolicy;
+  const readPolicy = () => client?.getSnapshot().personalSettings?.usageLimitRecovery ?? null;
   const policy = useSyncExternalStore(
     client?.subscribe ?? (() => () => {}),
     readPolicy,
@@ -163,6 +157,7 @@ export function useUsageLimitRecoverySettings(client: HostClient | null) {
   );
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  if (policy === null) return null;
   return {
     policy,
     pending,
@@ -181,4 +176,6 @@ export function useUsageLimitRecoverySettings(client: HostClient | null) {
     },
   };
 }
-export type UsageLimitRecoverySettings = ReturnType<typeof useUsageLimitRecoverySettings>;
+export type UsageLimitRecoverySettings = NonNullable<
+  ReturnType<typeof useUsageLimitRecoverySettings>
+>;

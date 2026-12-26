@@ -279,7 +279,7 @@ body.point-window {
   display: none;
 }
 
-.point-destinations .picker__glyph svg {
+.point-destinations .picker__glyph > svg {
   width: 13px;
   height: 13px;
 }
@@ -363,6 +363,12 @@ body.point-window {
 
 .point-destination > svg:first-child {
   color: var(--muted);
+}
+
+.point-destination .contact-avatar > svg {
+  width: 50%;
+  height: 50%;
+  color: inherit;
 }
 
 .point-destination.is-unavailable > svg:first-child {

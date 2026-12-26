@@ -31,7 +31,13 @@ function localUpdateAction(
   return { label: "Check for updates", mode: "check" };
 }
 
-export function DesktopUpdatesRow({ mainComputer = false }: { readonly mainComputer?: boolean }) {
+export function DesktopUpdatesRow({
+  mainComputer = false,
+  withCloud = false,
+}: {
+  readonly mainComputer?: boolean;
+  readonly withCloud?: boolean;
+}) {
   const updates = useDesktopUpdatesBridge();
   const activity = useDesktopUpdateActivity(updates);
   const command = useDesktopUpdateCommand(updates);
@@ -69,7 +75,9 @@ export function DesktopUpdatesRow({ mainComputer = false }: { readonly mainCompu
   return (
     <>
       <SettingsRow
-        title={`${appName} ${update.currentVersion}`}
+        title={
+          withCloud ? `This app · ${update.currentVersion}` : `${appName} ${update.currentVersion}`
+        }
         detail={activity.error ?? desktopUpdateMessage(update)}
         action={
           action ? (

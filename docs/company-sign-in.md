@@ -48,7 +48,8 @@ doesn't start on a database that has it.
    ```
 
 3. Delete the file. Have the IT team publish the TXT records, then run `check acme`.
-   Only a domain that says `proven` signs anybody in.
+   Only a domain that says `proven` signs anybody in. `changed` means that somebody else
+   checked or changed it at the same time: run it again.
 
 `list` shows every company with its records and how many accounts use it. `change <id>
 <file>` takes a new name, client secret or list of domains, and reads the provider's
@@ -70,7 +71,7 @@ follow each other closely, the next app has to wait a minute.
 
 `remove <id>` signs the company's people out everywhere and takes its sign-in off their
 accounts. Nobody of the company gets in from its first moment on. If it breaks off, run it
-again: it goes on with whoever is left.
+again: it goes on with whoever is left. Until it is done, `change` refuses the company.
 
 The accounts stay, as ordinary accounts, and Google and Apple open an ordinary account for
 whoever has its email. That is how its people get back in. It also means that somebody who
@@ -95,11 +96,14 @@ was removed and added again.
 
 - It works only for an account that already signs in with this company, or that did with
   a removed one which had proven the same domain.
-- Everybody is signed out of the account at once. Whoever signs in with that email next
-  gets it with everything in it, so allow it only for the same person.
+- Everybody is signed out of the account at once, and the company sign-in that opened it so
+  far no longer does. Whoever signs in with that email next gets it with everything in it,
+  so allow it only for the same person.
 - `otherSignIns` in the answer names the Apple or Google sign-ins that still open the
   account.
 - `list` shows it, and the service logs `account.company.allowance_used` when it is used.
+- If the answer got lost, look at `list` before you run it again. Each run starts over: it
+  signs the person out once more, also when they have just signed in with the first one.
 
 ## What the provider must send
 

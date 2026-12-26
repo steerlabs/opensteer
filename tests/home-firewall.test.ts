@@ -121,6 +121,38 @@ esac
   expect(maintain).not.toMatch(/compose ps|host_pid\)\s*\|\|/u);
 });
 
+it("asks the Host whether it moved in its own network namespace, for ten seconds and without Docker", () => {
+  const directory = mkdtempSync(join(work, "home-"));
+  writeFileSync(join(directory, "config.env"), "");
+  const calls = join(directory, "calls");
+  const stand = (name: string, script: string) =>
+    writeFileSync(join(work, name), `#!/usr/bin/env bash\n${script}\n`, { mode: 0o755 });
+  stand("docker", `echo "docker $*" >> "${calls}"; exit 1`);
+  // The limit is recorded and shortened: the program it runs is the real one's.
+  stand("timeout", `echo "limit $1" >> "${calls}"; shift; exec perl -e 'alarm 1; exec @ARGV' "$@"`);
+  const answers = (script: string) =>
+    stand("nsenter", `echo "$1 $2 $3 $4" >> "${calls}"\n${script}`);
+  const moved = () => inHome(directory, "host_is_superseded 12").status === 0;
+  const answer = (body: string) => `printf 'HTTP/1.1 200 OK\\r\\n\\r\\n${body}'`;
+
+  answers(answer('{"ok":true,"superseded":true}'));
+  expect(moved()).toBe(true);
+  expect(readFileSync(calls, "utf8")).toBe("limit 10\n-t 12 -n bash\n");
+  // Not moved: the Host says nothing of it, refuses the connection, or never answers.
+  for (const script of [answer('{"ok":true}'), "exit 1", "exec sleep 30"]) {
+    answers(script);
+    expect(moved(), script).toBe(false);
+  }
+  expect(readFileSync(calls, "utf8")).not.toContain("docker");
+  // A maintenance pass names the PID it read from its one look at the pod, and believes a yes, which
+  // stops the Home for good, only once Docker's own container says it too.
+  const command = readFileSync(join(home, "opensteer-home"), "utf8");
+  const maintain = command.slice(command.indexOf("  maintain)"), command.indexOf("  stop)"));
+  expect(maintain).toContain(
+    'if [[ -n $pid ]] && host_is_superseded "$pid" && host_is_superseded; then',
+  );
+});
+
 it("reuses a saved boot answer only when it still holds what a managed Home needs", () => {
   const directory = mkdtempSync(join(work, "home-"));
   const usable = (answer: object | string) => {

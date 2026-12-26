@@ -197,7 +197,35 @@ describe("where agents reach this Deployment", () => {
     expect(remoteRepairRunning(null)).toBe(false);
   });
 
-  it("gives a networked Host's own origin without reading Remote access", () => {
+  it("gives agents only a Cloud Computer’s live Connect address, even in the desktop app", () => {
+    const identity = {
+      exposure: "networked",
+      homeKind: "cloud-computer",
+      publicOrigin: "https://identity.example",
+    } as const;
+    const reach = (status: ReturnType<typeof remote>["status"] | null) =>
+      externalAgentsReach({ identity, remote: { status, error: null }, local: true, now });
+    expect(reach(null)).toEqual({ kind: "loading" });
+    const route = "https://main.connect.example";
+    for (const unavailable of [
+      remote("off", null),
+      remote("connect", route, null),
+      remote("connect", route, { state: "down", since: ago(600_000) }),
+    ]) {
+      const waiting = reach(unavailable.status);
+      expect(waiting).toMatchObject({ kind: "connecting", stalled: false, thisComputer: null });
+      expect(reachStallsAt(waiting)).toBeNull();
+    }
+    expect(reach(remote("connect", route, { state: "live", since: ago(1_000) }).status)).toEqual({
+      kind: "ready",
+      personal: true,
+      reach: "internet",
+      url: route + "/mcp",
+      thisComputer: null,
+    });
+  });
+
+  it("gives a self-hosted server's own origin without reading Remote access", () => {
     expect(
       externalAgentsReach({
         identity: { exposure: "networked", publicOrigin: "https://steer.example" },

@@ -39,7 +39,7 @@ describe("NativeFsHelper", () => {
 
     expect(result).toMatchObject({
       binaryIdentity: "opensteer-native-fs",
-      binaryVersion: "1.7.0",
+      binaryVersion: "1.8.0",
       containment:
         process.platform === "linux"
           ? "linux-openat2"
@@ -229,7 +229,7 @@ describe("NativeFsHelper", () => {
       const malformed = await executable(
         root,
         "malformed-base64",
-        `process.stdin.resume(); process.stdin.on('end', () => process.stdout.write(JSON.stringify({binaryIdentity:'opensteer-native-fs',binaryVersion:'1.7.0',containment:${JSON.stringify(
+        `process.stdin.resume(); process.stdin.on('end', () => process.stdout.write(JSON.stringify({binaryIdentity:'opensteer-native-fs',binaryVersion:'1.8.0',containment:${JSON.stringify(
           process.platform === "linux" ? "linux-openat2" : "posix-openat-nofollow",
         )},ok:true,platform:${JSON.stringify(process.platform)},result:{contentBase64:'YQ',path:'a.txt',size:1}})));`,
       );
@@ -252,11 +252,11 @@ describe("NativeFsHelper", () => {
         "streaming",
         `const fs=require('node:fs'); process.stdin.resume(); process.stdin.on('end',()=>{fs.writeFileSync(${JSON.stringify(
           pidFile,
-        )},String(process.pid)); const header={binaryIdentity:'opensteer-native-fs',binaryVersion:'1.7.0',containment:${JSON.stringify(
+        )},String(process.pid)); const header={binaryIdentity:'opensteer-native-fs',binaryVersion:'1.8.0',containment:${JSON.stringify(
           process.platform === "linux" ? "linux-openat2" : "posix-openat-nofollow",
         )},ok:true,platform:${JSON.stringify(process.platform)},result:{length:1048576,metadata:{modifiedAt:null,mode:420,revision:'${"a".repeat(
           43,
-        )}',sizeBytes:1048576},offset:0}}; process.stdout.write(JSON.stringify(header)+'\\n'); process.stdout.write(Buffer.alloc(1024)); setInterval(()=>process.stdout.write(Buffer.alloc(1024)),10);});`,
+        )}',sizeBytes:1048576},offset:0,rootIdentity:{fileId:'1',kind:'posix',volumeId:'1'}}}; process.stdout.write(JSON.stringify(header)+'\\n'); process.stdout.write(Buffer.alloc(1024)); setInterval(()=>process.stdout.write(Buffer.alloc(1024)),10);});`,
       );
       const helper = new NativeFsHelper({ binary: streaming, rootPolicy: "managed-local" });
       const download = await helper.filesDownload(
@@ -273,6 +273,53 @@ describe("NativeFsHelper", () => {
       expect(pid).toBeGreaterThan(0);
       download.stream.destroy();
       await expect(waitForProcessExit(pid)).resolves.toBeUndefined();
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "refuses a Files answer that names a folder of another platform",
+    async () => {
+      const root = await temporaryDirectory("identity-platform");
+      const metadata = { modifiedAt: null, mode: 420, revision: "a".repeat(43), sizeBytes: 1 };
+      const result = {
+        list: { directoryRevision: "a".repeat(43), entries: [], hasMore: false, nextOffset: 0 },
+        read: { bytesRead: 1, contentBase64: "YQ==", eof: true, metadata, offset: 0 },
+        download: { length: 1, metadata, offset: 0 },
+      };
+      const rootIdentity = { fileId: "a".repeat(32), kind: "windows", volumeId: "1" };
+      const answering = async (name: keyof typeof result) =>
+        new NativeFsHelper({
+          binary: await executable(
+            root,
+            name,
+            `process.stdin.resume(); process.stdin.on('end', () => process.stdout.write(${JSON.stringify(
+              JSON.stringify({
+                binaryIdentity: "opensteer-native-fs",
+                binaryVersion: "1.8.0",
+                containment:
+                  process.platform === "linux" ? "linux-openat2" : "posix-openat-nofollow",
+                ok: true,
+                platform: process.platform,
+                result: { ...result[name], rootIdentity },
+              }) + "\n",
+            )} + ${JSON.stringify(name === "download" ? "a" : "")}));`,
+          ),
+          rootPolicy: "managed-local",
+        });
+      const { signal } = new AbortController();
+      const file = { root, offset: 0, pathSegmentsBase64: ["YQ"] };
+      const list = await answering("list");
+      await expect(list.filesList({ ...file, limit: 1 }, signal)).rejects.toThrow(
+        "another platform",
+      );
+      const read = await answering("read");
+      await expect(read.filesReadRange({ ...file, maxBytes: 1 }, signal)).rejects.toThrow(
+        "another platform",
+      );
+      const download = await answering("download");
+      await expect(download.filesDownload({ ...file, length: 0 }, signal)).rejects.toThrow(
+        "another platform",
+      );
     },
   );
 });

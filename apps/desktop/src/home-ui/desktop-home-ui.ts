@@ -25,6 +25,7 @@ import type { HomeUiSource } from "./home-ui-source.js";
 /** The main window, as this needs it: where it is, and loading another page. */
 export interface HomeUiWindow {
   visible?(): boolean;
+  retryRenderer?(): Promise<boolean>;
   url(): string;
   load(url: string): Promise<void>;
 }
@@ -129,6 +130,8 @@ export class DesktopHomeUi {
   #recheckNeeded = false;
   #recheckApply = false;
   #lastCheckAt = Number.NEGATIVE_INFINITY;
+  #revivedAt = Number.NEGATIVE_INFINITY;
+  #revivals = 0;
   #disposed = false;
 
   constructor(options: {
@@ -507,11 +510,40 @@ export class DesktopHomeUi {
    * The served Home UI crashed, failed to load, or failed its preload script:
    * keep that build out of automatic startup until a retry or selection change.
    */
-  async rendererFailed(url: string, error: unknown): Promise<void> {
-    if (this.#disposed || !this.#served) return;
-    const servedOrigin = desktopHomeUiOrigin(this.#served.home);
+  async rendererFailed(
+    url: string,
+    error: unknown,
+    reason?: Electron.RenderProcessGoneDetails["reason"],
+  ): Promise<void> {
+    if (this.#disposed) return;
     const origin = desktopUrlOrigin(url);
+    if (!this.#served) {
+      // Opensteer's own page whose process ended shows nothing until it is loaded again.
+      if (!reason || origin !== desktopAppOrigin || !this.#window) return;
+      if (!this.#mayRevive()) {
+        const window = this.#window;
+        const generation = this.#loadGeneration;
+        const document = this.#documentId;
+        if (this.#revivals === 1) await new Promise((resolve) => setTimeout(resolve, 1000));
+        else if (!(await window.retryRenderer?.())) return;
+        // Another navigation, window or attachment may have won during the pause or prompt.
+        if (
+          this.#disposed ||
+          this.#window !== window ||
+          generation !== this.#loadGeneration ||
+          document !== this.#documentId ||
+          window.url() !== url
+        )
+          return;
+        if (this.#revivals >= 2) this.#revivals = 0;
+      }
+      await this.#revive();
+      return;
+    }
+    const servedOrigin = desktopHomeUiOrigin(this.#served.home);
     if (origin !== servedOrigin && !(this.#booting && (url === "" || url === emptyPage))) return;
+    // A process ended from outside says nothing about the build, unless it keeps ending.
+    if (reason === "killed" && this.#mayRevive()) return this.#revive();
     const generation = ++this.#loadGeneration;
     this.#fail(this.#served.build, error);
     this.#serve(null);
@@ -530,6 +562,17 @@ export class DesktopHomeUi {
     await this.#trackSwitch(
       this.#load(window, `${desktopAppOrigin}${place}`, generation, { kind: "standard" }),
     );
+  }
+
+  /** One immediate revival per minute. A custom build that keeps dying falls back to stock. */
+  #mayRevive(): boolean {
+    return this.#now() - this.#revivedAt >= 60_000;
+  }
+
+  #revive(): Promise<void> {
+    this.#revivals = this.#mayRevive() ? 1 : this.#revivals + 1;
+    this.#revivedAt = this.#now();
+    return this.#trackSwitch(this.#apply("reload", true));
   }
 
   dispose(): void {

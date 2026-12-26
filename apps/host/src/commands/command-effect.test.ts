@@ -1,4 +1,4 @@
-import { OpensteerError, raisedBeforeEffect } from "@opensteer/core";
+import { createId, OpensteerError, raisedBeforeEffect } from "@opensteer/core";
 import { hostApi } from "@opensteer/protocol";
 import { commandTable, type CommandRow, type CommandType } from "@opensteer/protocol/command-table";
 import { describe, expect, it, vi } from "vitest";
@@ -12,6 +12,7 @@ const completedOnReply: Partial<Record<CommandType, string>> = {
   "thread.create": "The task was opened. Its status is its lifecycle.",
   "thread.rename": "The task was renamed. Its lifecycle is independent of the rename.",
   "thread.icon.set": "The icon was saved. The returned status is the task's lifecycle.",
+  "thread.chat.set": "The task was made a chat or not. The status is the task's lifecycle.",
   "thread.group.set": "The task's group was saved. The returned status is the task's lifecycle.",
   "thread.place": "The task was placed. The returned status is the task's lifecycle.",
   "thread.inputQueue.resume": "The queue was resumed. The status is the task's lifecycle.",
@@ -359,6 +360,49 @@ describe("the one way a command acts (G4)", () => {
         },
       },
     });
+  });
+
+  it("keeps only the refusal reason or verified partial result for the person's profile", async () => {
+    const type = "browser.sign-in.copy";
+    const copy = { from: createId("browserProfile"), to: createId("browserProfile") };
+    const { attempts } = recorded();
+    const settle = vi.spyOn(attempts, "settle");
+    const input = {
+      row: commandTable[type] as CommandRow,
+      attempts,
+      attempt: { ...attempt, type, copy, callerKey: "person", connectionId: null },
+    };
+    await runCommandEffect({
+      ...input,
+      act: async () => {
+        throw raisedBeforeEffect(
+          new OpensteerError({
+            code: "conflict",
+            reason: "runtime-outdated",
+            message: "private diagnostic",
+          }),
+        );
+      },
+    });
+    expect(settle.mock.calls[0]?.[2]).toMatchObject({
+      status: "failed",
+      copy: { ...copy, reason: "runtime-outdated" },
+    });
+    const partial = {
+      type,
+      copied: 2,
+      skipped: [],
+      storage: [{ site: "https://check.test", reason: "unknown" }],
+    };
+    await runCommandEffect({
+      ...input,
+      act: async () => ({ ...partial, extra: "private diagnostic" }),
+    });
+    expect(settle.mock.calls[1]?.[2]).toMatchObject({
+      status: "unknown",
+      copy: { ...copy, partial },
+    });
+    expect(JSON.stringify(settle.mock.calls)).not.toContain("private diagnostic");
   });
 
   it("replays a sign-in copy's receipt from before it named what sites keep", async () => {

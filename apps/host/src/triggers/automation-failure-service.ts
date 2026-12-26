@@ -1,7 +1,11 @@
 import { OpensteerError } from "@opensteer/core";
-import type { AutomationFailureStore, PendingAutomationFailure } from "@opensteer/database";
+import {
+  isTaskInboxFull,
+  type AutomationFailureStore,
+  type PendingAutomationFailure,
+} from "@opensteer/database";
 import type { CommandService } from "@opensteer/orchestration";
-import { DeadlineDrain, retryWithBackoff } from "../runtime/deadline-drain.js";
+import { DeadlineDrain, retryWithBackoff } from "@opensteer/shared/deadlineDrain";
 
 type FailureStore = Pick<
   AutomationFailureStore,
@@ -80,7 +84,7 @@ export class AutomationFailureService {
           delivered.disposition === "cancelled" ? "The anchor Thread refused the message" : null,
       });
     } catch (error) {
-      if (error instanceof OpensteerError && !error.retryable) {
+      if (error instanceof OpensteerError && !error.retryable && !isTaskInboxFull(error)) {
         await this.#store.settle({ id: notice.id, reason: failureReason(error) });
         return;
       }
@@ -111,7 +115,7 @@ function noticeText(notice: PendingAutomationFailure): string {
     ].join("\n");
   }
   if (notice.reason === "started-unknown") {
-    return `${automation} ended without saying whether its effect happened, so its outcome is unknown. It was not run again, and the automation is still active.\n\nDetail: ${JSON.stringify(notice.detail)}`;
+    return `${automation} ended without saying whether its effect happened, so its outcome is unknown. It was not run again. Check what it did before starting any more work.\n\nDetail: ${JSON.stringify(notice.detail)}`;
   }
   if (notice.reason === "final-occurrence-interrupted") {
     return [

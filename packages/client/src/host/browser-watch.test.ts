@@ -842,6 +842,102 @@ describe("BrowserWatchStore", () => {
     }
   });
 
+  it("backs off across snapshots when the Home repeatedly fails to subscribe", () => {
+    vi.useFakeTimers();
+    const sockets: TargetSocket[] = [];
+    const store = new BrowserWatchStore(
+      () => {
+        const socket = new TargetSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      "control",
+      undefined,
+      (attempt) => 100 * 2 ** attempt,
+      undefined,
+      undefined,
+      () => true,
+    );
+    try {
+      store.retain(sessionId, surfaceId);
+      for (const delay of [100, 200, 400]) {
+        const count = sockets.length;
+        const socket = sockets.at(-1)!;
+        socket.open();
+        socket.admit();
+        socket.drop(1013);
+        vi.advanceTimersByTime(delay - 1);
+        expect(sockets).toHaveLength(count);
+        vi.advanceTimersByTime(1);
+        expect(sockets).toHaveLength(count + 1);
+      }
+    } finally {
+      store.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("asks again for a tab the Host did not have yet, as long as it is shown", () => {
+    vi.useFakeTimers();
+    const socket = new TargetSocket();
+    const store = new BrowserWatchStore(
+      () => socket,
+      "control",
+      undefined,
+      () => 100,
+      undefined,
+      undefined,
+      () => true,
+    );
+    const answer = (subscriptionRevision: number, known: boolean) =>
+      socket.receive({
+        type: "browser.surface",
+        surfaceId,
+        subscriptionRevision,
+        surface: known
+          ? {
+              id: surfaceId,
+              title: "Example",
+              url: "https://example.com/",
+              favicon: null,
+              state: "live",
+              documentId: "document",
+              geometryRevision: 1,
+              loading: false,
+              navigationFailed: false,
+              canGoBack: false,
+              canGoForward: false,
+              sizedByAgent: false,
+            }
+          : null,
+      });
+    const asked = () =>
+      socket.sent.filter((data) => JSON.parse(data).type === "stream.subscribe").length;
+    try {
+      const release = store.retain(sessionId, surfaceId);
+      socket.open();
+      socket.admit();
+      answer(1, false);
+      expect(store.status(sessionId, surfaceId).status).toBe("connecting");
+      vi.advanceTimersByTime(100);
+      expect(asked()).toBe(2);
+      answer(2, false);
+      vi.advanceTimersByTime(100);
+      answer(3, true);
+      expect(store.status(sessionId, surfaceId)).toMatchObject({ admitted: true, status: "live" });
+      vi.advanceTimersByTime(1_000);
+      expect(asked()).toBe(3);
+      // The tab goes from the Host again, and the person leaves it: nobody asks for it any more.
+      answer(3, false);
+      release();
+      vi.advanceTimersByTime(1_000);
+      expect(asked()).toBe(3);
+    } finally {
+      store.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it("is admitted at its snapshot and never waits for a picture: pictures come over the media link", () => {
     const socket = new TargetSocket();
     const store = new BrowserWatchStore(
@@ -1162,7 +1258,7 @@ describe("retained browser targets", () => {
     vi.useRealTimers();
   });
 
-  it.each(["hidden", "network", "transport"] as const)(
+  it.each(["hidden", "network", "transport", "login-ended", "try-again"] as const)(
     "reconnects through %s, connecting meanwhile and never unavailable",
     (reason) => {
       store.retain(sessionId, surfaceId);
@@ -1175,9 +1271,9 @@ describe("retained browser targets", () => {
       });
       if (reason === "hidden") store.suspend(true);
       else if (reason === "network") store.reconnect();
-      else sockets[0]!.drop(1006);
+      else sockets[0]!.drop({ transport: 1006, "login-ended": 1008, "try-again": 1013 }[reason]);
       expect(store.get(sessionId, surfaceId).status).toBe("connecting");
-      if (reason === "transport") vi.advanceTimersByTime(100);
+      if (reason !== "hidden" && reason !== "network") vi.advanceTimersByTime(100);
       if (reason === "hidden") store.suspend(false);
       expect(sockets).toHaveLength(2);
       sockets[1]!.open();
@@ -1188,7 +1284,7 @@ describe("retained browser targets", () => {
     },
   );
 
-  it.each([1008, 4003, 4002, "clear"] as const)("ends the target on terminal %s", (reason) => {
+  it.each([4003, 4002, "clear"] as const)("ends the target on terminal %s", (reason) => {
     store.retain(sessionId, surfaceId);
     sockets[0]!.open();
     sockets[0]!.admit();

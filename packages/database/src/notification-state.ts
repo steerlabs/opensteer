@@ -94,7 +94,10 @@ export class NotificationStateStore {
           .where("ownerId", "=", input.userId)
           .where("idleCompactionPolicy", "is distinct from", policy)
           .executeTakeFirstOrThrow();
-        if (updated.numUpdatedRows) mutation.bumpResource("settings");
+        if (updated.numUpdatedRows) {
+          mutation.bumpResource("settings");
+          mutation.react({ type: "idleCompactionChanged" });
+        }
         return policy;
       }),
     );

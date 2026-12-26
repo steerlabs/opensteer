@@ -27,6 +27,7 @@ import {
   reportNotificationMigration,
 } from "../database/migrations.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
+import { statementsSent } from "../database/statements.test-support.js";
 import { ControlPlaneStore } from "../database/store.js";
 import {
   NotificationDeliveryWorker,
@@ -324,6 +325,70 @@ integration("control-plane notification boundary", () => {
     expect(rows).toEqual([{ accountId: memberId, installationId: "install-beta-00001" }]);
   });
 
+  it("sends the others when one phone's token and another's preview can't be read", async () => {
+    const preview = NotificationPreviewEnvelopeSchema.parse({
+      version: 1,
+      keyId: Buffer.alloc(16).toString("base64url"),
+      nonce: Buffer.alloc(12).toString("base64url"),
+      ciphertext: Buffer.alloc(17).toString("base64url"),
+    });
+    const unreadable = "phone-old-secret";
+    const badPreview = "phone-bad-preview";
+    const fine = "phone-nothing-wrong";
+    const tokenOf = (installationId: string) => installationId.padEnd(40, "0");
+    for (const installationId of [unreadable, badPreview, fine])
+      await registerPhone({
+        accountId: ownerId,
+        installationId,
+        token: tokenOf(installationId),
+      });
+    const published = publication({
+      previews: [badPreview, fine].map((installationId) => ({
+        accountId: ownerId,
+        installationId,
+        preview,
+      })),
+    });
+    await notifications.ingest(
+      await store.authenticateHostCredential(`Bearer ${hostCredential}`),
+      published,
+    );
+    const phone = (installationId: string) =>
+      database
+        .selectFrom("notificationDevices")
+        .select("id")
+        .where("installationId", "=", installationId);
+    await database
+      .updateTable("notificationDevices")
+      .set({
+        tokenCiphertext: new NotificationTokenCipher(
+          "another-secret-of-at-least-32-characters",
+        ).seal(ownerId, tokenOf(unreadable)),
+      })
+      .where("id", "=", phone(unreadable))
+      .execute();
+    await database
+      .updateTable("notificationDeliveries")
+      .set({ preview: sql`'{"version": 9}'::jsonb` })
+      .where("deviceId", "=", phone(badPreview))
+      .execute();
+
+    const sent = await sendDue();
+    expect(
+      sent.map(({ message, token }) => [token, message.data.preview !== undefined]).sort(),
+    ).toEqual([
+      [tokenOf(badPreview), false],
+      [tokenOf(fine), true],
+    ]);
+    await expect(
+      database
+        .selectFrom("notificationDeliveries")
+        .select(["providerOutcome", "status"])
+        .where("deviceId", "=", phone(unreadable))
+        .execute(),
+    ).resolves.toEqual([{ providerOutcome: "token-unreadable", status: "failed" }]);
+  });
+
   it("matches previews by Account AND installation, keeps first receipt and erases settled ciphertext", async () => {
     const installationId = "shared-installation";
     await registerPhone({ accountId: ownerId, installationId });
@@ -470,6 +535,61 @@ integration("control-plane notification boundary", () => {
           .executeTakeFirstOrThrow()
       ).preview,
     ).toBeNull();
+  });
+
+  it("asks once and changes nothing while no delivery is due", async () => {
+    const authority = await store.authenticateHostCredential(`Bearer ${hostCredential}`);
+    await registerPhone({ accountId: ownerId });
+    await notifications.ingest(authority, publication());
+    expect(await sendDue()).toHaveLength(1);
+    // One sent, and one waiting for its next attempt.
+    const later = publication();
+    await notifications.ingest(authority, later);
+    const [claimed] = await notifications.claimDueDeliveries({ now });
+    await notifications.retryDelivery({
+      deviceId: claimed!.deviceId,
+      leaseToken: claimed!.leaseToken,
+      nextAttemptAt: new Date(+now + 60_000),
+      notificationId: claimed!.notificationId,
+      outcome: "fcm:503",
+    });
+    const idle = await statementsSent(async () => {
+      expect(await notifications.claimDueDeliveries({ now })).toEqual([]);
+    });
+    expect(idle).toHaveLength(1);
+    expect(idle[0]).toMatch(/^select /);
+    now = new Date(+now + 60_000);
+    expect(await notifications.claimDueDeliveries({ now })).toMatchObject([
+      { notificationId: later.notificationId, attempts: 2 },
+    ]);
+  });
+
+  it("sees at its next look what another replica committed, and shares it without sending twice", async () => {
+    const replica = createControlPlaneDatabase({
+      connectionString: databaseUrl!,
+      maxConnections: 2,
+    });
+    try {
+      const other = new ControlPlaneNotificationStore(replica, { cipher, now: () => now });
+      await registerPhone({ accountId: ownerId });
+      expect(await other.claimDueDeliveries()).toEqual([]);
+      const authority = await store.authenticateHostCredential(`Bearer ${hostCredential}`);
+      now = new Date();
+      const published = Array.from({ length: 12 }, () => publication());
+      for (const one of published) await notifications.ingest(authority, one);
+      const claims = await Promise.all([
+        notifications.claimDueDeliveries({ limit: 6 }),
+        other.claimDueDeliveries({ limit: 6 }),
+      ]);
+      const ids = claims.flat().map(({ notificationId }) => notificationId);
+      expect(new Set(ids).size).toBe(ids.length);
+      const rest = await other.claimDueDeliveries({ limit: 12 });
+      expect([...ids, ...rest.map(({ notificationId }) => notificationId)].toSorted()).toEqual(
+        published.map(({ notificationId }) => notificationId).toSorted(),
+      );
+    } finally {
+      await replica.destroy();
+    }
   });
 
   it("turns one publication into a delivery for the owner's phone, and no one else's", async () => {

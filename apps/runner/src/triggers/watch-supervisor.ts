@@ -582,13 +582,13 @@ export class WatchSupervisor {
   }
 
   async #renewCapabilities(active: ActiveWatch): Promise<boolean> {
-    const renew = active.sink.renewProxyToken;
-    if (!renew || active.abort.signal.aborted) return false;
-    active.renewingToken ??= renew({
-      activationId: active.desired.activationId,
-      executionGeneration: active.desired.executionGeneration,
-      kind: "watch",
-    })
+    if (!active.sink.renewProxyToken || active.abort.signal.aborted) return false;
+    active.renewingToken ??= active.sink
+      .renewProxyToken({
+        activationId: active.desired.activationId,
+        executionGeneration: active.desired.executionGeneration,
+        kind: "watch",
+      })
       .then((answer) => {
         if (!answer?.mcp || this.#watches.get(active.desired.activationId) !== active) {
           return false;

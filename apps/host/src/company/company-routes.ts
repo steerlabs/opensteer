@@ -1,3 +1,4 @@
+import type { DeploymentId } from "@opensteer/core";
 import { IntegrationAuthorizationAttemptIdSchema } from "@opensteer/integration-core";
 import type { FastifyInstance } from "fastify";
 import type { IntegrationAuthAttemptLifecycle } from "../access/integration-auth-attempt-service.js";
@@ -17,11 +18,13 @@ export function registerCompanyRoutes(
     readonly company: Pick<CompanyService, "returned">;
     readonly attempts: Pick<IntegrationAuthAttemptLifecycle, "identifyCallback">;
     readonly authenticator: HostAuthenticator;
+    readonly deploymentId: DeploymentId;
   },
 ): void {
   registerOAuthCallbackRoute(app, {
     attemptIdSchema: IntegrationAuthorizationAttemptIdSchema,
     authenticator: options.authenticator,
+    deploymentId: options.deploymentId,
     path: companyCallbackPath,
     prepare: () => null,
     over: notJoined(startAgain),

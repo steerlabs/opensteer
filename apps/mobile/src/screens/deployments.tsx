@@ -1,3 +1,4 @@
+import { useScreenShowing } from "../thread/screen-showing.js";
 import { clientIssue, presentClientIssue } from "@opensteer/client/feedback";
 import type { AccountSignInProvider } from "@opensteer/core";
 import type { AccountSignInChoice } from "@opensteer/protocol/desktop";
@@ -17,7 +18,6 @@ import {
 import {
   AccessibilityInfo,
   Alert,
-  AppState,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -753,7 +753,7 @@ export function DeploymentsScreen(): ReactNode {
 
   if (presentation === "signed-in-empty") {
     return (
-      <SignedInWaiting onRefresh={() => void refresh()}>
+      <SignedInWaiting onRefresh={refresh}>
         <Welcome
           account={account.account}
           failure={failure?.text ?? null}
@@ -788,9 +788,9 @@ export function DeploymentsScreen(): ReactNode {
           ? "stopped"
           : null;
     // The computer the agents run on, as the Account names it.
-    const computer = cantOpen?.name ?? directory.unavailable[0]?.name ?? null;
+    const computer = cantOpen?.computer ?? directory.unavailable[0]?.computer ?? null;
     return (
-      <SignedInWaiting onRefresh={() => void refresh()}>
+      <SignedInWaiting onRefresh={refresh}>
         <Welcome
           account={account.account}
           failure={
@@ -863,19 +863,19 @@ export function DeploymentsScreen(): ReactNode {
 /** The Account is read again while this is on screen and on return, so it advances by itself. */
 function SignedInWaiting(props: {
   readonly children: ReactNode;
-  readonly onRefresh: () => void;
+  readonly onRefresh: () => Promise<void>;
 }): ReactNode {
   const { onRefresh } = props;
+  const showing = useScreenShowing();
+  const wasShowing = useRef(showing);
   useEffect(() => {
-    const timer = setInterval(onRefresh, 20_000);
-    const foreground = AppState.addEventListener("change", (state) => {
-      if (state === "active") onRefresh();
-    });
-    return () => {
-      clearInterval(timer);
-      foreground.remove();
-    };
-  }, [onRefresh]);
+    const resumed = showing && !wasShowing.current;
+    wasShowing.current = showing;
+    if (!showing) return;
+    if (resumed) void onRefresh();
+    const timer = setInterval(() => void onRefresh(), 20_000);
+    return () => clearInterval(timer);
+  }, [onRefresh, showing]);
   return props.children;
 }
 

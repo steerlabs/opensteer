@@ -48,7 +48,7 @@ import {
 } from "../access/integration-auth-attempt-service.js";
 import type { PersonActor } from "../commands/actor.js";
 import { systemLeaseClock, type LeaseKeeperClock } from "../main-computer/lease-keeper.js";
-import { DeadlineDrain, type BackoffNoLaterThan } from "../runtime/deadline-drain.js";
+import { DeadlineDrain, type BackoffNoLaterThan } from "@opensteer/shared/deadlineDrain";
 import { limitsInWords, refusedByCompany } from "./company-limits.js";
 import {
   beingReplaced,
@@ -185,6 +185,8 @@ export class CompanyService {
   readonly #drain: DeadlineDrain;
   #work: Promise<unknown> = Promise.resolve();
   #running = false;
+  /** Gives back a key that `load` found no use for, once this may ask a server. */
+  #owed: (() => void) | undefined;
 
   #row: CompanyRow | undefined;
   #folder: CompanyFolderMeaning = { kind: "none" };
@@ -239,7 +241,8 @@ export class CompanyService {
       const change = await this.#look();
       // Nothing was in force before. Without a row and a folder that is all there is to say.
       this.#company.set(null);
-      if (this.#row || change) await this.#write(change === null ? null : { ...over, ...change });
+      if (this.#row || change)
+        await this.#writeFolder(change === null ? null : { ...over, ...change });
       this.#looked = true;
     });
   }
@@ -247,6 +250,8 @@ export class CompanyService {
   /** From here on it asks the company's server, now, and looks at the folder too every minute. */
   start(): void {
     this.#running = true;
+    this.#owed?.();
+    this.#owed = undefined;
     this.#wake();
   }
 
@@ -334,7 +339,7 @@ export class CompanyService {
         launchUrl: await this.#exclusive(() => this.#begin(actor, command.server, surface)),
       };
     if (command.type === "company.cancel") {
-      await this.#exclusive(() => this.#cancel(actor.userId));
+      await this.#exclusive(() => this.#cancel(actor.userId, command.onlyFailed));
       return { type: command.type };
     }
     if (!this.state()) throw refused("This Opensteer doesn't belong to a company.");
@@ -442,13 +447,21 @@ export class CompanyService {
     const change = await this.#look();
     if (change === undefined) return;
     try {
-      await this.#write(change);
+      await this.#writeFolder(change);
     } catch (error) {
       // It is not written, so the next look sees it as new.
       this.#content = undefined;
       throw error;
     }
     await this.#endForeignAttempt();
+  }
+
+  /** What the folder makes of the row. The key goes back only once it is written that it does. */
+  async #writeFolder(change: Change | null): Promise<void> {
+    const row = this.#row;
+    const key = this.#key;
+    await this.#write(change);
+    if (this.#key !== key) this.#handBack(row, key);
   }
 
   /** A page still open for another company leads nowhere once the folder says whose this is. */
@@ -488,13 +501,11 @@ export class CompanyService {
       case "unusable":
         if (row && !row.leftAt) return {};
         // What a company still had to take back waits too, until the folder says whose this is.
-        this.#handBack(row);
         return { ...nothing, source: "folder" };
       case "rules":
         // A Home that belongs to a company under a lock is ended by that company alone.
         if (isJoined(row) && row.locked) return {};
         // Else the administrator of this computer counts, whatever the person had joined.
-        this.#handBack(row);
         return { ...nothing, source: "folder", name: folder.rules.name };
       case "lock":
         if (isJoined(row)) {
@@ -503,7 +514,6 @@ export class CompanyService {
           return same && (await this.#isAccount(row.person)) ? { locked: true } : {};
         }
         if (row?.server === folder.server && !row.leftAt) return { locked: true };
-        this.#handBack(row);
         return { ...nothing, source: "server", server: folder.server, locked: true };
     }
   }
@@ -633,7 +643,6 @@ export class CompanyService {
     // The rules it has go on while the same company sends its newest.
     const same = isJoined(row) && row.server === server;
     const old = this.#key;
-    this.#attempt = null;
     try {
       await this.#write(
         {
@@ -658,6 +667,8 @@ export class CompanyService {
         ? signInFirst
         : `You signed in to ${company?.name ?? new URL(server).host} as ${person.email}, but to Opensteer as ${email}. Use the same person for both.`;
     }
+    // Not before the company stands: an app that asks in between would hear of neither.
+    this.#attempt = null;
     this.#answered(asked);
     // The key before this one, if its server still knows it, is nobody's now.
     this.#handBack(row, old);
@@ -676,7 +687,8 @@ export class CompanyService {
   }
 
   /** Ends every attempt of the person, also one whose page is still open. A company stays. */
-  async #cancel(ownerUserId: PersonActor["userId"]): Promise<void> {
+  async #cancel(ownerUserId: PersonActor["userId"], onlyFailed = false): Promise<void> {
+    if (onlyFailed && this.joining()?.state !== "failed") return;
     await this.#options.attempts.cancelAll({ flow: "company", ownerUserId });
     this.#attempt = null;
     this.#tell();
@@ -839,8 +851,12 @@ export class CompanyService {
   }
 
   /** The key of a row this Home will not use any more. A server that is away keeps it as one never seen again. */
-  #handBack(row: CompanyRow | undefined, key = this.#key): void {
-    if (row?.server && key) void this.#options.wire.giveBack(row.server, key);
+  #handBack(row: CompanyRow | undefined, key: string | null): void {
+    const server = row?.server;
+    if (!server || !key) return;
+    const back = (): void => void this.#options.wire.giveBack(server, key);
+    if (this.#running) back();
+    else this.#owed = back;
   }
 
   // What is written, and what follows from it
@@ -894,11 +910,13 @@ export class CompanyService {
     this.#secrets = secrets;
     this.#key = more.key ?? (row?.keySealed ? this.#key : null);
     tell();
-    this.#tell();
+    // What was in force until now may have run out in sleep, or while this was written: whoever saw
+    // that waits, and nobody has told of it.
+    this.#tell(companyHold(before, this.#wall()) !== null);
   }
 
-  /** Tells whoever has to know what is different now. */
-  #tell(): void {
+  /** Tells whoever has to know what is different now. `waited`: new work did until this moment. */
+  #tell(waited = false): void {
     const state = this.state();
     // The times move with every answer, and are read with `company.get`.
     const reads = JSON.stringify(state && { ...state, lastAnswerAt: null, freshUntil: null });
@@ -908,7 +926,7 @@ export class CompanyService {
     this.#told = { state: reads, closed, held };
     if (closed && !told.closed) for (const listener of this.#gateListeners) listener();
     if (reads !== told.state) this.#options.changed();
-    if (told.held && !held) this.#options.workMayStart();
+    if ((told.held || waited) && !held) this.#options.workMayStart();
   }
 
   /** What the company gives by the row, whose own rules and secrets are `own`, and the folder. */

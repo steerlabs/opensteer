@@ -205,23 +205,35 @@ export class MessagingRelayHub {
       timer.unref();
       this.#pending.set(requestId, { reject, resolve, runnerId, timer });
     });
-    try {
-      await entry.peer.send({
+    const send = async () =>
+      entry.peer.send({
         ...entry.stream.fence,
         operation,
         payload,
         requestId,
         type: "host.request",
       } as HostToMessagingRelayMessage);
-    } catch (error) {
+    // Not waited for: a computer that takes nothing in must not outlast the time for its answer.
+    void send().catch((error: unknown) => {
       const pending = this.#pending.get(requestId);
-      if (pending) {
-        clearTimeout(pending.timer);
-        this.#pending.delete(requestId);
-        pending.reject(error instanceof Error ? error : new Error("Messaging request failed"));
-      }
-    }
+      if (!pending) return;
+      clearTimeout(pending.timer);
+      this.#pending.delete(requestId);
+      pending.reject(error instanceof Error ? error : new Error("Messaging request failed"));
+    });
     return result;
+  }
+
+  /**
+   * Tells a computer that a delivery it may claim is waiting. One that did not say it takes this
+   * keeps asking by itself, and one whose socket fails here claims as it connects again.
+   */
+  deliveriesAvailable(runnerId: RunnerId): void {
+    const entry = this.#attached.get(runnerId);
+    if (entry?.stream.identity.modules.messaging?.deliveryWake !== 1) return;
+    void entry.peer
+      .send({ ...entry.stream.fence, type: "host.deliveries.available" })
+      .catch(() => undefined);
   }
 
   handleResponse(runnerId: RunnerId, input: unknown): void {
@@ -230,7 +242,9 @@ export class MessagingRelayHub {
       throw new OpensteerError({ code: "bad_request", message: "Invalid messaging response" });
     }
     const pending = this.#pending.get(response.requestId);
-    if (!pending || pending.runnerId !== runnerId) {
+    // The time for this answer had run out.
+    if (!pending) return;
+    if (pending.runnerId !== runnerId) {
       throw new OpensteerError({ code: "bad_request", message: "Unknown messaging request" });
     }
     clearTimeout(pending.timer);

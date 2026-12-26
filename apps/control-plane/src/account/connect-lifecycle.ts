@@ -61,7 +61,7 @@ interface BegunRevokeOperation {
   readonly generation: number;
   readonly hostname?: string;
   readonly legacyHostname?: string;
-  readonly resource?: CloudflareConnectResource;
+  readonly tunnelId?: string | null;
 }
 
 type ConnectCallerAuthority =
@@ -365,9 +365,9 @@ export class ConnectLifecycleService {
       if (!begun.hostname) throw new Error("Connect deletion identity is missing");
       await this.#provider.delete({
         deploymentId,
-        ...(begun.resource ? { expected: begun.resource } : {}),
         hostname: begun.hostname,
         ...(begun.legacyHostname ? { legacyHostname: begun.legacyHostname } : {}),
+        tunnelId: begun.tunnelId,
       });
       const generation = await this.#completeRevoke(database, deploymentId, request.operationId);
       return RevokeConnectResponseSchema.parse({ generation, revoked: true });
@@ -508,21 +508,20 @@ export class ConnectLifecycleService {
             .where("deploymentId", "=", deploymentId)
             .executeTakeFirst();
           if (!orphan) return false;
-          await this.#provider.delete({
-            deploymentId,
-            ...(orphan.tunnelId && orphan.dnsRecordId
-              ? {
-                  expected: {
-                    dnsRecordId: orphan.dnsRecordId,
-                    hostname: orphan.hostname,
-                    tunnelId: orphan.tunnelId,
-                    tunnelName: orphan.tunnelName,
-                  },
-                }
-              : {}),
-            hostname: orphan.hostname,
-            ...(orphan.legacyHostname ? { legacyHostname: orphan.legacyHostname } : {}),
-          });
+          // Linked again since: what carries its name is no orphan any more.
+          const linkedAgain = await database
+            .selectFrom("deploymentConnectResources")
+            .select("deploymentId")
+            .where("deploymentId", "=", deploymentId)
+            .executeTakeFirst();
+          if (!linkedAgain) {
+            await this.#provider.delete({
+              deploymentId,
+              hostname: orphan.hostname,
+              ...(orphan.legacyHostname ? { legacyHostname: orphan.legacyHostname } : {}),
+              tunnelId: orphan.tunnelId,
+            });
+          }
           await database
             .deleteFrom("deploymentConnectOrphans")
             .where("deploymentId", "=", deploymentId)
@@ -853,7 +852,7 @@ export class ConnectLifecycleService {
         generation: nextGeneration(storedGeneration(row)),
         hostname: row.hostname,
         ...(row.legacyHostname ? { legacyHostname: row.legacyHostname } : {}),
-        ...resourceIfComplete(row),
+        tunnelId: row.tunnelId,
       };
     });
   }

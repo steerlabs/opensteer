@@ -134,7 +134,7 @@ it("binds open page tabs from tab resource pageSessions without activateTab and 
       return Response.json(body);
     },
     webSocketFactory: () => host.connect() as unknown as WebSocketClient,
-    capabilities: ["browser-target-control-v1"],
+    capabilities: [],
   });
   disposals.push(() => {
     client.dispose();
@@ -197,7 +197,7 @@ it("refuses to reinstall a rejected resource binding from an in-flight read and 
       liveSocket = socket;
       return socket as unknown as WebSocketClient;
     },
-    capabilities: ["browser-target-control-v1"],
+    capabilities: [],
   });
   disposals.push(() => {
     client.dispose();
@@ -387,7 +387,7 @@ it("invalidates the open viewer on 4002 and recovers with an explicit activation
       sockets.push(socket);
       return socket;
     },
-    capabilities: ["browser-target-control-v1"],
+    capabilities: [],
   });
   disposals.push(() => {
     client.dispose();

@@ -5,6 +5,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  rename,
   rm,
   symlink,
   writeFile,
@@ -78,7 +79,7 @@ describe("DesktopConnectCredentialStore", () => {
       },
     };
     const id = current.discovery.deploymentId;
-    await store.save(id, previous);
+    await store.replace(id, null, previous);
     const changedKey = {
       ...current,
       discoveryEnvelope: {
@@ -96,13 +97,18 @@ describe("DesktopConnectCredentialStore", () => {
         publicKey: { algorithm: "Ed25519" as const, spki: "B".repeat(59) },
       },
     };
-    await expect(store.load(id, nonCanonicalKey)).rejects.toThrow();
+    await expect(store.load(id, nonCanonicalKey)).rejects.toMatchObject({
+      code: "personal_host_authority_fenced",
+    });
     await expect(store.load(id)).resolves.toEqual(previous);
     const invalidSignature = {
       ...current,
       discoveryEnvelope: { ...current.discoveryEnvelope, signature: "A".repeat(86) },
     };
-    await expect(store.load(id, invalidSignature)).rejects.toThrow("signature is invalid");
+    await expect(store.load(id, invalidSignature)).rejects.toMatchObject({
+      cause: { message: expect.stringContaining("signature is invalid") },
+      code: "personal_host_authority_fenced",
+    });
     const expected = { ...previous, authority: current };
     await expect(store.load(id, current)).resolves.toEqual(expected);
     await expect(store.load(id)).resolves.toEqual(expected);
@@ -117,7 +123,7 @@ describe("DesktopConnectCredentialStore", () => {
     });
     const state = connectState();
 
-    await store.save(state.authority.discovery.deploymentId, state);
+    await store.replace(state.authority.discovery.deploymentId, null, state);
 
     const serialized = await readFile(
       store.filePath(state.authority.discovery.deploymentId),
@@ -142,9 +148,9 @@ describe("DesktopConnectCredentialStore", () => {
       dataDirectory,
       platform: "linux",
     });
-    await expect(basicText.save(state.authority.discovery.deploymentId, state)).rejects.toThrow(
-      /basic-text/u,
-    );
+    await expect(
+      basicText.replace(state.authority.discovery.deploymentId, null, state),
+    ).rejects.toThrow(/basic-text/u);
 
     const store = new DesktopConnectCredentialStore({
       cryptography: fakeCryptography(),
@@ -158,6 +164,38 @@ describe("DesktopConnectCredentialStore", () => {
     );
   });
 
+  it("changes only the record that a write began with", async () => {
+    const dataDirectory = await temporaryDirectory();
+    const store = new DesktopConnectCredentialStore({
+      cryptography: fakeCryptography(),
+      dataDirectory,
+    });
+    const first = connectState();
+    const id = first.authority.discovery.deploymentId;
+    const second = {
+      ...first,
+      credential: { ...first.credential!, connectorCredentialGeneration: 8 },
+    };
+    await store.replace(id, null, first);
+    await store.replace(id, await store.load(id), second);
+    // Work that began with the first one comes too late, to change it as well as to remove it.
+    await expect(
+      store.replace(id, first, {
+        ...first,
+        credential: { ...first.credential!, connectorCredentialGeneration: 9 },
+      }),
+    ).rejects.toThrow("changed while this was under way");
+    await expect(store.replace(id, first, null)).rejects.toThrow("changed while");
+    await expect(store.load(id)).resolves.toEqual(second);
+
+    // The Home's folder was moved away, the record in it: nothing makes it anew.
+    const folder = path.join(dataDirectory, "deployments", id);
+    await rename(folder, `${folder}.moved`);
+    await expect(store.replace(id, second, first)).rejects.toThrow("changed while");
+    await expect(store.replace(id, second, null)).resolves.toBeNull();
+    await expect(lstat(folder)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("rejects copied ciphertext under another Deployment path", async () => {
     const dataDirectory = await temporaryDirectory();
     const store = new DesktopConnectCredentialStore({
@@ -167,7 +205,7 @@ describe("DesktopConnectCredentialStore", () => {
     const state = connectState();
     const firstId = state.authority.discovery.deploymentId;
     const secondId = createId("deployment");
-    await store.save(firstId, state);
+    await store.replace(firstId, null, state);
     const secondPath = store.filePath(secondId);
     await mkdir(path.dirname(secondPath), { mode: 0o700, recursive: true });
     await copyFile(store.filePath(firstId), secondPath);
@@ -209,7 +247,7 @@ describe("DesktopConnectCredentialStore", () => {
       cryptography,
       dataDirectory: await temporaryDirectory(),
     });
-    await store.save(deploymentId, state);
+    await store.replace(deploymentId, null, state);
     cryptography.decryptStringAsync = async () => {
       throw new Error("Error while decrypting the ciphertext.");
     };

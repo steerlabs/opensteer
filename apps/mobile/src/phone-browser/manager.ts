@@ -355,6 +355,13 @@ export class PhoneBrowserManager {
 
   getTabPresentation = this.#local.getTabPresentation;
 
+  dismissDownload(tabId: string, downloadId: string): void {
+    const tab = this.#tabs.get(tabId);
+    if (tab?.downloads?.[0]?.downloadId !== downloadId) return;
+    tab.downloads.shift();
+    this.#publishTab(tab);
+  }
+
   hasLiveSession(sessionId: string): boolean {
     return (
       !this.#disposed &&
@@ -1066,6 +1073,14 @@ export class PhoneBrowserManager {
       return;
     }
     if (tab.state === "closed" || event.generation !== tab.metadata.generation) return;
+    if (event.type === "download") {
+      // Android presents its own Share dialog. Keep the iOS files on the page that received them.
+      if (this.#identity?.platform !== "ios" || event.state === "receiving") return;
+      const { downloadId, name, state } = event;
+      (tab.downloads ??= []).push({ downloadId, name, state });
+      this.#publishTab(tab);
+      return;
+    }
     if (event.type === "closed") {
       const closes = tab.deviceOwned && !this.#local.keepsTab(BrowserSurfaceIdSchema.parse(tab.id));
       await this.#closeTab(session, tab, true, closes);

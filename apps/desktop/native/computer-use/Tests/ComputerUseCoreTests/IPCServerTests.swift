@@ -134,6 +134,23 @@ final class IPCServerTests: XCTestCase {
     XCTAssertEqual(mode as? NSNumber, 0o700)
   }
 
+  func testAHelperThatStopsLeavesTheSocketOfTheOneThatReplacedIt() throws {
+    let make = {
+      IPCServer(
+        socketURL: self.socketURL,
+        verifier: PeerVerifier(mode: .sameUser),
+        onFrame: { _, _ in },
+        onConnectionClosed: { _ in }
+      )
+    }
+    let replaced = make()
+    try startIPCServer(replaced)
+    server = make()
+    try startIPCServer(server)
+    replaced.stop()
+    Darwin.close(try connect())
+  }
+
   // MARK: - A small blocking client
 
   private func connect() throws -> Int32 {

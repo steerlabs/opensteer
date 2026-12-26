@@ -20,6 +20,7 @@ import {
   type FollowedAccount,
   type AccountOrigin,
   type FollowingAccount,
+  type FollowingAccounts,
   type HarnessInstanceRecord,
   type KnownAccount,
   type OpensteerStore,
@@ -27,7 +28,7 @@ import {
 import type { PersonalCommitReaction } from "@opensteer/database/personal-mutation";
 import type { HarnessObservedConnection } from "@opensteer/protocol";
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
-import { DeadlineDrain, retryWithBackoff } from "../runtime/deadline-drain.js";
+import { DeadlineDrain, retryWithBackoff } from "@opensteer/shared/deadlineDrain";
 
 interface FollowingWorkOptions {
   readonly store: OpensteerStore;
@@ -37,7 +38,10 @@ interface FollowingWorkOptions {
   readonly accountsKnown: (environmentId: EnvironmentId) => boolean;
   /** The computer has an account its Runner doesn't know yet. */
   readonly onAccountAdded: (environmentId: EnvironmentId) => void;
-  /** Ends once the company's AI accounts are on this main computer, as far as they can be. */
+  /**
+   * Ends once the company's AI accounts are on this main computer, as far as they can be. It asks
+   * the company nothing and gives each of them a minute at most.
+   */
   readonly companyAccounts: () => Promise<unknown>;
   readonly onError: (error: unknown) => void;
 }
@@ -64,7 +68,8 @@ export class FollowingWork {
           await this.#place();
           return null;
         } catch (error) {
-          options.onError(error);
+          // A message came, or an account went, while they were placed: they are matched again.
+          if (!(error instanceof OpensteerError && error.retryable)) options.onError(error);
           return retryWithBackoff;
         }
       },
@@ -105,14 +110,11 @@ export class FollowingWork {
     // Just connected, it hasn't said yet which accounts it has.
     const starting =
       environmentId && connectedBoot(environmentId) !== null && !accountsKnown(environmentId);
-    const followed = await followedAccounts(store.database, threadId);
-    const accounts = environmentId && !starting && (await this.#accounts(environmentId, followed));
-    if (
-      !environmentId ||
-      !accounts ||
-      !accounts.has(task.harnessInstanceId) ||
-      withoutCounterpart(accounts, followed).length > 0
-    )
+    const accounts =
+      environmentId &&
+      !starting &&
+      (await this.#accounts(environmentId, await followedAccounts(store.database, threadId)));
+    if (!environmentId || !accounts || !accounts.get(task.harnessInstanceId))
       throw new OpensteerError({
         code: "conflict",
         message: "Your main computer has no AI account that can run this task yet.",
@@ -125,12 +127,12 @@ export class FollowingWork {
       accounts,
       connectedBootId: connectedBoot(task.environmentId),
     });
+    await store.requests.withdrawEndedWaits();
   }
 
   async #place(): Promise<void> {
     const { store } = this.#options;
-    const followed = await followedAccounts(store.database);
-    if (followed.length === 0) {
+    if ((await followedAccounts(store.database)).length === 0) {
       this.#settled = true;
       return;
     }
@@ -138,16 +140,19 @@ export class FollowingWork {
     // What engines it has is part of the answer to which account takes whose place.
     if (!environmentId || !this.#options.accountsKnown(environmentId)) return;
     await this.#options.companyAccounts();
+    // Read after that wait: the person may have written in it.
+    const followed = await followedAccounts(store.database);
     const accounts = await this.#accounts(environmentId, followed, true);
     await placeChoices(store.database, { environmentId, accounts });
     let after: ThreadId | null = null;
     do {
       const page: Awaited<ReturnType<typeof placeFollowingTasks>> = await placeFollowingTasks(
         store.database,
-        { environmentId, accounts, waiting: withoutCounterpart(accounts, followed), after },
+        { environmentId, accounts, after },
       );
       after = page.last;
     } while (after !== null);
+    await store.requests.withdrawEndedWaits();
   }
 
   /** The main computer's place for tasks, once it holds Agent home and has connected. */
@@ -176,7 +181,7 @@ export class FollowingWork {
     environmentId: EnvironmentId,
     followed: readonly FollowedAccount[],
     moved = false,
-  ): Promise<ReadonlyMap<HarnessInstanceId, FollowingAccount>> {
+  ): Promise<FollowingAccounts> {
     return this.#matching.run(() => this.#counterparts(environmentId, followed, moved));
   }
 
@@ -184,7 +189,7 @@ export class FollowingWork {
     environmentId: EnvironmentId,
     followed: readonly FollowedAccount[],
     moved: boolean,
-  ): Promise<ReadonlyMap<HarnessInstanceId, FollowingAccount>> {
+  ): Promise<FollowingAccounts> {
     const { accountsKnown, onAccountAdded, store } = this.#options;
     const computers = new Set([environmentId, ...followed.map((account) => account.environmentId)]);
     const [known, there, catalogs] = await Promise.all([
@@ -205,7 +210,9 @@ export class FollowingWork {
       signedInAs,
       there: there.filter(isOwn),
     });
-    const accounts = new Map<HarnessInstanceId, FollowingAccount>();
+    const accounts = new Map(
+      followed.map(({ harnessInstanceId }) => [harnessInstanceId, null as FollowingAccount | null]),
+    );
     for (const former of followed) {
       const given = there.find(
         (account) =>
@@ -274,20 +281,6 @@ export class FollowingWork {
     return accounts;
   }
 }
-
-/**
- * What has no counterpart yet. A message for it waits with its task: with the company's accounts
- * among them, the task's own may be another owner's. Without a company it goes on with its task.
- */
-const withoutCounterpart = (
-  accounts: ReadonlyMap<HarnessInstanceId, FollowingAccount>,
-  followed: readonly FollowedAccount[],
-): readonly HarnessInstanceId[] =>
-  followed.some(({ providedBy }) => providedBy !== null)
-    ? followed.flatMap(({ harnessInstanceId }) =>
-        accounts.has(harnessInstanceId) ? [] : harnessInstanceId,
-      )
-    : [];
 
 type SignedInAs = (id: HarnessInstanceId) => HarnessObservedConnection | undefined;
 type AccountThere = Pick<

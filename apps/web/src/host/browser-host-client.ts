@@ -1,5 +1,7 @@
+import { matchPath } from "react-router";
 import { clientLoginId } from "@opensteer/core";
 import { initializeBrowserMessageOutbox } from "./message-outbox.js";
+import { HostTransportError } from "@opensteer/client/connections";
 import type { ClientLifecycle, HttpHostClientOptions } from "@opensteer/client/host";
 import {
   HttpHostClient,
@@ -27,6 +29,8 @@ import {
 export interface BrowserHostClientOptions {
   readonly desktopMedia?: boolean;
   readonly authorityKey?: string;
+  /** The browser can open its own origin's socket while learning which Home is there. */
+  readonly discovery?: Promise<string | undefined>;
   readonly presentation?: import("@opensteer/client/connections").ConnectionPresentation;
   readonly assetRoute?: HttpHostClientOptions["assetRoute"];
   readonly passkeys?: HttpHostClientOptions["passkeys"];
@@ -36,6 +40,10 @@ export interface BrowserHostClientOptions {
   /** The Desktop renderer attaches to a selected Deployment rather than to the
    * origin that served this bundle. */
   readonly baseUrl?: string;
+  /** Whose saved copy this client keeps, where the Host's session can't tell; null keeps none. */
+  readonly savedCopy?: string | null;
+  /** Settles once a Host still starting is there to be asked; until then its copy is shown. */
+  readonly arrival?: Promise<unknown>;
   readonly fetch?: typeof globalThis.fetch;
   readonly pacedUploads?: HttpHostClientOptions["pacedUploads"];
   readonly realtimeLiveness?: HttpHostClientOptions["realtimeLiveness"];
@@ -59,31 +67,44 @@ export function createBrowserHostClient(options: BrowserHostClientOptions): Http
     if (key.startsWith("opensteer.personal-stream.v")) window.sessionStorage.removeItem(key);
   void dropOtherCheckpointFormats(personalCacheFormat, origin);
   // Saved private state is kept and read only under the session the Host last confirmed here.
-  const session = checkpointSessionMarker(origin);
+  const { arrival, discovery, savedCopy } = options;
+  let authorityKey = options.authorityKey;
+  const ready =
+    arrival ??
+    discovery?.then((key) => {
+      authorityKey = key;
+    });
+  let here = !ready;
+  // An origin holds no "#", so no copy is another origin's.
+  const place = savedCopy ? `${origin}#${savedCopy}` : origin;
+  const session = checkpointSessionMarker(place);
   const savedState =
-    typeof indexedDB === "undefined"
+    typeof indexedDB === "undefined" || savedCopy === null
       ? undefined
       : indexedDbCheckpointStorage(
-          checkpointDatabaseName(personalCacheFormat, origin),
+          checkpointDatabaseName(personalCacheFormat, place),
           session.current,
           session.holds,
         );
   const streamCache = savedState === undefined ? undefined : createPersonalStreamCache(savedState);
-  const client = new HttpHostClient({
+  function clientScope() {
+    // The session saved may not be the one the Host answers with, so nothing is queued under it.
+    if (!here) return null;
+    const snapshot = client.getSnapshot();
+    return snapshot.deploymentId && snapshot.user && snapshot.sessionId
+      ? {
+          authorityKey: authorityKey ?? options.baseUrl ?? window.location.origin,
+          deploymentId: snapshot.deploymentId,
+          viewerId: snapshot.user.id,
+          loginId: clientLoginId(snapshot.sessionId),
+        }
+      : null;
+  }
+  const client: HttpHostClient = new HttpHostClient({
     ...(options.assetRoute ? { assetRoute: options.assetRoute } : {}),
     ...(options.desktopMedia ? { desktopMedia: true } : {}),
     ...(options.presentation ? { presentation: options.presentation } : {}),
-    clientScope: () => {
-      const snapshot = client.getSnapshot();
-      return snapshot.deploymentId && snapshot.user && snapshot.sessionId
-        ? {
-            authorityKey: options.authorityKey ?? options.baseUrl ?? window.location.origin,
-            deploymentId: snapshot.deploymentId,
-            viewerId: snapshot.user.id,
-            loginId: clientLoginId(snapshot.sessionId),
-          }
-        : null;
-    },
+    clientScope,
     presence: desktopPresenceProver(desktopBridge, () => client.getSnapshot().deploymentId),
     ...(options.passkeys ? { passkeys: options.passkeys } : {}),
     ...(options.iphoneSetup ? { iphoneSetup: options.iphoneSetup } : {}),
@@ -91,7 +112,13 @@ export function createBrowserHostClient(options: BrowserHostClientOptions): Http
     ...(options.currentApiVersion ? { currentApiVersion: options.currentApiVersion } : {}),
     baseUrl,
     ...(streamCache ? { streamCache, savedStart: "immediate" as const } : {}),
-    ...(options.fetch ? { fetch: options.fetch } : {}),
+    ...(arrival ? { prepareSocket: () => arrival } : {}),
+    ...(discovery ? { beforeAttach: ready } : {}),
+    ...(ready
+      ? { fetch: onceHere(ready, options.fetch ?? globalThis.fetch.bind(globalThis)) }
+      : options.fetch
+        ? { fetch: options.fetch }
+        : {}),
     ...(options.pacedUploads ? { pacedUploads: true } : {}),
     ...(options.realtimeLiveness ? { realtimeLiveness: options.realtimeLiveness } : {}),
     lifecycle: options.lifecycle ?? browserClientLifecycle(),
@@ -104,6 +131,11 @@ export function createBrowserHostClient(options: BrowserHostClientOptions): Http
     origin: { app: desktopBridge() ? "desktop" : "web", device: browserDevice() },
     ...(options.webSocketFactory ? { webSocketFactory: options.webSocketFactory } : {}),
   });
+  void ready?.then(() => {
+    here = true;
+    // A saved session may have arrived first. Restore its local outbox even when offline.
+    if (discovery) client.connection.setLocalScope(clientScope());
+  });
   if (options.openMediaPort) {
     registerDesktopMediaPortOpener(client, options.openMediaPort);
   }
@@ -113,10 +145,36 @@ export function createBrowserHostClient(options: BrowserHostClientOptions): Http
     baseDispose();
   };
   initializeBrowserMessageOutbox(client);
-  keepCheckpointSession(client, session, savedState);
+  if (savedCopy !== null) keepCheckpointSession(client, session, savedState);
   window.addEventListener("pagehide", () => client.flushSavedState());
+  // A task link already names the selected scope. Include it in client.attach while the
+  // workspace waits for the shell. ThreadView takes over the same selection when it mounts.
+  const linked = matchPath("/tasks/:threadId", window.location.pathname);
+  if (linked?.params.threadId) client.activateThread(linked.params.threadId);
   void client.load().catch(() => undefined);
   return client;
+}
+
+/** Reads the Host answers to a POST. */
+const postedReads =
+  /\/rpc\/(asset\.urls|file\.(open|search)|references\.resolve|thread\.(browserUsage\.get|messages\.list))$/u;
+
+/**
+ * Until its Host is here, what a view reads waits for it, so nothing opened meanwhile stays stale;
+ * what acts is not sent at all, as when a connection drops, so nothing pressed happens later.
+ */
+function onceHere(arrival: Promise<unknown>, fetch: typeof globalThis.fetch) {
+  let here = false;
+  void arrival.then(() => (here = true));
+  return async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (!here) {
+      const { method, signal, url } = new Request(input, init);
+      if (method !== "GET" && !postedReads.test(url)) throw new HostTransportError("unreachable");
+      await arrival;
+      signal.throwIfAborted();
+    }
+    return fetch(input, init);
+  };
 }
 
 /** iPadOS reports itself as a Mac, so touch tells the two apart. */

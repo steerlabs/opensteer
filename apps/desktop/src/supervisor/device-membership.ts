@@ -61,6 +61,12 @@ const DeviceMembershipFieldsSchema = z.strictObject({
     )
     .default([]),
   erasePending: z.boolean(),
+  /**
+   * The vault an open removal takes with it (`PasswordsService.currentVault`). Absent where that
+   * could not be told, and on a removal an earlier version left open: it takes no passwords. Only
+   * an open removal has it: an earlier version can't read a file that does.
+   */
+  passwordVault: z.string().min(1).max(200).optional(),
   leaveProof: RunnerLeaveRequestSchema.nullable(),
 });
 // Session state belongs to an active membership only. A row that is leaving

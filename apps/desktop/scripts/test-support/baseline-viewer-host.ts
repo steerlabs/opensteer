@@ -36,7 +36,7 @@ export class BaselineViewerHost {
   readonly tabStream = new KeyedStreamReceiver<BrowserTabRecord, BrowserTabStreamMeta>();
   readonly consumerToken = randomUUID();
   #peer: BaselineViewerPeer | undefined;
-  #heldSurfaceId: string | null = null;
+  #held: { readonly surfaceId: string; readonly subscriptionRevision?: number } | null = null;
   readonly #icons = new Map<string, string>();
   readonly #forward: (message: string) => Promise<unknown>;
   readonly #onFailure: (error: unknown) => void;
@@ -65,10 +65,14 @@ export class BaselineViewerHost {
       const message = BrowserClientMessageSchema.parse(JSON.parse(data));
       if (message.type === "stream.subscribe") {
         if (!message.surfaceId) throw new Error("The viewer must subscribe to one surface.");
-        this.#heldSurfaceId = message.surfaceId;
+        const { surfaceId, subscriptionRevision } = message;
+        this.#held = {
+          surfaceId,
+          ...(subscriptionRevision === undefined ? {} : { subscriptionRevision }),
+        };
         const surface = this.#heldSurface();
         if (surface) peer.send(JSON.stringify(surface));
-      } else if (message.type === "stream.unsubscribe") this.#heldSurfaceId = null;
+      } else if (message.type === "stream.unsubscribe") this.#held = null;
       const input = [
         "input.key",
         "input.pointer",
@@ -84,18 +88,22 @@ export class BaselineViewerHost {
   }
 
   #heldSurface(): BrowserServerMessage | undefined {
-    if (!this.#heldSurfaceId) return;
-    const row = this.tabStream.rows.get(this.#heldSurfaceId);
+    if (!this.#held) return;
+    // The viewer takes no surface but one that names the subscription it answers.
+    const { surfaceId, ...subscription } = this.#held;
+    const row = this.tabStream.rows.get(surfaceId);
     if (!row)
       return {
         type: "browser.surface",
-        surfaceId: BrowserSurfaceIdSchema.parse(this.#heldSurfaceId),
+        surfaceId: BrowserSurfaceIdSchema.parse(surfaceId),
+        ...subscription,
         surface: null,
       };
     const { icon, order: _order, openerId: _opener, sizeHolder, ...surface } = row;
     return {
       type: "browser.surface",
       surfaceId: row.id,
+      ...subscription,
       surface: {
         ...surface,
         favicon: icon ? (this.#icons.get(icon) ?? null) : null,

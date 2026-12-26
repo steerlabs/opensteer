@@ -34,7 +34,7 @@ import {
   type HarnessCatalogRecorder,
 } from "../agents/harness-catalogs.js";
 import type { HarnessAuthenticationCoordinator } from "../identity/harness-authentication-coordinator.js";
-import { DeadlineDrain, retryWithBackoff } from "../runtime/deadline-drain.js";
+import { DeadlineDrain, retryWithBackoff } from "@opensteer/shared/deadlineDrain";
 import { accountGone } from "./company-limits.js";
 import type { CompanyAccountReport } from "./company-state.js";
 
@@ -103,11 +103,12 @@ export class CompanyAccounts {
 
   /**
    * Something an account depends on may have changed. Nothing happens without a company, nor while
-   * it is suspended: what it gave stays as it is, here and on the computer.
+   * it is suspended or a restored Home waits: what it gave stays as it is, here and on the computer.
    */
   wake(): void {
-    const { current } = this.#options.store.company;
-    if (current && !current.suspended) this.#drain.wake();
+    const { restorePending, store } = this.#options;
+    const { current } = store.company;
+    if (current && !current.suspended && !restorePending?.()) this.#drain.wake();
   }
 
   /** The Home stored what an account's computer says of it now. */
@@ -388,6 +389,7 @@ export class CompanyAccounts {
       const next = await updateProvidedAccount(database, { id, name, ...settings });
       row = { ...row, ...next, providedBy: key };
     }
+    const target = { environmentId: main, row, generation: runner.connectionGeneration, inForce };
     const catalog = await store.getHarnessCatalog(main, row.id);
     const signedIn =
       row.providedDigest === digest &&
@@ -395,7 +397,6 @@ export class CompanyAccounts {
       catalog?.status !== "authentication-required";
     if (!signedIn || catalog?.status !== "ready") {
       this.#ready.delete(row.id);
-      const target = { environmentId: main, row, generation: runner.connectionGeneration, inForce };
       // Its computer takes the settings of now before it is asked anything under them.
       await definitions.syncDefinitions(main, this.#signal());
       if (!signedIn) await this.#signIn(target, plan.methodId, secret, digest);
@@ -413,6 +414,8 @@ export class CompanyAccounts {
     const modelSelection = starts ? catalogDefaultModelSelection(current) : null;
     const owner = modelSelection && (await personalDeploymentOwner(database));
     if (modelSelection && owner) {
+      // The company may have marked another one while this was set up.
+      this.#stillInForce(target);
       const selection = { environmentId: main, harnessInstanceId: row.id, modelSelection };
       await store.rememberExecutionChoice(owner, { selection, picked: true });
       await setProvidedState(database, row.id, { providedStart: true });
@@ -528,6 +531,8 @@ export interface CompanyAccountsOptions {
   readonly digestKey: Buffer;
   readonly report: (applied: CompanyInForce, accounts: readonly CompanyAccountReport[]) => void;
   readonly wakeExecution: () => void;
+  /** A restored Home waits for its owner: until then no account is set up, taken back or asked. */
+  readonly restorePending?: () => boolean;
   readonly onError: (error: unknown) => void;
   readonly clock?: Clock;
 }

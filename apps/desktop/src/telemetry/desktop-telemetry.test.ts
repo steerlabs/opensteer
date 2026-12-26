@@ -212,6 +212,7 @@ describe("DesktopTelemetryService", () => {
     service.recordAppStarted({ openedAtLogin: false });
     const next = service.failEnvironmentProbe();
     expect(next.enabled).toBe(false);
+    expect(service.applyEnvironment({}).enabled).toBe(false);
     expect(service.hasActiveSender()).toBe(false);
     // Leaving Step 1 during a probe-failed session must not flip noticeAcknowledged on.
     const afterAck = await service.acknowledgeNotice();
@@ -339,7 +340,7 @@ describe("DesktopTelemetryService", () => {
       accountUrl: new URL("https://accounts.opensteer.test"),
       appVersion: "0.1.219",
       arch: "arm64",
-      environment: {},
+      environment: { DO_NOT_TRACK: "0" },
       environmentPending: true,
       fetch: fetchMock,
       flushIntervalMs: 0,
@@ -360,6 +361,7 @@ describe("DesktopTelemetryService", () => {
     const updated = service.applyEnvironment({ DO_NOT_TRACK: "1" });
     expect(updated.enabled).toBe(false);
     expect(updated.envDisabledBy).toBe("DO_NOT_TRACK");
+    expect(service.applyEnvironment({}).enabled).toBe(false);
     expect(service.hasActiveSender()).toBe(false);
     expect(states).toEqual([false]);
     await service.flush();

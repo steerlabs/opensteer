@@ -457,9 +457,7 @@ export function AccountDetail({
       ) : sizes ? (
         <ModelsCard actions={sizes} />
       ) : null}
-      {changeable &&
-      profile.refused === undefined &&
-      client.getSnapshot().messageExecutionAvailable ? (
+      {changeable && profile.refused === undefined ? (
         <ExtraModels account={profile} client={client} />
       ) : null}
       {catalog?.status === "ready" ? (

@@ -242,14 +242,6 @@ async function resolveCompanyPerson(
     return { action: "link", userId: accountId, profile: "preserve" } as const;
   };
   if (account && (await isAllowed(database, account, providerId))) {
-    // One subject of a company opens an Account: whoever it was before no longer does.
-    await database.deleteMany({
-      model: "account",
-      where: [
-        { field: "userId", value: account.id },
-        { field: "providerId", value: providerId },
-      ],
-    });
     const linked = await link(account.id);
     await database.update({
       model: "companyAllowance",

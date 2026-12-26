@@ -9,6 +9,12 @@ import type { CopyPosition, TreeCopyReceiver } from "./copying.js";
 /** What the source says, in `copyAnswerHeader`: that it sends a part, or why there is none. */
 export type CopyAnswer = "part" | "last-part" | "making" | "unchanged" | "complete" | "start-over";
 export const copyAnswerHeader = "x-opensteer-copy";
+/**
+ * What the target says with each request: the newest migration it knows. A source whose database has
+ * later ones ends the move there and then, before the files travel and anybody waits. A source or
+ * a target without it says nothing, and the archive is refused at the end instead.
+ */
+export const copyMigrationHeader = "x-opensteer-latest-migration";
 
 /** The query that asks for the part after `position`. */
 export const copyQuery = (position: CopyPosition) =>
@@ -42,6 +48,8 @@ export interface ReceiveCopyOptions {
   /** Where the source serves this copy (`transferCopyPath`). */
   readonly url: string;
   readonly downloadToken: string;
+  /** The newest migration this computer knows (`copyMigrationHeader`). */
+  readonly latestMigration?: string;
   readonly receiver: TreeCopyReceiver;
   readonly signal?: AbortSignal;
   readonly fetch?: typeof fetch;
@@ -115,7 +123,7 @@ export async function receiveCopy(options: ReceiveCopyOptions): Promise<void> {
 
 /** Brings the next part here whole and as the source has it; anything else is no answer. */
 async function fetchPart(
-  { url, downloadToken, receiver, fetch: request = fetch }: ReceiveCopyOptions,
+  { url, downloadToken, latestMigration, receiver, fetch: request = fetch }: ReceiveCopyOptions,
   signal: AbortSignal,
 ): Promise<CopyAnswer> {
   const begun = await receiver.begun();
@@ -128,6 +136,7 @@ async function fetchPart(
       headers: {
         authorization: `Bearer ${downloadToken}`,
         "accept-encoding": "identity",
+        ...(latestMigration ? { [copyMigrationHeader]: latestMigration } : {}),
         // Only of the very file it began with: a part sealed again comes whole.
         ...(begun ? { range: `bytes=${begun.bytes}-`, "if-range": `"${begun.digest}"` } : {}),
       },

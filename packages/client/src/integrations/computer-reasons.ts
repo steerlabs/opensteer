@@ -1,4 +1,5 @@
 import { phoneScreenUnavailableWords } from "./phone-screen.js";
+import { cloudBrowserMissingWords } from "../feedback/client-issue.js";
 import { deviceReasonLabel } from "../host/device-projection.js";
 import type { MachineSummary } from "@opensteer/protocol";
 
@@ -215,6 +216,8 @@ export function computerReasonWords(
   names: { readonly target: string; readonly machine: string; readonly phone: boolean },
 ): string {
   switch (reason) {
+    case "cloud-browser-missing":
+      return cloudBrowserMissingWords;
     case "device-restarting":
       return "The device is restarting.";
     case "not-connected":

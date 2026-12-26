@@ -1002,7 +1002,8 @@ describe("closing", () => {
       expect(container.textContent).not.toContain("Undo");
       await act(async () => host.load());
       await waitFor(
-        () => sync.mock.calls.some(([input]) => input.closedTabIds?.includes(tabId)),
+        () =>
+          sync.mock.calls.some(([input]) => input.closedTabs?.some((tab) => tab.tabId === tabId)),
         "Guest close synced",
       );
     } finally {
@@ -1038,7 +1039,8 @@ describe("closing", () => {
       expect(f.manager.getTabPresentation(tabId)).toBeNull();
       expect(container.textContent).not.toContain("Undo");
       await waitFor(
-        () => sync.mock.calls.some(([input]) => input.closedTabIds?.includes(tabId)),
+        () =>
+          sync.mock.calls.some(([input]) => input.closedTabs?.some((tab) => tab.tabId === tabId)),
         "saved close sent",
       );
       await act(async () => {
@@ -1322,6 +1324,9 @@ describe("pinned tabs", () => {
     await openGroup(container, "Launch prep");
     await press(menuChoice(container, "Ferry tracker actions", "Pin tab"));
     expect(pins(container)).toEqual(["Q4 roadmap – Linear", "Ferry tracker"]);
+    const roadmap = pin(container, "Q4 roadmap – Linear");
+    expect(roadmap.textContent).toBe("W");
+    expect(roadmap.getAttribute("aria-label")).toBe("Q4 roadmap – Linear, Work");
     expect(cardLabels(container)).toEqual(launchPrep.filter((title) => title !== "Ferry tracker"));
     await press(button(container, "Tabs"));
     expect(cardLabels(container)).toEqual([
@@ -1430,14 +1435,6 @@ describe("pinned tabs", () => {
     expect(shelf(container)).toBeNull();
     await press(button(container, "Cancel"));
     expect(shelf(container)).not.toBeNull();
-  });
-
-  it("offers no pin where the Home keeps none", async () => {
-    const { container } = await mount("tabs", null, (host) => {
-      const before = { ...host.getSnapshot(), tabPinsAvailable: false };
-      vi.spyOn(host, "getSnapshot").mockReturnValue(before);
-    });
-    expect(choices(container, "Q4 roadmap – Linear")).not.toContain("Pin tab");
   });
 });
 

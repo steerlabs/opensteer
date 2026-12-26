@@ -77,13 +77,13 @@ async function movedHome(f: StoreFixture, suffix: string) {
   /** A task of the former main computer on an account, as the change of it leaves one. */
   const task = async (name: string, account: HarnessInstanceId, picked?: HarnessInstanceId) => {
     const { threadId, thread, harnessInstance } = await f.createRunFixture(`${suffix}-${name}`);
-    await commitPersonalMutation(f.database, (tx) =>
-      tx
+    await commitPersonalMutation(f.database, async (tx) => {
+      await tx
         .updateTable("threads")
         .set({ environmentId: former, harnessInstanceId: account, followsMainComputer: true })
         .where("id", "=", threadId)
-        .execute(),
-    );
+        .execute();
+    });
     // The account it was made with is not one of this Home's.
     await f.store.removeHarnessInstance(harnessInstance.environmentId, harnessInstance.id);
     if (picked)
@@ -98,6 +98,28 @@ async function movedHome(f: StoreFixture, suffix: string) {
       });
     return threadId;
   };
+  /** The person writes in a task, with this account picked for the message. */
+  const write = async (threadId: ThreadId, picked: HarnessInstanceId) => {
+    await f.store.enqueueThreadInput({
+      requestedBy: own.userId,
+      threadId,
+      content: [{ type: "text", text: "Go on" }],
+      idempotencyKey: `${suffix}-${threadId}`,
+      policy: "queue",
+      source: { kind: "human" },
+      execution: { harnessInstanceId: picked, modelSelection: own.thread.modelSelection },
+    });
+  };
+  /** The accounts its waiting messages are for. */
+  const messages = async (threadId: ThreadId) =>
+    (
+      await f.database
+        .selectFrom("threadInputs")
+        .select("execution")
+        .where("threadId", "=", threadId)
+        .where("state", "=", "pending")
+        .execute()
+    ).map(({ execution }) => execution?.harnessInstanceId);
   const at = async (threadId: ThreadId) => {
     const { environmentId, harnessInstanceId, followsMainComputer } = await f.database
       .selectFrom("threads")
@@ -126,12 +148,14 @@ async function movedHome(f: StoreFixture, suffix: string) {
   const added = vi.fn();
   /** Whether the new main computer has said which engines it has. */
   const known = vi.fn(() => true);
+  /** What happens while it waits for the company's accounts. */
+  const companyAccounts = vi.fn(async () => undefined as unknown);
   const work = new FollowingWork({
     store: f.store,
     connectedBoot: () => null,
     accountsKnown: known,
     onAccountAdded: added,
-    companyAccounts: async () => undefined,
+    companyAccounts,
     onError: (error) => errors.push(error),
   });
   const place = async () => {
@@ -139,7 +163,23 @@ async function movedHome(f: StoreFixture, suffix: string) {
     await work.idle();
     expect(errors).toEqual([]);
   };
-  return { ...own, accounts, add, added, at, everything, here, known, place, task, there, work };
+  return {
+    ...own,
+    accounts,
+    companyAccounts,
+    add,
+    added,
+    at,
+    everything,
+    here,
+    known,
+    messages,
+    place,
+    task,
+    there,
+    work,
+    write,
+  };
 }
 
 describeStore("The work that follows a main computer, under a company", (it) => {
@@ -210,6 +250,62 @@ describeStore("The work that follows a main computer, under a company", (it) => 
     expect([await home.at(company), await home.at(picked)]).toEqual([given, here.own]);
     const [, , [input]] = await home.everything(picked);
     expect(input).toMatchObject({ execution: { harnessInstanceId: given } });
+  });
+
+  it("lets no message change its owner that comes between the matching and the placing", async ({
+    storeFixture: f,
+    onTestFinished,
+  }) => {
+    const home = await movedHome(f, "follow-late");
+    onTestFinished(() => home.work.close());
+    const { here, there, userId, work } = home;
+    /** The person writes when the accounts to match are read already. */
+    const later = (task: ThreadId, picked: HarnessInstanceId) => {
+      const read = f.store.listHarnessCatalogs.bind(f.store);
+      return vi.spyOn(f.store, "listHarnessCatalogs").mockImplementationOnce(async (ids) => {
+        await home.write(task, picked);
+        return read(ids);
+      });
+    };
+    // Nothing names the company's account of the former computer yet.
+    const placed = await home.task("placed", there.own);
+    const looking = later(placed, there.company);
+    onTestFinished(() => looking.mockRestore());
+    await home.place();
+    expect([await home.at(placed), await home.messages(placed)]).toEqual([
+      "waits",
+      [there.company],
+    ]);
+    // The next round comes by itself.
+    await expect.poll(() => home.at(placed), { timeout: 15_000 }).toBe(here.own);
+    expect(await home.messages(placed)).toEqual([here.company]);
+
+    // One that comes while it waits for the company's accounts is matched with the rest.
+    const waited = await home.task("waited", there.own);
+    home.companyAccounts.mockImplementationOnce(() => home.write(waited, there.company));
+    await home.place();
+    expect([await home.at(waited), await home.messages(waited)]).toEqual([
+      here.own,
+      [here.company],
+    ]);
+
+    // The same at the person's word for one task, the other way round.
+    const continued = await home.task("continued", there.company);
+    later(continued, there.own);
+    await expect(work.continueTask(userId, continued)).rejects.toMatchObject({
+      code: "conflict",
+      retryable: true,
+      message: "This task got a message just now. Try again.",
+    });
+    expect([await home.at(continued), await home.messages(continued)]).toEqual([
+      "waits",
+      [there.own],
+    ]);
+    await work.continueTask(userId, continued);
+    expect([await home.at(continued), await home.messages(continued)]).toEqual([
+      here.company,
+      [here.own],
+    ]);
   });
 
   it("never gives a message for the person's own account to the company's", async ({

@@ -26,6 +26,7 @@ import {
   connectionToolSchema,
   pluginResumeConnectionOutput,
   agentToolFailureResult,
+  inputShape,
   agentToolRecordResult,
   withoutUnofferedGuidance,
   withoutUnofferedTools,
@@ -80,7 +81,7 @@ import {
   unknownOperationNext,
   withAgentOperationReceipt,
 } from "../agent-work/agent-work-service.js";
-import { advertisedToolInputSchema } from "../agents/agent-tools-plan.js";
+import { advertisedToolInputSchema, expectedToolInputSchema } from "../agents/agent-tools-plan.js";
 import { retiredTool } from "@opensteer/protocol";
 import { safeMessage } from "@opensteer/shared/safeMessage";
 import { randomUUID } from "node:crypto";
@@ -97,7 +98,6 @@ import { connectionCredentialPrefix } from "./connections/connection-authenticat
 import {
   AgentCallerResolver,
   callerLineage,
-  callerReader,
   type AgentCaller,
   type RunCaller,
 } from "./agent-caller.js";
@@ -1354,8 +1354,18 @@ export class OpensteerMcpService {
       );
       if (failure.code === internalToolFailureCode && !signal.aborted)
         this.options.onToolError?.(error, name);
+      // The shape of the tool as this caller is offered it. Work under a connection's grant is told
+      // only what was refused: its tools are narrowed in more ways than their schemas say.
+      const offered =
+        error instanceof z.ZodError &&
+        parsed?.success === false &&
+        failureCaller &&
+        callerLineage(failureCaller) === null
+          ? (await this.#toolsFor(failureCaller)).find((spec) => spec.name === name)
+          : undefined;
+      const expected = offered && inputShape(expectedToolInputSchema(offered), args);
       return agentToolFailureResult(
-        failure,
+        expected ? { ...failure, next: `Expected ${expected}` } : failure,
         failureCaller ? await this.presentationContext(failureCaller, pluginHome) : undefined,
         error instanceof AgentOperationFailure || error instanceof ToolBlockedError
           ? error.receipt
@@ -1810,9 +1820,9 @@ export class OpensteerMcpService {
       write && lineage && selected === undefined ? lineage.agentConnectionId : undefined;
     return Promise.all(
       [...new Set(ids)].map(async (id) => {
-        // A task its caller may not read (a memory pass's lineage, one without personal context)
-        // is refused here as a task that does not exist is, in the same words.
-        const thread = await this.options.store.readTask(callerReader(caller), id, caller.userId, {
+        // A task its caller may not read is refused here as a task that does not exist is, in the
+        // same words.
+        const thread = await this.options.store.readTask(id, caller.userId, {
           ...(selected === undefined ? {} : { lineageConnectionId: selected }),
           ...(writableBy === undefined ? {} : { writableBy }),
         });

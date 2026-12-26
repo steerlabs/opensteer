@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import type { BrowserCookie } from "@opensteer/browser-profile/cookies";
 import { isRaisedBeforeEffect, OpensteerError } from "@opensteer/core";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import { BrowserConnectionLost, HostedCdp } from "./hosted-cdp.js";
@@ -394,6 +394,24 @@ describe("HostedCdp.applySiteCookies", () => {
     );
     expect(second).toBe("applied");
     expect(connections).toBe(2);
+  });
+
+  it("lets go of a browser that never answers the way to a site's storage, so the next copy starts", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const silent = await startMockGuest(() => undefined);
+      const run = vi.fn(async () => undefined);
+      const lent = makeCdp(silent.url)
+        .withStorage(run)
+        .catch((error: unknown) => error);
+      await vi.waitFor(() => expect(silent.received).toHaveLength(1));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(await lent).toBeInstanceOf(BrowserConnectionLost);
+      expect(run).not.toHaveBeenCalled();
+      await silent.closed;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("times out cleanly before Storage.setCookies when Opensteer.tabs or Storage.getCookies stalls, or when grant hangs", async () => {

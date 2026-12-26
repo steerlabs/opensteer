@@ -1,6 +1,6 @@
 import type { ModelSelection } from "./models.js";
 import type { SelectionModelDescriptor as HarnessModelDescriptor } from "./model-candidates.js";
-import { usable } from "./company-policy.js";
+import { accountRefusal, usable } from "./company-policy.js";
 
 /** What `usable` asks about besides the model: the account and every limit in force. */
 export type ModelAccess = Omit<Parameters<typeof usable>[0], "model">;
@@ -20,6 +20,9 @@ export function applyModelAccess<T extends { models: readonly ListedModel[] }>(
   catalog: T,
   access: ModelAccess,
 ): T {
+  // Nothing limits this account, as on every Home whose person allows all models.
+  if (!access.allowed && !access.account.models && !accountRefusal(access.account, access.policy))
+    return catalog;
   let limited = false;
   const models = catalog.models.map((model) => {
     const answer = usable({ ...access, model });

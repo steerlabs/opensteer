@@ -6,11 +6,18 @@
 import { browserShards } from "./ci-sharding.mjs";
 
 /**
- * Lanes a pull request selects exactly as a main push of the same diff does. Main still runs
- * lint (time-based quarantine expiry, published Stable API floor), its builds, and the native,
- * Windows and Android work it selects more widely than a pull request.
+ * Lanes a pull request selects as a main push of the same diff does. Main still runs lint
+ * (time-based quarantine expiry, published Stable API floor) and the Mac and Android work it
+ * selects more widely than a pull request.
  */
-export const reusableLanes = ["build-types", "tests", "integration", "browser-journeys"];
+export const reusableLanes = [
+  "build-types",
+  "build",
+  "tests",
+  "integration",
+  "native-windows",
+  "browser-journeys",
+];
 const exactSha = /^[0-9a-f]{40}$/u;
 const planArtifact = /^plan-([0-9a-f]{40})$/u;
 
@@ -47,10 +54,63 @@ async function problem({ run, merge }, { sha, repository, get }) {
     return `run ${run} is not a green pull request CI run from ${repository}`;
   const plans = artifacts.flatMap((artifact) => planArtifact.exec(artifact.name)?.[1] ?? []);
   if (plans.length !== 1 || plans[0] !== merge) return `run ${run} did not test ${merge}`;
-  if (tested.tree?.sha !== commit.tree?.sha) return `${merge} has another tree than ${sha}`;
+  if (!exactSha.test(commit.tree?.sha ?? "") || tested.tree?.sha !== commit.tree.sha)
+    return `${merge} has another tree than ${sha}`;
   if (!tested.parents?.[0]?.sha || tested.parents[0].sha !== commit.parents?.[0]?.sha)
     return `${merge} has another first parent than ${sha}`;
   return undefined;
+}
+
+/**
+ * Why full run `run` of `head` cannot vouch for commit `sha`, or undefined when it can. A manual
+ * run is always whole (`validateResults`), so nothing depends on the diff or on the parent: the
+ * same tree is enough, and holds the same workflow.
+ */
+async function fullRunProblem({ run, head }, { sha, repository, get }) {
+  if (!Number.isSafeInteger(run) || !exactSha.test(head ?? "")) return "malformed full run record";
+  const [commit, tested, details] = await Promise.all([
+    get(`git/commits/${sha}`),
+    get(`git/commits/${head}`),
+    get(`actions/runs/${run}`),
+  ]);
+  if (
+    details.path !== ".github/workflows/ci.yml" ||
+    details.event !== "workflow_dispatch" ||
+    details.head_sha !== head ||
+    details.head_repository?.full_name !== repository ||
+    details.status !== "completed" ||
+    details.conclusion !== "success"
+  )
+    return `run ${run} is not a green full CI run of ${head} from ${repository}`;
+  if (!exactSha.test(commit.tree?.sha ?? "") || tested.tree?.sha !== commit.tree.sha)
+    return `${head} has another tree than ${sha}`;
+  return undefined;
+}
+
+/** Throws unless the recorded full run still vouches for this commit (its latest attempt). */
+export async function verifyFullRun(fullRun, { sha, repository, token, request = fetch }) {
+  const get = client({ repository, token, request });
+  const found = await fullRunProblem(fullRun, { sha, repository, get });
+  if (found) throw new Error(`Full run result does not hold: ${found}`);
+}
+
+/**
+ * The newest full run of exactly this commit's tree, wherever it ran, if it is green: an older
+ * green one does not outvote a newer that failed or still runs. Merges that go in together are
+ * tested once, on a branch that holds them all.
+ */
+export async function findFullRun({ sha, repository, token, request = fetch }) {
+  const get = client({ repository, token, request });
+  const { tree } = await get(`git/commits/${sha}`);
+  const { workflow_runs: runs } = await get(
+    "actions/workflows/ci.yml/runs?event=workflow_dispatch&per_page=50",
+  );
+  const newest = runs
+    .toSorted((a, b) => b.run_number - a.run_number)
+    .find((run) => run.head_commit?.tree_id === tree.sha);
+  if (!newest) return undefined;
+  const fullRun = { run: newest.id, head: newest.head_sha };
+  return (await fullRunProblem(fullRun, { sha, repository, get })) ? undefined : fullRun;
 }
 
 /** Throws unless the recorded run still vouches for this commit (its latest attempt). */
@@ -111,6 +171,8 @@ export function applyReuse(plan, reused, ran = plan) {
   shards["browser-journeys"] = browserShards(browser);
   const rest = {
     "build-types": JSON.stringify(plan.typecheck) !== JSON.stringify(ran.typecheck),
+    build: JSON.stringify(plan.build) !== JSON.stringify(ran.build),
+    "native-windows": !ran.lanes["native-windows"],
     tests: files.tests.length > 0,
     integration: files.integration.length > 0,
     "browser-journeys": shards["browser-journeys"] > 0,
@@ -130,6 +192,7 @@ export function applyReuse(plan, reused, ran = plan) {
     whole: { tests: false, integration: false },
     shards,
     typecheck: rest["build-types"] ? plan.typecheck : [],
+    build: rest.build ? plan.build : [],
     lanes: { ...plan.lanes, ...Object.fromEntries(lanes.map((lane) => [lane, false])) },
   };
 }

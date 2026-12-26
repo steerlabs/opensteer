@@ -445,7 +445,14 @@ test("byte-based client_changes pruning removes whole commits past 32 MiB and se
 
     const state = await database
       .selectFrom("clientSyncState")
-      .select(["deploymentId", "epoch", "sequence", "retainedChangeCount", "prunedThroughSequence"])
+      .select([
+        "deploymentId",
+        "epoch",
+        "sequence",
+        "retainedChangeCount",
+        "retainedChangeBytes",
+        "prunedThroughSequence",
+      ])
       .executeTakeFirstOrThrow();
     const stats = await database
       .selectFrom("clientChanges")
@@ -463,6 +470,7 @@ test("byte-based client_changes pruning removes whole commits past 32 MiB and se
       .executeTakeFirstOrThrow();
 
     expect(stats.rows).toBe(state.retainedChangeCount);
+    expect(stats.bytes).toBe(state.retainedChangeBytes);
     expect(stats.bytes).toBeLessThanOrEqual(32 * 1024 * 1024);
     expect(multiRowRemaining.rows).toBe(0);
     expect(BigInt(state.prunedThroughSequence)).toBeGreaterThanOrEqual(BigInt(multiRowSequence));

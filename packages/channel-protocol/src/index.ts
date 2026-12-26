@@ -81,13 +81,17 @@ export const HostChannelRequestSchema = z.discriminatedUnion("operation", [
 ]);
 export type HostChannelRequest = z.infer<typeof HostChannelRequestSchema>;
 
-const RuntimeRequestBaseSchema = z.strictObject({
+/**
+ * What every request carries: enough to answer one whose operation or payload is not accepted.
+ * Not strict, as its payloads are not: a field a newer computer adds is no reason to refuse it.
+ */
+export const RuntimeRequestBaseSchema = z.object({
   ...messagingFrameBase,
   requestId: RequestIdSchema,
   type: z.literal("runtime.request"),
 });
 
-const CommitChannelIngressPayloadSchema = z.strictObject({
+const CommitChannelIngressPayloadSchema = z.object({
   connectionId: IntegrationConnectionIdSchema,
   event: NormalizedChannelEventSchema,
 });
@@ -189,12 +193,23 @@ export const ChannelResponseSchema = z.discriminatedUnion("ok", [
 ]);
 export type ChannelResponse = z.infer<typeof ChannelResponseSchema>;
 
+/**
+ * A delivery this computer holds the account for may be claimed now. It carries nothing to act
+ * on and needs no answer: the claim decides, so a repeated or late one changes nothing. Sent only
+ * on a stream whose welcome confirmed `deliveryWake`.
+ */
+export const DeliveriesAvailableSchema = z.strictObject({
+  ...messagingFrameBase,
+  type: z.literal("host.deliveries.available"),
+});
+
 export const HostToMessagingRelayMessageSchema = z.union([
   RunnerAuxiliaryChallengeSchema,
   RunnerAuxiliaryWelcomeSchema,
   RunnerAuxiliaryRejectedSchema,
   RunnerAuxiliaryLeaseRenewedSchema,
   HostChannelRequestSchema,
+  DeliveriesAvailableSchema,
   ChannelResponseSchema.refine((value) => value.type === "host.response"),
 ]);
 export type HostToMessagingRelayMessage = z.infer<typeof HostToMessagingRelayMessageSchema>;
@@ -220,7 +235,7 @@ export const ClaimedChannelDeliverySchema = z.strictObject({
 });
 export type ClaimedChannelDelivery = z.infer<typeof ClaimedChannelDeliverySchema>;
 
-export const CommitChannelIngressResultSchema = z.strictObject({
+export const CommitChannelIngressResultSchema = z.object({
   duplicate: z.boolean(),
   ingressId: z.string().min(1),
 });

@@ -1,4 +1,13 @@
-import { memo, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import {
+  memo,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import {
   agentCardLabel,
   runningCommandWords,
@@ -18,6 +27,7 @@ import { AgentElapsed, AgentPhrases, SubagentMark, useOpenAgent } from "./subage
  */
 export const RunningNow = memo(function RunningNow({
   live: reachable,
+  more,
   onOpenChange,
   open,
   scroller,
@@ -25,6 +35,7 @@ export const RunningNow = memo(function RunningNow({
 }: {
   /** Whether this conversation's computer is in reach; out of reach, all is last known. */
   live: boolean;
+  more?: ReactNode;
   onOpenChange: (open: boolean) => void;
   open: boolean;
   /** The transcript, where the live row may already be saying the same thing. */
@@ -54,7 +65,8 @@ export const RunningNow = memo(function RunningNow({
   useEffect(() => {
     if (!live && open) onOpenChange(false);
   }, [live, onOpenChange, open]);
-  if (!model) return null;
+  // Older details stay reachable even after the last helper stops.
+  if (!model) return more ?? null;
   const newest = model.newest && !repeated ? model.newest : null;
   return (
     <section
@@ -70,7 +82,7 @@ export const RunningNow = memo(function RunningNow({
       inert={!live}
     >
       {open && live ? (
-        <RunningList id={listId} live={reachable} model={live} threadId={threadId} />
+        <RunningList more={more} id={listId} live={reachable} model={live} threadId={threadId} />
       ) : null}
       <button
         aria-controls={open ? listId : undefined}
@@ -111,11 +123,13 @@ function RunningList({
   id,
   live,
   model,
+  more,
   threadId,
 }: {
   id: string;
   live: boolean;
   model: RunningNowModel;
+  more?: ReactNode;
   threadId: string;
 }) {
   const { hostClient } = useShell();
@@ -226,6 +240,7 @@ function RunningList({
           <StopLeft count={left.length} stopping={left[0]!.stopping} threadId={threadId} />
         </li>
       ) : null}
+      {more ? <li>{more}</li> : null}
     </ul>
   );
 }

@@ -13,14 +13,9 @@ import {
 import type { PlaceOccupant, TabOrganizeInput } from "@opensteer/protocol";
 import type { HostClient } from "./client.js";
 
-type PinHost = { readonly tabPinsAvailable?: boolean | undefined };
-
-/**
- * Whether the person may pin this tab, or unpin it: their Opensteer keeps pins (an older one
- * refuses them), and the tab is not a Guest one, which keeps nothing once it closes.
- */
-export function tabTakesPin(host: PinHost, tab: Pick<Tab, "kind" | "profile"> | undefined) {
-  return host.tabPinsAvailable === true && tab !== undefined && !isGuestTab(tab);
+/** Whether the person may pin this tab, or unpin it: not a Guest one, which keeps nothing. */
+export function tabTakesPin(tab: Pick<Tab, "kind" | "profile"> | undefined) {
+  return tab !== undefined && !isGuestTab(tab);
 }
 
 function isGuestTab(tab: Pick<Tab, "kind" | "profile">): boolean {

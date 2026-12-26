@@ -75,6 +75,12 @@ export const qualificationAccounts = {
     sourceId: "openai",
     stateKind: "ambient",
   },
+  copilot: {
+    driverKind: "copilot",
+    signInGuidance: "Sign in with `copilot login`.",
+    sourceId: "github-copilot",
+    stateKind: "ambient",
+  },
   cursor: {
     driverKind: "cursor",
     sourceId: "cursor",

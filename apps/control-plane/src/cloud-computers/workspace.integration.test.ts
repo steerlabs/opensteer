@@ -161,7 +161,7 @@ integration("optional Linux workspaces", () => {
     expect(accepted.statusCode).toBe(204);
     expect(accepted.headers).not.toHaveProperty(workspaceStartsAnewHeader);
     expect(wake).toHaveBeenCalledExactlyOnceWith(expect.anything(), id, requestId);
-    // Asked again: there was no room to wake it.
+    // Asked again: its memory could not be woken.
     views.mockResolvedValueOnce(
       new Map([[id, { ...state, state: "starting" as const, startsAnew: true as const }]]),
     );

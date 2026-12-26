@@ -1,7 +1,31 @@
 import type { TriggerOccurrence } from "@opensteer/triggers/models";
-import type { TriggerDetail } from "./client.js";
+import { tasksOffLabel } from "./thread-activity.js";
+import type { EnvironmentSummary, TriggerDetail } from "./client.js";
 import cronstrue from "cronstrue";
 import type { TriggerSchedule, TriggerSource, TriggerSummary } from "@opensteer/triggers/models";
+
+/** A pending invocation stays on the computer chosen when it was queued,
+ * even if the task has since moved. A sent command may already be running. */
+function pendingScriptWait(
+  occurrence: {
+    status: string;
+    sent?: boolean | undefined;
+    environmentId?: string | undefined;
+  } | null,
+  environments: readonly EnvironmentSummary[],
+) {
+  if (occurrence?.status !== "pending" || occurrence.sent !== false || !occurrence.environmentId)
+    return null;
+  return tasksOffLabel(environments.find(({ id }) => id === occurrence.environmentId));
+}
+export function withAutomationWait(
+  summary: TriggerSummary,
+  environments: readonly EnvironmentSummary[],
+): TriggerSummary {
+  if (summary.status !== "active" || summary.waitingReason) return summary;
+  const waitingReason = pendingScriptWait(summary.latestOccurrence, environments);
+  return waitingReason ? { ...summary, waitingReason } : summary;
+}
 
 /** What an automation is, told by when it runs. */
 export type AutomationShape = "once" | "repeating" | "webhook" | "watch";
@@ -19,8 +43,7 @@ export const automationGlyph = {
   watch: "eye",
 } as const satisfies Record<AutomationShape, string>;
 
-export type AutomationGroup =
-  "attention" | "upcoming" | "repeating" | "events" | "paused" | "system";
+export type AutomationGroup = "attention" | "upcoming" | "repeating" | "events" | "paused";
 
 /** The page's sections, in the order a person reads them. */
 export const automationGroups: readonly { readonly id: AutomationGroup; readonly title: string }[] =
@@ -30,7 +53,6 @@ export const automationGroups: readonly { readonly id: AutomationGroup; readonly
     { id: "repeating", title: "Repeating" },
     { id: "events", title: "When something happens" },
     { id: "paused", title: "Paused" },
-    { id: "system", title: "Built in" },
   ];
 
 /** What placing an automation reads, so the web's summaries and the phone's items share it. */
@@ -38,7 +60,6 @@ export type PlaceableAutomation = Pick<
   TriggerSummary,
   "latestOccurrence" | "name" | "nextFireAt" | "pauseReason" | "source" | "status" | "updatedAt"
 > & {
-  readonly systemRole?: TriggerSummary["systemRole"];
   readonly waitingReason?: string | null | undefined;
   readonly watch?: TriggerSummary["watch"] | undefined;
 };
@@ -51,9 +72,9 @@ export interface AutomationPlacement {
 
 /**
  * Where one automation belongs. Something needs its owner when Opensteer
- * paused it, or when a one-time automation's moment came and went without a
- * successful run — a successful one finishes it and it leaves the list.
- * Opensteer's own memory passes sit apart unless they need attention.
+ * paused it, when its last run failed, or when a one-time automation's moment
+ * came and went without a successful run — a successful one finishes it and it
+ * leaves the list.
  */
 export function placeAutomation(summary: PlaceableAutomation, now: number): AutomationPlacement {
   const shape = automationShape(summary.source);
@@ -62,18 +83,16 @@ export function placeAutomation(summary: PlaceableAutomation, now: number): Auto
     if (shape === "once" && onceAt(summary.source) <= now) {
       return attention("Its time passed while it was paused.");
     }
-    return { group: summary.systemRole ? "system" : "paused", problem: null };
+    return { group: "paused", problem: null };
   }
-  // A memory pass waiting for a usable model is active, not paused.
   if (summary.waitingReason) return attention(summary.waitingReason);
-  // Any active automation (including memory passes) whose computer lost contact mid-firing
-  // needs its owner's attention rather than looking healthy (AA12 / AB6).
+  // Any active automation whose computer lost contact mid-firing needs its owner's attention
+  // rather than looking healthy (AA12 / AB6).
   if (summary.latestOccurrence?.status === "running" && summary.latestOccurrence.contactLostAt) {
     return attention(
       `Running as far as Opensteer knows — contact lost ${formatMoment(summary.latestOccurrence.contactLostAt, now, true)}.`,
     );
   }
-  if (summary.systemRole) return { group: "system", problem: null };
   if (summary.watch?.observed === "halted") {
     return attention(
       "Stopped and will not restart until you pause and resume it — check its computer for leftover processes.",
@@ -88,6 +107,11 @@ export function placeAutomation(summary: PlaceableAutomation, now: number): Auto
       `Computer out of contact since ${formatMoment(summary.watch.contactLostAt, now, true)} — the script may still be running there.`,
     );
   }
+  // Its task hears once that it started failing; the list says so for as long as it fails.
+  if (shape !== "once" && summary.latestOccurrence?.status === "failed")
+    return attention(
+      `It failed the last time it ran${exitCodeSuffix(summary.latestOccurrence.exitCode)}.`,
+    );
   if (shape === "repeating") return { group: "repeating", problem: null };
   if (shape === "webhook" || shape === "watch") return { group: "events", problem: null };
   if (summary.nextFireAt) return { group: "upcoming", problem: null };
@@ -158,7 +182,7 @@ function compareWithin(
   left: PlaceableAutomation,
   right: PlaceableAutomation,
 ): number {
-  if (group === "upcoming" || group === "repeating" || group === "system") {
+  if (group === "upcoming" || group === "repeating") {
     // What is happening now comes first, then the soonest.
     const when = (item: PlaceableAutomation) =>
       item.nextFireAt ? Date.parse(item.nextFireAt) : Number.NEGATIVE_INFINITY;
@@ -259,25 +283,21 @@ export function describeCadence(source: TriggerSource, machine: string | null): 
   return source.schedule.kind === "cron" ? describeRepeating(source.schedule) : "Once";
 }
 
-/** The automation's name; Opensteer's memory passes are named for what they are. */
-export function automationName(item: Pick<PlaceableAutomation, "name" | "systemRole">): string {
-  return item.systemRole === "memory-light"
-    ? "Light memory pass"
-    : item.systemRole === "memory-nightly"
-      ? "Nightly memory pass"
-      : item.name;
-}
-
 const viewerTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const viewerUses24Hours =
   new Intl.DateTimeFormat(undefined, { hour: "numeric" }).resolvedOptions().hour12 === false;
 
+/** The name people know it by; as it is written while it is still being typed, or unknown here. */
 function timeZoneName(timeZone: string): string {
-  return (
-    new Intl.DateTimeFormat(undefined, { timeZone, timeZoneName: "longGeneric" })
-      .formatToParts(0)
-      .find(({ type }) => type === "timeZoneName")?.value ?? timeZone
-  );
+  try {
+    return (
+      new Intl.DateTimeFormat(undefined, { timeZone, timeZoneName: "longGeneric" })
+        .formatToParts()
+        .find(({ type }) => type === "timeZoneName")?.value ?? timeZone
+    );
+  } catch {
+    return timeZone;
+  }
 }
 
 /**
@@ -398,7 +418,10 @@ export function runOutcome(
   replyIn: string | null,
   replyStatus: TriggerDetail["downstreamRuns"][number]["run"]["status"] | null,
   now: number,
+  environments: readonly EnvironmentSummary[] = [],
 ): string {
+  const wait = pendingScriptWait(occurrence, environments);
+  if (wait) return wait;
   const exit = exitCodeSuffix(occurrence.exitCode);
   switch (occurrence.status) {
     case "pending":

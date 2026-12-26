@@ -162,6 +162,124 @@ integration("workspace tabs", () => {
     expect(await tabs.get(ownerId, phoneId)).toMatchObject({ generation: 3 });
     expect((await tabs.snapshot(ownerId)).rows).toHaveLength(3);
   });
+  it("reads a page of open tabs with the group each is in", async () => {
+    const { tabs, write, ownerId, legacy, database } = await fixture();
+    const ids = Array.from({ length: 7 }, id).sort();
+    const [a, b, c, d, e, closed, g] = ids as [TabId, TabId, TabId, TabId, TabId, TabId, TabId];
+    for (const each of ids)
+      await openTab(tabs, write("plugin", { id: each, pluginId: `app_${randomUUID()}` }), each);
+    const group = async (name: string, tabIds: TabId[]) => {
+      const { layout } = await tabs.organize(
+        ownerId,
+        { tabIds, group: { name, color: "blue" } },
+        name,
+      );
+      const made = layout.items.find((item) => item.kind === "group" && item.group.name === name);
+      if (made?.kind !== "group") throw new Error("Group missing");
+      return made.group.groupId;
+    };
+    const work = await group("Work", [d, a, closed]);
+    const home = await group("Home", [b]);
+    await tabs.close(ownerId, [closed], "close");
+    const other = await new OpensteerStore(legacy).createUser("Another owner");
+    const theirs = id();
+    await database
+      .insertInto("personalTabs")
+      .values({
+        ...write("page", { id: theirs, url: "https://other.test/" }),
+        ownerId: other,
+        openedBy: sql`'"person"'::jsonb`,
+      })
+      .execute();
+    const theirGroup = createId("tabGroup");
+    const layoutOf = (groupIds: string[], tabIds: TabId[]) =>
+      JSON.stringify(
+        groupIds.map((groupId) => ({
+          kind: "group",
+          group: { groupId, name: "Group", color: "red", collapsed: false, tabIds },
+        })),
+      );
+    await sql`insert into tab_layouts (owner_id, items)
+      values (${other}, ${layoutOf([theirGroup], [theirs, c])}::jsonb)`.execute(database);
+
+    const read = async (
+      input: Parameters<TabStore["resourceTabs"]>[2],
+      owner: typeof ownerId = ownerId,
+    ) => {
+      const page = (await tabs.resourceTabs(database, owner, input)).map((row) => row.id);
+      const groups = await tabs.resourcePageGroups(database, owner, page);
+      // Only the page's own tabs are named, whatever else is in their groups.
+      expect([...groups.keys()].filter((tabId) => !page.includes(tabId))).toEqual([]);
+      return page.map((tabId) => [tabId, groups.get(tabId) ?? null]);
+    };
+    expect(await read({ limit: 3 })).toEqual([
+      [a, work],
+      [b, home],
+      [c, null],
+    ]);
+    expect(await read({ limit: 3, after: c })).toEqual([
+      [d, work],
+      [e, null],
+      [g, null],
+    ]);
+    expect(await read({ limit: 3, after: g })).toEqual([]);
+    expect(await read({ limit: 1, id: d })).toEqual([[d, work]]);
+    expect(await read({ limit: 1, id: closed })).toEqual([]);
+    expect(await read({ limit: 1, id: theirs })).toEqual([]);
+    expect(await read({ limit: 3 }, other)).toEqual([[theirs, theirGroup]]);
+
+    // No write stores a tab in two groups; if one ever did, the tab is still listed once.
+    await sql`update tab_layouts set items = ${layoutOf([work, home], [a])}::jsonb
+      where owner_id = ${ownerId}`.execute(database);
+    expect(await read({ limit: 2 })).toEqual([
+      [a, home],
+      [b, null],
+    ]);
+    await database.deleteFrom("tabLayouts").where("ownerId", "=", ownerId).execute();
+    expect(await read({ limit: 2 })).toEqual([
+      [a, null],
+      [b, null],
+    ]);
+  });
+  it("reads the groups that can be read, whatever a layout holds", async () => {
+    const { tabs, write, ownerId, database } = await fixture();
+    const ids = Array.from({ length: 4 }, id).sort();
+    const [a, b, c, d] = ids as [TabId, TabId, TabId, TabId];
+    for (const each of ids)
+      await openTab(tabs, write("plugin", { id: each, pluginId: `app_${randomUUID()}` }), each);
+    const work = createId("tabGroup");
+    const group = (tabIds: unknown, groupId = work) => ({
+      kind: "group",
+      group: { groupId, tabIds },
+    });
+    const read = async (items: unknown[]) => {
+      await sql`update tab_layouts set items = ${JSON.stringify(items)}::jsonb
+        where owner_id = ${ownerId}`.execute(database);
+      const found = await tabs.resourcePageGroups(database, ownerId, ids);
+      const known = await tabs.resourceTabGroups(database, ownerId, ids);
+      const groups = ids.map((tabId) => found.get(tabId) ?? null);
+      expect(groups).toEqual(ids.map((tabId) => known.get(tabId) ?? null));
+      return groups;
+    };
+    const none = [null, null, null, null];
+    expect(await read([])).toEqual(none);
+    expect(await read([group([])])).toEqual(none);
+    expect(await read([group([b, b])])).toEqual([null, work, null, null]);
+    const other = createId("tabGroup");
+    expect(
+      await read([
+        "no object",
+        null,
+        [d],
+        { kind: "tab", tabId: b, group: { groupId: other, tabIds: [b] } },
+        { kind: "group" },
+        group(null, other),
+        group({ 0: c }, other),
+        group(7, other),
+        group([null, 7, [d], a]),
+      ]),
+    ).toEqual([work, null, null, null]);
+  });
   it("moves whole groups, rejects stale anchors atomically, retains empty groups and dissolves in place", async () => {
     const { tabs, write, ownerId } = await fixture();
     const a = write("plugin", { pluginId: `app_${randomUUID()}` }),

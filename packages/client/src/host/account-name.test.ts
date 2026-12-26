@@ -20,13 +20,9 @@ it.each([
   expect(accountDisplayName({ name, engineName: "Codex", accountLabel })).toBe(expected);
 });
 
-it("says whose account it was until that address is signed in here", () => {
-  const before = { wasSignedInAs: "me@example.test" };
-  const words = "Before the move: me@example.test";
-  expect(addressBefore(before, null)).toBe(words);
-  expect(addressBefore(before, { accountLabel: "other@example.test" })).toBe(words);
-  expect(addressBefore(before, { accountLabel: "me@example.test" })).toBeNull();
-  // Signed in, as nobody says whom: nothing speaks against it.
-  expect(addressBefore(before, {})).toBeNull();
-  expect(addressBefore({}, null)).toBeNull();
+it("says whose account it was, for one that came from another computer", () => {
+  expect(addressBefore({ wasSignedInAs: "me@example.test" })).toBe(
+    "Before the move: me@example.test",
+  );
+  expect(addressBefore({})).toBeNull();
 });

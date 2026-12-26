@@ -176,6 +176,7 @@ export async function openRunnerAuxiliaryStream(options: {
     ...(welcome.passwordSignIn === 2 ? { passwordSignIn: 2 } : {}),
     ...(welcome.browserWireVersion ? { browserWireVersion: welcome.browserWireVersion } : {}),
     ...(welcome.passkeys === 1 ? { passkeys: 1 } : {}),
+    ...(welcome.deliveryWake === 1 ? { deliveryWake: 1 } : {}),
     browserAttachPublicKeys: welcome.browserAttachPublicKeys,
     fence: fence.fence,
     send: (frame, binary) => send(socket, frame, binary),

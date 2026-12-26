@@ -80,7 +80,10 @@ const instructionsPath = extensionPath
       /const CONFIG = (\{[\s\S]*?\n\});/u.exec(readFileSync(extensionPath, "utf8"))?.[1] ?? "{}",
     ).instructionsPath
   : undefined;
-const sessionDirectory = process.env.FAKE_PI_SESSION_DIR ?? join(process.cwd(), ".fake-pi");
+// Without a directory of the test's own, history goes where Pi keeps it.
+const sessionDirectory =
+  process.env.FAKE_PI_SESSION_DIR ??
+  join(process.env.PI_CODING_AGENT_DIR ?? join(process.cwd(), ".fake-pi"), "sessions");
 const sessionPath = sessionArgument ?? join(sessionDirectory, "session.jsonl");
 let sessionId = process.env.FAKE_PI_SESSION_ID ?? "01a0ae39-e96f-70ab-b1c9-0faf62275432";
 
@@ -925,14 +928,16 @@ async function runTurn(prompt) {
     });
   }
 
-  if (scenario === "long-tool") {
+  // `long-tool` runs until Pi is aborted; `steered-tool` ends once a steer is queued.
+  if (scenario === "long-tool" || scenario === "steered-tool") {
     send({
       args: { command: "sleep 60" },
       toolCallId: "call_3",
       toolName: "bash",
       type: "tool_execution_start",
     });
-    for (let tick = 0; tick < 200 && !aborted; tick += 1) await delay(20);
+    const steered = () => scenario === "steered-tool" && queue.length > 0;
+    for (let tick = 0; tick < 200 && !aborted && !steered(); tick += 1) await delay(20);
     send({
       isError: true,
       result: { content: [{ text: "Command aborted", type: "text" }] },

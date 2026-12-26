@@ -1,6 +1,5 @@
 import {
   ExecutionPreferencesSchema,
-  nonTerminalRunStatuses,
   type EnvironmentId,
   type ExecutionEnvironmentKind,
   type HarnessInstanceId,
@@ -120,20 +119,4 @@ export async function accountComputer(
     .where("runners.revokedAt", "is", null)
     .executeTakeFirst();
   return computer?.kind ?? null;
-}
-
-/** Whether its computer has work of an account. A Run not sent yet starts on what is there then. */
-export async function hasWorkUnderWay(
-  database: Kysely<DatabaseSchema>,
-  id: HarnessInstanceId,
-): Promise<boolean> {
-  const run = await database
-    .selectFrom("runs")
-    .select("id")
-    .where("harnessInstanceId", "=", id)
-    .where("bindingGeneration", "is not", null)
-    .where("status", "in", nonTerminalRunStatuses)
-    .limit(1)
-    .executeTakeFirst();
-  return run !== undefined;
 }

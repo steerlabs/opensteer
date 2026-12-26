@@ -66,6 +66,9 @@ it("matches the caller-visible MCP context byte budget", async () => {
   const deferredProxy = await measureMcpContext("run", { toolExposure: "deferred-proxy" });
   metrics["opensteer.run.deferredProxy.toolsJsonBytes"] = bytes(deferredProxy.toolsJson);
   metrics["opensteer.run.deferredProxy.toolCount"] = deferredProxy.tools.length;
+  // Antigravity gets this list whole with every conversation, and everything else is one
+  // `tool_call` away: a tool added here has to take the place of one agents use less.
+  expect(bytes(deferredProxy.toolsJson)).toBeLessThan(25_000);
   const notes = { bundleId: "com.apple.Notes", displayName: "Notes", teamId: null };
   const resourcesByCase = {
     tasksOnly: null,

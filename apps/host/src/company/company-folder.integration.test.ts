@@ -1,7 +1,7 @@
 import { companyHomeSays } from "@opensteer/core";
 import { wholeCompanyOf, homeWorkWaiting, type DatabaseSchema } from "@opensteer/database";
 import { describeStore } from "@opensteer/database/test-support/store";
-import type { Kysely } from "kysely";
+import { sql, type Kysely } from "kysely";
 import { systemClock } from "@opensteer/shared/clock";
 import { expect, vi } from "vitest";
 import { systemFolder, testHome, type TestHome } from "./company-home.test-support.js";
@@ -262,7 +262,15 @@ describeStore("The System folder and a Home", (it) => {
       await home.wait(minute);
       expect(inForce()).toMatchObject({ suspended: true, policy: { access: "approval-required" } });
 
+      // A change that can't be written changes nothing, at the company's server either.
+      await sql`alter table company_connection add constraint full_disk
+        check (source = 'server') not valid`.execute(database);
       home.folder = systemFolder({ name: "IT", limits: { access: "full-access" } });
+      await home.wait(minute);
+      expect(home.told.errors.splice(0)).not.toEqual([]);
+      expect(home.state()).toMatchObject({ source: "server" });
+      expect(await company.live(ann)).toBe(1);
+      await sql`alter table company_connection drop constraint full_disk`.execute(database);
       await home.wait(minute);
       expect(home.state()).toMatchObject({ source: "folder", name: "IT", person: null });
       expect(inForce()).toMatchObject({ suspended: false, policy: { access: "full-access" } });
@@ -282,6 +290,34 @@ describeStore("The System folder and a Home", (it) => {
       expect(inForce()).toMatchObject({ suspended: false, rules: null });
       expect(home.state()).toMatchObject({ status: "untrusted", problem: suspended });
       expect(home.told.errors).toEqual([]);
+    } finally {
+      await company.close();
+      await home.service.close();
+    }
+  });
+
+  it("asks no server while it loads, and gives a key back only once it may", async ({
+    storeFixture,
+  }) => {
+    const { database, createRunFixture } = storeFixture;
+    const { userId: owner } = await createRunFixture("company-folder-load");
+    const company = await copiedCompanyServer();
+    const home = testHome({ database, owner });
+    try {
+      await company.rules(settings);
+      await home.start();
+      await home.join(company);
+      await home.service.close();
+      // IT's own rules came while it was off, or it was restored on another computer.
+      home.folder = systemFolder({ name: "IT" });
+      const before = home.requests;
+      await home.start({ ask: false });
+      expect(home.state()).toMatchObject({ source: "folder", name: "IT" });
+      expect(home.requests).toBe(before);
+      expect(await company.live(ann)).toBe(1);
+      home.service.start();
+      await expect.poll(() => company.live(ann)).toBe(0);
+      expect(home.requests).toBe(before + 1);
     } finally {
       await company.close();
       await home.service.close();
@@ -409,8 +445,22 @@ describeStore("The System folder and a Home", (it) => {
         message: `This computer belongs to ${host}. Only they can end that.`,
       });
 
+      /** Joins, and asks all the while as an app does: it always hears of the join or its company. */
+      const joinSeen = async (email: string) => {
+        const launched = await home.launch(company.url);
+        const visited = await company.visit(launched.authorizationUrl, email);
+        let page: Awaited<ReturnType<typeof home.back>> | undefined;
+        const joining = home.back(launched, visited).then((answer) => (page = answer));
+        while (!page) {
+          expect(home.service.closed && home.joining() === null).toBe(false);
+          await new Promise(setImmediate);
+        }
+        await home.settled();
+        return joining;
+      };
+
       // Somebody else signs in at the company: nothing changes, and their key is given back.
-      expect(await home.join(company, "bob@acme.example")).toMatchObject({
+      expect(await joinSeen("bob@acme.example")).toMatchObject({
         joined: false,
         detail: `You signed in to Acme as bob@acme.example, but to Opensteer as ${ann}. Use the same person for both.`,
       });
@@ -430,7 +480,7 @@ describeStore("The System folder and a Home", (it) => {
 
       // The Account's own person, however either side writes the address.
       home.account = "Ａnn@ACME.example";
-      expect(await home.join(company)).toMatchObject({ joined: true });
+      expect(await joinSeen(ann)).toMatchObject({ joined: true });
       expect(home.service.closed).toBe(false);
       expect(home.state()).toMatchObject({ status: "active", locked: true, canLeave: false });
       expect(await held()).toBeNull();

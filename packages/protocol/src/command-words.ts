@@ -20,6 +20,7 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "thread.rename": "Rename a task",
   "thread.continueOnMainComputer": "Continue a task on your main computer",
   "thread.icon.set": "Change a task's icon",
+  "thread.chat.set": "Show a task as a chat",
   "thread.sendMessage": "Send a message to a task",
   "thread.inputQueue.resume": "Resume a task's waiting messages",
   "thread.limitRecovery.set": "Change auto-resume after a usage limit",
@@ -176,6 +177,7 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "browser.source.rename": "Rename a paired Chrome",
   "browser.source.revoke": "Unpair a Chrome",
   "browser.session.sign-in": "Copy a Chrome sign-in into a browser",
+  "browser.sign-in.copy.dismiss": "Dismiss a sign-in copy result",
   "browser.sign-in.copy": "Copy sign-ins between browsers",
   "browser.sign-in.respond": "Answer a Chrome sign-in Request",
   "browser.password-sign-in.respond": "Answer a saved login or card Request",
@@ -209,6 +211,7 @@ export const commandAliases: Partial<Record<CommandType, string>> = {
   "thread.limitRecovery.set": "auto-resume usage limit recovery reset",
   "execution.preferences.remember": "default model default access mode",
   "notification.preview.register": "notifications alerts",
+  "thread.chat.set": "personal manager assistant conversation text messages",
 };
 
 /** The screen of each family that performs its commands, on the web, the Mac app and the phone. */

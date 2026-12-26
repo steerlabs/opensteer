@@ -1306,11 +1306,14 @@ integration("Host vertical slice", () => {
       const candidate = await testResourceData(origin, "harness-catalog", {
         headers: authorization(accessToken),
       });
-      // Only the seeded Claude account is ever inspected: the Codex driver is
-      // unavailable, so its account has no catalog to wait for.
+      // The Codex account may have one too: the Host asks for it as well when it lists the
+      // accounts of a Runner that just connected only after this one was added.
       return candidate.environments.some(
-        (environment: { harnessCatalogs: unknown[]; id: string }) =>
-          environment.id === environmentId && environment.harnessCatalogs.length === 1,
+        (environment: { harnessCatalogs: { harnessInstanceId: string }[]; id: string }) =>
+          environment.id === environmentId &&
+          environment.harnessCatalogs.some(
+            ({ harnessInstanceId }) => harnessInstanceId === claudeHarness.id,
+          ),
       );
     });
     const bootstrap = await testResourceData(origin, "harness-catalog", {
@@ -1399,9 +1402,11 @@ integration("Host vertical slice", () => {
     });
     // One a phone shows by itself is in no browser here: it is told, and credits nothing.
     const onPhone = { ...page(noBrowserSessionId), tabId: "page-on-phone" };
+    const threadId = createId("thread");
     const startCommand = (sessionId: string) => ({
       ...createBody,
       type: "thread.start" as const,
+      threadId,
       idempotencyKey: "placement-claude",
       content: [page(sessionId), onPhone, { text: "Compare with this", type: "text" as const }],
     });
@@ -1425,7 +1430,7 @@ integration("Host vertical slice", () => {
     );
     if (created.type !== "thread.start") throw new Error("Thread command mismatch.");
     expect(created).toMatchObject({
-      thread: { environmentId, harnessInstanceId: claudeHarness.id },
+      thread: { id: threadId, environmentId, harnessInstanceId: claudeHarness.id },
       wasDuplicate: false,
     });
     expect(created.message.content.slice(0, 2)).toEqual([page(selectedBrowserId), onPhone]);

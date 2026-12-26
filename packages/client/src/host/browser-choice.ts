@@ -1,6 +1,6 @@
 import type { MachineSummary } from "@opensteer/protocol";
 import { deviceElsewhere, hostsDeployment, orderDevices } from "../computers/computers.js";
-import { browserCapabilities, hostedPlaces } from "./browser-controller.js";
+import { browserCapabilities, hostedPlaces, missingBrowser } from "./browser-controller.js";
 import type {
   BrowserIdentityOpenInput,
   BrowserProfileSummary,
@@ -28,7 +28,8 @@ export interface BrowserHere {
 export type BrowserChoicesSnapshot = Pick<
   HostSnapshot,
   "connection" | "browserProfiles" | "browserPlacements" | "machines"
->;
+> &
+  Partial<Pick<HostSnapshot, "identityConfig">>;
 
 export type BrowserChoiceSnapshot = BrowserChoicesSnapshot &
   Pick<HostSnapshot, "loadedResources" | "browserProfileHomes" | "tabs">;
@@ -64,38 +65,25 @@ function isOnlineBrowserRunner(
   );
 }
 
-function orderProfilesForChoice(
-  snapshot: Pick<HostSnapshot, "browserProfiles" | "machines">,
-  choices: readonly StartPageProfileChoice[],
+/** Shared by New tab, Settings and sign-in sources. A rename never moves a cloud browser. */
+export function orderedBrowserProfiles(
+  snapshot: Pick<HostSnapshot, "browserProfiles" | "machines" | "browserPlacements">,
   hereMachineId: string | null,
-): readonly StartPageProfileChoice[] {
-  const homeOf = ({ identity }: StartPageProfileChoice): string | null =>
-    identity.kind === "profile"
-      ? (snapshot.browserProfiles.find(({ id }) => id === identity.profileId)?.homeRunnerId ?? null)
-      : null;
-  const devices = orderDevices(
-    snapshot.machines.filter(
-      (machine) =>
-        machineSelfRunnerId(machine) !== null &&
-        choices.some((choice) => homeOf(choice) === machineSelfRunnerId(machine)),
-    ),
-    hereMachineId,
-  ).map<string>((machine) => machineSelfRunnerId(machine)!);
-  const rank = (choice: StartPageProfileChoice): number => {
-    if (choice.identity.kind === "guest") return devices.length + 1;
-    const index = devices.indexOf(homeOf(choice) ?? "");
-    return index < 0 ? devices.length : index;
-  };
-  return [...choices].sort(
+): BrowserProfileSummary[] {
+  const devices = orderDevices(snapshot.machines, hereMachineId);
+  const rank = new Map<string | null, number>(
+    devices.map((machine, i) => [machineSelfRunnerId(machine), i]),
+  );
+  const hosted = hostedPlaces(snapshot.browserPlacements);
+  const position = new Map(hosted.map((place, i) => [place.profileId, i]));
+  const device = (profile: BrowserProfileSummary) =>
+    profile.homeRunnerId ? (rank.get(profile.homeRunnerId) ?? devices.length) : devices.length;
+  return [...snapshot.browserProfiles].sort(
     (left, right) =>
-      rank(left) - rank(right) ||
-      left.presentation.name.localeCompare(right.presentation.name, undefined, {
-        numeric: true,
-        sensitivity: "base",
-      }) ||
-      (left.identity.kind === "profile" && right.identity.kind === "profile"
-        ? left.identity.profileId.localeCompare(right.identity.profileId)
-        : 0),
+      device(left) - device(right) ||
+      (position.get(left.id) ?? hosted.length) - (position.get(right.id) ?? hosted.length) ||
+      left.name.localeCompare(right.name, undefined, { numeric: true, sensitivity: "base" }) ||
+      left.id.localeCompare(right.id),
   );
 }
 
@@ -114,7 +102,7 @@ export function browserChoices(
     snapshot.browserPlacements.length === 0 ||
     snapshot.browserPlacements.some((placement) => browserCapabilities(placement).guest);
   const identities: BrowserIdentityChoice[] = [
-    ...snapshot.browserProfiles.map((profile) => ({
+    ...orderedBrowserProfiles(snapshot, hereMachineId).map((profile) => ({
       kind: "profile" as const,
       profileId: profile.id,
     })),
@@ -122,7 +110,7 @@ export function browserChoices(
   ];
   const anyBrowser = snapshot.browserPlacements.some((placement) => placement.available);
 
-  const mapped = identities.map((identity): StartPageProfileChoice => {
+  return identities.map((identity): StartPageProfileChoice => {
     const presentation = browserIdentity(
       identity.kind === "profile" ? identity.profileId : null,
       snapshot.browserProfiles,
@@ -146,6 +134,7 @@ export function browserChoices(
     const hosted = hostedPlaces(snapshot.browserPlacements).find(
       (place) => place.profileId === identity.profileId,
     );
+    const missing = profile && missingBrowser(snapshot, profile, hosted);
     const localHere =
       here.local &&
       here.runnerId !== null &&
@@ -155,10 +144,11 @@ export function browserChoices(
     const available =
       localHere ||
       (connected &&
+        !missing &&
         presentation.kind === "profile" &&
         presentation.available &&
         (hosted
-          ? hosted.placement.available && !hosted.missing
+          ? hosted.placement.available
           : home
             ? away === null && (placement ? placement.available : anyBrowser)
             : anyBrowser));
@@ -167,12 +157,10 @@ export function browserChoices(
       presentation,
       device: deviceElsewhere(snapshot.machines, home?.id ?? null, hereMachineId),
       away,
-      ...(hosted?.missing ? { missing: hosted.missing } : {}),
+      ...(missing ? { missing } : {}),
       available,
     };
   });
-
-  return orderProfilesForChoice(snapshot, mapped, hereMachineId);
 }
 
 /**
@@ -339,6 +327,7 @@ export function replyLinkTarget(input: {
     const homedThere = snapshot.browserProfiles.filter(
       (profile) =>
         profile.homeRunnerId === conversationRunnerId &&
+        !missingBrowser(snapshot, profile) &&
         (hostCanBrowseThere ||
           (localConversation && (here.localProfileIds?.has(profile.id) ?? false))),
     );

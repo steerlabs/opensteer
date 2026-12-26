@@ -87,6 +87,7 @@ class FakeHome implements HomeUiSource {
 }
 
 class FakeWindow implements HomeUiWindow {
+  readonly retryRenderer = vi.fn(async () => true);
   showing = false;
   visible() {
     return this.showing;
@@ -1015,6 +1016,64 @@ describe("the main window's UI for its Home", () => {
     expect(ui.servedOrigin()).toBe(homeB.origin);
     await ui.attach(homeA.deployment);
     expect(ui.servedOrigin()).toBe(homeA.origin);
+  });
+
+  it("reloads an externally killed renderer without blaming the custom build", async () => {
+    const { ui, home, window, advance } = await setup();
+    const { deployment, origin } = newHome();
+    home.active = { n: 1, compatible: true };
+    await ui.attach(deployment);
+    const place = `${origin}/workspaces/one?tab=2`;
+    await ui.rendererFailed(place, new Error("SIGTERM"), "killed");
+    expect(window.loads).toEqual([place, place]);
+    await ui.reload();
+    expect(ui.servedOrigin()).toBe(origin);
+    advance(60_000);
+    await ui.rendererFailed(place, new Error("SIGTERM"), "killed");
+    expect(ui.servedOrigin()).toBe(origin);
+    // One that keeps ending is the build's own doing, and must not load for ever.
+    await ui.rendererFailed(place, new Error("SIGTERM"), "killed");
+    expect(ui.servedOrigin()).toBeNull();
+    expect(window.current).toBe("app://opensteer/workspaces/one?tab=2");
+  });
+
+  it("revives once, pauses on a repeat, then requires a native retry until the window is stable", async () => {
+    vi.useFakeTimers();
+    const { ui, window, advance } = await setup();
+    const place = window.current;
+    const crash = () => ui.rendererFailed(place, new Error("crashed"), "crashed");
+    await ui.rendererFailed(place, new Error("load failed"));
+    expect(window.loads).toEqual([]);
+    await crash();
+    expect(window.loads).toEqual([place]);
+    const second = crash();
+    await vi.advanceTimersByTimeAsync(999);
+    expect(window.loads).toEqual([place]);
+    await vi.advanceTimersByTimeAsync(1);
+    await second;
+    expect(window.loads).toEqual([place, place]);
+    window.retryRenderer.mockResolvedValueOnce(false);
+    await crash();
+    expect(window.retryRenderer).toHaveBeenCalledOnce();
+    expect(window.loads).toHaveLength(2);
+    await crash();
+    expect(window.retryRenderer).toHaveBeenCalledTimes(2);
+    expect(window.loads).toHaveLength(3);
+    advance(60_000);
+    await ui.rendererFailed(place, new Error("SIGTERM"), "killed");
+    expect(window.loads).toHaveLength(4);
+  });
+
+  it("a delayed revival cannot replace another document", async () => {
+    vi.useFakeTimers();
+    const { ui, window } = await setup();
+    const crash = () => ui.rendererFailed(window.current, new Error("gone"), "oom");
+    await crash();
+    const second = crash();
+    await ui.reload();
+    await vi.advanceTimersByTimeAsync(1000);
+    await second;
+    expect(window.loads).toHaveLength(2);
   });
 
   it("falls back to stock UI on empty-URL boot timeout and on renderer/load/preload failures", async () => {

@@ -57,6 +57,8 @@ public enum Copy {
   public static func saved(_ count: Int) -> String {
     "\(count) password\(count == 1 ? "" : "s") saved"
   }
+  /// A card or an iPhone passcode, before any password.
+  public static let savedOther = "Saved"
   public static let savedPasswords = "Saved passwords"
   public static let noSavedPasswords = "No saved passwords yet."
   public static let noMatches = "No saved passwords match."
@@ -92,6 +94,26 @@ public enum Copy {
   public static func deleteConfirm(_ site: String, _ account: String) -> String {
     "Delete the saved password for \(account) on \(site)?"
   }
+
+  // iPhone passcodes.
+  public static let passcodes = "iPhone passcodes"
+  public static let passcode = "Passcode"
+  public static let savePasscode = "Save Passcode…"
+  public static func savePasscodeOf(_ phone: String) -> String { "Save the Passcode of \(phone)…" }
+  public static let saveAnyPasscode = "Save the Passcode of an iPhone"
+  public static let changePasscode = "Change…"
+  public static func passcodeTitle(_ phone: String) -> String { "Passcode of \(phone)" }
+  public static let passcodeHelp =
+    "Agents that may control this iPhone can then unlock it, also when you’re away. This Mac types the passcode; agents never get it."
+  public static func passcodeState(_ state: PhoneRow.Passcode, agents: Bool) -> String {
+    switch state {
+    case .missing: return "Only you can unlock it."
+    case .refused: return "The iPhone refused this passcode. Save the right one."
+    case .saved where !agents: return "Saved. Agents can’t use it while “\(agentSignIns)” is off."
+    case .saved: return "Agents that may control this iPhone can unlock it."
+    }
+  }
+  public static let badPasscode = "Enter the passcode as you type it on the iPhone. This Mac can type digits and the letters and signs of an English keyboard."
 
   // Forms.
   public static let reviewLogin = "Change where this login can be used?"

@@ -1,4 +1,4 @@
-import { act, failureWords, refusalReason } from "../use-action.js";
+import { act, failureWords, refusalReason, runRead } from "../use-action.js";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { DeviceIdSchema, type BrowserSurfaceId } from "@opensteer/core";
 import { ViewerPoint } from "../point/viewer-point.js";
@@ -435,7 +435,7 @@ function sameOwnerView(
  * The app's windows on that Mac, as the start page lists them, for a tab whose window
  * the Mac no longer knows. The chosen one opens as a tab of its own, in this place.
  */
-function ChooseWindowAgain({
+export function ChooseWindowAgain({
   app,
   hostClient,
   machineId,
@@ -452,16 +452,26 @@ function ChooseWindowAgain({
   const popupId = useId();
   const popUps = usePopUps();
   const choose = async () => {
-    setWindows(await hostClient.listComputerAppWindows(machineId, app).catch(() => []));
+    const read = await runRead(hostClient, {
+      resource: "its windows",
+      read: () => hostClient.listComputerAppWindows(machineId, app),
+    });
+    if (read.ok) setWindows(read.value);
+    else if (read.words) popUps.failed(read.words);
   };
   const open = async (windowId: OwnerWindowInfo["windowId"]) => {
     setOpening(true);
     try {
-      const tab = await hostClient.openTab({
-        kind: "window",
-        computerId: DeviceIdSchema.parse(machineId),
-        windowId,
-      });
+      const tab = await act(
+        hostClient,
+        { label: "open this window", done: "opened", happened: "this window opened" },
+        () =>
+          hostClient.openTab({
+            kind: "window",
+            computerId: DeviceIdSchema.parse(machineId),
+            windowId,
+          }),
+      );
       onChosen(tab.tabId);
     } catch (error) {
       const words = failureWords(error);

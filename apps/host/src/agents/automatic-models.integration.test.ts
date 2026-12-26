@@ -11,9 +11,8 @@ import {
   type AgentHomeSettings,
   type EnvironmentId,
   type Thread,
-  type ThreadAccessMode,
 } from "@opensteer/core";
-import type { HarnessInstanceRecord } from "@opensteer/database";
+import { companyInForce, type HarnessInstanceRecord } from "@opensteer/database";
 import {
   HarnessInstanceCatalogSchema,
   type AgentHomeSettingsFileView,
@@ -21,7 +20,6 @@ import {
 } from "@opensteer/protocol";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  personalExecution,
   readAutomaticModelPreview,
   resolveAutomaticModels,
   type AutomaticModelDependencies,
@@ -95,7 +93,6 @@ function world(
     file?: AgentHomeSettingsFileView;
     /** Indexes of accounts the person excluded. */
     exclude?: readonly number[];
-    accessModes?: readonly ThreadAccessMode[];
     chat?: Pick<Thread, "environmentId" | "harnessInstanceId" | "modelSelection" | "accessMode">;
   } = {},
 ) {
@@ -174,18 +171,15 @@ function world(
           (harness) => input?.environmentIds.includes(harness.environmentId) ?? true,
         ),
       listHarnessCatalogs: async () => catalogs,
+      getHarnessInstance: async (id: string) => harnesses.find((harness) => harness.id === id),
       getThreadForOwner: async () => options.chat ?? null,
     },
     runners: {
       isAvailable: () => true,
       canRunHarness: () => true,
-      harnessAccessModes: () => options.accessModes ?? ["full-access"],
       identityForEnvironment: () => ({ capabilities: ["background-text-v1"] }),
     },
-  } as unknown as AutomaticModelDependencies &
-    Parameters<typeof readAutomaticModelPreview>[0] & {
-      readonly runners: Parameters<typeof personalExecution>[0];
-    };
+  } as unknown as AutomaticModelDependencies & Parameters<typeof readAutomaticModelPreview>[0];
   return {
     dependencies,
     harnesses,
@@ -232,11 +226,11 @@ describe("automatic model resolution on the Host", () => {
         { models: [haiku], providedBy: "other", driverKind: "codex" },
       ]);
       const [mine, given, second] = harnesses;
-      const usedFor = async (chat: HarnessInstanceRecord, wanted: "naming" | "light" | "deep") => {
+      const usedFor = async (chat: HarnessInstanceRecord) => {
         const { candidates } = await resolveAutomaticModels(dependencies, {
           userId,
           about: chat,
-          wants: (current) => backgroundModelWants(current, wanted),
+          wants: backgroundModelWants,
           original: {
             environmentId: main,
             harnessInstanceId: chat.id,
@@ -246,33 +240,31 @@ describe("automatic model resolution on the Host", () => {
         });
         return new Set(candidates.map(({ harnessInstanceId }) => harnessInstanceId));
       };
-      for (const wanted of ["naming", "light", "deep"] as const) {
-        expect(await usedFor(mine!, wanted)).toEqual(new Set([mine!.id]));
-        const theirs = await usedFor(given!, wanted);
-        expect(theirs).toContain(given!.id);
-        expect(theirs).not.toContain(mine!.id);
-      }
+      expect(await usedFor(mine!)).toEqual(new Set([mine!.id]));
+      const theirs = await usedFor(given!);
+      expect(theirs).toContain(given!.id);
+      expect(theirs).not.toContain(mine!.id);
       // Two accounts of the company's have one owner.
       expect([given!.id, second!.id]).toEqual(
-        expect.arrayContaining([...(await usedFor(second!, "naming"))]),
+        expect.arrayContaining([...(await usedFor(second!))]),
       );
     }
   });
-  it("names nothing and remembers nothing where only the other owner has an account", async () => {
+  it("names nothing where only the other owner has an account", async () => {
     const { dependencies, harnesses } = world([{ models: [haiku], providedBy: "ai" }]);
     const candidates = async (about: Pick<HarnessInstanceRecord, "providedBy">) =>
       (
         await resolveAutomaticModels(dependencies, {
           userId,
           about,
-          wants: (current) => backgroundModelWants(current, "light"),
+          wants: backgroundModelWants,
           canRun: anyAccount,
         })
       ).candidates.length;
     expect(await candidates(ownAccount)).toBe(0);
     expect(await candidates(harnesses[0]!)).toBe(1);
   });
-  it("shows the same: names on the account new tasks start on, memory never on the company's", async () => {
+  it("shows the same: names on an account of the owner of the one new tasks start on", async () => {
     const { dependencies, harnesses } = world([
       { models: [haiku, sonnet] },
       { models: [haiku, sonnet], providedBy: "ai" },
@@ -285,12 +277,12 @@ describe("automatic model resolution on the Host", () => {
           modelSelection: selection("claude-sonnet-5-5"),
         },
       });
-      const { naming, light, deep } = await readAutomaticModelPreview(dependencies, userId);
-      return [naming, light, deep].map((job) => job?.accountDisplayName);
+      return (await readAutomaticModelPreview(dependencies, userId)).naming?.accountDisplayName;
     };
     const [mine, given] = harnesses;
-    expect(await shown(given!)).toEqual(["Account 2", "Account 1", "Account 1"]);
-    expect(await shown(mine!)).toEqual(["Account 1", "Account 1", "Account 1"]);
+    dependencies.store.company.set(companyInForce({ rules: null, name: "Acme" }));
+    expect(await shown(given!)).toBe("Account 2");
+    expect(await shown(mine!)).toBe("Account 1");
   });
   it("skips a refused default for both background work and new tasks while its catalog still looks ready", async () => {
     const { dependencies, harnesses } = world([
@@ -300,7 +292,7 @@ describe("automatic model resolution on the Host", () => {
     const { candidates } = await resolveAutomaticModels(dependencies, {
       userId,
       about: ownAccount,
-      wants: (current) => backgroundModelWants(current, "light"),
+      wants: backgroundModelWants,
       canRun: anyAccount,
     });
     expect(candidates.map((candidate) => candidate.harnessInstanceId)).toEqual([harnesses[1]!.id]);
@@ -325,7 +317,7 @@ describe("automatic model resolution on the Host", () => {
     const { candidates } = await resolveAutomaticModels(dependencies, {
       userId,
       about: ownAccount,
-      wants: (current) => backgroundModelWants(current, "light"),
+      wants: backgroundModelWants,
       canRun: anyAccount,
     });
     expect(candidates.map((candidate) => candidate.harnessInstanceId)).toEqual([harnesses[1]!.id]);
@@ -344,7 +336,7 @@ describe("automatic model resolution on the Host", () => {
     const { candidates } = await resolveAutomaticModels(dependencies, {
       userId,
       about: ownAccount,
-      wants: (current) => backgroundModelWants(current, "light"),
+      wants: backgroundModelWants,
       original: {
         environmentId: main,
         harnessInstanceId: harnesses[0]!.id,
@@ -546,33 +538,6 @@ describe("automatic model resolution on the Host", () => {
       ["anthropic", true],
     ]);
   });
-  it("runs a memory pass only on the task's computer, on an engine that enforces its access mode", async () => {
-    const resolve = async (offered: ReturnType<typeof world>) => {
-      const { candidates, skipped } = await resolveAutomaticModels(offered.dependencies, {
-        userId,
-        about: ownAccount,
-        wants: (current) => backgroundModelWants(current, "light"),
-        canRun: personalExecution(offered.dependencies.runners, {
-          environmentId: main,
-          accessMode: "full-access",
-          ceiling: null,
-        }),
-      });
-      return { candidates: candidates.length, reasons: skipped.map((skip) => skip.reason) };
-    };
-    // Another computer's accounts are never read for background work.
-    expect(await resolve(world([{ models: [haiku], environmentId: laptop }]))).toEqual({
-      candidates: 0,
-      reasons: [],
-    });
-    expect(
-      await resolve(world([{ models: [haiku] }], { accessModes: ["approval-required"] })),
-    ).toMatchObject({
-      candidates: 0,
-      reasons: expect.arrayContaining(["unsupported-access-mode"]),
-    });
-    expect((await resolve(world([{ models: [haiku] }]))).candidates).toBe(1);
-  });
   it("drops the task's own model when the person excluded its account", async () => {
     const { dependencies, harnesses } = world(
       [
@@ -588,7 +553,7 @@ describe("automatic model resolution on the Host", () => {
     const { candidates, skipped } = await resolveAutomaticModels(dependencies, {
       userId,
       about: ownAccount,
-      wants: (current) => backgroundModelWants(current, "light"),
+      wants: backgroundModelWants,
       original: {
         environmentId: main,
         harnessInstanceId: own,
@@ -605,14 +570,14 @@ describe("automatic model resolution on the Host", () => {
       }),
     );
   });
-  it("shows what runs each background job: naming and memory on the Home's computer", async () => {
+  it("shows what names tasks, from the Home's computer alone, and nothing for the retired memory jobs", async () => {
     const error = {
       path: "/Users/alex/Opensteer/settings.json",
       line: 3,
       column: 5,
       message: "Expected double-quoted property name",
     };
-    const { dependencies, harnesses } = world(
+    const { dependencies } = world(
       [
         {
           models: [["anthropic", "claude-opus-5-5"]],
@@ -625,7 +590,6 @@ describe("automatic model resolution on the Host", () => {
         },
       ],
       {
-        accessModes: ["full-access"],
         settings: {
           backgroundModels: {
             naming: [
@@ -634,105 +598,24 @@ describe("automatic model resolution on the Host", () => {
                 model: selection("claude-opus-5-5").modelId,
               },
             ],
+            deep: [{ engine: "codex", model: "gpt-6.1-terra" }],
           },
         },
         file: { status: "invalid", error },
       },
     );
-    await owner.store.rememberExecutionChoice(userId, {
-      accessMode: "full-access",
-      selection: {
-        environmentId: main,
-        harnessInstanceId: harnesses[1]!.id,
-        modelSelection: ModelSelectionSchema.parse({
-          providerId: "openai",
-          modelId: "gpt-6.1-terra",
-          options: {},
-        }),
-      },
-    });
-    await owner.store.rememberExecutionChoice(userId, {
-      selection: {
-        environmentId: laptop,
-        harnessInstanceId: harnesses[0]!.id,
-        modelSelection: selection("claude-opus-5-5"),
-      },
-    });
-    // The laptop holds the latest choice and the only Opus account. Naming has no eligible
-    // account, and nightly memory still falls back to the latest Chat model on the Home.
+    // The laptop holds the only Opus account, and naming never runs there.
     expect(await readAutomaticModelPreview(dependencies, userId)).toEqual({
       file: { status: "invalid", error },
       excludedAccounts: [],
       naming: null,
       light: null,
-      deep: {
-        harnessInstanceId: harnesses[1]!.id,
-        accountDisplayName: "Account 2",
-        computerDisplayName: "Studio Mac",
-        modelDisplayName: "Display gpt-6.1-terra",
-        effortDisplayName: "Medium",
-        usageLimited: false,
-      },
-    });
-  });
-  it("shows an explicit nightly model matching Chat's model, and previews memory in full-access regardless of chat accessMode", async () => {
-    const { dependencies, harnesses } = world(
-      [
-        {
-          driverKind: "claude",
-          sourceId: "anthropic",
-          models: [
-            ["anthropic", "claude-haiku-5-5"],
-            ["anthropic", "claude-opus-5-5"],
-          ],
-        },
-        {
-          driverKind: "codex",
-          sourceId: "openai",
-          models: [["openai", "gpt-6.1-sol"]],
-        },
-      ],
-      {
-        accessModes: ["full-access"],
-        settings: {
-          backgroundModels: {
-            deep: [
-              {
-                engine: HarnessIdSchema.parse("codex"),
-                model: ModelIdSchema.parse("gpt-6.1-sol"),
-                effort: "high",
-              },
-            ],
-          },
-        },
-      },
-    );
-    await owner.store.rememberExecutionChoice(userId, {
-      accessMode: "approval-required",
-      selection: {
-        environmentId: main,
-        harnessInstanceId: harnesses[1]!.id,
-        modelSelection: ModelSelectionSchema.parse({
-          providerId: "openai",
-          modelId: "gpt-6.1-sol",
-          options: { effort: "high" },
-        }),
-      },
-    });
-    const view = await readAutomaticModelPreview(dependencies, userId);
-    expect(view.light).toMatchObject({
-      harnessInstanceId: harnesses[0]!.id,
-      modelDisplayName: "Display claude-haiku-5-5",
-    });
-    expect(view.deep).toMatchObject({
-      harnessInstanceId: harnesses[1]!.id,
-      modelDisplayName: "Display gpt-6.1-sol",
-      effortDisplayName: "High",
+      deep: null,
     });
   });
 });
 describe("Settings preview under concurrent account changes", () => {
-  it("resolves both roles over one snapshot, so a removal between reads can't crash it", async () => {
+  it("resolves over one snapshot, so a removal between reads can't crash it", async () => {
     const { dependencies, harnesses } = world([
       {
         models: [haiku],

@@ -56,7 +56,6 @@ export interface CursorSdkSessionSendInput {
   readonly message: string | SDKUserMessage;
   readonly onBackgroundShell?: (event: CursorBackgroundShellEvent) => void;
   readonly onDelta?: (update: InteractionUpdate) => void;
-  readonly onStartupPhase?: (phase: string) => void;
   readonly options?: CursorWorkerSendOptions;
   readonly resume?: boolean;
   readonly summarize?: boolean;
@@ -130,7 +129,6 @@ function createSettledPromise<T>(): SettledPromise<T> {
 interface ActiveRunCallbacks {
   readonly done: SettledPromise<DeserializedRunResult>;
   readonly onDelta?: (update: InteractionUpdate) => void;
-  readonly onStartupPhase?: (phase: string) => void;
   readonly protocolLogger?: ProviderProtocolLogger;
 }
 
@@ -453,11 +451,6 @@ export class CursorSdkWorkerProcess {
         run.onDelta?.(frame.update);
         return;
       }
-      case "startupPhase": {
-        const run = this.#runs.get(frame.sendId);
-        run?.onStartupPhase?.(frame.phase);
-        return;
-      }
       case "backgroundShell": {
         this.#backgroundListeners.get(frame.sessionId)?.(frame.event);
         return;
@@ -571,7 +564,6 @@ export class CursorSdkProcessRunner implements CursorSdkRunner {
         worker.registerRun(sendId, {
           done,
           ...(sendInput.onDelta ? { onDelta: sendInput.onDelta } : {}),
-          ...(sendInput.onStartupPhase ? { onStartupPhase: sendInput.onStartupPhase } : {}),
           ...(input.protocolLogger ? { protocolLogger: input.protocolLogger } : {}),
         });
         input.protocolLogger?.logOutgoing(sendInput.resume ? "run.resume" : "run.start", {

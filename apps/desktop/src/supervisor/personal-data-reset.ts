@@ -257,3 +257,8 @@ export class PersonalOldDatabaseError extends Error {
 export function isOldDatabaseDiagnostic(diagnostic: string): boolean {
   return /(?:^|\n)MigrationLineageError: /u.test(diagnostic);
 }
+
+/** The data is good and a newer Opensteer opens it: never a reason to start fresh. */
+export function isNewerDatabaseDiagnostic(diagnostic: string): boolean {
+  return /(?:^|\n)NewerDatabaseError: /u.test(diagnostic);
+}

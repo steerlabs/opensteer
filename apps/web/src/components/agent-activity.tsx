@@ -51,7 +51,6 @@ import {
 } from "@opensteer/client/host";
 import {
   ActiveUsageLimitContext,
-  useRunLabel,
   useTabRead,
   useTranscriptMessage,
   useTranscriptText,
@@ -89,7 +88,6 @@ import {
   CHATGPT_USAGE_URL,
   assistantByline,
   incomingMessageAction,
-  isPlatformNote,
   conversationActivities,
   conversationActivityTurn,
   conversationPlaces,
@@ -128,6 +126,7 @@ import {
   workSummary,
   folderMonogram,
   messageAuthorName,
+  noteAuthor,
   messageFoldLines,
   turnFolds,
   turnOpen,
@@ -188,7 +187,9 @@ import { MessageFold } from "./message-fold.js";
 import { AnsweredQuestionRow } from "./answered-question.js";
 import { usePopUps } from "./pop-up.js";
 import { TaskMark } from "./workspace/task-mark.js";
+import { observeOffscreenCssAnimation } from "../lib/visible-animation.js";
 import { automationPath, useMediaQuery } from "../ui-utils.js";
+import { LiveShade } from "./live-shade.js";
 import { AreaLink } from "./workspace/area-link.js";
 import { DelegationLine } from "./task-line.js";
 import { EditedMark } from "./message-revisions.js";
@@ -375,6 +376,8 @@ export const AgentTranscript = memo(function AgentTranscript({
   workLine = null,
   attachmentReader = null,
   conversation = false,
+  chat = false,
+  log = false,
   computers = null,
   live = true,
   entries,
@@ -416,6 +419,10 @@ export const AgentTranscript = memo(function AgentTranscript({
    * and keeps everything else it did behind that message, until asked.
    */
   conversation?: boolean;
+  /** The conversation is a chat (`Thread.chat`): what its own Runs came to is not said in it. */
+  chat?: boolean;
+  /** The whole of a chat: what its own automations woke it with is a line, not a message to it. */
+  log?: boolean;
   computers?: TranscriptComputers | null;
   live?: boolean;
   entries: readonly TranscriptEntry[];
@@ -441,7 +448,7 @@ export const AgentTranscript = memo(function AgentTranscript({
   /** A request waiting on the reader is on screen, so "Waiting for you" is not said again. */
   requestShown?: boolean;
   revealMessage?: { readonly id: string } | null;
-  /** Why the Thread's queued work has not started, from `threadStartHold`. */
+  /** Why the Thread's queued work has not started, from `threadStartWait`. */
   startHold?: string | null;
   /** The Thread this transcript is, so only other agents need attribution. */
   threadId?: string | null;
@@ -492,11 +499,12 @@ export const AgentTranscript = memo(function AgentTranscript({
     () =>
       groupTranscriptEntries(entries, {
         task: !conversation,
+        chat,
         inputQueuePaused,
         startHold,
         assignments,
       }),
-    [conversation, entries, inputQueuePaused, startHold, assignments],
+    [chat, conversation, entries, inputQueuePaused, startHold, assignments],
   );
   const shownDelivery = useRef<ReadonlySet<string>>(new Set());
   const deliveryStatus = useMemo(() => {
@@ -556,9 +564,10 @@ export const AgentTranscript = memo(function AgentTranscript({
               turnComputer(turn) !== null || (keptStop !== null && turn.runId === keptStop.runId),
             live,
             waitingRequests,
+            chat,
           })
         : groups.map((group) => ({ group, key: group.key })),
-    [conversation, groups, live, waitingRequests, keptStop],
+    [chat, conversation, groups, live, waitingRequests, keptStop],
   );
   const places = useMemo(
     () =>
@@ -575,7 +584,7 @@ export const AgentTranscript = memo(function AgentTranscript({
     live && (workLine !== null || !(requestShown && activity === "waiting_for_you"))
       ? threadActivityIndicator(activity, { conversation, groups, startHold, workLine })
       : null;
-  const speakers = useMemo(() => ({ threadId }), [threadId]);
+  const speakers = useMemo(() => ({ log, threadId }), [log, threadId]);
   const agents = useAgentSource(subagentReader, entries, threadId, live);
   const passwordsOffer = useMemo(
     () => (renderPasswordsSuggestion ? passwordsSetupOffer(groups) : null),
@@ -1033,12 +1042,6 @@ function WorkStatus({
 }) {
   const connected = useContext(TranscriptLive);
   const requestShown = useContext(RequestShown);
-  const label = useRunLabel(
-    useContext(TranscriptHostClientContext),
-    useContext(Speakers).threadId,
-    connected ? turn.run?.runId : undefined,
-    summary.label,
-  );
   const now = useComputerUseNow(turn);
   const kept = useKeptComputerStop(turn, now);
   // The timer stays steady. Only the current activity row animates.
@@ -1058,13 +1061,13 @@ function WorkStatus({
           "Restarting"
         ) : ticking ? (
           <>
-            {label} · <Elapsed live since={summary.since!} />
+            {summary.label} · <Elapsed live since={summary.since!} />
           </>
         ) : (
-          label
+          summary.label
         )}
       </span>
-      {ticking ? <span className="visually-hidden">{label}</span> : null}
+      {ticking ? <span className="visually-hidden">{summary.label}</span> : null}
     </>
   );
   const className = onToggle && open ? "work work--open" : "work";
@@ -1282,11 +1285,11 @@ function KeptComputerStopLine({
 /* ---- A turn in a conversation ---- */
 
 /**
- * One turn of a conversation. Opensteer's reply is its message, and until
- * there is one something holds its place: Opensteer typing, or its work on the
- * reader's Mac with the Stop for it. What the turn did on the way is its
- * Activity, opened from the typing or the reply's menu, so the conversation
- * reads as what was said.
+ * One turn of a conversation. Opensteer's reply is its message, after what a
+ * chat said on the way, and until there is one something holds its place:
+ * Opensteer typing, or its work on the reader's Mac with the Stop for it. What
+ * the turn did on the way is its Activity, opened from the typing or the
+ * reply's menu, so the conversation reads as what was said.
  */
 function ConversationTurn({ turn, turnKey }: { turn: Turn; turnKey: string }) {
   const renderTask = useContext(TaskViews);
@@ -1307,10 +1310,12 @@ function ConversationTurn({ turn, turnKey }: { turn: Turn; turnKey: string }) {
     (row) => row.kind === "workflow" || (row.kind === "agents" && row.group.noun === "subagent"),
   );
   const openActivity = useContext(OpenActivity);
-  // A reply arrives only if its typing was on screen: one already there when
-  // the Thread opened, or that scrolling brought back, just stands there.
+  const said = view.reply ? [...view.answers, view.reply] : view.answers;
+  // Words arrive only if their typing was on screen: those already there when
+  // the Thread opened, or that scrolling brought back, just stand there.
   const typed = useRef(false);
   if (composing) typed.current = true;
+  const [stood] = useState(() => new Set(said.map(({ id }) => id)));
   // The conversation leaves out a turn with nothing of its own to show
   // (`conversationRows`). One can still come to nothing here for what
   // only this screen knows: a Mac session it is not shown, or tasks it has no
@@ -1323,7 +1328,7 @@ function ConversationTurn({ turn, turnKey }: { turn: Turn; turnKey: string }) {
     !kept &&
     !composing &&
     !startHold &&
-    !view.reply &&
+    said.length === 0 &&
     !outcome &&
     tasks.length === 0 &&
     !helpers?.length
@@ -1360,17 +1365,15 @@ function ConversationTurn({ turn, turnKey }: { turn: Turn; turnKey: string }) {
           )}
         </div>
       ) : null}
-      {view.answers.map((answer) => (
-        <ReplyBubble arrived={false} key={answer.id} message={answer} turnKey={null} />
-      ))}
-      {view.reply ? (
+      {said.map((message) => (
         <ReplyBubble
-          arrived={typed.current}
-          key={view.reply.id}
-          message={view.reply}
-          turnKey={turnKey}
+          arrived={typed.current && !stood.has(message.id)}
+          key={message.id}
+          message={message}
+          turnKey={message === view.reply ? turnKey : null}
         />
-      ) : composing ? (
+      ))}
+      {view.reply ? null : composing ? (
         <Typing turnKey={turnKey} />
       ) : startHold !== null ? (
         <WorkingIndicator label={startHold} />
@@ -1700,7 +1703,7 @@ function Typing({ turnKey = null }: { turnKey?: string | null }) {
   useActivityAnchor(panelId, controlRef);
   const live = useContext(TranscriptLive);
   const dots = (
-    <span aria-hidden className="typing__dots">
+    <span aria-hidden className="typing__dots" ref={observeOffscreenCssAnimation}>
       <i />
       <i />
       <i />
@@ -1747,6 +1750,7 @@ function Typing({ turnKey = null }: { turnKey?: string | null }) {
  */
 export const ConversationActivity = memo(function ConversationActivity({
   anchor,
+  chat = false,
   browserSessions = noTabs,
   browserUses = noBrowserUses,
   entries,
@@ -1763,6 +1767,8 @@ export const ConversationActivity = memo(function ConversationActivity({
 }: {
   /** What the panel hangs from beside the conversation: the control that holds it, or the header. */
   anchor: HTMLElement;
+  /** See `AgentTranscript`'s `chat`. */
+  chat?: boolean;
   browserSessions?: TranscriptTabSource;
   browserUses?: readonly BrowserSessionUseSummary[];
   /** The conversation as it is drawn. */
@@ -1784,14 +1790,14 @@ export const ConversationActivity = memo(function ConversationActivity({
 }) {
   const narrow = useMediaQuery("(max-width: 620px)");
   const agents = useAgentSource(subagentReader, entries, threadId, live);
-  const speakers = useMemo(() => ({ threadId }), [threadId]);
+  const speakers = useMemo(() => ({ log: false, threadId }), [threadId]);
   // Its own record of what the reader opened, so a step scrolled out of a long list stays open.
   const disclosures = useMemo(() => new Map<string, boolean>(), [threadId]);
   const titleId = useId();
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const groups = useMemo(
-    () => groupTranscriptEntries(entries, { inputQueuePaused }),
-    [entries, inputQueuePaused],
+    () => groupTranscriptEntries(entries, { chat, inputQueuePaused }),
+    [chat, entries, inputQueuePaused],
   );
   const activity = useMemo(() => conversationActivityTurn(groups, selection), [groups, selection]);
   useEffect(() => {
@@ -2241,7 +2247,9 @@ function Reply({
             <Markdown streaming={streaming} text={message.body} />
           </Suspense>
         ) : null}
-        {streaming ? <span aria-hidden className="stream-caret" /> : null}
+        {streaming ? (
+          <span aria-hidden className="stream-caret" ref={observeOffscreenCssAnimation} />
+        ) : null}
         <MessagePages pages={message.pages ?? []} />
         <MessagePlaces places={message.places ?? []} />
         <MessageAttachments attachments={message.attachments ?? []} visualTitle={visualTitle} />
@@ -2288,7 +2296,7 @@ export function TranscriptMessage({
   viewerUserId: string | null;
 }) {
   const conversation = useContext(ConversationMode);
-  const { threadId } = useContext(Speakers);
+  const { log, threadId } = useContext(Speakers);
   if (message.messageKind === "assistant") {
     const agent = assistantByline(message.author, threadId);
     return conversation ? (
@@ -2307,9 +2315,8 @@ export function TranscriptMessage({
     );
   }
 
-  if (isPlatformNote(message.author)) {
-    return <RecoveryNote author={message.author} message={message} reveal={reveal} />;
-  }
+  const noted = noteAuthor(message, log);
+  if (noted) return <MessageNote author={noted} message={message} reveal={reveal} />;
 
   if (message.author.kind === "human" && message.body === voiceCallSeed) {
     return (
@@ -2463,6 +2470,8 @@ function OwnMessage({
     reveal !== null,
   );
   const message = useTranscriptMessage(client, threadId, previewMessage, open);
+  // A waiting preview has no transcript body to expand until its turn.
+  const clippedQueue = queued && !previewMessage.itemId && previewMessage.previewTruncated;
   const outbox = client ? hostMessageOutbox(client) : null;
   const computer = useClientConnectionName(client?.connection ?? null);
   const away = useMainComputerAway(client?.connection ?? null);
@@ -2607,11 +2616,11 @@ function OwnMessage({
             <div className="msg--user">
               <MessageFold
                 lines={messageFoldLines(message, viewerUserId)}
-                more={previewMessage.previewTruncated === true}
+                more={!clippedQueue && previewMessage.previewTruncated === true}
                 onOpenChange={setOpen}
                 open={open}
               >
-                <PersonWords text={message.body} />
+                <PersonWords text={clippedQueue ? `${message.body}…` : message.body} />
               </MessageFold>
             </div>
           </div>
@@ -2706,16 +2715,13 @@ function MessagePlaces({
 
 type UpdateAuthor = Exclude<MessageEntry["author"], { kind: "human" }>;
 
-/**
- * What Opensteer noted about the task, such as a recovered Run: one line naming it, opening in
- * place to what was said.
- */
-function RecoveryNote({
+/** What has a `noteAuthor`: one line naming who it is from, opening in place to what was said. */
+function MessageNote({
   author,
   message: previewMessage,
   reveal,
 }: {
-  author: Extract<MessageEntry["author"], { kind: "platform" }>;
+  author: UpdateAuthor;
   message: MessageEntry;
   reveal: { readonly id: string } | null;
 }) {
@@ -2728,20 +2734,32 @@ function RecoveryNote({
   }, [reveal]);
   const message = useTranscriptMessage(client, threadId, previewMessage, open);
   const bodyId = useId();
-  const name = messageAuthorName(author);
+  const { glyph, href, name } = updateSource(author);
+  const action = incomingMessageAction(message);
   return (
     <div className="update-line" data-message-id={message.id}>
       <div className="update-line__head">
-        <Icon className="update-line__glyph" name="message" />
-        <span className="update-line__source">{name}</span>
+        <Icon className="update-line__glyph" name={glyph} />
+        {href === null ? (
+          <span className="update-line__source">{name}</span>
+        ) : (
+          <AreaLink className="update-line__source" to={href}>
+            {name}
+          </AreaLink>
+        )}
         <button
           aria-controls={open ? bodyId : undefined}
           aria-expanded={open}
+          aria-label={
+            action === null
+              ? `What it was sent at ${formatClockTime(message.createdAt)}`
+              : undefined
+          }
           className="update-line__toggle"
           onClick={() => setOpen(!open)}
           type="button"
         >
-          {incomingMessageAction(message)}
+          {action}
           <time dateTime={message.createdAt}>{formatClockTime(message.createdAt)}</time>
           <Icon name={open ? "chevron-down" : "chevron-right"} />
         </button>
@@ -3193,7 +3211,10 @@ function WorkingIndicator({ label }: { label: string }) {
   return (
     <div className={live ? "work work--live" : "work"} role="status">
       <div className="work__head">
-        <span className="work__label">{label}</span>
+        <span className="work__label">
+          {label}
+          {live ? <LiveShade /> : null}
+        </span>
       </div>
     </div>
   );
@@ -3215,7 +3236,7 @@ function CompactionDivider({ run }: { run: RunEntry }) {
   return (
     <div className="turn-compaction" role="status">
       <TraceLine
-        icon={<Icon name="compact" />}
+        icon={<Icon name="shrink" />}
         label={compactionLabel(run.compaction)}
         live={live && running}
         onToggle={() => setOpen(!open)}
@@ -3232,6 +3253,7 @@ function CompactionDivider({ run }: { run: RunEntry }) {
           type="button"
           onClick={() => {
             setBusy(true);
+            setError(null);
             void act(
               client,
               { label: "stop this summary", done: "stopped", happened: "this summary stopped" },

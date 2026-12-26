@@ -2,7 +2,7 @@ import { request as httpRequest } from "node:http";
 import type { Socket } from "node:net";
 import { connect } from "node:tls";
 import { expect, it, vi } from "vitest";
-import { startSignInServiceStandIn } from "./sign-in-service-stand-in.js";
+import { startSignInServiceStandIn } from "./sign-in-service-stand-in.test-support.js";
 
 /** One HTTPS request through the proxy, trusting only `authority`. */
 async function ask(proxy: string, host: string, authority: string): Promise<string> {

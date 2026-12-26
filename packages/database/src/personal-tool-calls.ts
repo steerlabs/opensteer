@@ -159,30 +159,21 @@ async function lockToolScope(tx: Transaction, key: ToolKey, held?: HeldToolScope
   return run;
 }
 
+function acceptsTools(run: Awaited<ReturnType<typeof lockToolScope>>) {
+  return (
+    !run.finishIntent &&
+    run.status !== "completed" &&
+    run.status !== "failed" &&
+    run.status !== "interrupted"
+  );
+}
+
 function requireToolAdmission(run: Awaited<ReturnType<typeof lockToolScope>>) {
-  if (
-    run.finishIntent ||
-    run.status === "completed" ||
-    run.status === "failed" ||
-    run.status === "interrupted"
-  )
+  if (!acceptsTools(run))
     throw new OpensteerError({
       code: "conflict",
       message: "The Run no longer accepts tool activity",
     });
-}
-
-async function allocatePosition(tx: Transaction, key: ToolKey, revision: string) {
-  const thread = await tx
-    .updateTable("threads")
-    .set({
-      nextTranscriptPosition: sql<string>`next_transcript_position + 1`,
-      revision,
-    })
-    .where("id", "=", key.threadId)
-    .returning("nextTranscriptPosition")
-    .executeTakeFirstOrThrow();
-  return thread.nextTranscriptPosition;
 }
 
 /** `position` is a new card's place; null for a card that has one. */
@@ -375,7 +366,7 @@ export async function startPersonalToolCall(
       message: "Only a Runner can report a provisional tool call",
     });
   requireToolAdmission(run);
-  const position = await allocatePosition(tx, input, mutation.sequence);
+  const position = await mutation.allocateTranscriptPosition(tx, input.threadId);
   const call = await tx
     .insertInto("toolCalls")
     .values({
@@ -472,7 +463,16 @@ async function completeToolCall(
       code: "conflict",
       message: "Tool call belongs to another namespace",
     });
-  if (call?.status === "completed" || call?.status === "interrupted")
+  if (call?.status === "completed") return { call, completed: false };
+  // The engine can report a result after cancelling its MCP wait. Only a cancelled
+  // wait has output. An interruption by Run cleanup must stay final.
+  if (
+    call?.status === "interrupted" &&
+    (input.origin !== "runner" ||
+      call.output === null ||
+      input.outcome === "cancelled" ||
+      !acceptsTools(run))
+  )
     return { call, completed: false };
   if (!call && input.origin !== "runner")
     throw new OpensteerError({
@@ -481,7 +481,7 @@ async function completeToolCall(
     });
   requireToolAdmission(run);
   const output = ToolOutputSchema.parse(input.output);
-  const order = await allocatePosition(tx, input, mutation.sequence);
+  const order = await mutation.allocateTranscriptPosition(tx, input.threadId);
   // A result whose start never arrived has no identity to read a step from.
   const started = call
     ? call.step

@@ -1,5 +1,9 @@
 import { accessCopy, type AccessView } from "@opensteer/client/access";
-import { idleCompactionTitle, usageLimitRecoverySettingTitle } from "@opensteer/client/host";
+import {
+  idleCompactionTitle,
+  managerWords,
+  usageLimitRecoverySettingTitle,
+} from "@opensteer/client/host";
 import { settingsItems, settingsSections, type SettingsSection } from "./copy.js";
 
 interface SearchTarget {
@@ -12,7 +16,7 @@ interface SearchTarget {
 
 interface SearchAvailability {
   readonly quietTasks: boolean;
-  readonly suggestions: boolean;
+  readonly manager: boolean;
   readonly privacy: boolean;
   readonly point: boolean;
   readonly export: boolean;
@@ -111,10 +115,16 @@ const destinations: readonly SearchTarget[] = [
   },
   {
     section: "general",
+    label: managerWords.name,
+    suffix: "#settings-manager",
+    keywords: `${managerWords.suggest} ${managerWords.sayHi} ${managerWords.turnOff} chat assistant`,
+    requires: "manager",
+  },
+  {
+    section: "general",
     label: "Search suggestions",
     suffix: "#settings-suggestions",
     keywords: "Google",
-    requires: "suggestions",
   },
   {
     section: "general",

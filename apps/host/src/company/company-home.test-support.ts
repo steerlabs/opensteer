@@ -76,7 +76,7 @@ export async function answeringAtTheGate(app: FastifyInstance): Promise<readonly
   return [...answering].sort();
 }
 
-const vault = new AesGcmSecretVault(
+const ownVault = new AesGcmSecretVault(
   new StaticEncryptionKeyProvider(new Map([[1, Buffer.alloc(32, 7)]]), 1),
 );
 
@@ -91,8 +91,10 @@ export function testHome(options: {
   readonly database: Kysely<DatabaseSchema>;
   readonly owner: UserId;
   readonly clock?: TestClock;
+  /** What it seals the company's keys with, for a Home that a whole Host opens afterwards. */
+  readonly vault?: AesGcmSecretVault;
 }) {
-  const { database, owner } = options;
+  const { database, owner, vault = ownVault } = options;
   const clock = options.clock ?? new TestClock();
   const told = { changed: 0, workMayStart: 0, gateClosed: 0, errors: [] as unknown[] };
   const home = {

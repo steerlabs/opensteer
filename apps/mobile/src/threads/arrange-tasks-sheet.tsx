@@ -1,5 +1,6 @@
 import { presentClientIssue } from "@opensteer/client/feedback";
 import {
+  sameTaskListSource,
   taskGroupStep,
   taskList,
   taskMark,
@@ -61,7 +62,7 @@ import { outcomeLine } from "../ui/client-feedback.js";
 import { useAttachedHost } from "../screens/deployment-gate.js";
 import { DeploymentSheetGate } from "../screens/sheet-gate.js";
 import { useContentInsets } from "../ui/pane.js";
-import { AppText, Notice } from "../ui/primitives.js";
+import { AppText } from "../ui/primitives.js";
 import { SheetBar } from "../ui/sheet-bar.js";
 import { Symbol } from "../ui/symbol.js";
 import { TaskMark } from "../ui/task-mark.js";
@@ -83,7 +84,7 @@ import {
   type ArrangeLine,
   type ArrangeRest,
 } from "./task-arrangement.js";
-import { placeGroup, placeTask, sameMobileTaskList } from "./task-place.js";
+import { placeGroup, placeTask } from "./task-place.js";
 import { plainRowHeight } from "./task-row.js";
 
 export type ArrangeTasksScreenProps = StaticScreenProps<{ readonly deploymentId: string }>;
@@ -134,23 +135,19 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
   const { hostClient } = props;
   const navigation = useNavigation();
   const insets = useContentInsets();
-  const { snapshot } = useHostSnapshot(hostClient, sameMobileTaskList);
+  const { snapshot } = useHostSnapshot(hostClient, sameTaskListSource);
   const tasks = useMemo(() => taskList(snapshot), [snapshot]);
-  const list = useMemo(
-    () => arrangeable(tasks, snapshot.taskGroupsAvailable === true),
-    [tasks, snapshot.taskGroupsAvailable],
-  );
+  const list = useMemo(() => arrangeable(tasks), [tasks]);
   const lines = useMemo(() => arrangeLines(list), [list]);
-  const groupsPinnable = snapshot.taskGroupPinsAvailable === true;
   const { fontScale } = useWindowDimensions();
   const scale = Math.min(Math.max(fontScale, 1), controlFontScaleLimit);
   const lineHeight = Math.max(plainRowHeight, Math.round(24 * scale + space[12] * 2));
   const headingHeight = Math.round(20 * scale + space[16] + space[8]);
   const layout = useMemo<ArrangeLayout>(
-    () => arrangeLayout(lines, { task: lineHeight, heading: headingHeight }, groupsPinnable),
-    [groupsPinnable, headingHeight, lineHeight, lines],
+    () => arrangeLayout(lines, { task: lineHeight, heading: headingHeight }),
+    [headingHeight, lineHeight, lines],
   );
-  const signature = `${layout.keys.join("|")}@${lineHeight},${headingHeight},${groupsPinnable}`;
+  const signature = `${layout.keys.join("|")}@${lineHeight},${headingHeight}`;
   const [notice, setNotice] = useState<ToastNotice | null>(null);
   const [dragging, setDragging] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
@@ -530,7 +527,6 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
                     key={line.key}
                     line={line}
                     onAction={onAction}
-                    pinnable={line.kind === "task" || groupsPinnable}
                     top={tops0[line.key]!}
                     words={`In ${line.kind === "group" ? partTitle(line.pinned) : line.title}, ${line.index + 1} of ${line.size}`}
                   />
@@ -572,15 +568,7 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
               ) : null}
             </View>
           </>
-        ) : (
-          <View style={styles.unavailable}>
-            <Notice
-              detail="This Opensteer is older than this app. Update Opensteer on its computer to put tasks in your own order."
-              title="Arranging needs an update"
-              tone="neutral"
-            />
-          </View>
-        )}
+        ) : null}
       </Animated.ScrollView>
       <FloatingToast notice={notice} />
     </View>
@@ -679,7 +667,6 @@ const MovableRow = memo(function MovableRow(props: {
   readonly indent: number;
   readonly line: MovableLine;
   readonly onAction: (line: MovableLine, action: string) => void;
-  readonly pinnable: boolean;
   readonly top: number;
   readonly words: string;
 }): ReactNode {
@@ -743,11 +730,9 @@ const MovableRow = memo(function MovableRow(props: {
             accessibilityActions={[
               ...(props.canUp ? [{ name: "decrement", label: "Move up" }] : []),
               ...(props.canDown ? [{ name: "increment", label: "Move down" }] : []),
-              ...(props.pinnable ? [{ name: "pin", label: line.pinned ? "Unpin" : "Pin" }] : []),
+              { name: "pin", label: line.pinned ? "Unpin" : "Pin" },
             ]}
-            accessibilityHint={`Swipe up or down to move ${movingGroup ? "the whole group" : "it"}.${
-              props.pinnable ? " Other actions pin or unpin it." : ""
-            }`}
+            accessibilityHint={`Swipe up or down to move ${movingGroup ? "the whole group" : "it"}. Other actions pin or unpin it.`}
             accessibilityLabel={line.kind === "task" ? line.row.title : `${line.title}, group`}
             accessibilityRole="adjustable"
             accessibilityValue={{ text: props.words }}
@@ -831,8 +816,5 @@ const styles = StyleSheet.create({
     flex: 1,
     flexDirection: "row",
     gap: space[12],
-  },
-  unavailable: {
-    padding: space[24],
   },
 });

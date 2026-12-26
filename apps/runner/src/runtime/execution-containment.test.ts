@@ -824,16 +824,36 @@ describe("ExecutionContainment under memory pressure", () => {
   );
 
   it.runIf(process.platform === "linux")(
-    "puts every process a Linux launch starts first in the kernel's line when memory runs out",
+    "prefers a command over the engine and shell waiting for its result",
     async () => {
-      const launch = launchOf(
-        new ExecutionContainment({ bootId: "rbt_oom", dataDirectory: await dataDirectory() }),
-        `const { execFileSync } = require("node:child_process");
-        const own = require("node:fs").readFileSync("/proc/self/oom_score_adj", "utf8").trim();
-        const child = execFileSync("cat", ["/proc/self/oom_score_adj"], { encoding: "utf8" }).trim();
-        process.stdout.write(own + " " + child);`,
+      const containment = new ExecutionContainment({
+        bootId: "rbt_oom",
+        dataDirectory: await dataDirectory(),
+      });
+      // Machine access supplies its own contained launch inside the Run's wrapper.
+      const machine = containment.wrap("run_oom", (input) => input);
+      const wrap = containment.wrap("run_oom", machine);
+      const base = { cwd: tmpdir(), environment: { PATH: process.env.PATH ?? "" } };
+      const command = wrap(
+        {
+          ...base,
+          executable: "/bin/sh",
+          args: ["-c", "cat /proc/$$/oom_score_adj; cat /proc/self/oom_score_adj"],
+        },
+        "command",
       );
-      await expect(output(launch)).resolves.toEqual({ code: 0, out: "1000 1000" });
+      const engine = wrap({
+        ...base,
+        executable: "/bin/sh",
+        args: [
+          "-c",
+          'cat /proc/$$/oom_score_adj; "$@"; cat /proc/$$/oom_score_adj',
+          "engine",
+          command.executable,
+          ...command.args,
+        ],
+      });
+      await expect(output(engine)).resolves.toEqual({ code: 0, out: "500\n1000\n1000\n500\n" });
     },
   );
 });

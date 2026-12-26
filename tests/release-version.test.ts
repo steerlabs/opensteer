@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -62,6 +62,14 @@ it("counts first-parent commits, ignoring manifest edits that preserve the versi
   expect(deriveReleaseVersion(root, second)).toBe("1.2.5");
   expect(deriveReleaseVersion(root, first)).toBe("1.2.4");
 });
+it("refuses a missing manifest even when the next commit restores the same version", async () => {
+  const root = await history();
+  await rm(path.join(root, "package.json"));
+  await addCommit(root, "removed");
+  await changeVersion(root, "1.2.3");
+  const restored = await addCommit(root, "restored");
+  expect(() => deriveReleaseVersion(root, restored)).toThrow();
+});
 it("rolls the patch into the minor without skipping an Agent Phone version code", async () => {
   const root = await history("0.1.998");
   const versions = [deriveReleaseVersion(root, versionGit(root, "rev-parse", "HEAD"))];
@@ -106,6 +114,15 @@ it("accepts exactly the derived root version stamp through canonical release ide
   expect(stampReleaseVersion(root, sha, "1.2.4")).toBe("1.2.4");
   expect(() => stampReleaseVersion(root, sha, "1.2.9")).toThrow("differs from derived");
 });
+it("never overwrites a changed manifest while stamping a release", async () => {
+  const root = await history();
+  const sha = await addCommit(root, "first");
+  await changeVersion(root, "9.9.9");
+  const file = path.join(root, "package.json");
+  const before = await readFile(file);
+  expect(() => stampReleaseVersion(root, sha, "1.2.4")).toThrow("clean source checkout");
+  expect(await readFile(file)).toEqual(before);
+});
 it.each(["other field", "other file", "wrong version"])(
   "refuses a stamped checkout with %s",
   async (mutation) => {
@@ -142,6 +159,17 @@ it("refuses nonlinear history for derivation and the dirty-workspace exception",
   expect(() => requireCanonicalReleaseIdentity(root, { OPENSTEER_SOURCE_REVISION: sha })).toThrow(
     "linear",
   );
+});
+
+it("the CLI follows root version changes even when invoked in a subdirectory", async () => {
+  const root = await history();
+  const cwd = path.join(root, "nested");
+  await mkdir(cwd);
+  await changeVersion(root, "2.0.0");
+  const sha = await addCommit(root, "advance the base");
+  const cli = path.resolve("scripts/release-version.cjs");
+  const result = execFileSync(process.execPath, [cli, sha], { cwd, encoding: "utf8" });
+  expect(result).toBe("2.0.0\n");
 });
 
 it("the CommonJS CLI emits exactly one version line and fails closed for unknown or short revisions", async () => {

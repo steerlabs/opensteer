@@ -1,4 +1,5 @@
 import type { DatabaseSchema } from "./schema.js";
+import { quietChatRun } from "./personal-attention-store.js";
 import {
   answeredQuestion,
   answeredQuestionPreviewBytes,
@@ -348,6 +349,7 @@ export type NodeFacts = Omit<
 export type QuestionFacts = Pick<Request, "kind" | "presentation" | "response" | "status">;
 type Item = Pick<Selectable<TranscriptItemTable>, (typeof itemColumns)[number]> & {
   readonly legacyReturnId?: DelegationId | null;
+  readonly legacyPersonWaited?: boolean | null;
   readonly place?: PlaceView | null;
   readonly body?: Selectable<TranscriptItemTable>["body"];
   readonly node?: NodeFacts | null;
@@ -458,6 +460,7 @@ export function itemView(row: Item): TranscriptItem {
     endedAt,
     replyMessageId,
     returnForAssignmentId = row.legacyReturnId,
+    personWaited = row.legacyPersonWaited,
     failure,
     harnessInstanceId,
     executionChange,
@@ -546,6 +549,7 @@ export function itemView(row: Item): TranscriptItem {
         endedAt,
         replyMessageId,
         ...(returnForAssignmentId ? { returnForAssignmentId } : {}),
+        ...(typeof personWaited === "boolean" ? { personWaited } : {}),
         failure,
         ...(harnessInstanceId ? { harnessInstanceId } : {}),
         ...(executionChange ? { executionChange } : {}),
@@ -633,6 +637,13 @@ export function drawableItems(tx: Read, scope: DetailScope, includeProse = true)
         "legacyReturnId",
       ),
     )
+    // The same for who was in the Run: older cards do not say.
+    .select(
+      sql<boolean | null>`case when kind = 'run' and not (view ? 'personWaited')
+      then (select person_waited from runs where runs.id = transcript_items.run_id) end`.as(
+        "legacyPersonWaited",
+      ),
+    )
     .select(sql<PlaceView | null>`case when kind = 'place' then body end`.as("place"))
     .select(nodeFacts.as("node"))
     .select(questionFacts.as("question"))
@@ -698,18 +709,31 @@ const inlineTextMinBytes = sql<number>`(
   end
 )::int`;
 
-const estimatedItemBytes = sql<number>`(
-  octet_length(view::text) + coalesce(octet_length(refs::text), 0) + 256 + ${inlineTextMinBytes}
+/** What an item takes beside its inline prose, estimated. */
+const itemOverheadBytes = sql<number>`(
+  octet_length(view::text) + coalesce(octet_length(refs::text), 0) + 256
 )::int`;
 
-function drawableItemKeys(tx: Read, scope: DetailScope) {
+/**
+ * What a chat shows of its history (`view: "chat"`): everything but what its own Runs did
+ * (`quietChatRun`), save what they sent the person. A message no Run took, a cancelled wake's for
+ * one, is shown where the person wrote it.
+ */
+const saidInChat = () => sql<boolean>`(case
+  when kind = 'message' and view->>'direct' = 'true' then true
+  when run_id is null then kind <> 'message' or view->>'author' = 'human'
+  else not exists (select 1 from runs own where own.id = transcript_items.run_id
+    and ${quietChatRun("own")}) end)`;
+
+function drawableItemKeys(tx: Read, scope: DetailScope, chat = false) {
   const query = tx
     .selectFrom("transcriptItems")
     .select(["id", "position", "isTurnStart"])
     .select(inlineTextMinBytes.as("minBytes"))
-    .select(estimatedItemBytes.as("estimatedBytes"))
+    .select(itemOverheadBytes.as("overheadBytes"))
     .where("visible", "=", true)
-    .where("threadId", "=", scope.threadId);
+    .where("threadId", "=", scope.threadId)
+    .$if(chat, (part) => part.where(saidInChat()));
   return scope.kind === "node"
     ? query.where("nodeId", "=", scope.nodeId).where(sql.raw<boolean>(nodeItemsPredicate))
     : query.where(sql.raw<boolean>(taskItemsPredicate));
@@ -718,7 +742,7 @@ function drawableItemKeys(tx: Read, scope: DetailScope) {
 type HydratableCandidate = {
   readonly id: string;
   readonly minBytes: number;
-  readonly estimatedBytes: number;
+  readonly overheadBytes: number;
   readonly deferredWork?: TranscriptDeferredWork;
 };
 
@@ -736,17 +760,22 @@ async function collectFoldedCandidates(
   limit: number,
   maxTurns: number,
   unfoldRunId?: string | null,
+  chat = false,
 ): Promise<{ readonly candidates: readonly HydratableCandidate[]; readonly hasOlder: boolean }> {
-  const terminalRunRows = await tx
+  // The few Runs whose work stays in view, instead of every settled one the task ever had.
+  const settled = sql<boolean>`(status in ('completed','failed','interrupted')
+    and id is distinct from ${unfoldRunId ?? null}::text)`;
+  const runs = await tx
     .selectFrom("runs")
-    .select("id")
+    .select([
+      sql<string[]>`coalesce(array_agg(id) filter (where not ${settled}), '{}')`.as("inView"),
+      sql<boolean>`coalesce(bool_or(${settled}), false)`.as("anySettled"),
+    ])
     .where("threadId", "=", scope.threadId)
-    .where("status", "in", ["completed", "failed", "interrupted"])
-    .execute();
-  const terminalRuns = new Set<string>(terminalRunRows.map(({ id }) => id));
-  if (unfoldRunId) terminalRuns.delete(unfoldRunId);
-  if (terminalRuns.size === 0) {
-    let query = drawableItemKeys(tx, scope).orderBy("position", "desc").orderBy("id", "desc");
+    .executeTakeFirstOrThrow();
+  const runsInView = new Set(runs.inView);
+  if (!runs.anySettled) {
+    let query = drawableItemKeys(tx, scope, chat).orderBy("position", "desc").orderBy("id", "desc");
     if (cursor)
       query = query.where(
         sql<boolean>`(position,id) < (${cursor.beforePosition}::bigint,${cursor.beforeId})`,
@@ -764,7 +793,7 @@ async function collectFoldedCandidates(
     readonly createdAt: Date | string;
     readonly completedAt: string | null;
     readonly minBytes: number;
-    readonly estimatedBytes: number;
+    readonly overheadBytes: number;
   };
   type OpenStretch = {
     readonly runId: string;
@@ -821,10 +850,11 @@ async function collectFoldedCandidates(
       .select(["id", "position", "kind", "runId", "isTurnStart", "createdAt"])
       .select(sql<string | null>`view->>'completedAt'`.as("completedAt"))
       .select(inlineTextMinBytes.as("minBytes"))
-      .select(estimatedItemBytes.as("estimatedBytes"))
+      .select(itemOverheadBytes.as("overheadBytes"))
       .where("visible", "=", true)
       .where("threadId", "=", scope.threadId)
       .where(sql.raw<boolean>(taskItemsPredicate))
+      .$if(chat, (part) => part.where(saidInChat()))
       .orderBy("position", "desc")
       .orderBy("id", "desc")
       .limit(foldedKeyScanBatchSize);
@@ -839,7 +869,7 @@ async function collectFoldedCandidates(
     }
     for (const row of batch) {
       const deferrable =
-        row.runId !== null && terminalRuns.has(row.runId) && isDeferrableWorkKind(row.kind);
+        row.runId !== null && !runsInView.has(row.runId) && isDeferrableWorkKind(row.kind);
       if (openStretch !== null) {
         if (deferrable && row.runId === openStretch.runId) {
           openStretch.count += 1;
@@ -967,7 +997,7 @@ async function selectHydratedWindow(
     ) {
       const candidate = candidates[offset]!;
       const nextMin = Number(candidate.minBytes) || 0;
-      const nextEstimate = Math.max(256, Number(candidate.estimatedBytes) || 256);
+      const nextEstimate = nextMin + candidate.overheadBytes;
       if (batchIds.length > 0 && (batchEstimated + nextEstimate > remaining || nextMin > remaining))
         break;
       batchIds.push(candidate.id);
@@ -1064,7 +1094,7 @@ export function readTranscriptPage(
     readonly after?: TranscriptCursor;
     readonly anchorItemId?: string;
     readonly throughItemId?: string;
-    readonly view?: "work";
+    readonly view?: "work" | "chat";
     readonly workAnchorId?: string;
     readonly acceptDeferredWork?: boolean;
     readonly limit?: number;
@@ -1117,7 +1147,7 @@ export function readTranscriptPage(
     const limit = Math.max(1, Math.min(input.limit ?? 100, 100));
     const maxBytes = Math.max(8192, Math.min(input.maxBytes ?? 1024 * 1024, 1024 * 1024));
     const from = drawableItems(tx, scope);
-    const keys = drawableItemKeys(tx, scope);
+    const keys = drawableItemKeys(tx, scope, input.view === "chat");
     const budget = maxBytes - 1024;
     const hardCeiling = Math.max(budget, 768 * 1024);
     const makeCursor = (boundary: Item | undefined): TranscriptCursor | null =>
@@ -1331,6 +1361,7 @@ export function readTranscriptPage(
         limit,
         maxTurns,
         unfoldRunId,
+        input.view === "chat",
       );
       rows = (
         await selectHydratedWindow(tx, scope, candidates, limit, budget, hardCeiling, maxTurns)

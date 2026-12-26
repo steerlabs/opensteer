@@ -1056,7 +1056,11 @@ export class PluginOAuthService {
       provider: input.binding.provider,
       registryRevision: input.binding.revision,
       requestedScopes: input.binding.scopes,
-      binding: authorization.context.binding,
+      // The person may have signed in on a computer this Opensteer has moved away from since.
+      binding: {
+        ...authorization.context.binding,
+        deploymentAuthorityDigest: broker.deploymentAuthorityDigest,
+      },
     };
     if (operation === "oauthRefresh") {
       const refresh = raw as PluginBrokerInput<"oauthRefresh">;
@@ -1089,16 +1093,21 @@ export class PluginOAuthService {
         await this.options.store.save(key, owner, pending, context.expiresAt, true);
         pending = (await this.options.store.read(key, owner, refreshSchema))!;
       }
-      if (new Date(pending.context.expiresAt).getTime() <= Date.now())
-        throw new PluginBrokerError("unavailable");
       if (
         !same(pending.context.binding.accountSubject, base.binding.accountSubject) ||
         pending.context.binding.requirementDigest !== base.binding.requirementDigest
       )
         throw new PluginBrokerError("binding_changed");
-      await broker.client.refreshPlugin(pending.request);
+      // A request from before a move may already have rotated the refresh token. Its proof
+      // cannot be sent again, but the saved key can still open the Account's answer. An
+      // unanswered pull keeps the request until the same two-minute expiry as on the old Home.
+      if (pending.context.binding.deploymentAuthorityDigest === broker.deploymentAuthorityDigest)
+        await broker.client.refreshPlugin(pending.request);
       const pulled = await broker.client.pullRefresh(pending.context.transactionId);
-      if (!pulled.sealedResult)
+      if (!pulled.sealedResult) {
+        // The last word on this request: the next try is a new one. A request whose answer did not
+        // arrive stays, so that asking again finds its tokens instead of using the grant twice.
+        await this.options.store.remove(key, owner, pending.context.expiresAt);
         throw new PluginBrokerError(
           pulled.failureCode === "grant-rejected"
             ? "grant_rejected"
@@ -1110,6 +1119,7 @@ export class PluginOAuthService {
                 ? "invalid_response"
                 : "unavailable",
         );
+      }
       return {
         attemptId: input.attemptId,
         binding: input.binding,

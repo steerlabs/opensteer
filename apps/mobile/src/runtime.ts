@@ -1,4 +1,5 @@
 import { getRandomValues, randomUUID } from "expo-crypto";
+import { config } from "zod";
 import { installRandomSource } from "./platform/random-source.js";
 import { installAbortSupport } from "./platform/abort-support.js";
 
@@ -24,3 +25,7 @@ installRandomSource(globalThis, {
   },
   randomUUID,
 });
+
+// Zod otherwise writes a parser for each object schema and has Hermes compile it from source at
+// its first use, which at start costs more than it saves. Each schema reads this as it is built.
+config({ jitless: true });

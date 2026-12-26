@@ -10,6 +10,7 @@ import {
   type UserId,
   whileSuspended,
 } from "@opensteer/core";
+import type { ChannelAccountId } from "@opensteer/channel-core";
 import type { Kysely } from "kysely";
 import { companyOf, type SharedCompany, type SharedCompanyInForce } from "./company.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -130,6 +131,25 @@ export async function chatRefusals(
       const { refused } = companyPluginStanding(database, source);
       return refused === null ? [] : [[installationId, refused] as const];
     }),
+  );
+}
+
+/**
+ * The chat accounts nothing goes in or out through while the company keeps their plugin from
+ * running: what waits there goes on when it may run again.
+ */
+export async function refusedChatAccounts(database: Db): Promise<readonly ChannelAccountId[]> {
+  if (!companyOf(database).current) return [];
+  const accounts = await database
+    .selectFrom("channelAccounts")
+    .innerJoin("channelConnections", "channelConnections.id", "channelAccounts.connectionId")
+    .select(["channelAccounts.id", "channelConnections.pluginInstallationId"])
+    .where("channelConnections.pluginInstallationId", "is not", null)
+    .where("channelAccounts.status", "!=", "revoked")
+    .execute();
+  const refused = await chatRefusals(database, accounts);
+  return accounts.flatMap(({ id, pluginInstallationId }) =>
+    refused.has(pluginInstallationId) ? [id] : [],
   );
 }
 

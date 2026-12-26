@@ -14,11 +14,9 @@ export interface ThreadContextLineage {
   /**
    * Only the person ever wrote into the task and the tasks it descends from:
    * no chat and no connected agent (its own task, a message it sent, or a
-   * message from a Run that was not the person's). A memory pass is driven by
-   * Opensteer's own fixed script for the person like any automation of theirs,
-   * so it stays the person's own. Lineage narrows and never widens back: once
-   * a connected agent or a chat has written into a task, that task is not the
-   * person's own again.
+   * message from a Run that was not the person's). Lineage narrows and never
+   * widens back: once a connected agent or a chat has written into a task, that
+   * task is not the person's own again.
    */
   readonly personLineage: boolean;
 }

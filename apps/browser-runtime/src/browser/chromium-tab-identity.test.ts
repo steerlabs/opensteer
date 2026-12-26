@@ -148,7 +148,7 @@ it("marks every tab as not discardable by Chromium itself, and answers an activa
   const running = await launch(directory);
   const page = await running.context.newPage();
   await page.goto(url(1, "auto"));
-  const worker = running.context.serviceWorkers().find((w) => w.url().endsWith("/sw.js"))!;
+  const worker = await helperWorker(running);
   const flags = () =>
     worker.evaluate(async () => {
       const tabs = (
@@ -188,13 +188,18 @@ it("marks every tab as not discardable by Chromium itself, and answers an activa
   expect(awake.tabId).toBe(reply.tabId);
 }, 60_000);
 
-/** Every tab's own flag, as the helper's worker reads it. */
-async function autoDiscardable(running: Running) {
-  const worker = await vi.waitFor(() => {
+/** The helper's worker, once Playwright has heard of it. */
+function helperWorker(running: Running) {
+  return vi.waitFor(() => {
     const found = running.context.serviceWorkers().find((w) => w.url().endsWith("/sw.js"));
     expect(found).toBeDefined();
     return found!;
   });
+}
+
+/** Every tab's own flag, as the helper's worker reads it. */
+async function autoDiscardable(running: Running) {
+  const worker = await helperWorker(running);
   return worker.evaluate(async () => {
     const tabs = (
       globalThis as unknown as {
@@ -251,7 +256,7 @@ it("marks again a tab whose mark was lost, at the runtime's next inventory read 
     { timeout: 5_000, interval: 50 },
   );
   // The mark lost behind the worker's back.
-  const worker = running.context.serviceWorkers().find((w) => w.url().endsWith("/sw.js"))!;
+  const worker = await helperWorker(running);
   await worker.evaluate(async () => {
     const tabs = (
       globalThis as unknown as {

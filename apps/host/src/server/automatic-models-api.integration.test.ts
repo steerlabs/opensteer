@@ -1,10 +1,10 @@
-import { automaticModelsCapability, AutomaticModelsViewSchema } from "@opensteer/protocol";
+import { AutomaticModelsViewSchema } from "@opensteer/protocol";
 import { createId } from "@opensteer/core";
 import { expect, it, vi } from "vitest";
 import { generateKeyPairSync } from "node:crypto";
 import { HostAuthenticator } from "../identity/auth.js";
 import { signHostDiscovery } from "../identity/host-keys.js";
-import { advertisedCapabilities, createHostServer } from "../server.js";
+import { createHostServer } from "../server.js";
 import { hostServerTestDependencies } from "./host-server-test-harness.js";
 import { injectRpcRequest } from "./test-host-api-request.js";
 
@@ -13,9 +13,7 @@ import { injectRpcRequest } from "./test-host-api-request.js";
 const preview = vi.hoisted(() => vi.fn());
 vi.mock("../agents/automatic-models.js", () => ({ readAutomaticModelPreview: preview }));
 
-it("serves background models to the signed-in person only, behind its capability", async ({
-  onTestFinished,
-}) => {
+it("serves background models to the signed-in person", async ({ onTestFinished }) => {
   const owner = await (
     await import("../runtime/personal-owner.test-support.js")
   ).createPersonalOwnerFixture();
@@ -52,8 +50,6 @@ it("serves background models to the signed-in person only, behind its capability
     } as never,
     publicUrl: new URL("https://opensteer.example"),
   });
-  // A client gates the read on this name; an older Host never advertises it.
-  expect(advertisedCapabilities({ authenticator })).toContain(automaticModelsCapability);
   const view = AutomaticModelsViewSchema.parse({
     file: { status: "missing" },
     excludedAccounts: [],

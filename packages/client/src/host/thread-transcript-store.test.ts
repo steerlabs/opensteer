@@ -686,3 +686,55 @@ test("a held provisional card takes a new face and its place; a window of histor
   } as never);
   expect(displayedItemIds(store.getSnapshot())).toContain("live");
 });
+
+test("live readers see one update per paint, with the last text before removal and suspension", () => {
+  let paint = () => {};
+  const schedule = vi.fn((callback: () => void) => {
+    paint = callback;
+    return 1;
+  });
+  vi.stubGlobal("requestAnimationFrame", schedule);
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  try {
+    let hidden = false;
+    const store = new ItemTextStore(() => hidden);
+    const seen: (string | undefined)[] = [];
+    store.subscribe(item.id, () => seen.push(store.get(item.id)?.text));
+    const liveBootId = crypto.randomUUID();
+    const append = (text: string, offset: number) =>
+      store.apply(
+        {
+          type: "host.live",
+          subscriptionId,
+          generation: 0,
+          scope,
+          liveBootId,
+          runId,
+          attemptId,
+          bindingGeneration: 1,
+          streamId: "stream",
+          itemId: item.id,
+          afterSequence: "1",
+          update: { operation: "append", text, offset, totalLength: offset + text.length },
+        },
+        "1",
+      );
+    append("a", 0);
+    append("b", 1);
+    expect(store.get(item.id)?.text).toBe("ab");
+    expect(schedule).toHaveBeenCalledTimes(1);
+    expect(seen).toEqual([]);
+    paint();
+    append("c", 2);
+    hidden = true;
+    store.flush();
+    append("d", 3);
+    hidden = false;
+    append("e", 4);
+    store.finishItem(item.id);
+    paint();
+    expect(seen).toEqual(["ab", "abc", "abcd", "abcde", undefined]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

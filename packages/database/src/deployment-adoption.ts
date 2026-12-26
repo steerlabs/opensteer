@@ -1,6 +1,7 @@
 import { lockDeviceAccess, lockDevices } from "./device-access-lock.js";
 import {
   ExecutionPreferencesSchema,
+  harnessUsageLimitFailureCode,
   OpensteerError,
   runTerminationUnprovenCode,
   type DeploymentId,
@@ -28,6 +29,7 @@ import { markSteerUnknown } from "./command-store.js";
 import { withDatabaseTransaction } from "./connection.js";
 import { classifySelfDevice } from "./device-inventory-store.js";
 import { endAllOpenShellSessions, personalDeploymentOwner } from "./machine-store.js";
+import { queuesPausedByRetiredEngine } from "./waiting-inputs.js";
 import { markFollowingTasks } from "./following-work.js";
 import { ensureQueuedRun, enqueueThreadInputInTransaction, reportsForRun } from "./thread-inbox.js";
 import { commitPersonalMutation, repairPersonalStateInMigration } from "./personal-mutation.js";
@@ -46,7 +48,7 @@ import {
   threadPathLinks,
   type ChannelLinks,
 } from "./store-primitives.js";
-import { resumedScheduleFireAt, skippedMemoryAfterMove } from "./trigger-store.js";
+import { pauseTriggerInTransaction, resumedScheduleFireAt } from "./trigger-store.js";
 
 /**
  * Present only while an adoption is unfinished. It is created before anything is restored and
@@ -122,10 +124,10 @@ export async function beginDeploymentAdoption(
           code: "conflict",
           message: `A move of another archive (${unfinished ?? "unknown"}) to this computer did not finish. Adopt that archive again, or move this computer's database, Opensteer folders and credential key aside first.`,
         });
+      // It was empty before; what an extension brought stays.
       await discardAdoptedObjects(transaction);
       resumed = true;
-    }
-    if (!(await databaseIsEmpty(transaction)))
+    } else if (!(await databaseIsEmpty(transaction)))
       throw new OpensteerError({
         code: "conflict",
         message: "This computer's database is not empty; move its contents aside first",
@@ -238,7 +240,6 @@ export interface DeploymentAdoptionReport {
   readonly runsSettledUnknown: number;
   readonly commandsSettledUnknown: number;
   readonly occurrencesSettledUnknown: number;
-  readonly occurrencesCanceled: number;
   readonly operationsSettledUnknown: number;
   readonly commandAttemptsSettledUnknown: number;
   readonly shellSessionsEnded: number;
@@ -320,6 +321,7 @@ export async function completeDeploymentAdoption(
           .where("accessRule", "=", "allow")
           .execute();
       if (input.completion) await awaitAccountConfirmation(transaction, now);
+      await forgetOpenRemoteAccessChanges(transaction);
       rebound = { epoch, ...report };
     });
     await sql`drop table ${sql.table(adoptionMarker)}`.execute(transaction);
@@ -391,6 +393,25 @@ async function awaitAccountConfirmation(
       updatedAt: now,
     })
     .where("singletonKey", "=", "opensteer-account")
+    .execute();
+}
+
+/** A change of Remote access is for the computer it was asked on: its app carries it out, and
+ * offers to try again what failed. A copy keeps only what was done, to know a repeated request. */
+async function forgetOpenRemoteAccessChanges(
+  transaction: Transaction<DatabaseSchema>,
+): Promise<void> {
+  await transaction
+    .selectFrom("personalRemoteAdministration")
+    .select("id")
+    .where("state", "!=", "succeeded")
+    .orderBy("id")
+    // FOR UPDATE: the following statement deletes these rows.
+    .forUpdate()
+    .execute();
+  await transaction
+    .deleteFrom("personalRemoteAdministration")
+    .where("state", "!=", "succeeded")
     .execute();
 }
 
@@ -538,7 +559,7 @@ async function adoptedDeployment(
  * the new migration: can a row it adds make a Home start, send or repeat something by itself? If so,
  * settle it in `settleRestoredWork` (or `settleRestoredPluginWork`) first.
  */
-export const restoreReadThrough = "0266_company_connection";
+export const restoreReadThrough = "0271_company_connection";
 
 /** Under the offline authority lease, as at adoption. Finalizing each Run needs
  * its own transaction in lock order. The restored volumes stay unpublished until
@@ -578,6 +599,15 @@ export async function settleRestoredWork(
     step,
     { links: threadPathLinks, message, liveOperationIds: new Set(), restored },
     now,
+  );
+  // Repair the archive's old engine holds here, before choosing which
+  // waiting tasks need a warning. A normal startup would be too late.
+  await step((tx) =>
+    tx
+      .updateTable("threads")
+      .set({ inputQueuePaused: false })
+      .where("id", "in", queuesPausedByRetiredEngine(tx))
+      .execute(),
   );
   await warnWaitingTasks(database, step, restored);
   await step(async (tx) => {
@@ -630,7 +660,15 @@ async function warnWaitingTasks(
     .where("threads.removedAt", "is", null)
     .where("threads.doneAt", "is", null)
     .where("threads.status", "!=", "archived")
-    .where("threads.inputQueuePaused", "=", false)
+    .where((eb) =>
+      eb.or([
+        eb("threads.inputQueuePaused", "=", false),
+        eb.and([
+          eb("threads.inputQueuePausedBy", "is", null),
+          eb("threads.failureCode", "=", harnessUsageLimitFailureCode),
+        ]),
+      ]),
+    )
     .orderBy("threadWorkInputs.threadId")
     .execute();
   // A Run that was only waiting to go on, after a crash say, has read its reports, and its note
@@ -667,8 +705,8 @@ async function warnWaitingTasks(
       throw error;
     });
     if (!warned)
-      await step((tx) =>
-        tx
+      await step(async (tx) => {
+        const held = await tx
           .updateTable("threads")
           .set({ inputQueuePaused: true, inputQueuePausedBy: null })
           .where("id", "=", threadId)
@@ -681,8 +719,13 @@ async function warnWaitingTasks(
                 .where("threadWorkInputs.state", "=", "pending"),
             ),
           )
-          .execute(),
-      );
+          .returningAll()
+          .executeTakeFirst();
+        // If a warning would not reach it, reserve the next Run behind
+        // the restore hold. No limit reset or new wake can release that Run.
+        if (held?.failureCode === harnessUsageLimitFailureCode)
+          await ensureQueuedRun(tx, { ...held, inputQueuePaused: false });
+      });
   }
 }
 
@@ -700,6 +743,32 @@ async function warnNextRun(
       .selectAll()
       .where("id", "=", threadId)
       .executeTakeFirstOrThrow();
+    if (thread.inputQueuePaused && thread.failureCode === harnessUsageLimitFailureCode) {
+      // There is no next Run until the account recovers. Send the note
+      // through the limited Run and check it against the waiting message.
+      const first = await tx
+        .selectFrom("threadWorkInputs")
+        .select(["requestedBy", "replyTarget", "connectionId", "threadId"])
+        .where("threadId", "=", threadId)
+        .where("state", "=", "pending")
+        .orderBy("queueRank")
+        .limit(1)
+        .executeTakeFirstOrThrow();
+      const last = await tx
+        .selectFrom("runs")
+        .select("id")
+        .where("threadId", "=", threadId)
+        .orderBy("runOrdinal", "desc")
+        .limit(1)
+        .executeTakeFirstOrThrow();
+      return {
+        run: {
+          ...first,
+          id: last.id,
+          connectionId: thread.originConnectionId ?? first.connectionId,
+        },
+      };
+    }
     return ensureQueuedRun(tx, thread);
   });
   if (!run) return false;
@@ -960,6 +1029,7 @@ export async function holdAfterRestore(
     // FOR UPDATE: Delete these restored sign-in records.
     await tx.selectFrom("authSessions").select("id").orderBy("id").forUpdate().execute();
     await tx.deleteFrom("authSessions").execute();
+    await forgetOpenRemoteAccessChanges(tx);
   });
 }
 
@@ -1039,113 +1109,6 @@ export async function settleSealedHomeWork(
   );
 }
 
-/**
- * Pending user tasks follow the main computer (`following-work.ts`). A managed memory wake reads the
- * hosting computer's Agent home, so it cannot be dispatched there after a move.
- * Skip only work known never to have left. The next pass reads from the last
- * completed pass, including changes covered by this skipped wake.
- */
-async function settleUnsentMemoryAtMove(
-  database: Kysely<DatabaseSchema>,
-  step: ReturnType<typeof settlementStep>,
-  links: ChannelLinks,
-  now: Date,
-  adopting: boolean,
-) {
-  // A seal can be reversed. Leave queued work for adoption to skip.
-  const pending = adopting
-    ? await database
-        .selectFrom("triggerOccurrences")
-        .innerJoin("triggers", "triggers.id", "triggerOccurrences.triggerId")
-        .innerJoin("commands", "commands.id", "triggerOccurrences.commandId")
-        .select(["triggerOccurrences.id", "triggerOccurrences.commandId"])
-        .where("triggers.systemRole", "is not", null)
-        .where("triggerOccurrences.status", "=", "pending")
-        .where("commands.status", "=", "pending")
-        .orderBy("triggerOccurrences.id")
-        .execute()
-    : [];
-  for (const occurrence of pending)
-    await step(async (tx) => {
-      await tx
-        .updateTable("triggerOccurrences")
-        .set({
-          completedAt: now,
-          error: jsonValue(skippedMemoryAfterMove),
-          status: "canceled",
-          updatedAt: now,
-        })
-        .where("id", "=", occurrence.id)
-        .where("status", "=", "pending")
-        .returning("id")
-        .executeTakeFirstOrThrow();
-      await tx
-        .updateTable("commands")
-        .set({ lastError: jsonValue(skippedMemoryAfterMove), status: "failed", updatedAt: now })
-        .where("id", "=", occurrence.commandId)
-        .where("status", "=", "pending")
-        .returning("id")
-        .executeTakeFirstOrThrow();
-    });
-
-  // A Host claim can precede binding. Even on the original sealed Home, a
-  // memory turn that never had a binding cannot receive a Runner Stop proof.
-  // Check the actual seed, not just the task: owners can message a worker too.
-  const unsent = (db: Kysely<DatabaseSchema>) =>
-    db
-      .selectFrom("runs")
-      .innerJoin("threadInputs", "threadInputs.messageId", "runs.seedInputId")
-      .innerJoin("triggers", "triggers.anchorThreadId", "runs.threadId")
-      .innerJoin("triggerOccurrences", "triggerOccurrences.triggerId", "triggers.id")
-      .innerJoin("commands", "commands.runId", "runs.id")
-      .select("runs.id")
-      .where("runs.status", "in", adopting ? ["queued", "starting"] : ["starting"])
-      .where("runs.bindingGeneration", "is", null)
-      .where("runs.finishIntent", "is", null)
-      .where((eb) =>
-        eb.not(
-          eb.exists(
-            eb
-              .selectFrom("runAttempts")
-              .select("id")
-              .whereRef("runAttempts.runId", "=", "runs.id")
-              .where("runAttempts.bindingGeneration", "is not", null),
-          ),
-        ),
-      )
-      .where("triggers.systemRole", "is not", null)
-      .where("commands.type", "=", "run.execute")
-      .where("commands.status", "in", adopting ? ["pending", "dispatched"] : ["dispatched"])
-      .where(
-        sql<boolean>`thread_inputs.authority_source->>'kind' = 'trigger-occurrence'
-        and thread_inputs.authority_source->>'occurrenceId' = trigger_occurrences.id`,
-      );
-  const candidates = await unsent(database).orderBy("runs.id").execute();
-  for (const run of candidates)
-    await step(async (tx) => {
-      // Read the attempts in a new statement after taking the binding lock.
-      // Otherwise a binding committed while waiting could be absent from
-      // the join's snapshot. A bound claim needs an actual Stop proof.
-      await tx
-        .selectFrom("runs")
-        .select("id")
-        .where("id", "=", run.id)
-        .forNoKeyUpdate()
-        .executeTakeFirst();
-      const current = await unsent(tx).where("runs.id", "=", run.id).executeTakeFirst();
-      if (!current) return;
-      await finalizeRunTransaction(tx, {
-        completedAt: now,
-        links,
-        runId: run.id,
-        source: "host",
-        queuedInputCancellation: "seed-input",
-        status: "interrupted",
-      });
-    });
-  return pending.length;
-}
-
 async function settleInFlightWork(
   database: Kysely<DatabaseSchema>,
   step: ReturnType<typeof settlementStep>,
@@ -1171,14 +1134,6 @@ async function settleInFlightWork(
   // Messages to chats, before anything below writes new ones. At a seal too: a send whose runtime
   // never answered the seal's drain may have left, and none is sent again by the next computer.
   await step((transaction) => settleChatDeliveries(transaction, now, movedMessage));
-
-  const occurrencesCanceled = await settleUnsentMemoryAtMove(
-    database,
-    step,
-    input.links,
-    now,
-    adoption !== undefined,
-  );
 
   // Commands the old Home sent and never heard back about: before the Runs below, so ending a Run
   // never turns one into a failure. A steer is settled the way a Host restart settles one; the
@@ -1248,12 +1203,27 @@ async function settleInFlightWork(
   }
 
   // An automation's firing the old computer was running. None runs again.
+  // A previous release may already have settled this seal's firing as unknown without
+  // pausing the automation. Don't disturb earlier, unrelated unknown outcomes.
+  const sealedAt = adoption
+    ? (await database.selectFrom("mainComputer").select("sealedAt").executeTakeFirst())?.sealedAt
+    : null;
   const firings = await database
     .selectFrom("triggerOccurrences")
-    .select(["id", "commandId", "triggerId"])
+    .select(["id", "commandId", "triggerId", "status"])
     .where((eb) =>
       eb.or([
         eb("status", "=", "running"),
+        ...(sealedAt
+          ? [
+              eb.and([
+                eb("status", "=", "unknown"),
+                eb("completedAt", ">=", sealedAt),
+                eb("contactLostAt", "=", eb.ref("completedAt")),
+                eb("terminalEvidenceAt", "is", null),
+              ]),
+            ]
+          : []),
         // A claim can commit before the Runner announces the script.
         // The old command's fate is unknown. Never treat it as a fresh tick.
         eb.and([
@@ -1272,6 +1242,30 @@ async function settleInFlightWork(
     .execute();
   for (const occurrence of firings)
     await step(async (transaction) => {
+      // Losing contact does not stop a script. Hold just its automation, including
+      // any unsent tick behind this one, until the person can check the old computer.
+      if (!input.restored) {
+        const current = await transaction
+          .selectFrom("triggerOccurrences")
+          .select("status")
+          .where("id", "=", occurrence.id)
+          .forNoKeyUpdate()
+          .executeTakeFirst();
+        // A late terminal report can win while the live seal is settling.
+        if (current?.status !== occurrence.status) return;
+        const trigger = await transaction
+          .selectFrom("triggers")
+          .selectAll()
+          .where("id", "=", occurrence.triggerId)
+          .forNoKeyUpdate()
+          .executeTakeFirstOrThrow();
+        await pauseTriggerInTransaction(transaction, trigger, {
+          pausedBy: "system",
+          pauseReason:
+            "The last run may still be running on the old computer. Check that it stopped and what it did before resuming. Waiting runs will start when you resume.",
+        });
+        if (occurrence.status === "unknown") return;
+      }
       await transaction
         .updateTable("triggerOccurrences")
         .set({
@@ -1311,8 +1305,7 @@ async function settleInFlightWork(
   return {
     runsSettledUnknown: runs.length,
     commandsSettledUnknown: commands.length,
-    occurrencesSettledUnknown: firings.length,
-    occurrencesCanceled,
+    occurrencesSettledUnknown: firings.filter((row) => row.status !== "unknown").length,
     operationsSettledUnknown,
     commandAttemptsSettledUnknown,
     shellSessionsEnded,
@@ -1445,6 +1438,15 @@ async function skipMissedSchedules(
 function formerMainComputerPolicy(policy: StoredDevicePolicy): StoredDevicePolicy {
   const rules = deviceRules(policy);
   return { ...policy, rules: { ...rules, kept: { ...rules.kept, browser: true, runTasks: true } } };
+}
+
+/**
+ * One of the owner's computers keeps what its files were open to when it becomes the main one:
+ * written out, so it never reads as a computer nobody decided about (`rebindPersonalAgentHome`).
+ */
+function ownFilesRule(policy: StoredDevicePolicy): StoredDevicePolicy {
+  const rules = deviceRules(policy);
+  return { ...policy, rules: { ...rules, files: rules.files ?? rules.preset } };
 }
 
 /**
@@ -1715,6 +1717,7 @@ async function rebindMainComputer(
         forceRevision: true,
         ...(to.kind === "local" ? { policy: formerMainComputerPolicy(device.accessPolicy) } : {}),
         ...(off ? await newMainComputerAccess(transaction, device) : {}),
+        ...(to.kind === "main" && !off ? { policy: ownFilesRule(device.accessPolicy) } : {}),
       });
     }
   }

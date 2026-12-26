@@ -18,6 +18,7 @@ import {
   type HostSnapshot,
   type PlaceActivity,
   type PlaceOccupant,
+  tabViewerWaitsMs,
 } from "@opensteer/client/host";
 import { AccessibilityInfo, Alert, I18nManager } from "react-native";
 import { motion } from "../../test-support/native-chrome.js";
@@ -52,7 +53,6 @@ import { stackScreenOptions } from "../navigation-header.js";
 import { lastShownTab } from "../tabs/last-tab.js";
 import { PinsContext, type TabsHoldProps } from "../tabs/pins.js";
 import { WorkspaceBrowserScreen } from "./workspace-browser.js";
-import { tabViewerWaitsMs } from "../tabs/use-tab-viewer.js";
 import { addressWords } from "../ui/address-words.js";
 
 /*
@@ -235,20 +235,40 @@ vi.mock("./external-agent-mark.js", () => ({ ExternalAgentMark: () => null }));
 vi.mock("expo-haptics", () => ({
   ImpactFeedbackStyle: { Heavy: "heavy" },
   impactAsync: vi.fn(async () => undefined),
-  NotificationFeedbackType: { Success: "success", Warning: "warning" },
+  NotificationFeedbackType: { Success: "success", Warning: "warning", Error: "error" },
   notificationAsync: vi.fn(async () => undefined),
 }));
 vi.mock("../client/mobile-client.js", () => ({
   operationDetail: (_error: unknown, fallback: string) => fallback,
 }));
 vi.mock("react-native-webview", () => ({
-  WebView: (props: { source: { uri: string }; style: unknown; onError?: () => void }) => (
+  WebView: (props: {
+    source: { uri: string };
+    style: unknown;
+    onError?: () => void;
+    onMessage?: (event: { nativeEvent: { data: string } }) => void;
+  }) => (
     <div
       data-style={JSON.stringify(flatten(props.style))}
       data-testid="app-webview"
       data-uri={props.source.uri}
     >
       <button onClick={props.onError}>Fail app load</button>
+      <button
+        onClick={() =>
+          props.onMessage?.({
+            nativeEvent: {
+              data: JSON.stringify({
+                type: "opensteer-app:ui-action",
+                action: "navigate",
+                target: { path: "/" },
+              }),
+            },
+          })
+        }
+      >
+        Send app action
+      </button>
     </div>
   ),
 }));
@@ -313,6 +333,11 @@ vi.mock("../phone-browser/runtime.js", () => ({
 }));
 // This phone's own page: the native view stands in as a probe of how often it mounts and captures
 // `usePageChrome()` (barInsets + onPageScroll) so scroll-collapse and veil tests can drive it.
+vi.mock("../../modules/phone-browser/index.js", () => ({
+  PhoneBrowserDownload: ({ downloadId }: { downloadId: string }) => (
+    <button>Share {downloadId}</button>
+  ),
+}));
 vi.mock("../phone-browser/local-tab.js", async () => {
   const React = await vi.importActual<typeof import("react")>("react");
   const { usePageChrome } = await vi.importActual<typeof import("../browser/floating-page.js")>(
@@ -632,6 +657,7 @@ vi.mock("react-native-reanimated", async () => {
         accessibilityElementsHidden?: boolean;
         children?: ReactNode;
         importantForAccessibility?: string;
+        onTouchStart?: () => void;
         style?: unknown;
         testID?: string;
       }) => (
@@ -639,6 +665,7 @@ vi.mock("react-native-reanimated", async () => {
           aria-hidden={props.accessibilityElementsHidden === true || undefined}
           data-a11y={props.importantForAccessibility}
           data-style={JSON.stringify(flatten(props.style))}
+          onTouchStart={props.onTouchStart}
           data-testid={props.testID}
         >
           {props.children}
@@ -722,10 +749,6 @@ vi.mock("../ui/screen.js", () => ({
 vi.mock("../voice/controls.js", () => ({ VoiceDock: () => null }));
 vi.mock("../voice/use-voice-value.js", () => ({ useVoiceValue: () => false }));
 vi.mock("../computers/here-device.js", () => ({ useHereDeviceId: () => null }));
-vi.mock(
-  "../ui/action-line.js",
-  async () => (await import("../../test-support/tab-screen-mocks.js")).actionLine,
-);
 vi.mock(
   "../ui/connection-gate.js",
   async () => (await import("../../test-support/tab-screen-mocks.js")).connectionGate,
@@ -998,10 +1021,15 @@ vi.mock("./thread-header.js", () => ({
   ),
 }));
 vi.mock("./new-task.js", () => ({
-  NewTaskPane: (props: { onStarted: (threadId: string) => boolean }) => (
+  NewTaskPane: (props: {
+    onManager: (manager: boolean) => void;
+    onStarted: (threadId: string) => boolean;
+  }) => (
     <section>
       New task beside
       <button onClick={() => props.onStarted("thread-started")}>Start the task</button>
+      <button onClick={() => props.onManager(false)}>Take a task back</button>
+      <button onClick={() => props.onManager(true)}>Take a manager back</button>
     </section>
   ),
 }));
@@ -2302,8 +2330,7 @@ describe("mobile pages", () => {
         { ...firstPage, profile },
         { id: "page-2", profile, title: "Next", url: "https://next.example.com" },
       ]),
-    ]) as HostSnapshot & { tabPinsAvailable: boolean };
-    pages.tabPinsAvailable = true;
+    ]);
     const { render } = await setup({ sessionId: "chosen" }, { snapshot: pages });
     await pressAsync(menu(), "Pin tab");
     expect(organizeTabs).toHaveBeenCalledExactlyOnceWith(
@@ -2369,7 +2396,7 @@ describe("mobile pages", () => {
       say: vi.fn(),
       stands: () => () => undefined,
     };
-    const guest = { ...twoPages(), tabPinsAvailable: true };
+    const guest = twoPages();
     await setup({ sessionId: "chosen" }, { snapshot: guest });
     expect(menu().textContent).toContain("Close tab");
     expect(menu().textContent).not.toContain("Pin tab");
@@ -2691,6 +2718,8 @@ describe("mobile pages", () => {
     // The Host's own sentence is never shown; the refusal is said in the app's words.
     expect(container.textContent).toContain("Couldn't close this tab.");
     expect(container.textContent).not.toContain("Try again.");
+    await pressAsync(container, "Couldn't close this tab.");
+    expect(container.textContent).not.toContain("Couldn't close this tab.");
     expect(state.setParams).not.toHaveBeenCalled();
     expect(state.goBack).not.toHaveBeenCalled();
   });
@@ -3393,7 +3422,7 @@ describe("a plugin page open as a tab", () => {
     await openApp();
     const organizeTabs = vi.fn(async () => undefined);
     Object.assign(state.hostClient, { organizeTabs });
-    state.snapshot = { ...withAgents([]), tabPinsAvailable: true };
+    state.snapshot = withAgents([]);
     syncTabs();
     act(() => {
       for (const listener of clientListeners) listener();
@@ -3445,13 +3474,38 @@ describe("a plugin page open as a tab", () => {
     const { render } = await openApp();
     const first = webView();
     expect(first).not.toBeNull();
-    state.focused = false;
+    state.focused = state.drawn = false;
     await render();
     expect(webView()).toBeNull();
-    state.focused = true;
+    state.focused = state.drawn = true;
     await render();
     expect(webView()).not.toBeNull();
     expect(webView()).not.toBe(first);
+  });
+
+  it("keeps the WebView, with what was typed in the app, under a sheet", async () => {
+    const { container, render } = await openApp();
+    const first = webView();
+    expect(first).not.toBeNull();
+    // Simulate a recent touch inside the app, then open a sheet over it.
+    first!.parentElement?.dispatchEvent(new Event("touchstart", { bubbles: true }));
+    state.focused = false;
+    await render();
+    expect(webView()).toBe(first);
+    state.dispatch.mockClear();
+    await pressAsync(container, "Send app action");
+    expect(state.dispatch).not.toHaveBeenCalled();
+    state.focused = true;
+    await render();
+    first!.parentElement?.dispatchEvent(new Event("touchstart", { bubbles: true }));
+    await pressAsync(container, "Send app action");
+    expect(state.dispatch).toHaveBeenCalledWith({
+      type: "NAVIGATE",
+      payload: {
+        name: "Home",
+        params: { deploymentId: "", compose: undefined, folder: undefined },
+      },
+    });
   });
 
   it("keeps the WebView when the phone locks or another app comes forward", async () => {
@@ -3981,6 +4035,28 @@ describe("a page beside its agent's thread", () => {
     expect(second(container)).toBeNull();
   });
 
+  it("goes to Home for a manager taken back beside the page, where its words are", async () => {
+    state.pair = { height: 1000, width: 744 };
+    state.routes = overHome("NewTask");
+    const { container } = await openPage([]);
+    act(() => chatButton().click());
+    press(container, "Take a task back");
+    expect(state.dispatch).not.toHaveBeenCalled();
+    press(container, "Take a manager back");
+    expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
+      payload: {
+        index: 0,
+        routes: [
+          expect.objectContaining({
+            name: "Home",
+            params: { deploymentId: "deployment-a", manager: true },
+          }),
+        ],
+      },
+      type: "RESET",
+    });
+  });
+
   it("puts the bar away while typing into the page, and keeps it mounted", async () => {
     const { container, render } = await openPage();
     press(container, "Tap the page");
@@ -4206,10 +4282,14 @@ describe("the tab's own agents", () => {
     state.layout = { height: 568, width: 320 };
     const { container } = await openThree({ threadId: undefined });
     expect(element(container, "Tabs, 3")).not.toBeNull();
-    expect(menu().textContent).not.toContain("Tabs");
+    const combined = container.querySelector<HTMLElement>(
+      '[aria-label$="Profile and page options"]',
+    );
+    expect(combined?.textContent).toContain("Manage profiles…");
+    expect(combined?.textContent).not.toContain("Tabs");
     // The menu offers only what the tap does not.
-    expect(menu().textContent).not.toContain("In this tab");
-    expect(menu().textContent).toContain("Ask about this page");
+    expect(combined?.textContent).not.toContain("In this tab");
+    expect(combined?.textContent).toContain("Ask about this page");
     act(() => chatButton().click());
     expect(state.dispatch).toHaveBeenLastCalledWith({
       name: "PlaceAgents",
@@ -4909,11 +4989,14 @@ describe("native page layout and controls", () => {
     press(container, "Forward");
     expect(send).toHaveBeenLastCalledWith(...go("navigation.forward"));
 
-    // The narrowest bar gives Forward's room to the address, and More has it.
+    // At this width the profile and page actions share one menu.
     state.layout = { height: 568, width: 320 };
     await render();
     expect(element(container, "Forward")).toBeNull();
-    press(menu(), "Forward");
+    press(
+      container.querySelector<HTMLElement>('[aria-label$="Profile and page options"]')!,
+      "Forward",
+    );
     expect(send).toHaveBeenLastCalledWith(...go("navigation.forward"));
   });
 
@@ -5148,6 +5231,25 @@ it("fences a menu clipboard read when another page contact changes its destinati
         y: 0.5,
       }),
     );
+  vi.mocked(Clipboard.getStringAsync).mockRejectedValueOnce(new Error("blocked"));
+  menu();
+  await pressAsync(container, "Paste");
+  expect(container.textContent).toContain("Clipboard unavailable.");
+  expect(container.textContent).not.toContain("Page unavailable");
+  await pressAsync(container, "Clipboard unavailable.");
+  expect(container.textContent).not.toContain("Clipboard unavailable.");
+
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  vi.mocked(Clipboard.getStringAsync).mockRejectedValueOnce(new Error("blocked"));
+  menu();
+  await pressAsync(container, "Paste");
+  expect(container.textContent).toContain("Clipboard unavailable.");
+  act(() => {
+    vi.advanceTimersByTime(5000);
+  });
+  expect(container.textContent).not.toContain("Clipboard unavailable.");
+  vi.useRealTimers();
+
   const read = Promise.withResolvers<string>();
   vi.mocked(Clipboard.getStringAsync).mockReturnValueOnce(read.promise);
   menu();
@@ -5197,13 +5299,90 @@ const pageHistory = {
   ],
 };
 
-it("hands the hosted browser the exact address and index from the phone history sheet", async () => {
+it("opens a local page in the chosen cloud profile without changing the source tab", async () => {
+  const profileId = createId("browserProfile");
+  const computerId = createId("runner");
+  const source = snapshot([session("chosen")]);
+  source.browserProfiles.push({ id: profileId, name: "Cloud work", homeRunnerId: computerId });
+  source.browserPlacements.push({
+    kind: "runner",
+    runnerId: computerId,
+    label: "Cloud",
+    runtimeId: null,
+    available: true,
+    environmentIds: [],
+    hosted: { browserId: "cloud", computerId, profileId },
+  });
+  const { container } = await setup({ sessionId: "chosen" }, { snapshot: source });
+  const target = { kind: "page" as const, profileId, url: firstPage.url };
+  const controller = workspaceBrowsers(state.hostClient as unknown as HostClient).forTarget(target);
+  expect(controller.hosted).toBeDefined();
+  const copy = hostedTabId("cloud", "copy");
+  const open = vi.spyOn(controller.hosted!, "create").mockResolvedValue(
+    tabFixture({
+      tabId: copy,
+      url: firstPage.url,
+      profile: { profileId, name: "Cloud work" },
+    }),
+  );
+  const chip = element(container, "Using Guest. Profile options");
+  expect(chip?.textContent).toContain("Open in Cloud work");
+  await pressAsync(chip!, "Open in Cloud work");
+  expect(open).toHaveBeenCalledWith(firstPage.url, undefined);
+  expect(state.dispatch).toHaveBeenCalledWith(
+    expect.objectContaining({
+      name: "WorkspaceBrowser",
+      params: expect.objectContaining({ tabId: copy }),
+    }),
+  );
+  expect(element(container, "Using Guest. Profile options")).not.toBeNull();
+});
+
+it("shows the profile on a cloud page even before the frame answers", async () => {
+  const profileId = createId("browserProfile");
+  const computerId = createId("runner");
+  const tabId = hostedTabId("cloud", "one");
+  const page = { ...firstPage, id: tabId, profile: { profileId, name: "Personal" } };
+  const source = snapshot([session("chosen", "ready", [page])]);
+  source.browserProfiles.push({ id: profileId, name: "Personal", homeRunnerId: computerId });
+  source.browserPlacements.push({
+    kind: "runner",
+    runnerId: computerId,
+    label: "Cloud",
+    runtimeId: null,
+    available: true,
+    environmentIds: [],
+    hosted: { browserId: "cloud", computerId, profileId },
+  });
+  state.hostClient.rpc = {
+    "browser.hosted.open": async () => ({
+      ok: false,
+      error: { code: "unauthorized", message: "expired" },
+    }),
+  };
+  const { container } = await setup({ sessionId: "chosen", tabId }, { snapshot: source });
+  const profile = container.querySelector<HTMLElement>(
+    '[aria-label="Using Personal. Profile options"]',
+  );
+  expect(profile?.textContent).toBe("Manage profiles…");
+  await pressAsync(profile!, "Manage profiles…");
+  expect(state.dispatch).toHaveBeenCalledWith(expect.objectContaining({ name: "BrowserProfiles" }));
+});
+
+async function hostedPhonePage() {
   const browserId = "cloud";
   const computerId = createId("runner");
   const profileId = createId("browserProfile");
   const tabId = hostedTabId(browserId, "one");
-  const surface = { ...firstPage, id: tabId };
+  const surface = { ...firstPage, id: tabId, profile: { profileId, name: "Personal" } };
   const source = snapshot([session("chosen", "ready", [surface])]);
+  const work = createId("browserProfile");
+  const open = vi.fn(async () => ({ tabId: TabIdSchema.parse("copy") }));
+  state.hostClient.openTab = open;
+  source.browserProfiles.push(
+    { id: profileId, name: "Personal", homeRunnerId: computerId },
+    { id: work, name: "Work", homeRunnerId: studio.computerId },
+  );
   source.browserPlacements.push({
     kind: "runner",
     runnerId: computerId,
@@ -5227,7 +5406,7 @@ it("hands the hosted browser the exact address and index from the phone history 
   vi.spyOn(browser, "getSnapshot").mockReturnValue({
     phase: "live",
     active: "one",
-    caps: { history: true },
+    caps: { history: true, files: true },
     history: { ...pageHistory, tabId: "one" },
     tabs: [
       {
@@ -5244,6 +5423,48 @@ it("hands the hosted browser the exact address and index from the phone history 
     ],
   });
   await render();
+  return { container, render, browser, history, open, work, surface };
+}
+
+it("only reports a cloud download on the phone page that started it", async () => {
+  const { container, render, browser } = await hostedPhonePage();
+  const state = browser.getSnapshot();
+  const download = {
+    t: "download",
+    id: "one",
+    state: "done",
+    name: "guide.pdf",
+    received: 1024,
+    total: 1024,
+  } as const;
+  vi.mocked(browser.getSnapshot).mockReturnValue({
+    ...state,
+    download: { ...download, tabId: "other" },
+  });
+  await render();
+  expect(container.textContent).not.toContain("guide.pdf");
+  vi.mocked(browser.getSnapshot).mockReturnValue({
+    ...state,
+    download: { ...download, tabId: "one" },
+  });
+  await render();
+  expect(container.textContent).toContain("Cloud download finished · guide.pdf");
+});
+
+it("opens a cloud page on the phone in the selected local profile", async () => {
+  const { container, open, work, surface } = await hostedPhonePage();
+  const chip = container.querySelector<HTMLElement>(
+    '[aria-label="Using Personal. Profile options"]',
+  );
+  expect(chip?.textContent).toContain("Open in Work");
+  expect(chip?.textContent).not.toContain("Open in Personal");
+  await pressAsync(chip!, "Open in Work");
+  expect(open).toHaveBeenCalledWith(
+    expect.objectContaining({ kind: "page", profileId: work, url: surface.url }),
+  );
+});
+it("hands the hosted browser the exact address and index from the phone history sheet", async () => {
+  const { container, history } = await hostedPhonePage();
   hold(container, "Forward");
   press(container, "Later");
   expect(history).toHaveBeenLastCalledWith("one", { index: 9, url: "https://later.test/" });
@@ -5360,6 +5581,7 @@ describe("a page this phone draws itself", () => {
       goForward: vi.fn(async () => undefined),
       reload: vi.fn(async () => undefined),
       stop: vi.fn(async () => undefined),
+      dismissDownload: vi.fn(),
       respondDialog: vi.fn(async () => undefined),
     };
     state.phoneManager = manager;
@@ -5822,6 +6044,18 @@ describe("a page this phone draws itself", () => {
     await settle();
     expect(manager.go).toHaveBeenCalledExactlyOnceWith("page-1", "https://example.org/");
     expect(state.hostClient.sendBrowserCommand).not.toHaveBeenCalled();
+  });
+
+  it("offers Share on this phone for the finished file until dismissed", async () => {
+    const { container, manager, update } = await openLocal();
+    await act(async () => {
+      update({ download: { downloadId: "file-1", name: "report.csv", state: "complete" } });
+      await vi.dynamicImportSettled();
+    });
+    expect(text(container)).toContain("report.csv");
+    expect(text(container)).toContain("Share file-1");
+    await pressAsync(container, "Dismiss download");
+    expect(manager.dismissDownload).toHaveBeenCalledWith("page-1", "file-1");
   });
 
   it("presents the page's own dialog and answers it on this phone while offline", async () => {

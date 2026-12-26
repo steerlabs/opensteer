@@ -118,7 +118,8 @@ function ownOriginSiteKey(value: string): string | null {
   }
 }
 
-function matchesOwnOrigin(own: string, targetOrigin: string): boolean {
+/** A Home on a bare name, such as https://nas, has no site of its own and is compared by its name. */
+export function matchesOwnOrigin(own: string, targetOrigin: string): boolean {
   const targetKey = ownOriginSiteKey(targetOrigin);
   if (!targetKey) return true;
   const ownKey = ownOriginSiteKey(own);

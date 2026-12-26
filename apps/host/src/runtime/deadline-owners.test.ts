@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RequestDeadlines } from "../agents/request-deadlines.js";
 import { executionLeaseDrain } from "./execution-leases.js";
-import type { DeadlineDrain } from "./deadline-drain.js";
+import type { DeadlineDrain } from "@opensteer/shared/deadlineDrain";
 
 /*
  * Every exit of a pass for the deadline owners that read their next durable

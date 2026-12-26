@@ -1,3 +1,4 @@
+import { usePageVisible } from "../../ui-utils.js";
 import { useEffect, useState } from "react";
 import {
   mutationIdempotencyKey,
@@ -200,14 +201,14 @@ function CloudSettings({
                 <input
                   aria-label="Name"
                   autoFocus
-                  className="field__input"
+                  className="text-input"
                   onChange={(event) => setKey(event.target.value.toUpperCase())}
                   placeholder="NAME"
                   value={key}
                 />
                 <input
                   aria-label="Value"
-                  className="field__input"
+                  className="text-input"
                   onChange={(event) => setValue(event.target.value)}
                   placeholder="Value"
                   type="password"
@@ -301,11 +302,13 @@ function CloudLogs({
   readonly deploying: boolean;
 }) {
   const { hostClient } = useShell();
+  const visible = usePageVisible();
   const [logs, setLogs] = useState<string | null>(null);
   const [truncated, setTruncated] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
   useEffect(() => {
+    if (!visible) return;
     let current = true;
     void hostClient.rpc["plugins.hosted.logs"]({ pluginId })
       .then(unwrapRpcResult)
@@ -319,12 +322,12 @@ function CloudLogs({
     return () => {
       current = false;
     };
-  }, [pluginId, hostClient, tick, deploying]);
+  }, [pluginId, hostClient, tick, deploying, visible]);
   useEffect(() => {
-    if (!deploying) return;
+    if (!deploying || !visible) return;
     const timer = setInterval(() => setTick((count) => count + 1), 5_000);
     return () => clearInterval(timer);
-  }, [deploying]);
+  }, [deploying, visible]);
   return (
     <div className="plugin-sharing">
       <div className="plugin-sharing__confirm-actions">

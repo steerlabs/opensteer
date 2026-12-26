@@ -34,6 +34,11 @@ set -eu
 directory=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 exec "\${OPENSTEER_NODE:-node}" "$directory/${scriptName}" "$@"
 `;
+// The module runs as a command too (`"$OPENSTEER_CLI" tool ...`), with that same Node: a shell
+// takes the second line as its program, JavaScript as a string and a comment.
+const posixModuleHeader = `#!/bin/sh
+":" //; exec "\${OPENSTEER_NODE:-node}" "$0" "$@"
+`;
 const windowsLauncher = [
   "@echo off",
   'if defined OPENSTEER_NODE (set "_NODE=%OPENSTEER_NODE%") else (set "_NODE=node")',
@@ -45,7 +50,7 @@ const windowsLauncher = [
 export interface OpensteerCli {
   /** Holds the `opensteer` command and nothing else a script can run: safe to put on `PATH`. */
   readonly directory: string;
-  /** The CLI module itself, for `node "$OPENSTEER_CLI"`. */
+  /** The CLI module itself, for `node "$OPENSTEER_CLI"` or, except on Windows, on its own. */
   readonly scriptPath: string;
 }
 
@@ -65,8 +70,12 @@ export function installOpensteerCli(directory: string): OpensteerCli {
     writeFileSync(pending, text, { flag: "wx", mode });
     renameSync(pending, target);
   };
-  place(scriptName, opensteerCliSource, 0o600);
-  if (process.platform === "win32") place("opensteer.cmd", windowsLauncher, 0o700);
-  else place("opensteer", posixLauncher, 0o700);
+  if (process.platform === "win32") {
+    place(scriptName, opensteerCliSource, 0o600);
+    place("opensteer.cmd", windowsLauncher, 0o700);
+  } else {
+    place(scriptName, opensteerCliSource.replace(/^#!.*\n/u, posixModuleHeader), 0o700);
+    place("opensteer", posixLauncher, 0o700);
+  }
   return { directory, scriptPath: join(directory, scriptName) };
 }

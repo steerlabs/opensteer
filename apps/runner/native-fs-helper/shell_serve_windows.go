@@ -9,11 +9,14 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"unicode/utf16"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
+
+var shellStopSignals = []os.Signal{syscall.SIGTERM}
 
 // Node exposes its fourth stdio stream as a CRT descriptor on Windows, not
 // a Win32 handle. Reserve stderr for the helper's records on this platform.

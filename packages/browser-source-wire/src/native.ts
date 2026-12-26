@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { maximumBrowserSourceInvitationLength } from "./frozen/index.js";
+import {
+  BrowserSourceIdSchema,
+  DeploymentIdSchema,
+  maximumBrowserSourceInvitationLength,
+} from "./frozen/index.js";
 
 /**
  * The Opensteer extension's Chrome ID, fixed by the public `key` in its
@@ -20,9 +24,26 @@ export const chromeNativeMaxRequestBytes = 16 * 1024;
 /** Maximum response bytes returned over native messaging / local socket. */
 export const chromeNativeMaxResponseBytes = 64 * 1024;
 
+/** Non-secret lookup keys for a replacement whose result Chrome may not have saved. */
+export const ChromeNativePendingPairingSchema = z.strictObject({
+  targetId: BrowserSourceIdSchema,
+  pairingId: z.string().min(1).max(128),
+});
+
 export const ChromeNativeRequestSchema = z.strictObject({
   type: z.literal("connect"),
   version: z.literal(1),
+  /** This Chrome profile's saved connections. Only the desktop chooses the Home. */
+  profiles: z
+    .array(
+      z.strictObject({
+        deploymentId: DeploymentIdSchema,
+        sourceId: BrowserSourceIdSchema,
+        pending: ChromeNativePendingPairingSchema.optional(),
+      }),
+    )
+    .max(16)
+    .optional(),
 });
 export type ChromeNativeRequest = z.infer<typeof ChromeNativeRequestSchema>;
 
@@ -39,6 +60,9 @@ export const ChromeNativeResponseSchema = z.discriminatedUnion("ok", [
     defaultName: z.string().trim().min(1).max(120).optional(),
     invitation: z.string().min(1).max(maximumBrowserSourceInvitationLength),
     ok: z.literal(true),
+    pending: ChromeNativePendingPairingSchema.optional(),
+    /** The local profile the desktop confirmed, possibly through a prior pairing. */
+    replaces: BrowserSourceIdSchema.optional(),
   }),
   z.strictObject({
     ok: z.literal(false),

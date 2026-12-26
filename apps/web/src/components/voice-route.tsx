@@ -1,7 +1,8 @@
-import { useContext } from "react";
+import { use, useContext } from "react";
 import { useSearchParams } from "react-router";
 import { VoiceContext, useHostSelector, useVoiceOn } from "@opensteer/client/react";
 import { isVoiceThread } from "@opensteer/client/voice";
+import { HostToComeContext } from "../desktop/host-to-come.js";
 import { useShell } from "./app-shell.js";
 import { ThreadSurface } from "./thread-view.js";
 import { AreaHeader } from "./workspace/conversation-header.js";
@@ -34,7 +35,7 @@ export function VoiceRoute() {
           </p>
           <button
             className="btn btn--primary"
-            disabled={!controller || onCall}
+            disabled={!controller || onCall || use(HostToComeContext) !== null}
             onClick={() => void controller?.start()}
             type="button"
           >

@@ -26,6 +26,7 @@ import { startPersonalQueuedRunFixture } from "@opensteer/database/test-support/
 import {
   createId,
   formatReferenceLink,
+  harnessUsageLimitFailureCode,
   MessageIdSchema,
   BrowserSurfaceIdSchema,
   type RunId,
@@ -81,7 +82,12 @@ import {
   testContinuationIdentity,
   type StoreFixture,
 } from "@opensteer/database/test-support/store";
-import { CommandService, KeyedAdmissionQueue, RealtimeHub } from "@opensteer/orchestration";
+import {
+  CommandService,
+  KeyedAdmissionQueue,
+  RealtimeHub,
+  runAuthorityScope,
+} from "@opensteer/orchestration";
 import { createBrowserSessionId, type PendingAgentEvent } from "@opensteer/protocol";
 import { BrowserService } from "../browser/browser-service.js";
 import { ThreadService } from "../threads/thread-service.js";
@@ -1746,7 +1752,10 @@ describeStore("shaped agent task tools", (it) => {
     storeFixture,
   }) => {
     const s = await waitingTask(storeFixture, "wait-timeout");
-    expect(await s.wait(1)).toMatchObject({ status: "timed_out" });
+    expect(await s.wait(1)).toMatchObject({
+      status: "timed_out",
+      next: "The wait timed out. It did not stop the work. With nothing else to do, end your reply: the result comes back to you by itself. To keep waiting, call opensteer_delegation_wait.",
+    });
     await s.settle();
     await storeFixture.store.drainAssignmentReturn(s.assignmentId);
     expect(await s.returns()).toHaveLength(1);
@@ -1884,19 +1893,27 @@ describeStore("shaped agent task tools", (it) => {
     );
   });
 
-  it("ends a wait without its result after authority is revoked", async ({ storeFixture }) => {
+  it("ends a wait at once, without its result, when authority is revoked", async ({
+    storeFixture,
+  }) => {
     const s = await waitingTask(storeFixture, "wait-authority");
-    const pending = s.wait();
+    const pending = s.wait(60_000);
     const rejected = expect(pending).rejects.toThrow("Run tool authority has ended");
     await s.afterRead(pending);
+    // With hundreds of agents at work another Run ends all the time, and is no concern of this one.
+    for (let other = 0; other < 20; other++)
+      s.realtime.wake("0", new Set(["authority", runAuthorityScope(createId("run"))]));
+    await sql`select 1`.execute(storeFixture.database);
+    expect(s.checkLive).toHaveBeenCalledTimes(2);
     await storeFixture.database
       .updateTable("grants")
       .set({ status: "revoked", revokedAt: new Date(), revokedReason: "stopped" })
       .where("runId", "=", s.f.run.id)
       .execute();
-    await s.settle();
-    await s.wake();
+    // Nothing about either task changed: the authority's own notice has to be enough.
+    s.realtime.wake("0", new Set(["authority", runAuthorityScope(s.f.run.id)]));
     await rejected;
+    await s.settle();
     await storeFixture.store.drainAssignmentReturn(s.assignmentId);
     expect(await s.returns()).toHaveLength(1);
   });
@@ -2960,6 +2977,65 @@ describeStore("shaped agent task tools", (it) => {
     await expect(s.read({}, connection)).rejects.toThrow("must name taskId");
   });
 
+  it("tells a teammate when its message released a queue after a usage limit", async ({
+    storeFixture,
+  }) => {
+    const s = setup(storeFixture, await storeFixture.startRunFixture("sender"));
+    const f = await storeFixture.startRunFixture("worker");
+    const send = (message: string, operationKey = randomUUID()) =>
+      s.product.opensteer_task_send({
+        caller: s.caller,
+        input: opensteer_task_send.input.parse({ taskId: f.thread.id, delivery: "queue", message }),
+        operationKey,
+      });
+    const fail = (runId: RunId, bindingGeneration: number) =>
+      storeFixture.store.commitRunnerEvent({
+        environmentId: f.environmentId,
+        runnerId: f.runnerId,
+        runnerBootId: f.runnerBootId,
+        event: pendingEvent({
+          bindingGeneration,
+          environmentId: f.environmentId,
+          runId,
+          threadId: f.thread.id,
+          ordinal: 1,
+          type: "run.failed",
+          data: {
+            status: "failed",
+            code: harnessUsageLimitFailureCode,
+            message: "Usage limit reached",
+            retryable: false,
+          },
+        }),
+      });
+    const held = async () =>
+      (await storeFixture.store.readTask(f.thread.id, f.userId))?.inputQueuePaused;
+    await send("Finish the report");
+    await fail(f.run.id, f.bindingGeneration);
+    expect(await held()).toBe(true);
+    const reply = await send("Check today's figures too");
+    expect(await held()).toBe(false);
+    expect(reply).toMatchObject({ disposition: "pending", paused: false });
+
+    // Still dry. Neither a restart nor a lost receipt is another wake.
+    const queued = await storeFixture.database
+      .selectFrom("runs")
+      .select("id")
+      .where("threadId", "=", f.thread.id)
+      .where("status", "=", "queued")
+      .executeTakeFirstOrThrow();
+    const next = await startPersonalQueuedRunFixture(storeFixture.store, queued.id, f.runnerBootId);
+    const key = randomUUID();
+    const followUp = () => send("One more review", key);
+    await followUp();
+    await fail(next.runId, next.bindingGeneration);
+    await storeFixture.store.recoverThreadWorkQueues();
+    expect(await followUp()).toMatchObject({ disposition: "pending", paused: true });
+    expect(await held()).toBe(true);
+    await send("New figures have arrived");
+    expect(await held()).toBe(false);
+  });
+
   it("keeps sent and queued message links through output validation and strips previews before clipping", async ({
     storeFixture,
   }) => {
@@ -3616,6 +3692,51 @@ describeStore("shaped agent task tools", (it) => {
       ),
     );
     expect(followed.items.length).toBeGreaterThan(0);
+
+    // The activity around a message has what came before and after it, and goes on from there.
+    const around = async (input: object) =>
+      ThreadReadOutputSchema.parse(
+        productToolOutput(
+          await s.product.opensteer_task_read({
+            caller: s.caller,
+            input: opensteer_task_read.input.parse({
+              taskId: f.thread.id,
+              view: "activity",
+              ...input,
+            }),
+            operationKey: randomUUID(),
+          }),
+        ),
+      );
+    const whole = (await around({ limit: 100 })).items.map((item) => item.itemId);
+    const at = whole.indexOf(msgIds[2]!);
+    const window = await around({ aroundMessageId: msgIds[2], limit: 3 });
+    expect(window.items.map((item) => item.itemId)).toEqual(whole.slice(at - 1, at + 2));
+    const earlier = await around({ cursor: window.nextCursor!, limit: 100 });
+    expect(earlier.items.map((item) => item.itemId)).toEqual(whole.slice(at + 2));
+    await expect(around({ aroundMessageId: createId("message") })).rejects.toMatchObject({
+      code: "not_found",
+    });
+    await expect(
+      around({ aroundMessageId: msgIds[2], cursor: window.nextCursor! }),
+    ).rejects.toThrow("excludes query and cursor");
+    // However long what came after it is, the message itself is there.
+    for (let i = 1; i <= 8; i++)
+      await storeFixture.store.enqueueThreadInput({
+        threadId: f.thread.id,
+        requestedBy: f.userId,
+        policy: "report",
+        content: [{ type: "text", text: `Long ${i} ${"x".repeat(49_000)}` }],
+        source: { kind: "human" },
+        idempotencyKey: `long-after-${i}`,
+      });
+    const crowded = await around({
+      aroundMessageId: msgIds[3],
+      limit: 20,
+      maxCharsPerItem: 50_000,
+    });
+    expect(crowded.items.map((item) => item.itemId)).toContain(msgIds[3]);
+    expect(crowded.items.length).toBeGreaterThan(2);
 
     // Pre-upgrade legacy message-sequence cursor also pages cleanly.
     const latestRow = await storeFixture.database

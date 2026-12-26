@@ -91,3 +91,20 @@ it("reports operations on other origins in a partial install", async () => {
   );
   expect(result).toMatchObject({ warnings: [expect.stringContaining("GET /elsewhere")] });
 });
+
+it("installs a document that writes the bearer scheme with a capital", async () => {
+  const result = await Effect.runPromise(
+    openapiImport(
+      "Example",
+      new URL(origin),
+      {
+        ...description,
+        components: { securitySchemes: { token: { type: "http", scheme: "Bearer" } } },
+        paths: { "/secured": { get: { responses, security: [{ token: [] }] } } },
+      },
+      AbortSignal.timeout(2_000),
+    ),
+  );
+  expect(result).toMatchObject({ files: expect.any(Array) });
+  expect(result).not.toHaveProperty("warnings");
+});

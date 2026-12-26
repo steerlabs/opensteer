@@ -5,6 +5,7 @@ import {
   assertCommandAdmitted,
   assertHomeMayStartWork,
   assertPersonsOwnAccount,
+  dismissSignInCopy,
   setAccessRule,
   type DeviceAccessEffects,
 } from "@opensteer/database";
@@ -21,6 +22,7 @@ import {
 } from "./commands/owner-commands.js";
 import { commandActivity, reconcileCommandActivity } from "./commands/activity.js";
 import type { CommandProposal } from "./commands/actor.js";
+import { desktopBrowserParentHeader } from "@opensteer/protocol/desktop";
 import { runnerRestartingCloseCode } from "@opensteer/protocol";
 import { registerStandardCdpRoute } from "./browser/standard-cdp-route.js";
 import { installSealedHomeGate } from "./main-computer/sealed-edge.js";
@@ -83,7 +85,11 @@ import { describeSessionDevice } from "@opensteer/shared/sessionDevice";
 import type { AssetService } from "./assets/asset-service.js";
 import type { DeviceDriverManagementPort } from "./administration/device-driver-service.js";
 import { consumeAnonymousRateLimit } from "./identity/anonymous-rate-limit.js";
-import { installClientAddress, installTrustedProxy } from "./identity/anonymous-client-address.js";
+import {
+  anonymousClientAddress,
+  installClientAddress,
+  installTrustedProxy,
+} from "./identity/anonymous-client-address.js";
 import {
   registerManagedWorkspaceRoute,
   type managedWorkspaceComputer,
@@ -105,7 +111,7 @@ import {
 } from "./main-computer/move-copies.js";
 import { registerTransferArchiveDownload } from "./main-computer/transfer-archive.js";
 import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
-import { followingWork, requirePersonalOwner, personTaskReader } from "@opensteer/database";
+import { followingWork, requirePersonalOwner } from "@opensteer/database";
 
 import { readAutomaticModelPreview } from "./agents/automatic-models.js";
 import { registerDesktopUpdateMaintenance } from "./access/personal-desktop-update-routes.js";
@@ -173,6 +179,7 @@ import websocket from "@fastify/websocket";
 import {
   HostToMessagingRelayMessageSchema,
   MessagingRelayToHostMessageSchema,
+  RuntimeRequestBaseSchema,
   type HostToMessagingRelayMessage,
   type MessagingRelayToHostMessage,
   type RuntimeChannelRequest,
@@ -206,6 +213,7 @@ import {
   type MachineOwnershipRecord,
 } from "@opensteer/database";
 import {
+  everyHomeHas,
   HostDescriptorSchema,
   HostIdentityProofSchema,
   hostIdentityProofBytes,
@@ -422,6 +430,7 @@ import { unversionedRoute } from "./server/unversioned-route.js";
 import { normalizeHostError } from "./server/http-errors.js";
 import { installHostHttpBoundary } from "./server/host-http-boundary.js";
 import { hostInternalRoutePaths } from "./server/internal-routes.js";
+import { PendingConnections } from "./server/pending-connections.js";
 import { installUpgradeGate, refuseRequest } from "./server/refusing-gate.js";
 import { registerResponseCompression } from "./server/response-compression.js";
 import {
@@ -446,8 +455,6 @@ import type { WatchScriptService } from "./triggers/watch-script-service.js";
 export { hostInternalRoutePatterns } from "./server/internal-routes.js";
 
 const maxWebSocketFrameBytes = 1 * 1_024 * 1_024;
-const maxChallengedRunnerConnections = 8;
-const maxChallengedChannelRuntimeConnections = 8;
 const maxWebSocketBufferedBytes = 8 * 1_024 * 1_024;
 /**
  * The payload limit of WebSocket routes that state none of their own (app proxies, trigger CDP
@@ -502,7 +509,7 @@ export interface HostServerDependencies {
   /** The sealed archive of the move this Home is sealed for, once written. */
   /** A move's copies, and what of them is offered (`registerMoveCopies`). */
   readonly moveCopies?: {
-    readonly copies: Pick<MoveCopies, "next">;
+    readonly copies: Pick<MoveCopies, "heard" | "next">;
     readonly offered: (transferId: string) => Promise<MoveCopyOffer | null>;
   };
   readonly transferArchive?: (
@@ -823,6 +830,7 @@ export async function createHostServer(
             path.startsWith("/media/") ||
             path.startsWith(standardCdpConnectPrefix) ||
             path.startsWith("/hooks/v1/") ||
+            path.startsWith("/v1/plugin-pages/") ||
             path.startsWith("/v1/integration-authorizations/") ||
             path === "/v1/plugin-oauth/callback" ||
             path === companyCallbackPath
@@ -921,10 +929,8 @@ export async function createHostServer(
   if (ownsHarnessCatalogReconciliations) {
     app.addHook("onClose", async () => harnessCatalogReconciliations.close());
   }
-  const administration = new AdministrationService(
-    dependencies,
-    (id) => harnessCatalogReconciliations.schedule(id),
-    (fields, message) => app.log.warn(fields, message),
+  const administration = new AdministrationService(dependencies, (id) =>
+    harnessCatalogReconciliations.schedule(id),
   );
   const harnessAuthenticationCoordinator = dependencies.harnessAuthenticationCoordinator;
   // Older Runners don't invalidate their catalog after sign-in. Refresh in place:
@@ -988,7 +994,7 @@ export async function createHostServer(
   app.addContentTypeParser(runFileTransferContentType, (_request, payload, done) =>
     done(null, payload),
   );
-  const runnerChallenges = new RunnerChallengeAdmission(maxChallengedRunnerConnections);
+  const runnerChallenges = new PendingConnections();
   const phoneUpdates = new AgentPhoneUpdateHub({
     authenticator: dependencies.runnerAuthenticator,
     store: dependencies.store,
@@ -998,7 +1004,7 @@ export async function createHostServer(
     changed: () => dependencies.resourceRevisions.bump("machine"),
   });
   app.addHook("onClose", async () => phoneUpdates.close());
-  const auxiliaryChallenges = new RunnerChallengeAdmission(maxChallengedChannelRuntimeConnections);
+  const auxiliaryChallenges = new PendingConnections();
   const browserSocketSessions = new WeakMap<
     object,
     {
@@ -1151,19 +1157,26 @@ export async function createHostServer(
     currentRoute: async () =>
       (await dependencies.personalRemoteAccess?.service.status())?.route ?? null,
   };
+  const { deploymentId } = dependencies.discovery.document;
   registerIntegrationAuthorizationRoutes(app, {
     ...(dependencies.pluginOAuth ? { plugins: dependencies.pluginOAuth } : {}),
     attempts: dependencies.integrations.authAttempts,
     authenticator: dependencies.authenticator,
-    deploymentId: dependencies.discovery.document.deploymentId,
+    deploymentId,
   });
   if (dependencies.pluginOAuth)
-    registerPluginOAuthRoutes(app, dependencies.pluginOAuth, dependencies.authenticator);
+    registerPluginOAuthRoutes(
+      app,
+      dependencies.pluginOAuth,
+      dependencies.authenticator,
+      deploymentId,
+    );
   if (dependencies.company)
     registerCompanyRoutes(app, {
       company: dependencies.company,
       attempts: dependencies.integrations.authAttempts,
       authenticator: dependencies.authenticator,
+      deploymentId,
     });
   registerTriggerRoutes(app, dependencies.authenticator, dependencies.triggers.service);
   registerTriggerCdpBridge(app, dependencies.browser, dependencies.triggers.controlTokens);
@@ -2166,13 +2179,25 @@ export async function createHostServer(
       );
     },
     "problems.get": async (_input, context) => {
-      requireRpcSession(context);
+      const ownerId = requireRpcSession(context).user.id;
       if (!dependencies.problems)
         throw new OpensteerError({
           code: "not_found",
           message: "This Opensteer has no problem report",
         });
-      return rpcSuccess(hostApi["problems.get"].success.parse(await dependencies.problems.view()));
+      // These folder names are only for the enrolled workspace's owner. They
+      // never enter HomeProblems, which also supplies the operator and agents.
+      const workspace = await dependencies.managedWorkspace?.identify(
+        dependencies.store.database,
+        ownerId,
+      );
+      const disk = workspace && dependencies.runners.workspaceDisk(workspace.environmentId);
+      return rpcSuccess(
+        hostApi["problems.get"].success.parse({
+          ...(await dependencies.problems.view()),
+          ...(disk ? { workspaceDisk: disk } : {}),
+        }),
+      );
     },
     "mainComputer.change.preview": async (_input, context) => {
       const ownerId = requireRpcSession(context).user.id;
@@ -2232,7 +2257,12 @@ export async function createHostServer(
       const hosted = dependencies.browser.hosted;
       if (!hosted) return rpcSuccess({ closed: true as const });
       if (input.watch) await dependencies.tabs.get(session.user.id, TabIdSchema.parse(input.tabId));
-      return rpcSuccess(await hosted.open(session.user.id, session.id, input, context.signal));
+      const parent = context.headers[desktopBrowserParentHeader] ?? context.headers.origin;
+      if (parent !== undefined && typeof parent !== "string")
+        throw new OpensteerError({ code: "bad_request", message: "Invalid browser parent" });
+      return rpcSuccess(
+        await hosted.open(session.user.id, session.id, input, context.signal, parent),
+      );
     },
     "browser.hosted.hint": async (input, context) => {
       const ownerId = requireRpcSession(context).user.id;
@@ -2323,7 +2353,6 @@ export async function createHostServer(
       const assignment = await dependencies.store.getAssignmentForOwner({
         assignmentId: input.assignmentId,
         ownerId: requireRpcSession(context).user.id,
-        reader: personTaskReader,
       });
       if (!assignment) throw new OpensteerError({ code: "not_found", message: "Task not found" });
       return rpcSuccess(assignment);
@@ -2465,6 +2494,19 @@ export async function createHostServer(
             requestedBy: userId,
             threadId: command.threadId,
             icon: command.icon,
+          })),
+          type: command.type,
+        };
+      }
+      case "thread.chat.set": {
+        const thread = await dependencies.store.getThreadForOwner(command.threadId, userId);
+        if (!thread) throw new OpensteerError({ code: "not_found", message: "Task not found" });
+        return {
+          ...(await dependencies.commands.setThreadChat({
+            idempotencyKey: command.idempotencyKey,
+            requestedBy: userId,
+            threadId: command.threadId,
+            chat: command.chat,
           })),
           type: command.type,
         };
@@ -3467,6 +3509,9 @@ export async function createHostServer(
           }),
         );
         return { type: command.type };
+      case "browser.sign-in.copy.dismiss":
+        await dismissSignInCopy(dependencies.store.database, userId, command.attemptId);
+        return { type: command.type };
       case "machine.notice.dismiss":
         await dependencies.store.dismissDeviceConnectedNotice({
           deviceId: command.machineId,
@@ -3890,7 +3935,7 @@ export async function createHostServer(
       if (
         !(await consumeAnonymousRateLimit(
           dependencies.store.database,
-          `device-leave:${request.ip}`,
+          `device-leave:${anonymousClientAddress(request)}`,
           30,
           new Date(),
         ))
@@ -4084,8 +4129,8 @@ export async function createHostServer(
   app.get(
     hostInternalRoutePaths.phoneUpdate,
     { config: { browser: "protocol" }, websocket: true },
-    (socket) => {
-      const releaseChallenge = runnerChallenges.acquire();
+    (socket, request) => {
+      const releaseChallenge = runnerChallenges.acquire(anonymousClientAddress(request));
       if (!releaseChallenge) return socket.close(1013, "Phone update capacity reached");
       phoneUpdates.attach(socket, releaseChallenge);
     },
@@ -4094,8 +4139,8 @@ export async function createHostServer(
   app.get(
     hostInternalRoutePaths.runners,
     { config: { browser: "protocol" }, websocket: true },
-    (socket) => {
-      const releaseChallenge = runnerChallenges.acquire();
+    (socket, request) => {
+      const releaseChallenge = runnerChallenges.acquire(anonymousClientAddress(request));
       if (!releaseChallenge) {
         socket.close(1013, "Runner authentication capacity reached");
         return;
@@ -4110,6 +4155,7 @@ export async function createHostServer(
           if (dependencies.runners.isRunnerConnected(identity.runnerId)) return;
           await dependencies.store.recordRunnerUpdateRequired(identity);
         },
+        request.headers["user-agent"],
       );
     },
   );
@@ -4133,7 +4179,7 @@ export async function createHostServer(
         socket.close(1008, "Unknown Runner module");
         return;
       }
-      const releaseChallenge = auxiliaryChallenges.acquire();
+      const releaseChallenge = auxiliaryChallenges.acquire(anonymousClientAddress(request));
       if (!releaseChallenge) {
         app.log.warn(
           { module: module.data, outcome: "refused", reason: "authentication-capacity" },
@@ -4339,6 +4385,7 @@ export async function createHostServer(
             throw error;
           }
         },
+        request.log,
       );
     },
   );
@@ -4389,6 +4436,8 @@ export async function advertisedBootstrapMethods(
  * Each one is read from the same fact that decided whether its routes were
  * registered at all, so the descriptor can never advertise a surface that
  * answers 404.
+ *
+ * Apps of this tree ask for none of `everyHomeHas`. Released ones do, so it stays advertised.
  */
 export function advertisedCapabilities(
   dependencies: Pick<
@@ -4402,49 +4451,20 @@ export function advertisedCapabilities(
   > & { browser?: Pick<BrowserService, "hosted"> },
 ): readonly HostCapability[] {
   return [
-    "automatic-models-v1",
-    "model-access-v1",
+    ...everyHomeHas,
     ...(dependencies.notificationPreviews ? ["notification-preview-v1" as const] : []),
-    "voice-run-v1",
-    "thread-titles-v1",
-    "message-origin-v1",
-    "task-marks-v1",
-    "task-family-v1",
-    "transcript-deferred-work-v1",
-    "workspace-v1",
     "screens-v1",
-    "quiet-tasks-v1",
-    "task-arrangement-v1",
-    "task-groups-v1",
-    "task-group-order-v1",
-    "task-group-pins-v1",
-    "usage-limit-recovery-v1",
-    "ai-setup-v1",
     "mcp-servers-v1",
-    "restore-resume-v1",
-    "message-execution-v1",
+    "task-id-v1",
     "automation-reschedule-v1",
     "file-pieces-v1",
-    "work-follows-main-computer-v1",
+    "chat-tasks-v1",
     "company-v1",
-    "harness-update-v1",
-    "automatic-engine-updates-v1",
-    "ownerViewWindows",
-    "browser-target-control-v1",
-    "browser-backend-v1",
-    "integration-app-finish-v1",
-    "integration-app-return-port-v1",
     ...(dependencies.passkeys === true ? ["browser-passkeys-v1" as const] : []),
-    "browser-control-retarget-v1",
-    "browser-search-suggestions-v1",
+    "browser-sign-in-copy-status-v1",
     "browser-sign-in-copy-v1",
     ...(offersBrowserExits(dependencies.browser?.hosted) ? [browserExitCapability] : []),
     ...(dependencies.browser?.hosted ? ["hosted-browser-v1" as const] : []),
-    "tab-reopen-v1",
-    "tab-pins-v1",
-    "tab-close-generation-v1",
-    "page-by-tab-v1",
-    "browser-profile-manage-v1",
     ...(dependencies.assets ? (["agent-images-v1", "transcript-media-v1"] as const) : []),
     ...(dependencies.authenticator.identity.nativeOpenIdConfiguration()
       ? (["native-oauth"] as const)
@@ -4477,23 +4497,28 @@ function attachBrowserSocket(
     readonly autofill: PersonFillVersion | undefined;
   },
   signedIn: () => Promise<boolean>,
+  log: FastifyInstance["log"],
 ): void {
   // A half-open viewer is terminated by liveness, which closes it like any other end: the keys
   // and buttons it held in the page are released (`HostedBrowserBroker`, every end of a control
   // socket).
   installWebSocketLiveness(socket);
-  // As on the realtime socket: an expired credential ends this connection and
-  // the client reconnects with the one it holds now.
-  const cancelExpiration = scheduleWebSocketExpiration(
-    Math.min(Date.parse(session.expiresAt), Date.parse(session.absoluteExpiresAt)),
-    () => {
-      if (socket.readyState === socket.OPEN) {
-        socket.close(browserViewerCloseCodes.loginEnded, "Browser login expired");
-      }
-    },
-  );
+  // A credential that ran out ends this connection, and the client comes back with the next one.
+  // The login's own last moment is its end, as a sign-out is: no credential renews it.
+  const credentialEnds = Date.parse(session.expiresAt);
+  const loginEnds = Date.parse(session.absoluteExpiresAt);
+  const cancelExpiration = scheduleWebSocketExpiration(Math.min(credentialEnds, loginEnds), () => {
+    if (loginEnds <= credentialEnds) browser.closeAuthSession(session.id);
+    else if (socket.readyState === socket.OPEN) {
+      socket.close(browserViewerCloseCodes.loginEnded, "Browser login expired");
+    }
+  });
   socket.once("close", cancelExpiration);
-  const peer = browserConsumerPeer(socket, `browser-consumer:${randomUUID()}`);
+  // An end the Home decides (a sign-out, a closed tab) stops this viewer's input at once: what it
+  // sent before it heard of the end is dropped, not handled while the socket finishes closing.
+  const peer = browserConsumerPeer(socket, `browser-consumer:${randomUUID()}`, () =>
+    disconnected(),
+  );
   const inbox = new BoundedAsyncInbox<{ readonly frame: Buffer; readonly isBinary: boolean }>({
     flow: {
       highWaterBytes: maxWebSocketFrameBytes,
@@ -4545,7 +4570,11 @@ function attachBrowserSocket(
     } finally {
       attachment.close();
     }
-  })().catch((error) => closeBrowserViewerSocket(socket, error));
+  })().catch((error) => {
+    if (!(error instanceof OpensteerError) && socket.readyState === socket.OPEN)
+      log.warn({ err: error, sessionId }, "A browser viewer could not be served");
+    closeBrowserViewerSocket(socket, error);
+  });
 }
 
 export function attachRunnerSocket(
@@ -4559,6 +4588,7 @@ export function attachRunnerSocket(
     readonly connectionGeneration: number;
     readonly reason: "agent-phone-outdated" | "runner-outdated";
   }) => Promise<void>,
+  userAgent?: string,
 ): void {
   installWebSocketLiveness(socket);
   const peer = jsonPeer(socket, `runner-peer:${randomUUID()}`);
@@ -4577,7 +4607,11 @@ export function attachRunnerSocket(
   });
   /** The proven identity behind this socket, once it has proven one. */
   let runner: RunnerIdentity | undefined;
-  const challenge = authenticator.issueChallenge();
+  // On the shared route the Android app identifies itself only by its WebSocket client
+  // before the challenge. This changes the advertised features alone, never admission.
+  const challenge = authenticator.issueChallenge(
+    userAgent?.startsWith("okhttp/") ? "phone" : "computer",
+  );
   const challengeTimeout = setTimeout(
     () => {
       if (!runner && socket.readyState === socket.OPEN) {
@@ -5335,7 +5369,10 @@ function runnerAuxiliaryModuleDispatch(options: {
       maxQueuedBytes: 4 * maxWebSocketFrameBytes,
       onAttach: (stream) => options.messagingRelay.attach(messagingPeer, stream),
       onDetach: (reason) => options.messagingRelay.detach(messagingPeer, reason),
-      onMessage: async (stream, message: MessagingRelayToHostMessage) => {
+      onMessage: async (
+        stream,
+        message: MessagingRelayToHostMessage | ReturnType<typeof refusedRuntimeRequest>,
+      ) => {
         if (message.type === "runtime.response") {
           options.messagingRelay.handleResponse(stream.identity.runnerId, message);
           return;
@@ -5344,14 +5381,15 @@ function runnerAuxiliaryModuleDispatch(options: {
           messagingPeer,
           stream,
           options.channels,
-          message as RuntimeChannelRequest,
+          message as RuntimeChannelRequest | ReturnType<typeof refusedRuntimeRequest>,
         );
       },
       onRenew: (lease) => options.messagingRelay.renew(messagingPeer, lease),
-      onWelcomed: (stream) => {
-        void options.channels.runtimeConnected(stream.identity.runnerId).catch(() => undefined);
+      onWelcomed: () => options.channels.syncRuntimes(),
+      parseMessage: (frame) => {
+        const message = MessagingRelayToHostMessageSchema.safeParse(frame);
+        return message.success ? message.data : refusedRuntimeRequest(frame, message.error);
       },
-      parseMessage: (frame) => MessagingRelayToHostMessageSchema.parse(frame),
       peer: messagingPeer,
       send: (message) => messagingPeer.send(message),
     },
@@ -5369,13 +5407,21 @@ function runnerAuxiliaryModuleDispatch(options: {
   };
 }
 
+/** One request this Home does not accept is refused alone; the stream and its channels go on. */
+function refusedRuntimeRequest(frame: unknown, refusal: z.ZodError) {
+  const request = RuntimeRequestBaseSchema.safeParse(frame);
+  if (!request.success) throw refusal;
+  return { ...request.data, refusal };
+}
+
 async function respondToRuntimeRequest(
   peer: MessagingRelayPeer,
   stream: RunnerAuxiliaryStream,
   channels: ChannelService,
-  request: RuntimeChannelRequest,
+  request: RuntimeChannelRequest | ReturnType<typeof refusedRuntimeRequest>,
 ): Promise<void> {
   try {
+    if ("refusal" in request) throw request.refusal;
     const result = await channels.handleRuntimeRequest(stream.identity.runnerId, request);
     await peer.send({
       ...stream.fence,
@@ -5390,38 +5436,13 @@ async function respondToRuntimeRequest(
       ...stream.fence,
       error: {
         code: normalized.code,
-        message: normalized.message,
+        message: normalized.message.slice(0, 500),
         retryable: normalized.retryable,
       },
       ok: false,
       requestId: request.requestId,
       type: "host.response",
     });
-  }
-}
-
-export class RunnerChallengeAdmission {
-  readonly #maximum: number;
-  #active = 0;
-
-  constructor(maximum = maxChallengedRunnerConnections) {
-    if (!Number.isSafeInteger(maximum) || maximum < 1 || maximum > maxChallengedRunnerConnections) {
-      throw new Error(
-        `Maximum challenged Runner connections must be between 1 and ${maxChallengedRunnerConnections}.`,
-      );
-    }
-    this.#maximum = maximum;
-  }
-
-  acquire(): (() => void) | null {
-    if (this.#active >= this.#maximum) return null;
-    this.#active += 1;
-    let released = false;
-    return () => {
-      if (released) return;
-      released = true;
-      this.#active -= 1;
-    };
   }
 }
 
@@ -5521,9 +5542,16 @@ function sendJsonFrame(socket: WebSocket, message: unknown): Promise<void> {
   });
 }
 
-function browserConsumerPeer(socket: WebSocket, id: string): BrowserConsumerPeer {
+function browserConsumerPeer(
+  socket: WebSocket,
+  id: string,
+  ended: () => void,
+): BrowserConsumerPeer {
   return {
-    close: (code, reason) => socket.close(code, reason.slice(0, 123)),
+    close: (code, reason) => {
+      socket.close(code, reason.slice(0, 123));
+      ended();
+    },
     id,
     isOpen: () => socket.readyState === socket.OPEN,
     send: (data, binary) =>
@@ -5551,16 +5579,16 @@ function parseFrame(frame: RawData): unknown {
 
 function closeBrowserViewerSocket(socket: WebSocket, error: unknown): void {
   if (socket.readyState !== socket.OPEN) return;
-  const message = error instanceof Error ? error.message : "Protocol error";
-  // A viewer that arrived while the browser computer was restarting or the
-  // Host was temporarily unavailable did nothing wrong: ask it to try again
-  // rather than ending the watch permanently with a protocol violation.
-  const code =
+  // Only what the viewer itself did ends its watch for good. A Host that could not serve it for
+  // now (a browser computer restarting, a database that did not answer, a fault of its own) asks
+  // it to try again.
+  if (
     error instanceof OpensteerError &&
-    (error.retryable === true || error.code === "runner_offline" || error.code === "timeout")
-      ? browserViewerCloseCodes.tryAgain
-      : browserViewerCloseCodes.protocolViolation;
-  socket.close(code, message.slice(0, 123));
+    !error.retryable &&
+    !["internal", "runner_offline", "timeout"].includes(error.code)
+  )
+    socket.close(browserViewerCloseCodes.protocolViolation, error.message.slice(0, 123));
+  else socket.close(browserViewerCloseCodes.tryAgain, "Browser could not be reached for now");
 }
 
 function closeProtocolSocket(socket: WebSocket, error: unknown): void {

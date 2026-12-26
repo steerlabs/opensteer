@@ -53,6 +53,8 @@ import {
   hostedNameMigrationName,
   onePluginMigrationName,
   mainComputerStayedMigrationName,
+  retainedChangeBytesMigrationName,
+  hostedBrowserLogoutNotifyMigrationName,
   companyConnectionMigrationName,
 } from "../packages/database/src/migrations.js";
 import { deviceAccessRulesMigrationName } from "../packages/database/src/device-access-rules-migration.js";
@@ -453,6 +455,11 @@ test("carries a person's work from a database the released Home last migrated th
       mainComputerStayedMigrationName,
       "0264_history_indexes",
       "0265_account_origin",
+      "0266_chat_tasks",
+      "0267_memory_passes_end_contract",
+      retainedChangeBytesMigrationName,
+      hostedBrowserLogoutNotifyMigrationName,
+      "0270_retained_history_indexes",
       companyConnectionMigrationName,
     ]);
     await migrateToLatest(database, {

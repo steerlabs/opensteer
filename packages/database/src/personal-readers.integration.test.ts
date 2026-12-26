@@ -1,9 +1,8 @@
-import { personTaskReader } from "./task-reader.js";
 import { BrowserHistoryStore } from "./browser-history-store.js";
 import { readAgentRequest } from "./request-agent-response.js";
-import { createId, ModelIdSchema } from "@opensteer/core";
+import { createId, AllowedModelsSchema, HarnessIdSchema, ModelIdSchema } from "@opensteer/core";
 import { HarnessInstanceCatalogSchema } from "@opensteer/protocol";
-import { sql, type Transaction } from "kysely";
+import { CompiledQuery, sql, type Transaction } from "kysely";
 import { expect } from "vitest";
 import type { DatabaseSchema } from "./schema.js";
 import { describeStore, type StoreFixture } from "./store.integration.test-support.js";
@@ -57,7 +56,6 @@ const readers: Record<string, (tx: Transaction<DatabaseSchema>, f: Fixture) => P
   "owner task page": (tx, f) => ownerThreadPageForOwner(tx, { ownerId: f.userId }),
   "agent task page": (tx, f) =>
     agentThreadPageForOwner(tx, {
-      reader: personTaskReader,
       ownerId: f.userId,
       scope: { kind: "personal" },
       scopeId: f.userId,
@@ -66,7 +64,6 @@ const readers: Record<string, (tx: Transaction<DatabaseSchema>, f: Fixture) => P
     getAssignmentForOwner(tx, {
       ownerId: f.userId,
       assignmentId: createId("delegation"),
-      reader: personTaskReader,
     }),
   "assignment page": (tx, f) =>
     listThreadAssignmentsForOwner(tx, { ownerId: f.userId, threadId: f.thread.id }),
@@ -105,6 +102,66 @@ const readers: Record<string, (tx: Transaction<DatabaseSchema>, f: Fixture) => P
 };
 
 describeStore("Personal readers", (it) => {
+  it("searches tasks by words through the message index, never by reading every message", async ({
+    storeFixture,
+  }) => {
+    const { database, startRunFixture } = storeFixture;
+    const f = await startRunFixture("task-search-plan");
+    // PostgreSQL's own choice on a Home in use: many tasks, each with some messages.
+    const columns = (
+      await sql<{ name: string }>`select column_name as name from information_schema.columns
+        where table_name='threads' and table_schema=current_schema() and is_generated='NEVER'`.execute(
+        database,
+      )
+    ).rows.map(({ name }) => name);
+    const task = (n: string) => sql.raw(`'thr_90000000-0000-4000-8000-'||lpad(${n}::text,12,'0')`);
+    await sql`insert into threads(${sql.join(columns.map((name) => sql.ref(name)))})
+      select ${sql.join(
+        columns.map((name) =>
+          name === "id" || name === "lineage_root_thread_id"
+            ? task("n")
+            : name === "last_reply_message_id"
+              ? sql.raw("null")
+              : name === "status"
+                ? sql.raw("'idle'")
+                : sql.ref(`source.${name}`),
+        ),
+      )} from threads source cross join generate_series(1,200) n
+      where source.id=${f.thread.id}`.execute(database);
+    await sql`insert into messages(id,thread_id,sequence,kind,actor_principal_id,author,content,created_at,published)
+      select 'msg_90000000-0000-4000-8000-'||lpad((task*100+n)::text,12,'0'),${task("task")},n,'assistant',actor_principal_id,author,
+        jsonb_build_array(jsonb_build_object('type','text','text','Update '||n||' about order '||(task*20+n)%50)),created_at,true
+      from (select * from messages where thread_id=${f.thread.id} limit 1) sent
+        cross join generate_series(1,200) task cross join generate_series(1,20) n`.execute(
+      database,
+    );
+    await sql`analyze messages, threads`.execute(database);
+    const statements: CompiledQuery[] = [];
+    const recorded = database.withPlugin({
+      transformQuery({ node, queryId }) {
+        statements.push(database.getExecutor().compileQuery(node, queryId));
+        return node;
+      },
+      transformResult: async ({ result }) => result,
+    });
+    await agentThreadPageForOwner(recorded, {
+      ownerId: f.userId,
+      scope: { kind: "personal" },
+      scopeId: f.userId,
+      query: "invoice",
+    });
+    // The page and its count each search.
+    const searches = statements.filter(({ sql }) => sql.includes("plainto_tsquery"));
+    expect(searches).toHaveLength(2);
+    for (const { sql: text, parameters } of searches) {
+      const { rows } = await database.executeQuery(
+        CompiledQuery.raw(`explain ${text}`, [...parameters]),
+      );
+      const plan = JSON.stringify(rows);
+      expect(plan).toContain("messages_conversation_search");
+      expect(plan).not.toContain("Seq Scan on messages");
+    }
+  });
   it("seeks consecutive model rows within one authorized harness catalog", async ({
     storeFixture,
   }) => {
@@ -126,7 +183,7 @@ describeStore("Personal readers", (it) => {
       ],
       expectedRevisions: new Map([[f.harnessInstance.id, f.harnessInstance.runtimeRevision]]),
     });
-    const first = await readHarnessCatalogModelPage(database, f.userId, { limit: 2 });
+    const first = await readHarnessCatalogModelPage(database, f.userId, { accounts: 2, limit: 2 });
     const last = first.at(-1)!;
     expect(first.map(({ ordinal, catalog }) => [ordinal, catalog.models])).toEqual([
       [1, [models[0]]],
@@ -138,12 +195,88 @@ describeStore("Personal readers", (it) => {
     ).toEqual([[{ kind: "command", name: "compact" }], undefined]);
     const next = await readHarnessCatalogModelPage(database, f.userId, {
       after: [last.environmentId, last.harnessInstanceId, last.ordinal],
+      accounts: 2,
       limit: 2,
     });
     expect(next.map(({ ordinal, catalog }) => [ordinal, catalog.models])).toEqual([
       [3, [models[2]]],
     ]);
-    expect(await readHarnessCatalogModelPage(database, createId("user"), { limit: 2 })).toEqual([]);
+    expect(
+      await readHarnessCatalogModelPage(database, createId("user"), { accounts: 2, limit: 2 }),
+    ).toEqual([]);
+  });
+  it("reads a person's model rules once a page, and what an account says of itself once", async ({
+    storeFixture,
+  }) => {
+    const { database, store, createRunFixture } = storeFixture;
+    const f = await createRunFixture("catalog-model-rules");
+    const other = await store.createHarnessInstance({
+      config: {},
+      driverKind: HarnessIdSchema.parse("native"),
+      environmentId: f.environmentId,
+      name: "Other",
+      stateKind: "isolated",
+    });
+    const accounts = [f.harnessInstance, other].toSorted((a, b) => (a.id < b.id ? -1 : 1));
+    for (const account of accounts) {
+      const ready = testReadyHarnessCatalog(account.id);
+      await store.recordHarnessCatalogs({
+        environmentId: f.environmentId,
+        catalogs: [
+          HarnessInstanceCatalogSchema.parse({
+            ...ready,
+            detail: `Account ${account.id}`,
+            models: ["one", "two", "three"].map((modelId) => ({ ...ready.models[0]!, modelId })),
+          }),
+        ],
+        expectedRevisions: new Map([[account.id, account.runtimeRevision]]),
+      });
+    }
+    const { providerId } = testReadyHarnessCatalog(other.id).models[0]!;
+    await store.rememberExecutionChoice(f.userId, {
+      allowedModels: AllowedModelsSchema.parse(
+        ["two", ...Array.from({ length: 49 }, (_, index) => `rule-${index}`)].map((modelId) => ({
+          providerId,
+          modelId,
+        })),
+      ),
+    });
+    let answer = "";
+    const watched = database.withPlugin({
+      transformQuery: ({ node }) => node,
+      async transformResult({ result }) {
+        answer = JSON.stringify(result.rows);
+        return result;
+      },
+    });
+    const times = (text: string) => answer.split(text).length - 1;
+    const own = await Promise.all(
+      accounts.map(async ({ id }) => (await store.getHarnessCatalog(f.environmentId, id))!),
+    );
+    const whole = own.flatMap((catalog) =>
+      catalog.models.map((model) => ({ ...catalog, models: [model] })),
+    );
+    expect(whole.map(({ models }) => Boolean(models[0]?.unavailableReason))).toEqual([
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+    ]);
+    // From the start, within an account, and where one ended: every row is as its account's own read.
+    for (const from of [0, 1, 3, 4]) {
+      const last = accounts[from <= 3 ? 0 : 1]!;
+      const page = await readHarnessCatalogModelPage(watched, f.userId, {
+        ...(from ? { after: [f.environmentId, last.id, from <= 3 ? from : from - 3] } : {}),
+        accounts: 2,
+        limit: 10,
+      });
+      expect(page.map(({ catalog }) => catalog)).toEqual(whole.slice(from));
+      expect(times('"rule-48"')).toBe(1);
+      for (const [index, { id }] of accounts.entries())
+        expect(times(`Account ${id}`)).toBe(from < 3 || index === 1 ? 1 : 0);
+    }
   });
   it("lists a person's extra models after the engine's own, on every read, until they are removed", async ({
     storeFixture,
@@ -166,7 +299,10 @@ describeStore("Personal readers", (it) => {
       });
     await record();
     const read = async () => {
-      const pages = await readHarnessCatalogModelPage(database, f.userId, { limit: 10 });
+      const pages = await readHarnessCatalogModelPage(database, f.userId, {
+        accounts: 2,
+        limit: 10,
+      });
       const own = (await store.getHarnessCatalog(f.environmentId, id))!.models;
       const all = (await store.listHarnessCatalogs([f.environmentId]))[0]!.catalog.models;
       expect(all).toEqual(own);

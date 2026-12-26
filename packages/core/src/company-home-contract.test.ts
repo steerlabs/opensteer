@@ -11,8 +11,8 @@ import shared from "./fixtures/company-home-contract.json" with { type: "json" }
 
 /*
  * The cases a company server and a Home both run: the server's composer must never send what a Home
- * refuses. The file is the server's own `docs/home-contract.fixtures.json`, byte for byte, and is
- * changed there first. `tests/company-folder-contract.test.ts` runs the folder's cases from a disk.
+ * refuses. They are changed here first. A company server holds a copy, byte for byte, and its own
+ * checks compare the two. `tests/company-folder-contract.test.ts` runs the folder's cases from a disk.
  */
 type Text =
   | string

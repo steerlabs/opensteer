@@ -72,6 +72,8 @@ export interface OfferedCopy {
   /** Base64. */
   readonly dataKey: string;
   readonly downloadToken: string;
+  /** The newest migration this computer knows (`copyMigrationHeader`). */
+  readonly latestMigration?: string;
 }
 
 /**
@@ -87,7 +89,7 @@ export async function arrive(
   },
   signal?: AbortSignal,
 ): Promise<0 | 6 | 8> {
-  const { url, downloadToken, archiveId, deploymentId, name, dataKey } = copy;
+  const { url, downloadToken, latestMigration, archiveId, deploymentId, name, dataKey } = copy;
   await mkdir(place.folder, { recursive: true, mode: 0o700 });
   const receiver = await TreeCopyReceiver.open({
     archiveId,
@@ -98,7 +100,13 @@ export async function arrive(
     stateDirectory: place.stateDirectory,
   });
   try {
-    await receiveCopy({ url, downloadToken, receiver, ...(signal ? { signal } : {}) });
+    await receiveCopy({
+      url,
+      downloadToken,
+      receiver,
+      ...(latestMigration ? { latestMigration } : {}),
+      ...(signal ? { signal } : {}),
+    });
     return 0;
   } catch (error) {
     if (error instanceof CopyNoRoomError) return 6;

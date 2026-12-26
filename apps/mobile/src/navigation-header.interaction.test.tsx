@@ -1,8 +1,6 @@
 // @vitest-environment happy-dom
 
 import { act, type ReactNode } from "react";
-import { VoiceContext } from "@opensteer/client/react";
-import { idleVoiceSnapshot, type VoiceControls, type VoiceSnapshot } from "@opensteer/client/voice";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -21,9 +19,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const harness = vi.hoisted(() => ({
   options: {} as Record<string, unknown>,
+  enter: vi.fn(),
   open: vi.fn(),
+  place: "NewTask" as "NewTask" | "Tabs",
   routeKey: "home",
-  routes: null as readonly { key: string; name: string }[] | null,
+  routes: null as readonly { key: string; name: string; params?: object }[] | null,
 }));
 
 vi.mock("react-native", () => ({
@@ -53,19 +53,21 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("@react-navigation/native", () => {
   const navigation = {
+    dispatch: vi.fn(),
+    getState: () => current(),
     setOptions: (options: Record<string, unknown>) => {
       harness.options = { ...harness.options, ...options };
     },
   };
-  // Home with Tabs in front, and a tab opened from it.
-  const state = {
+  // Home with one of its places in front, and a tab opened from it.
+  const state = () => ({
     index: 1,
     routes: [
       {
         key: "home",
         name: "Home",
         state: {
-          index: 1,
+          index: harness.place === "Tabs" ? 1 : 0,
           routes: [
             { key: "new-task", name: "NewTask" },
             { key: "tabs", name: "Tabs" },
@@ -74,18 +76,22 @@ vi.mock("@react-navigation/native", () => {
       },
       { key: "page", name: "WorkspaceBrowser" },
     ],
-  };
+  });
+  const current = () =>
+    harness.routes !== null
+      ? { index: harness.routes.length - 1, routes: [...harness.routes] }
+      : state();
   return {
     useNavigation: () => navigation,
-    useNavigationState: (select: (value: typeof state) => unknown) =>
-      select(
-        harness.routes !== null
-          ? { index: harness.routes.length - 1, routes: [...harness.routes] }
-          : state,
-      ),
+    useNavigationState: (select: (value: ReturnType<typeof current>) => unknown) =>
+      select(current()),
     useRoute: () => ({ key: harness.routeKey }),
   };
 });
+vi.mock("./top-level.js", async (original) => ({
+  ...(await original<object>()),
+  enterTopLevel: harness.enter,
+}));
 vi.mock("./ui/mobile-client-context.js", () => ({
   useHostValue: () => false,
   useSelectedHostClient: () => null,
@@ -107,12 +113,14 @@ const roots: Root[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
   harness.options = {};
+  harness.enter.mockReset();
   harness.open.mockReset();
+  harness.place = "NewTask";
   harness.routeKey = "home";
   harness.routes = null;
 });
 
-function mount(docked: boolean, voice: VoiceControls | null = null) {
+function mount(docked: boolean) {
   const root = createRoot(document.createElement("div"));
   roots.push(root);
   const render = (next: boolean) =>
@@ -120,9 +128,7 @@ function mount(docked: boolean, voice: VoiceControls | null = null) {
       root.render(
         <SidebarControlContext.Provider value={{ close: vi.fn(), open: harness.open }}>
           <SidebarDockedContext.Provider value={next}>
-            <VoiceContext value={voice}>
-              <TopLevelMenu />
-            </VoiceContext>
+            <TopLevelMenu />
           </SidebarDockedContext.Provider>
         </SidebarControlContext.Provider>,
       ),
@@ -147,38 +153,39 @@ function leadingItems(): readonly NativeItem[] {
 
 describe("the Menu in a root's bar", () => {
   it.each([
-    ["home", false, ["Menu", "Talk to Opensteer"]],
-    ["home", true, ["Talk to Opensteer"]],
-    ["page", false, ["Talk to Opensteer"]],
+    ["Tabs, beside the Menu", "home", "Tabs", false, ["Menu", "New task"]],
+    ["a new task, which is in front already", "home", "NewTask", false, ["Menu"]],
+    ["a docked sidebar, which has its own", "home", "Tabs", true, []],
+    ["a drill-in, which has Back alone", "page", "Tabs", false, []],
   ] as const)(
-    "starts voice in place at %s (docked %s) and retires the button during calls",
-    (route, docked, labels) => {
+    "offers New task by where the reader is: %s",
+    (_case, route, place, docked, labels) => {
       harness.routeKey = route;
-      let snapshot: VoiceSnapshot = { ...idleVoiceSnapshot, available: true };
-      const voice: VoiceControls = {
-        getSnapshot: () => snapshot,
-        subscribe: () => () => {},
-        subscribeLevel: () => () => {},
-        start: vi.fn(async () => {}),
-        openThread: vi.fn(async () => null),
-        stop: vi.fn(),
-        setMuted: vi.fn(),
-        dismissNotice: vi.fn(),
-      };
-      const rerender = mount(docked, voice);
+      harness.place = place;
+      mount(docked);
       expect(leadingItems().map((item) => item.label)).toEqual(labels);
-      const button = leadingItems().at(-1)!;
-      expect(button.icon).toEqual({ name: "waveform", type: "sfSymbol" });
-      act(() => button.onPress());
-      expect(voice.start).toHaveBeenCalledOnce();
-      expect(voice.openThread).not.toHaveBeenCalled();
-      expect(harness.open).not.toHaveBeenCalled();
-      snapshot = { ...snapshot, phase: "connecting" };
-      rerender(docked);
-      expect(leadingItems().map((item) => item.label)).toEqual(labels.slice(0, -1));
-      expect(harness.options.headerBackVisible).toBe(route === "page");
     },
   );
+
+  it("opens Home's own new task, from a task's bar too", () => {
+    harness.routeKey = "task";
+    harness.routes = [
+      { key: "home", name: "Home", params: { deploymentId: "dep_1" } },
+      { key: "task", name: "Thread", params: { deploymentId: "dep_1", threadId: "thr_1" } },
+    ];
+    mount(false);
+    const button = leadingItems().at(-1)!;
+    expect(button).toMatchObject({
+      accessibilityLabel: "New task",
+      icon: { name: "square.and.pencil", type: "sfSymbol" },
+    });
+    act(() => button.onPress());
+    expect(harness.enter).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+      name: "Home",
+      params: { deploymentId: "dep_1" },
+    });
+    expect(harness.open).not.toHaveBeenCalled();
+  });
 
   it("is a native bar item that opens the drawer, and says no more than that", () => {
     mount(false);
@@ -217,7 +224,7 @@ describe("the Menu in a root's bar", () => {
     ];
     harness.routeKey = "thread-a";
     mount(false);
-    expect(leadingItems().map((item) => item.label)).toEqual(["Menu"]);
+    expect(leadingItems().map((item) => item.label)).toEqual(["Menu", "New task"]);
     // A worker's task over the task that handed it out is drilled into.
     harness.routes = [...harness.routes, { key: "thread-w", name: "Thread" }];
     harness.routeKey = "thread-w";

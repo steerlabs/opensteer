@@ -79,7 +79,7 @@ compose() {
   env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root \
     OPENSTEER_HOME_RUNNER_APPARMOR="$apparmor" OPENSTEER_HOME_OIDC_CLIENT_SECRET_PATH="$oidc_path" \
     OPENSTEER_HOME_RELEASE_DIR="$release_dir" OPENSTEER_HOME_APP_HOST_SUFFIX="$app_host_suffix" \
-    "${limits[@]}" docker compose "${args[@]}" "$@"
+    ${limits[@]+"${limits[@]}"} docker compose "${args[@]}" "$@"
 }
 
 # The services that run on this Home, one per line. A Cloud Computer's browser runs at the hosted
@@ -267,7 +267,7 @@ valid_hostname() {
   for label in "${labels[@]}"; do
     [[ $label =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || return 1
   done
-  [[ ${labels[-1]} =~ ^[a-z] ]]
+  [[ $label =~ ^[a-z] ]]
 }
 
 # A lowercase DNS name with room for a 26-character base32 app key label plus its dot (<= 253).
@@ -307,7 +307,7 @@ render_caddyfile() {
   local suffix tls_block
   suffix=$(configured_app_host_suffix) || return
   if [[ -z $suffix ]]; then
-    cat <<'CADDYFILE'
+    cat <<'CADDYFILE' || return
 {
 	admin off
 	skip_install_trust
@@ -330,36 +330,14 @@ https://{$OPENSTEER_HOME_HOSTNAME} {
 		stream_close_delay 5m
 	}
 }
-
-http://127.0.0.1:8080 {
-	@direct_ready {
-		path /ready
-		not header X-Forwarded-For *
-		not header X-Forwarded-Host *
-		not header X-Forwarded-Proto *
-		not header Forwarded *
-	}
-	handle @direct_ready {
-		reverse_proxy 127.0.0.1:4310 {
-			header_up -X-Forwarded-For
-			header_up -X-Forwarded-Host
-			header_up -X-Forwarded-Proto
-			header_up -Forwarded
-		}
-	}
-	handle {
-		respond 404
-	}
-}
 CADDYFILE
-    return 0
-  fi
-  if [[ -f "$home_dir/tls.caddy" ]] && grep -qx 'tls internal' "$home_dir/tls.caddy"; then
-    tls_block=$'\ttls {\n\t\tissuer internal\n\t\ton_demand\n\t}'
   else
-    tls_block=$'\ttls {\n\t\ton_demand\n\t}'
-  fi
-  cat <<'CADDYFILE_TOP'
+    if [[ -f "$home_dir/tls.caddy" ]] && grep -qx 'tls internal' "$home_dir/tls.caddy"; then
+      tls_block=$'\ttls {\n\t\tissuer internal\n\t\ton_demand\n\t}'
+    else
+      tls_block=$'\ttls {\n\t\ton_demand\n\t}'
+    fi
+    cat <<'CADDYFILE_TOP' || return
 {
 	admin off
 	skip_install_trust
@@ -388,33 +366,12 @@ https://{$OPENSTEER_HOME_HOSTNAME} {
 	# The certificate question is the proxy's alone. It is the ONLY path withheld: the Home's own
 	# routes under /internal/v1 (connected agents, Runners and devices that dial the Home) are part
 	# of its public surface.
-	@certificate_question path /internal/app-certificate
-	handle @certificate_question {
-		respond 404
-	}
-	handle {
-		reverse_proxy 127.0.0.1:4310 {
-			header_up -X-Opensteer-App-Origin
-			stream_close_delay 5m
-		}
-	}
-}
-
 CADDYFILE_TOP
-  printf 'https://*.%s {\n' "$suffix"
-  printf '%s\n' "$tls_block"
-  cat <<'CADDYFILE_BOTTOM'
-	@certificate_question path /internal/app-certificate
-	handle @certificate_question {
-		respond 404
-	}
-	handle {
-		reverse_proxy 127.0.0.1:4310 {
-			header_up -X-Opensteer-App-Origin
-			stream_close_delay 5m
-		}
-	}
-}
+    render_app_proxy || return
+    printf '\nhttps://*.%s {\n%s\n' "$suffix" "$tls_block" || return
+    render_app_proxy || return
+  fi
+  cat <<'CADDYFILE_READY'
 
 http://127.0.0.1:8080 {
 	@direct_ready {
@@ -436,7 +393,24 @@ http://127.0.0.1:8080 {
 		respond 404
 	}
 }
-CADDYFILE_BOTTOM
+CADDYFILE_READY
+}
+
+# Both the Home and its apps close their site block with the same proxy rules.
+render_app_proxy() {
+  cat <<'CADDYFILE_PROXY'
+	@certificate_question path /internal/app-certificate
+	handle @certificate_question {
+		respond 404
+	}
+	handle {
+		reverse_proxy 127.0.0.1:4310 {
+			header_up -X-Opensteer-App-Origin
+			stream_close_delay 5m
+		}
+	}
+}
+CADDYFILE_PROXY
 }
 
 write_caddyfile() {
@@ -504,40 +478,53 @@ configured_feed() {
   fail "config.env has an OPENSTEER_HOME_RELEASE_MANIFEST_URL line this Home cannot read. Write it as OPENSTEER_HOME_RELEASE_MANIFEST_URL='https://…'."
 }
 
-# ask_account <route> <answer file>: GET a managed Home's own route on its Opensteer account
+# ask_account ROUTE ANSWER [PREVIOUS_TAG NEW_TAG]: GET a managed Home's own route on its Opensteer account
 # (/v1/cloud-computers/<id>/<route>) with its OIDC client credentials, as the egress check does.
-# Succeeds only on HTTP 200, with the answer in the file.
+# A conditional GET returns 3 for an unchanged feed. For health, POST the update failure
+# in the third argument instead and expect HTTP 204.
 ask_account() {
-  local route=$1 answer=$2 origin id client_id status
+  local route=$1 answer=$2 origin id client_id status conditional=false options=() expected=200
   origin=$(sed -n "s/^OPENSTEER_HOME_ACCOUNT_ORIGIN='\([^']*\)'$/\1/p" "$home_dir/config.env")
   id=$(sed -n "s/^OPENSTEER_HOME_MANAGED_ID='\([^']*\)'$/\1/p" "$home_dir/config.env")
   client_id=$(sed -n "s/^OPENSTEER_HOME_OIDC_CLIENT_ID='\([^']*\)'$/\1/p" "$home_dir/config.env")
   [[ $origin =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?$ && $id =~ ^cc_[a-f0-9-]{36}$ &&
     $client_id =~ ^occ_[a-f0-9-]{36}$ && -s "$home_dir/secrets/oidc_client_secret" ]] || return
+  if [[ $route == health ]]; then
+    options=(--header 'Content-Type: application/json' --data "$3")
+    expected=204
+  elif [[ -n ${3:-} ]]; then
+    options=(--etag-save "$4")
+    if [[ -s $3 && -n $(find "$3" -mmin -60) ]]; then
+      conditional=true
+      options+=(--etag-compare "$3")
+    fi
+  fi
   status=$(printf 'user = "%s:%s"\n' "$client_id" "$(cat "$home_dir/secrets/oidc_client_secret")" |
     curl -q --config - --basic --silent --proto '=https' --tlsv1.2 \
       --connect-timeout 10 --max-time 20 --max-filesize 16384 \
       --output "$answer" --write-out '%{http_code}' \
-      -- "$origin/v1/cloud-computers/$id/$route") && [[ $status == 200 ]]
+      ${options[@]+"${options[@]}"} -- "$origin/v1/cloud-computers/$id/$route") || return 1
+  if $conditional && [[ $status == 304 ]]; then return 3; fi
+  [[ $status == "$expected" ]]
 }
 
-# managed_release RELEASE RECIPE: the release a managed Home's Opensteer account names now, and
+# managed_release RELEASE RECIPE [PREVIOUS_TAG]: the release a managed Home's Opensteer account names now, and
 # nothing else says what such a Home runs: its version and image digests into RELEASE, its
 # installer's address and SHA-256 into RECIPE. Fails, naming no release, unless the account answers
 # with all of it.
 managed_release() {
   local answer status=0
   answer=$(mktemp "$home_dir/feed.XXXXXX") || return
-  if ask_account release-feed "$answer"; then
+  ask_account release-feed "$answer" "${3:-}" "$1.etag" || status=$?
+  if ((status == 0)); then
     follow_account_portal "$answer" || echo "The account's portal could not be written to config.env." >&2
     follow_account_app_host_suffix "$answer" || echo "The account's app host suffix could not be written to config.env." >&2
     jq -ce '.release | select(type == "object") | {version, images}' "$answer" > "$1" 2>/dev/null &&
       jq -ce '.recipe | select(type == "object" and (.url | type) == "string" and
         (.sha256 | type) == "string" and (.sha256 | test("^[0-9a-f]{64}$")))' "$answer" > "$2" 2>/dev/null ||
       status=1
-  else
+  elif ((status != 3)); then
     echo 'The Opensteer account did not answer.' >&2
-    status=1
   fi
   rm -f -- "$answer"
   return "$status"
@@ -846,19 +833,30 @@ await_pod() {
 # start_pod: PostgreSQL and the Host, the Host's firewall, then every other service. When the Host
 # was created anew (its configuration, limits or image changed, or none ran), each service that
 # joins its network namespace and still joins the old one is created anew in the same start, after
-# the firewall; a Host that stayed leaves every other container as it is.
+# the firewall. A Cloud Computer switching releases also takes new gateway and messaging
+# images when its Host stays up.
 start_pod() {
-  local pid namespace host stranded joined=()
+  local pid namespace host stranded line joined=()
+  local wait=(--wait --wait-timeout 240) others=(--no-recreate --pull never)
+  # During a Cloud Computer switch only the gateway and messaging join the Host.
+  # They can start after the firewall while the Host loads. await_pod checks all
+  # three together. Keep the startup order for local Runners and first installs.
+  if [[ -n ${OPENSTEER_HOME_SWITCHING:-} && -f $home_dir/personal-linux ]]; then
+    wait=()
+    # The Host can stay up when only a service beside it changed.
+    others=(--no-deps --pull never gateway channel-runtime)
+  fi
   write_caddyfile || return
   prepare_runner_apparmor || return
-  if compose up -d --wait --wait-timeout 240 --pull never postgres host &&
+  if compose up -d "${wait[@]}" --pull never postgres host &&
     pid=$(host_pid) && namespace=$(readlink "/proc/$pid/ns/net") &&
     apply_firewall "$pid" && check_firewall "$pid" &&
     [[ $(host_pid) == "$pid" && $(readlink "/proc/$pid/ns/net") == "$namespace" ]] &&
     host=$(host_container) && stranded=$(stranded_services "$host") &&
-    { [[ -z $stranded ]] || { mapfile -t joined <<< "$stranded" &&
+    { [[ -z $stranded ]] || {
+      while IFS= read -r line; do joined+=("$line"); done <<< "$stranded" &&
       compose up -d --force-recreate --no-deps --pull never "${joined[@]}"; }; } &&
-    compose up -d --no-recreate --pull never && await_pod &&
+    compose up -d "${others[@]}" && await_pod &&
     [[ $(host_pid) == "$pid" && $(readlink "/proc/$pid/ns/net") == "$namespace" ]] &&
     check_firewall "$pid" && printf '%s\n' "$pid" > "$home_dir/host.pid"; then
     return 0
@@ -880,7 +878,10 @@ mend_pod() {
     case $service in postgres) database=false ;; host) host=false ;; ?*) broken+=("$service") ;; esac
   done <<< "$1"
   $database || host=false
-  if ! $host; then mapfile -t broken < <(running_services | grep -vx host); fi
+  if ! $host; then
+    broken=()
+    while IFS= read -r service; do broken+=("$service"); done < <(running_services | grep -vx host)
+  fi
   if ! { { ((${#broken[@]} == 0)) || compose rm --stop --force "${broken[@]}"; } &&
     { $host || compose stop host; } && { $database || compose stop postgres; }; }; then
     compose down
@@ -906,13 +907,17 @@ local_discovery() {
   '
 }
 
-# host_healthz: reads GET /healthz from the running Host over loopback without starting Node.
+# host_healthz [PID]: reads GET /healthz from the running Host over loopback without starting Node.
+# With the Host's PID it is asked in that process's network namespace, at a fraction of what Docker
+# spends to start a process in the container: a maintenance pass knows the PID and asks every 15 s.
+# A Host that takes the connection and never answers has not answered: the pass goes on to mend it.
 host_healthz() {
   local probe='exec 3<>/dev/tcp/127.0.0.1/4310 && printf "GET /healthz HTTP/1.0\r\nHost: 127.0.0.1:4310\r\nConnection: close\r\n\r\n" >&3 && cat <&3'
   local container='' raw status
-  container=$(host_container 2>/dev/null) || container=''
-  if [[ -n $container ]]; then
-    raw=$(docker exec "$container" bash -c "$probe") || return 1
+  if [[ -n ${1:-} ]]; then
+    raw=$(timeout 10 nsenter -t "$1" -n bash -c "$probe") || return 1
+  elif container=$(host_container 2>/dev/null) && [[ -n $container ]]; then
+    raw=$(timeout 10 docker exec "$container" bash -c "$probe") || return 1
   else
     raw=$(compose exec -T host bash -c "$probe") || return 1
   fi
@@ -921,9 +926,10 @@ host_healthz() {
   awk 'BEGIN{body=0} body{print} /^\r?$/{body=1}' <<< "$raw"
 }
 
+# host_is_superseded [PID]: whether the running Host says that Opensteer moved to another computer.
 host_is_superseded() {
   local health
-  health=$(host_healthz 2>/dev/null) || return 1
+  health=$(host_healthz "$@" 2>/dev/null) || return 1
   jq -e '.ok == true and .superseded == true' <<< "$health" >/dev/null 2>&1
 }
 
@@ -1174,7 +1180,7 @@ release_image_mib() { if [[ -f "$home_dir/managed" ]]; then echo 4600; else echo
 # room_for_release [images]: room for one more release before anything of it is fetched: its images
 # where Docker keeps them (with `images`), and the database's dump beside the Home.
 room_for_release() {
-  local root database free state need=256
+  local root database space used free state need=256
   if [[ ${1:-} == images ]]; then
     root=$(docker info --format '{{.DockerRootDir}}') && free=$(df -Pm -- "$root" | awk 'NR == 2 { print $4 }') &&
       [[ $free =~ ^[0-9]+$ ]] || { echo "Docker's free disk could not be read." >&2; return 1; }
@@ -1189,9 +1195,24 @@ room_for_release() {
   fi
   database=$(cat "$home_dir/database.size" 2>/dev/null) && [[ $database =~ ^[0-9]+$ ]] || database=0
   need=$((need + database / 1048576))
-  free=$(df -Pm -- "$home_dir" | awk 'NR == 2 { print $4 }') && [[ $free =~ ^[0-9]+$ ]] ||
+  space=$(df -Pm -- "$home_dir" | awk 'NR == 2 { print $3, $4 }') && read -r used free <<< "$space" &&
+    [[ $used =~ ^[0-9]+$ && $free =~ ^[0-9]+$ ]] ||
     { echo "The Home's free disk could not be read." >&2; return 1; }
-  ((free >= need)) || { echo "The Home's disk has $free MiB free; its database dump takes about $need." >&2; return 1; }
+  ((free >= need)) && return 0
+  echo "The Home's disk has $free MiB free; its database dump takes about $need." >&2
+  # A Cloud Computer can run out of room for an update before its disk is 70% full.
+  # Tell the disk service the expected total, preserving any larger request. The next
+  # scheduled update checks actual free space again, even if the disk could not grow.
+  if [[ -f "$home_dir/managed" && $state == running ]]; then
+    # shellcheck disable=SC2016
+    compose exec -T host sh -ec '
+      file=${OPENSTEER_HOST_DATA_DIR:-/var/lib/opensteer}/disk-expected-mib
+      if [ -f "$file" ] && [ ! -L "$file" ] && [ "$(head -c 9 "$file")" -ge "$1" ]; then exit 0; fi
+      tmp=$(mktemp "$file.XXXXXX")
+      printf "%s\n" "$1" > "$tmp" && mv -f -- "$tmp" "$file"
+    ' home-disk "$((used + need))" || echo "Could not request more disk space." >&2
+  fi
+  return 1
 }
 
 # pod_state: running or down (whether the Home's database runs, which a dump needs); a failed
@@ -1283,17 +1304,103 @@ check_units() {
   rm -rf -- "$units"
 }
 
-# gate_release (release-gate): this release started and checked once, as maintenance checks.
+# A live dump is safe to keep only when no migration will run. Read the exact list from the
+# pinned candidate without mounting any of the Home. Any doubt costs a stopped dump instead.
+same_migrations() {
+  local image wanted applied
+  image=$(sed -n 's/^OPENSTEER_HOME_HOST_IMAGE=//p' "$1/images.env") && [[ -n $image ]] &&
+    wanted=$(docker run --rm --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+      --entrypoint node "$image" dist/deployment-transfer.js migration-names) && [[ -n $wanted ]] &&
+    applied=$(postgres_tool psql -XAtc 'select name from public.kysely_migration order by name collate "C"') &&
+    [[ $wanted == "$applied" ]]
+}
+
+snapshot_for_update() {
+  # The pinned PostgreSQL image reads and writes zstd archives. Default gzip keeps
+  # writers offline for most of an update with migrations.
+  postgres_tool pg_dump --format=custom --compress=zstd:1 > "$1/database.dump.new" &&
+    [[ -s "$1/database.dump.new" ]] && publish_file "$1/database.dump.new" "$1/database.dump"
+}
+
+# A migration runs with no network and no Host. The marker means a migration could have
+# committed but no work could have started. If it changed the database, finish switching
+# before the first live start. Otherwise keep the usual live check, preserving any writes.
 gate_release() {
-  local pid
+  local pid result
+  if [[ ${OPENSTEER_HOME_UPDATING:-} == 1 ]]; then
+    [[ -s "$release_dir/database.dump" ]] && durable_marker "$release_dir/database.undo" ||
+      fail 'The database copy could not be recorded.'
+    result=$(compose_adopt=true compose run --rm -T --no-deps host node dist/deployment-transfer.js check-update) ||
+      fail 'The new release could not update the database.'
+    case $result in
+      changed) return 0 ;;
+      unchanged) rm -- "$release_dir/database.undo" && sync "$release_dir" || fail 'Could not finish the database check.' ;;
+      *) fail 'The new release did not report its database check.' ;;
+    esac
+  fi
   start_pod || fail 'The new release did not start.'
   pid=$(host_pid) || fail 'The new release has no running Host.'
   check_firewall "$pid" || fail "The new release's firewall check failed."
   pod_healthy "$(pod_snapshot)" || fail "The new release's services are not all healthy."
 }
 
-# cutover FROM TO: the switch from the running release FROM to the prepared TO: update.pending is
-# written, FROM stops with its own files, TO starts with its own code and passes its gate, and
+# Older releases read only the first line. Always name the original update in that
+# order, even when undoing it. After a rollback the older release then sees its own
+# uncommitted update: it stops the pod and clears the journal, keeping update.failed.
+write_switch() {
+  if [[ -z ${3:-} ]]; then
+    printf '%s %s\n' "${1##*/}" "${2##*/}"
+  else
+    printf '%s %s\nrollback\n' "${2##*/}" "${1##*/}" &&
+      { [[ ! -f "$home_dir/update.failed" ]] || cat "$home_dir/update.failed"; }
+  fi
+}
+
+# The release we are returning to cannot be relied on to write either of these.
+# Until current changes, the journal holds both old values for stop_switch.
+prepare_rollback() {
+  local failed="$home_dir/update.failed"
+  switch_link "releases/${1##*/}" "$home_dir/previous" &&
+    printf '%s\n' "$2" > "$failed.new" && publish_file "$failed.new" "$failed"
+}
+
+# If the pod is defined and started the same way on both releases, Compose can
+# create a changed service before it stops the one it replaces. Keep the full
+# handoff for other recipes, including ones that predate this startup order.
+same_pod_recipe() {
+  local file
+  for file in "$release_dir"/{common.sh,opensteer-home,firewall.sh,compose*.yaml}; do
+    cmp -s "$file" "$1/${file##*/}" || return 1
+  done
+}
+
+# A running Cloud Computer's PostgreSQL has no network. Stop every service that
+# can write to it, then check both sides of the socket: a backend can still be
+# finishing a request after its client has gone. A stopped Home, an older Compose
+# that stopped everything, or an outstanding query takes the full restart path.
+stop_for_switch() {
+  local snapshot clients
+  if [[ -n ${OPENSTEER_HOME_UPDATING:-} && -f $home_dir/personal-linux ]]; then
+    if [[ $OPENSTEER_HOME_UPDATING == 0 ]] && same_pod_recipe "$1"; then return 0; fi
+    compose down "${services[@]}" || return
+    snapshot=$(pod_snapshot) || return
+    case $snapshot in
+      *$'\n'*) return 1 ;;
+      'postgres running healthy '*)
+        if clients=$(postgres_tool psql -XAtc "select count(*) from pg_stat_activity
+          where backend_type = 'client backend' and pid <> pg_backend_pid()") && [[ $clients == 0 ]]; then
+          return 0
+        fi ;;
+      '' | 'postgres '*) ;;
+      *) return 1 ;;
+    esac
+  fi
+  compose down && { [[ ${OPENSTEER_HOME_UPDATING:-} != 1 ]] ||
+    compose up -d --wait --wait-timeout 240 --pull never postgres; }
+}
+
+# cutover FROM TO [ROLLBACK_RECORD]: the switch from the running release FROM to the prepared TO: update.pending is
+# written, FROM stops what must stop, TO starts with its own code and passes its gate, and
 # `current` is renamed to TO: the commit. Returns 0 when TO is current; 1 when TO's own gate
 # rejected it and FROM is current, TO stopped (the caller starts FROM); 5 when the switch itself
 # failed otherwise (stopping FROM, a sync, the rename), FROM current and TO stopped; 2 when nothing
@@ -1302,15 +1409,18 @@ gate_release() {
 cutover() {
   local from=$1 to=$2 pending="$home_dir/update.pending"
   # What a record or the link names is on disk before it is named.
-  if ! { sync -f -- "$to" && printf '%s %s\n' "${from##*/}" "${to##*/}" > "$pending.new" &&
+  if ! { sync -f -- "$to" && write_switch "$@" > "$pending.new" &&
     publish_file "$pending.new" "$pending"; }; then
     rm -f -- "$pending.new" "$pending"
     [[ -e $pending ]] && return 3
     return 2
   fi
   local rejected=false
-  if ! { release_dir=$from compose down && { run_release "$to" release-gate || { rejected=true && false; }; } &&
-    sync -f -- "$to" && switch_link "releases/${to##*/}" "$home_dir/current"; } && [[ $(current_release) != "$to" ]]; then
+  if ! { release_dir=$from stop_for_switch "$to" &&
+    { [[ ${OPENSTEER_HOME_UPDATING:-} != 1 ]] || release_dir=$from snapshot_for_update "$to"; } &&
+    { run_release "$to" release-gate || { rejected=true && false; }; } &&
+    sync -f -- "$to" && { [[ -z ${3:-} ]] || prepare_rollback "$from" "$3"; } &&
+    switch_link "releases/${to##*/}" "$home_dir/current"; } && [[ $(current_release) != "$to" ]]; then
     release_dir=$from stop_switch || return 3
     $rejected && return 1
     return 5
@@ -1322,29 +1432,76 @@ cutover() {
 
 # stop_switch: a switch that did not commit is undone: the Home's whole Compose project stops with
 # the current release's files (--remove-orphans; volumes kept); the caller starts that release.
-stop_switch() { compose down --remove-orphans && rm -f -- "$home_dir/update.pending" && sync "$home_dir"; }
+stop_switch() {
+  local pending="$home_dir/update.pending" failed="$home_dir/update.failed" previous direction
+  compose down --remove-orphans || return
+  direction=$(sed -n '2p' "$pending") || return
+  if [[ $direction == rollback ]]; then
+    read -r previous _ < "$pending" && switch_link "releases/$previous" "$home_dir/previous" &&
+      sed '1,2d' "$pending" > "$failed.new" || return
+    if [[ -s $failed.new ]]; then
+      publish_file "$failed.new" "$failed" || return
+    else
+      rm -f -- "$failed" "$failed.new" && sync "$home_dir" || return
+    fi
+  else
+    local from to candidate
+    read -r from to < "$home_dir/update.pending" && [[ $(current_release) == "$home_dir/releases/$from" &&
+      $to =~ ^[a-zA-Z0-9._-]+$ && $to != . && $to != .. ]] || return 1
+    candidate="$home_dir/releases/$to"
+    if [[ -e "$candidate/database.undo" ]]; then
+      # Recreate the whole database from the maintenance database. That removes objects added
+      # by the migration and works again even if power failed just after DROP DATABASE.
+      [[ -s "$candidate/database.dump" ]] &&
+        compose up -d --wait --wait-timeout 240 --pull never postgres &&
+        compose exec -T postgres sh -ec '
+          export PGPASSWORD="$(cat "$POSTGRES_PASSWORD_FILE")"
+          exec pg_restore --host=/var/run/postgresql --username="$POSTGRES_USER" --dbname=postgres \
+            --clean --if-exists --create --exit-on-error
+        ' < "$candidate/database.dump" &&
+        compose down && rm -- "$candidate/database.undo" && sync "$candidate" || return 1
+    fi
+  fi
+  rm -f -- "$pending" && sync "$home_dir"
+}
 
-# finish_switch: after a commit the release before stays as `previous`, the way back, with its dump;
+# finish_switch: after a commit the release before stays as `previous`, the way back;
 # older ones go with their images. None of it undoes the commit; until it is done, no other switch
 # starts, and the next start tries it again.
 finish_switch() {
-  local pending="$home_dir/update.pending" from to
+  local pending="$home_dir/update.pending" from to direction
   [[ -f $pending ]] || return 0
-  read -r from to < "$pending" && [[ -d "$home_dir/releases/$from" ]] &&
-    switch_link "releases/$from" "$home_dir/previous" || return
-  rm -f -- "$home_dir/update.failed"
+  direction=$(sed -n '2p' "$pending") || return
+  if [[ $direction == rollback ]]; then
+    sync "$home_dir" || return
+  else
+    read -r from to < "$pending" && [[ -d "$home_dir/releases/$from" ]] &&
+      switch_link "releases/$from" "$home_dir/previous" || return
+    rm -f -- "$home_dir/update.failed" || return
+  fi
+  # The link is durable. Nothing may put a pre-update dump over work on this release.
+  if [[ -e "$home_dir/current/database.undo" ]]; then
+    rm -- "$home_dir/current/database.undo" && sync "$home_dir/current" || return
+  fi
   prune_releases
   rm -f -- "$pending" && sync "$home_dir"
 }
 
 # recover_switch: a switch a stop left halfway, decided by `current` alone: FROM goes back, TO finishes.
 recover_switch() {
-  local pending="$home_dir/update.pending" from to current
+  local pending="$home_dir/update.pending" from to current direction
   [[ -e $pending || -L $pending ]] || return 0
   current=$(current_release) || return
-  read -r from to < "$pending" || from=''
+  direction=$(sed -n '2p' "$pending") || return
+  if [[ $direction == rollback ]]; then
+    read -r to from < "$pending" || from=''
+  else
+    read -r from to < "$pending" || from=''
+  fi
   case ${current##*/} in
-    "$to") finish_switch || echo 'The last update is made; what follows it is finished at the next start.' >&2 ;;
+    "$to")
+      sync "$home_dir" || return
+      finish_switch || echo 'The last update is made; what follows it is finished at the next start.' >&2 ;;
     "$from")
       stop_switch || return
       echo 'An update stopped before it switched releases: the Home runs its previous release.' ;;
@@ -1362,7 +1519,7 @@ prune_releases() {
   done
   # A switch not finished keeps both its releases; releases that failed their gate keep their
   # directories, with their dumps, until another release commits.
-  if [[ -f "$home_dir/update.pending" ]]; then keep+="$(sed -E 's,([^ ]+),releases/\1,g' "$home_dir/update.pending") "; fi
+  if [[ -f "$home_dir/update.pending" ]]; then keep+="$(sed -En '1s,([^ ]+),releases/\1,gp' "$home_dir/update.pending") "; fi
   if [[ -f "$home_dir/update.failed" ]]; then keep+="$(awk '{ printf "releases/%s ", $1 }' "$home_dir/update.failed") "; fi
   # What the kept releases name, by id and by name: never removed.
   for dir in $keep; do

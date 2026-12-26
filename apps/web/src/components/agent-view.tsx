@@ -1,3 +1,5 @@
+import { useMinuteClock } from "../ui-utils.js";
+import { useSecondClock } from "../second-clock.js";
 import { AccessReceipt } from "./access/receipt.js";
 import {
   agentWords,
@@ -14,7 +16,7 @@ import {
   type AgentHistoryItem,
   type HostClient,
 } from "@opensteer/client/host";
-import { useAgentView, useMinuteClock } from "@opensteer/client/react";
+import { useAgentView } from "@opensteer/client/react";
 import { AgentConnectionIdSchema, type AgentConnectionId } from "@opensteer/core";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router";
@@ -77,7 +79,7 @@ function AgentView({
   const navigate = useNavigate();
   const location = useLocation();
   const { drawer, nav, work: docked } = useWorkspace();
-  const minute = useMinuteClock(true);
+  const minute = useMinuteClock();
   const today = new Date(minute);
   const focus = focusedRequest(location.state);
   const view = useAgentView(client, connectionId, { requestId: focus });
@@ -304,16 +306,8 @@ function HistoryItem({ item }: { readonly item: AgentHistoryItem }) {
   );
 }
 
-/** The time, each second while `active`: for a clock that counts a step under way. */
-function useSecondClock(active: boolean): number {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    if (!active) return;
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1_000);
-    return () => window.clearInterval(timer);
-  }, [active]);
-  return now;
+function WorkTime({ since }: { since: string }) {
+  return workClock(since, new Date(useSecondClock()));
 }
 
 /**
@@ -344,14 +338,9 @@ function AgentDockBar({
 }) {
   const { status, control } = dock;
   const since = status.since;
-  const second = useSecondClock(since !== null);
   const at = status.at ?? (dock.state === "quiet" ? lastAt : null);
   const time =
-    since !== null
-      ? workClock(since, new Date(second))
-      : at
-        ? formatTimeAgo(at, new Date(minute))
-        : null;
+    since !== null ? <WorkTime since={since} /> : at ? formatTimeAgo(at, new Date(minute)) : null;
   return (
     <div aria-description={dock.noComposer} className="agent-dock" title={dock.noComposer}>
       <div className="agent-dock__row">

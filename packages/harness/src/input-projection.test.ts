@@ -52,7 +52,7 @@ describe("harnessThreadContextPrompt", () => {
     expect(lines[0]).toBe("[Opensteer task context]");
     expect(lines[1]).toMatch(/^Now: Thursday, October 8, 2026, 2:13 PM EDT /u);
     expect(lines[2]).toBe(
-      `Delegation: ${assignmentId}, from task ${parentThreadId}. Its final reply returns there when the delegation closes.`,
+      `Delegation: ${assignmentId}, from task ${parentThreadId}. Its final reply returns there when the delegation closes, and it closes when a turn ends with nothing of yours still running: do not end one to wait, and say what is left if you must stop early.`,
     );
     expect(lines.at(-1)).toBe("[End Opensteer task context]");
   });

@@ -1,5 +1,6 @@
 import { computerPresence, deviceWords, homeKindWords } from "@opensteer/client/computers";
 import { isNetworkedHome } from "@opensteer/client/connections";
+import { runsOnName } from "@opensteer/control-plane-protocol";
 import {
   clientNeedsUpdateLabel,
   deploymentStatusInfoLabel,
@@ -30,6 +31,8 @@ export interface PlaceRow {
   readonly icon: IconName;
   readonly id: string;
   readonly name: string;
+  /** The computer it runs on, as a sentence says it; null until that is known. Never `name`. */
+  readonly runsOn: string | null;
   /** Whether choosing the row opens the place; a row that cannot explains why. */
   readonly opens: boolean;
   readonly status: DeploymentStatusInfo;
@@ -63,9 +66,16 @@ export function placeRows(
   context: PlaceRowContext,
 ): readonly PlaceRow[] {
   const signedIn = snapshot.account.status === "signed-in";
+  const elsewhere = snapshot.mainComputer?.elsewhere;
   const ranked = snapshot.deployments.map((deployment) => ({
     rank: placeRank(deployment),
-    row: placeRow(deployment, snapshot.selectedDeploymentId, signedIn, context),
+    row: placeRow(
+      deployment,
+      snapshot.selectedDeploymentId,
+      signedIn,
+      context,
+      elsewhere?.deploymentId === deployment.id && elsewhere.kind === "cloud",
+    ),
   }));
   for (const entry of unlistedUnavailable(snapshot))
     ranked.push({ rank: 9, row: unavailableRow(entry, context) });
@@ -99,6 +109,8 @@ function placeRow(
   selectedDeploymentId: string | null,
   signedIn: boolean,
   context: PlaceRowContext,
+  /** The account's list says that it runs on a Cloud Computer. */
+  cloud: boolean,
 ): PlaceRow {
   const current = deployment.id === selectedDeploymentId;
   // An Account place kept on screen through an ended sign-in says what it
@@ -107,7 +119,7 @@ function placeRow(
     deployment.source === "account" && !signedIn
       ? deployment.statusInfo
       : deploymentConnectionStatusInfo(deployment);
-  const kind = homeKindOf(deployment, context);
+  const kind = cloud ? "cloud" : homeKindOf(deployment, context);
   return {
     current,
     facts: context.facts?.get(deployment.id),
@@ -117,12 +129,20 @@ function placeRow(
     icon: homeIcons[kind],
     id: deployment.id,
     name: deployment.name,
+    runsOn: runsOn(
+      kind,
+      // What it said itself before may be from before a move.
+      deployment.computer ?? context.facts?.get(deployment.id)?.homeName,
+    ),
     opens: current || deployment.availableActions.includes("select"),
     status,
     appNeedsUpdate: status.label === clientNeedsUpdateLabel,
     updatable: status.label === hostNeedsUpdateLabel,
   };
 }
+
+const runsOn = (kind: RowHomeKind | null, computer: string | null | undefined): string | null =>
+  kind === "cloud" ? runsOnName("cloud", null).within : (computer ?? null);
 
 type RowHomeKind = "mac" | "cloud" | "server" | "unknown";
 const homeIcons: Readonly<Record<RowHomeKind, IconName>> = {
@@ -231,7 +251,10 @@ const unavailableKinds = {
 function unavailableRow(entry: DeploymentAccessUnavailable, context: PlaceRowContext): PlaceRow {
   // A Home this app cannot reach is still named what the Account says it is.
   const kind = unavailableKind(entry, context);
-  const status = placeStatus.unavailable(entry.reason, entry.name);
+  const status = placeStatus.unavailable(
+    entry.reason,
+    runsOnName(entry.kind ?? "computer", entry.computer).start,
+  );
   return {
     current: false,
     detail: [kind ? homeKindWords(kind).label : null, unavailableWords(entry.reason, status, kind)]
@@ -240,6 +263,7 @@ function unavailableRow(entry: DeploymentAccessUnavailable, context: PlaceRowCon
     icon: kind ? homeIcons[kind] : "server",
     id: entry.deploymentId,
     name: entry.name,
+    runsOn: runsOn(kind, entry.computer),
     opens: false,
     status,
     appNeedsUpdate: entry.reason === "client-too-old",

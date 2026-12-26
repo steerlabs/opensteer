@@ -341,6 +341,9 @@ export interface PluginEngineEvents {
   readonly deliver: (options: {
     readonly maxDeliveries: number;
   }) => Effect.Effect<boolean, StorageError>;
-  /** When the next delivery is due, for hosts that sleep until then. */
+  /**
+   * When `deliver` next has work, for hosts that sleep until then: a delivery or its expired lease,
+   * a subscription that lapses, or an event past retention.
+   */
   readonly nextWake: Effect.Effect<Date | null, StorageError>;
 }

@@ -67,6 +67,8 @@ export interface IphoneScreenActor {
    */
   readonly sessionId: AuthSessionId | null;
   readonly idempotencyKey: string;
+  /** An agent's command: admitted again here, in the effect's own transaction (AD3). */
+  readonly administration?: AdministrationCommandIdentity | undefined;
 }
 export interface AttachIphoneScreenInput extends IphoneScreenActor {
   readonly driverRunnerId: RunnerId;
@@ -159,13 +161,15 @@ function command(
   type: string,
   request: Readonly<Record<string, unknown>>,
 ): AdministrationCommandIdentity {
-  return {
-    requestedBy: input.userId,
-    idempotencyKey: input.idempotencyKey,
-    type,
-    request,
-    authoritySource: { kind: "user-session", userId: input.userId },
-  };
+  return (
+    input.administration ?? {
+      requestedBy: input.userId,
+      idempotencyKey: input.idempotencyKey,
+      type,
+      request,
+      authoritySource: { kind: "user-session", userId: input.userId },
+    }
+  );
 }
 /** Eligibility for Add this Mac. The actual write rechecks ownership and the live connection. */
 export async function iphoneScreenMacForSetup(
@@ -289,14 +293,19 @@ async function requireScreenPhone(
  * Nothing else joins them: a new screen whose identity no iPhone carries is its own row, never
  * guessed onto the person's only signed-in iPhone, which may be another phone. `fold` are
  * screen-only rows of the same iPhone: the row being set up again, and any carrying this screen's
- * identity.
+ * identity. With no app on the iPhone, `setUpAgain` is its screen-only row: the one named, or the
+ * one another Mac made for it.
  */
 async function iphoneScreenJoin(
   transaction: Transaction<DatabaseSchema>,
   userId: UserId,
   target: AttachIphoneScreenInput["target"],
   identityHash: string | undefined,
-): Promise<{ readonly phoneId: DeviceId | null; readonly fold: readonly DeviceId[] }> {
+): Promise<{
+  readonly phoneId: DeviceId | null;
+  readonly setUpAgain: DeviceId | null;
+  readonly fold: readonly DeviceId[];
+}> {
   const rows = await transaction
     .selectFrom("devices")
     .leftJoin("deviceDrivers as self", (join) =>
@@ -322,17 +331,19 @@ async function iphoneScreenJoin(
         : byIdentity.length === 1
           ? byIdentity[0]!.id
           : null;
-  if (!phoneId) return { phoneId: null, fold: [] };
-  const fold = rows
+  const named = target.kind === "existing" ? target.deviceId : null;
+  const sameScreens = rows
     .filter(
       (row) =>
         !(row.hasSelf && row.selfDetachedAt === null) &&
         row.id !== phoneId &&
-        ((target.kind === "existing" && row.id === target.deviceId) ||
+        (row.id === named ||
           (identityHash !== undefined && row.screenIdentityHash === identityHash)),
     )
     .map((row) => row.id);
-  return { phoneId, fold };
+  return phoneId
+    ? { phoneId, setUpAgain: named, fold: sameScreens }
+    : { phoneId: null, setUpAgain: named ?? sameScreens[0] ?? null, fold: [] };
 }
 
 /**
@@ -632,7 +643,7 @@ export async function attachIphoneScreen(
       }),
       async () => {
         const join = await iphoneScreenJoin(transaction, input.userId, target, input.identityHash);
-        const setUpAgain = target.kind === "existing" ? target.deviceId : null;
+        const { setUpAgain } = join;
         const deviceId = join.phoneId ?? setUpAgain ?? DeviceIdSchema.parse(createId("device"));
         if (join.phoneId)
           await lockScreenGrantHoldersInTransaction(transaction, input.userId, join.fold);
@@ -696,7 +707,7 @@ export async function attachIphoneScreen(
             input.userId
         )
           throw refused();
-        if (target.kind === "new" && !join.phoneId)
+        if (target.kind === "new" && !join.phoneId && !setUpAgain)
           await insertScreenPhoneInTransaction(transaction, {
             deviceId,
             deploymentId,
@@ -835,7 +846,7 @@ export async function attachIphoneScreen(
         // Setting up a screen turns it on in the same step; "Set up again" leaves it as it was.
         const turnedOn =
           input.screen !== undefined &&
-          target.kind !== "existing" &&
+          setUpAgain === null &&
           (await turnOnPhoneScreenInTransaction(transaction, {
             deviceId,
             access: input.screen.access,
@@ -1584,11 +1595,12 @@ export async function detachPhoneScreen(
 ): Promise<PhoneScreenChange> {
   return commitPersonalMutation(database, async (transaction) => {
     const deploymentId = await requirePerson(transaction, input);
+    const identity = command(input, "phone.screen.detach", { deviceId: input.deviceId });
+    await lockGrantHolders(transaction, input.userId, identity);
     const result = await administrationCommand(
       transaction,
-      command(input, "phone.screen.detach", { deviceId: input.deviceId }),
+      identity,
       async (): Promise<PhoneScreenChange> => {
-        await lockGrantHolders(transaction, input.userId);
         const slots = await lockPhoneScreensInTransaction(transaction, [input.deviceId], []);
         const phone = await requireScreenPhone(
           transaction,

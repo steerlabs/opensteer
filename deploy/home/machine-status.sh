@@ -47,7 +47,12 @@ record_update_result() {
     + (if $from == "" then {} else {fromVersion: $from} end)
     + (if $to == "" then {} else {toVersion: $to} end)' \
     > "$home_dir/last-update.json.new" && mv -f -- "$home_dir/last-update.json.new" "$home_dir/last-update.json" &&
-    touch "$home_dir/update.recorded" || echo "The update's result could not be recorded." >&2
+    touch "$home_dir/update.recorded" || { echo "The update's result could not be recorded." >&2; return 0; }
+  # Do not wait for the Host's next health report. It might not start at all.
+  if [[ -f "$home_dir/managed" && -n $from && -n $to && $1 =~ ^(rolled-back|failed|not-retried)$ ]]; then
+    ask_account health /dev/null "$(jq -c '{lastUpdate: .}' "$home_dir/last-update.json")" ||
+      echo 'The Account did not acknowledge the failed update.' >&2
+  fi
 }
 
 machine_status_json() {

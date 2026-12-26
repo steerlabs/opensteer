@@ -24,14 +24,22 @@ export interface PagePresence {
  */
 const heldDepth = 4;
 
+/** Whether this screen is the one in front, or drawn under the sheet that is. */
+export function useScreenDrawn(): boolean {
+  const focused = useIsFocused();
+  const { key } = useRoute();
+  const drawn = useNavigationState((state) => routeShown(state, key, Platform.OS));
+  return focused || drawn;
+}
+
 export function useScreenPresence(): PagePresence {
   const focused = useIsFocused();
+  const drawn = useScreenDrawn();
   const phase = useAppLifecyclePhase();
   const notBackground = phase !== "background";
   const { key } = useRoute();
-  const drawn = useNavigationState((state) => routeShown(state, key, Platform.OS));
   const near = useNavigationState((state) => (routesAbove(state, key) ?? 0) <= heldDepth);
-  const shown = (focused || drawn) && notBackground;
+  const shown = drawn && notBackground;
   const held = notBackground && (focused || near);
   const interactive = focused && phase === "active";
   return useMemo(() => ({ interactive, shown, held }), [interactive, shown, held]);

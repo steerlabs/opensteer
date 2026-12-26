@@ -402,13 +402,6 @@ const place = (tab: Pick<Tab, "url" | "title"> | undefined) => tab && `${tab.url
 const said = ({ progress: _progress, ...tab }: LocalTabDescriptor) => JSON.stringify(tab);
 
 const selectConnection = (snapshot: HostSnapshot) => snapshot.connection === "connected";
-/** Only a Home from before `tab-close-generation-v1` needs its profiles watched: `endWithProfile`. */
-const selectProfiles = (snapshot: HostSnapshot) => {
-  if (snapshot.tabCloseGenerationAvailable) return null;
-  // Reading them is what asks the Home for them, so they are read before there is an answer.
-  const { browserProfiles, loadedResources } = snapshot;
-  return loadedResources?.includes("browser-profile") ? browserProfiles : null;
-};
 /** Reading the tabs, and which device this is, keeps both coming whatever screen is up. */
 const selectTabs = ({ machines, tabs }: HostSnapshot) => machines && tabs;
 
@@ -495,22 +488,6 @@ export function bindLocalTabs(
     }
     send();
   }
-  /** A tab goes with its profile. An older Home refuses all it is told if one tab's is deleted. */
-  function endWithProfile() {
-    const profiles = selectProfiles(client.getSnapshot());
-    if (!profiles) return;
-    const kept = new Set<string>(
-      profiles.flatMap(({ id, homeRunnerId }) =>
-        homeRunnerId === null || homeRunnerId === manager.runnerId ? [id] : [],
-      ),
-    );
-    for (const { closed, tab } of own.records.values())
-      if (!closed && tab.profile && !kept.has(tab.profile.profileId)) {
-        store.updateDeviceTabs(() => own.close(tab));
-        endPage(tab.tabId);
-      }
-  }
-
   /** What was said of each tab on this connection, and what the Home had of it after. */
   const told = new Map<TabId, { readonly said: string; readonly heard: string | undefined }>();
   /** Tabs the Home had ended, whose pages here are gone too. It waits to hear so of a Guest's. */
@@ -580,16 +557,13 @@ export function bindLocalTabs(
     try {
       while (!dropped()) {
         dirty = false;
-        endWithProfile();
         const { tabs, closedTabs, ackedClosedTabIds } = news();
         if (!tabs.length && !closedTabs.length && !ackedClosedTabIds.length) break;
         const answer = await client.syncLocalTabs(
           {
             runnerId: RunnerIdSchema.parse(manager.runnerId),
             tabs,
-            ...(client.getSnapshot().tabCloseGenerationAvailable
-              ? { closedTabs }
-              : { closedTabIds: closedTabs.map(({ tabId }) => tabId) }),
+            closedTabs,
             ...(ackedClosedTabIds.length ? { ackedClosedTabIds } : {}),
           },
           { signal },
@@ -653,7 +627,6 @@ export function bindLocalTabs(
       update();
     }),
     createHostSelection(snapshots, selectConnection).subscribe(connection),
-    createHostSelection(snapshots, selectProfiles).subscribe(send),
     createHostSelection(snapshots, selectTabs).subscribe(update),
   ];
   connection();

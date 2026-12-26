@@ -16,6 +16,7 @@ import { createDatabase, requirePersonalOwner } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { IdentityService } from "@opensteer/identity";
 import { rpcSuccess, type HostApiHandlers } from "@opensteer/protocol";
+import { sql } from "kysely";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PersonalRemoteAccessService } from "../access/personal-remote-access-service.js";
 import { HostAuthenticator } from "./auth.js";
@@ -56,6 +57,8 @@ async function createHomeHarness(options: {
   readonly routeOrigin: string;
   readonly secret: string;
   readonly enableRemote?: boolean;
+  /** `false`: the authenticator is given no Personal remote support at all. */
+  readonly remoteSupport?: boolean;
   readonly browserPolicy?: boolean;
   readonly accountGrantHolds?: () => Promise<boolean>;
 }) {
@@ -127,7 +130,7 @@ async function createHomeHarness(options: {
   const authenticator = new HostAuthenticator({
     homeOrigins: () => (activeRouteOrigin ? [options.origin, activeRouteOrigin] : [options.origin]),
     identity,
-    personalRemote,
+    personalRemote: options.remoteSupport === false ? undefined : personalRemote,
     publicUrl: originUrl,
   });
 
@@ -194,13 +197,19 @@ async function createHomeHarness(options: {
   const ownerSession = signup.json<{ data: { session: { id: string; user: { id: string } } } }>()
     .data.session;
 
-  const issueRemote = async (
-    delivery: "cookie" | "header",
-    generation = 1,
-    routeOrigin = options.routeOrigin,
-    accountGrantId: string | null = null,
+  /** A session as the Home stores one, signed as Better Auth signs it. */
+  const issueSession = async (
+    facts: {
+      readonly absoluteExpiresAt?: Date;
+      readonly expiresAt?: Date;
+      readonly id?: string;
+      readonly lastSeenAt?: Date;
+      readonly userId?: string;
+    } = {},
   ) => {
     const now = new Date();
+    // Before `now`, so that a renewal is seen to move it.
+    const made = new Date(now.getTime() - 60_000);
     const sessionId = createId("authSession");
     const token = randomBytes(32).toString("base64url");
     const expiresAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1_000);
@@ -209,22 +218,36 @@ async function createHomeHarness(options: {
       .insertInto("authSessions")
       .values({
         absoluteExpiresAt,
-        createdAt: now,
+        createdAt: made,
         deviceLabel: "Remote Probe",
         expiresAt,
         id: sessionId,
         ipAddress: null,
         lastSeenAt: now,
         token,
-        updatedAt: now,
+        updatedAt: made,
         userAgent: "Probe/1.0",
-        userId: ownerSession.user.id as never,
-      })
+        userId: ownerSession.user.id,
+        ...facts,
+      } as never)
       .executeTakeFirstOrThrow();
+    const credential = `${token}.${createHmac("sha256", options.secret).update(token).digest("base64")}`;
+    return { credential, sessionId: facts.id ?? sessionId, token };
+  };
+
+  const issueRemote = async (
+    delivery: "cookie" | "header",
+    generation = 1,
+    routeOrigin = options.routeOrigin,
+    accountGrantId: string | null = null,
+    facts: Parameters<typeof issueSession>[0] = {},
+  ) => {
+    const now = new Date();
+    const { credential, sessionId, token } = await issueSession(facts);
     await database
       .insertInto("personalRemoteSessions")
       .values({
-        authSessionId: sessionId,
+        authSessionId: sessionId as never,
         createdAt: now,
         delivery,
         routeGeneration: generation,
@@ -233,11 +256,11 @@ async function createHomeHarness(options: {
         ...(accountGrantId ? { accountGrantId, accountGrantConfirmedAt: now } : {}),
       })
       .executeTakeFirstOrThrow();
-    const rawCredential = `${token}.${createHmac("sha256", options.secret).update(token).digest("base64")}`;
     return {
-      cookie: `__Host-opensteer.session=${encodeURIComponent(rawCredential)}`,
-      credential: rawCredential,
+      cookie: `__Host-opensteer.session=${encodeURIComponent(credential)}`,
+      credential,
       sessionId,
+      token,
     };
   };
 
@@ -326,6 +349,7 @@ async function createHomeHarness(options: {
     identity,
     issueNativeOAuth,
     issueRemote,
+    issueSession,
     ownerId: ownerSession.user.id,
     ownerSessionId: ownerSession.id,
     setActiveRouteOrigin: (next: string | null) => {
@@ -514,7 +538,7 @@ describe("session authentication and post-handler revalidation equivalence matri
 
       // Each admission and its revalidation after the handler, in statements.
       expect(httpsValid.sqlCount).toBe(2);
-      expect(httpValid.sqlCount).toBe(5);
+      expect(httpValid.sqlCount).toBe(2);
       expect(remoteCookieValid.sqlCount).toBe(2);
       expect(remoteHeaderValid.sqlCount).toBe(2);
       expect(desktopValid.sqlCount).toBe(3);
@@ -1225,6 +1249,466 @@ describe("session authentication and post-handler revalidation equivalence matri
       spy.mockRestore();
     }
   }, 60_000);
+
+  describe("a cookie of the Home's own, read once", () => {
+    const minute = 60_000;
+    const day = 24 * 60 * minute;
+    const signed = (credential: string) => encodeURIComponent(credential);
+    const refusal = "401 unauthorized Authentication required";
+    type Home = Awaited<ReturnType<typeof createHomeHarness>>;
+
+    const createHome = async (options: Partial<Parameters<typeof createHomeHarness>[0]> = {}) => {
+      const home = await createHomeHarness({
+        origin: httpOrigin,
+        routeOrigin: httpsRoute,
+        secret: secretA,
+        ...options,
+      });
+      closers.push(() => home.close());
+      return home;
+    };
+    const stored = (home: Home, token: string) =>
+      home.database
+        .selectFrom("authSessions")
+        .selectAll()
+        .where("token", "=", token)
+        .executeTakeFirst();
+    /**
+     * One read with this Cookie header: its answer and headers, whether its handler ran, and what
+     * it did to the session. The check after the handler refuses in the same words as the one
+     * before it, so only `handled` tells a request that was let in from one that never was.
+     */
+    const ask = async (home: Home, cookie: string, token: string) => {
+      const before = await stored(home, token);
+      let handled = false;
+      home.setMidHandlerHook(async () => {
+        handled = true;
+      });
+      const statements: string[] = [];
+      const spy = traceQueries((statement) => statements.push(statement));
+      let response: Awaited<ReturnType<typeof injectRpcRequest>>;
+      try {
+        response = await injectRpcRequest(
+          home.app,
+          "sessions.list",
+          {},
+          { cookie, host: new URL(home.authenticator.publicOrigin).host, "sec-fetch-site": "none" },
+        );
+      } finally {
+        spy.mockRestore();
+      }
+      const after = await stored(home, token);
+      const body = response.json<{
+        data?: { sessions: { expiresAt: string; id: string }[] };
+        error?: { code: string; message: string };
+      }>();
+      const { "content-length": _length, date: _date, ...headers } = response.headers;
+      return {
+        statements: statements.length,
+        outcome: {
+          answer: body.error
+            ? `${response.statusCode} ${body.error.code} ${body.error.message}`
+            : body.data!.sessions[0],
+          handled,
+          headers,
+          writes: statements.flatMap(
+            (sql) => /^(?:insert into|update|delete from) "\w+"/iu.exec(sql)?.[0] ?? [],
+          ),
+          changed:
+            before && !after
+              ? "deleted"
+              : Object.fromEntries(
+                  Object.entries(after ?? {}).filter(
+                    ([column, value]) =>
+                      JSON.stringify(value) !==
+                      JSON.stringify(before?.[column as keyof typeof before]),
+                  ),
+                ),
+        },
+      };
+    };
+    /** Sends a read, and returns once it sent its first write to a row another transaction holds. */
+    const askUntilWrite = async (home: Home, cookie: string) => {
+      const writes: string[] = [];
+      let wrote!: () => void;
+      const written = new Promise<void>((resolve) => (wrote = resolve));
+      const spy = traceQueries((statement) => {
+        const write = /^(?:insert into|update|delete from) "\w+"/iu.exec(statement)?.[0];
+        if (!write) return;
+        writes.push(write);
+        wrote();
+      });
+      closers.push(async () => spy.mockRestore());
+      const asked = injectRpcRequest(
+        home.app,
+        "sessions.list",
+        {},
+        { cookie, "sec-fetch-site": "none" },
+      );
+      await Promise.race([written, asked]);
+      return { asked, writes };
+    };
+    const headers = {
+      "cache-control": "no-store",
+      connection: "keep-alive",
+      "content-type": "application/json; charset=utf-8",
+    };
+    const updated = 'update "auth_sessions"';
+    const deleted = 'delete from "auth_sessions"';
+
+    it("admits it in one statement, and leaves renewal, clean-up and every refusal as they were", async () => {
+      const home = await createHome();
+      const now = new Date();
+      vi.useFakeTimers({ toFake: ["Date"], now });
+      const at = (milliseconds: number) => new Date(now.getTime() + milliseconds);
+      const dontRemember = `better-auth.dont_remember=${signed(
+        `true.${createHmac("sha256", secretA).update("true").digest("base64")}`,
+      )}`;
+      const disable = (userId: string, disabledAt: Date | null) =>
+        home.database
+          .updateTable("users")
+          .set({ disabledAt })
+          .where("id", "=", userId as never)
+          .execute();
+      const refused = {
+        answer: refusal,
+        handled: false,
+        headers,
+        writes: [] as string[],
+        changed: {},
+      };
+      const refusedAndDeleted = { ...refused, writes: [deleted], changed: "deleted" };
+
+      // Each session's facts, the cookies sent beside it, and what the read does.
+      const cases: readonly {
+        readonly name: string;
+        readonly facts?: Parameters<Home["issueSession"]>[0];
+        readonly remote?: "cookie" | "header";
+        readonly cookies?: (credential: string) => string;
+        readonly prepare?: (sessionId: string) => Promise<unknown>;
+        readonly restore?: () => Promise<unknown>;
+        readonly refused?: typeof refused | typeof refusedAndDeleted;
+        readonly writes?: readonly string[];
+        readonly changed?: Readonly<Record<string, Date>>;
+        readonly statements?: number;
+      }[] = [
+        { name: "live", statements: 2 },
+        { name: "seen just under 5 minutes ago", facts: { lastSeenAt: at(1 - 5 * minute) } },
+        {
+          name: "seen 5 minutes ago",
+          facts: { lastSeenAt: at(-5 * minute) },
+          writes: [updated],
+          changed: { lastSeenAt: now },
+          statements: 3,
+        },
+        {
+          name: "a millisecond before renewal",
+          facts: { expiresAt: at(6 * day + 1) },
+          statements: 2,
+        },
+        {
+          name: "due for renewal",
+          facts: { expiresAt: at(6 * day) },
+          writes: [updated],
+          changed: { expiresAt: at(7 * day), updatedAt: now },
+        },
+        {
+          name: "due for renewal, seen long ago",
+          facts: { expiresAt: at(1), lastSeenAt: at(-6 * day) },
+          writes: [updated, updated],
+          changed: { expiresAt: at(7 * day), lastSeenAt: now, updatedAt: now },
+        },
+        {
+          name: "due for renewal, not to be remembered",
+          facts: { expiresAt: at(6 * day) },
+          cookies: (credential) => `opensteer.session=${signed(credential)}; ${dontRemember}`,
+          // Nothing renews it, so it stays due: the lookup and then the whole old path, each time.
+          // No sign-in of the Home's makes such a session.
+          statements: 6,
+        },
+        { name: "idle past its week", facts: { expiresAt: at(-1) }, refused: refusedAndDeleted },
+        {
+          name: "idle past its week, not to be remembered",
+          facts: { expiresAt: at(-1) },
+          cookies: (credential) => `${dontRemember}; opensteer.session=${signed(credential)}`,
+          refused: refusedAndDeleted,
+        },
+        { name: "a millisecond before its month ends", facts: { absoluteExpiresAt: at(1) } },
+        { name: "its month over", facts: { absoluteExpiresAt: now }, refused: refusedAndDeleted },
+        {
+          name: "its month over, due for renewal",
+          facts: { absoluteExpiresAt: now, expiresAt: at(6 * day) },
+          refused: { ...refusedAndDeleted, writes: [updated, deleted] },
+        },
+        {
+          name: "its person disabled",
+          prepare: () => disable(home.ownerId, now),
+          restore: () => disable(home.ownerId, null),
+          refused: refusedAndDeleted,
+        },
+        {
+          name: "its person missing",
+          prepare: async (sessionId) => {
+            await sql`alter table auth_sessions drop constraint auth_sessions_user_id_fkey`.execute(
+              home.database,
+            );
+            await home.database
+              .updateTable("authSessions")
+              .set({ userId: createId("user") })
+              .where("id", "=", sessionId as never)
+              .execute();
+          },
+          refused,
+        },
+        {
+          name: "an ID this Home doesn't read, seen long ago",
+          facts: { id: "session-from-before", lastSeenAt: at(-day) },
+          refused,
+        },
+        {
+          name: "a person's ID this Home doesn't read, seen long ago",
+          facts: { lastSeenAt: at(-day), userId: "person-from-before" },
+          refused,
+        },
+        {
+          name: "a person's ID this Home doesn't read, disabled and seen long ago",
+          facts: { lastSeenAt: at(-day), userId: "person-from-before" },
+          prepare: () => disable("person-from-before", now),
+          refused,
+        },
+        {
+          name: "revoked",
+          prepare: (sessionId) =>
+            home.database
+              .deleteFrom("authSessions")
+              .where("id", "=", sessionId as never)
+              .execute(),
+          refused,
+        },
+        // A remote session's token under the Home's own cookie name never passes, though its
+        // route is live, however it was delivered.
+        { name: "a remote browser's", remote: "cookie", refused },
+        { name: "a remote app's", remote: "header", refused },
+        {
+          name: "a remote browser's, seen long ago",
+          remote: "cookie",
+          facts: { lastSeenAt: at(-day) },
+          refused: { ...refused, writes: [updated], changed: { lastSeenAt: now } },
+        },
+        {
+          name: "a remote browser's, idle past its week",
+          remote: "cookie",
+          facts: { expiresAt: at(-1) },
+          refused: refusedAndDeleted,
+        },
+        {
+          name: "quoted",
+          cookies: (credential) => `opensteer.session="${signed(credential)}"`,
+          statements: 2,
+        },
+        {
+          name: "not encoded",
+          cookies: (credential) => `theme=dark;opensteer.session=${credential}`,
+          statements: 2,
+        },
+        {
+          name: "sent first of two",
+          cookies: (credential) => `opensteer.session=${signed(credential)}; opensteer.session=x.y`,
+          statements: 2,
+        },
+        {
+          name: "sent second of two",
+          cookies: (credential) => `opensteer.session=x.y; opensteer.session=${signed(credential)}`,
+          refused,
+          statements: 0,
+        },
+        {
+          name: "beside itself under the route's name",
+          cookies: (credential) =>
+            `__Host-opensteer.session=${signed(credential)}; opensteer.session=${signed(credential)}`,
+        },
+        {
+          name: "only under the route's name",
+          cookies: (credential) => `__Host-opensteer.session=${signed(credential)}`,
+          refused,
+        },
+        {
+          name: "its signature another's",
+          cookies: (credential) => `opensteer.session=${signed(`other${credential}`)}`,
+          refused,
+          statements: 0,
+        },
+        {
+          // Base64 of 32 bytes leaves two spare bits, which only Better Auth's reading ignores.
+          name: "its signature spelled another way",
+          cookies: (credential) => {
+            const digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            const spare = digits[digits.indexOf(credential.at(-2)!) + 1]!;
+            return `opensteer.session=${signed(`${credential.slice(0, -2)}${spare}=`)}`;
+          },
+        },
+      ];
+      await home.database
+        .insertInto("users")
+        .values({
+          createdAt: now,
+          disabledAt: null,
+          displayName: "Before",
+          email: "before@example.test",
+          emailVerified: true,
+          id: "person-from-before" as never,
+          image: null,
+          updatedAt: now,
+        })
+        .execute();
+
+      for (const spec of cases) {
+        const issued = spec.remote
+          ? await home.issueRemote(spec.remote, 1, httpsRoute, null, spec.facts)
+          : await home.issueSession(spec.facts);
+        await spec.prepare?.(issued.sessionId);
+        const cookie = spec.cookies
+          ? spec.cookies(issued.credential)
+          : `opensteer.session=${signed(issued.credential)}`;
+        const { outcome, statements } = await ask(home, cookie, issued.token);
+        await spec.restore?.();
+        expect(outcome, spec.name).toEqual(
+          spec.refused ?? {
+            answer: expect.objectContaining({
+              expiresAt: (
+                spec.changed?.["expiresAt"] ??
+                spec.facts?.expiresAt ??
+                at(7 * day)
+              ).toISOString(),
+              id: issued.sessionId,
+            }),
+            handled: true,
+            headers,
+            writes: spec.writes ?? [],
+            changed: spec.changed ?? {},
+          },
+        );
+        if (spec.statements !== undefined) expect(statements, spec.name).toBe(spec.statements);
+      }
+    }, 30_000);
+
+    it("keeps a later sign of life another request wrote meanwhile", async () => {
+      const home = await createHome();
+      const issued = await home.issueSession({ lastSeenAt: new Date(Date.now() - 10 * minute) });
+      const cookie = `opensteer.session=${signed(issued.credential)}`;
+      const later = new Date(Date.now() + minute);
+      const other = await home.database.startTransaction().execute();
+      await other
+        .updateTable("authSessions")
+        .set({ lastSeenAt: later })
+        .where("token", "=", issued.token)
+        .execute();
+      // The read sees the row as it was and its own update waits behind the other's.
+      const { asked, writes } = await askUntilWrite(home, cookie);
+      await other.commit().execute();
+      expect((await asked).statusCode).toBe(200);
+      expect(writes).toEqual([updated]);
+      expect((await stored(home, issued.token))?.lastSeenAt).toEqual(later);
+
+      await home.database
+        .updateTable("authSessions")
+        .set({ lastSeenAt: new Date(Date.now() - 10 * minute) })
+        .where("token", "=", issued.token)
+        .execute();
+      const since = Date.now();
+      const answers = await Promise.all(
+        Array.from({ length: 8 }, () =>
+          injectRpcRequest(home.app, "sessions.list", {}, { cookie, "sec-fetch-site": "none" }),
+        ),
+      );
+      expect(answers.map((answer) => answer.statusCode)).toEqual(Array(8).fill(200));
+      expect((await stored(home, issued.token))!.lastSeenAt.getTime()).toBeGreaterThanOrEqual(
+        since,
+      );
+    }, 30_000);
+
+    it("gives nothing to a session revoked while it renews", async () => {
+      const home = await createHome();
+      const issued = await home.issueSession({ expiresAt: new Date(Date.now() + day) });
+      const other = await home.database.startTransaction().execute();
+      await other.deleteFrom("authSessions").where("token", "=", issued.token).execute();
+      const { asked, writes } = await askUntilWrite(
+        home,
+        `opensteer.session=${signed(issued.credential)}`,
+      );
+      await other.commit().execute();
+      const answer = await asked;
+      // The library throws when the session it renews is gone, and the Home has always answered
+      // that as a fault of its own; the next request is the ordinary refusal.
+      expect(answer.statusCode).toBe(500);
+      expect(answer.json()).toEqual({
+        ok: false,
+        error: { code: "internal", message: "Internal server error", retryable: false },
+      });
+      const { "content-length": _length, date: _date, ...answered } = answer.headers;
+      expect(answered).toEqual(headers);
+      expect(writes).toEqual([updated]);
+      expect(await stored(home, issued.token)).toBeUndefined();
+    }, 30_000);
+
+    it("never takes a route's session for the Home's own on an HTTPS Home without remote support", async () => {
+      const home = await createHome({ origin: httpsOrigin, remoteSupport: false });
+      const own = await home.issueSession();
+      const admitted = await ask(
+        home,
+        `__Host-opensteer.session=${signed(own.credential)}`,
+        own.token,
+      );
+      expect(admitted.outcome).toMatchObject({
+        answer: { id: own.sessionId },
+        writes: [],
+        changed: {},
+      });
+      expect(admitted.statements).toBe(2);
+      for (const delivery of ["cookie", "header"] as const) {
+        const remote = await home.issueRemote(delivery);
+        expect((await ask(home, remote.cookie, remote.token)).outcome, delivery).toEqual({
+          answer: refusal,
+          handled: false,
+          headers,
+          writes: [],
+          changed: {},
+        });
+      }
+    }, 30_000);
+
+    it("authenticates a socket's cookie in one statement, and never a route's session as the Home's own", async () => {
+      const home = await createHome();
+      const statements: string[] = [];
+      const spy = traceQueries((statement) => statements.push(statement));
+      try {
+        await expect(
+          home.authenticator.authenticateSessionContext({
+            cookie: home.canonicalCookie,
+            origin: httpOrigin,
+          }),
+        ).resolves.toMatchObject({
+          credentialKind: "browser-cookie",
+          session: { id: home.ownerSessionId },
+          surface: "canonical",
+        });
+      } finally {
+        spy.mockRestore();
+      }
+      expect(statements).toHaveLength(1);
+      // Not even while its route is live.
+      for (const delivery of ["cookie", "header"] as const) {
+        const remote = await home.issueRemote(delivery);
+        await expect(
+          home.authenticator.authenticateSessionContext({
+            cookie: `opensteer.session=${signed(remote.credential)}`,
+            origin: httpOrigin,
+          }),
+          delivery,
+        ).rejects.toMatchObject({ code: "unauthorized", message: "Authentication required" });
+      }
+    }, 30_000);
+  });
 
   it.each([
     ["HTTPS", httpsOrigin],

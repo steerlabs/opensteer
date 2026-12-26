@@ -125,6 +125,7 @@ const state = vi.hoisted(() => {
 });
 
 vi.mock("@react-navigation/native", () => ({
+  useIsFocused: () => true,
   useNavigation: () => ({
     canGoBack: () => false,
     getState: () => ({ index: 0, routes: [{ name: "Deployments" }] }),
@@ -244,7 +245,7 @@ vi.mock("./welcome.js", () => ({
       {props.failure ? <span data-failure>{props.failure}</span> : null}
       {props.unavailable?.map((entry) => (
         <span data-unavailable={entry.deploymentId} key={entry.deploymentId}>
-          {entry.name}
+          {entry.computer}
         </span>
       ))}
       <button onClick={() => props.onAccount()} type="button">
@@ -407,6 +408,10 @@ describe("DeploymentsScreen", () => {
     expect(container!.querySelector("[data-email]")?.textContent).toBe("tim@example.com");
 
     await act(async () => {
+      for (const listener of appStateListeners) listener("background");
+    });
+    expect(state.refreshDirectory).not.toHaveBeenCalled();
+    await act(async () => {
       for (const listener of appStateListeners) listener("active");
     });
     expect(state.refreshDirectory).toHaveBeenCalledTimes(1);
@@ -499,7 +504,8 @@ describe("DeploymentsScreen", () => {
         unavailable: [
           {
             deploymentId: dep1,
-            name: "Tim's MacBook Pro",
+            computer: "Tim's MacBook Pro",
+            name: "Its first computer",
             reason: "host-unavailable",
             kind: "computer",
           },
@@ -752,7 +758,8 @@ describe("DeploymentsScreen", () => {
           {
             deploymentId: dep1,
             kind: "computer",
-            name: "Tim's MacBook Pro",
+            computer: "Tim's MacBook Pro",
+            name: "Its first computer",
             reason: "host-unavailable",
           },
         ],

@@ -1,5 +1,6 @@
 import type { NotificationView } from "@opensteer/core";
 import type { HostSnapshot } from "./client.js";
+import { threadInDirectory } from "./host-snapshot-selectors.js";
 import { hasTaskRow } from "./task-list.js";
 import { hasUnseenRunFailure } from "./thread-unread.js";
 
@@ -10,7 +11,9 @@ export interface TaskNews {
   readonly title: string;
   /** Which task, and its question, its answer or why it stopped. */
   readonly detail: string;
-  readonly tone: "asking" | "failed" | "done";
+  readonly tone: "asking" | "failed" | "done" | "said";
+  /** It is someone the person texts, which nothing to them calls a task. */
+  readonly chat: boolean;
   /** Whether it is no longer so: answered, running again, or read, here or on another device. */
   readonly over: (snapshot: HostSnapshot) => boolean;
 }
@@ -24,7 +27,8 @@ export function taskNews(notification: NotificationView, snapshot: HostSnapshot)
   const { body, kind, occurredAt, requestId, threadId, title } = notification;
   if (threadId === null) return null;
   const read = (now: HostSnapshot) => (now.threadVisits[threadId] ?? "") >= occurredAt;
-  const news = { key: `task:${threadId}`, detail: `${title}: ${body}` };
+  const chat = threadInDirectory(threadId, snapshot)?.chat === true;
+  const news = { key: `task:${threadId}`, detail: `${title}: ${body}`, chat };
   switch (kind) {
     case "request-opened": {
       if (!hasTaskRow(snapshot, threadId)) return null;
@@ -54,6 +58,8 @@ export function taskNews(notification: NotificationView, snapshot: HostSnapshot)
         },
       };
     case "reply-published":
+      // A chat says it as whoever texts does: their name, then their words.
+      if (chat) return { ...news, title, detail: body, tone: "said", over: read };
       return {
         ...news,
         title: notification.runId === null ? "New message" : "Finished",

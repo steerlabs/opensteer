@@ -39,8 +39,8 @@ type Page = {
 
 /**
  * The Home's rules for a phone's tabs, as `TabStore.syncLocal` and `TabService` have them. Each
- * close and each reopening counts the generation up. The layout's revision moves only with the
- * tabs it lists and their order.
+ * close and each reopening counts the generation up, and so does a pin that lets go of a page that
+ * ended. The layout's revision moves only with the tabs it lists and their order.
  */
 export class ModelHome {
   readonly phone = { computerId: DeviceIdSchema.parse(createId("device")), name: "Phone" };
@@ -53,9 +53,6 @@ export class ModelHome {
   /** One run of its history. An update or a restore begins another. */
   epoch = 1;
   #clock = 0;
-
-  /** `generations`: whether it takes the generation a close was made at, and answers per tab. */
-  constructor(readonly generations: boolean) {}
 
   #now = () => new Date(Date.UTC(2026, 11, 20) + ++this.#clock * 10).toISOString();
   #place(items: TabLayout["items"]) {
@@ -104,10 +101,16 @@ export class ModelHome {
   }
   reopen(tabId: TabId, url: string, title: string) {
     const { generation } = this.rows.get(tabId)!;
-    this.#set(tabId, { closed: false, generation: generation + 1, url, title });
+    this.#set(tabId, { closed: false, generation: generation + 1, state: "open", url, title });
     this.#place(withTab(this.layout.items, tabId));
   }
   move = (tabId: TabId, url: string, title: string) => this.#set(tabId, { url, title });
+  /** A pin's page ended by itself: the tab stays, asleep until a page is opened in it again. */
+  letGo(tabId: TabId) {
+    const { generation } = this.rows.get(tabId)!;
+    this.#set(tabId, { generation: generation + 1, state: "asleep" });
+  }
+  wake = (tabId: TabId) => this.#set(tabId, { state: "open" });
   #set = (tabId: TabId, patch: Partial<HomeRow>) =>
     this.rows.set(tabId, { ...this.rows.get(tabId)!, ...patch, updatedAt: this.#now() });
 
@@ -150,9 +153,6 @@ export class ModelHome {
   syncLocal(raw: TabSyncLocalInput): TabLocalSyncResult {
     const input = TabSyncLocalInputSchema.parse(raw);
     const known = (id: string | null) => id === null || this.profiles.has(id);
-    if (!this.generations && input.tabs.some((tab) => !known(tab.profileId)))
-      throw new Error("404: This browser profile is unavailable.");
-    if (!this.generations && input.closedTabs) throw new Error("400: Unknown field.");
     const closes = new Map([
       ...(input.closedTabIds ?? []).map((id) => [id, Infinity] as const),
       ...(input.closedTabs ?? []).map((tab) => [tab.tabId, tab.generation] as const),
@@ -259,6 +259,7 @@ export class ModelBrowser {
       geometryRevision: 1,
       dialog: null,
       dialogDefault: "",
+      download: null,
     };
   }
   localPresentation = (_deploymentId: string, tabId: string) =>

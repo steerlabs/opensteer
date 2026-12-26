@@ -30,6 +30,7 @@ const harness = vi.hoisted(() => ({
   watch: null as NodeDetailSnapshot | null,
 }));
 
+vi.mock("../ui/page-presence.js", () => ({ useScreenPresence: () => ({ shown: true }) }));
 vi.mock("../thread/settings/engine-mark.js", () => ({ EngineMark: () => null }));
 vi.mock("../ui/task-mark.js", () => ({ TaskMark: () => null }));
 vi.mock("react-native", () => {

@@ -2,6 +2,7 @@ import { isRaisedBeforeEffect, OpensteerError, type CommandRequestOutcome } from
 import {
   beginCommandAttempt,
   settleCommandAttempt,
+  type AttemptOutcome,
   type CommandAttemptBegin,
   type CommandAttemptInput,
   type DatabaseSchema,
@@ -64,11 +65,7 @@ export interface CommandAttempts {
     input: CommandAttemptInput,
     readmit?: (transaction: Kysely<DatabaseSchema>) => Promise<void>,
   ): Promise<CommandAttemptBegin>;
-  settle(
-    id: string,
-    state: "done" | "failed" | "unknown",
-    outcome?: CommandRequestOutcome,
-  ): Promise<void>;
+  settle(id: string, state: "done" | "failed" | "unknown", outcome?: AttemptOutcome): Promise<void>;
 }
 
 export function commandAttempts(database: Kysely<DatabaseSchema>): CommandAttempts {
@@ -346,10 +343,29 @@ export async function runCommandEffect<T>(input: {
   // the row stays `running` until the Home's startup recovery settles it `unknown`: still true to
   // rule 4 (it may have happened, and nothing runs it again), and to rule 3 (a Disconnect waiting
   // on it shows no end until there is evidence). No retry loop.
-  const settle = async (state: CommandEffectStatus, receipt?: Receipt) => {
+  const settle = async (state: CommandEffectStatus, receipt?: Receipt, evidence?: unknown) => {
     input.onStatus?.(state);
     if (!id || !input.attempts) return;
     const attempts = input.attempts;
+    const copy = input.attempt.copy;
+    // Keep the person's refusal code or validated partial result, never a thrown message.
+    const reason =
+      evidence instanceof OpensteerError ? (evidence.reason ?? evidence.code) : undefined;
+    const outcome: AttemptOutcome | undefined = copy
+      ? {
+          ...(receipt ??
+            (state === "failed"
+              ? failed("Couldn’t copy sign-ins.", { type: input.attempt.type })
+              : { status: state })),
+          copy: {
+            ...copy,
+            ...(reason ? { reason: reason.slice(0, 100) } : {}),
+            ...(state === "unknown"
+              ? { partial: BrowserSignInCopyResultSchema.safeParse(evidence).data }
+              : {}),
+          },
+        }
+      : receipt;
     const warn = (error: unknown) =>
       console.warn("A command's attempt receipt could not be written", {
         type: input.attempt.type,
@@ -357,10 +373,10 @@ export async function runCommandEffect<T>(input: {
         error: error instanceof Error ? error.message : String(error),
       });
     try {
-      await attempts.settle(id, state, receipt);
+      await attempts.settle(id, state, outcome);
     } catch (error) {
       warn(error);
-      (input.later ?? laterBy(30_000))(() => attempts.settle(id, state, receipt).catch(warn));
+      (input.later ?? laterBy(30_000))(() => attempts.settle(id, state, outcome).catch(warn));
     }
   };
   let output: T;
@@ -373,11 +389,11 @@ export async function runCommandEffect<T>(input: {
         { type: input.attempt.type },
         error.code,
       );
-      await settle("failed", receipt);
+      await settle("failed", receipt, error);
       return { status: "failed", error, receipt };
     }
     const rejected = isRaisedBeforeEffect(error) || (!outside && error instanceof OpensteerError);
-    await settle(rejected ? "failed" : "unknown");
+    await settle(rejected ? "failed" : "unknown", undefined, error);
     return rejected ? { status: "failed", error } : { status: "unknown", error };
   }
   const type = input.attempt.type;
@@ -393,7 +409,7 @@ export async function runCommandEffect<T>(input: {
     };
   }
   if (receipt?.status === "unknown") {
-    await settle("unknown", receipt);
+    await settle("unknown", receipt, output);
     return { status: "unknown", receipt, error: new Error(receipt.progress.message), output };
   }
   await settle("done", receipt);

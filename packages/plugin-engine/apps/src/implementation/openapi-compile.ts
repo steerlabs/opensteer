@@ -481,8 +481,10 @@ export const compileOpenApiDocument = (
       }> = [];
       for (const [name, source] of Object.entries(schemes)) {
         const scheme = document.resolve(source);
+        // HTTP names its schemes without regard to case.
+        const http = scheme.type === "http" ? String(scheme.scheme).toLowerCase() : undefined;
         if (
-          (scheme.type === "http" && scheme.scheme === "bearer") ||
+          http === "bearer" ||
           (scheme.type === "apiKey" &&
             (scheme.in === "header" || scheme.in === "query" || scheme.in === "cookie") &&
             typeof scheme.name === "string")
@@ -495,7 +497,7 @@ export const compileOpenApiDocument = (
               prefix: "",
             },
           ]);
-        } else if (scheme.type === "http" && scheme.scheme === "basic") {
+        } else if (http === "basic") {
           bindings.set(name, [
             { scheme: name, field: "username", part: "username", prefix: "" },
             { scheme: name, field: "password", part: "password", prefix: "" },

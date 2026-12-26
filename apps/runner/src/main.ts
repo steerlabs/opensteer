@@ -26,6 +26,7 @@ import { loadAgentSkillBundle } from "./skills/agent-skills.js";
 import { createHarnessRegistry } from "./harness/harness-registry.js";
 import { ProviderModels } from "./harness/provider-models.js";
 import { ReconnectingHostConnection, type RunnerAgentsConnection } from "./host/host-connection.js";
+import { readWorkspaceDisk } from "./workers/workspace-disk.js";
 import { AttachmentCache } from "./attachments/attachment-cache.js";
 import {
   FileRunnerIdentityStore,
@@ -72,6 +73,7 @@ import {
 } from "./computer-apps/prepare.js";
 import { prepareMessagingModule, type PreparedMessagingModule } from "./messaging/prepare.js";
 import { shutdownSignals } from "@opensteer/shared/processControl";
+import { outliveUnheardFailures } from "@opensteer/shared/unheardFailures";
 import {
   protocolLogDirectory,
   pruneProtocolLogs,
@@ -80,6 +82,7 @@ import {
 
 import type { PhoneScreenDriver } from "./computer-apps/phone-screen-driver.js";
 import { cgroupMemoryKills } from "./runtime/memory-kills.js";
+import { shutOffLeftExtraComputers } from "./workers/extra-computers.js";
 
 const RUNTIME_VERSION = "0.0.0";
 
@@ -160,6 +163,8 @@ export async function runRunnerDaemon(
      * when the daemon starts. A Runner that runs no agents never calls it.
      */
     readonly onStarted?: (ready: DesktopRunnerReady) => void | Promise<void>;
+    /** A workspace supervisor can replace this process after a proven shutdown. */
+    readonly onUpdate?: () => void;
     readonly onShutdown?: (proof: RunnerShutdownProof) => void | Promise<void>;
     /**
      * Told to stop while the computer's own engine renews a sign-in, which must
@@ -210,15 +215,12 @@ export async function runRunnerDaemon(
   const readiness = applicationConfig.readinessPath
     ? new RunnerReadinessFile(applicationConfig.readinessPath)
     : undefined;
-  // A process that has not connected is not ready, whatever a crashed
-  // predecessor left behind on the volume; clear the marker before anything
-  // else, including the wait for its lease to go stale.
-  await readiness?.initialize();
   const logger = new JsonRunnerLogger();
   const lock = await RunnerDataDirectoryLock.acquire(config.dataDirectory);
   const shutdown = new AbortController();
   let started: StartedRunner | undefined;
   let connection: ReconnectingHostConnection | undefined;
+  let updating = false;
   const externalAbort = () => {
     if (signInRenewalsUnderWay().length > 0) options.onFinishingSignIn?.();
     const stop = () => shutdown.abort(signal?.reason ?? new Error("Runner stopping"));
@@ -226,13 +228,14 @@ export async function runRunnerDaemon(
       stop();
       return;
     }
-    // Being told to stop is a planned stop (losing the lock below is not). Work
-    // stops at once, but the Runner stays connected until the Home has recorded
-    // it, so the Runs this stop interrupts resume as a restart, not a crash.
+    // Stay connected for the Home to record a planned stop. Losing the lock
+    // below is different and aborts immediately.
     const runtime = started?.agents?.runtime;
-    void Promise.allSettled([connection.notifyStopping(), runtime?.drainTerminalJournals()]).then(
-      stop,
-    );
+    const notice = connection.notifyStopping(updating);
+    // We control the deadline for an update. Give the Home the held events
+    // and planned-stop notice before interrupting an engine.
+    const drain = () => runtime?.drainTerminalJournals();
+    void Promise.allSettled([notice, updating ? notice.then(drain, drain) : drain()]).then(stop);
   };
   if (signal?.aborted) externalAbort();
   else signal?.addEventListener("abort", externalAbort, { once: true });
@@ -261,7 +264,7 @@ export async function runRunnerDaemon(
   if (process.platform === "linux") {
     const candidateRoot = discoverDelegatedCgroupRoot({ env: environment });
     if (candidateRoot && verifyDelegatedCgroupRoot(candidateRoot)) {
-      // Only worker placement reads each run's memory. Elsewhere the Runner stays where it started.
+      // Only a Cloud Computer bounds what its Runs use together. Elsewhere the Runner stays where it started.
       const memoryAccounting =
         isLinuxWorkspace(config, applicationConfig) && enableExecutionMemory(candidateRoot);
       if (memoryAccounting) memory = serviceMemory(candidateRoot);
@@ -300,17 +303,24 @@ export async function runRunnerDaemon(
   });
   let startupCache: RunnerStartupCache | undefined;
   const failures: unknown[] = [];
+  const endWithUnheardFailures = outliveUnheardFailures(({ at, ...failure }) =>
+    logger.error("A failure nobody waited for", { ...failure, at: at?.join("\n") }),
+  );
   try {
+    // A losing contender must leave the current owner's readiness intact.
+    await readiness?.initialize();
     const identityStore = new FileRunnerIdentityStore({
       dataDirectory: config.dataDirectory,
       environmentless: !config.modules.includes("agents"),
       ...(config.environmentId ? { environmentId: config.environmentId } : {}),
       ...(config.runnerId ? { runnerId: config.runnerId } : {}),
     });
+    const provesEarlierBoots =
+      proveShutdown || agentsStoppedSince !== undefined || config.modules.includes("agents");
     const [loadedCache, identity, earlierBoots] = await awaitAllSettledOrThrow([
       RunnerStartupCache.load(config.dataDirectory),
       identityStore.loadOrCreate(),
-      proveShutdown || agentsStoppedSince !== undefined || config.modules.includes("agents")
+      provesEarlierBoots
         ? containment.reapEarlierBoots().catch(() => "unknown" as const)
         : Promise.resolve("proven" as const),
       cleanupPriorRunJournals(resolve(config.dataDirectory, "private", "harness-state")).catch(
@@ -324,7 +334,20 @@ export async function runRunnerDaemon(
     startupCache = loadedCache;
     if (earlierBoots === "unknown")
       logger.error("An earlier Runner left processes that could not be ended");
-    const machineFacts = new MachineFactsSampler({ platform: process.platform, memory });
+    const leftShutOff =
+      !provesEarlierBoots ||
+      !process.env.PCC_PRIVATE_DIR ||
+      (await shutOffLeftExtraComputers(process.env.PCC_PRIVATE_DIR, {
+        signal: shutdown.signal,
+      }).catch(() => false));
+    if (!leftShutOff)
+      logger.error("An earlier Runner left an extra computer that could not be shut off");
+    const earlierBootsContained = earlierBoots === "proven" && leftShutOff;
+    const machineFacts = new MachineFactsSampler({
+      platform: process.platform,
+      memory,
+      ...(isLinuxWorkspace(config, applicationConfig) ? { readWorkspaceDisk } : {}),
+    });
     const [startedResult, deviceResult] = await Promise.allSettled([
       config.modules.includes("agents")
         ? startAgentsRunner({
@@ -333,7 +356,7 @@ export async function runRunnerDaemon(
             bootId,
             config,
             containment,
-            earlierBootsContained: earlierBoots === "proven",
+            earlierBootsContained,
             environment,
             hostTransport,
             identity,
@@ -429,9 +452,11 @@ export async function runRunnerDaemon(
     }
     if (options.onStarted) {
       const workspace = isLinuxWorkspace(config, applicationConfig);
+      const mayExchange = () =>
+        !!options.onUpdate && proveShutdown && !shutdown.signal.aborted && !signal?.aborted;
       desktopControl = await startDesktopRunnerControl(
         () =>
-          earlierBoots === "proven" &&
+          earlierBootsContained &&
           running.idleForUpdate() &&
           (!workspace ||
             (runtime?.activeWatchActivationIds().length === 0 &&
@@ -440,7 +465,7 @@ export async function runRunnerDaemon(
               // every 15 seconds. It never saw a shorter answer, and fell asleep between two.
               runtime.runsQuietMs() >= 30_000 &&
               !runtime.expectsLook())),
-        earlierBoots === "proven",
+        earlierBootsContained,
         workspace,
         workspace
           ? () =>
@@ -450,7 +475,22 @@ export async function runRunnerDaemon(
           : undefined,
         () => runtime?.onlyLooked() === true,
         workspace
-          ? { sleep: () => running.sleep(), wake: () => running.wakeFromSleep() }
+          ? {
+              sleep: () => running.sleep(),
+              wake: () => running.wakeFromSleep(),
+              canUpdate: () =>
+                mayExchange() && running.idleForUpdate() && runtime?.canRestart() === true,
+              canRestartForUpdate: () =>
+                mayExchange() &&
+                running.canPlanStop() &&
+                !!runtime &&
+                !runtime.hasActiveAuthenticationAttempts() &&
+                signInRenewalsUnderWay().length === 0,
+              update: () => {
+                updating = true;
+                externalAbort();
+              },
+            }
           : undefined,
       );
       await options.onStarted(desktopControl.ready);
@@ -481,15 +521,22 @@ export async function runRunnerDaemon(
         await cleanup(() => startupCache?.flush());
         const onShutdown = options.onShutdown;
         if (onShutdown)
-          await cleanup(async () => onShutdown(proof ?? (await containment.shutdownProof())));
+          await cleanup(async () => {
+            const result = proof ?? (await containment.shutdownProof());
+            await onShutdown(result);
+            if (updating && (result.termination !== "proven" || result.unconfirmedScopes.length))
+              throw new Error("Runner could not confirm its shutdown before the update");
+          });
         await cleanup(() => readiness?.settle());
       } finally {
         await cleanup(() => lock.release());
+        endWithUnheardFailures();
       }
     }
   }
   if (failures.length === 1) throw failures[0];
   if (failures.length > 1) throw new AggregateError(failures, "Runner encountered multiple errors");
+  if (updating) options.onUpdate?.();
 }
 
 function isLinuxWorkspace(config: RunnerConfig, application: RunnerApplicationConfig) {
@@ -629,6 +676,7 @@ async function startAgentsRunner(input: {
     waveResults[4] as PromiseFulfilledResult<Awaited<ReturnType<typeof loadAgentSkillBundle>>>
   ).value;
   let messagingModule: PreparedMessagingModule | undefined;
+  let pruning: Promise<void> | undefined;
   let pluginPruner: ReturnType<typeof setInterval> | undefined;
   try {
     messagingModule =
@@ -654,11 +702,10 @@ async function startAgentsRunner(input: {
     pluginPruner = setInterval(
       () => {
         pruneLogs();
-        void prunePluginCache(resolve(config.dataDirectory, "private", "harness-state")).catch(
-          (error: unknown) =>
-            logger.error("Plugin cache pruning failed", {
-              error: error instanceof Error ? error.message : String(error),
-            }),
+        pruning = prunePluginCache(privateStateDirectory).catch((error: unknown) =>
+          logger.error("Plugin cache pruning failed", {
+            error: error instanceof Error ? error.message : String(error),
+          }),
         );
       },
       24 * 60 * 60 * 1000,
@@ -692,6 +739,7 @@ async function startAgentsRunner(input: {
       logger,
       machineFacts,
       ...(input.memoryKills ? { memoryKills: input.memoryKills } : {}),
+      cloudComputer: isLinuxWorkspace(config, applicationConfig),
       maxConcurrentTriggerPrograms: config.maxConcurrentTriggerPrograms,
       machineAccess: machineAccessRuntimeOptions(applicationConfig.nativeFsHelperBinary),
       mode: config.mode,
@@ -717,6 +765,7 @@ async function startAgentsRunner(input: {
       },
       close: async () => {
         clearInterval(startedPruner);
+        await pruning;
         let proof: RunnerShutdownProof | undefined;
         try {
           await startedMessaging?.module.close();
@@ -735,6 +784,7 @@ async function startAgentsRunner(input: {
     };
   } catch (error) {
     if (pluginPruner) clearInterval(pluginPruner);
+    await pruning;
     await Promise.resolve(messagingModule?.module.close()).catch(() => undefined);
     await Promise.resolve(integrationsModule?.close?.()).catch(() => undefined);
     throw error;
@@ -847,6 +897,7 @@ export const runnerFinishingSignInReceipt = "finishing-sign-in";
  */
 export function runnerReceiptHandlers(receipt: string, removalReceipt?: string) {
   let revoked = false;
+  let started = false;
   let earlierBootsContained = false;
   let finishingSignIn: Promise<unknown> | undefined;
   return {
@@ -855,9 +906,13 @@ export function runnerReceiptHandlers(receipt: string, removalReceipt?: string) 
         () => undefined,
       );
     },
-    onStarted(ready: DesktopRunnerReady) {
+    get started() {
+      return started;
+    },
+    async onStarted(ready: DesktopRunnerReady) {
       earlierBootsContained = ready.earlierBootsContained;
-      return replacePrivateFileAtomically(receipt, JSON.stringify(ready));
+      await replacePrivateFileAtomically(receipt, JSON.stringify(ready));
+      started = true;
     },
     onRevoked() {
       revoked = true;
@@ -910,12 +965,26 @@ async function main(): Promise<void> {
   };
   const handlers = shutdownSignals.map((name) => [name, () => stop(name)] as const);
   for (const [name, handler] of handlers) process.on(name, handler);
+  const hooks = receipt ? runnerReceiptHandlers(receipt, removalReceipt) : undefined;
   try {
     await runRunnerDaemon(
       process.env,
       shutdown.signal,
-      receipt ? runnerReceiptHandlers(receipt, removalReceipt) : {},
+      hooks
+        ? {
+            ...hooks,
+            // Only the workspace service understands this successful exit. It
+            // selects the approved release after this process has gone.
+            onUpdate: () => {
+              process.exitCode = 75;
+            },
+          }
+        : {},
     );
+  } catch (error) {
+    // Only a local startup failure. A Home outage cannot trigger rollback.
+    if (removalReceipt && hooks && !hooks.started && !receivedSignal) process.exitCode = 76;
+    throw error;
   } finally {
     for (const [name, handler] of handlers) process.off(name, handler);
   }
@@ -923,7 +992,7 @@ async function main(): Promise<void> {
 
 if (startedDirectly(import.meta.url)) {
   main().catch((error: unknown) => {
-    process.exitCode = 1;
+    process.exitCode ??= 1;
     const secrets = networkCredentialSecrets(process.env);
     const message = error instanceof Error ? error.message : "Runner failed";
     process.stderr.write(

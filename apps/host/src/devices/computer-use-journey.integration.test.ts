@@ -3,6 +3,7 @@ import { AccessAsk } from "../access/access-ask.js";
 import { DeviceToolHandlers } from "../mcp/handlers/devices.js";
 import { DeviceAskReconciler } from "./device-ask-reconciler.js";
 import { DeviceNeedAsk } from "./device-need-ask.js";
+import { installPersonalMutationHooks } from "@opensteer/database/personal-mutation";
 import { RequestHold } from "../mcp/request-hold.js";
 import { computer_use } from "@opensteer/agent-tools/tools";
 import {
@@ -426,10 +427,18 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
   it("automatically asks from an unresolved app lookup and continues the held script exactly once", async () => {
     const world = await createWorld(database);
     const abort = new AbortController();
+    const realtime = new RealtimeHub();
+    const unhook = installPersonalMutationHooks(database, {
+      wake: (notice) => realtime.wake(notice.head, notice.changedScopes),
+      onFailure: (error) => {
+        throw error;
+      },
+    });
     try {
       const run = await world.startRun("Find my notes");
       const hold = new RequestHold({
         store: world.store,
+        realtime,
         onError: (error) => {
           throw error;
         },
@@ -541,6 +550,7 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
       expect(edits()).toHaveLength(1);
     } finally {
       abort.abort();
+      unhook();
       await world.close();
     }
   });

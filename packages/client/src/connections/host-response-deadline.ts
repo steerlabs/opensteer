@@ -6,17 +6,20 @@ export class HostResponseDeadline {
   readonly controller = new AbortController();
   #timer: ReturnType<typeof setTimeout> | undefined;
   readonly #caller: AbortSignal | undefined;
+  readonly #callerAlone: boolean;
   readonly #abort = () => this.controller.abort(this.#caller?.reason);
 
-  constructor(caller?: AbortSignal) {
+  /** `callerAlone`: only the caller's signal ends the request, no phase does. */
+  constructor(caller?: AbortSignal, callerAlone = false) {
     this.#caller = caller;
+    this.#callerAlone = callerAlone;
     caller?.addEventListener("abort", this.#abort, { once: true });
     if (caller?.aborted) this.#abort();
   }
 
   reset(milliseconds: number): void {
     clearTimeout(this.#timer);
-    if (this.controller.signal.aborted) return;
+    if (this.#callerAlone || this.controller.signal.aborted) return;
     this.#timer = setTimeout(() => {
       this.controller.abort(new HostTransportError("timed-out"));
     }, milliseconds);

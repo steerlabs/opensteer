@@ -46,6 +46,13 @@ export class ItemTextStore {
       barrier: bigint;
     }
   >();
+  readonly #pending = new Set<string>();
+  #frame: number | undefined;
+  readonly #hidden: () => boolean;
+  constructor(hidden: () => boolean = () => false) {
+    this.#hidden = hidden;
+  }
+
   #generation = 0;
   #retiredThrough: bigint = -1n;
   #boot: string | undefined;
@@ -77,6 +84,7 @@ export class ItemTextStore {
   }
 
   clear() {
+    this.flush();
     const ids = [...this.#items.keys()];
     this.#items.clear();
     this.#faces.clear();
@@ -214,12 +222,35 @@ export class ItemTextStore {
       this.#delete(this.#items.keys().next().value!);
     this.#items.delete(id);
     this.#items.set(id, item);
-    this.#notify(id);
+    if (!this.#listeners.has(id)) return;
+    // Reads are always current. Browsers and React Native both supply a paint clock.
+    if (this.#hidden() || typeof requestAnimationFrame !== "function") {
+      this.#notify(id);
+      return;
+    }
+    this.#pending.add(id);
+    this.#frame ??= requestAnimationFrame(() => {
+      this.#frame = undefined;
+      this.flush();
+    });
+  }
+
+  flush() {
+    if (this.#frame !== undefined) {
+      cancelAnimationFrame(this.#frame);
+      this.#frame = undefined;
+    }
+    // A listener can enqueue more text for the next paint.
+    const pending = [...this.#pending];
+    for (const id of pending) {
+      if (this.#pending.delete(id)) this.#notify(id);
+    }
   }
 
   #delete(id: string) {
     const item = this.#items.get(id);
     if (!item) return;
+    if (this.#pending.delete(id)) this.#notify(id);
     const identity = this.#identities.get(id);
     if (identity) this.#gaps.delete(identity.key);
     this.#items.delete(id);

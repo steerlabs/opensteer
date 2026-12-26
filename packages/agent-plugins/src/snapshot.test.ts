@@ -6,6 +6,7 @@ import { expect, test, vi } from "vitest";
 import { fixture } from "./loader.test-support.js";
 import { readVerifiedPluginSnapshot, storePluginSnapshot, writePluginSnapshot } from "./loader.js";
 import {
+  namesFilesWithoutFormat,
   pluginPackageManifest,
   portableSnapshotFormat,
   type SnapshotFile,
@@ -21,6 +22,26 @@ const portableManifest = (files: readonly SnapshotFile[]) =>
   pluginPackageManifest(files, portableSnapshotFormat);
 const portableDigest = (files: readonly SnapshotFile[]) =>
   pluginSnapshotDigest(files, portableSnapshotFormat);
+
+test("a digest from before formats names its files in each order it was made in, and no others", () => {
+  const digest = (paths: readonly string[]) => {
+    const hash = createHash("sha256");
+    for (const path of paths) hash.update(`${path}\0${0o600}\0`).update(path);
+    return hash.digest("hex");
+  };
+  const files = ["bin.txt", "a.txt", "bin/server.txt", "B.txt"].map((path) => file(path));
+  for (const paths of [
+    // By language, folder by folder and by whole path; then by code unit.
+    ["a.txt", "B.txt", "bin/server.txt", "bin.txt"],
+    ["a.txt", "B.txt", "bin.txt", "bin/server.txt"],
+    ["B.txt", "a.txt", "bin/server.txt", "bin.txt"],
+    ["B.txt", "a.txt", "bin.txt", "bin/server.txt"],
+  ]) {
+    expect(namesFilesWithoutFormat(files, digest(paths)), String(paths)).toBe(true);
+    expect(namesFilesWithoutFormat(files.slice(1), digest(paths))).toBe(false);
+  }
+  expect(namesFilesWithoutFormat(files, pluginSnapshotDigest(files))).toBe(true);
+});
 
 test.skipIf(process.platform === "win32")(
   "new POSIX packages retain the exact raw modes, paths and digests from 14064d1b82",

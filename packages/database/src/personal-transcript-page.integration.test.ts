@@ -1,4 +1,5 @@
-import { createId } from "@opensteer/core";
+import { createId, type RunId } from "@opensteer/core";
+import { sql } from "kysely";
 import { expect, test } from "vitest";
 import { createStoreFixture } from "./store.integration.test-support.js";
 import { jsonValue } from "./store-primitives.js";
@@ -385,6 +386,64 @@ test("acceptDeferredWork folds settled work bursts and view=work hydrates them i
     });
     if (active.kind !== "page") throw new Error("Expected active page");
     expect(active.items).toHaveLength(42);
+
+    // Settled and active work side by side, among many settled Runs with nothing to show here.
+    await database
+      .updateTable("runs")
+      .set({ status: "completed" })
+      .where("id", "=", run.runId)
+      .execute();
+    const copyRun = async (count: number, status: "completed" | "running", ordinal: number) => {
+      const { rows } = await sql<{ id: RunId }>`
+        insert into runs select (jsonb_populate_record(r, jsonb_build_object(
+          'id', 'run_' || gen_random_uuid(), 'status', ${status}::text, 'run_ordinal', ${ordinal}::int + n
+        ))).* from runs r, generate_series(1, ${count}::int) n where r.id = ${run.runId}
+        returning id`.execute(database);
+      return rows[0]!.id;
+    };
+    const activeRunId = await copyRun(1, "running", 100);
+    await database
+      .updateTable("transcriptItems")
+      .set({ runId: activeRunId })
+      .where("threadId", "=", run.threadId)
+      .where("kind", "=", "tool")
+      .where("position", ">", "21")
+      .execute();
+    let rowsRead = 0;
+    const counted = database.withPlugin({
+      transformQuery: ({ node }) => node,
+      async transformResult({ result }) {
+        rowsRead += result.rows.length;
+        return result;
+      },
+    });
+    const mixedPage = async () => {
+      rowsRead = 0;
+      const page = await readTranscriptPage(counted, {
+        ...query,
+        acceptDeferredWork: true,
+        limit: 50,
+      });
+      if (page.kind !== "page") throw new Error("Expected a page of settled and active work");
+      expect(page.items.map(({ id }) => id)).toEqual([
+        `run:${run.runId}`,
+        anchorId,
+        ...toolRows.slice(20).map(({ id }) => id),
+        replyId,
+      ]);
+      expect(page.items[1]).toMatchObject({ deferredWork: { itemCount: 19 } });
+      return rowsRead;
+    };
+    const fewRuns = await mixedPage();
+    await copyRun(30, "completed", 200);
+    expect(await mixedPage()).toBe(fewRuns);
+    const unfolded = await readTranscriptPage(database, {
+      ...query,
+      throughItemId: toolRows[1]!.id,
+      acceptDeferredWork: true,
+    });
+    if (unfolded.kind !== "page") throw new Error("Expected the asked Run's work in view");
+    expect(unfolded.items).toHaveLength(42);
 
     // throughItemId rejects unknown ids immediately with history-reset + anchorUnavailable.
     const missing = await readTranscriptPage(database, {

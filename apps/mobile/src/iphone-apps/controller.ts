@@ -553,6 +553,7 @@ export class IphoneAppsController {
     this.#binding = at;
     this.#bindingAttempts += 1;
     const fence = this.#fence();
+    let linkedElsewhere = false;
     void (async () => {
       const listed = await host.hostClient.rpc["sessions.list"]({});
       if (!listed.ok || !fence.current()) return;
@@ -563,7 +564,10 @@ export class IphoneAppsController {
         return;
       }
       // A session already bound elsewhere is refused by the Host; never ask.
-      if (own.deviceId) return;
+      if (own.deviceId) {
+        linkedElsewhere = true;
+        return;
+      }
       const signed = await this.#bridge.signSessionBinding({
         deploymentId: host.deploymentId,
         sessionId: own.id,
@@ -577,7 +581,8 @@ export class IphoneAppsController {
     })()
       .catch(() => undefined)
       .finally(() => {
-        if (this.#binding !== at) return;
+        // An answer that cannot change for this session stands until the session does.
+        if (this.#binding !== at || linkedElsewhere) return;
         this.#binding = null;
         if (
           !this.#disposed &&

@@ -1,5 +1,6 @@
 import { DesktopUpdatesError, type DesktopUpdates } from "@opensteer/client/connections";
 import { isClientTooOldReason } from "@opensteer/client/feedback";
+import { runsOnName } from "@opensteer/control-plane-protocol";
 import type { DeploymentId } from "@opensteer/core";
 import type {
   DeploymentAccessDeployment,
@@ -71,7 +72,10 @@ function leaderFor(standing: AccessSnapshot["mainComputer"]): Leader | null | un
   if (!standing?.accountKnown || standing.here === "unknown") return undefined;
   const { elsewhere } = standing;
   if (standing.here === "main" || !elsewhere?.deploymentId) return null;
-  return { deploymentId: elsewhere.deploymentId, name: elsewhere.name };
+  return {
+    deploymentId: elsewhere.deploymentId,
+    name: runsOnName(elsewhere.kind ?? "computer", elsewhere.name).within,
+  };
 }
 
 /** Reads the main computer through maintenance, even when the Home API refuses this version. */

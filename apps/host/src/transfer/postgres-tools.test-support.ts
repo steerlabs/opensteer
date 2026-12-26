@@ -6,7 +6,7 @@ const postgresImage =
   "postgres:18-alpine@sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58";
 
 /**
- * pg_dump and pg_restore of the test server's own major version. A test run names them with
+ * pg_dump, pg_restore and psql of the test server's own major version. A test run names them with
  * OPENSTEER_TEST_POSTGRES_BIN_DIR; otherwise they run from the server's image, which sees the
  * temporary folder where every test keeps its files.
  */
@@ -21,10 +21,10 @@ export async function postgresTools(directory: string): Promise<string> {
       ? ["--network host", ""]
       : [
           "",
-          'for a; do shift; case "$a" in --host=127.0.0.1|--host=localhost) a=--host=host.docker.internal;; esac; set -- "$@" "$a"; done\n',
+          'for a; do shift; case "$a" in --host=127.0.0.1|--host=localhost) a=--host=host.docker.internal;; postgres*://*@127.0.0.1:*|postgres*://*@localhost:*) a="${a%%@*}@host.docker.internal:${a##*@*:}";; esac; set -- "$@" "$a"; done\n',
         ];
   const files = await realpath(tmpdir());
-  for (const tool of ["pg_dump", "pg_restore"]) {
+  for (const tool of ["pg_dump", "pg_restore", "psql"]) {
     const path = join(bin, tool);
     await writeFile(
       path,

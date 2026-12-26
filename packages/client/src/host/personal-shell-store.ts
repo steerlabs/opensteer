@@ -183,16 +183,27 @@ export class PersonalShellStore {
   }
 
   checkpoint(state = this.#state): ShellSnapshot | undefined {
-    const { snapshot, tasks, visits } = state;
-    // Live changes can grow the shell past the snapshot limit. A resume only replays changes
-    // after its cursor, so keep the last complete checkpoint until all the rows fit again.
-    if (!snapshot || tasks.size > personalShellMaxTasks) return;
+    const { snapshot } = state;
+    if (!snapshot) return;
+    // Changes add rows to those of the Host's cut. Finished tasks go first: a cut holds only open
+    // ones, and Done is read by itself. A resume replays only what came after its cursor, so
+    // where the open ones alone don't fit, the last complete checkpoint stays.
+    const tasks =
+      state.tasks.size <= personalShellMaxTasks
+        ? state.tasks
+        : new Map([...state.tasks].filter(([, { doneAt }]) => doneAt === null));
+    if (tasks.size > personalShellMaxTasks) return;
+    const visits = [...state.visits.values()];
     return {
       ...snapshot,
       tasks: [...tasks.values()],
       activeTaskIds: snapshot.activeTaskIds.filter((id) => tasks.has(id)),
       recentTaskIds: snapshot.recentTaskIds.filter((id) => tasks.has(id)),
-      visits: [...visits.values()].slice(-256),
+      // Those of the tasks saved last, so none of them reads as unseen.
+      visits: [
+        ...visits.filter(({ threadId }) => !tasks.has(threadId)),
+        ...visits.filter(({ threadId }) => tasks.has(threadId)),
+      ].slice(-256),
     };
   }
 

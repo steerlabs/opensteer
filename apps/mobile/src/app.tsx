@@ -85,9 +85,14 @@ import { resolveRefreshedApplicationLink, routeComputerLink } from "./links.js";
 import { PendingDestination } from "./pending-destination.js";
 import { Navigation, navigationTheme, warmPrimaryRoutes } from "./navigation.js";
 import { homePlace } from "./navigation-places.js";
-import { presentedFrom } from "./navigation-presentations.js";
 import { sideMemory } from "./side-memory.js";
-import { enterSide, navigationRef, reconcileRootSelection, resetRoot } from "./navigation-ref.js";
+import {
+  enterSide,
+  navigationRef,
+  reconcileRootSelection,
+  resetRoot,
+  useStackCovered,
+} from "./navigation-ref.js";
 import { sidebarRef } from "./sidebar/sidebar-context.js";
 import { applicationLinkState, deploymentRoot, deploymentsRoot } from "./navigation-state.js";
 import { MobileNotifications } from "./notifications/mobile-notifications.js";
@@ -918,14 +923,8 @@ function loadOpenComputer(): ComponentType {
     .OpenComputer;
 }
 
-const watchNavigation = (listener: () => void) => navigationRef.addListener("state", listener);
-const sheetOver = (): boolean => {
-  const state = navigationRef.isReady() ? navigationRef.getRootState() : undefined;
-  return state !== undefined && presentedFrom(state) >= 0;
-};
-
 function AppPopUps(props: { readonly children: ReactNode }): ReactNode {
-  const covered = useSyncExternalStore(watchNavigation, sheetOver, sheetOver);
+  const covered = useStackCovered();
   return <PopUpProvider covered={covered}>{props.children}</PopUpProvider>;
 }
 
@@ -981,7 +980,10 @@ function HomeNotices(props: {
   if (deploymentId === null || hostClient === null) return null;
   return (
     <>
-      <HostedLaunch client={hostClient} />
+      <HostedLaunch
+        client={hostClient}
+        onManage={() => navigationRef.navigate("BrowserProfiles", { deploymentId })}
+      />
       <DeviceConnected
         controller={props.controller}
         deploymentId={deploymentId}

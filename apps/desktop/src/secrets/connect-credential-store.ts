@@ -5,11 +5,7 @@ import {
 } from "@opensteer/control-plane-protocol";
 import { hostAuthorityIdentityMatches, hostKeyFingerprint } from "@opensteer/deployment-authority";
 import { z } from "zod";
-import {
-  desktopConnectSecretsPath,
-  prepareDesktopDeploymentDirectories,
-  preparePrivateDesktopDeploymentDirectories,
-} from "../app/application-paths.js";
+import { desktopConnectSecretsPath } from "../app/application-paths.js";
 import {
   PersonalHostRuntimeRecordSchema,
   assertSamePersonalHostAuthority,
@@ -158,33 +154,34 @@ export class DesktopConnectCredentialStore {
     });
   }
 
-  save(
+  /**
+   * Puts `next` where `from` stands, both null for nothing. When something else stands there by
+   * now, the work that began with `from` is over: other work took the record further, or the
+   * Home's folder was moved away with the record in it.
+   */
+  replace<Next extends DesktopConnectCredentialState | null>(
     deploymentId: DeploymentId | string,
-    input: DesktopConnectCredentialState,
-  ): Promise<DesktopConnectCredentialState> {
+    from: DesktopConnectCredentialState | null,
+    next: Next,
+  ): Promise<Next> {
     const id = DeploymentIdSchema.parse(deploymentId);
-    const state = DesktopConnectCredentialStateSchema.parse(input);
-    if (state.authority.discovery.deploymentId !== id) {
+    const state = next && DesktopConnectCredentialStateSchema.parse(next);
+    if (state && state.authority.discovery.deploymentId !== id) {
       throw new Error("A Connect state cannot be written under another Deployment.");
     }
     return this.#serialize(id, async () => {
-      if (this.#privateFiles) {
-        await preparePrivateDesktopDeploymentDirectories(
-          this.#privateFiles,
-          this.#dataDirectory,
-          id,
-        );
-      } else {
-        prepareDesktopDeploymentDirectories(this.#dataDirectory, id);
+      const current = JSON.stringify(await this.#file(id).read());
+      if (current === JSON.stringify(state)) return state as Next;
+      if (current !== JSON.stringify(from)) {
+        throw new Error("The stored Connect state changed while this was under way.");
+      }
+      if (!state) {
+        await this.#file(id).remove();
+        return state as Next;
       }
       await this.#file(id).write(state);
-      return state;
+      return state as Next;
     });
-  }
-
-  clear(deploymentId: DeploymentId | string): Promise<void> {
-    const id = DeploymentIdSchema.parse(deploymentId);
-    return this.#serialize(id, () => this.#file(id).remove());
   }
 
   #file(deploymentId: DeploymentId): ProtectedJsonFile<DesktopConnectCredentialState> {

@@ -183,8 +183,18 @@ final class BackgroundInputLiveTests: XCTestCase {
       fixture.output.appendingPathComponent("state.json"), until: { ($0["b"] as? String) == "old" })
 
     observed = try Self.observeWithoutPicture(state, pid: pid, monitor: monitor)
+    // Text for a named field stops where its own Tab leaves that field.
+    let named = try await ActionRunner.run(
+      actions: [.type(text: "\tnot for B", target: .index(observed.fieldA))],
+      app: state, observationId: observed.id, cancellation: SessionCancellation(),
+      monitor: monitor, overlay: nil)
+    XCTAssertEqual(named.error?.code, .outcomeUnknown)
+    XCTAssertEqual(named.performed, [])
+
+    // Text that names no field goes on where its own Tab led.
+    observed = try Self.observeWithoutPicture(state, pid: pid, monitor: monitor)
     let result = try await ActionRunner.run(
-      actions: [.type(text: "\tby keys", target: .index(observed.fieldA))],
+      actions: [.type(text: "", target: .index(observed.fieldA)), .type(text: "\tby keys")],
       app: state, observationId: observed.id, cancellation: SessionCancellation(),
       monitor: monitor, overlay: nil)
     XCTAssertNil(result.error)

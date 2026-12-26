@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { withFolderPluginPackage } from "./folder-plugin-package.js";
 
 describe("Folder plugin package", () => {
-  it.each(["../outside", "/etc", "folder/../../other", "folder/../other", "a\\b"])(
+  it.each(["../outside", "/etc", "folder/../../other", "folder/../other", "a\\b", "."])(
     "refuses path %s before reading",
     async (directory) => {
       const list = vi.fn();

@@ -455,6 +455,9 @@ export class LocalBrowserRuntimeBridge {
       maxPayload: MEDIA_MAX_MESSAGE_BYTES,
       perMessageDeflate: false,
     });
+    // Ending a CONNECTING socket emits an error asynchronously, after the wait for "open" has
+    // stopped listening: unheard, it would end the Runner. Keep an owner for that event.
+    socket.on("error", () => undefined);
 
     try {
       await waitForOpen(socket, 5_000);

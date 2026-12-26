@@ -891,7 +891,7 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
         closeOwnerViews: unexpected,
         onTargetAcquired: () => () => {},
       },
-      plugins: { page: unexpected },
+      plugins: { page: unexpected, pages: unexpected },
       computer: unexpected,
       canRead: async () => true,
       readableWork: async (_actor, owners) => new Set(owners.map(workOwnerKey)),

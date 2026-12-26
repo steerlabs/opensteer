@@ -9,7 +9,7 @@
     },
     {
       "path": "/first", "status": 200,
-      "body": {"order":"2","browser":"b1","allocation":"a1","who":"session-1"},
+      "body": {"order":"2","browser":"b1","allocation":"a1","who":"session-1","parent":"app://opensteer"},
       "answer": {"waiting":"no exit: its proxy px1 wants a login, and this open carries none for it"}
     },
     {
@@ -19,7 +19,7 @@
     },
     {
       "path": "/open", "status": 200,
-      "body": {"order":"4","browser":"b1","who":"session-1","login":{"proxy":"px1","username":"example","password":"dummy"}},
+      "body": {"order":"4","browser":"b1","who":"session-1","parent":"https://app.example","login":{"proxy":"px1","username":"example","password":"dummy"}},
       "answer": {"url":"https://r0123456789abcdef01234567.h1.browsers.example/source/slot-3/?door=testperson________________________________A"}
     },
     {
@@ -34,7 +34,7 @@
     },
     {
       "path": "/open", "status": 200,
-      "body": {"order":"7","browser":"b1","who":"session-1","watch":true,"tab":"t1"},
+      "body": {"order":"7","browser":"b1","who":"session-1","parent":"https://app.example","watch":true,"tab":"t1"},
       "answer": {"asleep":true}
     },
     {

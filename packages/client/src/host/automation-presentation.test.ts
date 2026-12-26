@@ -1,6 +1,7 @@
 import type { TriggerSummary } from "@opensteer/triggers/models";
 import { describe, expect, it } from "vitest";
 import {
+  describeRepeating,
   formatNextRun,
   latestRun,
   placeAutomation,
@@ -30,36 +31,33 @@ function automation(overrides: Partial<TriggerSummary> = {}): TriggerSummary {
 }
 
 describe("placing automations", () => {
-  it("keeps Opensteer's memory passes apart unless they need their owner", () => {
-    const light = automation({ name: "memory", systemRole: "memory-light" });
-    expect(placeAutomation(light, now)).toEqual({ group: "system", problem: null });
-    expect(placeAutomation({ ...light, status: "paused" }, now).group).toBe("system");
-    expect(placeAutomation({ ...light, waitingReason: "No model" }, now)).toEqual({
+  it("puts one that waits, was stopped or lost contact where its owner looks", () => {
+    const active = automation();
+    expect(placeAutomation(active, now)).toEqual({ group: "repeating", problem: null });
+    expect(placeAutomation({ ...active, waitingReason: "Its task is stopped" }, now)).toEqual({
       group: "attention",
-      problem: "No model",
+      problem: "Its task is stopped",
     });
     expect(
-      placeAutomation({ ...light, pauseReason: "It kept failing", status: "paused" }, now),
+      placeAutomation({ ...active, pauseReason: "It kept failing", status: "paused" }, now),
     ).toEqual({ group: "attention", problem: "It kept failing" });
-    const lostMemory = automation({
+    const lost = automation({
       latestOccurrence: {
         completedAt: null,
         contactLostAt: at(-1, 14, 15),
         createdAt: at(-1, 14, 0),
         status: "running",
       } as NonNullable<TriggerSummary["latestOccurrence"]>,
-      name: "memory",
-      systemRole: "memory-light",
     });
-    expect(placeAutomation(lostMemory, now)).toEqual({
+    expect(placeAutomation(lost, now)).toEqual({
       group: "attention",
       problem: expect.stringMatching(
         /^Running as far as Opensteer knows — contact lost yesterday,/u,
       ),
     });
-    expect(sectionAutomations([light, automation()], now).map(({ id }) => id)).toEqual([
+    expect(sectionAutomations([lost, active], now).map(({ id }) => id)).toEqual([
+      "attention",
       "repeating",
-      "system",
     ]);
   });
 
@@ -83,6 +81,20 @@ describe("placing automations", () => {
       tone: "warn",
     });
     expect(runOutcome(unknownOccurrence as never, null, null, now)).toBe("Outcome unknown");
+  });
+
+  it("does not show an automation that fails every time as healthy", () => {
+    const failed = { createdAt: at(-1, 14), status: "failed", exitCode: 1 } as NonNullable<
+      TriggerSummary["latestOccurrence"]
+    >;
+    expect(placeAutomation(automation({ latestOccurrence: failed }), now)).toEqual({
+      group: "attention",
+      problem: "It failed the last time it ran (exit 1).",
+    });
+    expect(
+      placeAutomation(automation({ latestOccurrence: { ...failed, status: "succeeded" } }), now)
+        .group,
+    ).toBe("repeating");
   });
 
   it("reports a running firing whose computer lost contact on list and detail", () => {
@@ -214,6 +226,7 @@ describe("placing automations", () => {
 
   it("places a halted watch in attention with pause-and-resume instructions (AB3)", () => {
     const haltedWatch = automation({
+      latestOccurrence: { status: "failed" } as NonNullable<TriggerSummary["latestOccurrence"]>,
       source: { kind: "watch" },
       watch: {
         lastError:
@@ -251,6 +264,18 @@ describe("placing automations", () => {
       tone: "warn",
     });
   });
+});
+
+it("names another time zone as it is called now, not as it was in 1970", () => {
+  const timezone = "America/Anchorage";
+  const named = (date: Date) =>
+    new Intl.DateTimeFormat(undefined, { timeZone: timezone, timeZoneName: "longGeneric" })
+      .formatToParts(date)
+      .find(({ type }) => type === "timeZoneName")!.value;
+  expect(named(new Date())).not.toBe(named(new Date(0)));
+  expect(describeRepeating({ expression: "0 8 * * *", kind: "cron", timezone })).toContain(
+    `(${named(new Date())})`,
+  );
 });
 
 describe("the next run", () => {

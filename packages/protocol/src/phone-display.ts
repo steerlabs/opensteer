@@ -34,7 +34,6 @@ import {
   type PhoneDisplayActionType,
   type PhoneDisplayNavigationButton,
 } from "./devices.js";
-import { iphonePasscodeSchema } from "./iphone-bridge.js";
 
 export { PhoneDisplayDefinitionIdSchema, androidPhoneDefinitionId, iphoneScreenDefinitionId };
 export type { PhoneDisplayDefinitionId };
@@ -126,10 +125,16 @@ export const PhoneDisplayDispatchActionsSchema = z
   .min(1)
   .max(computerUseMaxActions)
   .superRefine(validateTimedActions);
-const iphoneUnlockActionSchema = z.strictObject({
-  type: z.literal("unlock"),
-  passcode: iphonePasscodeSchema,
-});
+/** The Mac that drives the iPhone types the passcode saved there. No request carries one. */
+const iphoneUnlockActionSchema = z.strictObject(
+  { type: z.literal("unlock") },
+  {
+    error: (issue) =>
+      issue.code === "unrecognized_keys"
+        ? "unlock takes no passcode. Call it without one"
+        : undefined,
+  },
+);
 export const IphoneScreenActionSchema = z.discriminatedUnion("type", [
   neutralTap,
   neutralLongPress,

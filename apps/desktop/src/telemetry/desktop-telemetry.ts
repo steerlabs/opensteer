@@ -354,9 +354,11 @@ export class DesktopTelemetryService {
    */
   applyEnvironment(loginEnvironment: Readonly<Record<string, string>>): DesktopTelemetryState {
     const previous = this.state();
+    // A later refresh cannot undo a failed check or an opt-out from either source.
+    if (this.#environmentProbeFailed || this.#policy.envDisabledBy !== null) return previous;
     const merged: NodeJS.ProcessEnv = {
-      ...loginEnvironment,
       ...(this.#options.environment ?? process.env),
+      ...loginEnvironment,
     };
     this.#policy = resolveDesktopTelemetryPolicy({
       accountUrl: this.#options.accountUrl,
@@ -386,6 +388,7 @@ export class DesktopTelemetryService {
    */
   failEnvironmentProbe(): DesktopTelemetryState {
     const previous = this.state();
+    if (this.#environmentProbeFailed) return previous;
     this.#environmentPending = false;
     this.#environmentProbeFailed = true;
     this.#transportEpoch += 1;

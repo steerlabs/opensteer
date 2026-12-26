@@ -1,7 +1,7 @@
 import type { ThreadId } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
-import { readerLists, type TaskListReader } from "./task-reader.js";
+import { sidebarTaskSql } from "./sidebar-task.js";
 
 /** How many task and model pairs one read names, the busiest first. */
 export const taskUsageRowLimit = 100;
@@ -33,12 +33,13 @@ export interface TaskUsageRow {
 }
 
 /**
- * What the tasks this reader's list names consumed in the last 24 hours and 7 days, by task and
- * model, as engines stated it. The totals are those tasks' too.
+ * What tasks consumed in the last 24 hours and 7 days, by task and model, as engines stated it:
+ * those `opensteer_task_list` names its reader, with `listedOnly` the person's own list alone. The
+ * totals are those tasks' too.
  */
 export async function readTaskUsage(
   database: Kysely<DatabaseSchema>,
-  reader: TaskListReader,
+  listedOnly = false,
   now = new Date(),
 ): Promise<{
   readonly lastDay: UsageTotals;
@@ -66,7 +67,8 @@ export async function readTaskUsage(
       from run_attempts attempt join runs on runs.id = attempt.run_id
         join threads on threads.id = runs.thread_id
       where attempt.ended_at >= ${week} and attempt.ended_at <= ${now}
-        and attempt.input_tokens is not null and ${readerLists(reader)}
+        and attempt.input_tokens is not null and threads.removed_at is null
+        and ${listedOnly ? sidebarTaskSql() : sql`true`}
     )
     select threads.id as "taskId", threads.title, threads.parent_thread_id as "parentTaskId",
       spent.model_id as "modelId", ${lastDay} as "lastDay", ${lastWeek} as "lastWeek"

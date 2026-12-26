@@ -17,6 +17,7 @@ import {
   RunnerAuxiliaryRequestIdSchema,
 } from "@opensteer/protocol";
 import {
+  iphonePasscodeRefused,
   iphoneRunnerResults,
   type IphoneRunnerEvent,
   type IphoneRunnerMethod,
@@ -1991,7 +1992,7 @@ it("forwards standby assignments, standbyPresence events, transport, and on-dema
   }
 });
 
-it("unlocks a locked iPhone via iphone.unlock without echoing the passcode and maps rejections", async () => {
+it("unlocks a locked iPhone via iphone.unlock and maps rejections", async () => {
   const f = fixture();
   try {
     f.bridge.capabilities = { ...fullCapabilities, unlock: null };
@@ -2006,6 +2007,7 @@ it("unlocks a locked iPhone via iphone.unlock without echoing the passcode and m
       ),
     );
     let locked = true;
+    let accepted = false;
     const unlockCalls: IphoneRunnerParams<"iphone.unlock">[] = [];
     f.bridge.replies.set("iphone.observe", async () =>
       locked
@@ -2019,7 +2021,7 @@ it("unlocks a locked iPhone via iphone.unlock without echoing the passcode and m
     f.bridge.replies.set("iphone.unlock", async (params) => {
       const p = params as IphoneRunnerParams<"iphone.unlock">;
       unlockCalls.push(p);
-      if (p.passcode === "123456") {
+      if (accepted) {
         locked = false;
         return { effect: "submitted", completedSteps: 1, observationRequired: true };
       }
@@ -2037,28 +2039,47 @@ it("unlocks a locked iPhone via iphone.unlock without echoing the passcode and m
 
     const rejected = await f.connection.act(ctx, {
       observationId: null,
-      actions: [{ type: "unlock", passcode: "999999" }],
+      actions: [{ type: "unlock" }],
       includeScreenshot: true,
     });
     expect(rejected.error).toEqual({
       code: "permission-required",
-      message:
-        "The iPhone passcode was rejected. Do not guess or retry; ask the person for the correct passcode.",
+      message: iphonePasscodeRefused,
     });
     expect(rejected.performed).toEqual([]);
     expect(rejected.status).toEqual({ locked: true, screen: "on", reason: "locked" });
-    expect(JSON.stringify(rejected)).not.toContain("999999");
 
+    accepted = true;
     const unlocked = await f.connection.act(ctx, {
       observationId: null,
-      actions: [{ type: "unlock", passcode: "123456" }],
+      actions: [{ type: "unlock" }],
       includeScreenshot: true,
     });
     expect(unlocked.error).toBeNull();
     expect(unlocked.performed).toEqual(["Unlocked the iPhone."]);
     expect(unlocked.observation?.locked).toBe(false);
-    expect(JSON.stringify(unlocked)).not.toContain("123456");
     expect(unlockCalls).toHaveLength(2);
+
+    // No passcode is saved, and the person has unlocked it: that is all that was asked for.
+    f.bridge.replies.set("iphone.unlock", async () => {
+      throw new ComputerUseBridgeError("permission-required", "No passcode is saved.");
+    });
+    const open = await f.connection.act(ctx, {
+      observationId: null,
+      actions: [{ type: "unlock" }],
+      includeScreenshot: true,
+    });
+    expect(open).toMatchObject({ error: null, performed: [], observation: { locked: false } });
+    locked = true;
+    const shut = await f.connection.act(ctx, {
+      observationId: null,
+      actions: [{ type: "unlock" }],
+      includeScreenshot: true,
+    });
+    expect(shut).toMatchObject({
+      error: { code: "permission-required", message: "No passcode is saved." },
+      status: { locked: true },
+    });
   } finally {
     await f.driver.shutdown();
   }
@@ -2086,7 +2107,7 @@ it("opens a cold iPhone session before checking unlock capability", async () => 
 
     const result = await f.connection.act(f.context(f.a), {
       observationId: null,
-      actions: [{ type: "unlock", passcode: "123456" }],
+      actions: [{ type: "unlock" }],
       includeScreenshot: true,
     });
     expect(result.error).toBeNull();

@@ -4,8 +4,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
-const script = new URL("./deploy-account.sh", import.meta.url).pathname;
+const script = fileURLToPath(new URL("./deploy-account.sh", import.meta.url));
 const image = `registry.example/control-plane@sha256:${"a".repeat(64)}`;
 
 // A real git history and a fake kubectl that records what the deploy did.

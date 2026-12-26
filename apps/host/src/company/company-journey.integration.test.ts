@@ -271,9 +271,10 @@ const waitMs = 60_000;
     const old = account.baseUrl;
     account.baseUrl = next.baseUrl;
     apply(rules(["gpt-6.1-terra", "gpt-6-luna"]), "sk-company-second");
+    // It moves the moment that work ended, so this is looked at before.
+    expect(await companyAccounts()).toMatchObject([{ config: { baseUrl: old }, id: given.id }]);
     await writeFile(answers, "");
     expect(await ended(before.runId!)).toMatchObject({ status: "completed" });
-    expect(await companyAccounts()).toMatchObject([{ config: { baseUrl: old }, id: given.id }]);
     const onIt = { failure: null, harnessInstanceId: given.id, status: "completed" };
     expect(await say(other.threadId, "While it moves")).toMatchObject(onIt);
     await eventually(async () =>

@@ -443,6 +443,7 @@ final class PersonActivityLogTests: XCTestCase {
     try AtomicFile.makePrivateDirectory(directory)
     defer { try? FileManager.default.removeItem(at: directory) }
     let paths = BrokerPaths(root: directory)
+    try AtomicFile.makePrivateDirectory(paths.vault)
     let agentBytes = Data("existing agent history\n".utf8)
     try agentBytes.write(to: paths.activity)
     let log = PersonActivityLog(url: paths.personActivity, capacity: 2)

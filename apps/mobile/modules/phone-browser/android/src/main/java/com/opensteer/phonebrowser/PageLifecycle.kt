@@ -73,7 +73,10 @@ internal data class PendingFence(
   val fullSuspend: Boolean,
   val reason: String,
   val cancelPersonChooser: Boolean = BrowserFenceDisposition.cancelsPersonChooser(reason),
-)
+) {
+  // Cleanup accumulates across fences, but the newest owner decides whether to resume.
+  fun resume(foreground: Boolean) = foreground && !BrowserFenceDisposition.requiresFullSuspend(reason)
+}
 
 internal class PendingFenceTracker {
   private var nextSequence = 0
@@ -90,10 +93,12 @@ internal class PendingFenceTracker {
     cancelPersonChooser: Boolean = BrowserFenceDisposition.cancelsPersonChooser(reason),
   ): PendingFence {
     nextSequence += 1
-    latestEpoch = maxOf(latestEpoch, epoch)
+    if (epoch >= latestEpoch) {
+      latestEpoch = epoch
+      latestReason = reason
+    }
     if (fullSuspend) pendingFullSuspend = true
     if (cancelPersonChooser) pendingCancelPersonChooser = true
-    latestReason = reason
     return PendingFence(nextSequence, latestEpoch, pendingFullSuspend, latestReason, pendingCancelPersonChooser)
   }
 

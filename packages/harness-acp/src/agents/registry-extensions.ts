@@ -2,14 +2,9 @@
 // Select these only by registry identity. Local aliases are arbitrary names.
 import { isRecord } from "@opensteer/shared/isRecord";
 import { normalizeAcpUpdate } from "../adapter.js";
-import { parseElicitationForm } from "../elicitation-form.js";
+import { parseElicitationForm, type ElicitationForm } from "@opensteer/harness";
 import type { RequestFormField } from "@opensteer/core";
-import type {
-  AcpElicitationForm,
-  AcpElicitationRequest,
-  AcpNormalizedUpdate,
-  AcpToolCall,
-} from "../types.js";
+import type { AcpElicitationRequest, AcpNormalizedUpdate, AcpToolCall } from "../types.js";
 
 /** Client capability metadata enabling Devin subagent and message-grouping hooks. */
 export const devinClientMetadata = {
@@ -59,7 +54,7 @@ export function devinTasks(call: AcpToolCall): AcpNormalizedUpdate[] {
 }
 
 /** Droid requires the literal "other" selection as well as its free-text companion. */
-export function droidForm(request: AcpElicitationRequest): AcpElicitationForm | undefined {
+export function droidForm(request: AcpElicitationRequest): ElicitationForm | undefined {
   const schema = request.requestedSchema;
   if (
     request.mode !== "form" ||

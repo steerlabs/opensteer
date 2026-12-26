@@ -878,16 +878,15 @@ describe("ACP adapter runtime hardening", () => {
 
   it("passes client terminal/create launches through the current context wrapProcessLaunch", async () => {
     const dir = await makeTempDir("acp-terminal-wrap-");
-    const wrappedCalls: Array<{ readonly args: readonly string[]; readonly executable: string }> =
-      [];
+    const wrappedCalls: Array<[string, string | undefined]> = [];
     const spawnedCalls: Array<{
       readonly args: readonly string[];
       readonly environment: Readonly<Record<string, string>>;
       readonly executable: string;
     }> = [];
     const ctx = makeSessionContext(dir, {
-      wrapProcessLaunch: (launch) => {
-        wrappedCalls.push({ args: launch.args, executable: launch.executable });
+      wrapProcessLaunch: (launch, role) => {
+        wrappedCalls.push([launch.executable, role]);
         return {
           ...launch,
           args: ["--wrapped", launch.executable, ...launch.args],
@@ -988,7 +987,10 @@ describe("ACP adapter runtime hardening", () => {
       sessionId: "s-term",
     });
     expect(created.terminalId).toMatch(/^opensteer-term-/u);
-    expect(wrappedCalls.some((call) => call.executable === "echo")).toBe(true);
+    expect(wrappedCalls).toEqual([
+      ["/fake/acp-agent", undefined],
+      ["echo", "command"],
+    ]);
     expect(spawnedCalls).toEqual([
       expect.objectContaining({
         args: ["--wrapped", "echo", "hello"],

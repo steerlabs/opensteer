@@ -40,6 +40,11 @@ export interface AccountOpensteerExclusions {
   readonly excludingPersonalChallengeId?: PersonalHostAccountLinkChallengeId;
   /** The Deployment being admitted: its own row, reservation and Cloud Computer. */
   readonly excludingDeploymentId?: DeploymentId | string;
+  /**
+   * Old entries an operator named for this one give, each checked and locked by the caller
+   * (`oldEntriesBeside`). Never a guess: nothing here tells an old trial from a self-hosted Home.
+   */
+  readonly besideDeploymentIds?: readonly DeploymentId[];
   /** The Account's own Cloud Computer, and every checkout that renews it. */
   readonly excludingCloudComputerId?: CloudComputerId;
   /** The checkout being replayed. */
@@ -80,6 +85,8 @@ export async function accountOpensteerSlots(
     .select((expression) => expression.fn.countAll().as("count"))
     .where("ownerAccountId", "=", accountId);
   if (deploymentId) owned = owned.where("id", "!=", deploymentId);
+  if (options.besideDeploymentIds?.length)
+    owned = owned.where("id", "not in", options.besideDeploymentIds);
   let reservations = transaction
     .selectFrom("personalHostAccountLinkChallenges")
     .select((expression) => expression.fn.countAll().as("count"))

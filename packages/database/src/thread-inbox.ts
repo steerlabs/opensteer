@@ -47,12 +47,6 @@ import {
 } from "./resource-access.js";
 import { runContextLineageForRow } from "./run-personal-context.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
-import { MANAGED_MEMORY_WAKE_SKIPPED } from "@opensteer/triggers";
-import {
-  isMemoryPassWake,
-  memoryPassWakeContext,
-  startMemoryPassInTransaction,
-} from "./memory-pass-store.js";
 import {
   AgentStopped,
   assertLineageCompatibleReuse,
@@ -66,7 +60,11 @@ import {
   sendEligible,
 } from "./resource-access.js";
 import { recordPersonWaited } from "./run-visibility.js";
-import { isBatchedExecuteSteerPayload, sqlPayloadFlag } from "./steer-delivery.js";
+import {
+  isBatchedExecuteSteerPayload,
+  sqlIsBatchedExecuteSteer,
+  sqlPayloadFlag,
+} from "./steer-delivery.js";
 import {
   taskQuestionCause,
   taskQuestionNoticeSource,
@@ -88,6 +86,7 @@ import { ChannelConversationIdSchema, type PrincipalId } from "@opensteer/channe
 import {
   ArtifactContentPartSchema,
   deriveThreadStatus,
+  harnessUsageLimitFailureCode,
   placeInputFailure,
   ContentPartSchema,
   MessageContentSchema,
@@ -101,6 +100,7 @@ import {
   ReplyTargetSchema,
   ThreadAccessModeSchema,
   ThreadInputPolicySchema,
+  type ThreadInputPolicy,
   requestOptionDeclines,
   backgroundEndedCause,
   backgroundWakeCause,
@@ -123,6 +123,7 @@ import {
   type CausalChainId,
   type ContentPart,
   type MessageAuthor,
+  type MessageExecution,
   type MessageId,
   type MessageKind,
   type HarnessInstanceId,
@@ -257,6 +258,31 @@ function canManageQueuedInput(
  */
 
 type WaitingInputView = PersonalInputQueue["items"][number];
+
+export function fitWaitingInput(view: WaitingInputView, count: number, forAgent: boolean) {
+  const attachments = view.message.attachments ?? [];
+  // Keep the 900-byte preview and let file metadata use spare space in the
+  // same queue budget. At the maximum queue length every row still gets 900.
+  const previewBytes = 900;
+  const budget =
+    attachments.length && !forAgent
+      ? Math.min(
+          previewBytes + Buffer.byteLength(JSON.stringify(attachments)),
+          Math.floor((previewBytes * threadInputMaxPendingEntries) / count),
+        )
+      : previewBytes;
+  while (!forAgent && view.message.preview && Buffer.byteLength(JSON.stringify(view)) > budget) {
+    view.message.preview = utf8Prefix(
+      view.message.preview,
+      Math.floor(Buffer.byteLength(view.message.preview) / 2),
+    );
+    view.message.truncated = true;
+  }
+  while (attachments.length && Buffer.byteLength(JSON.stringify(view)) > budget) {
+    attachments.pop();
+    view.message.truncated = true;
+  }
+}
 
 export async function readThreadInputQueue(
   transaction: Transaction<DatabaseSchema>,
@@ -445,21 +471,7 @@ export async function readThreadInputQueue(
         canSteerInput(transaction, active, thread, row, pick),
       ),
     };
-    while (
-      !request.authority &&
-      view.message.preview &&
-      Buffer.byteLength(JSON.stringify(view)) > 900
-    ) {
-      view.message.preview = utf8Prefix(
-        view.message.preview,
-        Math.floor(Buffer.byteLength(view.message.preview) / 2),
-      );
-      view.message.truncated = true;
-    }
-    while (attachments.length && Buffer.byteLength(JSON.stringify(view)) > 900) {
-      attachments.pop();
-      view.message.truncated = true;
-    }
+    fitWaitingInput(view, rows.length, Boolean(request.authority));
     items.push(view);
   }
   return {
@@ -790,19 +802,29 @@ function waitsForBackground(run: RunRow, choice: ThreadRow) {
   return run.phase === "background" && changesEngine(run, choice);
 }
 
-export async function nextExecution(tx: Kysely<DatabaseSchema>, thread: ThreadRow) {
-  const picks = await tx
-    .selectFrom("threadWorkInputs")
-    .select("execution")
-    // Whose pick it is matters only between a company's accounts and the person's own.
-    .$if(companyOf(tx).current !== null, (query) => query.select("authoritySource"))
-    .where("threadId", "=", thread.id)
-    .where("state", "=", "pending")
-    .where("execution", "is not", null)
-    .orderBy("queueRank", "asc")
-    .execute();
+/** The choices waiting in a task's queue, first to last; null when there are none. */
+export const queuedExecutions = (database: Kysely<DatabaseSchema>) => {
+  // Whose pick it is matters only between a company's accounts and the person's own.
+  const pick = companyOf(database).current
+    ? sql`jsonb_build_object('execution', execution, 'authoritySource', authority_source)`
+    : sql`execution`;
+  return sql<readonly (MessageExecution | QueuedPick)[] | null>`(
+  select jsonb_agg(${pick} order by queue_rank) from thread_work_inputs
+  where thread_id = threads.id and state = 'pending' and execution is not null)`;
+};
+
+/** What the task runs on once its queued choices take effect; null when that changes nothing. */
+export async function nextExecution(
+  tx: Kysely<DatabaseSchema>,
+  thread: ThreadRow,
+  queued: readonly (MessageExecution | QueuedPick)[] | null,
+) {
   let choice = thread;
-  for (const input of picks) choice = inputChoice(choice, await inputPick(tx, choice, input));
+  for (const pick of queued ?? [])
+    choice = inputChoice(
+      choice,
+      await inputPick(tx, choice, "execution" in pick ? pick : { execution: pick }),
+    );
   return choice.harnessInstanceId === thread.harnessInstanceId &&
     sameModelSelection(choice.modelSelection, thread.modelSelection) &&
     choice.accessMode === thread.accessMode
@@ -813,6 +835,8 @@ export async function nextExecution(tx: Kysely<DatabaseSchema>, thread: ThreadRo
         accessMode: choice.accessMode,
       };
 }
+type QueuedPick = Pick<Selectable<ThreadInputTable>, "execution"> &
+  Partial<Pick<Selectable<ThreadInputTable>, "authoritySource">>;
 /**
  * What a waiting message chooses for its chat as the chat is now. The person's pick always counts.
  * An account an agent named counts only while it has the owner of the chat's: the person may have
@@ -821,12 +845,8 @@ export async function nextExecution(tx: Kysely<DatabaseSchema>, thread: ThreadRo
  */
 async function inputPick(
   tx: Kysely<DatabaseSchema>,
-  chat: Pick<ThreadRow, "harnessInstanceId">,
-  {
-    execution,
-    authoritySource,
-  }: Pick<Selectable<ThreadInputTable>, "execution"> &
-    Partial<Pick<Selectable<ThreadInputTable>, "authoritySource">>,
+  chat: Pick<TaskChoice, "harnessInstanceId">,
+  { execution, authoritySource }: QueuedPick,
 ) {
   if (!execution || authoritySource?.kind === "user-session") return execution;
   const refused = await accountOwnerRefusal(
@@ -836,7 +856,17 @@ async function inputPick(
   );
   return refused ? null : execution;
 }
-function inputChoice(thread: ThreadRow, execution: EnqueueThreadInputRequest["execution"] | null) {
+type TaskChoice = Pick<ThreadRow, "accessMode" | "harnessInstanceId" | "modelSelection">;
+/** What handing a task's waiting messages to its Run reads of the task. */
+type InputDeliveryThread = TaskChoice &
+  Pick<
+    ThreadRow,
+    "environmentId" | "id" | "inputQueuePaused" | "originConnectionId" | "purpose" | "status"
+  >;
+function inputChoice<Thread extends TaskChoice>(
+  thread: Thread,
+  execution: EnqueueThreadInputRequest["execution"] | null,
+): Thread {
   return execution
     ? {
         ...thread,
@@ -858,7 +888,7 @@ function runFollowsTaskChoice(
     | "status"
     | "voiceSessionId"
   >,
-  thread: Pick<ThreadRow, "accessMode" | "harnessInstanceId" | "modelSelection">,
+  thread: TaskChoice,
 ): boolean {
   if (run.maintenance) return false;
   if (run.voiceSessionId) return true;
@@ -1010,7 +1040,7 @@ function conversationFollowUps(
 async function claimFollowUps(
   transaction: Transaction<DatabaseSchema>,
   run: RunRow,
-  thread: ThreadRow,
+  thread: InputDeliveryThread,
   input: {
     readonly handOff?: (row: Selectable<ThreadInputTable>) => Promise<CommandRow["id"]>;
     readonly holds?: (content: readonly ContentPart[]) => boolean;
@@ -1181,7 +1211,7 @@ export async function deliverConversationInputsInTransaction(
   transaction: Transaction<DatabaseSchema>,
   runId: RunId,
   assignmentDelivery: boolean | "result" = false,
-  preloaded?: { readonly run?: RunRow; readonly thread?: ThreadRow },
+  preloaded?: { readonly run?: RunRow; readonly thread?: InputDeliveryThread },
 ): Promise<{
   readonly revokedGrants: readonly RevokedRunGrant[];
 }> {
@@ -2081,7 +2111,64 @@ export async function claimRunInputBatch(
       code: "conflict",
       message: "The task queue is paused",
     });
-  if (run.reportContext !== null) return;
+  if (run.reportContext !== null) {
+    // Claimed before and not sent. It keeps that claim unless its task went to another account.
+    const left =
+      !run.maintenance &&
+      (await transaction
+        .selectFrom("providerSessions")
+        .select("id")
+        .where("id", "=", run.providerSessionId)
+        .where("harnessInstanceId", "!=", thread.harnessInstanceId)
+        .where(({ exists, not, selectFrom }) =>
+          not(exists(selectFrom("runAttempts").select("id").where("runId", "=", runId))),
+        )
+        .executeTakeFirst());
+    if (!left) return;
+    // What was parked to reach the first account's engine later waits as an ordinary message again.
+    const parked = await transaction
+      .updateTable("commands")
+      .set({
+        lastError: jsonValue({ message: "The task went to another AI account" }),
+        status: "failed",
+        updatedAt: new Date(),
+      })
+      .where("runId", "=", run.id)
+      .where("status", "=", "pending")
+      .where("type", "in", ["run.steer", "run.restart"])
+      .where((eb) => eb.not(sqlIsBatchedExecuteSteer("commands")))
+      .returning("id")
+      .execute();
+    // An account picked with the message was the task's choice then, and is no longer.
+    const returned = await transaction
+      .updateTable("threadInputs")
+      .set({
+        execution: null,
+        policy: sql`case when policy = 'steer' then 'queue' else policy end`,
+        runId: null,
+        state: "pending",
+        steerCommandId: null,
+        updatedAt: new Date(),
+      })
+      .where("runId", "=", run.id)
+      .where("state", "=", "claimed")
+      .where((eb) =>
+        eb.or([
+          eb("steerCommandId", "is", null),
+          ...parked.map(({ id }) => eb("steerCommandId", "=", id)),
+        ]),
+      )
+      .returning("messageId")
+      .execute();
+    for (const { messageId } of returned) {
+      await transaction
+        .updateTable("messages")
+        .set({ runId: null })
+        .where("id", "=", messageId)
+        .execute();
+      await refreshInputQueue(transaction, run.threadId, messageId);
+    }
+  }
   const seed = await transaction
     .selectFrom("threadWorkInputs")
     .innerJoin("messages", "messages.id", "threadWorkInputs.messageId")
@@ -2181,11 +2268,7 @@ export async function claimRunInputBatch(
   if (!run.personWaited) await recordPersonWaited(transaction, runId);
   let initialContext: RunInitialContext | null = null;
   let executionChange = choice.executionChange;
-  if (
-    !seed.freshContext &&
-    run.providerSessionId &&
-    !(await isMemoryPassWake(transaction, run.threadId, seed.authoritySource))
-  ) {
+  if (!seed.freshContext && run.providerSessionId) {
     const priorAccepted = await transaction
       .selectFrom("runs")
       .select(["modelSelection", "harnessInstanceId"])
@@ -2599,7 +2682,6 @@ async function lockThreadInputPreconditions(
     readonly threadId: ThreadId;
     readonly policy: EnqueueThreadInputRequest["policy"];
     readonly execution?: EnqueueThreadInputRequest["execution"];
-    readonly memoryPass?: { readonly harnessInstanceId: HarnessInstanceId };
     readonly expectedHarnessRevision?: number;
   },
 ): Promise<{
@@ -2613,18 +2695,17 @@ async function lockThreadInputPreconditions(
   readonly thread: ThreadRow;
 }> {
   await requirePersonalOwner(transaction, input.requestedBy);
-  const needsPreLockHarnessId =
-    input.expectedHarnessRevision !== undefined && !input.memoryPass?.harnessInstanceId;
-  const observed = needsPreLockHarnessId
-    ? await transaction
-        .selectFrom("threads")
-        .select("harnessInstanceId")
-        .where("id", "=", input.threadId)
-        .where("removedAt", "is", null)
-        .executeTakeFirstOrThrow(
-          () => new OpensteerError({ code: "not_found", message: "Task not found" }),
-        )
-    : undefined;
+  const observed =
+    input.expectedHarnessRevision !== undefined
+      ? await transaction
+          .selectFrom("threads")
+          .select("harnessInstanceId")
+          .where("id", "=", input.threadId)
+          .where("removedAt", "is", null)
+          .executeTakeFirstOrThrow(
+            () => new OpensteerError({ code: "not_found", message: "Task not found" }),
+          )
+      : undefined;
   const active = await transaction
     .selectFrom("runs")
     .select("id")
@@ -2669,7 +2750,6 @@ async function lockThreadInputPreconditions(
       .executeTakeFirst();
   const harnessId =
     input.execution?.harnessInstanceId ??
-    input.memoryPass?.harnessInstanceId ??
     (input.expectedHarnessRevision === undefined ? undefined : observed?.harnessInstanceId);
   const harness = harnessId
     ? await transaction
@@ -2752,19 +2832,7 @@ async function lockThreadInputPreconditions(
       input.policy === "auto" ? "queue" : input.policy,
       thread.id,
     ));
-  if (
-    thread.doneAt &&
-    input.policy !== "report" &&
-    input.source.kind !== "human" &&
-    !reopensDone &&
-    !(
-      input.source.kind === "trigger" &&
-      (await isMemoryPassWake(transaction, thread.id, {
-        kind: "trigger-occurrence",
-        occurrenceId: input.source.occurrenceId,
-      }))
-    )
-  )
+  if (thread.doneAt && input.policy !== "report" && input.source.kind !== "human" && !reopensDone)
     throw new OpensteerError({ code: "conflict", message: "This task is Done. Reopen it first." });
   const executionValid =
     input.policy === "report" || (thread.status !== "archived" && executionAdmitted === true);
@@ -2804,8 +2872,11 @@ interface ResolvedThreadInputFacts {
   readonly causalChainId: CausalChainId | null;
   readonly kind: MessageKind;
   readonly replyTarget: ReplyTarget | null;
-  /** A managed memory pass's own wake, admitted onto its idle worker. */
-  readonly memoryPass?: true;
+}
+
+/** The task holds all the undelivered inputs it may. Its next Run makes room, so a sender waits. */
+export function isTaskInboxFull(error: unknown): boolean {
+  return error instanceof OpensteerError && error.code === "resource_exhausted";
 }
 
 export async function assertThreadInputCapacity(
@@ -3151,7 +3222,20 @@ export async function enqueueThreadInputInTransaction(
   const { executionValid, prelockedActiveRunId } = preconditions;
   let thread = preconditions.thread;
   let execution = request.execution;
-  const ahead = automatic || execution ? await nextExecution(transaction, thread) : null;
+  const ahead =
+    automatic || execution
+      ? await nextExecution(
+          transaction,
+          thread,
+          (
+            await transaction
+              .selectFrom("threads")
+              .select(queuedExecutions(transaction).as("queued"))
+              .where("id", "=", thread.id)
+              .executeTakeFirstOrThrow()
+          ).queued,
+        )
+      : null;
   if (execution && executionValid) {
     // An agent hears it now. Whose the chat is counts as the message starts (`inputPick`).
     if (request.source.kind !== "human")
@@ -3255,6 +3339,7 @@ export async function enqueueThreadInputInTransaction(
   }
   const facts = await resolveThreadInputFacts(transaction, {
     messageId,
+    policy,
     requestedBy: request.requestedBy,
     source: request.source,
     targetThread: thread,
@@ -3268,6 +3353,34 @@ export async function enqueueThreadInputInTransaction(
   });
   // The connection a Run started from this input works for: the task's own, else the input's.
   const executionConnectionId = thread.originConnectionId ?? inputConnectionId;
+  // A new request for work can outlive the limit. Leave earlier messages
+  // held until then, even across restarts. Replays already returned above.
+  const wakeAfterLimit =
+    thread.inputQueuePaused &&
+    thread.inputQueuePausedBy === null &&
+    !prelockedActiveRunId &&
+    thread.status === "failed" &&
+    thread.failureCode === harnessUsageLimitFailureCode &&
+    !thread.doneAt &&
+    !thread.unconfirmedStopRunId &&
+    thread.pendingRequestCount === 0 &&
+    thread.limitRecovery === null &&
+    (!thread.usageLimitResetAt || thread.usageLimitResetAt <= executionDate(transaction)) &&
+    policy === "queue" &&
+    executionValid &&
+    (request.source.kind === "agent" ||
+      request.source.kind === "connection" ||
+      request.source.kind === "trigger" ||
+      request.source.kind === "watch");
+  const waiting =
+    request.source.kind === "trigger" && policy === "queue"
+      ? await sameScheduledWake(transaction, {
+          content,
+          occurrenceId: request.source.occurrenceId,
+          threadId: thread.id,
+        })
+      : undefined;
+  if (waiting && !wakeAfterLimit) return replayThreadInput(transaction, waiting);
 
   if (request.source.kind === "human" && policy !== "report" && prelockedActiveRunId) {
     const prior = await transaction
@@ -3337,10 +3450,11 @@ export async function enqueueThreadInputInTransaction(
   // writing again is the go-ahead. What was held goes first, then this message, as if
   // they had pressed Resume and sent it.
   if (
-    thread.inputQueuePaused &&
-    request.source.kind === "human" &&
-    policy !== "report" &&
-    executionValid
+    wakeAfterLimit ||
+    (thread.inputQueuePaused &&
+      request.source.kind === "human" &&
+      policy !== "report" &&
+      executionValid)
   ) {
     await transaction
       .updateTable("threads")
@@ -3349,27 +3463,12 @@ export async function enqueueThreadInputInTransaction(
       .execute();
     thread = { ...thread, inputQueuePaused: false, inputQueuePausedBy: null };
     await publishRunQueue(transaction, thread.id);
-  }
-  if (facts.memoryPass) {
-    if (policy !== "queue" || !request.memoryPass)
-      throw new OpensteerError({
-        code: "conflict",
-        message: MANAGED_MEMORY_WAKE_SKIPPED,
-      });
-    // After the fingerprint and receipt replay, so a retry replays what this wake froze.
-    content = [
-      ...content,
-      {
-        type: "text",
-        text: await memoryPassWakeContext(
-          transaction,
-          thread,
-          request.source.kind === "trigger" ? request.source.occurrenceId : undefined,
-        ),
-      },
-    ];
-    const started = await startMemoryPassInTransaction(transaction, thread, request.memoryPass);
-    thread = started.worker;
+    if (waiting) {
+      // A fresh tick with the same words needs no second message.
+      await refreshInputQueue(transaction, thread.id);
+      await ensureQueuedRun(transaction, thread);
+      return { ...(await replayThreadInput(transaction, waiting)), inputQueuePaused: false };
+    }
   }
   // A message waits rather than act in a reply that may do more than its sender.
   const mayAct = (run: Pick<RunRow, "accessMode">) =>
@@ -3819,6 +3918,7 @@ export async function enqueueThreadInputInTransaction(
       : result;
   };
   if (steerCommand && steerRun && steerSpec) {
+    await recordPersonWaited(transaction, steerRun.id);
     const revokedGrants = steerSpec.supersede
       ? await supersedeForRestart(transaction, steerRun.id)
       : [];
@@ -3910,6 +4010,7 @@ export async function enqueueThreadInputInTransaction(
           ? "cancelled"
           : "pending",
     input: finalInput,
+    inputQueuePaused: thread.inputQueuePaused,
     message,
     revokedGrants: handed.revokedGrants,
     run: queued?.run?.seedInputId === messageId ? runFromRow(queued.run) : null,
@@ -3964,6 +4065,7 @@ async function resolveThreadInputFacts(
   transaction: Transaction<DatabaseSchema>,
   input: {
     readonly messageId: MessageId;
+    readonly policy: ThreadInputPolicy;
     readonly requestedBy: UserId;
     readonly source: ThreadInputSource;
     readonly targetThread: ThreadRow;
@@ -4164,9 +4266,6 @@ async function resolveThreadInputFacts(
         "triggers.createdBy",
         "triggers.id as triggerId",
         "triggers.name",
-        "triggers.systemRole",
-        "triggers.anchorThreadId",
-        "triggers.status as triggerStatus",
       ])
       .where("triggerOccurrences.id", "=", source.occurrenceId)
       .forNoKeyUpdate("triggerOccurrences")
@@ -4177,37 +4276,6 @@ async function resolveThreadInputFacts(
         code: "forbidden",
         message: "Automation source is invalid",
       });
-    }
-    if (origin.systemRole && origin.anchorThreadId === input.targetThread.id) {
-      const worker = input.targetThread;
-      const [busy, pending] = await Promise.all([
-        transaction
-          .selectFrom("runs")
-          .select("id")
-          .where("threadId", "=", worker.id)
-          .where("status", "in", nonTerminalRunStatuses)
-          .executeTakeFirst(),
-        transaction
-          .selectFrom("threadInputs")
-          .select("messageId")
-          .where("threadId", "=", worker.id)
-          .where("policy", "!=", "report")
-          .where("state", "in", ["pending", "claimed", "unknown"])
-          .executeTakeFirst(),
-      ]);
-      if (
-        origin.triggerStatus !== "active" ||
-        worker.doneAt ||
-        worker.inputQueuePaused ||
-        worker.status === "archived" ||
-        busy ||
-        pending
-      ) {
-        throw new OpensteerError({
-          code: "conflict",
-          message: MANAGED_MEMORY_WAKE_SKIPPED,
-        });
-      }
     }
     let causalChainId = origin.causalChainId;
     if (!causalChainId) {
@@ -4247,11 +4315,6 @@ async function resolveThreadInputFacts(
       causalChainId,
       kind: "input",
       replyTarget: null,
-      ...(origin.systemRole && origin.anchorThreadId === input.targetThread.id
-        ? {
-            memoryPass: true as const,
-          }
-        : {}),
     };
   }
   if (source.kind === "watch") {
@@ -4352,12 +4415,14 @@ async function resolveThreadInputFacts(
   });
   if (!source.sourceRunId) {
     // Work the Home starts on its own is only the first message of the owner's own top-level task.
+    // A report starts none, and goes to any of their tasks.
     const target = input.targetThread;
     if (
       target.createdBy !== input.requestedBy ||
-      target.parentThreadId !== null ||
-      target.originConnectionId !== null ||
-      BigInt(target.nextMessageSequence) !== 0n
+      (input.policy !== "report" &&
+        (target.parentThreadId !== null ||
+          target.originConnectionId !== null ||
+          BigInt(target.nextMessageSequence) !== 0n))
     )
       throw new OpensteerError({ code: "forbidden", message: "Platform source is invalid" });
     return {
@@ -4871,6 +4936,8 @@ export async function ensureQueuedRun(
     ? options.maintenance.providerSessionId
     : (session?.id ?? null);
   const runId = createId("run");
+  // Whoever starts a chat, its first reply is its hello to the person.
+  let personWaited = seed.authorIsHuman || (thread.chat && Number(thread.nextRunOrdinal) === 0);
   const runRow = await transaction
     .insertInto("runs")
     .values({
@@ -4895,11 +4962,12 @@ export async function ensureQueuedRun(
       status: "queued",
       threadId: thread.id,
       seedInputId: seed.messageId,
-      personWaited: seed.authorIsHuman,
+      personWaited,
     })
     .returningAll()
     .executeTakeFirstOrThrow();
-  if (seed.messageKind === "continuation") await recordPersonWaited(transaction, runId);
+  if (!personWaited && seed.messageKind === "continuation")
+    personWaited = await recordPersonWaited(transaction, runId);
   const payload = {
     runId,
     threadId: thread.id,
@@ -4951,7 +5019,7 @@ export async function ensureQueuedRun(
         createdAt: runRow.createdAt,
         visible: true,
         isTurnStart: false,
-        view: { status: "queued" },
+        view: { status: "queued", personWaited },
       });
     }
   });
@@ -5044,6 +5112,38 @@ async function placeQueuedMessage(
     runId,
     move: moved,
   });
+}
+/**
+ * The wake a schedule already has waiting in the task, in the same words. However many of its times
+ * pass before the task can start, it wakes it once, as a computer that was offline runs it once.
+ */
+function sameScheduledWake(
+  transaction: Transaction<DatabaseSchema>,
+  wake: {
+    readonly content: readonly ContentPart[];
+    readonly occurrenceId: Extract<
+      EnqueueThreadInputRequest["source"],
+      { kind: "trigger" }
+    >["occurrenceId"];
+    readonly threadId: ThreadId;
+  },
+): Promise<Selectable<ThreadInputTable> | undefined> {
+  return transaction
+    .selectFrom("threadInputs")
+    .innerJoin("messages", "messages.id", "threadInputs.messageId")
+    .innerJoin("triggerOccurrences", (join) =>
+      join.on("triggerOccurrences.id", "=", wake.occurrenceId),
+    )
+    .selectAll("threadInputs")
+    .where("threadInputs.threadId", "=", wake.threadId)
+    .where("threadInputs.policy", "=", "queue")
+    .where("threadInputs.state", "=", "pending")
+    .where(sql<boolean>`trigger_occurrences.event->'source'->>'kind' = 'schedule'`)
+    .where(sql<boolean>`messages.author->>'triggerId' = trigger_occurrences.trigger_id`)
+    .where("messages.content", "=", jsonValue(wake.content))
+    .orderBy("threadInputs.queueRank")
+    .limit(1)
+    .executeTakeFirst();
 }
 async function replayThreadInput(
   transaction: Transaction<DatabaseSchema>,
@@ -5514,9 +5614,14 @@ async function deliverAssignmentReturnTransaction(
     }
   }
   // An explicit cancellation already answered the parent. A child stopped independently
-  // has a result Run and needs to tell the parent it will not finish.
+  // has a result Run and needs to tell the parent it will not finish. Stop holds an ordinary
+  // parent's queue; a chat's goes on, so there what the person stopped waits for its next turn
+  // instead of starting one.
   const policy =
-    parent.doneAt || (assignment.status === "cancelled" && !assignment.resultRunId)
+    parent.doneAt ||
+    (assignment.status === "cancelled" &&
+      (!assignment.resultRunId ||
+        (parent.chat && (await runStoppedByPerson(transaction, assignment.resultRunId)))))
       ? "report"
       : "queue";
   const member: AssignmentReturnMember = {
@@ -5967,8 +6072,7 @@ async function drainAssignmentReturnOutcome(
       .where("id", "=", assignmentId)
       .where("resultStatus", "=", "pending")
       .execute();
-    if (error instanceof OpensteerError && error.code === "resource_exhausted")
-      return { status: "waiting" };
+    if (isTaskInboxFull(error)) return { status: "waiting" };
     throw error;
   }
 }

@@ -21,6 +21,13 @@ import {
   portalSignOutPath,
 } from "./portal.js";
 
+/** Where the Opensteer runs now. It still has the name of its first computer, "Sam’s Mac mini". */
+const studio: AccountDeploymentDirectoryEntry["mainComputer"] = {
+  kind: "mac",
+  name: "Studio",
+  lastSeenAt: "2026-08-21T12:00:00.000Z",
+};
+
 describe("public portal routes", () => {
   it("guards routes, renders safe links, and validates fragments against DeploymentId", async () => {
     const router = createPortalRouter({
@@ -184,6 +191,8 @@ const grant = `${"a".repeat(32)}.${"b".repeat(32)}.${"c".repeat(32)}`;
 async function signedInPortal(input: {
   readonly deployments: readonly AccountDeploymentDirectoryEntry[];
   readonly computers?: readonly CloudComputerView[] | Error;
+  /** The Account has Cloud Computers and sells none, as while an operator only gives them. */
+  readonly salesClosed?: boolean;
   readonly signedIn?: boolean;
   readonly routeOwner?: (origin: string) => Promise<ControlPlaneAccountId | null>;
 }) {
@@ -203,12 +212,11 @@ async function signedInPortal(input: {
               if (computers instanceof Error) throw computers;
               return computers;
             },
-            offerFor: async () => ({
-              amountMinor: 2000,
-              currency: "usd",
-              interval: "month",
-              name: "Cloud",
-            }),
+            offerFor: async () =>
+              input.salesClosed
+                ? null
+                : { amountMinor: 2000, currency: "usd", interval: "month", name: "Cloud" },
+            salesClosed: input.salesClosed === true,
             plan: { amountMinor: 2000, currency: "usd", interval: "month", name: "Cloud" },
           } as never,
         }
@@ -302,16 +310,81 @@ describe("where the website takes a signed-in person", () => {
 
   it("says why it can't open, minting nothing", async () => {
     const { app, headers, issueSessionGrant } = await signedInPortal({
-      deployments: [directoryDeployment(personalDeployment("offline"))],
+      deployments: [directoryDeployment(personalDeployment("offline"), studio)],
     });
     const response = await app.inject({ headers, url: "/" });
     expect(response.statusCode).toBe(200);
-    expect(response.body).toContain("Sam’s Mac mini is asleep");
+    expect(response.body).toContain("Studio is asleep");
+    expect(response.body).not.toContain("Sam’s Mac mini");
     expect(response.body).toContain('href="/account">Account</a>');
     expect(issueSessionGrant).not.toHaveBeenCalled();
     const state = await app.inject({ headers, url: "/state" });
     expect(state.json()).toEqual({ ready: false });
     await app.close();
+  });
+
+  it("suggests a Cloud Computer beside a sleeping computer only to who can buy one", async () => {
+    const asleep = directoryDeployment(personalDeployment("offline"), studio);
+    for (const salesClosed of [false, true]) {
+      const { app, headers } = await signedInPortal({
+        computers: [],
+        deployments: [asleep],
+        salesClosed,
+      });
+      const pages = [
+        await app.inject({ headers, url: "/" }),
+        await app.inject({
+          headers: { ...headers, origin: "https://portal.test" },
+          method: "POST",
+          url: portalPersonalConnectPath(asleep.id),
+        }),
+      ];
+      for (const { body } of pages) {
+        expect(body).toContain("Studio is asleep");
+        expect(body.includes("See Cloud Computer")).toBe(!salesClosed);
+        expect(body.includes("/cloud-computer")).toBe(!salesClosed);
+      }
+      await app.close();
+    }
+  });
+
+  it("shows nobody a Cloud Computer while none is sold, but whoever has one still finds it", async () => {
+    const closed = { deployments: [], salesClosed: true } as const;
+    const without = await signedInPortal({ ...closed, computers: [] });
+    const where = await without.app.inject({ headers: without.headers, url: "/" });
+    expect(where.body).toContain("Where should your agents run?");
+    expect(where.body).not.toMatch(/cloud computer/iu);
+    // As at an Account without Cloud Computers.
+    const none = await signedInPortal({ deployments: [] });
+    const [page, before] = await Promise.all(
+      [without, none].map(({ app, headers }) => app.inject({ headers, url: "/cloud-computer" })),
+    );
+    expect(page!.statusCode).toBe(404);
+    expect(page!.body).toBe(before!.body);
+    await Promise.all([without.app.close(), none.app.close()]);
+
+    // Signed out, it can't tell who has one: it only asks who it is.
+    const signedOut = await signedInPortal({ ...closed, computers: [], signedIn: false });
+    const asked = await signedOut.app.inject({
+      headers: signedOut.headers,
+      url: "/cloud-computer",
+    });
+    expect(asked.statusCode).toBe(303);
+    expect(asked.headers.location).toBe("/auth/sign-in?return=%2Fcloud-computer");
+    await signedOut.app.close();
+
+    const stopped = {
+      id: "cc_1",
+      reasonCode: "cloud-computer-operator-suspended",
+      status: "suspended",
+    } as CloudComputerView;
+    const owner = await signedInPortal({ ...closed, computers: [stopped] });
+    const own = await owner.app.inject({ headers: owner.headers, url: "/cloud-computer" });
+    expect(own.statusCode).toBe(200);
+    expect(own.body).toContain("Cloud Computer");
+    const home = await owner.app.inject({ headers: owner.headers, url: "/" });
+    expect(home.body).toContain('href="/cloud-computer">Go to Cloud Computer</a>');
+    await owner.app.close();
   });
 
   it("asks an account with more than one which to open, minting nothing until it's chosen", async () => {
@@ -335,7 +408,7 @@ describe("where the website takes a signed-in person", () => {
   });
 
   it("says why it can't open when asked to open it again, in the words that fit what it runs on", async () => {
-    const asleep = directoryDeployment(personalDeployment("offline"));
+    const asleep = directoryDeployment(personalDeployment("offline"), studio);
     const cloud = directoryDeployment(personalDeployment("offline"));
     const { app, headers, issueSessionGrant } = await signedInPortal({
       computers: [
@@ -357,7 +430,7 @@ describe("where the website takes a signed-in person", () => {
 
     const computer = await openAgain(asleep.id);
     expect(computer.statusCode).toBe(200);
-    expect(computer.body).toContain("Sam’s Mac mini is asleep");
+    expect(computer.body).toContain("Studio is asleep");
     const cloudComputer = await openAgain(cloud.id);
     expect(cloudComputer.statusCode).toBe(200);
     expect(cloudComputer.body).toContain("Your Cloud Computer isn’t responding");
@@ -423,14 +496,15 @@ describe("the account page", () => {
   });
 
   it("says where the agents run and signs only this browser out", async () => {
-    const deployment = directoryDeployment(personalDeployment("ready"));
+    const deployment = directoryDeployment(personalDeployment("ready"), studio);
     const { app, headers, issueSessionGrant } = await signedInPortal({
       deployments: [deployment],
     });
     const response = await app.inject({ headers, url: "/account" });
     expect(response.statusCode).toBe(200);
     expect(response.body).toContain("Signed in with Google");
-    expect(response.body).toContain("Sam’s Mac mini");
+    expect(response.body).toContain("Studio");
+    expect(response.body).not.toContain("Sam’s Mac mini");
     expect(response.body).toContain(`action="${portalPersonalConnectPath(deployment.id)}"`);
     expect(response.body).toContain("Sign out of this browser");
     expect(response.body).toContain('href="/account/delete"');

@@ -33,7 +33,7 @@ type DelegationCall = ToolCall<"opensteer_task_delegate"> & {
   };
 };
 import { accessUnavailable } from "../../access/access-ask.js";
-import { threadWaitMaxMs, type AccessAskOf } from "@opensteer/agent-tools/tools";
+import { threadWaitMaxMs, waitTimedOutText, type AccessAskOf } from "@opensteer/agent-tools/tools";
 import {
   readAgentThreadRecent,
   readAgentThreadActivity,
@@ -79,7 +79,7 @@ import {
   withDatabaseTransaction,
 } from "@opensteer/database";
 import { assertThreadCaller } from "@opensteer/database";
-import type { RealtimeHub } from "@opensteer/orchestration";
+import { runAuthorityScope, type RealtimeHub } from "@opensteer/orchestration";
 import { AgentThreadStartSchema, type HostApiCommand } from "@opensteer/protocol";
 import type { CommandAuthority } from "../../commands/dispatch.js";
 import type { Command } from "@opensteer/protocol/command-table";
@@ -109,6 +109,7 @@ import {
   type UserId,
   type HarnessId,
   type Message,
+  type Run,
   type ThreadId,
   type Thread,
 } from "@opensteer/core";
@@ -118,7 +119,7 @@ import {
   type OpensteerStore,
   type RequestOriginInput,
 } from "@opensteer/database";
-import { MANAGED_MEMORY_WAKE_SKIPPED, TriggerScriptEventSchema } from "@opensteer/triggers";
+import { TriggerScriptEventSchema } from "@opensteer/triggers";
 import type { CommandService } from "@opensteer/orchestration";
 
 import type { BrowserService } from "../../browser/browser-service.js";
@@ -133,14 +134,12 @@ import { newTaskSelection } from "../../agents/new-task-selection.js";
 import { aiAccountDiscovery } from "../ai-accounts.js";
 
 import type { RunToolScope } from "../../agents/run-tool-tokens.js";
-import type { MemoryPassService } from "../../agents/memory-pass-service.js";
 import {
   callerLineage,
-  callerReader,
   callerThread,
   taskTargetId,
   type AgentCaller,
-  callerTaskList,
+  readsListedTasksOnly,
   connectionAuthorityForLineage,
 } from "../agent-caller.js";
 import type { ToolCall } from "./types.js";
@@ -173,11 +172,12 @@ const chooseExecutionNext = "See the current choices with opensteer_ai_account_l
 const computerUnavailable = () => hiddenTarget("That computer is not available", "not_found");
 
 function taskDetail(caller: AgentCaller, thread: Thread) {
-  const { folder, groupId, icon, color, listed, ...task } = thread;
+  const { chat, folder, groupId, icon, color, listed, ...task } = thread;
   const plugin = caller.kind === "connection" && caller.agentConnection?.principalKind === "plugin";
   return {
     ...task,
     ...(groupId ? { groupId } : {}),
+    ...(chat ? { chat } : {}),
     ...(plugin ? { folder, icon, color, listed } : {}),
     link: formatReferenceLink(thread.id, thread.title),
   };
@@ -328,7 +328,6 @@ export class ProductToolHandlers {
   readonly #store: AgentToolStore;
   readonly #onBrowserUsage: ((credits: readonly BrowserUsageCredit[]) => void) | undefined;
   readonly #placeContext: Pick<PlaceContextService, "assertDelegated"> | undefined;
-  readonly #memoryPasses: Pick<MemoryPassService, "admissionSelection"> | undefined;
 
   constructor(options: {
     readonly deploymentId: DeploymentId;
@@ -361,14 +360,12 @@ export class ProductToolHandlers {
     readonly isEnvironmentConnected: (environmentId: EnvironmentId) => boolean;
     /** Connected, or asleep and woken by the Home for the work it is given. */
     readonly takesWork: (environmentId: EnvironmentId) => boolean;
-    readonly memoryPasses?: Pick<MemoryPassService, "admissionSelection">;
     readonly store: OpensteerStore;
     readonly onBrowserUsage?: (credits: readonly BrowserUsageCredit[]) => void;
     readonly placeContext?: Pick<PlaceContextService, "assertDelegated">;
   }) {
     this.#deploymentId = options.deploymentId;
     this.#threads = options.threads;
-    this.#memoryPasses = options.memoryPasses;
     this.#realtime = options.realtime;
     this.#tabs = options.tabs;
     this.#supportsLoginFill = options.supportsLoginFill ?? (() => false);
@@ -504,6 +501,7 @@ export class ProductToolHandlers {
       },
       requestedBy: caller.userId,
       requiredActor: "requester",
+      askedByAgent: true,
     });
     return questionResult(created.request, created.replayed, caller.kind === "program");
   }
@@ -540,7 +538,6 @@ export class ProductToolHandlers {
     const connectionAuthority = connectionAuthorityForLineage(caller);
     return this.#store.readAgentTaskWork(threadIds, {
       ownerId: caller.userId,
-      reader: callerReader(caller),
       ...lineageOption(caller),
       ...(connectionAuthority ? { connectionAuthority } : {}),
     });
@@ -552,11 +549,7 @@ export class ProductToolHandlers {
     const scope = callerListScope(caller);
     const parentThreadId = input.parentTaskId;
     if (parentThreadId) {
-      const parent = await this.#store.readTask(
-        callerReader(caller),
-        parentThreadId,
-        caller.userId,
-      );
+      const parent = await this.#store.readTask(parentThreadId, caller.userId);
       const lineageId = selectedLineageId(caller);
       // A foreign parent and an unknown one look the same to a selected grant.
       if (
@@ -566,8 +559,7 @@ export class ProductToolHandlers {
         throw hiddenTarget("Parent task is unavailable");
     }
     const connectionAuthority = connectionAuthorityForLineage(caller);
-    const list = callerTaskList(caller);
-    const plugin = list.listedOnly === true;
+    const plugin = readsListedTasksOnly(caller);
     const folder = input.folder ? normalizeThreadFolder(input.folder) : undefined;
     const page = await this.#store.agentThreadPageForOwner({
       ...(parentThreadId ? { parentThreadId } : {}),
@@ -587,9 +579,8 @@ export class ProductToolHandlers {
       ...(connectionAuthority ? { connectionAuthority } : {}),
       ...(caller.kind === "connection" && !plugin ? { omitPendingRequests: true } : {}),
       scope,
-      ...list,
       // Under a task it can read, a plugin lists what is nested there.
-      ...(parentThreadId ? { listedOnly: false } : {}),
+      listedOnly: plugin && !parentThreadId,
       scopeId: caller.kind === "connection" ? caller.key : callerThread(caller).id,
     });
     const work = page.threads.length
@@ -642,6 +633,22 @@ export class ProductToolHandlers {
     return response;
   }
 
+  /** A slow start alone does not prove a sign-in is missing. Never forward provider details. */
+  async #taskStartHint(thread: Thread, status: Run["status"] | undefined) {
+    if (status === "starting")
+      return "The AI engine is still starting. If this continues, ask the person to check its connection in Settings → AI. Do not resend the message.";
+    if (status !== "queued" || thread.inputQueuePaused) return undefined;
+    const catalog = await this.#store.getHarnessCatalog(
+      thread.environmentId,
+      thread.harnessInstanceId,
+    );
+    if (catalog?.status === "authentication-required")
+      return "Ask the person to sign in to this task's AI account in Settings → AI. The task starts automatically afterward.";
+    if (catalog?.status === "preparing")
+      return "The AI account is getting ready. The task starts automatically afterward.";
+    return undefined;
+  }
+
   async opensteer_task_read({
     caller,
     input,
@@ -653,12 +660,7 @@ export class ProductToolHandlers {
     if (input.subagentId) return this.#readSubagent(caller, input);
     const claims = { requestedBy: caller.userId };
     const threadId = taskTargetId(caller, input.taskId, "history");
-    const thread = await this.#store.readTask(
-      callerReader(caller),
-      threadId,
-      claims.requestedBy,
-      lineageOption(caller),
-    );
+    const thread = await this.#store.readTask(threadId, claims.requestedBy, lineageOption(caller));
     if (!thread) throw hiddenTarget("task is unavailable to this user");
 
     const connectionAuthority = connectionAuthorityForLineage(caller);
@@ -687,7 +689,11 @@ export class ProductToolHandlers {
       64 * 1024,
     );
     const work = await this.#readTaskWork(caller, [thread.id]);
+    const next = this.#isEnvironmentConnected(thread.environmentId)
+      ? await this.#taskStartHint(thread, recent.runs[0]?.status)
+      : undefined;
     const context = {
+      ...(next ? { next } : {}),
       thread: {
         ...taskDetail(caller, thread),
         work: work.get(thread.id) ?? idleTaskWork,
@@ -770,7 +776,6 @@ export class ProductToolHandlers {
     if (!node) throw missing();
     const connectionAuthority = connectionAuthorityForLineage(caller);
     const thread = await this.#store.readTask(
-      callerReader(caller),
       node.threadId,
       caller.userId,
       connectionAuthority ? { connectionAuthority } : undefined,
@@ -805,6 +810,7 @@ export class ProductToolHandlers {
           ? { messagesOnly: true }
           : {}),
       ...(input.cursor ? { before: input.cursor } : {}),
+      ...(input.aroundMessageId ? { aroundMessageId: input.aroundMessageId } : {}),
       ...(input.itemId ? { itemId: input.itemId } : {}),
     });
     if (!page)
@@ -866,13 +872,29 @@ export class ProductToolHandlers {
         },
       ];
     });
-    const items = boundedThreadItems(mapped.map(({ view }) => view));
+    let listed = mapped;
+    let items = boundedThreadItems(listed.map(({ view }) => view));
+    // The message asked about keeps its place: the newest items give way to it.
+    const { aroundMessageId } = input;
+    while (
+      aroundMessageId &&
+      listed.length &&
+      !items.some(({ itemId }) => itemId === aroundMessageId)
+    ) {
+      listed = listed.slice(1);
+      items = boundedThreadItems(listed.map(({ view }) => view));
+    }
+    if (aroundMessageId && !items.length)
+      throw new OpensteerError({
+        code: "not_found",
+        message: "Message is unavailable in this conversation",
+      });
     if (input.itemId && !items.length)
       throw hiddenTarget(
         nodeId ? "Item is unavailable in this subagent" : "Item is unavailable in this task",
       );
-    const trimmed = items.length < mapped.length;
-    const last = mapped[items.length - 1]?.item;
+    const trimmed = items.length < listed.length;
+    const last = listed[items.length - 1]?.item;
     return {
       ...(nodeId ? { node: page.node } : {}),
       items,
@@ -1044,7 +1066,7 @@ export class ProductToolHandlers {
     const requestId = operationId(caller, operationKey, "opensteer_task_update");
 
     const write = { ...input, action };
-    const target = await this.#store.readTask(callerReader(caller), threadId, caller.userId);
+    const target = await this.#store.readTask(threadId, caller.userId);
     if (!target) throw hiddenTarget("task is unavailable");
     assertMutableTarget(caller, target);
     const command = {
@@ -1103,16 +1125,13 @@ export class ProductToolHandlers {
     caller: AgentCaller,
     assignmentId: import("@opensteer/core").AssignmentId,
   ) {
-    const reader = callerReader(caller);
     const assignment = await this.#store.getAssignmentForOwner({
       assignmentId,
       ownerId: caller.userId,
-      reader,
     });
     if (assignment && selectedLineageId(caller)) {
       for (const id of [assignment.parentThreadId, assignment.workerThreadId]) {
-        if (!(await this.#store.readTask(reader, id, caller.userId, lineageOption(caller))))
-          return null;
+        if (!(await this.#store.readTask(id, caller.userId, lineageOption(caller)))) return null;
       }
     }
     return assignment;
@@ -1177,11 +1196,7 @@ export class ProductToolHandlers {
 
     const assignment = await this.#visibleAssignment(caller, input.delegationId!);
     if (!assignment) throw hiddenTarget("delegation is unavailable");
-    const target = await this.#store.readTask(
-      callerReader(caller),
-      assignment.workerThreadId,
-      caller.userId,
-    );
+    const target = await this.#store.readTask(assignment.workerThreadId, caller.userId);
     if (!target) throw hiddenTarget("task is unavailable");
     assertMutableTarget(caller, target);
     const cancelled = await this.#commands.cancelAssignment({
@@ -1208,7 +1223,6 @@ export class ProductToolHandlers {
     const assignment = await this.#store.getAssignmentForOwner({
       assignmentId: summary.id,
       ownerId: caller.userId,
-      reader: callerReader(caller),
       ...(connectionAuthority ? { connectionAuthority } : {}),
     });
     if (!assignment) throw hiddenTarget("delegation is unavailable");
@@ -1226,11 +1240,7 @@ export class ProductToolHandlers {
     const assignment = await this.#visibleAssignment(caller, input.delegationId);
     // One refusal for a missing delegation and one outside the caller's lineage.
     if (!assignment) throw hiddenTarget("Task is unavailable");
-    const worker = await this.#store.readTask(
-      callerReader(caller),
-      assignment.workerThreadId,
-      caller.userId,
-    );
+    const worker = await this.#store.readTask(assignment.workerThreadId, caller.userId);
     if (!worker) throw hiddenTarget("Task is unavailable");
 
     const connectionAuthority = connectionAuthorityForLineage(caller);
@@ -1341,7 +1351,14 @@ export class ProductToolHandlers {
       const { request, revision } = await readUntilSettled({
         signal,
         waitMs: input.waitMs,
-        subscribe: (wake) => this.#realtime.observeScopes(["requests", "authority"], wake),
+        subscribe: (wake) =>
+          this.#realtime.observeScopes(
+            [
+              "requests",
+              caller.kind === "run" ? runAuthorityScope(caller.claims.runId) : "authority",
+            ],
+            wake,
+          ),
         read: async () => {
           const current = await readCurrent();
           // An approved command can outlive its receipt write. Recover the
@@ -1421,21 +1438,14 @@ export class ProductToolHandlers {
     }
     const scope = callerListScope(caller);
     const connectionAuthority = connectionAuthorityForLineage(caller);
-    const reader = callerReader(caller);
     if (input.taskId) {
-      const target = await this.#store.readTask(
-        reader,
-        input.taskId,
-        caller.userId,
-        lineageOption(caller),
-      );
+      const target = await this.#store.readTask(input.taskId, caller.userId, lineageOption(caller));
       if (!target) throw hiddenTarget("Task is unavailable");
     }
     const page = await reachableRequestPage(
       (before, limit) =>
         this.#store.requests.agentPage({
           ownerId: caller.userId,
-          reader,
           scope,
           scopeId: caller.kind === "connection" ? caller.key : callerThread(caller).id,
           ...(connectionAuthority ? { connectionAuthority } : {}),
@@ -1566,7 +1576,7 @@ export class ProductToolHandlers {
     const currentThread = callerThread(caller);
     const claims = callerContext(caller);
     const existingThread = input.taskId
-      ? await this.#store.readTask(callerReader(caller), input.taskId, claims.requestedBy)
+      ? await this.#store.readTask(input.taskId, claims.requestedBy)
       : null;
     if (input.taskId && !existingThread) throw hiddenTarget("Target task is unavailable");
     if (existingThread) {
@@ -1770,7 +1780,6 @@ export class ProductToolHandlers {
       const connectionAuthority = connectionAuthorityForLineage(caller);
       const thread = await this.#store
         .readTask(
-          callerReader(caller),
           created.id,
           caller.userId,
           connectionAuthority ? { connectionAuthority } : undefined,
@@ -2064,72 +2073,50 @@ export class ProductToolHandlers {
     const destination = ThreadIdSchema.parse(input.taskId);
     if (destination === anchor?.id && caller.kind === "run")
       throw badRequest("An agent cannot message its own active task");
-    const thread = await this.#store.readTask(callerReader(caller), destination, caller.userId);
+    const thread = await this.#store.readTask(destination, caller.userId);
     if (!thread) throw hiddenTarget("task is unavailable to this user");
     if (caller.kind !== "connection" || input.delivery !== "queue")
       assertMutableTarget(caller, thread);
-    try {
-      const memoryPass =
-        caller.kind === "program" && caller.program.kind === "trigger"
-          ? await this.#memoryPasses?.admissionSelection(caller.program.occurrenceId, thread)
-          : undefined;
-      const sendKey = idempotencyKey(caller, requestId, "message");
-      const delivered = await this.#through(
-        caller,
-        {
-          type: "thread.sendMessage",
-          threadId: thread.id,
-          content: [{ type: "text", text: input.message }],
-          // A report is a quieter queue: the same widening, the same command.
-          delivery: input.delivery === "steer" ? "steer" : "queue",
-          ...(input.freshContext !== undefined ? { freshContext: input.freshContext } : {}),
-          idempotencyKey: sendKey,
-        },
-        (door) =>
-          this.#threads.sendInput(
-            caller,
-            {
-              content: [{ type: "text", text: input.message }],
-              idempotencyKey: sendKey,
-              policy: input.delivery,
-              ...(input.freshContext !== undefined ? { freshContext: input.freshContext } : {}),
-              requestedBy: caller.userId,
-              source: messageSource(caller, requestId),
-              threadId: thread.id,
-              ...(memoryPass ? { memoryPass } : {}),
-            },
-            caller.kind === "connection"
-              ? undefined
-              : mutationAdmission(caller, "opensteer_task_send", input, requestId, [thread.id]),
-            door,
-          ),
-      );
-      return {
-        ...(delivered.disposition === "pending" ? { paused: thread.inputQueuePaused } : {}),
-        assignmentId: delivered.input.assignmentId,
-        link: formatReferenceLink(delivered.message.id, `Message · ${thread.title}`),
-        disposition: delivered.disposition,
-        messageId: delivered.message.id,
-        runId: delivered.run?.id ?? null,
-      };
-    } catch (error) {
-      // T13: A quiet/waiting memory pass wake returns a clean non-error skipped disposition.
-      if (
-        caller.kind === "program" &&
-        error instanceof OpensteerError &&
-        error.code === "conflict" &&
-        error.message === MANAGED_MEMORY_WAKE_SKIPPED
-      ) {
-        return {
-          assignmentId: null,
-          disposition: "skipped" as const,
-          messageId: null,
-          reason: MANAGED_MEMORY_WAKE_SKIPPED,
-          runId: null,
-        };
-      }
-      throw error;
-    }
+    const sendKey = idempotencyKey(caller, requestId, "message");
+    const delivered = await this.#through(
+      caller,
+      {
+        type: "thread.sendMessage",
+        threadId: thread.id,
+        content: [{ type: "text", text: input.message }],
+        // A report is a quieter queue: the same widening, the same command.
+        delivery: input.delivery === "steer" ? "steer" : "queue",
+        ...(input.freshContext !== undefined ? { freshContext: input.freshContext } : {}),
+        idempotencyKey: sendKey,
+      },
+      (door) =>
+        this.#threads.sendInput(
+          caller,
+          {
+            content: [{ type: "text", text: input.message }],
+            idempotencyKey: sendKey,
+            policy: input.delivery,
+            ...(input.freshContext !== undefined ? { freshContext: input.freshContext } : {}),
+            requestedBy: caller.userId,
+            source: messageSource(caller, requestId),
+            threadId: thread.id,
+          },
+          caller.kind === "connection"
+            ? undefined
+            : mutationAdmission(caller, "opensteer_task_send", input, requestId, [thread.id]),
+          door,
+        ),
+    );
+    return {
+      ...(delivered.disposition === "pending"
+        ? { paused: delivered.inputQueuePaused ?? thread.inputQueuePaused }
+        : {}),
+      assignmentId: delivered.input.assignmentId,
+      link: formatReferenceLink(delivered.message.id, `Message · ${thread.title}`),
+      disposition: delivered.disposition,
+      messageId: delivered.message.id,
+      runId: delivered.run?.id ?? null,
+    };
   }
   async #prepareConnectionDelegation(
     caller: Extract<AgentCaller, { kind: "connection" }>,
@@ -2367,6 +2354,7 @@ export class ProductToolHandlers {
       let runId: import("@opensteer/core").RunId | undefined;
       let afterSequence: import("@opensteer/core").Sequence | undefined;
       const anchorId = caller.kind === "connection" ? undefined : callerThread(caller).id;
+      const rights = caller.kind === "run" ? [runAuthorityScope(caller.claims.runId)] : [];
       // What was read last, if it told nothing; and whether anything but the watched task has
       // changed since: the caller's own task (its Run's end, the person's word), its access.
       let quiet:
@@ -2375,9 +2363,14 @@ export class ProductToolHandlers {
       const wait = new ThreadWaitService({
         subscribe: (wake) => {
           const unobserve = this.#realtime.observeScopes(
-            [`thread:${threadId}`, ...(anchorId ? [`thread:${anchorId}`] : [])],
+            [`thread:${threadId}`, ...(anchorId ? [`thread:${anchorId}`] : []), ...rights],
             (scopes) => {
-              if (scopes.has("deployment") || !anchorId || scopes.has(`thread:${anchorId}`))
+              if (
+                scopes.has("deployment") ||
+                rights.some((scope) => scopes.has(scope)) ||
+                !anchorId ||
+                scopes.has(`thread:${anchorId}`)
+              )
                 more = true;
               wake();
             },
@@ -2412,11 +2405,7 @@ export class ProductToolHandlers {
             more = false;
             quiet = undefined;
             await call.checkLive?.();
-            const thread = await this.#store.readTask(
-              callerReader(caller),
-              threadId,
-              caller.userId,
-            );
+            const thread = await this.#store.readTask(threadId, caller.userId);
             if (!thread) throw hiddenTarget("task is unavailable");
 
             await this.#assertWaitTarget(caller, threadId);
@@ -2438,7 +2427,6 @@ export class ProductToolHandlers {
               ? await this.#store.getAssignmentForOwner({
                   assignmentId: assignment.id,
                   ownerId: caller.userId,
-                  reader: callerReader(caller),
                 })
               : null;
             if (assignment && !task) throw hiddenTarget("delegation is unavailable");
@@ -2493,7 +2481,7 @@ export class ProductToolHandlers {
         },
       );
       await call.checkLive?.();
-      const target = await this.#store.readTask(callerReader(caller), threadId, caller.userId);
+      const target = await this.#store.readTask(threadId, caller.userId);
       if (!target) throw hiddenTarget("task is unavailable");
 
       await withDatabaseTransaction(this.#store.database, (tx) =>
@@ -2557,9 +2545,21 @@ export class ProductToolHandlers {
               }
             : result.status === "timed_out"
               ? {
-                  next: this.#isEnvironmentConnected(target.environmentId)
-                    ? "The wait timed out. It did not stop the work."
-                    : "The wait timed out. It did not stop the work. The computer was asleep. It was asked to wake and is not connected yet.",
+                  next: [
+                    waitTimedOutText,
+                    this.#isEnvironmentConnected(target.environmentId)
+                      ? await this.#taskStartHint(target, result.run?.status)
+                      : "The computer was asleep. It was asked to wake and is not connected yet.",
+                    ...(waitId && caller.kind === "run"
+                      ? [
+                          "With nothing else to do, end your reply: the result comes back to you by itself.",
+                        ]
+                      : []),
+                    // By name: after a delegation that waited, "again" could start the work twice.
+                    `To keep waiting, call ${input.delegationId ? "opensteer_delegation_wait" : "opensteer_task_wait"}.`,
+                  ]
+                    .filter(Boolean)
+                    .join(" "),
                 }
               : assignment && task
                 ? { next: "The delegated reply, when collected here, is in task.result." }
@@ -2619,11 +2619,7 @@ export class ProductToolHandlers {
     }
   }
   async #reachableThread(caller: AgentCaller, threadId?: Thread["id"]) {
-    const thread = await this.#store.readTask(
-      callerReader(caller),
-      taskTargetId(caller, threadId),
-      caller.userId,
-    );
+    const thread = await this.#store.readTask(taskTargetId(caller, threadId), caller.userId);
     if (!thread) throw hiddenTarget("task is unavailable");
 
     return thread;

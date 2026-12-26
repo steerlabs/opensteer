@@ -13,10 +13,9 @@ const requestSpacingMs = 100;
 const lastRequest = new WeakMap<HostClient, number>();
 const none: readonly string[] = [];
 
-const canSuggest = (snapshot: HostSnapshot) =>
-  snapshot.searchSuggestionsAvailable === true && snapshot.connection === "connected";
+const canSuggest = (snapshot: HostSnapshot) => snapshot.connection === "connected";
 
-/** Whether searches are suggested here now: the Home offers them and the person keeps them on. */
+/** Whether searches are suggested here now: the Home is reached and the person keeps them on. */
 export function useSuggestsSearches(client: HostClient): boolean {
   return useHostSelector(client, canSuggest) && client.browserPreferences.showSearchSuggestions;
 }

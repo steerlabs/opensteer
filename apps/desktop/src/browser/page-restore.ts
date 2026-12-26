@@ -2,7 +2,9 @@ import type { IpcMain, IpcMainEvent, WebContents } from "electron";
 import { z } from "zod";
 
 const sessionStorageSchema = z.object({
-  origin: z.url().refine((value) => new URL(value).origin === value && value !== "null"),
+  origin: z
+    .url({ abort: true })
+    .refine((value) => new URL(value).origin === value && value !== "null"),
   items: z.array(z.tuple([z.string(), z.string()])),
 });
 export const ElectronPageRestoreSchema = z

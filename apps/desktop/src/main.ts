@@ -274,6 +274,7 @@ import {
 } from "./connections/remote-administration-executor.js";
 import { ConnectOperationIdSchema } from "@opensteer/control-plane-protocol";
 import { DesktopPersonalRemoteAccessService } from "./connections/personal-remote-access.js";
+import { SilentHomeWatch } from "./connections/silent-home-watch.js";
 import { TailscaleShare, tailscaleCommand } from "./connections/tailscale.js";
 import { DesktopConnectCredentialStore } from "./secrets/connect-credential-store.js";
 import { waitForProtectedStorage } from "./secrets/protected-storage-wait.js";
@@ -338,6 +339,7 @@ import {
 } from "./app/background-mode.js";
 import { DesktopBackgroundUpdate, takeHiddenRelaunch } from "./app/background-update.js";
 import { DesktopMenuBarService } from "./app/menu-bar-service.js";
+import { watchNetworkReturn } from "./app/network-return.js";
 import { BrowserVideoPower } from "./app/browser-video-power.js";
 import { desktopBrowserExit } from "./browser-exit/macos.js";
 import { PowerKeepAwakeService, keepAwakePreferenceFileStore } from "./app/power-keep-awake.js";
@@ -857,17 +859,11 @@ async function runDesktop(
   const personalUserEnvironment = new NativePersonalUserEnvironment({
     cachePath: path.join(loaded.config.dataDirectory, "shell-environment-cache.json"),
     onUpdated: (env) => {
-      telemetry.applyEnvironment(env);
+      if (env) telemetry.applyEnvironment(env);
+      else telemetry.failEnvironmentProbe();
     },
   });
-  void personalUserEnvironment.resolve().then(
-    (env) => {
-      telemetry.applyEnvironment(env);
-    },
-    () => {
-      telemetry.failEnvironmentProbe();
-    },
-  );
+  void personalUserEnvironment.resolve().catch(() => undefined);
   const hostControl = new NativePersonalHostControl({
     fetch: (deploymentId, input, init) => hostNetwork.partitionFetch(deploymentId, input, init),
   });
@@ -889,6 +885,10 @@ async function runDesktop(
     store: new IphoneStore(privateFiles, iphoneFiles),
     supported: process.platform === "darwin",
     mac: iphoneMacSupport,
+    passcodes: {
+      read: (phone, signal) => passwords.phonePasscode(phone, signal),
+      refused: (phone, saved) => passwords.phonePasscodeRefused(phone, saved),
+    },
     log: (event, fields) => reportEvent(event, fields),
     startNative: async () => {
       const binary = await verifyIphoneBridge({
@@ -898,6 +898,7 @@ async function runDesktop(
           resourcesPath: process.resourcesPath,
         }),
         packaged: app.isPackaged,
+        log: (line) => iphoneBridgeLog.append("stderr", line),
       });
       return IphoneBridgeClient.start({
         binary,
@@ -1086,20 +1087,20 @@ async function runDesktop(
     development: !app.isPackaged,
     enabled: nativeHelpers,
     protocolVersion: passwordsBrokerProtocolVersion,
+    phones: () => iphone.phones(),
     log: (event, fields) => reportEvent(event, fields),
   });
   const ownOrigins = new OpensteerOwnOrigins({
     accountUrl: loaded.config.accountUrl,
     catalog: deploymentCatalog,
   });
-  const passwordsLoginAuthority =
-    nativeHelpers && process.platform === "darwin"
-      ? new PasswordsLoginAuthority({
-          broker: passwords.broker(),
-          ownOrigins: ownOrigins.current,
-          observeStatus: (listener) => passwords.onStatusChanged(listener),
-        })
-      : undefined;
+  const passwordsLoginAuthority = passwords.supported
+    ? new PasswordsLoginAuthority({
+        broker: passwords.broker(),
+        ownOrigins: ownOrigins.current,
+        observeStatus: (listener) => passwords.onStatusChanged(listener),
+      })
+    : undefined;
   shutdown.add({
     component: "passwords",
     step: "stop",
@@ -1275,6 +1276,7 @@ async function runDesktop(
     privateFiles: resetWrites.files,
   });
   const personalRemoteHost = new NativePersonalRemoteHostControl({
+    runtime: personal,
     executorAuthorization: (runtime) => personal.executorAuthorization(runtime),
     fetch: (deploymentId, input, init) => {
       shutdown.signal.throwIfAborted();
@@ -1361,12 +1363,27 @@ async function runDesktop(
     supervisedDeploymentId: async () => (await personalFiles.load())?.deploymentId ?? null,
   });
   const sessionLost = async ({
-    resolved: { access, deploymentId, origin },
+    connection,
+    resolved,
   }: import("@opensteer/client/auth").SelectedAttachment) => {
+    const { access, deploymentId, origin } = resolved;
     if (access !== "owner")
-      await deviceLifecycle?.sessionLost(deploymentId, () =>
-        hostNetwork.hasDeploymentCookies(deploymentId, origin),
-      );
+      await deviceLifecycle?.sessionLost(deploymentId, {
+        holdsSession: () => hostNetwork.hasDeploymentCookies(deploymentId, origin),
+        stillSignedIn: async () =>
+          hostSessionExchange.supports(resolved) &&
+          (await hostSessionExchange.probe(resolved, { fresh: true })) === "authenticated",
+        runsElsewhere: async () => {
+          if (
+            connection.source.kind !== "account" ||
+            (await deploymentProbe.reverifyHome(deploymentId)) !== "identity-mismatch"
+          )
+            return false;
+          // Only the account says which computer that is.
+          await accountDirectoryRefresh.refreshNow("host-moved").catch(() => undefined);
+          return true;
+        },
+      });
   };
   const deviceSessionOptions = {
     assertSessionAllowed: async (deploymentId: string) => {
@@ -1556,6 +1573,7 @@ async function runDesktop(
     });
   }
   const localRunner = new LocalRunnerService(loaded.config, {
+    appVersion: app.getVersion(),
     ...(browserExit ? { browserExit } : {}),
     assertMayAttach: (deploymentId) => companyAttach.assertMayAttach(deploymentId),
     onFinishingSignIn: (ms) => shutdown.allowLonger(ms),
@@ -1579,7 +1597,7 @@ async function runDesktop(
     // This Mac as the main computer proves presence with its own Runner's key.
     mainComputer: (deploymentId) => personal.mainComputerKey(deploymentId),
     profileErasure,
-    erasePasswords: () => passwords.eraseVault(),
+    passwords,
     log: reportEvent,
     browser: (input) =>
       startThisMacBrowser({
@@ -1593,13 +1611,13 @@ async function runDesktop(
         },
       }),
     computerUse: computerUseForSlots,
+    assertStartAllowed: (deploymentId) => personal.assertLocalStartAllowed(deploymentId),
     fork: (module, args, options) =>
       electronUtilityProcessFork(utilityProcess.fork)(module, args, {
         ...options,
         env: {
           ...options.env,
           [processSupervisorExecutableVariable]: processSupervisorExecutable,
-          OPENSTEER_APP_VERSION: app.getVersion(),
         },
       }),
     targets: new DesktopLocalRunnerTargetResolver({
@@ -1719,10 +1737,7 @@ async function runDesktop(
     runtime: personal,
     store: personalAccountLinks,
   });
-  const personalHostRemote = new DesktopPersonalHostRemoteAdapter({
-    host: personalRemoteHost,
-    runtime: personal,
-  });
+  const personalHostRemote = new DesktopPersonalHostRemoteAdapter(personalRemoteHost);
   const personalConnectStore = new DesktopConnectCredentialStore({
     cryptography: protectedStorage,
     dataDirectory: loaded.config.dataDirectory,
@@ -1748,7 +1763,7 @@ async function runDesktop(
         runtime: personal,
       });
       const teardown = new PersonalHostConnectTeardownCoordinator({
-        deploymentId: runtime.discovery.deploymentId,
+        home: runtime,
         projection: personalHostRemote,
         revocation: personalHostRemote,
         runtime: personal,
@@ -1763,7 +1778,7 @@ async function runDesktop(
               rotate: (_deploymentId, request) =>
                 personalRemoteHost.connectCredential(runtime, request, true),
             },
-            deploymentId: runtime.discovery.deploymentId,
+            home: runtime,
             onConnectorReachChange: (healthy) => {
               personalRemote.noteConnectorReach(healthy);
             },
@@ -1806,7 +1821,7 @@ async function runDesktop(
   });
   const personalAccount = new DesktopPersonalAccountService({
     account: accountDirectory,
-    host: personalHostRemote,
+    host: personalRemoteHost,
     link: personalAccountLink,
     links: personalAccountLinks,
     manifest: personalFiles,
@@ -1833,7 +1848,7 @@ async function runDesktop(
   });
   const remoteAdministrationExecutor = new DesktopRemoteAdministrationExecutor({
     supervisor: desktopSupervisor,
-    execute: async (operation, progress) => {
+    execute: async (operation, home, progress) => {
       const report = (detail: string | null) => {
         if (detail) progress(detail);
       };
@@ -1847,22 +1862,24 @@ async function runDesktop(
         const intent = operation.intent;
         // Recover reuses the failed action's execution ID while issuing a new operation ID.
         if (intent.action === "recover" || operation.executionId !== operation.id)
-          await personalAccount.recover();
+          await personalAccount.recover(home);
         if (intent.action === "configure") {
-          await personalRemote.configure({
-            mode: intent.mode,
-            privateOrigin: intent.privateOrigin,
-          });
+          await personalRemote.configure(
+            { mode: intent.mode, privateOrigin: intent.privateOrigin },
+            home,
+          );
         } else if (intent.action === "rotate") {
           await personalRemote.rotate(
             ConnectOperationIdSchema.parse(`cop_${operation.executionId}`),
+            home,
           );
         } else if (intent.action === "repair") {
           await personalRemote.repair(
             ConnectOperationIdSchema.parse(`cop_${operation.executionId}`),
+            home,
           );
         } else if (intent.action === "unlink") {
-          await personalAccount.unlink();
+          await personalAccount.unlink(home);
         } else {
           await personalRemote.initialize();
         }
@@ -1964,12 +1981,15 @@ async function runDesktop(
       sync.mainComputers.map(({ deploymentId, kind }) => [deploymentId, kind]),
     );
     observeMainComputers(sync.mainComputers);
-    lastDirectoryUnavailable = sync.unavailable.map(({ deploymentId, kind, name, reason }) => ({
-      deploymentId,
-      kind,
-      name,
-      reason,
-    }));
+    lastDirectoryUnavailable = sync.unavailable.map(
+      ({ computer, deploymentId, kind, name, reason }) => ({
+        computer,
+        deploymentId,
+        kind,
+        name,
+        reason,
+      }),
+    );
     await nativeAuth.reconcileCatalog();
     return hostTransport.selection();
   });
@@ -2120,7 +2140,15 @@ async function runDesktop(
       runnerFor: async (deploymentId) =>
         localRunner.runnerIdFor(DeploymentIdSchema.parse(deploymentId)),
     },
-    opened: () => {
+    opened: (deploymentId) => {
+      access.openMoved(deploymentId);
+      // Brought up as the Home became ready, which can be before the Account has confirmed that it
+      // runs here: only now is its address sure to be this computer's.
+      void personalRemote
+        .initialize()
+        .catch((error: unknown) =>
+          reportNonFatal("desktop.personal.remote-access.initialize-failed", error),
+        );
       void accountDirectoryRefresh.request("app-focus").catch(() => undefined);
       void settleDeviceBecameMain().catch((error: unknown) =>
         reportNonFatal("desktop.main-computer-move.device-settle-failed", error),
@@ -2137,13 +2165,18 @@ async function runDesktop(
    * carries on as that device, never added again. The shelf wrote the handoff down before the
    * Home's record went, so a quit anywhere in it is finished at the next launch.
    */
-  const finishHandoff = async () => {
+  const finishHandoff = async (onSessionCleared?: () => void) => {
+    // Preserve this device's enrollment even while its Runner must wait for a restart.
     if (!personalShelf) return;
     await finishFormerMainHandoff({
       shelf: personalShelf,
       retire: (home) => personal.retireMoved(home),
       continueAsDevice: async (input) =>
-        localRunner.continueAsDevice({ ...input, runnerName: await computerName() }),
+        localRunner.continueAsDevice({
+          ...input,
+          runnerName: await computerName(),
+          ...(onSessionCleared ? { onSessionCleared } : {}),
+        }),
     });
   };
   /** Opensteer moved to another computer: this Mac's own copy stops and is set aside. */
@@ -2152,9 +2185,11 @@ async function runDesktop(
     readonly hostInstanceId: string;
   }) => {
     if (mainComputerMove.active) return;
-    await personal.retireMoved(home);
-    mainComputerMove.movedAway(home.hostInstanceId);
-    await finishHandoff();
+    await access.handoff(home.deploymentId, async () => {
+      await personal.retireMoved(home);
+      mainComputerMove.movedAway(home.hostInstanceId);
+      await finishHandoff();
+    });
     // Not throttled: the list read before the move still names this Mac.
     await accountDirectoryRefresh.refreshNow("app-focus").catch(() => undefined);
   };
@@ -2323,7 +2358,11 @@ async function runDesktop(
       log: reportNonFatal,
       marks: mainComputerMarks,
       park: () => personal.park(),
-      reach: async () => (await personalHostRemote.status()).mode,
+      reach: async () => {
+        const runtime = await personal.current();
+        if (!runtime) throw new Error("Opensteer isn’t running on this computer yet.");
+        return (await personalRemoteHost.status(runtime)).mode;
+      },
       releaseLease: async () => {
         const runtime = await personal.current();
         if (runtime) await personalRemoteHost.releaseMainComputerLease(runtime);
@@ -2377,6 +2416,18 @@ async function runDesktop(
         },
     signOutIntent,
   });
+  const handoffFailed = (error: unknown) =>
+    reportNonFatal("desktop.main-computer.handoff-failed", error);
+  const pending = await personalShelf?.pendingHandoff().catch(handoffFailed);
+  if (pending) {
+    // Every client of the Home can open a session at startup. Wait for the stale
+    // one to be cleared, leaving the copy itself to run while the window opens.
+    const cleared = Promise.withResolvers<void>();
+    const done = access
+      .handoff(pending.deploymentId, () => finishHandoff(cleared.resolve))
+      .catch(handoffFailed);
+    await Promise.race([cleared.promise, done]);
+  }
   await access.initialize({ awaitStartupRefresh: false });
   shutdown.signal.throwIfAborted();
   // Kick off Personal stack boot immediately after local catalog initialization
@@ -2399,9 +2450,6 @@ async function runDesktop(
     if (state.account.status !== "signed-in") return;
     mainComputerMove.signedIn();
   });
-  void finishHandoff().catch((error: unknown) =>
-    reportNonFatal("desktop.main-computer.handoff-failed", error),
-  );
   void mainComputerMove
     .resume()
     .catch((error: unknown) => reportNonFatal("desktop.main-computer-move.resume-failed", error))
@@ -2447,17 +2495,20 @@ async function runDesktop(
             },
             computerName: () => computerName(),
             isSignedIn: async () => (await nativeAuth.state()).account.status === "signed-in",
-            pair: async ({ deploymentId, idempotencyKey }) => {
+            sources: async (deploymentId) =>
+              hostApiData(await ownerHost(deploymentId)["browser.sources.get"]({})).sources,
+            pair: async ({ deploymentId, idempotencyKey, replaceSourceId }) => {
               const output = hostApiData(
                 await ownerHost(deploymentId)["commands.dispatch"]({
                   idempotencyKey,
                   type: "browser.source.pair",
+                  ...(replaceSourceId ? { replaceSourceId } : {}),
                 }),
               );
               if (output.type !== "browser.source.pair") {
                 throw new Error("Unexpected browser.source.pair output.");
               }
-              return { invitation: output.pairing.invitation };
+              return output.pairing;
             },
             resolveLocalTarget: async () => {
               const snapshot = access.snapshot();
@@ -2951,6 +3002,16 @@ async function runDesktop(
           contents.reload();
         });
       const homeUiWindow = {
+        async retryRenderer() {
+          const { response } = await dialog.showMessageBox(window, {
+            type: "warning",
+            message: "The Opensteer window keeps stopping.",
+            buttons: ["Try Again", "Close Window"],
+            cancelId: 1,
+          });
+          if (response === 1 && !window.isDestroyed()) window.close();
+          return response === 0 && !shutdown.requested;
+        },
         visible: windowVisible,
         url: () => contents.getURL(),
         load: (url: string) =>
@@ -3060,7 +3121,11 @@ async function runDesktop(
             properties: { component: "renderer", code: "render_process_gone" },
           });
           void desktopHomeUi
-            .rendererFailed(contents.getURL(), new Error(`render-process-gone: ${details.reason}`))
+            .rendererFailed(
+              contents.getURL(),
+              new Error(`render-process-gone: ${details.reason}`),
+              details.reason,
+            )
             .catch((fallback: unknown) =>
               reportNonFatal("desktop.home-ui.fallback-failed", fallback),
             );
@@ -3265,6 +3330,7 @@ async function runDesktop(
     browserTabs: agentBrowserGate.agentTabs,
     runs: localRunner.localActivity().length,
     browserExitCarrying: browserExit?.carrying === true,
+    movingHere: mainComputerMove.holdsUpdate,
   });
   const menuBarService = new DesktopMenuBarService({
     hostedHome,
@@ -3288,20 +3354,13 @@ async function runDesktop(
     }),
     openAtLogin: async () => openAtLogin.effective(await openAtLoginEligibility()),
     onPowerStateObserved: ({ keepAwakeWhilePluggedIn }) => {
-      if (keepAwakeWhilePluggedIn !== null && keepAwakeWhilePluggedIn !== powerKeepAwake.enabled) {
+      if (keepAwakeWhilePluggedIn !== powerKeepAwake.enabled)
         void powerKeepAwake.setEnabled(keepAwakeWhilePluggedIn);
-      }
     },
     log: reportEvent,
   });
   const syncKeepAwakePolicy = () => {
-    if (shutdown.requested) return;
-    void Promise.all([hostedHome(), deviceHomes()])
-      .then(([hosted, devices]) => {
-        if (!hosted && devices.length === 0) return;
-        return menuBarService.refresh();
-      })
-      .catch(() => undefined);
+    if (!shutdown.requested) void menuBarService.refresh().catch(() => undefined);
   };
   const keepAwakeSyncTimer = setInterval(syncKeepAwakePolicy, 120_000);
   keepAwakeSyncTimer.unref();
@@ -3578,6 +3637,17 @@ async function runDesktop(
       desktopNotifications.setWindowOpen(false);
     }
   });
+  const silentHome = new SilentHomeWatch({
+    account: () => {
+      const identity = nativeAuth.accountIdentity();
+      return identity ? JSON.stringify([identity.issuer, identity.subject]) : null;
+    },
+    kept: async (deploymentId) => Boolean(await personalShelf?.kept(deploymentId)),
+    look: () => access.checkDeployments(),
+  });
+  const detachSilentHome = hostTransport.observeRealtimeSockets((event) =>
+    silentHome.observe(event),
+  );
   const detachNotificationAccess = access.subscribe(() => desktopNotifications.sync());
   const detachNotificationPersonal = personal.subscribe(() => desktopNotifications.sync());
   desktopNotifications.sync();
@@ -3757,40 +3827,14 @@ async function runDesktop(
     if (shutdown.requested) return;
     localRunner.notifySleeping();
   };
-  let wasOnline = net.isOnline();
-  let networkRecoveryPoll: ReturnType<typeof setInterval> | null = null;
-  const stopNetworkRecoveryPoll = () => {
-    if (!networkRecoveryPoll) return;
-    clearInterval(networkRecoveryPoll);
-    networkRecoveryPoll = null;
-  };
-  const syncNetworkRecoveryPoll = () => {
-    if (shutdown.requested) {
-      stopNetworkRecoveryPoll();
-      return;
-    }
-    const status = personalRemote.status;
-    const degraded = status.phase === "offline" || (status.phase === "error" && status.retryable);
-    const needsPoll = !net.isOnline() || degraded;
-    if (!needsPoll) {
-      wasOnline = true;
-      stopNetworkRecoveryPoll();
-      return;
-    }
-    if (networkRecoveryPoll) return;
-    wasOnline = net.isOnline();
-    networkRecoveryPoll = setInterval(() => {
+  const stopWatchingNetwork = watchNetworkReturn(
+    () => net.isOnline(),
+    () => {
       if (shutdown.requested) return;
-      const online = net.isOnline();
-      const cameOnline = online && !wasOnline;
-      wasOnline = online;
-      if (cameOnline) resumePersonalRemoteAccess();
-      syncNetworkRecoveryPoll();
-    }, 30_000);
-    networkRecoveryPoll.unref?.();
-  };
-  const detachNetworkRecoveryPoll = personalRemote.subscribe(syncNetworkRecoveryPoll);
-  syncNetworkRecoveryPoll();
+      access.networkChanged();
+      resumePersonalRemoteAccess();
+    },
+  );
   powerMonitor.on("suspend", notifyRunnersSleeping);
   powerMonitor.on("resume", refreshOnSystemResume);
   powerMonitor.on("unlock-screen", resumePersonalRemoteAccess);
@@ -3800,8 +3844,7 @@ async function runDesktop(
     order: 18,
     timeoutMs: 500,
     stop: async () => {
-      detachNetworkRecoveryPoll();
-      stopNetworkRecoveryPoll();
+      stopWatchingNetwork();
       powerMonitor.off("unlock-screen", resumePersonalRemoteAccess);
     },
   });
@@ -3878,6 +3921,8 @@ async function runDesktop(
       detachUsbDevices();
       if (activeMainProcess === mainProcess) activeMainProcess = null;
       detachNotificationRealtime();
+      detachSilentHome();
+      silentHome.dispose();
       detachNotificationAccess();
       detachNotificationPersonal();
       desktopNotifications.dispose();

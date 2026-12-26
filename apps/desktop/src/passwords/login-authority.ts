@@ -31,6 +31,7 @@ import {
   type PasswordsBrokerSession,
   type PasswordsBrokerCardSession,
 } from "./broker-session.js";
+import { matchesOwnOrigin } from "../passkeys/passkey-requests.js";
 import { PasswordsPersonFillAuthority } from "./person-fill.js";
 import { PasswordsPersonSaveAuthority } from "./person-save.js";
 import type { DesktopPasswordsStatus } from "@opensteer/protocol/desktop";
@@ -979,7 +980,7 @@ export class PasswordsLoginAuthority implements BrowserLoginAuthority {
         host !== "localhost" &&
         !host.endsWith(".localhost") &&
         browserSiteFromUrl(origin) === site &&
-        !this.#ownOrigins().some((own) => browserSiteFromUrl(own) === site)
+        !this.#ownOrigins().some((own) => matchesOwnOrigin(own, origin))
       );
     } catch {
       return false;

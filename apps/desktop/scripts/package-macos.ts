@@ -269,7 +269,7 @@ if (process.argv.includes("--unsigned")) {
       });
       child.stdout.on("data", (chunk: Buffer) => chunks.push(chunk));
       child.once("error", rejectPromise);
-      child.once("exit", (code, signal) => {
+      child.once("close", (code, signal) => {
         if (code === 0) resolvePromise(Buffer.concat(chunks).toString("utf8").trim());
         else
           rejectPromise(

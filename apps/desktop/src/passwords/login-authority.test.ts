@@ -37,7 +37,8 @@ function fixture() {
   };
   const authority = new PasswordsLoginAuthority({
     broker,
-    ownOrigins: () => [],
+    // A Home on a bare name belongs to no website, and keeps no website from its login.
+    ownOrigins: () => ["https://nas"],
   });
   const events: PasswordSignInAuthorityEvent[] = [];
   const emit = (event: PasswordSignInAuthorityEvent) => {

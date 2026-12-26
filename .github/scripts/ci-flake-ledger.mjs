@@ -26,7 +26,7 @@ import { assignShards, integrationContention, unknownDuration } from "./ci-shard
 const repo = "steerlabs/opensteer";
 const run = promisify(execFile);
 
-/** Job name to its lane; native-mac keeps its task, which is a separate job and selection. */
+/** Job name to its lane; native-mac keeps its tasks, so a job speaks only for those it ran. */
 export function laneOf(job) {
   const [, lane, inner] = /^(.*?)(?: \((.*)\))?$/u.exec(job);
   return lane === "native-mac" ? { lane: job, base: lane, task: inner } : { lane, base: lane };
@@ -90,7 +90,9 @@ export function selects(plan, test) {
   const { base, task } = laneOf(test.job);
   if (byFile(test))
     return plan.whole?.[base] === true || (plan.files?.[base] ?? []).includes(test.file);
-  if (base === "native-mac") return (plan.nativeMac ?? []).includes(task);
+  // The log of a shared machine does not say whose test failed: any of its tasks counts.
+  if (base === "native-mac")
+    return task.split(", ").some((name) => (plan.nativeMac ?? []).includes(name));
   return plan.lanes?.[base] === true;
 }
 
@@ -109,10 +111,14 @@ export function classify(runs, position, reaches, shardOf = () => undefined) {
   };
   // The job that ran the test passed, or every job of its lane when its shard is unknown.
   const passingJobs = (item, test) => {
-    const { lane } = laneOf(test.job);
+    const failed = laneOf(test.job);
     const shard = shardOf(item, test);
+    // A Mac speaks for the failed one if it ran all of its tasks, whatever else it ran.
+    const covers = ({ lane, task }) =>
+      lane === failed.lane ||
+      (task && failed.task?.split(", ").every((name) => task.split(", ").includes(name)));
     const jobs = latest(item).filter((job) =>
-      shard ? job.name === shard : laneOf(job.name).lane === lane,
+      shard ? job.name === shard : covers(laneOf(job.name)),
     );
     return jobs.length > 0 &&
       jobs.every((job) => job.conclusion === "success") &&
@@ -170,10 +176,20 @@ export function classify(runs, position, reaches, shardOf = () => undefined) {
   for (const item of runs) {
     for (const job of item.jobs) {
       if (job.conclusion !== "failure" || job.name === "Check") continue;
-      // A failed job whose log names no test is listed by its failed step.
-      const tests = job.failures?.length
-        ? job.failures
-        : [{ kind: "job", file: null, name: [job.step ?? "(job)"] }];
+      // A failed job whose log names no test is listed by its failed step. Where several steps
+      // failed, as tasks that share a Mac can, the named tests may be from one of them alone.
+      const { failures: named = [], steps = [] } = job;
+      const tests =
+        named.length && steps.length < 2
+          ? named
+          : [
+              ...named,
+              ...(steps.length ? steps : ["(job)"]).map((step) => ({
+                kind: "job",
+                file: null,
+                name: [step],
+              })),
+            ];
       for (const failure of tests) {
         const test = { ...failure, job: job.name };
         const evidence = evidenceFor(item, job, test);
@@ -357,7 +373,7 @@ export async function load({ runs: limit, days }) {
         attempt: job.run_attempt,
         conclusion: job.conclusion,
         url: job.html_url,
-        step: job.steps?.find((step) => step.conclusion === "failure")?.name,
+        steps: job.steps?.filter((step) => step.conclusion === "failure").map(({ name }) => name),
         id: job.id,
       }));
     for (const job of jobs)

@@ -484,7 +484,6 @@ it("keeps pins as the Host does: first, in order, up to the limit, and back wher
       });
     const named = (title: string) => rows().find((tab) => tab.title === title)!.tabId;
     const [grouped, page, phone] = ["Launch plan", "Le Petit Jardin", "Pixel 7"].map(named);
-    expect(client.getSnapshot().tabPinsAvailable).toBe(true);
     await pin(page!);
     await pin(grouped!);
     await pin(phone!, page!);

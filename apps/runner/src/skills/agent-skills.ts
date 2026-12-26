@@ -68,20 +68,20 @@ async function loadSkill(
   return [name, resolvedSkill] as const;
 }
 
+/** The named skills this Runner has. A newer Home may name one it doesn't: the Run goes without. */
 export function planAgentSkills(
   bundle: AgentSkillBundle,
   names: readonly string[],
 ): readonly HarnessSkill[] {
   return Object.freeze(
-    names.map((value) => {
-      const name = OpensteerAgentSkillNameSchema.parse(value);
-      const path = bundle.paths[name];
-      if (!path) throw new Error(`Agent Skill ${name} is not available on this Runner`);
+    names.flatMap((value) => {
+      const { data: name } = OpensteerAgentSkillNameSchema.safeParse(value);
+      if (!name) return [];
       return Object.freeze({
         plugin: "opensteer",
         localName: name.split(":")[1]!,
         fullName: name,
-        path,
+        path: bundle.paths[name],
       });
     }),
   );

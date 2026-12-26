@@ -2310,7 +2310,7 @@ public final class HelperRuntime {
     }
   }
 
-  private func refreshLockedUse() {
+  func refreshLockedUse() {
     guard let lockedUse, !lockedUseRefreshInFlight else { return }
     lockedUseRefreshInFlight = true
     let leases = registry.sessions.values.compactMap { session in
@@ -2318,8 +2318,7 @@ public final class HelperRuntime {
     }
     let failedCleanups = lockedSessionCleanups.values.filter { $0.outcome == .relockFailed }
     Task { [weak self] in
-      await lockedUse.refresh()
-      let available = await lockedUse.availability()
+      let available = await lockedUse.refresh()
       var ended: [(sessionID: String, lease: LockedUseLease)] = []
       for (sessionID, lease) in leases {
         if !(await lockedUse.permits(sessionID: sessionID, lease: lease)) {

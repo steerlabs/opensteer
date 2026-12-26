@@ -8,6 +8,8 @@ import { phoneUpdateRelease, type AgentPhoneUpdateRelease } from "../agent-phone
 import { createHash } from "node:crypto";
 import { lstat, open, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
+import { pipeline, Readable } from "node:stream";
+import { createGzip } from "node:zlib";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import {
@@ -40,6 +42,7 @@ const hostReleasePaths: ReadonlySet<string> = new Set([
 ]);
 
 interface VerifiedStaticAsset {
+  readonly brotli?: VerifiedStaticAsset;
   readonly contentType: string;
   readonly etag: string;
   /**
@@ -220,6 +223,14 @@ export class HostStaticDistribution {
       if (entry.embedsBuildId) embedsBuildId = true;
       if (entry.agentPhoneBytes) agentPhoneFiles.set(entry.path, entry.agentPhoneBytes);
       files.set(entry.path, entry.asset);
+    }
+    for (const [name, brotli] of files) {
+      if (!name.endsWith(".br")) continue;
+      const original = name.slice(0, -3);
+      const asset = files.get(original);
+      if (asset?.cache !== "immutable") continue;
+      files.set(original, { ...asset, brotli });
+      files.delete(name);
     }
     if (!files.has("index.html")) {
       throw new Error("Host Web distribution does not declare index.html");
@@ -478,6 +489,29 @@ function matchesIfNoneMatch(header: string | string[] | undefined, etag: string)
     .some((candidate) => candidate === "*" || candidate === etag || candidate === `W/${etag}`);
 }
 
+/** An error page is not the file: a browser would keep it for a year, or fail to unpack it. */
+function dropFileHeaders(reply: FastifyReply): void {
+  if (reply.raw.headersSent) return;
+  void reply
+    .header("cache-control", "no-store")
+    .removeHeader("etag")
+    .removeHeader("content-encoding");
+}
+
+/** Only encodings named explicitly, with a valid HTTP weight. Prefer Brotli on a tie. */
+function acceptedEncoding(header: string, built: boolean) {
+  let br = 0;
+  let gzip = 0;
+  for (const field of header.split(",")) {
+    const match = /^(br|gzip)(?:\s*;\s*q=(1(?:\.0{0,3})?|0(?:\.\d{0,3})?))?$/iu.exec(field.trim());
+    if (!match) continue;
+    const weight = Number(match[2] ?? 1);
+    if (match[1]!.toLowerCase() === "br") br = weight;
+    else gzip = weight;
+  }
+  return built && br > 0 && br >= gzip ? "br" : gzip > 0 ? "gzip" : undefined;
+}
+
 async function sendStaticFile(
   request: FastifyRequest,
   reply: FastifyReply,
@@ -485,22 +519,31 @@ async function sendStaticFile(
   ownerOnly = false,
 ) {
   const cache = reply.hasHeader("set-cookie") ? "none" : file.cache;
+  // The stock interface's own scripts and styles: a browser fetches each once per release.
+  const compressible =
+    cache === "immutable" && !ownerOnly && /^text\/(?:css|javascript);/u.test(file.contentType);
+  if (compressible) void reply.header("vary", "Accept-Encoding");
+  const kept =
+    cache === "immutable"
+      ? `${ownerOnly ? "private" : "public"}, max-age=31536000, immutable`
+      : cache === "revalidate"
+        ? "no-cache"
+        : "no-store";
   void reply
-    .header(
-      "cache-control",
-      cache === "immutable"
-        ? `${ownerOnly ? "private" : "public"}, max-age=31536000, immutable`
-        : cache === "revalidate"
-          ? "no-cache"
-          : "no-store",
-    )
-    .header("etag", file.etag);
+    // Until the file is known to be there and whole: a browser would keep an error for a year too.
+    .header("cache-control", "no-store")
+    // Weak: one tag for the same file in every encoding.
+    .header("etag", compressible ? `W/${file.etag}` : file.etag);
   if (matchesIfNoneMatch(request.headers["if-none-match"], file.etag)) {
-    return reply.code(304).send();
+    return reply.header("cache-control", kept).code(304).send();
   }
+  const encoding = compressible
+    ? acceptedEncoding(request.headers["accept-encoding"] ?? "", !!file.brotli)
+    : undefined;
+  const representation = encoding === "br" ? file.brotli! : file;
   let handle: Awaited<ReturnType<typeof open>>;
   try {
-    handle = await open(file.realPath, "r");
+    handle = await open(representation.realPath, "r");
   } catch (error) {
     // A published file collected between lookup and open is simply gone.
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return reply.code(404).send();
@@ -510,17 +553,33 @@ async function sendStaticFile(
     const current = await handle.stat();
     if (
       !current.isFile() ||
-      current.size !== file.size ||
-      (file.mtimeMs !== undefined && Math.trunc(current.mtimeMs) !== file.mtimeMs)
+      current.size !== representation.size ||
+      (representation.mtimeMs !== undefined &&
+        Math.trunc(current.mtimeMs) !== representation.mtimeMs)
     ) {
       await handle.close();
       return reply.code(500).send();
     }
-    return reply
-      .header("content-length", String(file.size))
-      .type(file.contentType)
-      .send(handle.createReadStream());
+    void reply.type(file.contentType).header("cache-control", kept);
+    if (encoding) void reply.header("content-encoding", encoding);
+    if (encoding !== "gzip") void reply.header("content-length", String(representation.size));
+    if (request.method === "HEAD") {
+      await handle.close();
+      return reply.send(Readable.from([]));
+    }
+    const stream = handle.createReadStream();
+    const whole = async function* (chunks: AsyncIterable<Buffer>) {
+      yield* chunks;
+      // Without a length, only a broken answer tells the browser that the file was cut short.
+      if (stream.bytesRead !== representation.size)
+        throw new Error("A Web file changed while it was sent");
+    };
+    const body =
+      encoding === "gzip" ? pipeline(stream, whole, createGzip(), () => undefined) : stream;
+    body.once("error", () => dropFileHeaders(reply));
+    return reply.send(body);
   } catch (error) {
+    dropFileHeaders(reply);
     await handle.close().catch(() => undefined);
     throw error;
   }

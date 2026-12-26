@@ -155,7 +155,7 @@ it("closes a tab for good while its page is still opening again", async () => {
     expect(f.native.tabs.has(f.row.tabId)).toBe(false);
     f.connect(true);
     await vi.advanceTimersByTimeAsync(100);
-    expect(f.sync.mock.calls[0]![0].closedTabIds).toEqual([f.row.tabId]);
+    expect(f.sync.mock.calls[0]![0].closedTabs?.map(({ tabId }) => tabId)).toEqual([f.row.tabId]);
   } finally {
     f.end();
   }

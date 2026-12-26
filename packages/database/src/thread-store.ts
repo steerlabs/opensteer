@@ -8,6 +8,7 @@ import {
 import { outsideName } from "@opensteer/shared/outsideName";
 import {
   commitPersonalMutation,
+  markOwnWorkChanged,
   wakeExecutionCommands,
   wakeTriggerSchedules,
 } from "./personal-mutation.js";
@@ -23,12 +24,11 @@ import {
 import { changedTasksSubquery } from "./changed-tasks.js";
 import { connectionRequests } from "./request-agent-response.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
-import type { MemoryPassExecution } from "./memory-pass-store.js";
 import { getThreadNamingInput } from "./execution-store.js";
 import { environmentIsAvailableToUser } from "./environment-store.js";
 import {
   assertThreadCaller,
-  callerTaskReader,
+  callerThreadId,
   lockLineageConnection,
   lockThreadCaller,
   threadCallerLineageId,
@@ -166,7 +166,6 @@ import {
 import { connectionTaskReadScope, lineagePersonalContext } from "./resource-access.js";
 import { isSidebarTask, sidebarTaskSql } from "./sidebar-task.js";
 import { notAListedTask, requireTaskGroup } from "./task-groups.js";
-import { personTaskReader, readerLists, readerSees, type TaskReader } from "./task-reader.js";
 import {
   projectThreadState,
   publishRunQueue,
@@ -183,6 +182,7 @@ export interface CreateThreadInput {
   readonly folder?: string;
   /** The group of the person's that a new sidebar task goes in. */
   readonly groupId?: TaskGroupId;
+  readonly chat?: true;
   readonly harnessInstanceId: HarnessInstanceId;
   readonly purpose?: TaskPurpose;
   readonly generateTitle?: true;
@@ -253,7 +253,7 @@ export type ThreadInputSource =
       readonly referenceId?: string;
       /**
        * The Run this continues. Absent, the Home starts the work on its own, as the first message
-       * of the owner's own top-level task.
+       * of the owner's own top-level task, or only reports to one of their tasks.
        */
       readonly sourceRunId?: RunId;
     }
@@ -297,8 +297,6 @@ export interface EnqueueThreadInputRequest {
   readonly source: ThreadInputSource;
   readonly threadId: ThreadId;
   readonly forwardedPlaces?: true;
-  /** Host-resolved model for a managed memory pass's own wake; without it the wake is skipped. */
-  readonly memoryPass?: MemoryPassExecution;
   readonly expectedHarnessRevision?: number;
   /** Host-only live route check, called after durable replay and before a new claim. */
   readonly validateNewAttachmentInput?: (selection: {
@@ -311,6 +309,8 @@ export interface EnqueueThreadInputRequest {
   }) => void;
 }
 export interface EnqueuedThreadInput {
+  /** A new message can itself release a hold. Report the queue as it was at commit. */
+  readonly inputQueuePaused?: boolean;
   /** The conversation gained the browser pages its sender included; absent when none. */
   readonly browserUsage?: readonly BrowserUsageCredit[];
   readonly command: CommandRow | null;
@@ -544,6 +544,7 @@ function canonicalCreateThreadInput(input: CreateThreadInput): Readonly<Record<s
     environmentId: input.environmentId,
     ...(input.folder ? { folder: input.folder } : {}),
     ...(input.groupId ? { groupId: input.groupId } : {}),
+    ...(input.chat ? { chat: true } : {}),
     harnessInstanceId: input.harnessInstanceId,
     ...(input.generateTitle
       ? {
@@ -774,8 +775,6 @@ export async function getAssignmentForOwner(
   input: {
     readonly assignmentId: AssignmentId;
     readonly ownerId: UserId;
-    /** Who reads: one whose worker its reader may not read is null, as a missing one. */
-    readonly reader: TaskReader;
     readonly connectionAuthority?: Extract<ThreadCallerAuthority, { kind: "connection" }>;
   },
 ): Promise<(AssignmentView & { readonly pendingRequests?: number }) | null> {
@@ -800,9 +799,6 @@ export async function getAssignmentForOwner(
           ),
         )
         .where("delegations.id", "=", input.assignmentId)
-        .$if(input.reader.kind === "work", (query) =>
-          query.where(readerSees(input.reader, "workerThread")),
-        )
         .executeTakeFirst();
       if (!row) return null;
       const parent = await transaction
@@ -964,8 +960,6 @@ export async function agentThreadPageForOwner(
     readonly scopeId: string;
     readonly parentThreadId?: ThreadId;
     readonly changedSince?: Date;
-    /** Who reads: a memory pass's lineage sees only tasks with personal context. */
-    readonly reader: TaskReader;
     readonly done?: boolean;
     readonly hasPendingRequests?: boolean;
     readonly omitPendingRequests?: boolean;
@@ -1008,7 +1002,8 @@ export async function agentThreadPageForOwner(
           : null;
       let base = transaction
         .selectFrom("threads")
-        .where(readerLists(input))
+        .where("threads.removedAt", "is", null)
+        .$if(input.listedOnly === true, (part) => part.where(sidebarTaskSql()))
         .$if(input.folder !== undefined, (q) => q.where("threads.folder", "=", input.folder!))
         .$if(input.groupId !== undefined, (q) => q.where("threads.groupId", "=", input.groupId!))
         .$if(since !== null, (query) =>
@@ -1070,8 +1065,12 @@ export async function agentThreadPageForOwner(
         }
       }
       if (pattern && search) {
+        // Notes and messages shorten a task's ID to its beginning.
+        const byId = /^thr_[0-9a-f][0-9a-f-]{5,}$/iu.test(search)
+          ? sql<boolean>`threads.id like ${`${search.toLowerCase()}%`}`
+          : sql<boolean>`false`;
         base = base.where(
-          sql<boolean>`(threads.title ilike ${pattern} escape '\\' or exists (
+          sql<boolean>`(${byId} or threads.title ilike ${pattern} escape '\\' or exists (
             select 1 from messages
             where messages.thread_id = threads.id
               and messages.published
@@ -1231,7 +1230,7 @@ export async function agentThreadPageForOwner(
     "repeatable read",
   );
 }
-/** A task as the person reads it. Work reading a task reads it through `readTask`. */
+/** A task as the person reads it. */
 export function getThreadForOwner(
   database: Kysely<DatabaseSchema>,
   threadId: ThreadId,
@@ -1239,18 +1238,14 @@ export function getThreadForOwner(
   lineageConnectionId?: string,
   connectionAuthority?: Extract<ThreadCallerAuthority, { kind: "connection" }>,
 ): Promise<Thread | null> {
-  return readTask(database, personTaskReader, threadId, ownerId, {
+  return readTask(database, threadId, ownerId, {
     ...(lineageConnectionId === undefined ? {} : { lineageConnectionId }),
     ...(connectionAuthority === undefined ? {} : { connectionAuthority }),
   });
 }
-/**
- * A task as its reader may see it: one a memory pass's lineage may not read is null, exactly as
- * a task that does not exist.
- */
+/** A task its reader may see; one it may not is null, exactly as a task that does not exist. */
 export async function readTask(
   database: Kysely<DatabaseSchema>,
-  reader: TaskReader,
   threadId: ThreadId,
   ownerId: UserId,
   options: {
@@ -1303,7 +1298,6 @@ export async function readTask(
           ]),
         ),
       )
-      .$if(reader.kind === "work", (query) => query.where(readerSees(reader, "threads")))
       .executeTakeFirst();
     return row ? { ...threadFromRow(row), returnHint: await threadReturnHint(tx, row) } : null;
   });
@@ -1498,19 +1492,19 @@ export async function createThreadInTransaction(
     : null;
   if (input.authority && companyOf(transaction).current) {
     // Work starts it for its own chat, and a connected agent under the task it names.
-    const caller = callerTaskReader(input.authority);
-    const chat =
-      caller.kind === "work"
-        ? await transaction
-            .selectFrom("threads")
-            .select("harnessInstanceId")
-            .where("id", "=", caller.threadId)
-            .executeTakeFirst()
-        : parent;
+    const itsOwn = callerThreadId(input.authority);
+    const chat = itsOwn
+      ? await transaction
+          .selectFrom("threads")
+          .select("harnessInstanceId")
+          .where("id", "=", itsOwn)
+          .executeTakeFirst()
+      : parent;
     if (chat) await assertAccountOwnerStays(transaction, chat, input.harnessInstanceId);
   }
   const actorPrincipalId = await principalIdForUser(transaction, input.createdBy);
   const purpose = input.purpose ?? "task";
+  if (input.chat && (purpose !== "task" || input.parentThreadId)) throw notAListedTask();
   if (input.groupId) {
     if (purpose !== "task" || input.parentThreadId) throw notAListedTask();
     await requireTaskGroup(transaction, input.createdBy, input.groupId);
@@ -1534,9 +1528,11 @@ export async function createThreadInTransaction(
     title: outsideName(input.title, 240) || "Task",
     titleSource: input.generateTitle ? "provisional" : "chosen",
     icon: input.icon ?? null,
-    iconSource: input.icon ? "chosen" : "provisional",
+    // A chat shows the initial of its name until someone picks a symbol for it.
+    iconSource: input.icon || input.chat ? "chosen" : "provisional",
     ...(resolvedInput.folder ? { folder: resolvedInput.folder } : {}),
     ...(input.groupId ? { groupId: input.groupId } : {}),
+    ...(input.chat ? { chat: true } : {}),
   });
   // Work in a lineage without the person's personal context never has a personal session.
   await createProviderSession(transaction, {
@@ -2000,6 +1996,8 @@ export async function updateThreadExecutionSelection(
           .where("id", "=", thread.id)
           .executeTakeFirstOrThrow();
       } else if (leavesLimit) {
+        // Nothing goes on by itself any more: what waits for this task's result gets it now.
+        markOwnWorkChanged(transaction, thread.id);
         await projectThreadState(transaction, thread.id, now, true);
         row = await transaction
           .selectFrom("threads")
@@ -2033,6 +2031,9 @@ export async function updateThreadExecutionSelection(
         })
         .executeTakeFirstOrThrow();
       await publishThreadSummary(transaction, thread.id);
+      // A Run that waits for the account the task leaves can start on this one.
+      if (input.harnessInstanceId !== thread.harnessInstanceId)
+        await wakeExecutionCommands(transaction);
       if (thread.usageLimitResetAt || row.usageLimitResetAt)
         mutation.react({ type: "usageLimitRecoveryChanged" });
       return {
@@ -2357,7 +2358,7 @@ async function editThread(
   database: Kysely<DatabaseSchema>,
   input: ThreadEditInput,
   edit: {
-    readonly type: "thread.rename" | "thread.icon.set" | "thread.group.set";
+    readonly type: "thread.rename" | "thread.icon.set" | "thread.group.set" | "thread.chat.set";
     readonly payload: Readonly<Record<string, unknown>>;
     readonly action: Parameters<typeof requireThreadWriteAuthority>[3];
     readonly apply: (
@@ -2512,6 +2513,36 @@ export async function setThreadIcon(
         await refreshAssignmentWorkerSummaries(transaction, row.id);
       }
       return row;
+    },
+  });
+}
+/**
+ * Makes a task a chat (`Thread.chat`) or an ordinary task again. What counts as unread follows at
+ * once: a chat's quiet Runs stop counting, and count again when it is no longer one.
+ */
+export async function setThreadChat(
+  database: Kysely<DatabaseSchema>,
+  input: ThreadEditInput & { readonly chat: boolean },
+): Promise<ThreadUpdateResult> {
+  return editThread(database, input, {
+    type: "thread.chat.set",
+    payload: { threadId: input.threadId, chat: input.chat },
+    action: "set_chat",
+    async apply(transaction, thread) {
+      if (!isSidebarTask(thread)) throw notAListedTask();
+      if (thread.chat === input.chat) return thread;
+      const now = new Date();
+      await transaction
+        .updateTable("threads")
+        .set({ chat: input.chat, updatedAt: now })
+        .where("id", "=", thread.id)
+        .execute();
+      await projectThreadState(transaction, thread.id, now, true);
+      return transaction
+        .selectFrom("threads")
+        .selectAll()
+        .where("id", "=", thread.id)
+        .executeTakeFirstOrThrow();
     },
   });
 }

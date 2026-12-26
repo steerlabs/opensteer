@@ -1,5 +1,9 @@
-import { compileDeviceAccess, deviceRules } from "./device-access-compiler.js";
-import { MachineAccessPolicySchema, machineAccessShareIssues } from "@opensteer/protocol";
+import { compileDeviceAccess, deviceRules, ruledDevice } from "./device-access-compiler.js";
+import {
+  MachineAccessPolicySchema,
+  machineAccessShareIssues,
+  type MachineAccessShare,
+} from "@opensteer/protocol";
 import { withPersonalTransaction } from "./personal-transaction.js";
 import {
   OpensteerError,
@@ -7,11 +11,14 @@ import {
   ExecutionPreferencesSchema,
   QuietTaskDaysSchema,
   defaultQuietTaskDays,
+  deviceReachRule,
   emptyExecutionPreferences,
   type ComputerFolder,
+  type DeviceReachRule,
+  type RunnerId,
   type UserId,
 } from "@opensteer/core";
-import { sql, type Kysely } from "kysely";
+import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
 import { choicesWithinLimits, companyOf } from "./company.js";
 import { personalDeploymentOwner } from "./machine-store.js";
@@ -45,6 +52,53 @@ export async function insertPersonalSettings(
   return Boolean(inserted.numInsertedOrUpdatedRows);
 }
 
+/** The computer Agent home is on, as a device whose access is about to be set. */
+function mainComputerDevice(transaction: Kysely<DatabaseSchema>, computerId: RunnerId) {
+  return transaction
+    .selectFrom("devices")
+    .innerJoin("deviceDrivers", "deviceDrivers.deviceId", "devices.id")
+    .select(["devices.id", "devices.accessPolicy", "devices.accessPolicyRevision"])
+    .where("deviceDrivers.runnerId", "=", computerId)
+    .where("deviceDrivers.role", "=", "self")
+    .where("deviceDrivers.detachedAt", "is", null)
+    .where("devices.kind", "=", "home")
+    .where("devices.removedAt", "is", null)
+    .forNoKeyUpdate("devices")
+    .executeTakeFirst();
+}
+
+/**
+ * What the main computer's files are open to (plugins published from Agent home, tasks on the
+ * person's other computers). Settings offers no switch for it there, so it is set here alone.
+ */
+async function openMainComputerFiles(
+  transaction: Transaction<DatabaseSchema>,
+  home: Pick<Selectable<DatabaseSchema["devices"]>, "id" | "accessPolicy">,
+  {
+    share,
+    files,
+    forwarding,
+  }: {
+    /** Agent home's own share, for when only chosen folders are open. */
+    readonly share: MachineAccessShare | undefined;
+    readonly files: DeviceReachRule;
+    readonly forwarding: boolean;
+  },
+): Promise<void> {
+  const rules = deviceRules(home.accessPolicy);
+  const shares = [...home.accessPolicy.shares, ...(share ? [share] : [])];
+  const valid =
+    MachineAccessPolicySchema.shape.shares.safeParse(shares).success &&
+    !machineAccessShareIssues(shares).length;
+  await compileDeviceAccess(transaction, home.id, {
+    policy: {
+      ...home.accessPolicy,
+      shares: valid ? shares : home.accessPolicy.shares,
+      rules: { ...rules, files, kept: { ...rules.kept, forwarding } },
+    },
+  });
+}
+
 export async function initializePersonalSettings(
   transaction: Kysely<DatabaseSchema>,
   ownerId: UserId,
@@ -59,33 +113,13 @@ export async function initializePersonalSettings(
         where h.enabled and h.removed_at is null and c.catalog->>'status' = 'ready' and exists (
           select from jsonb_array_elements((c.catalog->'models') || h.extra_models) m
           where coalesce(m->>'unavailableReason', '') = ''))`.execute(tx);
-    const home = await tx
-      .selectFrom("devices")
-      .innerJoin("deviceDrivers", "deviceDrivers.deviceId", "devices.id")
-      .select(["devices.id", "devices.accessPolicy"])
-      .where("deviceDrivers.runnerId", "=", agentHome.computerId)
-      .where("deviceDrivers.role", "=", "self")
-      .where("deviceDrivers.detachedAt", "is", null)
-      .where("devices.kind", "=", "home")
-      .where("devices.removedAt", "is", null)
-      .forNoKeyUpdate("devices")
-      .executeTakeFirst();
-    if (!home) return true;
-    const rules = deviceRules(home.accessPolicy);
-    const shares = [
-      ...home.accessPolicy.shares,
-      { mode: "read-write" as const, path: agentHome.path },
-    ];
-    const valid =
-      MachineAccessPolicySchema.shape.shares.safeParse(shares).success &&
-      !machineAccessShareIssues(shares).length;
-    await compileDeviceAccess(tx, home.id, {
-      policy: {
-        ...home.accessPolicy,
-        shares: valid ? shares : home.accessPolicy.shares,
-        rules: { ...rules, files: "allow", kept: { ...rules.kept, forwarding: true } },
-      },
-    });
+    const home = await mainComputerDevice(tx, agentHome.computerId);
+    if (home)
+      await openMainComputerFiles(tx, home, {
+        share: { mode: "read-write", path: agentHome.path },
+        files: "allow",
+        forwarding: true,
+      });
     return true;
   });
 }
@@ -130,7 +164,7 @@ export async function readPersonalSettings(database: Kysely<DatabaseSchema>, own
 
 function settingsOf(
   database: Kysely<DatabaseSchema>,
-  row: import("kysely").Selectable<DatabaseSchema["personalSettings"]> | undefined,
+  row: Selectable<DatabaseSchema["personalSettings"]> | undefined,
 ) {
   // Nobody sets up an AI of their own while only their company's work here.
   const setUpAi = !companyOf(database).policy?.only.has("accounts");
@@ -205,10 +239,18 @@ export async function personalAgentHomeRebindPending(
  * archive's Agent home was unpacked into. Only once, and only while the adoption asked for it.
  */
 export async function rebindPersonalAgentHome(
-  transaction: Kysely<DatabaseSchema>,
+  transaction: Transaction<DatabaseSchema>,
   agentHome: ComputerFolder,
 ): Promise<boolean> {
-  const result = await transaction
+  const settings = await transaction
+    .selectFrom("personalSettings")
+    .select(["agentHomeComputerId", "agentHomePath"])
+    .where("singletonKey", "=", "personal")
+    .where("agentHomeRebind", "=", true)
+    .forNoKeyUpdate()
+    .executeTakeFirst();
+  if (!settings) return false;
+  await transaction
     .updateTable("personalSettings")
     .set({
       agentHomeComputerId: agentHome.computerId,
@@ -216,7 +258,31 @@ export async function rebindPersonalAgentHome(
       agentHomeRebind: false,
     })
     .where("singletonKey", "=", "personal")
-    .where("agentHomeRebind", "=", true)
+    .execute();
+  // Its files are open as they were on the computer Opensteer came from, no less and no more. Only
+  // a computer nobody decided about yet: one the owner already had keeps its own rule, which its
+  // promotion wrote out (`completeDeploymentAdoption`).
+  const home = await mainComputerDevice(transaction, agentHome.computerId);
+  if (
+    !home ||
+    home.accessPolicyRevision !== 1 ||
+    deviceRules(home.accessPolicy).files !== undefined
+  )
+    return true;
+  const former = await transaction
+    .selectFrom("devices")
+    .innerJoin("deviceDrivers", "deviceDrivers.deviceId", "devices.id")
+    .select("devices.accessPolicy")
+    .where("deviceDrivers.runnerId", "=", settings.agentHomeComputerId)
+    .where("deviceDrivers.role", "=", "self")
     .executeTakeFirst();
-  return result.numUpdatedRows > 0n;
+  if (!former) return true;
+  const was = ruledDevice(former.accessPolicy);
+  const share = former.accessPolicy.shares.find(({ path }) => path === settings.agentHomePath);
+  await openMainComputerFiles(transaction, home, {
+    share: share && { mode: share.mode, path: agentHome.path },
+    files: deviceReachRule(was, "files"),
+    forwarding: was.rules.kept.forwarding,
+  });
+  return true;
 }

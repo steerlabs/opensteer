@@ -32,7 +32,7 @@ async function host(
   const service = new ChannelService({
     channels: new ChannelStore(storeFixture.database),
     credentials: {} as never,
-    relay: { connectedRunnerIds: () => [] } as never,
+    relay: { connectedRunnerIds: () => [], deliveriesAvailable: () => undefined } as never,
     store: storeFixture.store,
     bridgeTools: () => ({
       callTool: async (...call: Parameters<NonNullable<typeof lastService>["callTool"]>) => {
@@ -464,6 +464,36 @@ describe("a message from a chat reaches your own agents only as its bridge", () 
         "Opensteer couldn't start this. Open Opensteer to see why.",
         "Opensteer couldn't start this. Open Opensteer to see why.",
       ]);
+    } finally {
+      await f.service.close();
+      await storeFixture.close();
+    }
+  });
+
+  it("goes on past a kept message it cannot read", async () => {
+    const storeFixture = await createStoreFixture();
+    const f = await host(storeFixture, {}, "unread");
+    try {
+      // Committed without waking the queue, so it is still there to be changed.
+      const kept = await f.channels.commitIngress(
+        f.configured.connection.id,
+        f.event({ eventId: "kept-1" }),
+      );
+      await storeFixture.database
+        .updateTable("channelIngressEvents")
+        .set({ event: JSON.stringify({ from: "another version" }) as never })
+        .where("id", "=", kept.ingressId)
+        .execute();
+      expect(await f.send({ eventId: "next-1", text: "And this" })).toMatchObject({
+        status: "adopted",
+      });
+      expect(
+        await storeFixture.database
+          .selectFrom("channelIngressEvents")
+          .select(["status", "lastError"])
+          .where("id", "=", kept.ingressId)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ status: "ignored", lastError: "The message could not be read" });
     } finally {
       await f.service.close();
       await storeFixture.close();

@@ -120,6 +120,10 @@ export class ShellModuleHandler {
     this.#stream = stream;
   }
 
+  async endForUpdate(): Promise<void> {
+    await Promise.allSettled([...this.#sessions.values()].map((session) => session.endForUpdate()));
+  }
+
   async detach(): Promise<void> {
     const sessions = [...this.#sessions.values()];
     await Promise.allSettled(
@@ -276,6 +280,14 @@ class ShellTargetSession {
       if (this.#setupAbort.signal.aborted) return;
       await this.#reject(error);
     }
+  }
+
+  async endForUpdate(): Promise<void> {
+    const child = this.#child?.process;
+    if (this.#closing || !this.#opened || !child || process.platform !== "linux") return;
+    // Only the SSH server can write a final line on the command's stderr.
+    // Keep pumping while it closes. A stalled reader cannot prevent shutdown.
+    if (child.kill("SIGUSR1")) await lifecycleWithin(this.#lifecycleDrained, 2_000);
   }
 
   async close(reason: ShellCloseReason, detail?: string): Promise<void> {
@@ -764,8 +776,9 @@ export function pumpWebSocketToWritable(
     }
     queue.push(chunk);
     queuedBytes += chunk.byteLength;
-    if (queuedBytes >= shellDataQueueMaxBytes || destination.writableNeedDrain) source.pause();
     drain();
+    // The sender waits as soon as one message does. What it had already sent still fits.
+    if (queue.length > 0) source.pause();
   };
   source.on("message", onMessage);
   return {

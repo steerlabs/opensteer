@@ -40,6 +40,7 @@ import {
   LocalRunnerService,
   type UtilityProcessLike,
 } from "../apps/desktop/src/supervisor/local-runner-service.js";
+import { sendUtilityProcessMessage } from "./runner-utility-process-ipc.test-support.js";
 import {
   configurePersonalRemoteAccess,
   createMachineAccessDatabase,
@@ -173,7 +174,7 @@ it("enrolls, binds, preserves access, removes and heals a real desktop Runner ag
               return utility;
             },
             postMessage: (value) => {
-              child.send(value as Serializable);
+              sendUtilityProcessMessage(child, value as Serializable);
             },
           };
           return utility;

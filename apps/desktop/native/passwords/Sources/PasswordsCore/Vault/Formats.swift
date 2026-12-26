@@ -188,6 +188,14 @@ enum ItemCodec {
       keyBinding: Bindings.item(vaultId: vaultId, epoch: epoch, itemId: item.id, revision: revision, purpose: "item-key"))
   }
 
+  static func seal(_ item: PhoneItem, vaultId: String, epoch: Int64, epochKey: SymmetricKey) throws -> Data {
+    var plaintext = try CanonicalJSON.encode(item.json)
+    defer { plaintext.wipe() }
+    return try SealedObject.seal(plaintext, epochKey: epochKey,
+      binding: Bindings.item(vaultId: vaultId, epoch: epoch, itemId: item.id, revision: item.revision, purpose: "item"),
+      keyBinding: Bindings.item(vaultId: vaultId, epoch: epoch, itemId: item.id, revision: item.revision, purpose: "item-key"))
+  }
+
   static func open(_ bytes: Data, entry: ManifestEntry, vaultId: String, epoch: Int64, epochKey: SymmetricKey) throws -> VaultItem {
     var plaintext = try SealedObject.open(
       bytes, hash: entry.hash, epochKey: epochKey,
@@ -198,10 +206,11 @@ enum ItemCodec {
     let item: VaultItem
     do {
       let json = try CanonicalJSON.parseCanonical(plaintext)
-      if formatVersion(of: json) == 3 {
-        item = .card(try CardItem(json: json, revision: entry.revision))
-      } else {
-        item = .login(try Item(json: json, revision: entry.revision))
+      // `Item` reports a version it does not know, which every reader leaves out.
+      switch formatVersion(of: json) {
+      case 3?: item = .card(try CardItem(json: json, revision: entry.revision))
+      case 4?: item = .phone(try PhoneItem(json: json, revision: entry.revision))
+      default: item = .login(try Item(json: json, revision: entry.revision))
       }
     } catch VaultError.unsupportedVersion {
       throw VaultError.unsupportedVersion

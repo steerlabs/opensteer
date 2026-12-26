@@ -1,0 +1,50 @@
+# Only these two containers, sharing a fresh socket. No published ports or host mounts.
+services:
+  postgres:
+    extends: { file: compose.yaml, service: postgres }
+    ports: !reset []
+    network_mode: none
+    command: [postgres, -c, listen_addresses=]
+    volumes:
+      - socket:/var/run/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", 'test "$$(cat /proc/1/comm)" = postgres && pg_isready -U opensteer']
+      interval: 1s
+  host:
+    image: ${TRIAL_IMAGE}
+    pull_policy: never
+    network_mode: none
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - socket:/var/run/postgresql:ro
+    environment:
+      OPENSTEER_MODE: production
+      OPENSTEER_DEPLOYMENT_KIND: personal
+      OPENSTEER_AGENT_HOME: /workspaces
+      OPENSTEER_CANONICAL_ORIGIN: http://127.0.0.1:43171
+      OPENSTEER_BIND_ADDRESS: 127.0.0.1
+      OPENSTEER_PORT: "4310"
+      OPENSTEER_AUTH_SECRET: ${TRIAL_SECRET}
+      OPENSTEER_LOCAL_OWNER_CLAIM_TOKEN: ${TRIAL_CLAIM}
+      OPENSTEER_HOSTING_ENVIRONMENT_ID: env_${TRIAL_ID}
+      OPENSTEER_DATABASE_URL: postgresql://opensteer:opensteer@localhost/opensteer?host=%2Fvar%2Frun%2Fpostgresql
+      OPENSTEER_HOST_DATA_DIR: /var/lib/opensteer
+      OPENSTEER_HOST_PRIVATE_KEY_PATH: /var/lib/opensteer/keys/host-private.pem
+      OPENSTEER_HOST_PUBLIC_KEY_PATH: /var/lib/opensteer/keys/host-public.pem
+    depends_on:
+      postgres: { condition: service_healthy }
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:4310/healthz').then(r => process.exit(r.ok ? 0 : 1))",
+        ]
+      interval: 10s
+      start_interval: 500ms
+      start_period: 45s
+volumes:
+  socket: {}
+  postgres-data: {}

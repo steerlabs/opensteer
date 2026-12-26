@@ -138,7 +138,8 @@ describe("Deployments presentation", () => {
       cantOpen: "unreachable" as const,
       deploymentId: DeploymentIdSchema.parse("dep_00000000-0000-4000-8000-000000000001"),
       kind: "computer" as const,
-      name: "Studio",
+      computer: "Studio",
+      name: "Its first computer",
     };
     const ready = {
       directoryStatus: "ready" as const,

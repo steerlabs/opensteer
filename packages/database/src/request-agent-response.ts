@@ -26,8 +26,7 @@ import { assertRequestRevision, requestFromRow } from "./request-persistence.js"
 import { connectionEnded } from "./connection-liveness.js";
 import { connectionTaskRequestScope, threadExecutionAdmitted } from "./resource-access.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
-import { callerTaskReader, threadCallerLineageId } from "./thread-caller.js";
-import { readerSees } from "./task-reader.js";
+import { threadCallerLineageId } from "./thread-caller.js";
 import type { DatabaseSchema, RequestRow } from "./schema.js";
 import { PersonalRevisionSchema } from "@opensteer/protocol/resources";
 import { threadExecutionIsAvailableToUser } from "./store-primitives.js";
@@ -333,14 +332,11 @@ export function readAgentRequest(
       });
       return read;
     }
-    // A Request a memory pass's lineage may not read reads as one that does not exist.
-    const taskReader = callerTaskReader(authority);
     const row = await transaction
       .selectFrom("requests")
       .innerJoin("threads", "threads.id", "requests.originatingThreadId")
       .selectAll("requests")
       .where("requests.id", "=", parsedRequestId)
-      .$if(taskReader.kind === "work", (query) => query.where(readerSees(taskReader, "threads")))
       .executeTakeFirst();
     if (!row)
       throw new OpensteerError({

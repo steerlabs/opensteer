@@ -5,6 +5,8 @@ import { useVerticalBar } from "../ui/vertical-bar.js";
 import { contactSupport } from "../report-mail.js";
 import {
   workspaceBrowsers,
+  openInputForIdentity,
+  type BrowserIdentityChoice,
   hostedIdentity,
   canRespondToRequests,
   placeAgentState,
@@ -81,7 +83,7 @@ import {
   type ReservedRegion,
 } from "react-native-reserved-regions";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { tabLinkTarget, useBrowserHere } from "../browser/browser-here.js";
+import { pageTargetFrom, tabLinkTarget, useBrowserHere } from "../browser/browser-here.js";
 import { BrowserPage, type PageDevice, type PagePairChrome } from "../browser/browser-page.js";
 import {
   AppPill,
@@ -154,7 +156,7 @@ import { browserOrigin, isTabsGrid } from "../navigation-places.js";
 import { browserExit, enterTopLevel, leaveBrowser, placeTarget } from "../top-level.js";
 import { DeploymentGate } from "./deployment-gate.js";
 import { Screen } from "../ui/screen.js";
-import { useScreenPresence, type PagePresence } from "../ui/page-presence.js";
+import { useScreenDrawn, useScreenPresence, type PagePresence } from "../ui/page-presence.js";
 import { TabSwipeLayer } from "../browser/tab-swipe-stage.js";
 import { NewTaskPane } from "./new-task.js";
 import { ThreadTitlePill } from "./thread-header.js";
@@ -849,6 +851,13 @@ function Focused(
     },
     [navigation],
   );
+  // A manager is set up on Home, never beside a page: one taken back here is in its draft there.
+  const onManager = useCallback(
+    (manager: boolean) => {
+      if (manager) enterTopLevel(navigation, { name: "Home", params: { deploymentId, manager } });
+    },
+    [deploymentId, navigation],
+  );
 
   // A new tab asked for from this page's bar answers over the page.
   const here = useBrowserHere(hostClient, deploymentId);
@@ -860,20 +869,28 @@ function Focused(
   const phoneManager = usePhoneBrowserManager();
   const viewport = useOpeningViewport(useWindowDimensions(), useContentInsets());
   const onOpenTab = useCallback(
-    (url: string) => {
+    (url: string, identity?: BrowserIdentityChoice) => {
       if (tab.kind !== "page") return;
-      const target = tabLinkTarget(
-        hostClient,
-        here,
-        { computerId: tab.computer.computerId, profileId: tab.profile?.profileId },
-        url,
-      );
+      const snapshot = hostClient.getSnapshot();
+      const target = identity
+        ? pageTargetFrom(
+            openInputForIdentity(snapshot, here, identity),
+            url,
+            here,
+            snapshot.machines,
+          )
+        : tabLinkTarget(
+            hostClient,
+            here,
+            { computerId: tab.computer.computerId, profileId: tab.profile?.profileId },
+            url,
+          );
       const local =
         phoneManager?.localPresentation(deploymentId, tab.tabId) ||
         localTabStarting(hostClient, tab.tabId);
       const open = () =>
         openMobileTab({
-          openerTabId: tab.tabId,
+          ...(identity ? {} : { openerTabId: tab.tabId }),
           viewport,
           navigation,
           hostClient,
@@ -1119,7 +1136,7 @@ function Focused(
       </ConversationLinksProvider>
     ) : viewer.kind === "phone" || viewer.kind === "window" ? (
       <ComputerOwnerView
-        active={props.presence.interactive}
+        presence={props.presence}
         appKey={
           viewer.view.target.kind === "app" ? computerAppIdentityKey(viewer.view.target.app) : null
         }
@@ -1136,6 +1153,7 @@ function Focused(
       />
     ) : hosted ? (
       <HostedMobilePage
+        deploymentId={deploymentId}
         pinChoice={pinChoice}
         browser={hosted}
         presence={props.presence}
@@ -1195,6 +1213,7 @@ function Focused(
               <NewTaskCompanion
                 deploymentId={deploymentId}
                 hostClient={hostClient}
+                onManager={onManager}
                 onStarted={onStarted}
               />
             ),
@@ -1415,7 +1434,7 @@ function BrowserTab(props: {
   readonly hostClient: HostClient;
   readonly pendingStatus: ReactNode;
   readonly notices?: ReactNode;
-  readonly onOpenTab: (url: string) => void;
+  readonly onOpenTab: (url: string, identity?: BrowserIdentityChoice) => void;
   readonly onSearch: (address: string | null) => void;
   readonly onWent: () => void;
   readonly onPopup: (tabId: string) => void;
@@ -1544,6 +1563,7 @@ function BrowserTab(props: {
   // followed in place, so the page, its address and this phone's own view never remount.
   const page = (nativeContent: ReactNode) => (
     <BrowserPage
+      deploymentId={deploymentId}
       nativeContent={nativeContent}
       pendingStatus={
         props.pendingStatus ??
@@ -1667,6 +1687,7 @@ const AppTab = memo(function AppTab(props: {
 }): ReactNode {
   const { pluginId, hostClient, onTyping, pair } = props;
   const focused = useIsFocused();
+  const drawn = useScreenDrawn();
   const handleAppUiAction = useAppUiActionHandler(
     hostClient.getSnapshot().deploymentId ?? "",
     hostClient,
@@ -1700,8 +1721,9 @@ const AppTab = memo(function AppTab(props: {
     onTyping(typing);
     return () => onTyping(false);
   }, [onTyping, typing]);
-  // A covered page could run a second copy; locking the phone must not lose the app's state.
-  if (!focused) return null;
+  // Under another screen it could run a second copy. A sheet over it or locking the phone must not
+  // lose the app's state.
+  if (!drawn) return null;
   const clear = {
     paddingBottom: chrome.bottom,
     paddingLeft: chrome.left,
@@ -1724,6 +1746,7 @@ const AppTab = memo(function AppTab(props: {
           onUiAction={handleAppUiAction}
           pluginId={pluginId}
           tab={tab}
+          uiActionsEnabled={focused}
         />
       )}
       {props.closeFailure === null ? null : (
@@ -2059,7 +2082,10 @@ const companionPillGap = { above: space[8], below: space[4] } as const;
 
 /** A new task beside the page. It has no route of its own, so it holds the group it starts in. */
 function NewTaskCompanion(
-  props: Pick<ComponentProps<typeof NewTaskPane>, "deploymentId" | "hostClient" | "onStarted">,
+  props: Pick<
+    ComponentProps<typeof NewTaskPane>,
+    "deploymentId" | "hostClient" | "onManager" | "onStarted"
+  >,
 ): ReactNode {
   const [groupId, setGroupId] = useState<string | null>(null);
   return (

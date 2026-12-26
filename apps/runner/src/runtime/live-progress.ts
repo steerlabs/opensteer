@@ -105,10 +105,6 @@ export class LiveProgressBuffer {
     );
   }
 
-  placement(state: "checking" | "worker" | "local" | "waiting") {
-    this.#replace({ stream: "placement" }, state);
-  }
-
   #replace(key: LiveStreamKey, bounded: string) {
     if (this.#closed) return;
     const id = liveStreamKeyId(key);

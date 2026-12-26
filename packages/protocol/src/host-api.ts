@@ -51,7 +51,6 @@ import {
   TabGetInputSchema,
   TabBootstrapSchema,
 } from "./tabs.js";
-import {} from "./apps.js";
 import { MessageOriginSchema, TabViewSchema, ThreadFolderSchema } from "@opensteer/core";
 import {
   FilePutAnswerSchema,
@@ -199,6 +198,7 @@ import {
   CreateTriggerHttpBodySchema,
   TriggerOccurrenceViewSchema,
   TriggerRevisionViewSchema,
+  TriggerListCursorSchema,
   TriggerSummaryViewSchema,
   TriggerViewSchema,
   TriggerWatchActivationViewSchema,
@@ -290,7 +290,9 @@ import {
   McpServerNameSchema,
   McpServerViewSchema,
   ModelServerViewSchema,
+  maxExtraHarnessModels,
   maxMcpServers,
+  WorkspaceDiskSchema,
   maxModelServers,
 } from "./runner.js";
 import {
@@ -396,6 +398,10 @@ const durablePageInputSchema = z.strictObject({
 });
 
 const AuthSessionSummaryViewSchema = z.object(AuthSessionSummarySchema.shape);
+const WorkspaceDiskViewSchema = z.object({
+  ...WorkspaceDiskSchema.shape,
+  folders: z.array(z.object(WorkspaceDiskSchema.shape.folders.element.shape)).max(3),
+});
 
 const harnessRecordSchema = z.object({
   accentColor: HarnessAccentColorSchema.nullable().optional(),
@@ -422,23 +428,30 @@ const harnessAuthenticationEnvelopeSchema = z.object({
 const ThreadStartSchema = z.strictObject({
   type: z.literal("thread.start"),
   idempotencyKey: idempotencyKeySchema,
+  /** The new task's id, picked by the app that starts it. Sent only to a Host advertising `task-id-v1`. */
+  threadId: ThreadIdSchema.optional(),
   content: MessageContentSchema,
   execution: MessageExecutionSchema.optional(),
   /**
    * Whether the person picked the account and model of `execution`, or takes what the app starts on.
    * Only `false` says anything, and only to a Home with a company: what its rules put first is then
    * not kept as what the person chose last. A free model they picked comes as a choice of its own
-   * (`rememberFreePick`), from every app and to every Home. Sent only to one advertising `company-v1`.
+   * (`rememberFreePick`), from every app and to every Home. An older Home refuses a task that says it.
    */
   picked: z.boolean().optional(),
   environmentId: EnvironmentIdSchema.optional(),
   folder: ThreadFolderSchema.optional(),
   groupId: TaskGroupIdSchema.optional(),
+  /** Starts it as a chat (`Thread.chat`). Sent only to a Home with `chat-tasks-v1`. */
+  chat: z.literal(true).optional(),
   parentThreadId: ThreadIdSchema.optional(),
   title: ThreadTitleSchema.optional(),
   origin: MessageOriginSchema.optional(),
 });
-export const AgentThreadStartSchema = ThreadStartSchema.omit({ picked: true }).extend({
+export const AgentThreadStartSchema = ThreadStartSchema.omit({
+  picked: true,
+  threadId: true,
+}).extend({
   content: TextMessageContentSchema,
 });
 
@@ -737,6 +750,13 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     idempotencyKey: idempotencyKeySchema,
     threadId: ThreadIdSchema,
     type: z.literal("thread.icon.set"),
+  }),
+  /** Makes a task one the person talks with as with someone they text, or an ordinary one again. */
+  z.strictObject({
+    chat: z.boolean(),
+    idempotencyKey: idempotencyKeySchema,
+    threadId: ThreadIdSchema,
+    type: z.literal("thread.chat.set"),
   }),
   ThreadSendMessageSchema.safeExtend({
     /** Retired: the model a 0.1.942 app chose at Send. Accepted and left out. */
@@ -1144,7 +1164,7 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     environmentId: EnvironmentIdSchema,
     harnessInstanceId: HarnessInstanceIdSchema,
     idempotencyKey: idempotencyKeySchema,
-    modelIds: z.array(ModelIdSchema).max(64),
+    modelIds: z.array(ModelIdSchema).max(maxExtraHarnessModels),
     type: z.literal("harness.extraModels.set"),
   }),
   z.strictObject({
@@ -1566,6 +1586,11 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
       path: ["to"],
     }),
   z.strictObject({
+    type: z.literal("browser.sign-in.copy.dismiss"),
+    idempotencyKey: idempotencyKeySchema,
+    attemptId: z.string().min(1).max(100),
+  }),
+  z.strictObject({
     decision: BrowserSignInDecisionSchema,
     idempotencyKey: idempotencyKeySchema,
     requestId: RequestIdSchema,
@@ -1744,6 +1769,11 @@ const commandOutputSchema = z.discriminatedUnion("type", [
     asOfSequence: SequenceSchema,
     thread: ThreadViewSchema,
     type: z.literal("thread.icon.set"),
+  }),
+  z.object({
+    asOfSequence: SequenceSchema,
+    thread: ThreadViewSchema,
+    type: z.literal("thread.chat.set"),
   }),
   z.object({
     asOfSequence: SequenceSchema,
@@ -2020,6 +2050,7 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("browser.source.pair"), pairing: BrowserSourcePairingSchema }),
   z.object({ type: z.literal("browser.source.rename") }),
   z.object({ type: z.literal("browser.source.revoke") }),
+  z.object({ type: z.literal("browser.sign-in.copy.dismiss") }),
   z.object({ type: z.literal("browser.site.remove") }),
   z.object({ type: z.literal("browser.session.sign-in"), outcome: BrowserSignInOutcomeSchema }),
   BrowserSignInCopyResultSchema,
@@ -2718,15 +2749,17 @@ const hostApiGroup4 = defineRpc({
   "triggers.list": declaration(
     "GET",
     z.strictObject({
-      systemRole: z.enum(["memory-light", "memory-nightly"]).optional(),
-
+      after: TriggerListCursorSchema.optional(),
       /**
        * This conversation's family: what runs in it, then what runs in tasks
        * linked under it, ended ones included and listed last. Needs `task-family-v1`.
        */
       anchorThreadId: ThreadIdSchema.optional(),
     }),
-    z.object({ triggers: z.array(TriggerSummaryViewSchema).max(100) }),
+    z.object({
+      triggers: z.array(TriggerSummaryViewSchema).max(100),
+      next: TriggerListCursorSchema.optional(),
+    }),
   ),
 } as const);
 
@@ -2737,7 +2770,8 @@ const transcriptPageInput = {
   anchorItemId: TranscriptItemIdSchema.optional(),
   aroundMessageId: MessageIdSchema.optional(),
   throughItemId: TranscriptItemIdSchema.optional(),
-  view: z.enum(["work"]).optional(),
+  /** `chat` leaves out the Runs a chat finished quietly. Needs `chat-tasks-v1`. */
+  view: z.enum(["work", "chat"]).optional(),
   workAnchorId: TranscriptItemIdSchema.optional(),
   acceptDeferredWork: z.boolean().optional(),
   limit: z.int().min(1).max(100).optional(),
@@ -2833,6 +2867,7 @@ const workspaceHostApi = defineRpc({
     z.object({
       problems: z.array(ProblemViewSchema).max(problemsLimit),
       reporting: ProblemReportingSchema,
+      workspaceDisk: WorkspaceDiskViewSchema.optional(),
       /** Exactly the bytes this Home sends, or would send; null where there is nowhere to send. */
       body: z.string().max(65_536).nullable(),
     }),
@@ -2906,6 +2941,7 @@ export const hostFeatureCapabilities: Readonly<
   "command company.leave": "company-v1",
   "command company.check": "company-v1",
   "rpc browser.searchSuggestions.get": "browser-search-suggestions-v1",
+  "command browser.sign-in.copy.dismiss": "browser-sign-in-copy-status-v1",
   "command browser.sign-in.copy": "browser-sign-in-copy-v1",
   "command device.exit.enable": "hosted-browser-exit-v1",
   "command device.exit.disable": "hosted-browser-exit-v1",
@@ -2920,6 +2956,7 @@ export const hostFeatureCapabilities: Readonly<
   "rpc voice.context": "voice-run-v1",
   "command thread.rename": "thread-titles-v1",
   "command thread.icon.set": "task-marks-v1",
+  "command thread.chat.set": "chat-tasks-v1",
   "command tab.reopen": "tab-reopen-v1",
   "command thread.place": "task-arrangement-v1",
   "command thread.group.set": "task-groups-v1",

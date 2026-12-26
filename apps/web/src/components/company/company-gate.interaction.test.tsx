@@ -73,6 +73,24 @@ it("takes the whole window in the middle of work, joins, and gives it back", asy
   expect(text()).toContain("New task");
 });
 
+it("connects again where the gate opened before the Home first said how it stands", async () => {
+  await open();
+  const ask = client.rpc["company.get"];
+  let answer!: (value: Awaited<ReturnType<typeof ask>>) => void;
+  const first = new Promise<Awaited<ReturnType<typeof ask>>>((resolve) => (answer = resolve));
+  Object.assign(client.rpc, { "company.get": () => first });
+  await act(async () => client.mockCompany("locked"));
+  await pass(1_000);
+  const retry = vi.spyOn(client.connection, "retry");
+  await pass(6_000);
+  expect(retry).not.toHaveBeenCalled();
+  Object.assign(client.rpc, { "company.get": ask });
+  await act(async () =>
+    answer({ ok: true, data: { company: null, joining: null, finishOn: null } }),
+  );
+  expect(retry).toHaveBeenCalledTimes(1);
+});
+
 it("opens on the company's screen, and can still sign out", async () => {
   await open("locked-ended");
   expect(text()).toContain("Opensteer is stopped on this computer");

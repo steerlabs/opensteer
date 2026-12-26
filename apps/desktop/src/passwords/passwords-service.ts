@@ -5,6 +5,7 @@ import {
   type PasswordsBrokerProtocolVersion,
 } from "@opensteer/protocol/passwords-broker";
 import type {
+  PasswordsBrokerPhonePasscodeResult,
   PasswordsBrokerSignInRequestParams,
   PasswordsBrokerSignInProbeParams,
   PasswordsBrokerSignInProbeResult,
@@ -65,6 +66,8 @@ export interface PasswordsServiceOptions {
   readonly now?: () => number;
   /** The kernel release, e.g. `25.0.0`; macOS's Darwin version. */
   readonly osRelease?: () => string;
+  /** The iPhones this Mac drives, whose passcodes the window offers to save. */
+  readonly phones?: () => Promise<readonly { readonly id: string; readonly name: string }[]>;
   readonly platform?: NodeJS.Platform;
   readonly run?: SignedHelperProcess;
 }
@@ -103,6 +106,11 @@ export class PasswordsService {
     this.#now = options.now ?? Date.now;
   }
 
+  /** Whether this computer can hold Passwords at all; one that cannot never offers it. */
+  get supported(): boolean {
+    return this.#unsupported() === null;
+  }
+
   /**
    * What this Mac reports, read without unlocking anything. It never throws:
    * a broker that cannot be reached is `unavailable` with a sentence.
@@ -129,23 +137,67 @@ export class PasswordsService {
    */
   async open(): Promise<void> {
     this.#assertSupported();
-    await this.#call("window.open", {});
+    const phones = (await this.#options.phones?.().catch(() => [])) ?? [];
+    await this.#call("window.open", { phones: [...phones] }).catch(async (error: unknown) => {
+      // An earlier Passwords whose window is still open stays until it closes, and knows no iPhones.
+      if (!(error instanceof PasswordsBrokerFailure) || error.code !== "invalid") throw error;
+      await this.#call("window.open", {});
+    });
   }
 
   /**
-   * Erases all saved passwords, cards, grants and keys stored on this Mac.
-   * Called when this Mac is removed from Opensteer.
+   * The passcode the person saved for one iPhone. It is for this Mac to type on that iPhone and
+   * goes nowhere else: not to an agent, a Runner or the Home.
    */
-  async eraseVault(): Promise<void> {
-    if (this.#unsupported()) return;
+  async phonePasscode(
+    phone: string,
+    signal: AbortSignal,
+  ): Promise<PasswordsBrokerPhonePasscodeResult> {
+    if (this.#unsupported()) return { released: false, reason: "not-saved" };
+    const client = await this.#ready();
+    return await this.#guard(client.call("phone.passcode", { phone }, { signal }));
+  }
+
+  /** The iPhone refused this passcode, so it is not typed again until the person saves it again. */
+  async phonePasscodeRefused(phone: string, saved: string): Promise<void> {
+    await this.#call("phone.passcode-refused", { phone, saved });
+  }
+
+  /** The vault on this Mac now, by the name an erase takes; one set up later has another. */
+  async currentVault(): Promise<string> {
+    return (await this.#onlyWhereBuilt("vault.current", {}))?.vault ?? "none";
+  }
+
+  /**
+   * Erases that vault: its passwords, cards, grants, keys and lists. Another one stays as it is,
+   * so asking again is always safe. Called when this Mac is removed from Opensteer.
+   */
+  async eraseVault(vault: string): Promise<void> {
+    await this.#onlyWhereBuilt("vault.erase", { vault });
+  }
+
+  /** Nothing where this Mac or this build has no Opensteer Passwords. */
+  async #onlyWhereBuilt<Method extends "vault.current" | "vault.erase">(
+    method: Method,
+    params: PasswordsBrokerParams<Method>,
+  ): Promise<PasswordsBrokerResult<Method> | null> {
+    if (this.#unsupported()) return null;
     try {
-      await this.#call("vault.erase", {});
+      return await this.#call(method, params);
     } catch (error) {
       if (
         error instanceof PasswordsBrokerFailure &&
         error.message === passwordsBrokerNotBuiltMessage
       ) {
-        return;
+        return null;
+      }
+      // What it doesn't know: it is from before a vault had a name, and must never guess one.
+      if (error instanceof PasswordsBrokerFailure && error.code === "invalid") {
+        throw new PasswordsBrokerFailure(
+          "incompatible",
+          "Opensteer Passwords on this Mac needs an update before it can erase saved passwords.",
+          { cause: error },
+        );
       }
       throw error;
     }

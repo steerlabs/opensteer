@@ -1,3 +1,5 @@
+import type { BrowserSignInProblem } from "@opensteer/protocol";
+import { orderedBrowserProfiles } from "./browser-choice.js";
 import { machineSelfRunnerId } from "./device-projection.js";
 import {
   computerGlyph,
@@ -8,19 +10,45 @@ import {
   type DeviceElsewhere,
 } from "../computers/computers.js";
 import { browserSiteLabel } from "./browser-sign-in.js";
-import { hostedMissingWords, hostedPlaces } from "./browser-controller.js";
+import { cloudBrowserMissingWords } from "../feedback/client-issue.js";
+import {
+  cloudWithoutBrowser,
+  missingBrowser,
+  hostedMissingWords,
+  hostedPlaces,
+} from "./browser-controller.js";
 import type { BrowserProfileSummary, HostSnapshot } from "./client.js";
 
 import { placeList, type PlaceListSource } from "./places.js";
 import { browserIdentity, type PlaceBrowserIdentity } from "./start-page-model.js";
 
+/** The account that owns the cloud browsers, never a local placeholder or a site sign-in. */
+export function browserProfileAccount(
+  snapshot: Pick<HostSnapshot, "browserPlacements" | "ownerProfile">,
+) {
+  return snapshot.ownerProfile?.accountBacked && snapshot.browserPlacements.some((p) => p.hosted)
+    ? (snapshot.ownerProfile.email ?? null)
+    : null;
+}
+
+/** Name a shared computer once. Keep offline warnings and mixed destinations on their rows. */
+export function commonProfileDevice(rows: readonly { readonly device: DeviceElsewhere | null }[]) {
+  const first = rows[0]?.device;
+  return rows.length > 1 && first?.online && rows.every((row) => row.device?.id === first.id)
+    ? first
+    : null;
+}
+
 /** One profile as Settings lists it: who may browse as it, and what deleting it closes. */
 export interface BrowserProfileSettingsRow {
+  readonly signInCopy?: import("@opensteer/protocol/browser-sources").SignInCopyStatus | undefined;
   readonly profile: BrowserProfileSummary;
+  /** The main cloud browser can be renamed but never deleted. */
+  readonly main: boolean;
   readonly identity: PlaceBrowserIdentity;
   /** Its tabs, waiting ones included: deleting the profile closes them. */
   readonly tabs: number;
-  /** The device it lives on, named only when that is not the one the reader is at. */
+  /** The assigned computer, including this one for a person’s profile. */
   readonly device: DeviceElsewhere | null;
   /** Why its cloud browser cannot open, while it cannot. */
   readonly missing: string | null;
@@ -29,6 +57,7 @@ export interface BrowserProfileSettingsRow {
 }
 
 export type BrowserProfileSettingsSource = PlaceListSource &
+  Partial<Pick<HostSnapshot, "identityConfig" | "browserSignInCopies">> &
   Pick<
     HostSnapshot,
     "browserPlacements" | "browserProfileHomes" | "engineSignInProfiles" | "machines"
@@ -42,19 +71,13 @@ function buildSettingsRow(
   hereId: string | null,
   unopened: boolean,
 ): BrowserProfileSettingsRow {
-  const { missing } =
-    hostedPlaces(snapshot.browserPlacements).find((p) => p.profileId === profile.id) ?? {};
+  const missing = missingBrowser(snapshot, profile);
   return {
     profile,
+    signInCopy: snapshot.browserSignInCopies?.find((copy) => copy.to === profile.id),
+    main: snapshot.browserPlacements.some((p) => p.hosted?.profileId === profile.id),
     identity: browserIdentity(profile.id, catalog),
-    device: deviceElsewhere(
-      snapshot.machines,
-      snapshot.machines.find(
-        (machine) =>
-          profile.homeRunnerId !== null && machineSelfRunnerId(machine) === profile.homeRunnerId,
-      )?.id ?? null,
-      hereId,
-    ),
+    device: deviceElsewhere(snapshot.machines, profile.homeRunnerId, hereId),
     missing: missing ? hostedMissingWords(missing) : null,
     unopened,
     tabs: places.filter(
@@ -65,69 +88,19 @@ function buildSettingsRow(
 
 export function browserProfileSettingsRows(
   snapshot: BrowserProfileSettingsSource,
-  hereId: string | null,
+  hereId: string | null = null,
 ): BrowserProfileSettingsRow[] {
   const places = placeList(snapshot);
-  return [...snapshot.browserProfiles]
-    .sort((left, right) => left.name.localeCompare(right.name))
-    .map((profile) =>
-      buildSettingsRow(
-        profile,
-        snapshot.browserProfiles,
-        snapshot,
-        places,
-        hereId,
-        profile.homeRunnerId === null,
-      ),
-    );
-}
-
-/**
- * Default From/To pair when opening "Copy sign-ins…" on a browser profile row.
- * Uses the already-sorted Settings rows: when this computer has one local
- * profile and there is one cloud profile — and the person opened the action on
- * one of those two profiles — pre-fills local → cloud so the common move is one
- * click; otherwise defaults from the clicked profile into the first other
- * profile (or from the first connected Chrome into the clicked profile when
- * there is only one profile).
- */
-export function browserSignInCopyDefaults(
-  rows: readonly BrowserProfileSettingsRow[],
-  snapshot: Pick<HostSnapshot, "browserPlacements" | "machines">,
-  hereId: string | null,
-  rowProfileId: string,
-  chromeSources: readonly { readonly id: string; readonly connected: boolean }[] = [],
-): { readonly from: string; readonly to: string } | null {
-  if (rows.length === 0) return null;
-  const cloudProfileIds = new Set(
-    hostedPlaces(snapshot.browserPlacements)
-      .map((place) => place.profileId)
-      .filter((id): id is string => Boolean(id)),
+  return orderedBrowserProfiles(snapshot, hereId).map((profile) =>
+    buildSettingsRow(
+      profile,
+      snapshot.browserProfiles,
+      snapshot,
+      places,
+      null,
+      profile.homeRunnerId === null,
+    ),
   );
-  const cloudRows = rows.filter((entry) => cloudProfileIds.has(entry.profile.id));
-  const hereMachine = hereId
-    ? snapshot.machines.find(
-        (machine) => machine.id === hereId || machineSelfRunnerId(machine) === hereId,
-      )
-    : null;
-  const hereRunnerId = hereMachine ? machineSelfRunnerId(hereMachine) : null;
-  const localRows = rows.filter((entry) => {
-    if (cloudProfileIds.has(entry.profile.id)) return false;
-    return hereRunnerId ? entry.profile.homeRunnerId === hereRunnerId : true;
-  });
-  if (
-    localRows.length === 1 &&
-    cloudRows.length === 1 &&
-    localRows[0]!.profile.id !== cloudRows[0]!.profile.id &&
-    (rowProfileId === localRows[0]!.profile.id || rowProfileId === cloudRows[0]!.profile.id)
-  ) {
-    return { from: localRows[0]!.profile.id, to: cloudRows[0]!.profile.id };
-  }
-  const other = rows.find((entry) => entry.profile.id !== rowProfileId);
-  if (other) return { from: rowProfileId, to: other.profile.id };
-  const connectedChrome = chromeSources.find((source) => source.connected);
-  if (connectedChrome) return { from: connectedChrome.id, to: rowProfileId };
-  return null;
 }
 
 export interface BrowserSignInCopyStorageIssue {
@@ -135,7 +108,10 @@ export interface BrowserSignInCopyStorageIssue {
   readonly reason: "open" | "may-ask-again" | "unknown";
 }
 
-function formatSiteList(sites: readonly string[]): {
+function formatSiteList(
+  sites: readonly string[],
+  all = false,
+): {
   readonly count: number;
   readonly text: string;
 } {
@@ -154,11 +130,30 @@ function formatSiteList(sites: readonly string[]): {
     return { count: 3, text: `${labels[0]}, ${labels[1]}, and ${labels[2]}` };
   return {
     count: labels.length,
-    text: `${labels.slice(0, 3).join(", ")} and ${labels.length - 3} more`,
+    text: all
+      ? labels.join(", ")
+      : `${labels.slice(0, 3).join(", ")} and ${labels.length - 3} more`,
   };
 }
 
-/** Plain summary for a completed `browser.sign-in.copy` command. */
+const skipWords: Readonly<Record<BrowserSignInProblem, string>> = {
+  "no-state": "no data to copy",
+  stopped: "sharing stopped",
+  "chrome-blocked": "blocked by Chrome",
+  limit: "sharing limit reached",
+  unsupported: "unsupported site data",
+  "too-large": "too much site data",
+  "no-chrome": "Chrome unavailable",
+  "chrome-offline": "Chrome offline",
+  "choose-source": "source unclear",
+  "session-closed": "browser closed",
+  "runtime-outdated": "browser update needed",
+  "unsupported-operation": "unsupported site data",
+  "not-allowed": "not allowed",
+  "site-removed": "sharing removed",
+};
+
+/** A receipt counts sites with copied data. Only the sites can confirm a sign-in. */
 export function browserSignInCopyResultWords(
   result: {
     readonly copied: number;
@@ -167,29 +162,35 @@ export function browserSignInCopyResultWords(
     readonly storage?: readonly BrowserSignInCopyStorageIssue[] | undefined;
   },
   targetProfileName?: string | null,
+  display?: { readonly time?: string | undefined; readonly allSites: boolean },
 ): { readonly summary: string; readonly note: string | null } {
   const { copied, limitedAccess = [], skipped, storage = [] } = result;
   const skippedPart = skipped.length > 0 ? ` (${skipped.length} skipped)` : "";
-  const summary =
+  const count =
     copied === 0
       ? storage.length > 0
-        ? `Some site data may not have come over${skippedPart}.`
+        ? `Some site data may not have come over${skippedPart}`
         : skipped.length > 0
-          ? `No sign-ins were copied${skippedPart}.`
-          : "No sign-ins to copy."
-      : `Copied sign-ins for ${copied} ${copied === 1 ? "site" : "sites"}${skippedPart}.`;
+          ? `No site data was copied${skippedPart}`
+          : "No site data to copy"
+      : `Copied data for ${copied} ${copied === 1 ? "site" : "sites"}${skippedPart}`;
+  const summary =
+    `${count}${display?.time ? ", " + display.time : ""}.` +
+    (copied ? " You may still need to sign in." : "");
 
   const unknown = formatSiteList(
     storage.filter((item) => item.reason === "unknown").map((item) => item.site),
+    display?.allSites,
   );
   const open = formatSiteList(
     storage.filter((item) => item.reason === "open").map((item) => item.site),
+    display?.allSites,
   );
   const mayAskAgain = formatSiteList(
     storage.filter((item) => item.reason === "may-ask-again").map((item) => item.site),
+    display?.allSites,
   );
-  const limited = formatSiteList(limitedAccess);
-  const skippedNames = formatSiteList(skipped.map((item) => item.site));
+  const limited = formatSiteList(limitedAccess, display?.allSites);
 
   const notes: string[] = [];
   if (unknown.count > 0) {
@@ -200,28 +201,30 @@ export function browserSignInCopyResultWords(
   }
   if (open.count > 0) {
     const target = targetProfileName?.trim();
-    const prefix = target
-      ? `Already open in ${target}: ${open.text}.`
-      : `Already open: ${open.text}.`;
     notes.push(
-      open.count === 1
-        ? `${prefix} If it asks you to sign in, close its tab and copy again.`
-        : `${prefix} If they ask you to sign in, close their tabs and copy again.`,
+      `${open.text} ${open.count === 1 ? "is" : "are"} already open${target ? " in " + target : ""}. Save your work before reloading.`,
     );
   }
   if (mayAskAgain.count > 0) {
     notes.push(`${mayAskAgain.text} may ask you to sign in again.`);
   }
   if (limited.count > 0) {
-    notes.push(
-      `Chrome’s “On specific sites” access may have hidden some cookies for ${limited.text}. Switch it to “On all sites” in Chrome and copy again if ${limited.count === 1 ? "it asks" : "they ask"} you to sign in.`,
-    );
+    notes.push(`Chrome has limited access to ${limited.text}. Sign in there if asked.`);
   }
-  if (skippedNames.count > 0) {
-    notes.push(`Skipped ${skippedNames.text}.`);
-  }
-  if (copied > 0 && mayAskAgain.count === 0 && limited.count === 0) {
-    notes.push("Some sites may ask you to sign in again.");
+  if (skipped.length > 0) {
+    const groups = new Map<string, string[]>();
+    for (const { site, reason } of skipped) {
+      const words = Object.hasOwn(skipWords, reason)
+        ? skipWords[reason as BrowserSignInProblem]
+        : "unavailable";
+      const sites = groups.get(words);
+      if (sites) sites.push(site);
+      else groups.set(words, [site]);
+    }
+    for (const [words, sites] of groups) {
+      notes.push(`Skipped ${formatSiteList(sites, display?.allSites).text} (${words}).`);
+    }
+    if (copied === 0) notes.push("Sign in on skipped sites if needed.");
   }
   return { summary, note: notes.length > 0 ? notes.join(" ") : null };
 }
@@ -273,9 +276,12 @@ function fullComputers(placements: HostSnapshot["browserPlacements"] | undefined
  */
 export function profileRoomRefusal(
   snapshot: Pick<HostSnapshot, "browserProfileHomes"> &
-    Partial<Pick<HostSnapshot, "browserPlacements">>,
+    Partial<Pick<HostSnapshot, "browserPlacements" | "identityConfig" | "machines">>,
 ): string | null {
   const homes = snapshot.browserProfileHomes ?? [];
+  const absent = cloudWithoutBrowser(snapshot);
+  if (absent && snapshot.browserProfileHomes && homes.every((id) => id === absent))
+    return cloudBrowserMissingWords;
   const full = fullComputers(snapshot.browserPlacements);
   if (!homes.length || homes.some((id) => !full.some((p) => p.placement.runnerId === id)))
     return null;
@@ -285,23 +291,17 @@ export function profileRoomRefusal(
     : "This Cloud Computer has room for one browser profile.";
 }
 
-/**
- * The devices a new profile can be kept on, in the one device order, or null
- * when there is nothing to choose: one device, a Host that does not say, or
- * no room anywhere, which `profileRoomRefusal` tells apart.
- * It starts on the device the reader is at, else the Deployment's main
- * computer, else the first. One an agent asked for starts where the Host
- * would put it instead: the computer that agent works on, else the main one.
- */
+/** Show even a sole destination. Start on the Home unless an agent requested its own computer. */
 export function profileHomeChoice(
   snapshot: Pick<HostSnapshot, "browserProfileHomes" | "machines"> &
-    Partial<Pick<HostSnapshot, "browserPlacements">>,
+    Partial<Pick<HostSnapshot, "browserPlacements" | "identityConfig">>,
   hereId: string | null,
   asking?: { readonly runnerId: string | null },
 ): ProfileHomeChoice | null {
   const eligible = snapshot.browserProfileHomes ?? [];
   const full = fullComputers(snapshot.browserPlacements).map((p) => p.placement.runnerId);
-  const homes = eligible.filter((runnerId) => !full.includes(runnerId));
+  const absent = cloudWithoutBrowser(snapshot);
+  const homes = eligible.filter((runnerId) => runnerId !== absent && !full.includes(runnerId));
   const hereMachine = snapshot.machines.find(({ id }) => id === hereId);
   const hereRunnerId = hereMachine ? machineSelfRunnerId(hereMachine) : null;
   const options = orderDevices(
@@ -321,12 +321,9 @@ export function profileHomeChoice(
     }),
     hereRunnerId,
   );
-  // One device is no choice, unless the Host would take the full one by itself.
-  if (options.length < (homes.length < eligible.length ? 1 : 2)) return null;
+  if (!options.length) return null;
   const initial =
-    (asking
-      ? options.find(({ id }) => id === asking.runnerId)
-      : options.find(({ here }) => here)) ??
+    options.find(({ id }) => id === asking?.runnerId) ??
     options.find(({ main }) => main) ??
     options[0]!;
   return {

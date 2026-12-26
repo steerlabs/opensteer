@@ -128,7 +128,9 @@ export function useThisDeviceLifecycle(input: {
   const [step, setStep] = useState<DeviceSetupStep | null>(null);
   const [settingUp, setSettingUp] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
-  const [cause, setCause] = useState<FinishSetupCause | null>(null);
+  const [cause, setCause] = useState<
+    (FinishSetupCause & { readonly accessPending?: boolean }) | null
+  >(null);
   const [choice, setChoice] = useState<DeviceSetupChoice | null>(null);
   const opened = useRef<string | null>(null);
 
@@ -179,6 +181,25 @@ export function useThisDeviceLifecycle(input: {
     else if (membership.state === "ready" && remembered && remembered !== "choose")
       setStep(remembered);
   }, [applicable, deploymentId, enrolledRunnerId, homeName, hosting, membership.state, record]);
+
+  // A handoff can finish after this window opened, even after a click on Add went unanswered.
+  // Membership settles that question alone. It says nothing about a separate save of choices.
+  useEffect(() => {
+    if (
+      !deploymentId ||
+      !enrolledRunnerId ||
+      settingUp ||
+      cause?.accessPending ||
+      (choice &&
+        cause?.kind === "failed" &&
+        (!machine?.access || machine.access.policy.use === false)) ||
+      !(step === "choose" || (step === null && cause))
+    )
+      return;
+    rememberDeferredSetup(deploymentId, null);
+    setCause(null);
+    goTo(null);
+  }, [cause, choice, deploymentId, enrolledRunnerId, goTo, machine, settingUp, step]);
 
   const setUp = useCallback(
     async (next: DeviceSetupChoice) => {
@@ -233,7 +254,11 @@ export function useThisDeviceLifecycle(input: {
         );
         if (!result.ok) {
           if (result.cause.kind !== "bind") rememberDeferredSetup(deploymentId, result.cause.kind);
-          setCause(result.cause.kind === "bind" ? null : result.cause);
+          setCause(
+            result.cause.kind === "bind"
+              ? null
+              : { ...result.cause, accessPending: result.runnerId !== null },
+          );
           goTo(result.cause.kind === "failed" ? "choose" : null);
           return;
         }

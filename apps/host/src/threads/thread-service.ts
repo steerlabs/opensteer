@@ -29,10 +29,9 @@ import { isRetryableHarnessCatalogStatus } from "@opensteer/harness";
 import type {
   OpensteerStore,
   EnqueueThreadInputRequest,
-  TaskReader,
   ThreadMutationAdmission,
 } from "@opensteer/database";
-import { earlierBootProvenContained, personTaskReader } from "@opensteer/database";
+import { earlierBootProvenContained } from "@opensteer/database";
 import type { CommandService, RunnerRegistry } from "@opensteer/orchestration";
 import type { BackgroundWorkOutput, HarnessInstanceCatalog } from "@opensteer/protocol";
 import {
@@ -41,7 +40,7 @@ import {
   storedModelSelection,
 } from "../agents/model-selection.js";
 import type { HostApiCommand } from "@opensteer/protocol";
-import { callerLineage, callerReader, type AgentCaller } from "../mcp/agent-caller.js";
+import { callerLineage, type AgentCaller } from "../mcp/agent-caller.js";
 import { threadCallerAuthority, messageSource } from "../mcp/operations.js";
 import { isCommandAuthority, type CommandAuthority } from "../commands/dispatch.js";
 import { write as assertThreadAccess } from "../mcp/tool-access.js";
@@ -66,10 +65,6 @@ export function assertTaskFolderAccess(actor: ThreadActor, folder: string | unde
     });
 }
 
-/** The person reads as the person; an agent reads a task as its caller. */
-function actorReader(actor: ThreadActor): TaskReader {
-  return actor.kind === "person" ? personTaskReader : callerReader(actor);
-}
 type Command<K extends HostApiCommand["type"]> = Extract<
   HostApiCommand,
   {
@@ -128,7 +123,7 @@ export class ThreadService {
     this.options = options;
   }
   async assertTarget(actor: ThreadActor, threadId: ThreadId) {
-    const thread = await this.options.store.readTask(actorReader(actor), threadId, actor.userId);
+    const thread = await this.options.store.readTask(threadId, actor.userId);
     if (!thread)
       throw new OpensteerError({
         code: "not_found",
@@ -185,7 +180,7 @@ export class ThreadService {
       let creation: Parameters<OpensteerStore["createThread"]>[0] | undefined;
       let notPicked = false;
       if (!(await store.hasAcceptedThreadInput(actor.userId, command.idempotencyKey))) {
-        const id = createId("thread");
+        const id = command.threadId ?? createId("thread");
         const placed = await this.placeNewTask(actor, command);
         const { environmentId, selection, accessMode, account } = placed;
         notPicked = placed.notPicked;
@@ -227,6 +222,7 @@ export class ThreadService {
             : selection.modelSelection,
           ...(command.folder ? { folder: command.folder } : {}),
           ...(command.groupId ? { groupId: command.groupId } : {}),
+          ...(command.chat ? { chat: true } : {}),
           ...(command.parentThreadId ? { parentThreadId: command.parentThreadId } : {}),
           title:
             command.title ??
@@ -412,11 +408,7 @@ export class ThreadService {
           command.content.some(isPlaceContentPart) &&
           !(await this.options.store.hasAcceptedThreadInput(actor.userId, command.idempotencyKey))
         ) {
-          const thread = await this.options.store.readTask(
-            actorReader(actor),
-            command.threadId,
-            actor.userId,
-          );
+          const thread = await this.options.store.readTask(command.threadId, actor.userId);
           if (!thread)
             throw new OpensteerError({
               code: "not_found",

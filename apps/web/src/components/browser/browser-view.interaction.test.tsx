@@ -56,7 +56,6 @@ async function mountNativePage({ disconnected = false } = {}) {
   const commands: BrowserCommand[] = [];
   await mount((source) => `/${tabSearch(pageTab(source))}`, {
     pictures: (source) => {
-      Object.assign(source, { browserTargetControlAvailable: async () => !disconnected });
       if (disconnected)
         vi.spyOn(source, "browserViewerState").mockReturnValue({
           status: "connecting",

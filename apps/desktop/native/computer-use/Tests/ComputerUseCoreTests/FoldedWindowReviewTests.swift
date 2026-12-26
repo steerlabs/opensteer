@@ -122,7 +122,8 @@ final class FoldedWindowReviewTests: XCTestCase {
     XCTAssertFalse(bound.closed)
   }
 
-  @WorkActor func testKeyboardReceiptRedactsTextAfterPlainFocusRead() async throws {
+  /// The plain field's focus is in a secure one once the app is prepared: the keys go to neither.
+  @WorkActor func testPlainTextNeverGoesToASecureFieldThatPreparationFocused() async throws {
     let field = AXUIElementCreateApplication(111)
     let secure = AXUIElementCreateApplication(222)
     let prepared = Locked(false)
@@ -163,11 +164,14 @@ final class FoldedWindowReviewTests: XCTestCase {
     let binding = ActionRunner.Binding(
       processIdentifier: getpid(), stamp: hostStamp(getpid()), windowID: 1,
       windowFrame: CGRect(x: 0, y: 0, width: 200, height: 200), onScreen: false)
-    let receipt = try await ActionRunner.type(text: text, target: nil, binding: binding, context)
-    XCTAssertEqual(receipt, "Typed \(text.count) characters")
-    XCTAssertEqual(delivered.current, text)
+    do {
+      let typed = try await ActionRunner.type(text: text, target: nil, binding: binding, context)
+      XCTFail("Expected nothing to be typed, but it \(typed).")
+    } catch {
+      XCTAssertEqual((error as? HelperError)?.code, .staleObservation)
+    }
+    XCTAssertEqual(delivered.current, "")
     XCTAssertEqual(reads.current.first, 2)
     XCTAssertEqual(reads.current.last, 1)
-    XCTAssertGreaterThanOrEqual(reads.current.count, 2)
   }
 }

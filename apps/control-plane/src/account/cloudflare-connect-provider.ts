@@ -85,10 +85,11 @@ export interface EnsureCloudflareConnectInput {
 
 export interface DeleteCloudflareConnectInput {
   readonly deploymentId: string;
-  readonly expected?: CloudflareConnectResource;
   readonly hostname: string;
   /** Optional retired hostname whose DNS record should also be removed on revoke. */
   readonly legacyHostname?: string;
+  /** The tunnel written down last. It goes too, should Cloudflare's list not show it. */
+  readonly tunnelId?: string | null | undefined;
 }
 
 export interface DeleteCloudflareConnectAliasInput {
@@ -277,35 +278,17 @@ export class CloudflareConnectProvider implements ConnectResourceProvider {
     const tunnelName = connectTunnelName(deploymentId);
     const dnsComment = dnsOwnershipComment(deploymentId);
     const zoneId = this.#zoneIdForHostname(hostname);
-    let tunnelId: string | undefined;
-    let dnsRecordId: string | undefined;
-    let workersRouteId: string | undefined;
-    if (input.expected) {
-      if (input.expected.hostname !== hostname || input.expected.tunnelName !== tunnelName) {
-        throw new TypeError("Stored Connect resource does not match the Deployment identity");
-      }
-      tunnelId = TunnelIdSchema.parse(input.expected.tunnelId);
-      dnsRecordId = CloudflareIdSchema.parse(input.expected.dnsRecordId);
-      const tunnelExists = await this.#requireTunnelIfPresent(tunnelId, tunnelName);
-      if (!tunnelExists) tunnelId = undefined;
-      const dnsExists = await this.#requireDnsRecordIfPresent(
-        dnsRecordId,
-        hostname,
-        input.expected.tunnelId,
-        dnsComment,
-        zoneId,
-      );
-      if (!dnsExists) dnsRecordId = undefined;
-    } else {
-      tunnelId = (await this.#findTunnel(tunnelName))?.id;
-      const dnsRecord = await this.#findDnsRecordForDeletion(
-        hostname,
-        tunnelId,
-        dnsComment,
-        zoneId,
-      );
-      dnsRecordId = dnsRecord?.id;
+    // The name and the owner's mark say what is this Home's. An id written down earlier does not
+    // say it alone: setting the tunnel up again can have made a new one that nobody wrote down.
+    const tunnelIds = new Set<string>();
+    const named = await this.#findTunnel(tunnelName);
+    if (named) tunnelIds.add(named.id);
+    if (input.tunnelId && !tunnelIds.has(input.tunnelId)) {
+      const written = TunnelIdSchema.parse(input.tunnelId);
+      if (await this.#requireTunnelIfPresent(written, tunnelName)) tunnelIds.add(written);
     }
+    const dnsRecordId = (await this.#findDnsRecordForDeletion(hostname, dnsComment, zoneId))?.id;
+    let workersRouteId: string | undefined;
     if (this.#workersRouteBypass) {
       workersRouteId = (await this.#findWorkersRouteBypass(hostname, zoneId))?.id;
     }
@@ -318,7 +301,7 @@ export class CloudflareConnectProvider implements ConnectResourceProvider {
     if (legacyHostname) {
       await this.deleteDnsAlias({ deploymentId, hostname: legacyHostname });
     }
-    if (tunnelId) {
+    for (const tunnelId of tunnelIds) {
       await this.#deleteIfPresent(
         `/accounts/${this.#accountId}/cfd_tunnel/${tunnelId}/connections`,
       );
@@ -331,7 +314,7 @@ export class CloudflareConnectProvider implements ConnectResourceProvider {
     const hostname = managedHostname(input.hostname);
     const dnsComment = dnsOwnershipComment(deploymentId);
     const zoneId = this.#zoneIdForHostname(hostname);
-    const dnsRecord = await this.#findDnsRecordForDeletion(hostname, undefined, dnsComment, zoneId);
+    const dnsRecord = await this.#findDnsRecordForDeletion(hostname, dnsComment, zoneId);
     if (dnsRecord) {
       await this.#deleteIfPresent(`/zones/${zoneId}/dns_records/${dnsRecord.id}`);
     }
@@ -441,12 +424,7 @@ export class CloudflareConnectProvider implements ConnectResourceProvider {
     return record;
   }
 
-  async #findDnsRecordForDeletion(
-    hostname: string,
-    tunnelId: string | undefined,
-    dnsComment: string,
-    zoneId: string,
-  ) {
+  async #findDnsRecordForDeletion(hostname: string, dnsComment: string, zoneId: string) {
     const records = await this.#request(
       `/zones/${zoneId}/dns_records?type=CNAME&name=${encodeURIComponent(hostname)}&per_page=2`,
       { method: "GET" },
@@ -462,8 +440,7 @@ export class CloudflareConnectProvider implements ConnectResourceProvider {
       record.comment !== dnsComment ||
       record.proxied !== true ||
       !content ||
-      !TunnelIdSchema.safeParse(content).success ||
-      (tunnelId !== undefined && content !== tunnelId)
+      !TunnelIdSchema.safeParse(content).success
     ) {
       throw new Error("Cloudflare DNS name is assigned to another resource");
     }

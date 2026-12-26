@@ -1,16 +1,23 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { HostClient, HostedBrowser, HostedBrowserPasskeyState } from "@opensteer/client/host";
+import type {
+  HostClient,
+  HostedBrowser,
+  HostedBrowserPasskeyState,
+  PlaceItem,
+} from "@opensteer/client/host";
 import { Link } from "react-router";
 import { hostedNoRoom, hostedRetryMessage } from "@opensteer/client/host";
 import {
   useHostedExit,
   useHostedMissing,
   useHostedState,
+  useHostedDownloadNotice,
   useHostedRestore,
   useHostedWatch,
   hostedIcon,
 } from "@opensteer/client/react";
-import { TabIdSchema, type TabId } from "@opensteer/core";
+import { deriveBrowserSecurityState, TabIdSchema } from "@opensteer/core";
+import { desktopBridge } from "../../desktop/desktop-bridge.js";
 import { useWorkspace } from "../workspace/workspace-context.js";
 import { BrowserToolbar } from "./browser-chrome.js";
 import { useBrowserCommandKeys } from "./browser-command-keys.js";
@@ -119,7 +126,7 @@ export function HostedWatch({
 export function HostedBrowserView({
   browser,
   client,
-  tabId,
+  place,
   leading,
   trailing,
   selected,
@@ -130,7 +137,7 @@ export function HostedBrowserView({
 }: {
   browser: HostedBrowser;
   client: HostClient;
-  tabId: TabId | null;
+  place: PlaceItem | null;
   leading: ReactNode;
   trailing: ReactNode;
   selected: boolean;
@@ -139,6 +146,7 @@ export function HostedBrowserView({
   onLeavePage: () => void;
   reportFailure: ReportFailure;
 }) {
+  const tabId = place?.key ?? null;
   const { nav } = useWorkspace();
   const { asleep, restore, opening } = useHostedRestore(client, tabId, visible, (id) =>
     nav.showPlace({ kind: "tab", tabId: id }),
@@ -245,10 +253,8 @@ export function HostedBrowserView({
           : state.phase === "capacity"
             ? hostedNoRoom
             : retryMessage;
-  const notice =
-    tab?.loadError?.name ??
-    state.error ??
-    (state.download ? state.download.name + " · " + state.download.state : null);
+  const download = useHostedDownloadNotice(state, tab?.id);
+  const error = tab?.loadError?.name ?? state.error;
   return (
     <section
       hidden={!selected}
@@ -260,6 +266,8 @@ export function HostedBrowserView({
       <div className="browser-view" data-browser-tab={selected ? (tabId ?? "") : undefined}>
         {selected ? (
           <BrowserToolbar
+            place={place}
+            hosted={browser.placement}
             activeTab={
               tab && tabId ? { active: true, id: tabId, title: tab.title, url } : undefined
             }
@@ -272,6 +280,8 @@ export function HostedBrowserView({
               choice: { kind: "profile", profileId: browser.placement.profileId },
             }}
             loading={!!tab?.loading}
+            security={tab?.loadError ? "error" : url ? deriveBrowserSecurityState(url) : undefined}
+            options={place ? {} : undefined}
             canGoBack={tab?.canGoBack}
             canGoForward={tab?.canGoForward}
             mark={icon ? <img width={16} height={16} src={icon} alt="" /> : null}
@@ -294,7 +304,20 @@ export function HostedBrowserView({
             onNavigated={focus}
             onStop={stop}
             zoom={zoom}
-            notice={notice}
+            notice={
+              error ? (
+                <span>{error}</span>
+              ) : download && !desktopBridge()?.downloads ? (
+                <span
+                  className={
+                    state.download?.state === "failed" ? undefined : "browser-download-status"
+                  }
+                  title={download}
+                >
+                  {download}
+                </span>
+              ) : null
+            }
             focusAddress={live && url === "about:blank"}
             find={
               finding && caps.find
@@ -311,12 +334,8 @@ export function HostedBrowserView({
                   }
                 : null
             }
-            trailing={
-              <>
-                {tab?.audible ? <span aria-label="Playing audio">♪</span> : null}
-                {trailing}
-              </>
-            }
+            actions={tab?.audible ? <span aria-label="Playing audio">♪</span> : null}
+            trailing={trailing}
           />
         ) : null}
         {selected && exit?.notice ? (

@@ -348,6 +348,14 @@ export const commandTable: CommandTable = {
     governs: task,
     effect: "database",
   },
+  "thread.chat.set": {
+    family: "tasks",
+    scope: "task",
+    faces: one("preference"),
+    governsKinds: ["task"],
+    governs: task,
+    effect: "database",
+  },
   "thread.sendMessage": {
     family: "tasks",
     agentSchemas: () => [AgentThreadSendMessageSchema],
@@ -1742,6 +1750,14 @@ export const commandTable: CommandTable = {
         ? { ...resource("chrome", c.from), ids: [c.to] }
         : { ...resource("browser-profile", c.to), ids: sorted([c.from, c.to]) },
     after: () => "Some sites will ask you to sign in again.",
+  },
+  "browser.sign-in.copy.dismiss": {
+    family: "browser",
+    scope: "home",
+    faces: [personView],
+    governsKinds: ["browser-profile"],
+    governs: () => resource("browser-profile"),
+    effect: "database",
   },
   "browser.sign-in.respond": {
     family: "browser",

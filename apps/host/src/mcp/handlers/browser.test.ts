@@ -353,6 +353,25 @@ describe("browser_connect", () => {
     });
   });
 
+  it("reaches a tab that is not on the first page of the list", async () => {
+    const { handlers, ports } = fixture();
+    const { tabs, ...rest } = await ports.tabs.list({} as never, {});
+    vi.mocked(ports.tabs.connectionTab).mockResolvedValue({
+      generation: 4,
+      kind: "page",
+      profileId: mine,
+      openedBy: { connectionId: agent },
+    });
+    const before = Array.from({ length: 50 }, () => ({ ...tabs[1]!, tabId: createId("tab") }));
+    vi.mocked(ports.tabs.list).mockImplementation(async (_actor, _input, _named, select) => ({
+      ...rest,
+      tabs: [...before, ...tabs].filter((tab) => select?.(tab) ?? true).slice(0, 50),
+    }));
+    expect(
+      await handlers.browser_connect(call(connection(selected(mine)), { tabId: myTab }) as never),
+    ).toMatchObject({ status: "completed", tabId: myTab });
+  });
+
   it("refuses a person's page before binding it as the seed", async () => {
     const { handlers, ports } = fixture();
     vi.mocked(ports.tabs.connectionTab).mockResolvedValue({
@@ -365,6 +384,20 @@ describe("browser_connect", () => {
       refusal(handlers.browser_connect(call(connection(selected(mine)), { tabId }) as never));
     expect(await connect(myTab)).toEqual(await connect(createId("tab")));
     expect(ports.tabs.bindBrowserScript).not.toHaveBeenCalled();
+    expect(ports.issueTicket).not.toHaveBeenCalled();
+  });
+
+  it("opens nothing and makes no ticket while the Home has no address to give", async () => {
+    const { ports, handlers } = fixture();
+    Object.defineProperty(ports, "origin", {
+      get: () => {
+        throw new OpensteerError({ code: "conflict", message: "The address is not ready yet." });
+      },
+    });
+    expect(
+      await refusal(handlers.browser_connect(call(connection(selected(mine)), {}) as never)),
+    ).toMatchObject({ code: "conflict", message: "The address is not ready yet." });
+    expect(ports.tabs.open).not.toHaveBeenCalled();
     expect(ports.issueTicket).not.toHaveBeenCalled();
   });
 

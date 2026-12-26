@@ -24,3 +24,8 @@ export const homeMigrations = migrationProvider({
     "apple-reminders": document("apple-reminders"),
   },
 });
+
+/** Their names, oldest first. The last one is the newest database this Opensteer can read. */
+export async function homeMigrationNames(): Promise<string[]> {
+  return Object.keys(await homeMigrations.getMigrations()).sort();
+}

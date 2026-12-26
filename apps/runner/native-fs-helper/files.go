@@ -38,10 +38,11 @@ type filesEntry struct {
 }
 
 type filesListResult struct {
-	DirectoryRevision string       `json:"directoryRevision"`
-	Entries           []filesEntry `json:"entries"`
-	HasMore           bool         `json:"hasMore"`
-	NextOffset        int64        `json:"nextOffset"`
+	DirectoryRevision string                  `json:"directoryRevision"`
+	Entries           []filesEntry            `json:"entries"`
+	HasMore           bool                    `json:"hasMore"`
+	NextOffset        int64                   `json:"nextOffset"`
+	RootIdentity      directoryIdentityResult `json:"rootIdentity"`
 }
 
 type filesMetadata struct {
@@ -52,17 +53,19 @@ type filesMetadata struct {
 }
 
 type filesReadRangeResult struct {
-	BytesRead     int           `json:"bytesRead"`
-	ContentBase64 string        `json:"contentBase64"`
-	EOF           bool          `json:"eof"`
-	Metadata      filesMetadata `json:"metadata"`
-	Offset        int64         `json:"offset"`
+	BytesRead     int                     `json:"bytesRead"`
+	ContentBase64 string                  `json:"contentBase64"`
+	EOF           bool                    `json:"eof"`
+	Metadata      filesMetadata           `json:"metadata"`
+	Offset        int64                   `json:"offset"`
+	RootIdentity  directoryIdentityResult `json:"rootIdentity"`
 }
 
 type filesDownloadMetadata struct {
-	Length   int64         `json:"length"`
-	Metadata filesMetadata `json:"metadata"`
-	Offset   int64         `json:"offset"`
+	Length       int64                   `json:"length"`
+	Metadata     filesMetadata           `json:"metadata"`
+	Offset       int64                   `json:"offset"`
+	RootIdentity directoryIdentityResult `json:"rootIdentity"`
 }
 
 type filesDownloadResult struct {
@@ -75,7 +78,8 @@ func executeFilesList(root *filesystemRoot, input request) (filesListResult, err
 	if input.Offset < 0 || input.Offset > maxFilesDirectoryOffset || input.Limit < 1 || input.Limit > maxFilesPageEntries {
 		return filesListResult{}, userError("invalid-request", "Files directory page bounds are invalid")
 	}
-	if err := assertExpectedFilesRoot(root, input.ExpectedRootIdentity); err != nil {
+	identity, err := filesRootIdentity(root, input)
+	if err != nil {
 		return filesListResult{}, err
 	}
 	parts, err := filesRelativeParts(input.PathSegmentsBase64, true)
@@ -110,6 +114,7 @@ func executeFilesList(root *filesystemRoot, input request) (filesListResult, err
 		Entries:           make([]filesEntry, 0, len(names)),
 		HasMore:           more,
 		NextOffset:        input.Offset + int64(len(names)),
+		RootIdentity:      identity,
 	}
 	for _, name := range names {
 		stat, statErr := root.statNodeAt(directory, name)
@@ -182,7 +187,8 @@ func executeFilesReadRange(root *filesystemRoot, input request) (filesReadRangeR
 	if input.Offset < 0 || input.Offset > maxJavaScriptSafeInt || input.MaxBytes < 1 || input.MaxBytes > maxFilesPreviewBytes {
 		return filesReadRangeResult{}, userError("invalid-request", "Files read range is invalid")
 	}
-	if err := assertExpectedFilesRoot(root, input.ExpectedRootIdentity); err != nil {
+	identity, err := filesRootIdentity(root, input)
+	if err != nil {
 		return filesReadRangeResult{}, err
 	}
 	parts, err := filesRelativeParts(input.PathSegmentsBase64, false)
@@ -242,6 +248,7 @@ func executeFilesReadRange(root *filesystemRoot, input request) (filesReadRangeR
 		EOF:           input.Offset+int64(len(content)) >= before.size,
 		Metadata:      filesMetadataFromStat(before),
 		Offset:        input.Offset,
+		RootIdentity:  identity,
 	}, nil
 }
 
@@ -249,7 +256,8 @@ func executeFilesDownload(root *filesystemRoot, input request) (*filesDownloadRe
 	if input.Offset < 0 || input.Offset > maxJavaScriptSafeInt || input.Length < 0 || input.Length > maxJavaScriptSafeInt {
 		return nil, userError("invalid-request", "Files download range is invalid")
 	}
-	if err := assertExpectedFilesRoot(root, input.ExpectedRootIdentity); err != nil {
+	identity, err := filesRootIdentity(root, input)
+	if err != nil {
 		return nil, err
 	}
 	parts, err := filesRelativeParts(input.PathSegmentsBase64, false)
@@ -290,9 +298,10 @@ func executeFilesDownload(root *filesystemRoot, input request) (*filesDownloadRe
 		expectedRevision: revision,
 		file:             file,
 		metadata: filesDownloadMetadata{
-			Length:   length,
-			Metadata: filesMetadataFromStat(stat),
-			Offset:   input.Offset,
+			Length:       length,
+			Metadata:     filesMetadataFromStat(stat),
+			Offset:       input.Offset,
+			RootIdentity: identity,
 		},
 	}, nil
 }
@@ -331,23 +340,53 @@ func writeFilesDownloadTo(output io.Writer, download *filesDownloadResult) error
 	return nil
 }
 
-func assertExpectedFilesRoot(root *filesystemRoot, expected *directoryIdentityResult) error {
-	if expected == nil {
-		return userError("invalid-request", "Files operation requires an expected root identity")
-	}
-	if !validExpectedRootIdentity(*expected) {
-		return userError("invalid-request", "Files operation expected root identity is invalid")
+// filesRootIdentity names the folder this operation has open, and refuses one the caller does not
+// expect before anything in it is read. Everything the operation reads is opened relative to that
+// handle, so no other folder can take its place after this.
+func filesRootIdentity(root *filesystemRoot, input request) (directoryIdentityResult, error) {
+	expected := input.ExpectedRootIdentity
+	if expected != nil && !validExpectedRootIdentity(*expected) {
+		return directoryIdentityResult{}, userError("invalid-request", "Files operation expected root identity is invalid")
 	}
 	handle, stat, err := root.openNode(nil)
 	if err != nil {
-		return err
+		return directoryIdentityResult{}, err
 	}
 	closeNode(handle)
 	actual := directoryIdentityFromStat(stat)
-	if stat.kind != "directory" || actual != *expected {
-		return userError("root-replaced", "Managed root folder identity no longer matches its binding")
+	if stat.kind != "directory" ||
+		(expected != nil && actual != *expected) ||
+		(input.ExpectedRootScope != "" && input.ExpectedRootScope != rootScope(input.Root, actual)) {
+		return directoryIdentityResult{}, userError("root-replaced", "Managed root folder identity no longer matches its binding")
 	}
-	return nil
+	return actual, nil
+}
+
+// rootScope names a root and the folder found there to a caller holding neither: the SHA-256 of
+// JSON.stringify([root, identity]), as in the Runner's homeFileRootScope. Hosts keep it in cursors
+// and revisions, so it must stay as it is. The root came as JSON and so is valid UTF-8: one with
+// other bytes in its name came with U+FFFD for them, and no folder opened under that name.
+func rootScope(root string, identity directoryIdentityResult) string {
+	var encoded strings.Builder
+	encoder := json.NewEncoder(&encoded)
+	encoder.SetEscapeHTML(false)
+	_ = encoder.Encode([]any{root, identity})
+	plain := lineSeparators.Replace(strings.TrimSuffix(encoded.String(), "\n"))
+	digest := sha256.Sum256([]byte(plain))
+	return base64.RawURLEncoding.EncodeToString(digest[:])
+}
+
+// Go escapes these two and JavaScript does not. An escaped backslash is matched first, as itself, so
+// that what follows it is never taken for an escape.
+var lineSeparators = strings.NewReplacer(`\\`, `\\`, `\u2028`, "\u2028", `\u2029`, "\u2029")
+
+// assertExpectedFilesRoot refuses to change a folder the caller has not named.
+func assertExpectedFilesRoot(root *filesystemRoot, input request) error {
+	if input.ExpectedRootIdentity == nil {
+		return userError("invalid-request", "Files operation requires an expected root identity")
+	}
+	_, err := filesRootIdentity(root, input)
+	return err
 }
 
 func validExpectedRootIdentity(identity directoryIdentityResult) bool {

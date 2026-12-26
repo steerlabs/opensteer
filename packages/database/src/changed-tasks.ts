@@ -17,8 +17,7 @@ export interface ChangedTaskSummary {
 }
 
 /**
- * Tasks with meaningful new activity after `since`, shared by `opensteer_task_list changedSince`
- * and memory pass wakes:
+ * Tasks with meaningful new activity after `since`, as `opensteer_task_list changedSince` lists them:
  * - published non-continuation messages (dated by delivery for queued inputs),
  * - settled `person.question` Requests (`fulfilled` or `declined`), and
  * - non-quiet task-Done transitions.
@@ -28,15 +27,11 @@ export interface ChangedTaskSummary {
 export function changedTasksSubquery(
   transaction: Transaction<DatabaseSchema>,
   since: Date,
-  options: {
-    readonly excludeSystemWorkers?: boolean;
-    readonly visibleRequests?: Awaited<ReturnType<typeof connectionRequests>>;
-  } = {},
+  options: { readonly visibleRequests?: Awaited<ReturnType<typeof connectionRequests>> } = {},
 ) {
-  const excludeSystemWorkers = options.excludeSystemWorkers === true;
   const changedMessageAt = sql<Date>`coalesce(thread_inputs.updated_at, messages.created_at)`;
 
-  let messageRows = transaction
+  const msgSub = transaction
     .selectFrom("messages")
     .leftJoin("threadInputs", "threadInputs.messageId", "messages.id")
     .select(({ fn }) => [
@@ -62,18 +57,9 @@ export function changedTasksSubquery(
     .where("messages.kind", "!=", "continuation")
     .where("messages.published", "=", true)
     .where(keptMessageSql())
-    .where(changedMessageAt, ">", since);
-
-  if (excludeSystemWorkers) {
-    messageRows = messageRows.where(
-      sql<boolean>`coalesce(messages.author->>'threadId', '') not in (
-        select anchor_thread_id from triggers
-        where system_role is not null
-      )`,
-    );
-  }
-
-  const msgSub = messageRows.groupBy("messages.threadId").as("changed_messages");
+    .where(changedMessageAt, ">", since)
+    .groupBy("messages.threadId")
+    .as("changed_messages");
 
   const questionSub = (
     options.visibleRequests
@@ -114,7 +100,7 @@ export function changedTasksSubquery(
   const doneSince = sql<Date | null>`case when threads.done_at > ${since} and threads.done_reason is distinct from 'quiet' then threads.done_at end`;
   const newest = sql<Date>`greatest(changed_messages.last_message_at, changed_questions.last_question_at, ${doneSince})`;
 
-  let query = transaction
+  return transaction
     .selectFrom("threads")
     .leftJoin(msgSub, (join) => join.onRef("changed_messages.threadId", "=", "threads.id"))
     .leftJoin(questionSub, (join) => join.onRef("changed_questions.threadId", "=", "threads.id"))
@@ -137,17 +123,4 @@ export function changedTasksSubquery(
     .where(
       sql<boolean>`(changed_messages.thread_id is not null or changed_questions.thread_id is not null or (threads.done_at > ${since} and threads.done_reason is distinct from 'quiet'))`,
     );
-
-  if (excludeSystemWorkers) {
-    query = query.where(
-      "threads.id",
-      "not in",
-      transaction
-        .selectFrom("triggers")
-        .select("anchorThreadId")
-        .where("systemRole", "is not", null),
-    );
-  }
-
-  return query;
 }

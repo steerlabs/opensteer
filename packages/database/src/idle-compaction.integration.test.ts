@@ -90,6 +90,8 @@ describeStore("Claude compaction persistence", (it) => {
     expect((await findPersonalSettings(database))?.idleCompactionPolicy).toEqual({
       mode: "beforeCacheExpires",
     });
+    // Waiting timers follow the choice, whoever made it.
+    expect(storeFixture.reactions).toContainEqual({ type: "idleCompactionChanged" });
   });
   it("persists fenced context evidence and clears it at a native compaction boundary", async ({
     storeFixture,

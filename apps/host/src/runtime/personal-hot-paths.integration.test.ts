@@ -23,7 +23,6 @@ import {
 } from "@opensteer/orchestration";
 import { TabService } from "../tabs/tab-service.js";
 import { OwnerProfileService } from "../administration/owner-profile.js";
-import { MemoryPassService } from "../agents/memory-pass-service.js";
 import { ModelSelectionSchema, createId } from "@opensteer/core";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -154,16 +153,6 @@ it.skipIf(Boolean(reportPath))(
       if (!background.getStore()) tracing?.push(statement);
     });
     const close: (() => unknown | Promise<unknown>)[] = [() => database.drop()];
-    const reconcile = MemoryPassService.prototype.reconcileMissing;
-    const reconciling = vi
-      .spyOn(MemoryPassService.prototype, "reconcileMissing")
-      .mockImplementation(function (this: MemoryPassService) {
-        return background.run(
-          true,
-          () => Reflect.apply(reconcile, this, []) as ReturnType<typeof reconcile>,
-        );
-      });
-    close.unshift(() => reconciling.mockRestore());
     const listPending = OpensteerStore.prototype.listPendingCommands;
     const reading = vi
       .spyOn(OpensteerStore.prototype, "listPendingCommands")
@@ -271,7 +260,8 @@ it.skipIf(Boolean(reportPath))(
       // computer's row, which the shell shows (paused, moving, moved). Post-handler session
       // revalidation uses single-query `isSessionCurrent` instead of re-running 4-query
       // `requireSession` (20 -> 17). The shell no longer reads an attention list (17 -> 16).
-      expect(shellSql).toHaveLength(16);
+      // An ordinary cookie is admitted with one statement instead of four (16 -> 13).
+      expect(shellSql).toHaveLength(13);
 
       const project = () =>
         personal.runtime.tabs.project({ kind: "person", ownerId: personal.ownerId });
@@ -319,9 +309,7 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * derivation salt. A connected agent's direct work is its own, in no task: its operation reads
  * and holds its open work (`agent_work`) and the agent's Stop where a session and its task were,
  * and writes no task. A Stop's hold no longer keeps a task holding nothing from going quiet, so the
- * quiet-task read drops it. Startup skips system memory work bound to the previous main computer
- * when it looks for due and upcoming tasks. Memory provisioning reads the rebind flag and checks
- * each existing worker's computer in the same read as its schedule.
+ * quiet-task read drops it.
  * Tab membership locks read icon references without fetching favicon bytes. The existing startup
  * preview inventory read also flags unverified non-phone browser pictures for cleanup on upgrade.
  * Shared apps follow their active versions, so Home startup reads the shared apps whose links are
@@ -352,8 +340,19 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * Startup reads the restore marker with the resource revisions in the same round trip.
  * Enrolling the main computer, once in a Home's life, reads whether it takes another one's place. A
  * start also looks once for tasks that follow the main computer ("home startup": 293 -> 295).
- * Memory reads no task on an AI account a company gave: an agent's task reads ask for the account too,
- * for a memory worker alone. No statement is added.
+ * Memory passes ended: due and upcoming schedules, and an agent's task reads, no longer carry a
+ * rule for them, and the path that provisioned them is gone. No other count changes.
+ * A chat lists with the active tasks and is never tidied away: the task windows read each task's
+ * `chat` and whether the person waits for its Run, and they and the quiet-task read ask for `chat`.
+ * No count changes.
+ * An ordinary sign-in cookie is admitted with one statement instead of four ("home startup": 293 -> 287,
+ * "person tab open": 63 -> 60, "workspace activation": 17 -> 14).
+ * Chat replies going out have a drain of their own, which the Host's start runs once: a send whose
+ * lease ran out while the Host was down has nothing else to wake it. It asks whether this Home may start
+ * work, as the drain of incoming messages does, and then whether any reply is open; only then does it
+ * read the next lease, which every start read before ("home startup": 290 -> 291).
+ * A commit also writes the bytes of the change feed it keeps, in the row that holds its count.
+ * The task windows include the last Run status for settled tasks, without another statement.
  * A statement added, removed or changed on any of these paths fails it. Two paths
  * pin your own agents' tool calls as rule 7 asks (B9): "Run MCP task read", a native Run's, and
  * "automation program task read",
@@ -415,23 +414,8 @@ it.skipIf(Boolean(reportPath))(
         return own.exit(() => markLeft.apply(this, args));
       });
     close.unshift(() => leaving.mockRestore());
-    // MemoryPassService's provisioning drain (`reconcileMissing`, run by its DeadlineDrain) is
-    // work the start leaves running: it is counted on no path, and its cost is pinned on a path
-    // of its own, "memory provisioning pass", one pass the test makes by itself. The fixture once held the first
-    // statement of its two passes at the start (`select "owner_id" from "personal_settings"`),
-    // which always ran inside the start while the rest of each pass raced its end; those two are
-    // deliberately not listed, so a raw trace of a start shows two statements more.
-    const reconcile = MemoryPassService.prototype.reconcileMissing;
-    const memoryPasses = new Set<MemoryPassService>();
-    const reconciling = vi
-      .spyOn(MemoryPassService.prototype, "reconcileMissing")
-      .mockImplementation(function (this: MemoryPassService) {
-        memoryPasses.add(this);
-        return own.exit(() => Reflect.apply(reconcile, this, []) as ReturnType<typeof reconcile>);
-      });
-    close.unshift(() => reconciling.mockRestore());
     // The execution coordinator's dispatch loop (`ExecutionCoordinator`, reading
-    // `OpensteerStore.listPendingCommands` each pass) is work the start leaves running too: a
+    // `OpensteerStore.listPendingCommands` each pass) is work the start leaves running: a
     // pass runs where it was woken, and its read is counted on no path of the start. The fixture once held
     // its three reads at the start, which usually, not always, landed inside it; they are
     // deliberately not listed, so a raw trace of a start shows them. Its cost is pinned on a path
@@ -524,22 +508,26 @@ it.skipIf(Boolean(reportPath))(
         ]),
       );
       close.unshift(() => host.close());
-      // Startup's one read for command Requests (an approval a restart cut off) is served by its
-      // partial index, never a scan of every Request the Home has ever had.
-      const recovery = recorded["home startup"]!.find((statement) =>
-        statement.includes("'running'"),
-      );
-      expect(recovery).toBeDefined();
+      // Ordinary startup probes only the partial indexes for interrupted approvals and attempts.
       const planner = new pg.Client({ connectionString: database.url });
       await planner.connect();
       try {
         await planner.query("begin");
         await planner.query("set local enable_seqscan = off");
-        const plan = (await planner.query(`explain ${recovery!}`)).rows
-          .map((row: Record<string, string>) => row["QUERY PLAN"])
-          .join("\n");
-        expect(plan).toContain("requests_command_running");
-        expect(plan).not.toContain("Seq Scan");
+        for (const [table, index] of [
+          ["requests", "requests_command_running"],
+          ["command_attempts", "command_attempts_running"],
+        ] as const) {
+          const recovery = recorded["home startup"]!.find(
+            (statement) => statement.includes(`from "${table}"`) && statement.includes("'running'"),
+          );
+          expect(recovery).toBeDefined();
+          const plan = (await planner.query(`explain ${recovery!}`)).rows
+            .map((row: Record<string, string>) => row["QUERY PLAN"])
+            .join("\n");
+          expect(plan).toContain(index);
+          expect(plan).not.toContain("Seq Scan");
+        }
         await planner.query("rollback");
       } finally {
         await planner.end();
@@ -777,10 +765,9 @@ it.skipIf(Boolean(reportPath))(
       );
       expect(ran.status).toBe("completed");
       expect(brokerControllers).toEqual([]);
-      // Each background pass, made once on purpose and measured by itself.
+      // The background dispatch pass, made once on purpose and measured by itself.
       const [dispatcher] = dispatchers;
-      const [memoryPass] = memoryPasses;
-      if (!dispatcher || !memoryPass) throw new Error("A background pass never started.");
+      if (!dispatcher) throw new Error("The dispatch pass never started.");
       // A pass with nothing pending ends with its read: what it issues is in this trace by two
       // turns of the event loop after that read.
       dispatchSql.length = 0;
@@ -791,8 +778,6 @@ it.skipIf(Boolean(reportPath))(
       for (let turn = 0; turn < 2; turn++)
         await new Promise<void>((resolve) => setImmediate(resolve));
       recorded["execution dispatch pass"] = [...dispatchSql].sort();
-      const memory = memoryPass;
-      await record("memory provisioning pass", () => Reflect.apply(reconcile, memory, []));
       // Your own agents' tool calls over MCP with their own bearer, in process (rule 7, B9): a
       // native Run's, and an automation program's from the token its Trigger was dispatched with.
       // Each opens its session first, as a real client does; only the call is the path.
@@ -909,13 +894,6 @@ it.skipIf(Boolean(reportPath))(
     const close: (() => unknown | Promise<unknown>)[] = [() => database.drop()];
     const own = new AsyncLocalStorage<string[]>();
     const trace = traceQueries((statement) => own.getStore()?.push(statement));
-    const reconcile = MemoryPassService.prototype.reconcileMissing;
-    const reconciling = vi
-      .spyOn(MemoryPassService.prototype, "reconcileMissing")
-      .mockImplementation(function (this: MemoryPassService) {
-        return own.exit(() => Reflect.apply(reconcile, this, []) as ReturnType<typeof reconcile>);
-      });
-    close.unshift(() => reconciling.mockRestore());
     const listPending = OpensteerStore.prototype.listPendingCommands;
     const reading = vi
       .spyOn(OpensteerStore.prototype, "listPendingCommands")
@@ -1200,7 +1178,7 @@ it.skipIf(!reportPath)(
         if (!reply.ok) throw new Error(reply.error.message);
         return reply.data;
       };
-      const target = { kind: "page", guest: true, url: "about:blank" } as const;
+      const page = { url: "about:blank" };
 
       await measure("Run MCP task read", iterations, () =>
         tool("opensteer_task_read", { taskId: run.threadId }),
@@ -1213,7 +1191,7 @@ it.skipIf(!reportPath)(
         host.api["commands.dispatch"]({
           type: "tab.open",
           idempotencyKey: "owner-page",
-          target,
+          target: { kind: "page", guest: true, ...page },
         }),
       )) as { tab: { tabId: Parameters<TabStore["get"]>[1] } };
       const tabId = opened.tab.tabId;
@@ -1231,29 +1209,29 @@ it.skipIf(!reportPath)(
       await measure(
         "Run MCP tab open",
         Math.min(iterations, 17),
-        () => tool("tab_open", { target }),
+        () => tool("tab_open", page),
         async (value) => {
           const openedTab = (value as { tab: { tabId: string } }).tab.tabId;
-          await tool("tab_close", { tabIds: [openedTab] });
+          await tool("tab_close", { tabId: openedTab });
         },
       );
       // Measure moving from one open task tab back to the owner page, with the same open set as before.
-      let closing = await tool("tab_open", { target });
+      let closing = await tool("tab_open", page);
       await measure(
         "Run MCP tab close",
         Math.min(iterations, 17),
         async () => {
           const openedTab = (closing as { tab: { tabId: string } }).tab.tabId;
-          expect(await tool("tab_close", { tabIds: [openedTab] })).toMatchObject({
+          expect(await tool("tab_close", { tabId: openedTab })).toMatchObject({
             closed: [openedTab],
             failed: [],
           });
         },
         async () => {
-          closing = await tool("tab_open", { target });
+          closing = await tool("tab_open", page);
         },
       );
-      await tool("tab_close", { tabIds: [(closing as { tab: { tabId: string } }).tab.tabId] });
+      await tool("tab_close", { tabId: (closing as { tab: { tabId: string } }).tab.tabId });
 
       await measure("personal shell RPC", iterations, () =>
         rpc(host.api["personal.shell.get"]({})),

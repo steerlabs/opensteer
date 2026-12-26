@@ -31,6 +31,18 @@ const cases = {
   "cloud-stopped": { cloud: "cloud-stopped", computer: "cloud-stopped", server: "cloud-stopped" },
 } as const satisfies Record<CantOpenReason, Record<Opensteer["kind"], CantOpenCase>>;
 
+/** The computer an Opensteer runs on, in a sentence and at its start; never the Opensteer's name. */
+export function runsOnName(
+  kind: Opensteer["kind"],
+  computer: string | null | undefined,
+): { readonly start: string; readonly within: string } {
+  if (kind === "cloud") return { start: "Your Cloud Computer", within: "your Cloud Computer" };
+  if (computer) return { start: computer, within: computer };
+  return kind === "server"
+    ? { start: "Your server", within: "your server" }
+    : { start: "Your computer", within: "your computer" };
+}
+
 export interface CantOpenText {
   /** Which words these are, for a screen that draws each its own way. */
   readonly case: CantOpenCase;

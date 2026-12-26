@@ -35,6 +35,7 @@ it("executes Host intent once, reports progress, and resumes across its own sock
   const execute = vi.fn(
     async (
       _operation: import("@opensteer/protocol").PersonalRemoteAdministrationOperation,
+      _home: unknown,
       progress: (detail: string) => void,
     ) => {
       progress("Revoking Connect");
@@ -87,7 +88,7 @@ it("executes Host intent once, reports progress, and resumes across its own sock
     first.events.open();
     first.events.message(JSON.stringify({ type: "remote-access.operation", operation }));
     first.events.message(JSON.stringify({ type: "remote-access.operation", operation }));
-    expect(execute).toHaveBeenCalledOnce();
+    expect(execute).toHaveBeenCalledExactlyOnceWith(operation, runtime, expect.any(Function));
     expect(
       first.send.mock.calls.map(
         ([message]) => (JSON.parse(message) as { progress: unknown }).progress,
@@ -162,17 +163,18 @@ describe("executor shutdown", () => {
 
 describe("waiting for an operation this app carries out", () => {
   function fakeSupervisor() {
-    const listeners = new Set<(message: unknown) => void>();
+    const listeners = new Set<(message: unknown, home: unknown) => void>();
     return {
       supervisor: {
-        subscribe: (listener: (message: unknown) => void) => {
+        subscribe: (listener: (message: unknown, home: unknown) => void) => {
           listeners.add(listener);
           return () => listeners.delete(listener);
         },
         acknowledge: vi.fn(async () => undefined),
       } as unknown as DesktopSupervisor,
-      deliver(operation: unknown) {
-        for (const listener of listeners) listener({ type: "remote-access.operation", operation });
+      deliver(operation: unknown, home: unknown = "the Home") {
+        for (const listener of listeners)
+          listener({ type: "remote-access.operation", operation }, home);
       },
     };
   }
@@ -196,6 +198,26 @@ describe("waiting for an operation this app carries out", () => {
     host.deliver(operationOf(id));
     await expect(waiting).resolves.toEqual({ operationId: id, state: "succeeded", detail: null });
     await expect(executor.settled(id, 1_000)).resolves.toMatchObject({ state: "succeeded" });
+    executor.stop();
+  });
+
+  it("carries out what waited for the Home that asked for it", async () => {
+    const host = fakeSupervisor();
+    const first = Promise.withResolvers<void>();
+    const asked: unknown[] = [];
+    const executor = new DesktopRemoteAdministrationExecutor({
+      supervisor: host.supervisor,
+      execute: async (_operation, home) => {
+        asked.push(home);
+        if (asked.length === 1) await first.promise;
+      },
+    });
+    const waited = crypto.randomUUID();
+    host.deliver(operationOf(crypto.randomUUID()), "one Home");
+    host.deliver(operationOf(waited), "another Home");
+    first.resolve();
+    await executor.settled(waited, 1_000);
+    expect(asked).toEqual(["one Home", "another Home"]);
     executor.stop();
   });
 

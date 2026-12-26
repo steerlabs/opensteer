@@ -40,10 +40,13 @@ export const PasswordsBrokerMethodSchema = z.enum([
   "fill.accounts",
   "fill.begin",
   "hello",
+  "phone.passcode",
+  "phone.passcode-refused",
   "save.begin",
   "save.commit",
   "save.cancel",
   "status",
+  "vault.current",
   "vault.erase",
   "window.open",
   "signin.probe",
@@ -83,6 +86,44 @@ export const PasswordsBrokerReplySchema = z.union([
 export type PasswordsBrokerReply = z.infer<typeof PasswordsBrokerReplySchema>;
 
 export const PasswordsBrokerEmptySchema = z.strictObject({});
+
+/** Which vault, as the broker calls it: `none` while there is none. */
+export const PasswordsBrokerVaultNameSchema = z.strictObject({ vault: z.string().min(1).max(200) });
+/** An iPhone this Mac drives, by the ID this Mac knows it by. */
+const PasswordsBrokerPhoneIdSchema = z.string().min(1).max(128);
+/** The window offers to save a passcode for each of these iPhones. */
+export const PasswordsBrokerWindowOpenParamsSchema = z.strictObject({
+  phones: z
+    .array(z.strictObject({ id: PasswordsBrokerPhoneIdSchema, name: z.string().min(1).max(120) }))
+    .max(64)
+    .optional(),
+});
+/**
+ * The passcode the person saved for one iPhone, for this Mac to type on it and for nothing else.
+ * `refused`: the iPhone refused it, so it is kept back until the person saves it again.
+ */
+export const PasswordsBrokerPhonePasscodeParamsSchema = z.strictObject({
+  phone: PasswordsBrokerPhoneIdSchema,
+});
+export const PasswordsBrokerPhonePasscodeResultSchema = z.discriminatedUnion("released", [
+  z.strictObject({
+    released: z.literal(true),
+    /** Names what was saved, so that a refusal never counts against one saved since. */
+    saved: z.string().min(1).max(64),
+    value: z.string().min(1).max(64),
+  }),
+  z.strictObject({
+    released: z.literal(false),
+    reason: z.enum(["not-saved", "refused", "passwords-off", "unavailable"]),
+  }),
+]);
+export type PasswordsBrokerPhonePasscodeResult = z.infer<
+  typeof PasswordsBrokerPhonePasscodeResultSchema
+>;
+export const PasswordsBrokerPhonePasscodeRefusedParamsSchema = z.strictObject({
+  phone: PasswordsBrokerPhoneIdSchema,
+  saved: z.string().min(1).max(64),
+});
 
 export const PasswordsBrokerHelloParamsSchema = z.strictObject({
   client: z.strictObject({ version: z.string().min(1).max(64) }),
@@ -399,6 +440,8 @@ export const passwordsBrokerRequests = {
   "fill.accounts": PasswordsBrokerFillAccountsParamsSchema,
   "fill.begin": PasswordsBrokerFillBeginParamsSchema,
   hello: PasswordsBrokerHelloParamsSchema,
+  "phone.passcode": PasswordsBrokerPhonePasscodeParamsSchema,
+  "phone.passcode-refused": PasswordsBrokerPhonePasscodeRefusedParamsSchema,
   "save.begin": PasswordsBrokerSaveBeginParamsSchema,
   "save.commit": PasswordsBrokerTransactionParamsSchema,
   "save.cancel": PasswordsBrokerTransactionParamsSchema,
@@ -409,8 +452,9 @@ export const passwordsBrokerRequests = {
   "signin.request": PasswordsBrokerSignInRequestParamsSchema,
   "signin.release": PasswordsBrokerSignInReleaseParamsSchema,
   status: PasswordsBrokerEmptySchema,
-  "vault.erase": PasswordsBrokerEmptySchema,
-  "window.open": PasswordsBrokerEmptySchema,
+  "vault.current": PasswordsBrokerEmptySchema,
+  "vault.erase": PasswordsBrokerVaultNameSchema,
+  "window.open": PasswordsBrokerWindowOpenParamsSchema,
 } as const satisfies Record<PasswordsBrokerMethod, z.ZodType>;
 
 /** Each method's result, as the broker answers it. */
@@ -422,6 +466,8 @@ export const passwordsBrokerResults = {
   "fill.accounts": PasswordsBrokerFillAccountsResultSchema,
   "fill.begin": PasswordsBrokerFillBeginResultSchema,
   hello: PasswordsBrokerHelloResultSchema,
+  "phone.passcode": PasswordsBrokerPhonePasscodeResultSchema,
+  "phone.passcode-refused": PasswordsBrokerEmptySchema,
   "save.begin": PasswordsBrokerSaveBeginResultSchema,
   "save.commit": PasswordsBrokerSaveCommitResultSchema,
   "save.cancel": PasswordsBrokerEmptySchema,
@@ -432,6 +478,7 @@ export const passwordsBrokerResults = {
   "signin.request": PasswordsBrokerSignInDecisionSchema,
   "signin.release": PasswordsBrokerSignInReleaseResultSchema,
   status: PasswordsBrokerStatusSchema,
+  "vault.current": PasswordsBrokerVaultNameSchema,
   "vault.erase": PasswordsBrokerEmptySchema,
   "window.open": PasswordsBrokerEmptySchema,
 } as const satisfies Record<PasswordsBrokerMethod, z.ZodType>;

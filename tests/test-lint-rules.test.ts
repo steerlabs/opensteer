@@ -11,6 +11,16 @@ import plugin, {
 
 const cases = [
   [
+    "no-url-pathname-as-file",
+    'export const bundle = new URL("../dist/bundle.json", import.meta.url).pathname;',
+    false,
+  ],
+  [
+    "no-url-pathname-as-file",
+    'export const path = new URL(request.url, "http://host.test").pathname; export const file = fileURLToPath(new URL("./a", import.meta.url));',
+    true,
+  ],
+  [
     "no-unit-test-timeout",
     'import {test as baseIt} from "vitest"; const it = baseIt.extend({}); it("slow", () => {}, 10000);',
     false,

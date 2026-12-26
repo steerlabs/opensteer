@@ -8,7 +8,7 @@ import {
   readCompany,
   type CompanyBrowser,
 } from "../company/company-join.js";
-import { companyGateView, companyLine } from "../company/company-view.js";
+import { companyGateClosed, companyGateView, companyLine } from "../company/company-view.js";
 import { companyJoinFacts, companyServerHost, companyWords } from "../company/company-words.js";
 import type { ClientConnection } from "../connections/connection-controller.js";
 import { presentClientIssue } from "../feedback/client-issue.js";
@@ -197,7 +197,8 @@ export function useCompanyGate(
       timer = setTimeout(() => void ask(), gatePollMs);
       const said = answer && JSON.stringify([answer.company, answer.finishOn]);
       if (!answer || said === heard.current) return;
-      if (heard.current !== null) client.connection.retry();
+      // The first answer too, where the gate opened since the Home closed this app's connection.
+      if (heard.current !== null || !companyGateClosed(answer.company)) client.connection.retry();
       heard.current = said;
       // What it said last stays on screen while the app connects again.
       setShown((was) => ({ company: answer.company ?? was.company, finishOn: answer.finishOn }));

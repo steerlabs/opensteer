@@ -60,9 +60,9 @@ export function agentInstructionsErrorMessage(error: unknown): string {
 
 /**
  * The one read of Agent home's AGENTS.md, made on the Agent home computer for a Run there and,
- * at the Host's request, for a Run away from it and the memory passes: Agent home still where it
- * was, AGENTS.md (or a symlink resolving inside Agent home) a regular file of at most
- * `agentInstructionsMaxBytes` of UTF-8. Null without the file.
+ * at the Host's request, for a Run away from it: Agent home still where it was, AGENTS.md (or a
+ * symlink resolving inside Agent home) a regular file of at most `agentInstructionsMaxBytes` of
+ * UTF-8. Null without the file.
  */
 export async function readAgentHomeInstructions(home: string): Promise<AgentInstructions | null> {
   const canonical = await realpath(home).catch((cause: unknown) => {
@@ -295,7 +295,7 @@ export class AgentHomeManager implements AgentHomeAccess {
 }
 
 /** Resolve the same authorized working folder at startup and when reopening a file.
- * Only starting a task may create a missing subfolder of Agent home. */
+ * Only starting a task, or a file brought to it, may create a missing subfolder of Agent home. */
 export async function resolveTaskFolder(
   home: string | null,
   taskFolder: string,

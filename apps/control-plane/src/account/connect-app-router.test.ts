@@ -36,7 +36,30 @@ it("sends an app origin to its Deployment's Connect hostname and states the real
 });
 
 it.each([
-  `https://connect-${deployment}.opensteerapp.com/`,
+  ["GET", "/healthz"],
+  ["POST", "/mcp"],
+  ["GET", "/"],
+])(
+  "asks callers to retry %s %s while the Connect route is being replaced",
+  async (method, path) => {
+    const fetch = forward();
+    const request = new Request(`https://connect-${deployment}.opensteerapp.com${path}`, {
+      method,
+      ...(method === "POST" ? { body: "request" } : {}),
+    });
+    const response = await router.fetch(request);
+    expect(response.status).toBe(503);
+    expect(response.headers.get("retry-after")).toBe("5");
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(request.bodyUsed).toBe(false);
+    expect(fetch).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  "https://connect-unknown.opensteerapp.com/",
+  `https://connect-${deployment}x.opensteerapp.com/`,
+  `https://other-connect-${deployment}.opensteerapp.com/`,
   "https://opensteerapp.com/",
   "https://unknown.opensteerapp.com/",
   `https://${appOriginKey(appId)}.opensteerapp.com/`,

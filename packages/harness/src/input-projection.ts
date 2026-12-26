@@ -375,7 +375,7 @@ function localTime(at: Date, timeZone: string): string {
 
 function currentTaskLine(assignment: AssignmentRunContext | null): string {
   return assignment
-    ? `Delegation: ${assignment.id}, from ${delegator(assignment.origin, assignment.parentThreadId)}. Its final reply returns there when the delegation closes.`
+    ? `Delegation: ${assignment.id}, from ${delegator(assignment.origin, assignment.parentThreadId)}. Its final reply returns there when the delegation closes, and it closes when a turn ends with nothing of yours still running: do not end one to wait, and say what is left if you must stop early.`
     : "Delegation: none. This Run's final reply is shown in this task.";
 }
 

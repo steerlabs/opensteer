@@ -121,6 +121,14 @@ export function hostError(error: unknown): never {
       throw raisedBeforeEffect(
         new OpensteerError({ code: "forbidden", reason: error.tag, message: error.message }),
       );
+    if (error.tag === "PluginVersionChanged")
+      throw raisedBeforeEffect(
+        new OpensteerError({
+          code: "conflict",
+          reason: "plugin-version-changed",
+          message: error.message,
+        }),
+      );
     const code =
       error.code === "invalid"
         ? "bad_request"

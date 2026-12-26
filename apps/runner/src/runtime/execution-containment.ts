@@ -26,14 +26,14 @@ const execFileAsync = promisify(execFile);
 export const executionScopeVariable = "OPENSTEER_EXECUTION_SCOPE";
 
 /**
- * Starts a launch at `oom_score_adj` 1000, through `shell`: out of memory, the Linux kernel ends
- * this process tree (everything it starts inherits the score) before the Runner, the Host or
- * PostgreSQL. Raising one's own score needs no privilege, the same as the Host's plugin engine
- * does; a write that fails is ignored and the launch runs as it would have, so it never fails a
- * start. The shell `exec`s the launch, which keeps its pid.
+ * On Linux prefer ending a command over the engine waiting for its result, and either
+ * over the Runner. Descendants inherit the score, so only a command launched through
+ * this wrapper can be distinguished from its engine. A failed write must never prevent
+ * a launch. The shell execs the target in place.
  */
-export function startFirstToGoUnderMemoryPressure(
+export function withMemoryPressureScore(
   launch: HarnessProcessLaunch,
+  score: 500 | 1000,
   shell = "/bin/sh",
 ): HarnessProcessLaunch {
   return {
@@ -41,7 +41,7 @@ export function startFirstToGoUnderMemoryPressure(
     executable: shell,
     args: [
       "-c",
-      '{ echo 1000 > /proc/self/oom_score_adj; } 2>/dev/null; exec "$@"',
+      `{ echo ${score} > /proc/self/oom_score_adj; } 2>/dev/null; exec "$@"`,
       "opensteer-execution",
       launch.executable,
       ...launch.args,
@@ -50,6 +50,8 @@ export function startFirstToGoUnderMemoryPressure(
 }
 
 const pollMs = 100;
+/** Far beyond what a loaded computer needs, and short enough for someone who waits. */
+const listAnswerMs = 20_000;
 
 /**
  * `unknown`: something of the execution survived even SIGKILL. `unverifiable`:
@@ -122,7 +124,10 @@ interface ProcessInventory {
 }
 
 /** Every process of the Runner's user, with the marker each carries. */
-type ProcessLister = (variable: string) => Promise<readonly ListedProcess[] | ProcessInventory>;
+type ProcessLister = (
+  variable: string,
+  signal?: AbortSignal,
+) => Promise<readonly ListedProcess[] | ProcessInventory>;
 
 /**
  * Lets everybody who asks while a listing is read share the next one: executions that end together
@@ -325,7 +330,7 @@ export class ExecutionContainment {
   readonly #selfPid: number;
   readonly #terminationGraceMs: number;
   readonly #cgroups: LinuxExecutionCgroups | null;
-  /** The shell that starts each launch at `oom_score_adj` 1000; none off Linux. */
+  /** The shell that sets each launch's `oom_score_adj`; none off Linux. */
   readonly #oomShell: string | undefined;
   /** The processes noted for each execution before its engine was told to stop. */
   readonly #noted = new Map<string, Set<string>>();
@@ -335,6 +340,8 @@ export class ExecutionContainment {
     /** The Runner's data directory, which one Runner process holds at a time. */
     readonly dataDirectory: string;
     readonly listProcesses?: ProcessLister;
+    /** How long one listing may take; `listAnswerMs` by default. */
+    readonly listAnswerMs?: number;
     readonly probeAlive?: ProcessProbe;
     readonly supervisorPids?: () => Iterable<number>;
     readonly supervisedProcesses?: () => readonly Pick<
@@ -357,7 +364,8 @@ export class ExecutionContainment {
       .slice(0, 16);
     const platform = options.platform ?? process.platform;
     const list = options.listProcesses ?? processListerFor(platform);
-    this.#list = list && sharedLister(list);
+    // Whoever waits for the next listing waits no longer than the one before may take.
+    this.#list = list && sharedLister(answeredWithin(options.listAnswerMs ?? listAnswerMs, list));
     this.#probeAlive =
       options.probeAlive ??
       (options.listProcesses === undefined && (platform === "linux" || platform === "darwin")
@@ -376,18 +384,13 @@ export class ExecutionContainment {
     this.#oomShell = platform === "linux" && existsSync(oomShell) ? oomShell : undefined;
   }
 
-  groupDirectory(executionId: string) {
-    return this.#cgroups?.directoryPath(this.#bootId, executionId);
-  }
-
   scope(executionId: string): string {
     return `${this.#installation}.${this.#bootId}.${executionId}`;
   }
 
   /**
-   * Marks every process a launch starts as belonging to `executionId`, and on Linux starts it
-   * first to go under memory pressure: a Run, a program or an engine several Runs share is what
-   * the kernel ends, never the Host or PostgreSQL. `asked` gives it more of a busy processor.
+   * Marks every process a launch starts as belonging to `executionId`. On Linux, `asked`
+   * gives it more of a busy processor, independently of its memory pressure score.
    */
   wrap(
     executionId: string,
@@ -397,14 +400,19 @@ export class ExecutionContainment {
     const scope = this.scope(executionId);
     const cgroupPath = this.#cgroups?.prepare(this.#bootId, executionId, asked) ?? null;
     const oomShell = this.#oomShell;
-    return (launch) => {
-      const marked = inner({
-        ...launch,
-        environment: { ...launch.environment, [executionScopeVariable]: scope },
-      });
+    return (launch, role) => {
+      const marked = inner(
+        {
+          ...launch,
+          environment: { ...launch.environment, [executionScopeVariable]: scope },
+        },
+        role,
+      );
       const contained =
         cgroupPath && this.#cgroups ? this.#cgroups.wrapLaunch(cgroupPath, marked) : marked;
-      return oomShell ? startFirstToGoUnderMemoryPressure(contained, oomShell) : contained;
+      return oomShell
+        ? withMemoryPressureScore(contained, role === "command" ? 1000 : 500, oomShell)
+        : contained;
     };
   }
 
@@ -473,7 +481,8 @@ export class ExecutionContainment {
       const result = await execFileAsync(
         "/usr/sbin/lsof",
         ["-nP", "-a", "-p", pids.join(","), "-iTCP", "-sTCP:LISTEN", "-Fn"],
-        { timeout: 2000 },
+        // The `timeout` option would also wait for the lsof it ends to exit.
+        { signal: AbortSignal.timeout(2_000) },
       ).catch((error: unknown) => {
         // lsof exits 1 for an empty selection. Timeouts give us no answer.
         if (error instanceof Error && "code" in error && error.code === 1) return undefined;
@@ -961,8 +970,33 @@ function signal(processes: readonly ListedProcess[], name: NodeJS.Signals): void
   }
 }
 
+/**
+ * A listing that has not answered in time is given up, not waited for: under
+ * heavy load `ps` can take minutes, and be as slow to exit once it is ended.
+ * No answer says nothing about what still runs, so it is an incomplete
+ * inventory and never an empty one.
+ */
+function answeredWithin(limitMs: number, list: ProcessLister): ProcessLister {
+  return async (variable) => {
+    const late = new AbortController();
+    let timer: NodeJS.Timeout | undefined;
+    const givenUp = new Promise<ProcessInventory>((resolve) => {
+      timer = setTimeout(() => {
+        resolve({ processes: [], incomplete: true });
+        late.abort();
+      }, limitMs);
+    });
+    try {
+      return await Promise.race([list(variable, late.signal), givenUp]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+}
+
 function processListerFor(platform: NodeJS.Platform): ProcessLister | undefined {
-  if (platform === "linux") return listLinuxProcesses;
+  if (platform === "linux")
+    return (variable, signal) => listLinuxProcesses(variable, "/proc", signal);
   if (platform === "darwin") return listDarwinProcesses;
   if (platform === "win32") return listSupervisedProcesses;
   return undefined;
@@ -991,6 +1025,7 @@ const linuxProcSliceBudgetMs = 15;
 export async function listLinuxProcesses(
   variable: string,
   procRoot = "/proc",
+  signal?: AbortSignal,
 ): Promise<ProcessInventory> {
   const maxAttempts = 3;
   let previousVanished: ReadonlySet<number> | undefined;
@@ -999,7 +1034,7 @@ export async function listLinuxProcesses(
     incomplete: true,
   };
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    const scan = await scanLinuxProcOnce(variable, procRoot);
+    const scan = await scanLinuxProcOnce(variable, procRoot, signal);
     if (scan.incomplete) {
       return { processes: scan.processes, incomplete: true, vanishedPids: scan.vanishedPids };
     }
@@ -1027,6 +1062,7 @@ export async function listLinuxProcesses(
 async function scanLinuxProcOnce(
   variable: string,
   procRoot: string,
+  signal?: AbortSignal,
 ): Promise<{
   readonly processes: readonly ListedProcess[];
   readonly incomplete: boolean;
@@ -1054,6 +1090,8 @@ async function scanLinuxProcOnce(
     if (!/^[1-9][0-9]*$/u.test(entry)) continue;
     if (performance.now() - sliceStart >= linuxProcSliceBudgetMs) {
       await new Promise<void>((resolve) => setImmediate(resolve));
+      // Nobody waits for it any more, and the next scan must not run beside this one.
+      if (signal?.aborted) return { processes: found, incomplete: true, vanishedPids };
       sliceStart = performance.now();
     }
     const pid = Number(entry);
@@ -1167,7 +1205,10 @@ async function scanLinuxProcOnce(
  * A scope holds no whitespace, so the first one after the variable's name ends
  * it.
  */
-async function listDarwinProcesses(variable: string): Promise<ProcessInventory> {
+async function listDarwinProcesses(
+  variable: string,
+  signal?: AbortSignal,
+): Promise<ProcessInventory> {
   const uid = process.getuid?.();
   if (uid === undefined) return { processes: [], incomplete: true };
   let stdout: string;
@@ -1176,7 +1217,7 @@ async function listDarwinProcesses(variable: string): Promise<ProcessInventory> 
     ({ stdout, stderr } = await execFileAsync(
       "/bin/ps",
       ["-E", "-ww", "-U", String(uid), "-o", "pid=,ppid=,pgid=,lstart=,command="],
-      { maxBuffer: 64 * 1_024 * 1_024 },
+      { maxBuffer: 64 * 1_024 * 1_024, signal },
     ));
   } catch {
     return { processes: [], incomplete: true };

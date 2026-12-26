@@ -2,6 +2,8 @@ import { RequestError } from "@agentclientprotocol/sdk";
 import { OpensteerError } from "@opensteer/core";
 import {
   noopProtocolLogger,
+  type ElicitationContentValue,
+  type ElicitationResponse,
   type ProviderProtocolLogger,
   type SupervisedProcess,
 } from "@opensteer/harness";
@@ -18,9 +20,7 @@ import { parseAcpToolCall } from "./tool-calls.js";
 import type {
   AcpClientCapabilities,
   AcpClientInfo,
-  AcpElicitationContentValue,
   AcpElicitationRequest,
-  AcpElicitationResponse,
   AcpInspectionSnapshot,
   AcpPermissionRequest,
   AcpProtocolVersion,
@@ -42,7 +42,7 @@ export interface AcpProtocolHandlers {
   readonly elicitation: (
     request: AcpElicitationRequest,
     signal: AbortSignal,
-  ) => Promise<AcpElicitationResponse>;
+  ) => Promise<ElicitationResponse>;
   readonly mcp?: AcpMcpOverAcpHandlers;
   readonly permission: (
     request: AcpPermissionRequest,
@@ -1401,15 +1401,15 @@ function parseElicitationRequest(record: Readonly<Record<string, unknown>>): Acp
 }
 
 function sanitizeElicitationResponse(
-  response: AcpElicitationResponse,
+  response: ElicitationResponse,
 ):
-  | { readonly action: "accept"; readonly content: Record<string, AcpElicitationContentValue> }
+  | { readonly action: "accept"; readonly content: Record<string, ElicitationContentValue> }
   | { readonly action: "decline" }
   | { readonly action: "cancel" } {
   if (response.action !== "accept") return { action: response.action };
   const content = Object.fromEntries(
-    Object.entries(response.content).filter(
-      (entry): entry is [string, AcpElicitationContentValue] => isElicitationValue(entry[1]),
+    Object.entries(response.content).filter((entry): entry is [string, ElicitationContentValue] =>
+      isElicitationValue(entry[1]),
     ),
   );
   return { action: "accept", content };

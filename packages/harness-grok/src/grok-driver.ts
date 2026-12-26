@@ -1,8 +1,4 @@
-import {
-  workerEligibility,
-  type HarnessMcpServers,
-  type HarnessProcessLaunch,
-} from "@opensteer/harness";
+import { type HarnessMcpServers, type HarnessProcessLaunch } from "@opensteer/harness";
 import {
   HarnessIdSchema,
   OpensteerError,
@@ -312,7 +308,6 @@ export class GrokHarnessDriver implements HarnessDriver {
       detail: `Grok ${version} is ready`,
       models,
       setupMethods: grokSetupMethods(context.providerState),
-      workerEligibility: workerEligibility(environment.apiKey ? "api-key" : "subscription"),
       status: "ready",
     };
   }

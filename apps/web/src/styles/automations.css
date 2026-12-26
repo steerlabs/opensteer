@@ -71,12 +71,6 @@
   background: var(--sheen) var(--red-wash);
 }
 
-/* Opensteer's own upkeep sits on the page rather than on a plate. */
-.automations-list--quiet {
-  background: none;
-  box-shadow: none;
-}
-
 .automations-list > * + * {
   border-top: 1px solid var(--line);
 }
@@ -148,13 +142,6 @@
   border-color: var(--red-line);
   background: var(--red-wash);
   color: var(--red);
-}
-
-.automation-row__glyph--system {
-  border-style: dashed;
-  background: none;
-  box-shadow: none;
-  color: var(--muted);
 }
 
 .automation-row__body {

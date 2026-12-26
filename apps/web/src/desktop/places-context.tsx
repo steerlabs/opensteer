@@ -1,3 +1,4 @@
+import { usePageVisible } from "../ui-utils.js";
 import { createContext, useContext, useEffect } from "react";
 import type { DeploymentAccessSnapshot, OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import type { ComputerFactsStore } from "./computer-facts.js";
@@ -37,11 +38,12 @@ export function usePlaceChecks(
   bridge: Pick<OpensteerDesktopBridge, "checkDeployments">,
   visible: boolean,
 ): void {
+  const shown = usePageVisible();
   useEffect(() => {
-    if (!visible) return;
+    if (!visible || !shown) return;
     const check = () => void bridge.checkDeployments().catch(() => undefined);
     check();
     const timer = window.setInterval(check, recheckIntervalMilliseconds);
     return () => window.clearInterval(timer);
-  }, [bridge, visible]);
+  }, [bridge, visible, shown]);
 }

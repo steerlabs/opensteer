@@ -543,7 +543,6 @@ describe.skipIf(!onMac)("Locked Use helper lifecycle", () => {
       teamId: "ABCDE12345",
     });
     await harness.probe();
-    const hellos = harness.helper.methods.filter((method) => method === "hello").length;
     const exiting = gate();
     harness.helper.state.exitGate = exiting.waiting;
     let settled = false;
@@ -552,6 +551,8 @@ describe.skipIf(!onMac)("Locked Use helper lifecycle", () => {
     });
 
     await vi.waitFor(() => expect(harness.helper.methods).toContain("helper.exit"));
+    // Counted from here: a machine slow enough to let the idle connection go greets again to ask.
+    const hellos = harness.helper.methods.filter((method) => method === "hello").length;
     await new Promise<void>((resolvePromise) => setImmediate(resolvePromise));
     expect(settled).toBe(false);
     expect(harness.helper.methods.filter((method) => method === "hello")).toHaveLength(hellos);

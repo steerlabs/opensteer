@@ -21,6 +21,7 @@ import {
   type HostDiscoveryEnvelope,
   type PersonalHostAccessRouteEnvelope,
 } from "@opensteer/deployment-authority";
+import { homeConnectionOrigins } from "../browser/home-addresses.js";
 import type { BrowserSourceService } from "../browser/browser-source-service.js";
 import type { PasswordSignInService } from "../browser/password-sign-in-service.js";
 import type { CommandProposal } from "../commands/actor.js";
@@ -220,13 +221,7 @@ export async function handleBrowserSourceCommand(
   }
 }
 
-/**
- * One signed, one-use invitation. A Personal Deployment reachable on loopback
- * lists that origin first (Chrome on the same Mac) and its remote route second
- * (Chrome elsewhere); one on its own server (a Cloud Computer) lists its route
- * first, Opensteer's one address that a move to another computer keeps. The
- * extension keeps the first one whose identity matches.
- */
+/** Sign only the destinations Chrome can use, with the same route the pairing stores. */
 async function createPairing(
   options: BrowserSourceRpcOptions,
   ownerId: UserId,
@@ -235,6 +230,11 @@ async function createPairing(
 ): Promise<BrowserSourcePairing> {
   const loopback = isLoopbackHostname(new URL(options.canonicalOrigin).hostname);
   const route = options.personal ? await options.currentRoute() : null;
+  const origins = homeConnectionOrigins(
+    options.canonicalOrigin,
+    options.personal,
+    route?.document.route.origin ?? null,
+  );
   const pairing = await options.service.createPairing({
     ownerId,
     // What the Home verified about the caller: its sign-in, and whether it reached a Personal
@@ -248,15 +248,10 @@ async function createPairing(
   });
   const document: BrowserSourceInvitationDocument = {
     version: 2,
-    destinations: loopback
-      ? [
-          { origin: options.canonicalOrigin, route: null },
-          ...(route ? [{ origin: route.document.route.origin, route }] : []),
-        ]
-      : [
-          ...(route ? [{ origin: route.document.route.origin, route }] : []),
-          { origin: options.canonicalOrigin, route: null },
-        ],
+    destinations: origins.map((origin) => ({
+      origin,
+      route: origin === route?.document.route.origin ? route : null,
+    })),
     deploymentName: await options.deploymentName(),
     code: pairing.code,
     expiresAt: pairing.expiresAt,

@@ -1,4 +1,8 @@
 import { sql, type Kysely } from "kysely";
+
+export const hostedBrowserLogoutChannel = "hosted_browser_logout";
+export const hostedBrowserLogoutNotifyMigrationName = "0269_hosted_browser_logout_notify";
+
 export async function applyHostedBrowserTabs(db: Kysely<unknown>) {
   await sql`
  alter table browser_profiles add column hosted_browser_id text unique;
@@ -19,5 +23,18 @@ export async function applyHostedBrowserTabs(db: Kysely<unknown>) {
   return old;
  end $$;
  create trigger hosted_browser_logout before delete on auth_sessions for each row execute function hosted_browser_logout();
+ `.execute(db);
+}
+
+/** Tells the Host, on commit, of every end waiting to be sent, whoever wrote it. */
+export async function applyHostedBrowserLogoutNotify(db: Kysely<unknown>) {
+  await sql`
+ create function hosted_browser_ended() returns trigger language plpgsql as $$
+ begin
+  perform pg_notify('hosted_browser_logout', '');
+  return null;
+ end $$;
+ create trigger hosted_browser_ended after insert or update on hosted_browser_sessions
+  for each row when (new.ended) execute function hosted_browser_ended();
  `.execute(db);
 }

@@ -84,7 +84,7 @@ jobs:
         run: git fetch --no-tags --no-prune origin '+refs/mobile-releases/mobile-*:refs/tags/mobile-*'
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
-          node-version-file: package.json
+          node-version: "24.24.0"
       # The run that waited may carry an older commit than one whose run it replaced, since CI runs
       # finish out of order: the plan ships main's newest commit whose CI passed instead.
       - id: plan
@@ -136,18 +136,16 @@ jobs:
       # Use main's policy and current tags even when promoting an older beta.
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
-          node-version-file: package.json
+          node-version: "24.24.0"
       - name: Check compatibility with installed Homes and select the exact source
         env:
           SHA: ${{ needs.plan.outputs.sha }}
         run: |
           node .github/scripts/ci-released-api.mjs --candidate ios-testflight "$SHA"
           git checkout --detach "$SHA"
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+      - uses: ./.github/actions/ci-setup
         with:
-          node-version-file: package.json
-          cache: pnpm
+          go: "false"
       - name: Install the toolchain and dependencies
         run: |
           test "$(uname -m)" = arm64
@@ -156,7 +154,6 @@ jobs:
           npm install --global "eas-cli@$EAS_CLI_VERSION"
           command -v pod >/dev/null || brew install cocoapods
           command -v fastlane >/dev/null || brew install fastlane
-          pnpm install --frozen-lockfile
       # EAS's credentials step cannot import the distribution certificate without it.
       - name: Trust Apple's WWDR G3 intermediate
         run: |
@@ -205,7 +202,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
-          node-version-file: package.json
+          node-version: "24.24.0"
       - name: Check the binary's original source against current policy
         env:
           UPLOAD_SHA: ${{ needs.beta.outputs.upload_sha }}
@@ -244,18 +241,16 @@ jobs:
         run: git fetch --no-tags --no-prune origin '+refs/mobile-releases/mobile-*:refs/tags/mobile-*'
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
-          node-version-file: package.json
+          node-version: "24.24.0"
       - name: Check compatibility with installed Homes and select the exact source
         env:
           SHA: ${{ needs.plan.outputs.sha }}
         run: |
           node .github/scripts/ci-released-api.mjs --candidate ios-testflight "$SHA"
           git checkout --detach "$SHA"
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+      - uses: ./.github/actions/ci-setup
         with:
-          node-version-file: package.json
-          cache: pnpm
+          go: "false"
       - name: Install the toolchain and dependencies
         run: |
           test "$(uname -m)" = arm64
@@ -264,7 +259,6 @@ jobs:
           npm install --global "eas-cli@$EAS_CLI_VERSION"
           command -v pod >/dev/null || brew install cocoapods
           command -v fastlane >/dev/null || brew install fastlane
-          pnpm install --frozen-lockfile
       - name: Load the update signing key
         if: vars.MOBILE_UPDATES_CERTIFICATE_FILE != ''
         env:
@@ -301,7 +295,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
-          node-version-file: package.json
+          node-version: "24.24.0"
       - name: Check the proposed App Store release
         env:
           SHA: ${{ needs.plan.outputs.sha }}
@@ -331,7 +325,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
-          node-version-file: package.json
+          node-version: "24.24.0"
       - name: Check the proposed App Store release
         env:
           SHA: ${{ needs.plan.outputs.sha }}
@@ -366,18 +360,16 @@ jobs:
       # Use main's policy and current tags even when promoting an older beta.
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
-          node-version-file: package.json
+          node-version: "24.24.0"
       - name: Check compatibility with installed Homes and select the exact source
         env:
           SHA: ${{ needs.plan.outputs.sha }}
         run: |
           node .github/scripts/ci-released-api.mjs --candidate ios-app-store "$SHA"
           git checkout --detach "$SHA"
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+      - uses: ./.github/actions/ci-setup
         with:
-          node-version-file: package.json
-          cache: pnpm
+          go: "false"
       - name: Install the toolchain and dependencies
         run: |
           test "$(uname -m)" = arm64
@@ -386,7 +378,6 @@ jobs:
           npm install --global "eas-cli@$EAS_CLI_VERSION"
           command -v pod >/dev/null || brew install cocoapods
           command -v fastlane >/dev/null || brew install fastlane
-          pnpm install --frozen-lockfile
       - name: Trust Apple's WWDR G3 intermediate
         run: |
           curl -fsSL -o "$RUNNER_TEMP/AppleWWDRCAG3.cer" https://www.apple.com/certificateauthority/AppleWWDRCAG3.cer
@@ -439,23 +430,20 @@ jobs:
       # Use main's policy and current tags even when promoting an older beta.
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
-          node-version-file: package.json
+          node-version: "24.24.0"
       - name: Check compatibility with installed Homes and select the exact source
         env:
           SHA: ${{ needs.plan.outputs.sha }}
         run: |
           node .github/scripts/ci-released-api.mjs --candidate ios-app-store "$SHA"
           git checkout --detach "$SHA"
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+      - uses: ./.github/actions/ci-setup
         with:
-          node-version-file: package.json
-          cache: pnpm
+          go: "false"
       - name: Install EAS and the workspace's dependencies
         run: |
           test -n "$EXPO_TOKEN" || { echo "::error::Set the EXPO_TOKEN secret."; exit 1; }
           npm install --global "eas-cli@$EAS_CLI_VERSION"
-          pnpm install --frozen-lockfile
       - name: Load the update signing key
         if: vars.MOBILE_UPDATES_CERTIFICATE_FILE != ''
         env:

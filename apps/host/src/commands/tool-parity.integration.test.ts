@@ -210,6 +210,7 @@ const withoutTool: Readonly<Record<string, string>> = {
     "opensteer_plugin_stop sends this command through the door itself: there is no other tool path to compare",
   "viewer.quietTasks.update":
     "only opensteer_command sends it, with readback through opensteer_state settings",
+  "thread.chat.set": "only opensteer_command sends it, with readback through opensteer_task_read",
   "thread.group.set":
     "only opensteer_command sends it, with readback through opensteer_task_read; opensteer_task_create starts a task in a group",
   "task.group.create":
@@ -1712,7 +1713,7 @@ export default defineApp({}, { tools: router({ tick }),
         // Asked below Full access: the person declines, so the Run's asks do not pile up.
         after: () => settleAsks("tab.%"),
         tool: "tab_open",
-        args: () => ({ target: { kind: "page", guest: true, url: "about:blank" } }),
+        args: () => ({ url: "about:blank" }),
         command: () => ({
           type: "tab.open",
           target: { kind: "page", guest: true, url: "about:blank" },
@@ -1723,9 +1724,7 @@ export default defineApp({}, { tools: router({ tick }),
         // Asked below Full access: the person declines, so the Run's asks do not pile up.
         after: () => settleAsks("tab.%"),
         tool: "tab_open",
-        args: async (c) => ({
-          target: { kind: "page", profileId: (await ensureProfiles())[c].id, url: "about:blank" },
-        }),
+        args: async (c) => ({ profileId: (await ensureProfiles())[c].id, url: "about:blank" }),
         command: (c) => ({
           type: "tab.open",
           target: { kind: "page", profileId: profiles?.[c].id, url: "about:blank" },
@@ -1734,7 +1733,7 @@ export default defineApp({}, { tools: router({ tick }),
       {
         name: "tab.close (the person's tab)",
         tool: "tab_close",
-        args: async (c) => ({ tabIds: [await personTab(c)] }),
+        args: async (c) => ({ tabId: await personTab(c) }),
         command: (c) => ({ type: "tab.close", tabIds: [personTabs[c]] }),
       },
       {

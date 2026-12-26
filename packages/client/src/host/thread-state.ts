@@ -18,6 +18,8 @@ const contextFields = [
   "revision",
   "originConnectionId",
   "runQueued",
+  "personWaiting",
+  "latestRunStatus",
   "runStartHoldReason",
   "failureCode",
   "failureProviderCode",

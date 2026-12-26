@@ -4,6 +4,25 @@ import { advertisedJsonSchema } from "./advertisedJsonSchema.js";
 
 // Failures: mutating full validation schemas, stripping named properties,
 // dropping meaningful nullable branches, or leaving dialect/regex/safe-integer noise.
+it("keeps literals that are not strings only where no gateway gets the schema", () => {
+  const schema = z.toJSONSchema(
+    z.strictObject({ guest: z.literal(true), size: z.union([z.literal(1), z.literal(2)]) }),
+  );
+  expect(advertisedJsonSchema(schema).properties).toEqual({
+    guest: { type: "boolean" },
+    size: { type: "number" },
+  });
+  expect(advertisedJsonSchema(schema, { allLiterals: true }).properties).toEqual({
+    guest: { type: "boolean", enum: [true] },
+    size: {
+      anyOf: [
+        { type: "number", enum: [1] },
+        { type: "number", enum: [2] },
+      ],
+    },
+  });
+});
+
 it("removes dialect, regex, safe-integer, non-string const/enum, and definitions noise without mutating source", () => {
   const schema = {
     $schema: "dialect",

@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 
 // What can change how Prettier formats a file it was not asked about: its configuration, its
 // version (the root manifest and lockfile), and the files it skips.
-const formatsEverything = (file) =>
+export const formatsEverything = (file) =>
   file === "package.json" ||
   file === "pnpm-lock.yaml" ||
   /^(\.prettierrc.*|\.prettierignore|\.editorconfig|prettier\.config\..*)$/.test(basename(file));

@@ -538,7 +538,8 @@ describe("Welcome and root states", () => {
             unavailable: [
               {
                 deploymentId: DeploymentIdSchema.parse("dep_00000000-0000-4000-8000-000000000001"),
-                name: "Tim's MacBook Pro",
+                computer: "Tim's MacBook Pro",
+                name: "Its first computer",
                 reason: "host-unavailable",
                 kind: "computer",
               },
@@ -573,7 +574,8 @@ describe("Welcome and root states", () => {
             unavailable: [
               {
                 deploymentId: DeploymentIdSchema.parse("dep_00000000-0000-4000-8000-000000000001"),
-                name: "Tim's MacBook Pro",
+                computer: "Tim's MacBook Pro",
+                name: "Its first computer",
                 reason: "host-unavailable",
                 kind: "computer",
                 signedOut: true,
@@ -598,7 +600,8 @@ describe("Welcome and root states", () => {
               {
                 deploymentId: DeploymentIdSchema.parse("dep_00000000-0000-4000-8000-000000000001"),
                 kind: "cloud",
-                name: "Cloud Computer",
+                computer: "Cloud Computer",
+                name: "Its first computer",
                 reason: "host-unavailable",
               },
             ],
@@ -625,7 +628,8 @@ describe("Welcome and root states", () => {
               cantOpen: "unreachable",
               deploymentId: DeploymentIdSchema.parse("dep_00000000-0000-4000-8000-000000000001"),
               kind: "computer",
-              name: "Studio",
+              computer: "Studio",
+              name: "Its first computer",
             },
             mode: "unreachable",
             portalOrigin: "https://portal.example.com",
@@ -670,7 +674,8 @@ describe("Welcome and root states", () => {
             cantOpen: "cloud-stopped" as const,
             deploymentId: DeploymentIdSchema.parse("dep_00000000-0000-4000-8000-000000000001"),
             kind: "cloud" as const,
-            name: "Cloud Computer",
+            computer: "Cloud Computer",
+            name: "Its first computer",
           },
         },
       ]) {
@@ -698,7 +703,8 @@ describe("Welcome and root states", () => {
             cloudReason: "You suspended this Cloud Computer.",
             deploymentId: DeploymentIdSchema.parse("dep_00000000-0000-4000-8000-000000000001"),
             kind: "cloud" as const,
-            name: "Cloud Computer",
+            computer: "Cloud Computer",
+            name: "Its first computer",
           },
         },
       ]) {

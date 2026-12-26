@@ -12,7 +12,7 @@ actor PersonInputActor {
   nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
 }
 
-struct MacOwnerInputMap: Sendable {
+struct MacOwnerInputMap: Equatable, Sendable {
   let generation: Int
   let crop: CGRect
   let windows: [ObservedWindow]
@@ -364,6 +364,45 @@ enum MacOwnerInput {
   }
 }
 
+/// The editing context an owner view last read, to send again while nothing can have changed it.
+///
+/// A read asks the watched app about ten questions on its main thread. One follows every picture,
+/// input and agent action, and every `interval`, for a change that no picture showed.
+struct OwnerContextMemory: Sendable {
+  /// An app paints first; its accessibility tree can follow a moment later.
+  static let settling: TimeInterval = 0.3
+  static let interval: TimeInterval = 0.5
+
+  private var last: (context: MacOwnerInput.Context, map: MacOwnerInputMap, readAt: TimeInterval)?
+  private var pictures: UInt64?
+  private var agentRevision: Int?
+  private var settlesAt: TimeInterval = -.infinity
+
+  /// A read without a complete answer leaves nothing to send again.
+  mutating func remember(_ context: MacOwnerInput.Context?, map: MacOwnerInputMap, readAt: TimeInterval) {
+    last = context.map { ($0, map, readAt) }
+  }
+
+  mutating func inputEnded(now: TimeInterval) {
+    last = nil
+    settlesAt = now + Self.settling
+  }
+
+  /// Nil when the app has to be asked.
+  mutating func context(
+    for map: MacOwnerInputMap, pictures: UInt64, agentRevision: Int, now: TimeInterval
+  ) -> MacOwnerInput.Context? {
+    if pictures != self.pictures || agentRevision != self.agentRevision {
+      self.pictures = pictures
+      self.agentRevision = agentRevision
+      settlesAt = now + Self.settling
+    }
+    guard let last, last.map == map, now >= settlesAt, now < last.readAt + Self.interval
+    else { return nil }
+    return last.context
+  }
+}
+
 final class MacOwnerAttachment: @unchecked Sendable {
   let id: String
   let streamID: String
@@ -574,6 +613,7 @@ final class MacOwnerInputWorker {
   /// may not match live document offsets yet (A1).
   private var pendingTextMutation = false
   private let shortcutPolicy = OwnerShortcutPolicy()
+  var memory = OwnerContextMemory()
 
   nonisolated init() {}
 
@@ -1288,19 +1328,31 @@ final class MacOwnerInputWorker {
   /// is never offered while that or later input is still queued, nor while an
   /// agent mutation holds the app lane.
   func publishUnlessPending(_ lease: MacOwnerAttachment, idle: Bool = false) async {
+    let now = ProcessInfo.processInfo.systemUptime
+    if !idle { memory.inputEnded(now: now) }
     guard lease.admission.pendingBatches == 0, keys.isEmpty, buttons.isEmpty,
       !idle || (!lease.burstActive.current && !lease.mutations.agentActive),
       let map = lease.producer.inputMap else { return }
+    // Sending again takes every check a read does, except the questions to the app.
+    if idle, let context = memory.context(for: map, pictures: lease.producer.pictures,
+      agentRevision: lease.mutations.agentRevision, now: now),
+      (try? lease.check(map, secureMetadata: true)) != nil {
+      lease.emit(.init(type: "display.editing", generation: map.generation, context: context))
+      return
+    }
     await publishContext(lease, map: map)
   }
   func publishContext(_ lease: MacOwnerAttachment, map: MacOwnerInputMap) async {
-    let budget = OwnerInputAXBudget(deadline: ProcessInfo.processInfo.systemUptime + 0.1, limit: 0.1,
+    let now = ProcessInfo.processInfo.systemUptime
+    let budget = OwnerInputAXBudget(deadline: now + 0.1, limit: 0.1,
       check: { guard lease.active.current else { throw MacOwnerInput.Refusal("unavailable") } })
-    OwnerInputAXBudget.$current.withValue(budget) { readContext(lease, map: map) }
+    let context = OwnerInputAXBudget.$current.withValue(budget) { readContext(lease, map: map) }
+    memory.remember(budget.timeout() == nil ? nil : context, map: map, readAt: now)
   }
 
-  private func readContext(_ lease: MacOwnerAttachment, map: MacOwnerInputMap) {
-    guard lease.active.current else { return }
+  /// Sends what it read. Returns it too, unless the read failed.
+  private func readContext(_ lease: MacOwnerAttachment, map: MacOwnerInputMap) -> MacOwnerInput.Context? {
+    guard lease.active.current else { return nil }
     do {
       let focused = try keyboard(lease, map: map, secureMetadata: true)
       refresh(focused, agentRevision: lease.mutations.agentRevision)
@@ -1323,16 +1375,18 @@ final class MacOwnerInputWorker {
       }
       try lease.check(map, secureMetadata: true)
       contexts.markPublished()
-      lease.emit(.init(type: "display.editing", generation: map.generation,
-        context: .init(contextId: contextID,
-          field: ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"].contains(focused.role) || selection != nil
-            ? .init(kind: focused.role == "AXWebArea" ? "rich" : "text", multiline: focused.role == "AXTextArea", sensitive: focused.secure) : nil,
-          caret: caret)))
+      let context = MacOwnerInput.Context(contextId: contextID,
+        field: ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"].contains(focused.role) || selection != nil
+          ? .init(kind: focused.role == "AXWebArea" ? "rich" : "text", multiline: focused.role == "AXTextArea", sensitive: focused.secure) : nil,
+        caret: caret)
+      lease.emit(.init(type: "display.editing", generation: map.generation, context: context))
+      return context
     } catch {
       focusedField = nil; selection = nil; pendingTextMutation = false; contexts.observeState(field: nil, state: nil)
       contexts.markPublished()
       lease.emit(.init(type: "display.editing", generation: map.generation,
         context: .init(contextId: contextID, field: nil, caret: nil)))
+      return nil
     }
   }
 

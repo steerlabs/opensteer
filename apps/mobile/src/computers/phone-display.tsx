@@ -28,7 +28,7 @@ import { encodeBase64Url } from "@opensteer/shared/base64url";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, StyleSheet, View } from "react-native";
 import Animated from "react-native-reanimated";
-import { useAppForeground } from "../ui/foreground.js";
+import { useAppForeground, useAppNotBackground } from "../ui/foreground.js";
 import { LastPictureChip } from "../ui/last-picture-chip.js";
 import { dim, exit } from "../ui/motion.js";
 import { mediaPictureGeometry, mediaPictureStatus } from "../browser/media-picture.js";
@@ -37,6 +37,7 @@ import { color, controlFontScaleLimit, radius, space } from "../theme.js";
 import type { NativeMenuSection } from "../thread/composer-menu.js";
 import { GlassSurface } from "../ui/glass.js";
 import { AppText, SecondaryButton } from "../ui/primitives.js";
+import type { PagePresence } from "../ui/page-presence.js";
 import { InsetView } from "../ui/pane.js";
 import { Symbol } from "../ui/symbol.js";
 import { ViewNotMountedError } from "../platform/view-not-mounted.js";
@@ -74,6 +75,7 @@ export function decodeDisplayFrame(
 /** A native surface consumes the shared transport's exact task authority; it never asks for a screenshot. */
 export function ComputerDisplay({
   active,
+  inFront = true,
   bar,
   hostClient,
   source: reference,
@@ -90,7 +92,10 @@ export function ComputerDisplay({
   readonly bar?: ComputerBar | undefined;
   readonly onReopen?: (() => void) | undefined;
   readonly ownerReconnect?: ReturnType<typeof useOwnerViewReconnect> | undefined;
+  /** Drawn where the person can see it, so it streams. */
   readonly active: boolean;
+  /** False under a sheet, which takes the input and leaves the picture. */
+  readonly inFront?: boolean;
   readonly interactive?: boolean;
   readonly preserveLastFrame?: boolean;
   readonly hostClient: HostClient;
@@ -146,7 +151,8 @@ export function ComputerDisplay({
   const decodingPicture = useRef<DisplayPicture | null>(null);
   const decoder = useRef<NativeDecoder | null>(null);
   const [binary] = useState(() => phone && phoneDisplayBinary());
-  const foreground = useAppForeground();
+  const notBackground = useAppNotBackground();
+  const takesInput = useAppForeground() && inFront;
   const [phoneStatusReason, setPhoneStatusReason] = useState<
     ReturnType<typeof computerDisplayStatus>["reason"] | "connecting" | "decoder-unavailable"
   >("connecting");
@@ -240,7 +246,7 @@ export function ComputerDisplay({
       resetDecoder(++epoch.current);
     }
   }, [hostClient, pictureKey, authorityKey, phone, resetDecoder]);
-  useVisibleOwnerRetention(hostClient, source, active && foreground && scope !== null);
+  useVisibleOwnerRetention(hostClient, source, active && notBackground && scope !== null);
   const selectUpdateName = useCallback(
     (snapshot: HostSnapshot) =>
       snapshot.machines.find(
@@ -257,9 +263,9 @@ export function ComputerDisplay({
   useLayoutEffect(() => {
     // Until the Run place's owner hands over its stream, nothing drawn means nothing to fence.
     if (attached === null && !drawn.current) return;
-    if (!active || !foreground || !scope || authorityKey === null || attached === null) {
+    if (!active || !notBackground || !scope || authorityKey === null || attached === null) {
       if (phone) {
-        const keepPicture = preserve && active && foreground && authorityKey !== null;
+        const keepPicture = preserve && active && notBackground && authorityKey !== null;
         if (!keepPicture) setShown(false);
         resetDecoder(++epoch.current, keepPicture);
       }
@@ -476,7 +482,7 @@ export function ComputerDisplay({
   }, [
     active,
     attached,
-    foreground,
+    notBackground,
     hostClient,
     resetDecoder,
     scope,
@@ -544,10 +550,10 @@ export function ComputerDisplay({
     );
   }, [mediaState]);
   useEffect(() => {
-    if (phone || windowPicture === null || !active || !foreground) return;
+    if (phone || windowPicture === null || !active || !notBackground) return;
     if (source.kind === "owner-view") recovered?.(source);
     onPageSize?.({ width: windowPicture.width, height: windowPicture.height });
-  }, [active, foreground, onPageSize, phone, recovered, source, windowPicture]);
+  }, [active, notBackground, onPageSize, phone, recovered, source, windowPicture]);
   const mediaWords =
     mediaStatus.reason === "update-required"
       ? "Update Opensteer to view this window."
@@ -606,7 +612,12 @@ export function ComputerDisplay({
               requestKeyframe.current?.();
             }}
             onReady={({ nativeEvent }) => {
-              if (nativeEvent.epoch !== String(epoch.current) || !active || !foreground || !scope)
+              if (
+                nativeEvent.epoch !== String(epoch.current) ||
+                !active ||
+                !notBackground ||
+                !scope
+              )
                 return;
               setShown(true);
               setPicture(decodingPicture.current);
@@ -622,7 +633,7 @@ export function ComputerDisplay({
         ) : (
           <MobileMediaSurface
             key={mediaSurfaceKey}
-            active={active && foreground && !timedOut && authorityKey !== null}
+            active={active && notBackground && !timedOut && authorityKey !== null}
             cornerRadius={0}
             hostClient={hostClient}
             mode={interactive ? "control" : "watch"}
@@ -644,7 +655,7 @@ export function ComputerDisplay({
             phone={phone}
             visible={
               active &&
-              foreground &&
+              takesInput &&
               shown &&
               !(phone ? words : mediaWords) &&
               !stale &&
@@ -658,7 +669,7 @@ export function ComputerDisplay({
             <LastPictureChip pulse={0} />
           </Animated.View>
         ) : null}
-        {interactive && phone && active && foreground && displayState?.input !== "available" ? (
+        {interactive && phone && active && notBackground && displayState?.input !== "available" ? (
           <GlassSurface shape="capsule" style={styles.badge}>
             <Symbol name="eye" size={13} tint={color.textSoft} />
             <AppText maxFontSizeMultiplier={controlFontScaleLimit} role="caption" tone="soft">
@@ -776,12 +787,12 @@ function useVisibleOwnerRetention(
 
 /**
  * The person's own view of an app or phone — one they opened — by
- * its exact generation. It is kept alive only while it is in front of the
- * reader here, as the web keeps it. A closed or replaced view says so and
+ * its exact generation. It is kept alive only while the reader can see it
+ * here, under a sheet as well. A closed or replaced view says so and
  * stays ended: a task holding the same app never stands in for it.
  */
 export function ComputerOwnerView(props: {
-  readonly active: boolean;
+  readonly presence: Pick<PagePresence, "interactive" | "shown">;
   readonly onTyping: (typing: boolean) => void;
   readonly appKey: string | null;
   readonly generation: number;
@@ -795,7 +806,7 @@ export function ComputerOwnerView(props: {
   readonly tabId: string;
   readonly viewId: string;
 }) {
-  const { active, generation, hostClient, viewId } = props;
+  const { generation, hostClient, presence, viewId } = props;
   const machine = useHostSelector(hostClient, (snapshot) =>
     snapshot.machines.find((value) => value.id === props.machineId),
   );
@@ -839,7 +850,8 @@ export function ComputerOwnerView(props: {
         title: label,
       }}
       interactive
-      active={active && props.reconnect?.state !== "timed-out"}
+      active={presence.shown && props.reconnect?.state !== "timed-out"}
+      inFront={presence.interactive}
       hostClient={hostClient}
       label={label}
       machineId={props.machineId}

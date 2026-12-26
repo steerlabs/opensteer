@@ -39,34 +39,52 @@ func encodeScreenshot(data []byte) ([]byte, Geometry, error) {
 func matchingAspect(w, h, otherW, otherH float64) bool {
 	return w > 0 && h > 0 && otherW > 0 && otherH > 0 && math.Abs((w/h)/(otherW/otherH)-1) < 0.02
 }
-func encodeMediaScreenshot(frame *MediaFrame) ([]byte, Geometry, error) {
+func frameImage(frame *MediaFrame) (*image.RGBA, error) {
 	w, h := frame.Width, frame.Height
 	if len(frame.RGBA) != w*h*4 {
-		return nil, Geometry{}, wire.Fail(wire.NativeServiceFailed)
+		return nil, wire.Fail(wire.NativeServiceFailed)
 	}
-	source := &image.RGBA{Pix: frame.RGBA, Stride: w * 4, Rect: image.Rect(0, 0, w, h)}
-	return encodeScreenImage(source, w, h)
+	return &image.RGBA{Pix: frame.RGBA, Stride: w * 4, Rect: image.Rect(0, 0, w, h)}, nil
+}
+func encodeMediaScreenshot(frame *MediaFrame) ([]byte, Geometry, error) {
+	source, err := frameImage(frame)
+	if err != nil {
+		return nil, Geometry{}, err
+	}
+	return encodeScreenImage(source, frame.Width, frame.Height)
+}
+
+// deliveredGeometry is the size a capture is delivered in. An observation without a
+// screenshot reports the same one, so its targets sit where the picture would show them.
+func deliveredGeometry(captureWidth, captureHeight int) Geometry {
+	scale := math.Min(1, math.Min(1440/float64(max(captureWidth, captureHeight)), math.Sqrt(1150000/float64(captureWidth*captureHeight))))
+	return Geometry{
+		Width: max(2, int(float64(captureWidth)*scale)), Height: max(2, int(float64(captureHeight)*scale)),
+		CaptureWidth: captureWidth, CaptureHeight: captureHeight,
+	}
 }
 func encodeScreenImage(source image.Image, captureWidth, captureHeight int) ([]byte, Geometry, error) {
-	var g Geometry
-	scale := math.Min(1, math.Min(1440/float64(max(captureWidth, captureHeight)), math.Sqrt(1150000/float64(captureWidth*captureHeight))))
-	width, height := max(2, int(float64(captureWidth)*scale)), max(2, int(float64(captureHeight)*scale))
+	g := deliveredGeometry(captureWidth, captureHeight)
 	for range 8 {
-		output := image.NewRGBA(image.Rect(0, 0, width, height))
-		draw.BiLinear.Scale(output, output.Bounds(), source, source.Bounds(), draw.Src, nil)
+		output, ok := source.(*image.RGBA)
+		if !ok || g.Width != captureWidth || g.Height != captureHeight {
+			output = image.NewRGBA(image.Rect(0, 0, g.Width, g.Height))
+			draw.BiLinear.Scale(output, output.Bounds(), source, source.Bounds(), draw.Src, nil)
+		}
 		for _, quality := range []int{80, 65, 50, 35} {
 			var b bytes.Buffer
 			if err := jpeg.Encode(&b, output, &jpeg.Options{Quality: quality}); err != nil {
-				return nil, g, wire.Fail(wire.NativeServiceFailed)
+				return nil, Geometry{}, wire.Fail(wire.NativeServiceFailed)
 			}
 			if (b.Len()+2)/3*4 <= 600000 {
-				return b.Bytes(), Geometry{Width: width, Height: height, CaptureWidth: captureWidth, CaptureHeight: captureHeight}, nil
+				return b.Bytes(), g, nil
 			}
 		}
-		width = max(2, width*3/4)
-		height = max(2, height*3/4)
+		// Only a screen of per-pixel noise gets here.
+		g.Width = max(2, g.Width*3/4)
+		g.Height = max(2, g.Height*3/4)
 	}
-	return nil, g, wire.Fail(wire.NativeLimit)
+	return nil, Geometry{}, wire.Fail(wire.NativeLimit)
 }
 func (g Geometry) Normalize(p wire.Point) (wire.Point, error) {
 	if g.Rotation == nil || g.Width < 2 || g.Height < 2 {

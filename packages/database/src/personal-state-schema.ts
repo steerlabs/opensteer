@@ -87,6 +87,8 @@ export interface ClientSyncStateTable {
   ready: Generated<boolean>;
   prunedThroughSequence: Generated<string>;
   retainedChangeCount: Generated<number>;
+  /** The sum of the retained changes' `byteCount`. */
+  retainedChangeBytes: Generated<number>;
   lastCommitAt: Timestamp;
   resourceRevisions: Generated<DurablePersonalResourceRevisions>;
   pendingRequestCount: Generated<number>;
@@ -160,6 +162,7 @@ export interface TranscriptPreview {
   readonly retry?: RunRetry;
   readonly usage?: RunUsage;
   readonly attempt?: number;
+  readonly personWaited?: boolean;
   readonly messageKind?: Extract<MessageKind, "input" | "assistant" | "continuation">;
   readonly messageAuthor?: MessageAuthor;
   readonly direct?: true;
@@ -557,8 +560,6 @@ const retainedStateDdl = `
 `;
 
 const transcriptOrderIndexes = {
-  transcript_root:
-    "on transcript_items(thread_id,position desc,id desc) where visible and node_id is null",
   transcript_node:
     "on transcript_items(node_id,position desc,id desc) where visible and node_id is not null",
   transcript_run_place:
@@ -575,6 +576,8 @@ export async function createNextPersonalTranscriptOrderIndex(
   database: Kysely<DatabaseSchema>,
   previous: string,
 ): Promise<string | null> {
+  // A conversion interrupted after the former first index resumes at transcript_node.
+  if (previous === "transcript_root") previous = "";
   const index = previous
     ? transcriptOrderIndexEntries.findIndex(([name]) => name === previous)
     : -1;

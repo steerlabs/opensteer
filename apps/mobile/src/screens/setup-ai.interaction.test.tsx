@@ -528,19 +528,17 @@ describe("useAiSetup", () => {
       }),
   );
 
-  function phoneHost(order: string[], setup: "due" | "done" | "older" = "done") {
-    const dispatch = vi.fn();
+  function phoneHost(order: string[], setup: "due" | "done" = "done") {
     const host = new MockPersonalHost();
     const deploymentId = createId("deployment");
     const gates = new Map(order.map((kind) => [kind, Promise.withResolvers<void>()]));
     const change: { epoch?: string; sessionId?: string } = {};
     const client = new HttpHostClient({
       baseUrl: "http://scoped-host",
-      capabilities: setup === "older" ? [] : ["ai-setup-v1"],
+      capabilities: [],
       fetch: async (input, init) => {
         const url = new URL(input instanceof Request ? input.url : String(input));
         if (url.pathname.endsWith("/commands.dispatch")) {
-          dispatch();
           throw new Error("Offline");
         }
         if (!url.pathname.endsWith("/resources.detail.get")) return host.fetch(input, init);
@@ -549,8 +547,7 @@ describe("useAiSetup", () => {
         const response = await host.fetch(input, init);
         if (setup === "done" || kind !== "settings") return response;
         const body = await response.json();
-        if (setup === "older") delete body.data.data.settings.aiSetup;
-        else body.data.data.settings.aiSetup = "due";
+        body.data.data.settings.aiSetup = "due";
         return Response.json(body);
       },
       webSocketFactory: () => {
@@ -580,7 +577,7 @@ describe("useAiSetup", () => {
         return socket;
       },
     });
-    return { client, host, change, gates, dispatch };
+    return { client, host, change, gates };
   }
 
   it.each(orders)("never opens on a completed Home with $order", async ({ order }) => {
@@ -635,34 +632,6 @@ describe("useAiSetup", () => {
         });
         expect(state.navigate).not.toHaveBeenCalled();
       }
-    } finally {
-      client.dispose();
-      host.dispose();
-    }
-  });
-
-  it("lets notifications through on an older Home and finishes locally without sending a command", async () => {
-    const { client, host, dispatch } = phoneHost([], "older");
-    container = document.createElement("div");
-    document.body.append(container);
-    root = createRoot(container);
-    try {
-      await client.load();
-      await act(async () => root?.render(<Probe client={client} />));
-      await act(async () => {
-        await vi.waitFor(() => expect(client.getSnapshot().personalSettings).not.toBeNull());
-      });
-      expect(client.getSnapshot().personalSettings?.aiSetup).toBeUndefined();
-      expect(container.textContent).toBe("not-due");
-      await act(async () => {
-        await client.finishAiSetup();
-        for (const socket of host.sockets) socket.close();
-        await client.refresh({ retryConnection: true });
-        await client.refresh({ resources: ["settings"] });
-      });
-      expect(container.textContent).toBe("not-due");
-      expect(state.navigate).not.toHaveBeenCalled();
-      expect(dispatch).not.toHaveBeenCalled();
     } finally {
       client.dispose();
       host.dispose();

@@ -373,10 +373,15 @@ function delegating(source: { getSnapshot(): TranscriptFixtureSnapshot }): strin
   return assignment.parentThreadId;
 }
 
+const titleMenuRow = (label: string) =>
+  [...document.querySelectorAll<HTMLElement>(".conversation-menu .picker__row")].find(
+    (row) => row.querySelector(".picker__label")?.textContent === label,
+  );
+
 describe("task titles", () => {
   async function headerRename() {
     await click(element(".conv-header__menu"));
-    await click(element('[aria-label="Rename task"]'));
+    await click(titleMenuRow("Rename…")!);
   }
   async function key(field: Element, key: string, isComposing = false) {
     await act(async () =>
@@ -446,7 +451,11 @@ describe("task titles", () => {
         expect(history.at(-1)!.path).toMatch(/^\/tasks\//u),
       );
       const id = history.at(-1)!.path.split("/").at(-1)!;
-      expect(client.getSnapshot().threads.find((thread) => thread.id === id)?.title).toBe(message);
+      await until("The Home never made it", () =>
+        expect(client.getSnapshot().threads.find((thread) => thread.id === id)?.title).toBe(
+          message,
+        ),
+      );
       if (renameEarly) {
         await headerRename();
         await typeInto(element('input[aria-label="Task title"]'), "Chosen launch name");
@@ -548,31 +557,6 @@ describe("task titles", () => {
     await key(element('input[aria-label="Task title"]'), "Enter");
     expect(document.body.textContent).toContain("Couldn't confirm this task was renamed.");
     expect(document.body.textContent).not.toContain("Rename refused");
-  });
-
-  it("hides rename on a Host without task titles", async () => {
-    await mount((source) => {
-      const read = source.getSnapshot;
-      const cache = new WeakMap<TranscriptFixtureSnapshot, TranscriptFixtureSnapshot>();
-      vi.spyOn(source, "getSnapshot").mockImplementation(() => {
-        const snapshot = read();
-        let held = cache.get(snapshot);
-        if (!held) {
-          held = { ...snapshot, threadRenameAvailable: false };
-          cache.set(snapshot, held);
-        }
-        return held;
-      });
-      return `/tasks/${source.getSnapshot().threads.find((thread) => thread.purpose === "task")!.id}`;
-    });
-    await click(element(".conv-header__menu"));
-    expect(document.querySelector('[aria-label="Rename task"]')).toBeNull();
-    await act(async () =>
-      element(".side-task[data-thread-id]").dispatchEvent(
-        new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
-      ),
-    );
-    expect(document.querySelector('[data-action="rename"]')).toBeNull();
   });
 });
 
@@ -747,7 +731,7 @@ describe("a conversation's page above it at phone width", () => {
       element('.conv-header [aria-label="Find in conversation"]').closest("[data-yielded]"),
     ).not.toBeNull();
     await click(element(".conv-header__menu"));
-    expect(document.body.textContent).toContain("Find in conversation");
+    expect(titleMenuRow("Find…")).toBeDefined();
     await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
 
     // The row opens the page where it fits, and the page still shows the full tab.

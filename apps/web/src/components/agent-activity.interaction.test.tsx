@@ -2,7 +2,7 @@ import { DeviceIdSchema } from "@opensteer/core";
 // @vitest-environment happy-dom
 import { tabFixture, tabStoreFixture } from "@opensteer/client/test-support";
 
-import { act, Profiler } from "react";
+import { act, Profiler, useSyncExternalStore } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -48,7 +48,11 @@ import {
   disposeMessageOutbox,
   initializeMessageOutbox,
 } from "@opensteer/client/host";
-import { mcpPresentationScenarios, mcpPresentationTool } from "@opensteer/client/test-support";
+import {
+  foldedWorkFixture,
+  mcpPresentationScenarios,
+  mcpPresentationTool,
+} from "@opensteer/client/test-support";
 import { AgentTranscript, ConversationActivity, SubagentSteps } from "./agent-activity.js";
 import type { TranscriptTabSource } from "./transcript-context.js";
 import type { WorkspaceNavigation } from "./workspace/navigation.js";
@@ -175,42 +179,6 @@ function status(container: HTMLElement): HTMLElement {
 }
 
 describe("AgentTranscript work", () => {
-  it("uses the run card for placement and leaves the live clock and stop state intact", () => {
-    const container = mount([run]);
-    const root = roots.at(-1)!;
-    let state = { text: "checking" };
-    const client = new MockHostClient();
-    const text = {
-      get: (id: string) => (id === run.id ? state : undefined),
-      subscribe: () => () => {},
-    };
-    vi.spyOn(client, "getThreadItemText").mockReturnValue(
-      text as unknown as ReturnType<HostClient["getThreadItemText"]>,
-    );
-    const draw = (entry: RunEntry) =>
-      act(() =>
-        root.render(
-          <MemoryRouter>
-            <AgentTranscript attachmentReader={client} threadId="thread-1" entries={[entry]} />
-          </MemoryRouter>,
-        ),
-      );
-    draw({ ...run, status: "starting" });
-    expect(status(container).textContent).toContain("Connecting to a worker");
-    state = { text: "waiting" };
-    draw({ ...run, status: "starting" });
-    expect(status(container).textContent).toContain("Waiting for capacity");
-    state = { text: "worker" };
-    draw({ ...run, status: "running" });
-    expect(status(container).textContent).toContain("Working on a worker ·");
-    draw({ ...run, status: "running", stopping: true });
-    expect(status(container).textContent).toContain("Stopping");
-    state = { text: "local" };
-    draw({ ...run, status: "starting" });
-    expect(status(container).textContent).toContain("Starting");
-    client.dispose();
-  });
-
   it.each(mcpPresentationScenarios)(
     "presents %s while running and after completion",
     (name, args, active, done) => {
@@ -308,6 +276,9 @@ describe("AgentTranscript work", () => {
     );
     expect(live?.querySelector(".trace-line__label--live")?.textContent).toBe("Running a command");
     expect(container.querySelectorAll(".trace-line__label--live")).toHaveLength(1);
+    // Only words under way hold the shade that moves over them.
+    expect(container.querySelectorAll(".live-shade")).toHaveLength(1);
+    expect(live?.querySelector(".trace-line__label--live > .live-shade")).not.toBeNull();
 
     // Opened, the stretch lists its rows; a thought's row is its own line, closed until asked.
     click(live);
@@ -2464,6 +2435,62 @@ describe("deferred turn work hydration", () => {
   });
 });
 
+describe("a turn whose work folds into several stretches", () => {
+  async function opened() {
+    const work = await foldedWorkFixture();
+    function Turn() {
+      const { entries } = useSyncExternalStore(work.source.subscribe, work.source.getSnapshot);
+      return (
+        <AgentTranscript
+          attachmentReader={work.client}
+          entries={entries}
+          threadId={work.threadId}
+        />
+      );
+    }
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <Turn />
+        </MemoryRouter>,
+      );
+      await import("./markdown.js");
+    });
+    await act(async () => click(status(container)));
+    return { ...work, container };
+  }
+
+  it("reads each stretch once, and again only the one that failed when asked to retry", async () => {
+    const { anchorIds, container, dispose, landed, reads } = await opened();
+    const answer = async (index: number) => {
+      await act(async () => reads[index]!.answer());
+      expect(landed(index)).toBe(true);
+    };
+    try {
+      expect(reads.map(({ anchorId }) => anchorId)).toEqual(anchorIds);
+      await answer(0);
+      expect(reads).toHaveLength(3);
+      expect(container.textContent).toContain("Loading steps…");
+      await act(async () => reads[1]!.fail());
+      expect(container.textContent).toContain("Couldn’t load steps");
+      await act(async () => click(button(container, "Try again")));
+      expect(reads.map(({ anchorId }) => anchorId)).toEqual([...anchorIds, anchorIds[1]]);
+      await answer(2);
+      expect(container.textContent).toContain("Loading steps…");
+      await answer(3);
+      expect(reads).toHaveLength(4);
+      expect(container.textContent).not.toContain("Loading steps…");
+      expect(container.textContent).not.toContain("Couldn’t load steps");
+    } finally {
+      await act(async () => dispose());
+    }
+  });
+});
+
 describe("the trace's live marks", () => {
   it("keeps the clock still while the current action shimmers", () => {
     const container = mount([
@@ -2755,4 +2782,44 @@ describe("multi-answer folding in web transcript", () => {
     expect(taskView.textContent).toContain("Across recent threads");
     expect(taskView.textContent).toContain("Double checked the links above.");
   });
+});
+
+it("draws what a chat says as it comes, and keeps each bubble when the answer ends it", () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  roots.push(root);
+  const draw = (...entries: TranscriptEntry[]) =>
+    act(() =>
+      root.render(
+        <MemoryRouter>
+          <AgentTranscript chat conversation entries={entries} />
+        </MemoryRouter>,
+      ),
+    );
+  const bubbles = () => [...container.querySelectorAll<HTMLElement>(".reply")];
+  const typing = () => container.querySelector(".typing");
+  const live: RunEntry = { ...run, personWaiting: true, status: "running" };
+  const said = (id: string, body: string): MessageEntry => ({ ...note, id, body });
+  const [first, second, answer] = [
+    said("one", "On it."),
+    said("two", "Found your flight."),
+    said("three", "You fly Friday at 9."),
+  ];
+  draw(live, first);
+  expect(bubbles().map((bubble) => bubble.dataset.messageId)).toEqual(["one"]);
+  expect(typing()?.previousElementSibling).toBe(bubbles()[0]);
+
+  draw(live, first, tool(), second);
+  draw(live, first, tool(), second, answer);
+  const drawn = bubbles();
+  draw({ ...live, replyMessageId: answer.id, status: "completed" }, first, tool(), second, answer);
+  expect(bubbles()).toEqual(drawn);
+  expect(typing()).toBeNull();
+  // Only what came while it was on screen arrives; what was there just stands.
+  expect(drawn.map((bubble) => bubble.classList.contains("reply--arrived"))).toEqual([
+    false,
+    true,
+    true,
+  ]);
 });

@@ -1,4 +1,8 @@
-import type { CloudComputerId, ControlPlaneAccountId } from "@opensteer/control-plane-protocol";
+import type {
+  CloudComputerId,
+  ConnectState,
+  ControlPlaneAccountId,
+} from "@opensteer/control-plane-protocol";
 import {
   HostLeaseReleaseRequestSchema,
   HostLeaseReleaseResponseSchema,
@@ -18,6 +22,7 @@ import { sql, type Kysely, type Transaction } from "kysely";
 import { hashCredential } from "../auth/credentials.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import { ControlPlaneError } from "../server/errors.js";
+import { lockCurrentMainComputer, lockMainComputerByCredential } from "./authority.js";
 
 type Executor = Kysely<ControlPlaneDatabaseSchema> | Transaction<ControlPlaneDatabaseSchema>;
 
@@ -29,27 +34,10 @@ export const hostLeaseSeconds = hostLeaseLifetimeMilliseconds / 1_000;
 const endedLeaseStartsKept = 16;
 
 /**
- * The one answer to "may this Deployment be taken over without its current main computer?":
- * only once the lease the Account recorded for it is over. `leaseEndsAt` is that moment.
- */
-export async function deploymentTakeover(
-  database: Executor,
-  deploymentId: DeploymentId,
-  now: Date,
-): Promise<{ readonly allowed: boolean; readonly leaseEndsAt: Date } | undefined> {
-  const row = await database
-    .selectFrom("deployments")
-    .select("leaseExpiresAt")
-    .where("id", "=", deploymentId)
-    .executeTakeFirst();
-  return row && { allowed: leaseRunOut(row.leaseExpiresAt, now), leaseEndsAt: row.leaseExpiresAt };
-}
-
-/**
  * Whether this Deployment keeps a lease with the Account at all, by the kind of main computer
  * recorded for it: a Cloud Computer's from its claim or a move onto it, a Mac's from its Host's
- * first lease renewal. A Home on the owner's own server never records one, so the Account never
- * abandons or moves it as a lost main computer.
+ * first lease renewal. A Home on the owner's own server never records one, and neither did a Mac
+ * from before leases; `mainComputerHoldsUntil` tells the two apart.
  */
 export function keepsLease(deployment: {
   readonly mainComputerKind: "mac" | "cloud-computer" | null;
@@ -80,6 +68,26 @@ export async function accountMovedToOneOpensteer(
 
 export function leaseRunOut(leaseExpiresAt: Date, now: Date): boolean {
   return leaseExpiresAt.getTime() <= now.getTime();
+}
+
+/**
+ * Until when this Opensteer is its main computer's alone: the end of its lease. A Mac from before
+ * leases has none, but while its Connect is on it says every minute that it is there, so it counts as
+ * holding one from when it was last heard. Null where silence says nothing, so it is never reckoned
+ * as lost: such a Mac with Connect off, and a Home on the owner's own server.
+ */
+export function mainComputerHoldsUntil(deployment: {
+  readonly mainComputerKind: "mac" | "cloud-computer" | null;
+  readonly leaseExpiresAt: Date;
+  readonly reachability: "canonical" | "routed";
+  readonly connectState: ConnectState;
+  /** When its computer last said anything of its Connect route. */
+  readonly connectHeardAt: Date;
+}): Date | null {
+  if (keepsLease(deployment)) return deployment.leaseExpiresAt;
+  const reports = deployment.connectState === "ready" || deployment.connectState === "offline";
+  if (deployment.reachability !== "routed" || !reports) return null;
+  return new Date(deployment.connectHeardAt.getTime() + hostLeaseAccountMilliseconds);
 }
 
 /** The hash of a presented Host credential, or a refusal for anything that is not one. */
@@ -156,50 +164,8 @@ export class MainComputerLeaseStore {
     const credentialHash = presentedHostCredentialHash(authorization);
     const request = HostLeaseRequestSchema.parse(requestInput);
     return this.#database.transaction().execute(async (transaction) => {
-      const current = await transaction
-        .selectFrom("deploymentCredentials")
-        .innerJoin("deployments", "deployments.id", "deploymentCredentials.deploymentId")
-        .select("deployments.id as id")
-        .where("deploymentCredentials.tokenHash", "=", credentialHash)
-        .executeTakeFirst();
-      if (!current) return this.#superseded(transaction, credentialHash, request);
-      const deployment = await transaction
-        .selectFrom("deployments")
-        .select([
-          "id",
-          "ownerAccountId",
-          "activeHostInstanceId",
-          "epoch",
-          "lifecycle",
-          "mainComputerSignedOutAt",
-          "mainComputerLeaseGeneration",
-          "mainComputerLeaseStart",
-          "mainComputerLeaseStartsEnded",
-        ])
-        .where("id", "=", current.id)
-        .forNoKeyUpdate()
-        .executeTakeFirst();
-      // Read the credential after locking `deployments` so a racing flip is visible in this
-      // statement's snapshot rather than masked by an unlocked join.
-      const credential = deployment
-        ? await transaction
-            .selectFrom("deploymentCredentials")
-            .select("tokenHash")
-            .where("deploymentId", "=", deployment.id)
-            .executeTakeFirst()
-        : undefined;
-      if (!deployment || !credential || credential.tokenHash !== credentialHash)
-        return this.#superseded(transaction, credentialHash, request);
-      if (
-        deployment.lifecycle !== "active" ||
-        deployment.id !== request.deploymentId ||
-        deployment.activeHostInstanceId !== request.hostInstanceId
-      )
-        throw new ControlPlaneError("forbidden", "Host authority fence is stale");
-      if (deployment.epoch !== request.epoch)
-        throw new ControlPlaneError("conflict", "This Opensteer is at another epoch", {
-          reason: "main-computer-epoch-moved",
-        });
+      const deployment = await lockMainComputerByCredential(transaction, credentialHash, request);
+      if (!deployment) return this.#superseded(transaction, credentialHash, request);
       // The generation is the Account's: a Host's first renewal after it starts asks for a new
       // one, and only the current one renews. A released one never renews again, so a renewal
       // sent before Sign out, even one still in flight, cannot undo the release.
@@ -324,45 +290,7 @@ export class MainComputerLeaseStore {
     const credentialHash = presentedHostCredentialHash(authorization);
     const request = HostLeaseReleaseRequestSchema.parse(requestInput);
     return this.#database.transaction().execute(async (transaction) => {
-      const current = await transaction
-        .selectFrom("deploymentCredentials")
-        .innerJoin("deployments", "deployments.id", "deploymentCredentials.deploymentId")
-        .select("deployments.id as id")
-        .where("deploymentCredentials.tokenHash", "=", credentialHash)
-        .executeTakeFirst();
-      if (!current) throw new ControlPlaneError("unauthorized", "Host credential is invalid");
-      const deployment = await transaction
-        .selectFrom("deployments")
-        .select([
-          "id",
-          "activeHostInstanceId",
-          "epoch",
-          "lifecycle",
-          "mainComputerLeaseGeneration",
-          "mainComputerSignedOutAt",
-        ])
-        .where("id", "=", current.id)
-        .forNoKeyUpdate()
-        .executeTakeFirst();
-      const credential = deployment
-        ? await transaction
-            .selectFrom("deploymentCredentials")
-            .select("tokenHash")
-            .where("deploymentId", "=", deployment.id)
-            .executeTakeFirst()
-        : undefined;
-      if (!deployment || !credential || credential.tokenHash !== credentialHash)
-        throw new ControlPlaneError("unauthorized", "Host credential is invalid");
-      if (
-        deployment.lifecycle !== "active" ||
-        deployment.id !== request.deploymentId ||
-        deployment.activeHostInstanceId !== request.hostInstanceId
-      )
-        throw new ControlPlaneError("forbidden", "Host authority fence is stale");
-      if (deployment.epoch !== request.epoch)
-        throw new ControlPlaneError("conflict", "This Opensteer is at another epoch", {
-          reason: "main-computer-epoch-moved",
-        });
+      const deployment = await lockCurrentMainComputer(transaction, credentialHash, request);
       // Only the current generation is released; any other was ended already (a later start of
       // this Host took a newer one, or it was released before) and is answered so.
       if (

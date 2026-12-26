@@ -643,6 +643,8 @@ describe("ComputerAppHub", () => {
     const frame = peer.sent.find((frame) => frame.type === "host.integrations.password-sign-in");
     if (!frame || frame.type !== "host.integrations.password-sign-in")
       throw new Error("No probe frame");
+    // The Mac installs and starts its Passwords helper first, as after every app update.
+    await vi.advanceTimersByTimeAsync(20_000);
     await hub.handleMessage(peer, stream, {
       ...stream.fence,
       module: "integrations",
@@ -651,6 +653,16 @@ describe("ComputerAppHub", () => {
       result: { type: "signin.probe.result", passwords: "has-login" },
     });
     expect(await probe).toEqual({ type: "signin.probe.result", passwords: "has-login" });
+    // Background checks share a serial sweep. One silent vault must yield to the next.
+    const background = hub.sendPasswordSignIn(
+      runnerId,
+      { type: "signin.probe", site: "https://example.com" },
+      "background",
+    );
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await Promise.race([background, Promise.resolve("still waiting")])).toEqual({
+      type: "unavailable",
+    });
     hub.detach(peer, "transport-disconnected");
     expect(hub.loginReceiver(runnerId)).toBeNull();
     expect(hub.passwordSignInSupported(runnerId)).toBe(false);

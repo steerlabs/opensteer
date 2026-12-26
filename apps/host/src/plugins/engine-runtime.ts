@@ -67,7 +67,6 @@ import {
   Layer,
   ManagedRuntime,
   Redacted,
-  Schedule,
   Scope,
   Schema,
 } from "effect";
@@ -135,6 +134,7 @@ import {
   type ScheduleInvocation,
   ScheduleAccessRevoked,
   deliverEvents,
+  watchOpenWork,
 } from "@opensteer/plugin-engine-sdk/scheduling";
 import { generateCustomApp } from "@opensteer/plugin-engine-catalog";
 import { graphqlAppSource } from "@opensteer/plugin-engine-app-templates";
@@ -152,7 +152,6 @@ import {
 import {
   defaultUrlPolicy,
   HttpOrigin,
-  httpsOnlyUrlPolicy,
   parseDestination,
 } from "@opensteer/plugin-engine-utils/url-policy";
 import { skills, SkillsInput } from "@opensteer/plugin-engine-mcp";
@@ -167,8 +166,6 @@ import {
   migrateEngineProduct,
   renewConsents,
 } from "./engine-accounts.js";
-import { pluginIconReader, readPluginIcons } from "./plugin-icon-reader.js";
-import { pluginIconSources } from "./plugin-icons.js";
 import { enginePages } from "./engine-pages.js";
 import {
   operations,
@@ -509,6 +506,7 @@ export async function startEngine(
             );
           },
           broker: {
+            loadClients: () => configureOAuth(true).pipe(Effect.ignore),
             start: (input) =>
               brokerCall("oauthStart", {
                 connection: input.connection,
@@ -974,17 +972,23 @@ export async function startEngine(
             Effect.ignore,
           ),
         );
+        // An app is saved before its repository is made.
         yield* Effect.forkScoped(
-          engine[RepositoryHost].recover.pipe(
-            Effect.catch(() => Effect.void),
-            Effect.repeat(Schedule.spaced("10 seconds")),
-          ),
+          watchOpenWork(database.reactivity, {
+            tables: ["apps"],
+            look: engine[RepositoryHost].recover,
+            failure: "App repository recovery failed",
+            every: "10 seconds",
+          }),
         );
+        // workerd runs a workflow, and can end one without the engine hearing of it.
         yield* Effect.forkScoped(
-          engine[WorkflowHost].reconcile.pipe(
-            Effect.catch(() => Effect.void),
-            Effect.repeat(Schedule.spaced("5 seconds")),
-          ),
+          watchOpenWork(database.reactivity, {
+            tables: ["workflowRuns"],
+            look: engine[WorkflowHost].reconcile,
+            failure: "Workflow reconciliation failed",
+            every: "5 seconds",
+          }),
         );
         const setAgentWorkStopped = (stopped: boolean) =>
           Effect.gen(function* () {
@@ -997,6 +1001,7 @@ export async function startEngine(
               backgroundScope = yield* Scope.fork(hostScope);
               scheduler = yield* startScheduleWorker(
                 engine,
+                database.reactivity,
                 ({ app }) => standing(app, () => new ScheduleAccessRevoked()),
                 { runner: "host", concurrency: 2, pollMilliseconds: 1000 },
                 scheduleDispatch,
@@ -1012,12 +1017,7 @@ export async function startEngine(
         const wakeWebhookSources = Effect.suspend(
           () => scheduler?.wakeWebhookSources ?? Effect.void,
         );
-        yield* Effect.forkScoped(deliverEvents(engine));
-        const readIcon = yield* pluginIconReader({
-          catalog: egress,
-          // A plugin names its own icon, so the Host reads it only from a public HTTPS address.
-          plugin: { policy: httpsOnlyUrlPolicy, client: yield* safeHttpClient(httpsOnlyUrlPolicy) },
-        });
+        yield* Effect.forkScoped(deliverEvents(engine, database.reactivity));
         const pages = enginePages(engine, local.runtime, blobs, database, accountAdapter);
         return {
           ownAddress,
@@ -1031,13 +1031,12 @@ export async function startEngine(
           scheduleWork,
           wakeWebhookSources,
           egress,
-          readIcon,
           pages,
           blobs,
         };
       }),
     );
-    const { engine, owner, accountAdapter, readIcon, blobs } = composed;
+    const { engine, owner, accountAdapter, blobs } = composed;
     const startupMs = performance.now() - started;
     /**
      * The version whose source a plugin shows and exports by default: the active one, else the
@@ -1242,18 +1241,6 @@ export async function startEngine(
         switch (operation) {
           case "health":
             return { pid: process.pid, rss: process.memoryUsage().rss, startupMs };
-          case "icons": {
-            const { refs, catalog } = operations.icons.input.parse(raw);
-            const installed = yield* engine.apps.list({ owner });
-            const sources = pluginIconSources(
-              refs,
-              installed.map((app) => app.requirements.icons),
-              "plugin",
-            );
-            for (const [ref, src] of Object.entries(catalog ?? {}))
-              sources.set(ref, { src, origin: "catalog" });
-            return { icons: yield* readPluginIcons(readIcon, sources) };
-          }
           case "list": {
             const permission = yield* callback("authorize", { ...context, operation: "list" });
             return (yield* engine.apps.list({ owner }))

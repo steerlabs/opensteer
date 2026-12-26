@@ -49,6 +49,8 @@ export interface PluginRunnerConnection {
   readonly signal: AbortSignal;
   /** A phone never runs plugin servers. */
   readonly phone?: true;
+  /** It has no Agent home to run one from, as a phone or a messaging service. */
+  readonly withoutApps?: true;
   /**
    * Kept for 0.1.808: why a Runner that does not advertise `plugin-servers-v1` runs no plugin
    * server, said to the person. It is sent no plugin server's start and no cleanup on a stop,

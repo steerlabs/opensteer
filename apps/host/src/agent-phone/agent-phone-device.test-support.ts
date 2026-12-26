@@ -1,3 +1,4 @@
+import { prepareDevice } from "./prepare-device.test-support.js";
 import { testResourceData } from "../server/test-host-api-request.js";
 import type { AgentPhoneUpdateRelease } from "./update-release.js";
 /**
@@ -403,23 +404,6 @@ async function waitForBoot(device: AndroidDevice, timeoutMs: number): Promise<vo
     timeoutMs,
     1_000,
   );
-}
-
-/**
- * What every run starts from: no animations to wait out, and the screen on
- * and past a lock screen that needs nothing. Animations are a device setting
- * and stay off across reboots; nothing here keeps the screen on.
- */
-async function prepareDevice(device: AndroidDevice): Promise<void> {
-  for (const scale of [
-    "window_animation_scale",
-    "transition_animation_scale",
-    "animator_duration_scale",
-  ]) {
-    await device.shell(`settings put global ${scale} 0`);
-  }
-  await device.shell("input keyevent KEYCODE_WAKEUP");
-  await device.shell("input keyevent 82");
 }
 
 export async function deviceFacts(device: AndroidDevice): Promise<DeviceFacts> {

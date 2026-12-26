@@ -92,8 +92,9 @@ interface ChannelConnectionAdapter {
   /**
    * Hold the provider transport open until `signal` aborts, handing every
    * message the bot should act on to `onEvent` exactly once per provider
-   * message. `onEvent` resolves once the Host has durably recorded the event;
-   * it rejects when the Host could not, and the adapter must then leave the
+   * message. `onEvent` resolves once the Host has durably recorded the event,
+   * or once it is clear that nobody can read it, whoever is asked and when;
+   * it rejects when the Host did not take it, and the adapter must then leave the
    * provider's copy unacknowledged so the provider redelivers, without
    * dropping the transport. A resolved promise is the only acknowledgement.
    *
@@ -118,6 +119,8 @@ interface ChannelConnectionAdapter {
      */
     readonly initialCursor: string | null;
     readonly onEvent: (event: NormalizedChannelEvent) => Promise<void>;
+    /** Says that the transport read a message it can make no event of and goes on. */
+    readonly onPassedOver: (providerMessageId: string, why: string) => void;
     readonly onReady: () => Promise<void>;
     readonly signal: AbortSignal;
     readonly transportKind: ChannelTransportKind;

@@ -178,7 +178,7 @@ extension ItemV2Tests {
 
   func testNewerItemSkippedAndPreserved() throws {
     let fixture = try VaultFixture()
-    let entry = try install(.object(["v": .integer(4), "future": .string("opaque")]), in: fixture.open(), owner: fixture.owner, store: fixture.protected)
+    let entry = try install(.object(["v": .integer(5), "future": .string("opaque")]), in: fixture.open(), owner: fixture.owner, store: fixture.protected)
     let bytes = try Data(contentsOf: fixture.objectsURL.appendingPathComponent(entry.hash))
     try fixture.withUnlocked { unlocked in
       XCTAssertTrue(try unlocked.items().isEmpty)

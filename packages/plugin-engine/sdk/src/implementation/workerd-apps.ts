@@ -48,7 +48,11 @@ import {
 
 import type { OwnAddress } from "@opensteer/plugin-engine-utils/safe-fetch";
 import { isLoopbackHostname } from "@opensteer/plugin-engine-utils/url-policy";
-import { RuntimeBuildFailed, RuntimeProtocolFailed } from "../contracts/runtime.ts";
+import {
+  describeBuildCause,
+  RuntimeBuildFailed,
+  RuntimeProtocolFailed,
+} from "../contracts/runtime.ts";
 import type { PluginEngine } from "../contracts/pluginEngine.ts";
 import type { DurableDeclarations } from "../contracts/declarations.ts";
 import { runtimeAdapter } from "./runtime.ts";
@@ -412,7 +416,11 @@ export const workerdApps = (options: {
         Effect.catchCause((cause) => {
           const error = Cause.squash(cause);
           if (Cause.hasInterrupts(cause)) return Effect.interrupt;
-          return Effect.fail(Schema.is(RuntimeBuildFailed)(error) ? error : engineFailure());
+          return Effect.fail(
+            Schema.is(RuntimeBuildFailed)(error)
+              ? error
+              : new RuntimeBuildFailed({ stage: "compile", message: describeBuildCause(error) }),
+          );
         }),
       );
 

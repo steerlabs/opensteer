@@ -41,6 +41,22 @@ describe("Antigravity tool identity", () => {
     expect(name({ id: "6", kind: "other", title: "Thinking about it" })).toBeUndefined();
   });
 
+  it("never takes another server's tool for one of Antigravity's own", () => {
+    const name = (call: Omit<Parameters<typeof antigravityToolIdentity>[0], "id" | "meta">) =>
+      antigravityToolIdentity({ id: "1", meta: { is_mcp_tool_call: true }, ...call }, context);
+    expect(name({ kind: "other", title: "Running opensteer_task_read" })).toEqual({
+      name: "opensteer_task_read",
+      namespace: "opensteer",
+    });
+    expect(name({ kind: "other", title: "Running send_mail" })).toEqual({
+      name: "send_mail",
+      namespace: "mcp:unknown",
+    });
+    const unnamed = { name: "unknown", namespace: "mcp:unknown" };
+    expect(name({ kind: "other", title: "Sending the mail" })).toEqual(unnamed);
+    expect(name({ kind: "execute", title: "Sending the mail" })).toEqual(unnamed);
+  });
+
   it("unwraps Opensteer tool_call proxy calls and strips Antigravity toolSummary", () => {
     const proxied = {
       id: "p1",

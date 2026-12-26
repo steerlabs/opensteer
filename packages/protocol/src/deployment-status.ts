@@ -129,7 +129,7 @@ export const placeStatus = {
   }),
   /** The person signed out on the main computer: its lease was released. */
   signedOut: (name: string): DeploymentStatusInfo => ({
-    reason: `${name} is signed out. Sign in on ${name} to continue.`,
+    reason: `${name} is signed out. Sign in on it to continue.`,
     status: "offline",
   }),
   /** Listed, but the computer that runs it does not let other devices in. */
@@ -162,14 +162,14 @@ export const placeStatus = {
     if (reason === "client-too-old") {
       return {
         label: clientNeedsUpdateLabel,
-        reason: `Update this app to open ${name}.`,
+        reason: "Update this app to open Opensteer.",
         status: "attention",
       };
     }
     if (reason === "identity-mismatch") {
       return {
         label: "Can’t verify",
-        reason: `Something other than ${name} answered at its address.`,
+        reason: `${name} didn’t answer at its address. Something else did.`,
         status: "attention",
       };
     }

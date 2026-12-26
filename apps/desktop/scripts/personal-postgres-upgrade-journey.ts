@@ -170,7 +170,7 @@ class DirectJourneyProcessPort implements PersonalProcessPort {
         stderr += chunk.toString("utf8");
       });
       child.once("error", rejectPromise);
-      child.once("exit", (code, signal) => resolvePromise({ code, signal, stderr, stdout }));
+      child.once("close", (code, signal) => resolvePromise({ code, signal, stderr, stdout }));
     });
   }
 

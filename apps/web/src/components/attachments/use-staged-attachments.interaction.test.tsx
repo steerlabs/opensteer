@@ -128,6 +128,26 @@ const notes = {
   state: "ready",
 } as never;
 
+it("saves files for a second reply after the first draft was sent", async () => {
+  vi.mocked(stageAttachment).mockResolvedValue(notes);
+  const client = { connection: fakeConnection() } as unknown as HostClient;
+  root = createRoot(document.createElement("div"));
+  await act(async () => root?.render(<Tray client={client} />));
+  const attach = async () => {
+    await act(async () => files.add([new File(["abc"], "notes.txt", { type: "text/plain" })]));
+    await vi.waitFor(() => expect(files.items[0]?.status).toBe("ready"));
+    return composerDrafts.transaction((drafts) => drafts.read(scope));
+  };
+  const first = await attach();
+  expect(first?.files[0]?.name).toBe("notes.txt");
+  expect(await composerDrafts.consume(scope, first!.revision!, () => {}, undefined)).toBe(true);
+  act(() => files.release([files.items[0]!.localId]));
+  await composerDrafts.update(scope, { text: "Second reply" });
+  const second = await attach();
+  expect(second?.text).toBe("Second reply");
+  expect(second?.files[0]?.part).toMatchObject({ name: "notes.txt" });
+});
+
 describe("files during an outage", () => {
   it("a saved file waits for the connection instead of failing its check", async () => {
     const connection = fakeConnection("recovering");

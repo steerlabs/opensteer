@@ -10,13 +10,14 @@ const prefixes = [
   "opensteer.pinned.v1:",
   "opensteer.new-tab-place.v1:",
   "opensteer.search-suggestions.v1:",
+  "opensteer.suggest-manager.v1:",
 ] as const;
 const schema = z.record(z.string().max(255), z.string().max(512));
 
 /**
  * Only explicit choices persist here: the profile new tabs browse with, what the person pinned in
- * search, the place whose apps they last chose to see there, and whether searches are suggested.
- * Recent-site history has a separate owner.
+ * search, the place whose apps they last chose to see there, and whether searches and a personal
+ * manager are suggested. Recent-site history has a separate owner.
  */
 export function createBrowsingChoiceStorage(file: {
   readonly exists: boolean;

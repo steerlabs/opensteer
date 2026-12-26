@@ -268,13 +268,17 @@ import WebKit
   func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
     guard let url = action.request.url else { decisionHandler(.cancel); return }
     let scheme = url.scheme?.lowercased() ?? ""
-    if action.navigationType == .formResubmitted, action.targetFrame?.isMainFrame == true,
-      let tab = tabs.values.first(where: { $0.webView === webView }), tab.documentId.isEmpty {
-      // This page came from a form, and bringing it back by itself would send the form again. That
-      // can repeat a purchase, so its address is visited afresh instead.
+    if action.navigationType == .formResubmitted {
+      // This page came from a form. Loading it again, for a reload, a step through history or a page
+      // that was let go, would send the form again and can repeat a purchase, so its address is
+      // visited afresh instead, as on Android. WebKit says nothing more of the load refused here:
+      // the fresh one takes over its ID and cache policy, and ends the loading state it began.
       decisionHandler(.cancel)
+      guard action.targetFrame?.isMainFrame == true,
+        let tab = tabs.values.first(where: { $0.webView === webView }) else { return }
       startLoad(tab, view: webView, url: tab.pendingURL.flatMap(URL.init(string:)) ?? url,
-        id: tab.recoveryNavigationId ?? UUID().uuidString)
+        id: tab.pendingURL == nil ? UUID().uuidString : tab.navigatingId,
+        cachePolicy: action.request.cachePolicy)
       changed(tab)
       return
     }

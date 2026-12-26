@@ -628,7 +628,8 @@ it("checks health quickly only while a service starts, then every 30 s, and neve
       if (!health) continue;
       // An idle Home spent about 0.4 of a core on 3 s checks that each started Node.
       expect(health.interval, name).toBe("30s");
-      expect(health.start_interval, name).toBe("2s");
+      // A start waited 3.9 of its 12 s for the next of its 2 s checks.
+      expect(health.start_interval, name).toBe("500ms");
       expect(health.start_period, name).toBe("60s");
       expect(health.retries, name).toBe(2);
       const test = (health.test as string[]).join(" ");

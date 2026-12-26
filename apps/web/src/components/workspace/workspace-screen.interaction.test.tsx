@@ -374,6 +374,8 @@ it("offers an explicit fresh start on the named account and keeps previous calls
   await choose(previous);
   expect(history.at(-1)).toMatchObject({ path: "/voice", search: `?history=${previous}` });
   expect(element(".conv-header").textContent).toContain("Old calls");
+  // The bar has its own Find and calls are no task: a name that opens nothing is no button.
+  expect(document.querySelector(".conv-header .conv-header__menu")).toBeNull();
   expect(element(".voice-history").textContent).toContain("Read only");
   expect(document.querySelector(".voice-start, [data-composer-input], .exec-pill")).toBeNull();
   await choose(current);

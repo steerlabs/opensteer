@@ -136,7 +136,6 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
     );
     const { profileId } = f.binding;
     const phone = { computerId: DeviceIdSchema.parse(f.manager.runnerId), name: "Phone" };
-    f.host.getSnapshot().tabCloseGenerationAvailable = true;
     const profiles = new Set<string>([profileId]);
     f.refresh.mockImplementation(async () => {
       f.tabs.replaceRows(home.open(), true);
@@ -437,7 +436,8 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
       home.reopen(tabId, c);
       phone.sync.mockClear();
       await answered(phone);
-      expect(phone.told()[0]?.closedTabs).toEqual([{ tabId, generation: 1 }]);
+      // Up to one further than it was closed at, which is not yet the one opened again.
+      expect(phone.told()[0]?.closedTabs).toEqual([{ tabId, generation: 2 }]);
       expect(home.rows.get(tabId)).toMatchObject({ closed: false, url: c });
       expect(phone.tabs.strip.ordered).toEqual([tabId]);
       expect(phone.tabs.deviceTabs!.records.get(tabId)).toMatchObject({

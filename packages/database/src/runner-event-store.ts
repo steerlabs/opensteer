@@ -1,4 +1,10 @@
-import { runLiveAssignment } from "./work-predicates.js";
+import { AsyncLocalStorage } from "node:async_hooks";
+import {
+  askedByItsAgent,
+  bringsAnswer,
+  runLiveAssignment,
+  toldWithNote,
+} from "./work-predicates.js";
 import { lockRunProjectionRows } from "./run-projection-locks.js";
 import { redactToolArgumentsForStorage } from "@opensteer/protocol/command-table";
 import { outsideName } from "@opensteer/shared/outsideName";
@@ -14,6 +20,7 @@ import { recordTaskList } from "./task-list-store.js";
 import { refreshRequestState } from "./request-persistence.js";
 import {
   commitPersonalMutation,
+  commitReportsInTurn,
   wakeExecutionCommands,
   wakeTriggerSchedules,
   wakeWatches,
@@ -21,7 +28,9 @@ import {
 } from "./personal-mutation.js";
 import {
   acceptPersonalRunnerStatement,
+  admitReportsTogether,
   recordReceipts,
+  recordReceiptsTogether,
   type ReportsInOneCommit,
 } from "./personal-runner-receipts.js";
 import { beginPersonalRunFinish, readFinishChildren } from "./personal-run-state.js";
@@ -40,6 +49,7 @@ import {
 } from "./transcript-store.js";
 import {
   completeRunReplacement,
+  prepareRunReplacement,
   recoverLostRunTransaction,
   recoverPreStartBrokenSessionTransaction,
 } from "./run-recovery.js";
@@ -53,6 +63,7 @@ import {
   runTerminationUnprovenCode,
 } from "@opensteer/core";
 import { storableJson } from "./storable-json.js";
+import { isRecord } from "@opensteer/shared/isRecord";
 export { storableText } from "./storable-json.js";
 import { isConstraintViolation } from "./connection.js";
 import { type RunRow, type DatabaseSchema } from "./schema.js";
@@ -65,6 +76,7 @@ import {
 import {
   type EnvironmentId,
   type RunnerId,
+  type RunId,
   type ThreadId,
   OpensteerError,
   MessageAuthorSchema,
@@ -91,6 +103,7 @@ import { requestInsert } from "./request-store.js";
 import { enqueueChannelConversationStatus, enqueueChannelReply } from "./channel-deliveries.js";
 import { executionBindingHolds, refuseExecutionBinding } from "./execution-authority.js";
 import { runAnswers, undeliveredRunAnswers } from "./run-reply.js";
+import { tellTurnReply } from "./person-message-store.js";
 import {
   revokeRunGrants,
   runHasActiveGrant,
@@ -152,12 +165,31 @@ function assertRunnerEventTransition(
 }
 type StatementThread = Awaited<ReturnType<typeof lockStatementThread>>;
 
-/** lockThreadRow, also reading what a Runner message needs from the locked task. */
+/** lockThreadRow, reading only what recording a report uses of the locked task: most use nothing. */
 async function lockStatementThread(tx: Transaction<DatabaseSchema>, threadId: ThreadId) {
+  return statementThreads(tx)
+    .where("threads.id", "=", threadId)
+    .executeTakeFirstOrThrow(
+      () => new OpensteerError({ code: "not_found", message: "Task not found" }),
+    );
+}
+
+function statementThreads(tx: Transaction<DatabaseSchema>) {
   return tx
     .selectFrom("threads")
-    .selectAll("threads")
     .select((eb) => [
+      "threads.nextMessageSequence",
+      // What a started Run's waiting messages are handed over with (`InputDeliveryThread`).
+      "threads.id",
+      "threads.environmentId",
+      "threads.inputQueuePaused",
+      "threads.status",
+      "threads.purpose",
+      "threads.originConnectionId",
+      "threads.harnessInstanceId",
+      "threads.accessMode",
+      "threads.modelSelection",
+      "threads.chat",
       eb
         .selectFrom("principals")
         .select("displayName")
@@ -165,12 +197,8 @@ async function lockStatementThread(tx: Transaction<DatabaseSchema>, threadId: Th
         .where("kind", "=", "system")
         .as("assistantName"),
     ])
-    .where("threads.id", "=", threadId)
     .where("threads.removedAt", "is", null)
-    .forNoKeyUpdate("threads")
-    .executeTakeFirstOrThrow(
-      () => new OpensteerError({ code: "not_found", message: "Task not found" }),
-    );
+    .forNoKeyUpdate("threads");
 }
 
 async function publishRunnerMessage(
@@ -705,7 +733,6 @@ async function applyEventProjection(
         }
         // What the person wrote while the engine was starting is the started
         // turn's to take now.
-        const { assistantName: _assistantName, ...threadRow } = thread;
         const handed = await deliverConversationInputsInTransaction(
           transaction,
           event.runId,
@@ -717,7 +744,7 @@ async function applyEventProjection(
               startedAt: run.startedAt ?? now,
               status: "running",
             },
-            thread: threadRow,
+            thread,
           },
         );
         const deferredRevoked = activateDeferredRestart
@@ -836,7 +863,7 @@ async function applyEventProjection(
       }
       break;
     case "run.phase":
-      await projectRunPhase(transaction, mutation, event, links, run);
+      await projectRunPhase(transaction, mutation, event, links, run, thread);
       break;
     case "node.started":
       if (event.data.parentNodeId)
@@ -1044,11 +1071,12 @@ async function applyEventProjection(
 
 /**
  * A turn ended with background work still running, or another turn began in
- * the same Run. A channel hears each turn's reply when that turn ends, once,
- * rather than only when the Run does. Entering `background` — or receiving a
- * coalesced `background` activity checkpoint while already in `background` —
- * sets a fresh inactivity deadline (`runBackgroundMaxMs` from now); returning
- * to an active foreground turn (`turn`) clears it.
+ * the same Run. A channel, and the person who waits in a chat, hear each turn's
+ * reply when that turn ends, once, rather than only when the Run does. Entering
+ * `background` — or receiving a coalesced `background` activity checkpoint while
+ * already in `background` — sets a fresh inactivity deadline
+ * (`runBackgroundMaxMs` from now); returning to an active foreground turn
+ * (`turn`) clears it.
  */
 async function projectRunPhase(
   transaction: Transaction<DatabaseSchema>,
@@ -1064,11 +1092,14 @@ async function projectRunPhase(
     RunRow,
     | "assignmentId"
     | "backgroundHoldsCompletion"
+    | "personWaited"
     | "phase"
     | "replyTarget"
+    | "requestedBy"
     | "threadId"
     | "turnReplyMessageId"
   >,
+  thread: Pick<StatementThread, "chat">,
 ): Promise<void> {
   const background = event.data.phase === "background";
   const phaseChanged = event.data.phase !== run.phase;
@@ -1078,8 +1109,9 @@ async function projectRunPhase(
   const completionChanged = holdsCompletion !== run.backgroundHoldsCompletion;
   const now = executionDate(transaction);
   const replyTarget = run.replyTarget ? ReplyTargetSchema.parse(run.replyTarget) : null;
+  const inChat = replyTarget === null && thread.chat;
   const answers =
-    background && replyTarget?.kind === "channel"
+    background && (inChat || replyTarget?.kind === "channel")
       ? await runAnswers(transaction, {
           id: event.runId,
           threadId: run.threadId,
@@ -1140,6 +1172,20 @@ async function projectRunPhase(
       });
     }
   }
+  // What a chat's own Run said while nobody waited is passed over: a message that joins it is not
+  // answered with that.
+  if (pendingReplies.length > 0 && inChat && run.personWaited)
+    await tellTurnReply(
+      transaction,
+      mutation,
+      pendingReplies.map(({ id }) => id),
+      {
+        threadId: run.threadId,
+        runId: event.runId,
+        addressedToUserId: run.requestedBy,
+        at: now,
+      },
+    );
   if (wakingAssignment)
     await deliverConversationInputsInTransaction(transaction, event.runId, true);
   if (completionChanged) mutation.ownWorkChanged(run.threadId);
@@ -1162,8 +1208,13 @@ interface RunnerEventInput {
   readonly runnerId: RunnerId;
 }
 
+/** The report ends its Run's finish, which takes commits of its own (`drainRunFinish`). */
+class FinishingRun extends Error {}
+
 interface EventsInOneCommit extends ReportsInOneCommit {
   readonly events: readonly PendingAgentEvent[];
+  /** Lost answers of all these reports are released once, before the first one locks the task. */
+  answersReleased?: true;
   thread?: StatementThread;
   /** The attempt they were all made under, locked and found current. */
   currentAttemptId?: RunnerStatementAttempt["id"];
@@ -1173,47 +1224,61 @@ interface EventsInOneCommit extends ReportsInOneCommit {
 }
 
 /**
- * Locks the rows these reports write, each kind once and in the declared order. Locked as each
- * report comes, the rows of a later one would follow rows that rank behind them.
+ * Locks the rows these reports write, of all their Runs, each kind once and in the declared order.
+ * Locked as each report comes, the rows of a later one would follow rows that rank behind them.
  */
 async function lockReportedRows(
   tx: Transaction<DatabaseSchema>,
-  together: EventsInOneCommit,
-  run: RunRow,
-  attempt: RunnerStatementAttempt,
+  reports: readonly {
+    readonly together: EventsInOneCommit;
+    readonly run: RunRow;
+    readonly attempt: RunnerStatementAttempt;
+  }[],
 ) {
-  const { events } = together;
-  const tools = events.filter(
-    (event) => event.type === "tool.started" || event.type === "tool.completed",
+  const tools = reports.flatMap(({ together, run, attempt }) =>
+    together.events.flatMap((event) =>
+      event.type === "tool.started" || event.type === "tool.completed"
+        ? [{ event, run, attempt }]
+        : [],
+    ),
   );
-  if (run.providerSessionId && events.some(({ type }) => type === "run.context-measured"))
+  const sessionIds = reports.flatMap(({ together, run }) =>
+    run.providerSessionId && together.events.some(({ type }) => type === "run.context-measured")
+      ? [run.providerSessionId]
+      : [],
+  );
+  if (sessionIds.length)
     await tx
       .selectFrom("providerSessions")
       .select("id")
-      .where("id", "=", run.providerSessionId)
+      .where(sql<boolean>`id = any(${sessionIds}::text[])`)
+      .orderBy("id")
       .forNoKeyUpdate()
       .execute();
-  const nodeIds = [...new Set(tools.flatMap(({ data }) => (data.nodeId ? [data.nodeId] : [])))];
+  const nodeIds = [
+    ...new Set(tools.flatMap(({ event }) => (event.data.nodeId ? [event.data.nodeId] : []))),
+  ];
   if (nodeIds.length)
     await tx
       .selectFrom("executionNodes")
       .select("id")
       .where(sql<boolean>`id = any(${nodeIds}::text[])`)
-      .where("runId", "=", run.id)
+      .where(sql<boolean>`run_id = any(${reports.map(({ run }) => run.id)}::text[])`)
       .orderBy("id")
       .forNoKeyUpdate()
       .execute();
   const current = await tx
     .selectFrom("runAttempts")
     .select("id")
-    .where("id", "=", attempt.id)
+    .where(sql<boolean>`id = any(${reports.map(({ attempt }) => attempt.id)}::text[])`)
     .where("status", "=", "current")
     .where("endedAt", "is", null)
+    .orderBy("id")
     .forNoKeyUpdate()
-    .executeTakeFirst();
-  if (current) together.currentAttemptId = current.id;
+    .execute();
+  const currentIds = new Set(current.map(({ id }) => id));
   const callIds = new Set(
-    tools.map(({ data, bindingGeneration }) =>
+    tools.map(({ event: { data, bindingGeneration }, run, attempt }) =>
       toolCallId({
         runId: run.id,
         attemptId: attempt.id,
@@ -1231,39 +1296,303 @@ async function lockReportedRows(
       .orderBy("id")
       .forNoKeyUpdate()
       .execute();
-  together.rowsLocked = true;
+  for (const { together, attempt } of reports) {
+    if (currentIds.has(attempt.id)) together.currentAttemptId = attempt.id;
+    together.rowsLocked = true;
+  }
 }
+
+/** How a tool's output calls a Request pending: as JSON, or as JSON in the text of a result. */
+const pendingInOutput = String.raw`status\\*"\s*:\s*\\*"pending`;
+
+/**
+ * An engine reports a call as failed that was to bring an answer, although the answer had left this
+ * Home: the line between them broke. The answer is not delivered then. The next call that asks the
+ * same gets it, or it comes as a message once the Run is over.
+ */
+async function releaseLostAnswers(
+  tx: Transaction<DatabaseSchema>,
+  runId: RunId,
+  events: readonly PendingAgentEvent[],
+) {
+  const failed = events.flatMap((event) =>
+    event.type === "tool.completed" && event.data.isError ? [event.data.callId] : [],
+  );
+  if (failed.length === 0) return;
+  // A call that began and failed while its computer could not report has no row yet.
+  const begun = (name: string, argument: string) =>
+    events.flatMap((event) => {
+      if (event.type !== "tool.started" || !isRecord(event.data.arguments)) return [];
+      const { callId, tool, arguments: given } = event.data;
+      const value = given[argument];
+      return tool.namespace === "opensteer" && tool.name === name && typeof value === "string"
+        ? [{ failed: failed.includes(callId), value }]
+        : [];
+    });
+  const asked = begun("ask_person", "title");
+  const values = (calls: typeof asked) =>
+    calls.flatMap((call) => (call.failed ? [call.value] : []));
+  const titles = values(asked);
+  const reads = values(begun("opensteer_request_read", "requestId"));
+  const lost = await tx
+    .selectFrom("requestContinuations")
+    .innerJoin("requests", "requests.id", "requestContinuations.requestId")
+    .select("requestContinuations.requestId")
+    .where("requests.originatingRunId", "=", runId)
+    .where(askedByItsAgent(asked.map(({ value }) => value)))
+    .where("requestContinuations.status", "=", "delivered")
+    .where(
+      sql<boolean>`(requests.presentation->>'title' = any(${titles})
+        or exists (select 1 from unnest(${reads}::text[]) read(given)
+          where position(requests.id in read.given) > 0)
+        or exists (select 1 from tool_calls lost where lost.run_id = ${runId}
+          and lost.call_id = any(${failed}) and ${bringsAnswer()}))`,
+    )
+    .where(({ not }) =>
+      not(toldWithNote(sql.ref("requests.id"), sql.ref("requests.originatingRunId"))),
+    )
+    // Asked twice in the same words, and one of them came through. One that came back before the
+    // person had answered names the Request, too, and calls it pending.
+    .where(
+      sql<boolean>`not exists (select 1 from tool_calls heard where heard.run_id = ${runId}
+        and heard.status = 'completed' and not heard.is_error
+        and position(requests.id in heard.output::text) > 0
+        and heard.output::text !~ ${pendingInOutput})`,
+    )
+    .orderBy("requestContinuations.requestId")
+    .forNoKeyUpdate("requestContinuations")
+    .execute();
+  for (const { requestId } of lost)
+    await tx
+      .updateTable("requestContinuations")
+      .set({ status: "waiting", attemptedAt: null, updatedAt: new Date() })
+      .where("requestId", "=", requestId)
+      .execute();
+}
+
+type RunnerEventResult = Awaited<ReturnType<typeof commitRunnerEvent>>;
+
+/** What one Run reported, waiting for its turn at the row and then for its answer. */
+interface WaitingReports {
+  readonly inputs: readonly RunnerEventInput[];
+  readonly bytes: number;
+  /**
+   * A tool failed. That can settle more than the call itself, and lock rows that rank before the
+   * task's, which the Runs beside it have locked already.
+   */
+  readonly onlyAlone: boolean;
+  readonly links: ChannelLinks;
+  readonly executionNow: () => number;
+  readonly answer: PromiseWithResolvers<readonly RunnerEventResult[]>;
+  /** Runs in the context they were handed in: whoever gives up, gives up only its own. */
+  readonly asHandedIn: <Result>(action: () => Result) => Result;
+}
+/** The reports nobody has taken along yet, oldest first. */
+const waitingReports = new WeakMap<Kysely<DatabaseSchema>, Set<WaitingReports>>();
+/** Bound the work each shared commit can add before the next writer gets a turn. */
+const maxReportsOfSeveralRuns = 8;
+/** What one Run reports must not push the changes of the others out of the feed. */
+const maxBytesOfSeveralRuns = 128 * 1_024;
 
 /**
  * What one Run reported while an earlier write was under way, in one commit: all of it is recorded
  * or none is. The caller hands each in alone after a failure, so only the one at fault is refused.
+ *
+ * With many agents at work, reports of other Runs wait at the row as well. Whoever gets it writes
+ * those too, in the same commit. Never wait for more reports to fill a group. If that
+ * commit fails, each Run's reports go alone.
  */
 export async function commitRunnerEvents(
   database: Kysely<DatabaseSchema>,
   links: ChannelLinks,
   inputs: readonly RunnerEventInput[],
   executionNow: () => number = Date.now,
-) {
-  if (!inputs.every(({ event }) => reportsWithOthers(event.type)))
+): Promise<readonly RunnerEventResult[]> {
+  if (!inputs.length || !inputs.every(({ event }) => reportsWithOthers(event.type)))
     throw new Error("Only a Run's reports can be recorded together");
-  return commitPersonalMutation(
-    database,
-    async (tx, mutation) => {
-      const together: EventsInOneCommit = {
-        events: inputs.map(({ event }) => event),
-        receipts: [],
-        newestAt: Math.max(...inputs.map(({ event }) => Date.parse(event.emittedAt))),
-      };
-      const results = [];
-      for (const input of inputs)
-        results.push(await commitRunnerEvent(tx, links, input, executionNow, together));
-      if (!(await recordReceipts(tx, mutation, together.receipts, true)))
-        throw new Error("Runner ordinal changed before receipt");
-      return results;
-    },
-    undefined,
-    "run-report",
-  );
+  let waiting = waitingReports.get(database);
+  if (!waiting) waitingReports.set(database, (waiting = new Set()));
+  const own: WaitingReports = {
+    inputs,
+    bytes: Buffer.byteLength(JSON.stringify(inputs)),
+    onlyAlone: inputs.some(({ event }) => event.type === "tool.completed" && event.data.isError),
+    links,
+    executionNow,
+    answer: Promise.withResolvers(),
+    asHandedIn: AsyncLocalStorage.snapshot(),
+  };
+  waiting.add(own);
+  void recordInTurn(database, waiting, own);
+  return own.answer.promise;
+}
+
+async function recordInTurn(
+  database: Kysely<DatabaseSchema>,
+  waiting: Set<WaitingReports>,
+  own: WaitingReports,
+) {
+  const { inputs } = own;
+  let taken: readonly WaitingReports[] | undefined;
+  try {
+    const answers = await commitReportsInTurn(
+      database,
+      () => !waiting.has(own),
+      (tx, mutation, aPersonIsWaiting) => {
+        // After a conflict the commit is made again, of the same reports.
+        taken ??= takeWaiting(waiting, own, aPersonIsWaiting);
+        return recordTogether(tx, mutation, taken);
+      },
+    );
+    for (const one of taken ?? []) {
+      const answer = answers?.get(one);
+      if (answer) one.answer.resolve(answer);
+      else void one.asHandedIn(() => recordAlone(database, one));
+    }
+  } catch (error) {
+    if (!taken) {
+      // It never got the row. Unless another turn has taken these reports, they fail with it.
+      if (waiting.delete(own)) own.answer.reject(error);
+    } else if (taken.length === 1 && !(error instanceof FinishingRun && inputs.length === 1))
+      own.answer.reject(error);
+    else for (const one of taken) void one.asHandedIn(() => recordAlone(database, one));
+  }
+}
+
+/**
+ * The reports for this commit, its own first. While a person waits for the row, nobody takes others
+ * along; nor does a turn whose own reports are written already, for the others have theirs to come.
+ */
+function takeWaiting(
+  waiting: Set<WaitingReports>,
+  own: WaitingReports,
+  aPersonIsWaiting: boolean,
+): readonly WaitingReports[] {
+  if (!waiting.delete(own)) return [];
+  const taken = [own];
+  if (aPersonIsWaiting || own.onlyAlone) return taken;
+  let reports = own.inputs.length;
+  let { bytes } = own;
+  // Each Run and each task once: what a commit has written is not in the rows it read before.
+  const runs = new Set<string>(identities(own.inputs));
+  for (const next of waiting) {
+    if (reports >= maxReportsOfSeveralRuns) break;
+    if (next.onlyAlone || reports + next.inputs.length > maxReportsOfSeveralRuns) continue;
+    const ids = identities(next.inputs);
+    if (ids.some((id) => runs.has(id))) continue;
+    if (bytes + next.bytes > maxBytesOfSeveralRuns) continue;
+    waiting.delete(next);
+    taken.push(next);
+    reports += next.inputs.length;
+    bytes += next.bytes;
+    for (const id of ids) runs.add(id);
+  }
+  return taken;
+}
+
+function identities(inputs: readonly RunnerEventInput[]): readonly string[] {
+  return inputs.flatMap(({ event }) => [event.runId, event.threadId]);
+}
+
+/** After a commit with others failed, or could not take it: judged for what it says itself. */
+async function recordAlone(database: Kysely<DatabaseSchema>, one: WaitingReports) {
+  const { inputs, links, executionNow, answer } = one;
+  const [input, ...more] = inputs;
+  try {
+    answer.resolve(
+      more.length
+        ? await commitPersonalMutation(
+            database,
+            (tx, mutation) => recordOneRun(tx, mutation, one),
+            undefined,
+            "run-report",
+          )
+        : [await commitRunnerEvent(database, links, input!, executionNow)],
+    );
+  } catch (error) {
+    answer.reject(error);
+  }
+}
+
+/** Those it answers are recorded with this commit; the others need one of their own. */
+async function recordTogether(
+  tx: Transaction<DatabaseSchema>,
+  mutation: PersonalMutation,
+  taken: readonly WaitingReports[],
+): Promise<ReadonlyMap<WaitingReports, readonly RunnerEventResult[]>> {
+  const [only, ...others] = taken;
+  if (!only) return new Map();
+  if (!others.length) return new Map([[only, await recordOneRun(tx, mutation, only)]]);
+
+  const first = ({ inputs: [input] }: WaitingReports) => ({
+    ...input!.event,
+    runnerId: input!.runnerId,
+    runnerBootId: input!.runnerBootId,
+  });
+  const admitted = await admitReportsTogether(tx, taken.map(first), mutation.state.now.getTime());
+  const threads = admitted.size
+    ? await statementThreads(tx)
+        .select("threads.nextTranscriptPosition")
+        .where(
+          sql<boolean>`threads.id = any(${[...admitted.values()].map(({ run }) => run.threadId)}::text[])`,
+        )
+        .orderBy("threads.id")
+        .execute()
+    : [];
+  const reports = taken.flatMap((one) => {
+    const context = admitted.get(first(one).runId);
+    const thread = threads.find(({ id }) => id === context?.run.threadId);
+    return context && thread
+      ? [{ one, together: { ...togetherOf(one), admitted: context, thread }, ...context }]
+      : [];
+  });
+  if (!reports.length) return new Map();
+  await lockReportedRows(tx, reports);
+  // Assistant messages take their place together with the message sequence and last reply.
+  // Leave the whole task on that path if one is interleaved with tools or reasoning.
+  for (const { together } of reports) {
+    if (!together.events.some((event) => event.type === "assistant.message"))
+      mutation.holdTranscriptPosition(together.thread.id, together.thread.nextTranscriptPosition);
+  }
+  const answers = new Map<WaitingReports, readonly RunnerEventResult[]>();
+  for (const { one, together } of reports) answers.set(one, await recordReports(tx, one, together));
+  await mutation.writeTranscriptPositions(tx);
+  const receipts = reports.map(({ together }) => together.receipts);
+  if (!(await recordReceiptsTogether(tx, mutation, receipts)))
+    throw new Error("Runner ordinal changed before receipt");
+  return answers;
+}
+
+async function recordOneRun(
+  tx: Transaction<DatabaseSchema>,
+  mutation: PersonalMutation,
+  one: WaitingReports,
+): Promise<readonly RunnerEventResult[]> {
+  const [input, ...more] = one.inputs;
+  if (!more.length) return [await commitRunnerEvent(tx, one.links, input!, one.executionNow)];
+  const together = togetherOf(one);
+  const results = await recordReports(tx, one, together);
+  if (!(await recordReceipts(tx, mutation, together.receipts, true)))
+    throw new Error("Runner ordinal changed before receipt");
+  return results;
+}
+
+function togetherOf({ inputs }: WaitingReports): EventsInOneCommit {
+  return {
+    events: inputs.map(({ event }) => event),
+    receipts: [],
+    newestAt: Math.max(...inputs.map(({ event }) => Date.parse(event.emittedAt))),
+  };
+}
+
+async function recordReports(
+  tx: Transaction<DatabaseSchema>,
+  { inputs, links, executionNow }: WaitingReports,
+  together: EventsInOneCommit,
+) {
+  const results: RunnerEventResult[] = [];
+  for (const input of inputs)
+    results.push(await commitRunnerEvent(tx, links, input, executionNow, together));
+  return results;
 }
 
 export async function commitRunnerEvent(
@@ -1272,7 +1601,12 @@ export async function commitRunnerEvent(
   input: RunnerEventInput,
   executionNow: () => number = Date.now,
   together?: EventsInOneCommit,
-) {
+): Promise<{
+  readonly throughOrdinal: number;
+  readonly replayed: boolean;
+  readonly duplicateRunUsage: boolean;
+  readonly revokedGrants: readonly RevokedRunGrant[];
+}> {
   const event = storableJson(PendingAgentEventV2Schema.parse(input.event));
   if (event.environmentId !== input.environmentId)
     throw new OpensteerError({ code: "forbidden", message: "Runner event environment mismatch" });
@@ -1396,6 +1730,7 @@ export async function commitRunnerEvent(
             .where("runId", "=", run.id)
             .where("bindingGeneration", "=", event.bindingGeneration)
             .execute();
+          mutation.ownWorkChanged(run.threadId);
           await projectThreadState(tx, run.threadId, confirmedAt, true);
           await publishTranscriptRun(tx, mutation, run.id);
           await publishRunQueue(tx, run.threadId);
@@ -1422,6 +1757,10 @@ export async function commitRunnerEvent(
           (!lostExecution && !context.threadAdmitted)
         )
           refuseExecutionBinding();
+        // Before the task is locked, for all that is recorded with this report.
+        if (!together?.answersReleased)
+          await releaseLostAnswers(tx, run.id, together?.events ?? [event]);
+        if (together) together.answersReleased = true;
         const thread = together?.thread ?? (await lockStatementThread(tx, event.threadId));
         if (lostExecution) {
           assertRunnerEventTransition(run, event);
@@ -1467,6 +1806,12 @@ export async function commitRunnerEvent(
           if (event.type === "run.interrupted") {
             const scope = { attemptId: attempt.id, bindingGeneration: event.bindingGeneration };
             const children = await readFinishChildren(tx, run.id, scope);
+            const statement = {
+              ordinal: event.ordinal,
+              runnerId: input.runnerId,
+              runnerBootId: input.runnerBootId,
+              digest: digest.toString("hex"),
+            };
             if (children.hasMore) {
               await beginPersonalRunFinish(tx, mutation, {
                 runId: run.id,
@@ -1476,12 +1821,7 @@ export async function commitRunnerEvent(
                   outcome: "interrupted",
                   completedAt: event.emittedAt,
                   replyMessageId: null,
-                  statement: {
-                    ordinal: event.ordinal,
-                    runnerId: input.runnerId,
-                    runnerBootId: input.runnerBootId,
-                    digest: digest.toString("hex"),
-                  },
+                  statement,
                 },
               });
               await recordExecutionRunChange(tx, mutation, {
@@ -1490,6 +1830,21 @@ export async function commitRunnerEvent(
                 transition: "finishing",
               });
             } else {
+              const replacement = await prepareRunReplacement(tx, run, attempt.id, "steer");
+              if (replacement === "refused") {
+                await finalizeRunTransaction(tx, {
+                  completedAt: mutation.state.now,
+                  links,
+                  source: "runner",
+                  queuedInputCancellation: "seed-input",
+                  runId: run.id,
+                  status: "interrupted",
+                  interruptedCause: "lease-lost",
+                  statement,
+                  attemptId: attempt.id,
+                });
+                return "applied";
+              }
               await lockRunProjectionRows(tx, {
                 threadIds: [run.threadId],
                 runIds: [run.id],
@@ -1505,8 +1860,7 @@ export async function commitRunnerEvent(
                 tx,
                 mutation,
                 run,
-                attempt.id,
-                "steer",
+                replacement,
                 new Date(event.emittedAt),
               );
               mutation.react({
@@ -1576,7 +1930,8 @@ export async function commitRunnerEvent(
           });
           return "applied";
         }
-        if (together && !together.rowsLocked) await lockReportedRows(tx, together, run, attempt);
+        if (together && !together.rowsLocked)
+          await lockReportedRows(tx, [{ together, run, attempt }]);
         const projection = await applyEventProjection(
           tx,
           mutation,
@@ -1659,7 +2014,7 @@ export async function commitRunnerEvent(
     let result = await accept();
     if ("finishing" in result) {
       // The finish is commits of its own, never part of this one.
-      if (together) throw new Error("The Run is finishing");
+      if (database.isTransaction) throw new FinishingRun("The Run is finishing");
       await drainRunFinish(database, links, event.runId);
       result = await accept();
       if ("finishing" in result) throw new Error("Run finish did not commit its Runner receipt");

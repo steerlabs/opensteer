@@ -274,7 +274,7 @@ async function browserUseHome() {
       closeOwnerViews: vi.fn(),
       onTargetAcquired: () => () => {},
     },
-    plugins: { page: vi.fn() },
+    plugins: { page: vi.fn(), pages: vi.fn() },
     computer: async (owner, id, db) => ({
       ...(await tabComputer(owner, id, db)),
       connected: true,
@@ -1111,6 +1111,7 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
       (
         await use(`
       globalThis.page = await newPage(${JSON.stringify(`${origin}/large-result`)}, { profileId: ${JSON.stringify(profile.id)} });
+      await page.waitForLoad();
     `)
       ).structuredContent,
     ).toMatchObject({ status: "completed" });

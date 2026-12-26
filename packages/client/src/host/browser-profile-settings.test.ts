@@ -1,8 +1,10 @@
 import { createId, type ThreadId } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
 import { MockHostClient } from "../mock/mock-host-client.js";
+import { browserChoices } from "./browser-choice.js";
 import { browserAccessHomeChoice, browserAccessResponse } from "./browser-access.js";
 import {
+  browserProfileAccount,
   browserProfileDeleteConsequence,
   browserProfileDeletionRows,
   browserProfileSettingsRows,
@@ -70,16 +72,13 @@ describe("browser profile settings", () => {
     const mock = new MockHostClient({ latencyMs: 0 });
     try {
       const base = mock.getSnapshot();
-      const rows = browserProfileSettingsRows(
-        {
-          ...base,
-          browserProfiles: [
-            { homeRunnerId: null, id: "bpr_work", name: "Work" },
-            { homeRunnerId: null, id: "bpr_shopping", name: "Shopping" },
-          ],
-        },
-        null,
-      );
+      const rows = browserProfileSettingsRows({
+        ...base,
+        browserProfiles: [
+          { homeRunnerId: null, id: "bpr_work", name: "Work" },
+          { homeRunnerId: null, id: "bpr_shopping", name: "Shopping" },
+        ],
+      });
 
       expect(rows.map((row) => row.profile.name)).toEqual(["Shopping", "Work"]);
       expect(browserProfileDeleteConsequence({ ...rows[1]!, tabs: 2 })).toBe(
@@ -100,33 +99,56 @@ describe("browser profile settings", () => {
       const runnerId = snapshot.machines[0]!.id;
       const place = { computerId: runnerId };
       const hosted = { ...place, browserId: "one", profileId: "bpr_main" };
-      const rows = browserProfileSettingsRows(
-        {
-          ...snapshot,
-          browserProfiles: ["Main", "Gone", "Quiet", "Work"].map((name) => ({
-            homeRunnerId: runnerId,
-            id: "bpr_" + name.toLowerCase(),
-            name,
-          })),
-          browserPlacements: [
-            {
-              kind: "runner",
-              runnerId,
-              label: "Cloud",
-              runtimeId: null,
-              available: true,
-              environmentIds: [],
-              hosted,
-              hostedOthers: [
-                { ...place, browserId: "two", profileId: "bpr_gone", missing: "erased" },
-                { ...place, browserId: "three", profileId: "bpr_quiet", missing: "unlisted" },
-                { ...place, browserId: "four", profileId: "bpr_work" },
-              ],
-            },
-          ],
-        },
-        null,
-      );
+      const cloud = {
+        ...snapshot,
+        browserProfiles: ["Main", "Gone", "Quiet", "Work"].map((name) => ({
+          homeRunnerId: runnerId,
+          id: "bpr_" + name.toLowerCase(),
+          name,
+        })),
+        browserPlacements: [
+          {
+            kind: "runner" as const,
+            runnerId,
+            label: "Cloud",
+            runtimeId: null,
+            available: true,
+            environmentIds: [],
+            hosted,
+            hostedOthers: [
+              { ...place, browserId: "two", profileId: "bpr_gone", missing: "erased" as const },
+              {
+                ...place,
+                browserId: "three",
+                profileId: "bpr_quiet",
+                missing: "unlisted" as const,
+              },
+              { ...place, browserId: "four", profileId: "bpr_work" },
+            ],
+          },
+        ],
+      };
+      const ownerProfile = {
+        name: "Test",
+        version: null,
+        email: "owner@example.test",
+        accountBacked: true,
+      };
+      expect(browserProfileAccount({ ...cloud, ownerProfile })).toBe(ownerProfile.email);
+      expect(browserProfileAccount({ browserPlacements: [], ownerProfile })).toBeNull();
+      expect(
+        browserProfileAccount({
+          ...cloud,
+          ownerProfile: { ...ownerProfile, accountBacked: false },
+        }),
+      ).toBeNull();
+      const rows = browserProfileSettingsRows(cloud);
+      const order = ["Main", "Gone", "Quiet", "Work"];
+      expect(rows.map((row) => row.profile.name)).toEqual(order);
+      expect(
+        browserChoices(cloud, { local: false, runnerId: null }).map((row) => row.presentation.name),
+      ).toEqual(order);
+      expect(rows.filter((row) => row.main).map((row) => row.profile.name)).toEqual(["Main"]);
       expect(Object.fromEntries(rows.map((row) => [row.profile.name, row.missing]))).toEqual({
         Main: null,
         Gone: "This cloud browser was erased. Delete its profile to remove its tabs.",
@@ -142,41 +164,36 @@ describe("browser profile settings", () => {
     }
   });
 
-  it("names where a profile lives only away from it, and says when it has none yet", () => {
+  it("names every assigned computer, including this one, and keeps unassigned profiles distinct", () => {
     const mock = new MockHostClient({ latencyMs: 0 });
     try {
       const snapshot = mock.getSnapshot();
-      const id = (name: string) => snapshot.machines.find((machine) => machine.name === name)!.id;
-      const mini = id("Mac mini");
-      const where = (hereId: string | null, source = snapshot) =>
+      const where = (source = snapshot) =>
         Object.fromEntries(
-          browserProfileSettingsRows(source, hereId).map((row) => [
+          browserProfileSettingsRows(source).map((row) => [
             row.profile.name,
             row.unopened
               ? "unopened"
               : row.device && `${row.device.name}${row.device.online ? "" : " · Offline"}`,
           ]),
         );
-      expect(where(mini)).toEqual({
+      expect(where()).toEqual({
         Design: "Studio Mac",
-        Personal: null,
+        Personal: "Mac mini",
         Shopping: "Alex's iPhone",
         Travel: "Studio iMac · Offline",
-        Work: null,
+        Work: "Mac mini",
       });
-      // A browser tab can't say which computer it is on, so every device is named.
-      expect(where(null)).toMatchObject({ Personal: "Mac mini", Shopping: "Alex's iPhone" });
-      expect(where(id("Alex's iPhone"))).toMatchObject({ Personal: "Mac mini", Shopping: null });
       const old = snapshot.browserProfiles.map((profile) =>
         profile.name === "Work" ? { ...profile, homeRunnerId: null } : profile,
       );
-      expect(where(mini, { ...snapshot, browserProfiles: old }).Work).toBe("unopened");
+      expect(where({ ...snapshot, browserProfiles: old }).Work).toBe("unopened");
     } finally {
       mock.dispose();
     }
   });
 
-  it("starts a new profile on this device, else the main computer, else the first listed", () => {
+  it("starts on the Home when eligible, then this device, then the first listed", () => {
     const mock = new MockHostClient({ latencyMs: 0 });
     try {
       const snapshot = mock.getSnapshot();
@@ -191,14 +208,22 @@ describe("browser profile settings", () => {
         );
       };
       expect(choice(id("Alex's iPhone"))).toEqual({
-        initial: "Alex's iPhone",
+        initial: "Mac mini",
         options: ["Alex's iPhone", "Alex's MacBook Pro", "Mac mini", "Studio iMac", "Studio Mac"],
       });
       expect(choice(null)?.initial).toBe("Mac mini");
       // A device that can't hold profiles is no default, though the reader is at it.
       expect(choice(id("Pixel 7"))?.initial).toBe("Mac mini");
-      // Nothing to choose: one device, or a Host that does not say.
-      expect(choice(null, { ...snapshot, browserProfileHomes: [id("Mac mini")] })).toBeNull();
+      // Show the destination even when there is only one.
+      expect(choice(null, { ...snapshot, browserProfileHomes: [id("Mac mini")] })?.initial).toBe(
+        "Mac mini",
+      );
+      expect(
+        choice(id("Studio Mac"), {
+          ...snapshot,
+          browserProfileHomes: [id("Studio Mac"), id("Studio iMac")],
+        })?.initial,
+      ).toBe("Studio Mac");
       expect(choice(null, { ...snapshot, browserProfileHomes: undefined })).toBeNull();
 
       // A Cloud Computer is a choice while it has room for one more browser.
@@ -221,7 +246,7 @@ describe("browser profile settings", () => {
         ],
       });
       expect(choice(studio, cloud(1, [studio, mini]))).toEqual({
-        initial: "Studio Mac",
+        initial: "Mac mini",
         options: ["Studio Mac", "Mac mini"],
       });
       // Full, or a Home that says nothing of room: the other device, by name, so that the Home does
@@ -283,7 +308,57 @@ describe("browser profile settings", () => {
     }
   });
 
-  it("explains Chrome On specific sites hidden cookies in browserSignInCopyResultWords", () => {
+  it("counts sites with copied data without claiming the sites accepted a sign-in", () => {
+    expect(browserSignInCopyResultWords({ copied: 300, skipped: [] })).toEqual({
+      summary: "Copied data for 300 sites. You may still need to sign in.",
+      note: null,
+    });
+    expect(browserSignInCopyResultWords({ copied: 0, skipped: [] })).toEqual({
+      summary: "No site data to copy.",
+      note: null,
+    });
+  });
+
+  it.each([
+    ["no-state", "no data to copy"],
+    ["stopped", "sharing stopped"],
+    ["chrome-blocked", "blocked by Chrome"],
+    ["limit", "sharing limit reached"],
+    ["unsupported", "unsupported site data"],
+    ["too-large", "too much site data"],
+    ["no-chrome", "Chrome unavailable"],
+    ["chrome-offline", "Chrome offline"],
+    ["choose-source", "source unclear"],
+    ["session-closed", "browser closed"],
+    ["runtime-outdated", "browser update needed"],
+    ["unsupported-operation", "unsupported site data"],
+    ["not-allowed", "not allowed"],
+    ["site-removed", "sharing removed"],
+    ["untrusted detail", "unavailable"],
+  ])("explains a skipped site without showing raw reasons (%s)", (reason, words) => {
+    expect(
+      browserSignInCopyResultWords({
+        copied: 0,
+        skipped: [{ site: "https://example.test", reason }],
+      }),
+    ).toEqual({
+      summary: "No site data was copied (1 skipped).",
+      note: `Skipped example.test (${words}). Sign in on skipped sites if needed.`,
+    });
+  });
+
+  it("groups sites by refusal and keeps each list short", () => {
+    const skipped = ["one", "two", "three", "four"].map((site) => ({
+      site: `https://${site}.test`,
+      reason: "stopped",
+    }));
+    skipped.push({ site: "https://other.test", reason: "too-large" });
+    expect(browserSignInCopyResultWords({ copied: 1, skipped }).note).toBe(
+      "Skipped one.test, two.test, three.test and 1 more (sharing stopped). Skipped other.test (too much site data).",
+    );
+  });
+
+  it("respects limited Chrome permissions without asking for access to all sites", () => {
     expect(
       browserSignInCopyResultWords({
         copied: 1,
@@ -291,8 +366,8 @@ describe("browser profile settings", () => {
         skipped: [],
       }),
     ).toEqual({
-      summary: "Copied sign-ins for 1 site.",
-      note: "Chrome’s “On specific sites” access may have hidden some cookies for site27.test. Switch it to “On all sites” in Chrome and copy again if it asks you to sign in.",
+      summary: "Copied data for 1 site. You may still need to sign in.",
+      note: "Chrome has limited access to site27.test. Sign in there if asked.",
     });
 
     expect(
@@ -302,8 +377,8 @@ describe("browser profile settings", () => {
         skipped: [],
       }),
     ).toEqual({
-      summary: "Copied sign-ins for 2 sites.",
-      note: "Chrome’s “On specific sites” access may have hidden some cookies for alpha.test and beta.test. Switch it to “On all sites” in Chrome and copy again if they ask you to sign in.",
+      summary: "Copied data for 2 sites. You may still need to sign in.",
+      note: "Chrome has limited access to alpha.test and beta.test. Sign in there if asked.",
     });
   });
 });

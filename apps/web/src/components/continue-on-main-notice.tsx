@@ -26,7 +26,6 @@ export function ContinueOnMainNotice({
     useCallback(
       (snapshot: HostSnapshot) =>
         continueOnMainOffer({
-          capable: snapshot.workFollowsMainComputerAvailable === true,
           environments: snapshot.environments,
           automations: snapshot.threadAutomations[thread.id],
           runQueue,

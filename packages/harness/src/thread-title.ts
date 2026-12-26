@@ -48,7 +48,8 @@ export function threadTitlePrompt(
   ].join("\n");
 }
 
-const titlePrefix = /^(?:title|task|name)\s*[:：-]\s*/iu;
+/** A label the naming model put before the title, or this file's own "Line 1" said back. */
+const titlePrefix = /^(?:(?:line 1|title line|title|task|name)\s*[:：-]\s*)+/iu;
 const wrappingPairs: readonly (readonly [string, string])[] = [
   ['"', '"'],
   ["'", "'"],

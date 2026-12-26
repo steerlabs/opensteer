@@ -16,8 +16,12 @@ import {
   isGeneratedPersonalDeploymentName,
   type PersonalDeploymentFilesystemPort,
 } from "../secrets/personal-deployment-store.js";
-import type { DesktopPersonalHostRemoteAdapter } from "../supervisor/personal-host-remote-adapter.js";
-import type { PersonalHostRuntimeSource } from "../supervisor/personal-host-runtime.js";
+import type { NativePersonalRemoteHostControl } from "../supervisor/personal-host-control.js";
+import type {
+  HomeAsked,
+  PersonalHostRuntimeRecord,
+  PersonalHostRuntimeSource,
+} from "../supervisor/personal-host-runtime.js";
 import type { DesktopPersonalRemoteAccessService } from "../connections/personal-remote-access.js";
 import { DesktopPersonalAccountMutationCoordinator } from "./personal-account-mutation.js";
 
@@ -41,7 +45,7 @@ export class DesktopPersonalAccountService {
     "accountIdentity" | "cancelPersonalHostAccountLinkOperation" | "renamePersonalDeployment"
   >;
   readonly #host: Pick<
-    DesktopPersonalHostRemoteAdapter,
+    NativePersonalRemoteHostControl,
     "removeAccountLinkForUnlink" | "revokeAccountSessionsForUnlink" | "resumeAccountLink" | "status"
   >;
   readonly #link: Pick<DesktopPersonalAccountLinkCoordinator, "ensureLinkedForMutation">;
@@ -64,7 +68,7 @@ export class DesktopPersonalAccountService {
       "accountIdentity" | "cancelPersonalHostAccountLinkOperation" | "renamePersonalDeployment"
     >;
     readonly host: Pick<
-      DesktopPersonalHostRemoteAdapter,
+      NativePersonalRemoteHostControl,
       | "removeAccountLinkForUnlink"
       | "revokeAccountSessionsForUnlink"
       | "resumeAccountLink"
@@ -98,17 +102,15 @@ export class DesktopPersonalAccountService {
     return () => this.#listeners.delete(listener);
   }
 
-  status(): Promise<DesktopPersonalAccountLinkStatus> {
-    return this.#readStatus();
-  }
-
-  async #readStatus(): Promise<DesktopPersonalAccountLinkStatus> {
-    const runtime = await this.#runtime.current();
+  async status(
+    home: HomeAsked = this.#runtime.current(),
+  ): Promise<DesktopPersonalAccountLinkStatus> {
+    const runtime = await home;
     if (!runtime) return parseStatus({ status: "unavailable" });
     const manifest = await this.#manifest.load();
     let hostStatus;
     try {
-      hostStatus = PersonalRemoteAccessStatusSchema.parse(await this.#host.status());
+      hostStatus = PersonalRemoteAccessStatusSchema.parse(await this.#host.status(runtime));
     } catch {
       return parseStatus({
         deploymentId: runtime.discovery.deploymentId,
@@ -186,14 +188,18 @@ export class DesktopPersonalAccountService {
 
   /** The Host holds the activation credential even when this desktop is
    * signed out or another device initiated the link. */
-  async resumeActivatingLink(): Promise<DesktopPersonalAccountLinkStatus | null> {
-    const runtime = await this.#runtime.current();
+  async resumeActivatingLink(
+    home: HomeAsked = this.#runtime.current(),
+  ): Promise<DesktopPersonalAccountLinkStatus | null> {
+    const runtime = await home;
     if (!runtime) return null;
-    const hostStatus = PersonalRemoteAccessStatusSchema.parse(await this.#host.status());
+    const hostStatus = PersonalRemoteAccessStatusSchema.parse(await this.#host.status(runtime));
     const link = hostStatus.accountLink;
     if (link?.state !== "activating") return null;
     return this.#mutations.run("link", async () => {
-      const resumed = PersonalRemoteAccessStatusSchema.parse(await this.#host.resumeAccountLink());
+      const resumed = PersonalRemoteAccessStatusSchema.parse(
+        await this.#host.resumeAccountLink(runtime),
+      );
       if (
         resumed.accountLink?.state !== "active" ||
         resumed.accountLink.generation !== link.generation ||
@@ -214,11 +220,12 @@ export class DesktopPersonalAccountService {
     });
   }
 
-  async recover(): Promise<void> {
-    let status = await this.status();
-    if (status.status === "needs-repair") status = await this.resetLinkJournal();
-    if (status.status === "unlinking") await this.unlink();
-    else await this.resumeActivatingLink();
+  /** Each change is for one Home: by default the one that runs when it is asked for. */
+  async recover(home: HomeAsked = this.#runtime.current()): Promise<void> {
+    let status = await this.status(home);
+    if (status.status === "needs-repair") status = await this.resetLinkJournal(home);
+    if (status.status === "unlinking") await this.unlink(home);
+    else await this.resumeActivatingLink(home);
   }
 
   /**
@@ -242,12 +249,12 @@ export class DesktopPersonalAccountService {
     await this.rename(computerName);
   }
 
-  unlink(): Promise<DesktopPersonalAccountLinkStatus> {
+  unlink(home: HomeAsked = this.#runtime.current()): Promise<DesktopPersonalAccountLinkStatus> {
     return this.#mutations.run("unlink", async () => {
-      const runtime = await this.#runtime.current();
+      const runtime = await home;
       if (!runtime) throw new Error("Start This Computer before unlinking it.");
       const deploymentId = runtime.discovery.deploymentId;
-      const hostStatus = PersonalRemoteAccessStatusSchema.parse(await this.#host.status());
+      const hostStatus = PersonalRemoteAccessStatusSchema.parse(await this.#host.status(runtime));
       const reconciliation = await this.#links.reconcileForMutation(
         deploymentId,
         runtime,
@@ -270,7 +277,7 @@ export class DesktopPersonalAccountService {
         // the Host cancels the central reservation under its own credential and
         // then deletes its row. Running the ladder here is what used to write
         // an unlink journal the Host could never satisfy.
-        await this.#host.removeAccountLinkForUnlink();
+        await this.#host.removeAccountLinkForUnlink(runtime);
         await this.#links.clear(deploymentId);
         return this.#publish();
       }
@@ -284,13 +291,13 @@ export class DesktopPersonalAccountService {
         const operationId = state.issueOperationId ?? state.operation?.operationId;
         if (!operationId) throw new Error("Account-link journal is inconsistent.");
         await this.#account.cancelPersonalHostAccountLinkOperation(operationId);
-        await this.#host.removeAccountLinkForUnlink();
+        await this.#host.removeAccountLinkForUnlink(runtime);
         await this.#links.clear(deploymentId);
         return this.#publish();
       }
 
       if (!hostStatus.accountLink && !state.unlinkOperation) {
-        await this.#host.removeAccountLinkForUnlink();
+        await this.#host.removeAccountLinkForUnlink(runtime);
         return this.#publish();
       }
 
@@ -314,7 +321,7 @@ export class DesktopPersonalAccountService {
       }
       for (const step of unlinkSteps) {
         if (state.unlinkOperation!.completedSteps.includes(step)) continue;
-        await this.#runStep(step, state);
+        await this.#runStep(step, runtime, state);
         state = await this.#links.save(deploymentId, {
           ...state,
           unlinkOperation: {
@@ -344,11 +351,13 @@ export class DesktopPersonalAccountService {
    * challenge. The Host must answer a status first: without that answer this
    * Desktop cannot say the journal is unneeded, only that it cannot read it.
    */
-  resetLinkJournal(): Promise<DesktopPersonalAccountLinkStatus> {
+  resetLinkJournal(
+    home: HomeAsked = this.#runtime.current(),
+  ): Promise<DesktopPersonalAccountLinkStatus> {
     return this.#mutations.run("background", async () => {
-      const runtime = await this.#runtime.current();
+      const runtime = await home;
       if (!runtime) throw new Error("Start This Computer before repairing its Account link.");
-      const hostStatus = PersonalRemoteAccessStatusSchema.parse(await this.#host.status());
+      const hostStatus = PersonalRemoteAccessStatusSchema.parse(await this.#host.status(runtime));
       const reconciliation = await this.#links.inspect(
         runtime.discovery.deploymentId,
         runtime,
@@ -370,7 +379,7 @@ export class DesktopPersonalAccountService {
       const runtime = await this.#runtime.current();
       const manifest = await this.#manifest.load();
       if (!runtime || !manifest) throw new Error("Start This Computer before renaming it.");
-      const hostStatus = PersonalRemoteAccessStatusSchema.parse(await this.#host.status());
+      const hostStatus = PersonalRemoteAccessStatusSchema.parse(await this.#host.status(runtime));
       const reconciliation = await this.#links.reconcileForMutation(
         runtime.discovery.deploymentId,
         runtime,
@@ -411,21 +420,26 @@ export class DesktopPersonalAccountService {
     });
   }
 
-  async #runStep(step: PersonalAccountUnlinkStep, state: DesktopPersonalAccountLinkState) {
+  async #runStep(
+    step: PersonalAccountUnlinkStep,
+    runtime: PersonalHostRuntimeRecord,
+    state: DesktopPersonalAccountLinkState,
+  ) {
     switch (step) {
       case "disable-connect":
-        await this.#remote.disableConnectForUnlink();
+        await this.#remote.disableConnectForUnlink(runtime);
         return;
       case "revoke-account-sessions":
-        await this.#host.revokeAccountSessionsForUnlink();
+        await this.#host.revokeAccountSessionsForUnlink(runtime);
         return;
       case "revoke-connect-resource":
         await this.#remote.revokeConnectResourceForUnlink(
+          runtime,
           state.unlinkOperation!.connectRevokeOperationId,
         );
         return;
       case "remove-host-link":
-        await this.#host.removeAccountLinkForUnlink();
+        await this.#host.removeAccountLinkForUnlink(runtime);
         return;
       case "retain-local-data":
         return;
@@ -451,7 +465,7 @@ export class DesktopPersonalAccountService {
   }
 
   async #publish(): Promise<DesktopPersonalAccountLinkStatus> {
-    return this.#notify(await this.#readStatus());
+    return this.#notify(await this.status());
   }
 
   #notify(status: DesktopPersonalAccountLinkStatus): DesktopPersonalAccountLinkStatus {

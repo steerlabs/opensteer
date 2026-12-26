@@ -1,3 +1,4 @@
+import { observePageVisibility, pageVisible } from "../../page-visibility.js";
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { HostedBrowser } from "@opensteer/client/host";
 import { desktopBridge } from "../../desktop/desktop-bridge.js";
@@ -112,16 +113,14 @@ export function Frame({
     let pending: number | undefined;
     const update = () => {
       const visible =
-        shown &&
-        document.visibilityState === "visible" &&
-        !container.parentElement?.closest("[hidden],[inert]");
+        shown && pageVisible() && !container.parentElement?.closest("[hidden],[inert]");
       const frame = container.querySelector("iframe");
       browser.visibility(
         visible,
         !!frame && document.activeElement === frame && document.hasFocus(),
         tabId,
       );
-      if (!visible && !document.hidden && frame && document.activeElement === frame)
+      if (!visible && pageVisible() && frame && document.activeElement === frame)
         releaseFrame(frame);
     };
     // Making the inner page inert can move Chromium's focus back to its
@@ -133,12 +132,7 @@ export function Frame({
       const lost = event.target;
       pending = window.setTimeout(() => {
         const frame = container.querySelector("iframe");
-        if (
-          frame &&
-          document.activeElement === frame &&
-          !document.hidden &&
-          !browser.frame.visible
-        ) {
+        if (frame && document.activeElement === frame && pageVisible() && !browser.frame.visible) {
           if (lost instanceof HTMLElement && lost !== frame && lost.isConnected)
             lost.focus({ preventScroll: true });
           if (document.activeElement === frame) releaseFrame(frame);
@@ -179,13 +173,13 @@ export function Frame({
       browser.send({ t: "focus" });
       update();
     }
-    document.addEventListener("visibilitychange", update);
+    const stopVisibility = observePageVisibility(update);
     return () => {
       window.clearTimeout(pending);
       observer.disconnect();
       window.removeEventListener("focus", onFocus, true);
       window.removeEventListener("blur", onFocus, true);
-      document.removeEventListener("visibilitychange", update);
+      stopVisibility();
     };
   }, [browser, shown, tabId, wasChosen]);
   // Keep the iframe rendering through admission. Only the shell can decide

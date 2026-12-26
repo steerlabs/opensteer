@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createId } from "@opensteer/core";
 import type { HarnessSetupMethod, HostApiCommandOutput } from "@opensteer/protocol";
+import { controlledClientSession } from "../test-support/client-connection.js";
 import {
   HostClientRequestError,
   type HarnessAuthenticationEnvelope,
   type HostSnapshot,
 } from "./client.js";
+import { HostTransportError } from "../connections/host-transport-error.js";
 import {
   signedInWords,
   startAccountSignIn,
@@ -119,7 +121,21 @@ function fixture(
   const attempts = new Set<string>();
   const slots: string[] = [];
   const browsed: string[] = [];
+  const session = controlledClientSession();
+  let refusal: { readonly code: "forbidden" } | null = null;
+  let link: "up" | "down" | "stuck" = "up";
+  let questions = 0;
+  /** What a call gets while the Home is out of reach: no answer now, or none until it gives up. */
+  const reach = async (signal?: AbortSignal) => {
+    if (link === "up") return;
+    if (link === "stuck")
+      await new Promise((_resolve, reject) =>
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true }),
+      );
+    throw new HostTransportError("unreachable");
+  };
   const client: Parameters<typeof startAccountSignIn>[0]["client"] = {
+    connection: session.connection,
     getSnapshot: () =>
       ({
         harnesses: accounts,
@@ -140,14 +156,20 @@ function fixture(
     },
     refresh: vi.fn(async () => undefined),
     rpc: {
-      "harness.authentication.get": async () => ({
-        ok: true,
-        data:
-          attempts.size ||
-          (envelope.authentication.status === "pending" && envelope.authentication.methodId)
-            ? envelope
-            : { environmentStatus: "connected", authentication: { status: "not-started" } },
-      }),
+      "harness.authentication.get": async (_input, call) => {
+        questions += 1;
+        await reach(call?.signal);
+        if (refusal)
+          return { ok: false, error: { ...refusal, message: "Not yours", retryable: false } };
+        return {
+          ok: true,
+          data:
+            attempts.size ||
+            (envelope.authentication.status === "pending" && envelope.authentication.methodId)
+              ? envelope
+              : { environmentStatus: "connected", authentication: { status: "not-started" } },
+        };
+      },
     },
     dispatch: async (command): Promise<HostApiCommandOutput> => {
       switch (command.type) {
@@ -174,6 +196,7 @@ function fixture(
           attempts.add(command.mcpServer);
           return { ...envelope, type: command.type };
         case "harness.authentication.submit":
+          await reach();
           if (command.value === "mistyped")
             throw new HostClientRequestError({
               code: "bad_request",
@@ -232,6 +255,17 @@ function fixture(
   return {
     flow,
     attempts,
+    questions: () => questions,
+    link: (next: typeof link) => {
+      link = next;
+    },
+    reconnect: () => {
+      link = "up";
+      session.change({ readyRevision: session.connection.getSnapshot().readyRevision + 1 });
+    },
+    refuse: () => {
+      refusal = { code: "forbidden" };
+    },
     browsed,
     challenge(value: HarnessAuthenticationEnvelope["authentication"]) {
       envelope = { environmentStatus: "connected", authentication: value };
@@ -708,6 +742,99 @@ describe("account completion", () => {
       accountLabel: "person@example.com",
     });
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("goes on asking after a question that got no answer, and finishes", async () => {
+    const test = fixture();
+    await flush();
+    test.link("down");
+    // Less and less often: after 1.5, 3, 6 and 12 seconds, then every 15.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(test.questions()).toBe(6);
+    expect(test.flow.getState()).toMatchObject({
+      error: null,
+      session: { view: { kind: "pending" } },
+    });
+    test.link("up");
+    test.status("connected", "ready");
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(test.flow.getState()).toMatchObject({ kind: "done" });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("never begins again by itself a sign-in that was ended while it could not ask", async () => {
+    const test = fixture({ existing: true });
+    await flush();
+    test.link("down");
+    await vi.advanceTimersByTimeAsync(6_000);
+    test.status("connected", "not-started");
+    const dispatch = vi.spyOn(test.client, "dispatch");
+    test.reconnect();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(dispatch).not.toHaveBeenCalled();
+    const gone = "This sign-in might have ended. You can wait or try again.";
+    expect(test.flow.getState()).toMatchObject({ kind: "signing-in", error: gone });
+    test.flow.retry();
+    await flush();
+    expect(dispatch.mock.calls.map(([{ type }]) => type)).toContain("harness.authentication.begin");
+    await test.flow.cancel();
+  });
+
+  it("shows the next code of a computer that restarted, however long it took", async () => {
+    const test = fixture({ existing: true });
+    await flush();
+    const dispatch = vi.spyOn(test.client, "dispatch");
+    test.status("connected", "not-started");
+    await vi.advanceTimersByTimeAsync(60_000);
+    test.challenge({
+      status: "pending",
+      challenge: {
+        kind: "device-code",
+        userCode: "WXYZ-9876",
+        verificationUrl: "https://example.com/device",
+      },
+    });
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(test.flow.getState()).toMatchObject({ error: null, session: { userCode: "WXYZ-9876" } });
+    expect(dispatch).not.toHaveBeenCalled();
+    await test.flow.cancel();
+  });
+
+  it("asks at once when the connection is back, not once the lost question gives up", async () => {
+    const test = fixture();
+    await flush();
+    test.link("stuck");
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(test.questions()).toBe(1);
+    test.status("connected", "ready");
+    test.reconnect();
+    await flush();
+    expect(test.flow.getState()).toMatchObject({ kind: "done" });
+  });
+
+  it("ends when the Home refuses the question", async () => {
+    const test = fixture();
+    await flush();
+    test.refuse();
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(test.questions()).toBe(1);
+    expect(test.flow.getState()).toMatchObject({ kind: "signing-in", error: "Not yours" });
+    await test.flow.cancel();
+  });
+
+  it("keeps the open sign-in when Try again follows a code that got no answer", async () => {
+    const test = fixture();
+    await flush();
+    test.link("down");
+    await test.flow.submit("482913");
+    expect(test.flow.getState()).toMatchObject({ kind: "signing-in", error: expect.any(String) });
+    test.link("up");
+    const dispatch = vi.spyOn(test.client, "dispatch");
+    test.flow.retry();
+    await flush();
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(test.flow.getState()).toMatchObject({ error: null, session: { userCode: "ABCD-1234" } });
+    await test.flow.cancel();
   });
 
   it("starts over with a fresh code after the provider's code expires", async () => {

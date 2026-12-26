@@ -20,10 +20,12 @@ interface DesktopSupervisorOptions {
   authorization: (runtime: PersonalHostRuntimeRecord) => string;
   state: () => DesktopUpdateState;
 }
+/** Hears a message and the Home that sent it. */
+type Listener = (message: DesktopSupervisorOutput, home: PersonalHostRuntimeRecord) => void;
 export class DesktopSupervisor {
   readonly #options: DesktopSupervisorOptions;
   readonly incarnationId = crypto.randomUUID();
-  readonly #listeners = new Set<(message: DesktopSupervisorOutput) => void>();
+  readonly #listeners = new Set<Listener>();
   readonly #pending = new Map<
     string,
     {
@@ -41,7 +43,7 @@ export class DesktopSupervisor {
   constructor(options: DesktopSupervisorOptions) {
     this.#options = options;
   }
-  subscribe(listener: (message: DesktopSupervisorOutput) => void): () => void {
+  subscribe(listener: Listener): () => void {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
   }
@@ -154,7 +156,7 @@ export class DesktopSupervisor {
                 pending.reject(
                   new DesktopSupervisorRefusal("Desktop supervisor refused the operation phase"),
                 );
-            } else for (const listener of this.#listeners) listener(message);
+            } else for (const listener of this.#listeners) listener(message, runtime);
           } catch {
             socket.close(1008, "Invalid supervisor message");
           }

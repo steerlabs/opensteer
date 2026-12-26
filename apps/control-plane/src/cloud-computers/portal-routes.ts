@@ -261,9 +261,11 @@ export function registerCloudComputerPortal(
     store: CloudComputerStore,
     session: PortalSession | undefined,
     input: { readonly refusal: CloudComputerRefusal | null; readonly notice: string | null },
-  ): Promise<string> {
+  ): Promise<string | FastifyReply> {
     let state: CloudComputerLanding;
     if (!session) {
+      // While none is sold, this page is only for whoever has one, so it asks who this is.
+      if (store.salesClosed) return signIn(reply, cloudComputerPortalPath);
       state = {
         kind: "signed-out",
         plan: store.offer,
@@ -273,6 +275,7 @@ export function registerCloudComputerPortal(
       const account = accountOf(session);
       const computers = await store.listForAccount(account);
       const current = currentComputer(computers);
+      if (store.salesClosed && computers.length === 0) return unavailable(reply);
       state = current
         ? {
             kind: "computer",

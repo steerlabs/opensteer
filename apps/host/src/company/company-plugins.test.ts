@@ -572,11 +572,11 @@ it("replaces a secret in place, and brings a new version like any update once wo
 
   home.working.add("app_crm");
   put("two", "second");
-  const next = await wake(updater);
-  expect(publisher.update).not.toHaveBeenCalled();
-  expect(next).toBe(hour / 4);
+  await wake(updater);
   home.working.clear();
-  await pass(updater, next!);
+  await pass(updater, hour / 4 - 1);
+  expect(publisher.update).not.toHaveBeenCalled();
+  await pass(updater, 1);
   expect(publisher.update).toHaveBeenCalledTimes(1);
   expect(publisher.update.mock.lastCall).toEqual([
     { owner, signal: expect.any(AbortSignal), company: true },

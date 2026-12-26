@@ -71,6 +71,23 @@ it("says a task finished, sent a message or failed until it is read", () => {
   }
 });
 
+it("says what a chat said as whoever texts does", () => {
+  const { news, row, snapshot } = world();
+  const chat = {
+    ...snapshot,
+    threads: snapshot.threads.map((thread) =>
+      thread.id === row.threadId ? { ...thread, chat: true } : thread,
+    ),
+  };
+  for (const runId of [null, createId("run")])
+    expect(
+      taskNews(news("reply-published", { body: "Gate 12.", runId, title: "Ada" }), chat),
+    ).toMatchObject({ title: "Ada", detail: "Gate 12.", tone: "said", chat: true });
+  // Whatever it is about, what opens it calls it no task.
+  expect(taskNews(news("run-failed"), chat)).toMatchObject({ tone: "failed", chat: true });
+  expect(taskNews(news("run-failed"), snapshot)).toMatchObject({ chat: false });
+});
+
 it("leaves to its own pop-up what no row of the list carries, and a device that connected", () => {
   const { ask, news, snapshot } = world();
   const elsewhere = createId("thread");

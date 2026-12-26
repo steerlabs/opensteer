@@ -67,7 +67,7 @@ export function TabMenu({
   const popUps = usePopUps();
   const requestClose = useTabCloser();
   const tabId = place.key;
-  const pinnable = useHostSelector(hostClient, (snapshot) => tabTakesPin(snapshot, place.tab));
+  const pinnable = tabTakesPin(place.tab);
   const pinned = isTabPinned(layout, tabId);
   // Every pin's place is taken: said on the row, where it is still of use.
   const full = pinRefusal(layout, place.tab);

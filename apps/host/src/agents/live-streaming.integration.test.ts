@@ -485,13 +485,20 @@ integration("live streaming across the deployment", () => {
 
     // An invalid ordinal triggers the real store's refusal without racing lease
     // recovery, which may requeue an expired Run before its next event arrives.
-    const commit = active.host.store.commitRunnerEvent.bind(active.host.store);
+    const { store } = active.host;
+    const commit = store.commitRunnerEvent.bind(store);
+    const commitReports = store.commitRunnerEvents.bind(store);
     let refusedOrdinal: number | undefined;
-    vi.spyOn(active.host.store, "commitRunnerEvent").mockImplementation((input) => {
-      if (input.event.runId !== refused) return commit(input);
+    const misplaced = (input: Parameters<typeof commit>[0]) => {
+      if (input.event.runId !== refused) return input;
       refusedOrdinal ??= input.event.ordinal;
-      return commit({ ...input, event: { ...input.event, ordinal: input.event.ordinal + 1 } });
-    });
+      return { ...input, event: { ...input.event, ordinal: input.event.ordinal + 1 } };
+    };
+    vi.spyOn(store, "commitRunnerEvent").mockImplementation((input) => commit(misplaced(input)));
+    // Its reports wait for the row beside those of the healthy Run.
+    vi.spyOn(store, "commitRunnerEvents").mockImplementation((inputs) =>
+      commitReports(inputs.map(misplaced)),
+    );
     await writeFile(releaseFile, "");
     await waitFor(async () => (await runStatus(refused)).status === "failed", 30_000, "refused");
     await waitFor(async () => (await runStatus(healthy)).status === "completed", 60_000, "healthy");

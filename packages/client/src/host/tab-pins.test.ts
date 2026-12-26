@@ -47,13 +47,11 @@ const layout = (pins: number, list: readonly string[] = ["a", "b"]): TabLayout =
 });
 
 describe("offering a pin", () => {
-  it("offers it for every kind of tab but a Guest one, on a Home that keeps pins", () => {
-    const keeps = { tabPinsAvailable: true };
-    expect(tabTakesPin(keeps, page("a"))).toBe(true);
-    expect(tabTakesPin(keeps, phone)).toBe(true);
-    expect(tabTakesPin(keeps, page("a", null))).toBe(false);
-    expect(tabTakesPin(keeps, undefined)).toBe(false);
-    expect(tabTakesPin({}, page("a"))).toBe(false);
+  it("offers it for every kind of tab but a Guest one", () => {
+    expect(tabTakesPin(page("a"))).toBe(true);
+    expect(tabTakesPin(phone)).toBe(true);
+    expect(tabTakesPin(page("a", null))).toBe(false);
+    expect(tabTakesPin(undefined)).toBe(false);
   });
 
   it("says why not before the Home is asked, in the Home's own words", () => {

@@ -73,6 +73,7 @@ import { siteOf } from "@opensteer/browser-runtime-core";
 import type { BrowserService, BrowserSignInTarget } from "./browser-service.js";
 import { storageSites } from "./site-storage-carry.js";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
+import { PendingConnections } from "../server/pending-connections.js";
 import {
   admitSignIn,
   admitWithin,
@@ -86,8 +87,6 @@ const operationTimeoutMs = 25_000;
 const helloTimeoutMs = 10_000;
 const heartbeatMs = 15_000;
 const maxPendingOperations = 8;
-const maxPendingSourceConnections = 8;
-const maxTotalPendingSourceConnections = 128;
 const pairingWindowMs = 60_000;
 const maxPairingAttemptsPerStep = 30;
 const drainPageSize = 64;
@@ -223,17 +222,16 @@ export class BrowserSourceService {
   readonly #now: () => number;
   readonly #connections = new Map<BrowserSourceId, SourceSocket>();
   readonly #sockets = new Set<WebSocket>();
-  readonly #pendingHandshakes = new Set<WebSocket>();
   /** Authenticated sources not yet ready; they replace a live connection only once ready. */
   readonly #authenticating = new Set<SourceSocket>();
-  readonly #pendingByAddress = new Map<string, number>();
+  readonly #pending = new PendingConnections();
   readonly #turns = new Map<string, Promise<unknown>>();
   /** Invocations whose `state.import` crossed the submit edge and lost their reply (rule 4). */
   readonly #uncertainInvocations = new Set<string>();
   readonly #pairingAttempts = new Map<string, number[]>();
   readonly #drains = new Map<UserId, Promise<void>>();
   readonly #calls = new Map<string, number[]>();
-  readonly #heartbeat: ReturnType<typeof setInterval>;
+  #heartbeat: ReturnType<typeof setInterval> | undefined;
   readonly #refusesSite: (site: string) => Promise<boolean>;
   #closed = false;
 
@@ -277,10 +275,6 @@ export class BrowserSourceService {
       currentRoute: options.currentRoute,
       appHostSuffix: options.appHostSuffix,
     });
-    this.#heartbeat = setInterval(() => {
-      void this.#pulse().catch(() => {});
-    }, heartbeatMs);
-    this.#heartbeat.unref?.();
   }
 
   /**
@@ -387,23 +381,12 @@ export class BrowserSourceService {
     }
     const wire = negotiateWire(stated.kind === "valid" ? stated.wire : null);
     const tolerant = wire.kind === "negotiated" && wire.wire >= tolerantWire;
-    const pending = this.#pendingByAddress.get(address) ?? 0;
-    if (
-      pending >= maxPendingSourceConnections ||
-      this.#pendingHandshakes.size >= maxTotalPendingSourceConnections
-    ) {
+    const clearPending = this.#pending.acquire(address);
+    if (!clearPending) {
       socket.close(1013, "Source connection capacity reached");
       return;
     }
     this.#sockets.add(socket);
-    this.#pendingHandshakes.add(socket);
-    this.#pendingByAddress.set(address, pending + 1);
-    const clearPending = () => {
-      if (!this.#pendingHandshakes.delete(socket)) return;
-      const count = (this.#pendingByAddress.get(address) ?? 1) - 1;
-      if (count === 0) this.#pendingByAddress.delete(address);
-      else this.#pendingByAddress.set(address, count);
-    };
     let peer: SourceSocket | null = null;
     let authenticating = false;
     let challengedSourceId: BrowserSourceId | null = null;
@@ -530,6 +513,7 @@ export class BrowserSourceService {
       clearPending();
       if (!peer) return;
       if (this.#connections.get(peer.sourceId) === peer) this.#connections.delete(peer.sourceId);
+      this.#beat();
       this.#log("browser_source.disconnected", {
         sourceId: peer.sourceId,
         code,
@@ -744,7 +728,8 @@ export class BrowserSourceService {
       await input.readmit?.();
     };
     try {
-      if (!(await this.#browser.hasProfile(input.ownerId, input.to)))
+      // Check placement before asking even the first site, not once per site.
+      if (!(await this.#browser.hasProfile(input.ownerId, input.to, true)))
         throw new OpensteerError({ code: "not_found", message: "Browser profile not found." });
       const admitSites = async (rawSites: readonly string[], throwMalformed: boolean) => {
         const seen = new Set<string>();
@@ -1174,9 +1159,9 @@ export class BrowserSourceService {
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
-    clearInterval(this.#heartbeat);
     for (const socket of this.#sockets) socket.close(1001, "Host stopping");
     this.#connections.clear();
+    this.#beat();
   }
 
   disconnectRouteAdmittedSources(): void {
@@ -2040,6 +2025,7 @@ export class BrowserSourceService {
         previous.socket.close(1008, "New connection");
       }
       this.#connections.set(source.id, peer);
+      this.#beat();
       peer.ready = true;
       socket.send(
         JSON.stringify({
@@ -2083,6 +2069,19 @@ export class BrowserSourceService {
         }
       });
     });
+  }
+
+  /** The heartbeat runs only while a source is connected. */
+  #beat(): void {
+    if (this.#connections.size === 0) {
+      clearInterval(this.#heartbeat);
+      this.#heartbeat = undefined;
+    } else if (!this.#heartbeat) {
+      this.#heartbeat = setInterval(() => {
+        void this.#pulse().catch(() => {});
+      }, heartbeatMs);
+      this.#heartbeat.unref();
+    }
   }
 
   async #pulse(): Promise<void> {

@@ -336,6 +336,7 @@ export class MockCompany {
       case "company.join":
         return { type: command.type, launchUrl: this.#join(command.server) };
       case "company.cancel":
+        if (command.onlyFailed && this.#joining?.state !== "failed") return { type: command.type };
         if (this.#timer) clearTimeout(this.#timer);
         this.#joining = null;
         this.#changed();

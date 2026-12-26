@@ -1,3 +1,4 @@
+import { useSecondClock } from "./second-clock.js";
 import { useMessageHistory } from "@opensteer/client/react";
 import { accessSteps, useAccessReceipt } from "@opensteer/client/react";
 import { AccessReceipt, AccessFailure } from "./access-receipt.js";
@@ -5,7 +6,6 @@ import { TranscriptRunContext } from "@opensteer/client/react";
 import type { HostClient } from "@opensteer/client/host";
 import {
   ActiveUsageLimitContext,
-  useRunLabel,
   useTranscriptMessage,
   useTranscriptText,
   useUsageLimitSteps,
@@ -24,7 +24,6 @@ import { useClientConnectionName, useMainComputerAway } from "@opensteer/client/
 import {
   assistantByline,
   incomingMessageAction,
-  isPlatformNote,
   conversationActivities,
   conversationTurn,
   formatClockTime,
@@ -41,6 +40,7 @@ import {
   silentRunLabel,
   incomingMessagePreview,
   messageAuthorName,
+  noteAuthor,
   messageFoldLines,
   pluginReceiptOutcome,
   thoughtTitle,
@@ -190,7 +190,8 @@ export const TranscriptGroupRow = memo(function TranscriptGroupRow(props: {
    * it across rows leaving the list's mounted window.
    */
   readonly open: boolean | null;
-  readonly onToggleOpen: (rowKey: string, open: boolean, kind?: "question") => void;
+  /** `inPlace`: what the reader opens grows below its first line, which stays where it is. */
+  readonly onToggleOpen: (rowKey: string, open: boolean, inPlace?: boolean) => void;
   readonly reveal?: string | null;
   readonly highlightRequestId: string | null;
   /** Opens one step's detail. */
@@ -248,7 +249,7 @@ export const TranscriptGroupRow = memo(function TranscriptGroupRow(props: {
         <AnsweredQuestionRow
           entry={group.entry}
           open={props.open === true}
-          onToggle={() => props.onToggleOpen(group.key, props.open === true, group.kind)}
+          onToggle={() => props.onToggleOpen(group.key, props.open === true, true)}
         />
       ) : props.voiceThread === true &&
         group.entry.messageKind !== "assistant" &&
@@ -261,7 +262,7 @@ export const TranscriptGroupRow = memo(function TranscriptGroupRow(props: {
           conversation={props.conversation === true}
           joinedRun={props.conversation !== true && group.joinedRun === true}
           onReply={props.onReply}
-          onToggle={() => props.onToggleOpen(group.key, props.open === true)}
+          onToggle={() => props.onToggleOpen(group.key, props.open === true, true)}
           open={props.open === true}
           message={group.entry}
           onOpenThread={props.onOpenThread}
@@ -354,13 +355,6 @@ function WorkStatus(props: {
   readonly open?: boolean;
 }): ReactNode {
   const { summary, turn } = props;
-  const scope = useContext(TaskScopeContext);
-  const label = useRunLabel(
-    scope?.hostClient,
-    scope?.threadId,
-    props.live === false ? undefined : turn.run?.runId,
-    summary.label,
-  );
   const line = useComputerLine(turn, props.live !== false);
   const working = props.live !== false && summary.working === true;
   const restarting = summary.state === "live" && isRunRestarting(turn.run);
@@ -372,7 +366,7 @@ function WorkStatus(props: {
     return <KeptComputerStopLine key={line.stop.sessionId} stop={line.stop} toggle={toggle} />;
   const words = (
     <StatusWords
-      label={restarting ? "Restarting" : label}
+      label={restarting ? "Restarting" : summary.label}
       live={working}
       // A clock that cannot tick says nothing true: out of the Host's reach the line is just "Working".
       since={working && !restarting ? summary.since : undefined}
@@ -419,13 +413,7 @@ function StatusWords(props: {
   const { label, since } = props;
   const ground = useContext(AgentGround);
   const ticking = props.live && since !== undefined;
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    if (!ticking) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1_000);
-    return () => clearInterval(timer);
-  }, [ticking]);
+  const now = useSecondClock(ticking);
   const start = since === undefined ? Number.NaN : Date.parse(since);
   const elapsed = Math.max(0, now - start);
   // The first second reads "0s", so the line holds its width as the clock starts.
@@ -466,11 +454,11 @@ export function replyActivityKeys(groups: readonly TranscriptGroup[]): ReadonlyM
 }
 
 /**
- * One turn of a conversation. Opensteer's reply is its message, and until
- * there is one something holds its place: Opensteer typing, or its work on the
- * reader's Mac with the Stop for it. Everything else the turn did is its
- * Activity, opened from the typing or the reply's menu, so the conversation
- * reads as what was said.
+ * One turn of a conversation. Opensteer's reply is its message, after what a
+ * chat said on the way, and until there is one something holds its place:
+ * Opensteer typing, or its work on the reader's Mac with the Stop for it.
+ * Everything else the turn did is its Activity, opened from the typing or the
+ * reply's menu, so the conversation reads as what was said.
  */
 function ConversationTurn(props: {
   readonly onOpenThread: (threadId: string) => void;
@@ -488,10 +476,12 @@ function ConversationTurn(props: {
   // The line the pane drew this row for: a quiet stretch has nothing else to show.
   const line = useComputerLine(turn, props.live);
   const composing = view.composing && line === null;
-  // A reply arrives only if its typing was on screen: one already there when
-  // the Thread opened, or that scrolling brought back, just stands there.
+  const said = view.reply ? [...view.answers, view.reply] : view.answers;
+  // Words arrive only if their typing was on screen: those already there when
+  // the Thread opened, or that scrolling brought back, just stand there.
   const typed = useRef(false);
   if (composing) typed.current = true;
+  const [stood] = useState(() => new Set(said.map(({ id }) => id)));
   if (
     turn.run?.compaction &&
     (turn.run.compaction.reason === "idle" || turn.run.compaction.reason === "before-send")
@@ -528,38 +518,33 @@ function ConversationTurn(props: {
       ) : null}
       {turn.source ? <TurnSource source={turn.source} onOpenThread={props.onOpenThread} /> : null}
       <ConversationAgents live={props.live} turn={turn} />
-      {view.answers.map((answer) => (
-        <ReplyBubble
-          arrived={false}
-          continued
-          key={answer.id}
-          message={answer}
-          onActivity={onActivity}
-          onReply={props.onReply}
-          showSurfaces={false}
-          turnKey={null}
-        />
-      ))}
-      {view.reply !== null ? (
-        <ReplyBubble
-          arrived={typed.current}
-          continued={props.continued}
-          key={view.reply.id}
-          turn={turn}
-          turnKey={props.turnKey}
-          message={view.reply}
-          onActivity={onActivity}
-          onReply={props.onReply}
-        />
-      ) : composing ? (
-        <Typing
-          // Until it has done anything on the way there is nothing to open.
-          onPress={activityKey === null ? undefined : props.onOpenReplyUnderWay}
-          still={!props.live}
-        />
-      ) : view.startHold !== null ? (
-        <WorkingIndicator indicator={{ kind: "status", label: view.startHold }} live={props.live} />
-      ) : null}
+      <View style={styles.replyColumn}>
+        {said.map((message, index) => (
+          <ReplyBubble
+            arrived={typed.current && !stood.has(message.id)}
+            continued={props.continued || composing || index < said.length - 1}
+            key={message.id}
+            message={message}
+            onActivity={onActivity}
+            onReply={props.onReply}
+            showSurfaces={message === view.reply}
+            turn={turn}
+            turnKey={message === view.reply ? props.turnKey : null}
+          />
+        ))}
+        {view.reply !== null ? null : composing ? (
+          <Typing
+            // Until it has done anything on the way there is nothing to open.
+            onPress={activityKey === null ? undefined : props.onOpenReplyUnderWay}
+            still={!props.live}
+          />
+        ) : view.startHold !== null ? (
+          <WorkingIndicator
+            indicator={{ kind: "status", label: view.startHold }}
+            live={props.live}
+          />
+        ) : null}
+      </View>
       {composing && isRunRestarting(turn.run) ? (
         <Animated.View accessibilityLiveRegion="polite" entering={appear}>
           <AppText role="caption" tone="muted">
@@ -1743,9 +1728,10 @@ export function Message(props: {
   }
 
   const author = message.author;
-  if (isPlatformNote(author)) {
+  const noted = noteAuthor(message, scope?.log === true);
+  if (noted) {
     return (
-      <RecoveryNote author={author} message={message} onToggle={props.onToggle} open={props.open} />
+      <MessageNote author={noted} message={message} onToggle={props.onToggle} open={props.open} />
     );
   }
   const mine = author.kind === "human" && author.userId === props.viewerUserId;
@@ -2046,6 +2032,9 @@ function AnsweredQuestionRow(props: {
   );
 }
 
+const sourceSymbol = (author: MessageEntry["author"]) =>
+  author.kind === "trigger" || author.kind === "watch" ? "bolt" : "bubble.left";
+
 /** Why Opensteer spoke unprompted: what woke the turn, above its reply. */
 function TurnSource(props: {
   readonly source: NonNullable<Turn["source"]>;
@@ -2056,11 +2045,7 @@ function TurnSource(props: {
   const threadId = task?.workerThread.id ?? (author.kind === "agent" ? author.threadId : null);
   const content = (
     <View style={styles.updateLineHead}>
-      <Symbol
-        name={author.kind === "trigger" || author.kind === "watch" ? "bolt" : "bubble.left"}
-        size={14}
-        tint={color.muted}
-      />
+      <Symbol name={sourceSymbol(author)} size={14} tint={color.muted} />
       <AppText role="caption" tone="muted" style={{ fontSize: 12 }}>
         {name} · {formatClockTime(createdAt)}
         {threadId ? " ›" : ""}
@@ -2077,9 +2062,9 @@ function TurnSource(props: {
   );
 }
 
-/** What Opensteer noted about the task: one line naming it, opening in place to what was said. */
-function RecoveryNote(props: {
-  readonly author: Extract<MessageEntry["author"], { readonly kind: "platform" }>;
+/** What has a `noteAuthor`: one line naming who it is from, opening in place to what was said. */
+function MessageNote(props: {
+  readonly author: Exclude<MessageEntry["author"], { readonly kind: "human" }>;
   readonly message: MessageEntry;
   /** Whether the reader opened it, which the pane keeps across scrolling. */
   readonly open: boolean;
@@ -2090,26 +2075,26 @@ function RecoveryNote(props: {
   const name = messageAuthorName(author);
   return (
     <View style={styles.updateLine}>
-      <View style={styles.updateLineHead}>
-        <Symbol name="bubble.left" size={13} tint={color.muted} />
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        onPress={props.onToggle}
+        style={({ pressed }) => [trace.row, styles.statusButton, pressed && trace.pressed]}
+      >
+        <Symbol name={sourceSymbol(author)} size={13} tint={color.muted} />
         <AppText numberOfLines={1} role="caption" style={styles.updateLineSource} tone="soft">
           {name}
         </AppText>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ expanded: open }}
-          onPress={props.onToggle}
-          style={styles.updateLineToggle}
-        >
+        {said === null ? null : (
           <AppText role="caption" tone="muted">
             {said}
           </AppText>
-          <AppText role="caption" style={trace.figures} tone="muted">
-            {formatClockTime(message.createdAt)}
-          </AppText>
-          <Symbol name={open ? "chevron.down" : "chevron.right"} size={11} tint={color.muted} />
-        </Pressable>
-      </View>
+        )}
+        <AppText role="caption" style={trace.figures} tone="muted">
+          {formatClockTime(message.createdAt)}
+        </AppText>
+        <Symbol name={open ? "chevron.down" : "chevron.right"} size={11} tint={color.muted} />
+      </Pressable>
       {message.delivery ? (
         <View accessibilityRole="alert" style={styles.failure}>
           <AppText role="secondaryMedium" tone="danger">
@@ -2535,7 +2520,8 @@ const styles = StyleSheet.create({
     paddingLeft: space[12],
   },
   updateBody: { alignSelf: "stretch" },
-  updateLine: { alignSelf: "stretch", gap: space[2] },
+  /** It leads into the work it began: the air inside its touch target is not added to the gap. */
+  updateLine: { alignSelf: "stretch", gap: space[2], marginBottom: -space[12] },
   updateLineBody: {
     borderLeftColor: color.lineStrong,
     borderLeftWidth: 1,
@@ -2545,13 +2531,6 @@ const styles = StyleSheet.create({
   },
   updateLineHead: { alignItems: "center", flexDirection: "row", gap: space[6] },
   updateLineSource: { flexShrink: 1 },
-  updateLineToggle: {
-    alignItems: "center",
-    flexDirection: "row",
-    flexShrink: 0,
-    gap: space[6],
-    minHeight: touchTarget,
-  },
   inputFrom: { alignItems: "center", flexDirection: "row", gap: space[6], minHeight: touchTarget },
   thoughtScroll: { paddingBottom: space[4], paddingTop: 2 },
   /** A task's turn: the air between a stretch of work and the prose around it. */
@@ -2577,6 +2556,7 @@ const styles = StyleSheet.create({
     maxWidth: "100%",
     paddingHorizontal: 0,
   },
+  /** A line of the trace that stands on its own and is pressed. */
   statusButton: { minHeight: touchTarget },
   /** A thought's own words, in the trace's quieter ink: the work, not the reply. */
   notice: {

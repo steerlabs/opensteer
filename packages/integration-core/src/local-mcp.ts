@@ -98,7 +98,7 @@ const localMcpLaunchShapes = {
       .optional(),
     headers: z.record(z.string().max(256), z.string().max(8_192)),
     type: z.literal("streamable-http"),
-    url: z.url().refine((value) => {
+    url: z.url({ abort: true }).refine((value) => {
       const url = new URL(value);
       return (
         (url.protocol === "http:" || url.protocol === "https:") && isLoopbackHostname(url.hostname)

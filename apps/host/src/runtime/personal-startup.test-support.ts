@@ -495,7 +495,19 @@ export async function startPersonalRuntime(input: {
       },
     );
   }
+  const codexHome = join(directory, "codex");
+  const removeDirectory = async () => {
+    if (process.env.CODEX_HOME === codexHome) delete process.env.CODEX_HOME;
+    await rm(directory, { recursive: true, force: true });
+  };
   try {
+    // Without `vertical` the Runner's account is the computer's own. Its Codex home is this
+    // fixture's, never the developer's, and the engine keeps its model list there, as Codex does:
+    // an inspection that finds no list waits three seconds for one.
+    if (!vertical && process.env.CODEX_HOME === undefined) {
+      await mkdir(codexHome);
+      process.env.CODEX_HOME = codexHome;
+    }
     await startHost();
     network =
       (vertical?.runnerWire ?? input.runnerWire)
@@ -715,7 +727,7 @@ export async function startPersonalRuntime(input: {
             await host?.close();
           } finally {
             await network?.close();
-            await rm(directory, { recursive: true, force: true });
+            await removeDirectory();
           }
         }
       },
@@ -730,7 +742,7 @@ export async function startPersonalRuntime(input: {
         await host?.close();
       } finally {
         await network?.close();
-        await rm(directory, { recursive: true, force: true });
+        await removeDirectory();
       }
     }
     throw error;

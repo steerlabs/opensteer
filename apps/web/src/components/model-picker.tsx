@@ -79,6 +79,8 @@ interface ModelPickerProps extends AccountFixes, ModelPickerActions {
   onClearContext?: (() => void) | undefined;
   hiddenModels?: readonly ModelPreferenceEntry[] | undefined;
   history: readonly ExecutionSelection[];
+  /** In a chat, whose name says who answers, the AI is its mark alone, unless it can't run. */
+  markOnly?: boolean;
   onSelect: (route: ExecutionRoute) => void;
   onAccount?: ((placement: ThreadPlacementOption) => void) | undefined;
   placements: readonly ThreadPlacementOption[];
@@ -101,6 +103,7 @@ export function ModelPicker({
   onClearContext,
   hiddenModels,
   history,
+  markOnly = false,
   onAuthenticate,
   onRefresh,
   onRevalidate,
@@ -149,6 +152,7 @@ export function ModelPicker({
       startingEnvironmentIds,
     });
   const unavailable = blocked !== null && route === null && !pending;
+  const mark = markOnly && !required && !unavailable;
   const missing = unavailable ? ((placement && accountNote(placement)) ?? "Unavailable") : null;
   const level =
     route && selection ? reasoningLevel(route.model, selection.modelSelection.options) : null;
@@ -182,17 +186,19 @@ export function ModelPicker({
         className={
           required
             ? "btn btn--primary btn--small exec-choose"
-            : `exec-pill${unavailable ? " is-unavailable" : pending ? " is-pending" : ""}`
+            : `exec-pill${mark ? " exec-pill--mark" : ""}${unavailable ? " is-unavailable" : pending ? " is-pending" : ""}`
         }
         onClick={() => setOpen(!open)}
       >
         {placement ? <EngineMark driverKind={placement.driverKind} /> : <Icon name="sparkles" />}
-        <span className="exec-pill__label" data-fold={composerFold.model} data-fold-floor={64}>
-          {label}
-        </span>
+        {mark ? null : (
+          <span className="exec-pill__label" data-fold={composerFold.model} data-fold-floor={64}>
+            {label}
+          </span>
+        )}
         {missing ? <span className="exec-summary">· {missing}</span> : null}
         {changedMode ? <span className="exec-summary">· {changedMode}</span> : null}
-        {summary ? (
+        {summary && !mark ? (
           <span className="exec-summary" data-fold={composerFold.reasoning}>
             <span className="exec-summary__words">{summary}</span>
             {level ? (

@@ -1,5 +1,5 @@
 import { createId, type HostInstanceId, type UserId } from "@opensteer/core";
-import { wholeCompanyOf, type DatabaseSchema } from "@opensteer/database";
+import { homeWorkWaiting, wholeCompanyOf, type DatabaseSchema } from "@opensteer/database";
 import { describeStore } from "@opensteer/database/test-support/store";
 import type { Kysely } from "kysely";
 import { afterEach, expect, vi } from "vitest";
@@ -270,6 +270,39 @@ describeStore("A Host that ends at every step", (it) => {
         },
       },
     );
+  });
+
+  it("wakes what waited when an answer in time is written down too late", async ({
+    storeFixture,
+  }) => {
+    const { database, createRunFixture } = storeFixture;
+    const { userId: owner } = await createRunFixture("company-late-write");
+    const company = await copiedCompanyServer();
+    const home = testHome({ database, owner });
+    try {
+      await company.rules(rules("auto"));
+      await company.secret(ann, "acme-ai", "sk-1");
+      await home.start();
+      await home.join(company);
+      const { workMayStart } = home.told;
+      home.clock.pass(24 * 60 * minute - minute);
+      let waits: string | undefined;
+      steps.around = async (what, run) => {
+        if (what === "write") {
+          home.clock.pass(2 * minute);
+          // Whoever has work due looks now, finds that it waits, and looks no more.
+          waits = (await homeWorkWaiting(database, new Date(home.clock.wall())))?.message;
+        }
+        return run();
+      };
+      await home.command("company.check");
+      await home.settled();
+      expect(waits).toMatch(/^Acme hasn't answered/u);
+      expect(home.told.workMayStart).toBe(workMayStart + 1);
+    } finally {
+      await home.service.close();
+      await company.close();
+    }
   });
 
   it("follows the folder also when the database refused to write it down", async ({

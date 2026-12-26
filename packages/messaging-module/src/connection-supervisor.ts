@@ -1,9 +1,11 @@
 import { setTimeout as delay } from "node:timers/promises";
 import {
   ChannelConnectionError,
+  NormalizedChannelEventSchema,
   type ChannelAdapter,
   type ChannelConnectionIssueKind,
   type IntegrationConnectionId,
+  type NormalizedChannelEvent,
 } from "@opensteer/channel-core";
 import {
   InspectChannelConnectionResponseSchema,
@@ -11,6 +13,7 @@ import {
   type HostChannelRequest,
   type RuntimeConnectionDescriptor,
 } from "@opensteer/channel-protocol";
+import { quotedName } from "@opensteer/protocol/command-review";
 import type { ChannelAdapterRegistry } from "./adapter-registry.js";
 import type { ChannelHostClient, MessagingStreamContext } from "./host-client.js";
 
@@ -119,15 +122,31 @@ export class ChannelConnectionSupervisor {
   }
 }
 
+/** Slack offers a message again within minutes, and iMessage within one. */
+const waitForRepeatMs = 10 * 60_000;
+const sentAt = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+  timeZoneName: "short",
+});
+
 class AdapterSession {
   readonly #adapter: ChannelAdapter;
   readonly #descriptor: RuntimeConnectionDescriptor;
   readonly #host: ChannelHostClient;
   #closed = false;
   #finished = false;
+  /** What to say once this session went on without a message: which was the last, where known. */
+  #leftOut: string | null = null;
+  #noteChanged = false;
   #ready = false;
   #run: Promise<void> | undefined;
+  #sayingNote = false;
   readonly #stop = new AbortController();
+  /** The messages the Home has not taken in, by event, each until it is offered again. */
+  readonly #waiting = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(options: {
     readonly adapter: ChannelAdapter;
@@ -154,12 +173,13 @@ class AdapterSession {
    * a sync it does not need still hears the truth about this connection.
    */
   async reportSteadyState(): Promise<void> {
-    if (this.#ready) await this.#report("connected", null, null);
+    if (this.#ready) await this.#report("connected", this.#note(), null);
   }
 
   async close(): Promise<void> {
     this.#closed = true;
     this.#stop.abort();
+    for (const eventId of this.#waiting.keys()) this.#stopWaiting(eventId);
     await this.#run;
   }
 
@@ -179,13 +199,14 @@ class AdapterSession {
           credentials: lease.secrets,
           expectedAccountExternalId: this.#descriptor.externalAccountId,
           initialCursor: this.#descriptor.initialCursor,
-          onEvent: (event) => this.#host.commitIngress(this.#descriptor.connectionId, event),
+          onEvent: (event) => this.#commit(event),
+          onPassedOver: (providerMessageId, why) => this.#passOver(providerMessageId, why),
           onReady: async () => {
             this.#ready = true;
             // A transport that proved itself owes nothing to the failures
             // before it, so the next disconnect starts from the short delay.
             attempt = 0;
-            await this.#report("connected", null, null);
+            await this.#report("connected", this.#note(), null);
           },
           signal: this.#stop.signal,
           transportKind: this.#descriptor.transportKind,
@@ -204,8 +225,7 @@ class AdapterSession {
           await this.#report("needs-attention", error.message, error.issue.kind);
           if (!error.retryable) return;
         } else {
-          const detail =
-            error instanceof Error ? error.message.slice(0, 500) : "Provider disconnected";
+          const detail = error instanceof Error ? error.message : "Provider disconnected";
           await this.#report("connecting", detail, "transport");
         }
       }
@@ -216,6 +236,86 @@ class AdapterSession {
     }
   }
 
+  /**
+   * Whether a message can be read is settled here, where it was read, by the rule the Home has
+   * too. So whatever the Home answers says nothing against the message: a Home of an earlier
+   * version may refuse one that it takes in once it is updated, and until then the message waits.
+   */
+  async #commit(event: NormalizedChannelEvent): Promise<void> {
+    const read = NormalizedChannelEventSchema.safeParse(event);
+    if (!read.success) return this.#passOver(event.providerMessageId, read.error.message);
+    try {
+      await this.#host.commitIngress(this.#descriptor.connectionId, event);
+    } catch (error) {
+      this.#wait(event);
+      throw error;
+    }
+    if (this.#stopWaiting(event.eventId)) void this.#sayNote();
+  }
+
+  /**
+   * The provider offers a message again that was not taken in, but not for ever. It is said each
+   * time: a Home that missed the last report takes no message in before it hears this one.
+   */
+  #wait(event: NormalizedChannelEvent): void {
+    const { eventId } = event;
+    this.#stopWaiting(eventId);
+    if (this.#closed) return;
+    const timer = setTimeout(() => {
+      this.#waiting.delete(eventId);
+      const from = quotedName(event.actor.displayName, 80);
+      this.#passOver(
+        event.providerMessageId,
+        "It was not taken in, and not offered again",
+        ` The last one was from ${from}, ${sentAt.format(new Date(event.occurredAt))}.`,
+      );
+    }, waitForRepeatMs);
+    timer.unref();
+    this.#waiting.set(eventId, timer);
+    void this.#sayNote();
+  }
+
+  #stopWaiting(eventId: string): boolean {
+    clearTimeout(this.#waiting.get(eventId));
+    return this.#waiting.delete(eventId);
+  }
+
+  /** A message left out holds up none after it, and the connection says so beside its status. */
+  #passOver(providerMessageId: string, why: string, which = ""): void {
+    process.stderr.write(
+      `${JSON.stringify({
+        connectionId: this.#descriptor.connectionId,
+        event: "channel-runtime.message-passed-over",
+        message: why.slice(0, 500),
+        providerMessageId,
+      })}\n`,
+    );
+    this.#leftOut = which;
+    void this.#sayNote();
+  }
+
+  /** What a working connection still has to say about its messages. */
+  #note(): string | null {
+    const { label } = this.#adapter.manifest;
+    if (this.#waiting.size > 0)
+      return `Opensteer could not take in a message from ${label} yet and will try again. If this stays, update Opensteer on your main computer.`;
+    return this.#leftOut === null
+      ? null
+      : `Opensteer could not take in every message from ${label}.${this.#leftOut} Look in ${label} for what is missing.`;
+  }
+
+  /** One report at a time, the last for all that changed meanwhile. No message waits for it. */
+  async #sayNote(): Promise<void> {
+    this.#noteChanged = true;
+    if (this.#sayingNote) return;
+    this.#sayingNote = true;
+    while (this.#noteChanged && this.#ready && !this.#closed) {
+      this.#noteChanged = false;
+      await this.#report("connected", this.#note(), null);
+    }
+    this.#sayingNote = false;
+  }
+
   async #report(
     status: "connecting" | "connected" | "needs-attention",
     detail: string | null,
@@ -224,7 +324,7 @@ class AdapterSession {
     await this.#host
       .reportConnectionHealth({
         connectionId: this.#descriptor.connectionId,
-        detail,
+        detail: detail?.trim().slice(0, 500) || null,
         reason,
         status,
       })

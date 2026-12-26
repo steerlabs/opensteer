@@ -280,6 +280,12 @@ export function upsertEntry(
   return entries.map((item, itemIndex) => (itemIndex === index ? entry : item));
 }
 
+export function requestReceiptDecision(status: string | undefined) {
+  if (status === "declined") return { declined: true } as const;
+  if (status === "cancelled" || status === "withdrawn") return { unanswered: true } as const;
+  return {};
+}
+
 /** The receipt a resolved Request leaves in its Thread, wherever it was resolved. */
 export function requestReceipt(
   request: Exclude<Request, { status: "pending" }>,
@@ -287,7 +293,7 @@ export function requestReceipt(
   const question = answeredQuestion(request);
   return {
     createdAt: request.resolvedAt,
-    ...(request.status === "declined" ? { declined: true } : {}),
+    ...requestReceiptDecision(request.status),
     id: `request:${request.id}`,
     kind: "request",
     outcome: requestOutcome(request),

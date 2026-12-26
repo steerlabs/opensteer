@@ -129,7 +129,7 @@ export class ThreadNaming {
       {
         userId: input.requestedBy,
         about: input,
-        wants: (settings) => backgroundModelWants(settings, "naming"),
+        wants: backgroundModelWants,
         original: { ...input, fromPastRun: true },
         canRun: backgroundTextSupport(runners),
       },

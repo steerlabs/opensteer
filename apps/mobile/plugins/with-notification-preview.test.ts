@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 const require = createRequire(new URL("../package.json", import.meta.url));
 const plugin = require("./plugins/with-notification-preview.cjs");
@@ -44,10 +45,12 @@ it("embeds one extension target with standalone native sources and signing setti
     require.resolve("xcode", { paths: [require.resolve("expo/config-plugins")] }),
   );
   const project = xcode.project(
-    new URL(
-      "../modules/iphone-apps/fixture/IphoneAppsFixture.xcodeproj/project.pbxproj",
-      import.meta.url,
-    ).pathname,
+    fileURLToPath(
+      new URL(
+        "../modules/iphone-apps/fixture/IphoneAppsFixture.xcodeproj/project.pbxproj",
+        import.meta.url,
+      ),
+    ),
   );
   const parser = require(
     require.resolve("xcode/lib/parser/pbxproj", {

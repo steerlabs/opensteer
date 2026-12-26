@@ -653,14 +653,14 @@ async function desktopApp(
     state: "ready",
     verification: "signed-loopback-discovery",
   });
-  const control = new NativePersonalRemoteHostControl({ fetch });
+  const control = new NativePersonalRemoteHostControl({
+    fetch,
+    runtime: { current: async () => authority },
+  });
   return {
     authority,
     control,
-    remote: new DesktopPersonalHostRemoteAdapter({
-      host: control,
-      runtime: { current: async () => authority },
-    }),
+    remote: new DesktopPersonalHostRemoteAdapter(control),
     window: createDesktopHostApi({
       origin,
       fetch: (input, init) => fetch(deploymentId, input, init ?? {}),
@@ -743,7 +743,9 @@ it(
     // Signed in, it is asked to be reached from elsewhere too. That waits, by the name of the gate.
     await account.link(rows);
     await app.start();
-    expect(await app.remote.status()).toMatchObject({ accountLink: { state: "active" } });
+    expect(await app.control.status(app.authority)).toMatchObject({
+      accountLink: { state: "active" },
+    });
     await expect(app.control.requestReach(app.authority, randomUUID())).rejects.toMatchObject({
       reason: companyGateReason,
     });
@@ -764,16 +766,22 @@ it(
 
     // Started anew it still says where it is reached, so they find the gate there. No other way in.
     await app.start();
-    const accessRoute = await app.remote.configureConnect(route);
+    const accessRoute = await app.remote.configureConnect(app.authority, route);
     await app.remote.publish({ accessRoute, authority: app.authority, state: "ready" });
     expect(heard).toEqual(["ready"]);
-    await expect(app.remote.configureConnect("https://other.example.test")).rejects.toThrow(
-      "This changes only as part of a change you asked for in Opensteer.",
-    );
-    expect(await app.remote.status()).toMatchObject({ mode: "connect", route: accessRoute });
+    await expect(
+      app.remote.configureConnect(app.authority, "https://other.example.test"),
+    ).rejects.toThrow("This changes only as part of a change you asked for in Opensteer.");
+    expect(await app.control.status(app.authority)).toMatchObject({
+      mode: "connect",
+      route: accessRoute,
+    });
     // Taking it away, which the person asked for before the gate closed, is finished behind it.
-    await asRemoteAccessStep(rows, "off", () => app.remote.disableConnect());
-    await app.remote.revokeConnectResource(ConnectOperationIdSchema.parse(`cop_${randomUUID()}`));
+    await asRemoteAccessStep(rows, "off", () => app.remote.disableConnect(app.authority));
+    await app.remote.revokeConnectResource(
+      app.authority,
+      ConnectOperationIdSchema.parse(`cop_${randomUUID()}`),
+    );
     await app.remote.publish({ accessRoute: null, authority: app.authority, state: "disabled" });
     expect(heard).toEqual(["ready", "DELETE", "disabled"]);
 

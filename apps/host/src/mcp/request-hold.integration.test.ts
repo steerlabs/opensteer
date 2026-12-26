@@ -6,8 +6,10 @@ import {
   liveRequest,
   type StoreFixture,
 } from "@opensteer/database/test-support/store";
+import { RealtimeHub } from "@opensteer/orchestration";
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import { expect, vi } from "vitest";
+import { sql } from "kysely";
+import { expect, onTestFinished, vi } from "vitest";
 import { ContinuationService } from "../agents/continuation-service.js";
 import type { RunCaller } from "./agent-caller.js";
 import { RequestHold } from "./request-hold.js";
@@ -41,6 +43,10 @@ async function setup(storeFixture: StoreFixture, suffix: string) {
   const controller = new AbortController();
   const stopped = Promise.withResolvers<void>();
   const read = Promise.withResolvers<void>();
+  let reads = 0;
+  // As the Home does: a commit's scopes wake whoever waits on them, and nothing else does.
+  const realtime = new RealtimeHub();
+  storeFixture.observePersonalCommits((head, scopes) => realtime.wake(head, scopes));
   const hold = new RequestHold({
     store: {
       ...store,
@@ -50,12 +56,14 @@ async function setup(storeFixture: StoreFixture, suffix: string) {
         personSteerCount: (id) => store.requests.personSteerCount(id),
         holdSnapshot: async (...args) => {
           const snapshot = await store.requests.holdSnapshot(...args);
+          reads++;
           read.resolve();
           return snapshot;
         },
       },
     },
     continuations,
+    realtime,
     onError: (error) => {
       throw error;
     },
@@ -80,7 +88,10 @@ async function setup(storeFixture: StoreFixture, suffix: string) {
       resolvedBy: fixture.userId,
       response: { kind: "external", value: { decision: "declined" } },
     });
-  const emit = async (type: "run.completed" | "run.interrupted" | "run.phase", data: object) => {
+  const emit = async (
+    type: "run.completed" | "run.interrupted" | "run.phase" | "message.injected",
+    data: object,
+  ) => {
     const run = await database
       .selectFrom("runs")
       .select("nextRunnerOrdinal")
@@ -141,6 +152,7 @@ async function setup(storeFixture: StoreFixture, suffix: string) {
     controller,
     stopped,
     read,
+    reads: () => reads,
     hold,
     input,
     answer,
@@ -320,6 +332,96 @@ describeStore("Held Request lifecycle", (it) => {
     }
   });
 
+  // Each kind of commit that can change what a held call reads, made while it waits. Nothing but
+  // that commit wakes the call, so a writer that told nobody would leave it waiting.
+  type Held = Awaited<ReturnType<typeof setup>>;
+  const say = (f: Held, policy: "queue" | "steer") =>
+    f.store.enqueueThreadInput({
+      content: [{ type: "text", text: "Do this instead" }],
+      idempotencyKey: `person-${policy}`,
+      policy,
+      requestedBy: f.userId,
+      source: { kind: "human" },
+      threadId: f.thread.id,
+    });
+  const pending = { record: { status: "pending" } };
+  const endings: readonly (readonly [string, (f: Held) => Promise<unknown>, object | string])[] = [
+    ["an answer", (f) => f.answer(), { record: { status: "declined" } }],
+    [
+      "a withdrawal",
+      (f) =>
+        f.store.requests.withdraw({
+          requestId: f.request.id,
+          threadId: f.thread.id,
+          withdrawnBy: f.userId,
+        }),
+      { record: { status: "withdrawn" } },
+    ],
+    ["a message that waits its turn", (f) => say(f, "queue"), "Run stopped"],
+    [
+      "a delivered steer",
+      async (f) => {
+        const { command, input } = await say(f, "steer");
+        await f.store.claimCommand(command!.id, "held-steer-dispatch");
+        await f.emit("message.injected", { messageId: input.messageId });
+      },
+      { record: { next: expect.stringContaining("A private steer released this call") } },
+    ],
+    ["a move to the background", (f) => f.emit("run.phase", { phase: "background" }), pending],
+    [
+      "the Run's completion",
+      (f) => f.emit("run.completed", { status: "completed" }),
+      "The Request's execution has ended",
+    ],
+    [
+      "the Run's interruption",
+      (f) => f.emit("run.interrupted", { status: "interrupted" }),
+      "The Request's execution has ended",
+    ],
+  ];
+  for (const [name, commit, ending] of endings)
+    it(`wakes a waiting call for ${name}`, async ({ storeFixture }) => {
+      const f = await setup(storeFixture, "wakes-held");
+      const call = f.hold.wait(f.input);
+      void call.catch(() => undefined);
+      try {
+        await deadline(f.read.promise, "Hold never read its Request");
+        await commit(f);
+        const ended = deadline(call, `Nothing told the held call about ${name}`);
+        if (typeof ending === "string") await expect(ended).rejects.toThrow(ending);
+        else expect(await ended).toMatchObject(ending);
+      } finally {
+        f.controller.abort();
+        await Promise.allSettled([call]);
+        await f.continuations.close();
+      }
+    });
+
+  it("reads nothing for another task's commits", async ({ storeFixture }) => {
+    const f = await setup(storeFixture, "held-quiet");
+    const other = await storeFixture.startRunFixture("held-other-task");
+    const call = f.hold.wait(f.input);
+    void call.catch(() => undefined);
+    try {
+      await deadline(f.read.promise, "Hold never read its Request");
+      const before = f.reads();
+      await f.store.enqueueThreadInput({
+        content: [{ type: "text", text: "Elsewhere" }],
+        idempotencyKey: "other-task",
+        policy: "queue",
+        requestedBy: other.userId,
+        source: { kind: "human" },
+        threadId: other.thread.id,
+      });
+      await f.hold.admit(f.input.caller);
+      expect(f.reads()).toBe(before);
+    } finally {
+      f.controller.abort();
+      await Promise.allSettled([call]);
+      await f.continuations.close();
+    }
+  });
+
   it("serializes inline delivery against finalization", async ({ storeFixture }) => {
     const f = await setup(storeFixture, "mark-finalize");
     try {
@@ -410,6 +512,108 @@ describeStore("Held Request lifecycle", (it) => {
       }
     });
   }
+
+  /**
+   * A call that has waited a while, so that only the event itself, and not a read already on its
+   * way, can end it. Its timers are the test's to move; the database answers for real.
+   */
+  async function parked(f: Awaited<ReturnType<typeof setup>>) {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    let settled = false;
+    const call = f.hold.wait(f.input);
+    void call.catch(() => undefined).then(() => (settled = true));
+    const quiet = async () => {
+      for (let spent = 0; spent < 3_000; spent += 250) {
+        await vi.advanceTimersByTimeAsync(250);
+        for (let turn = 0; turn < 3; turn++) await sql`select 1`.execute(f.database);
+      }
+      expect(settled, "the call ended with nothing to end it").toBe(false);
+    };
+    await quiet();
+    return {
+      call,
+      quiet,
+      /** What ended it must reach it within 3 s. */
+      async ends(message: string) {
+        await vi.waitFor(() => expect(settled, message).toBe(true), { timeout: 3_000 });
+        return call;
+      },
+    };
+  }
+
+  it("stops for a message the person queues while the call is parked", async ({ storeFixture }) => {
+    const f = await setup(storeFixture, "parked-queued");
+    const hold = await parked(f);
+    try {
+      await f.store.enqueueThreadInput({
+        content: [{ type: "text", text: "Do this next" }],
+        idempotencyKey: "queued-while-parked",
+        policy: "queue",
+        requestedBy: f.userId,
+        source: { kind: "human" },
+        threadId: f.thread.id,
+      });
+      await expect(hold.ends("The queued message never ended the hold")).rejects.toThrow(
+        "Run stopped",
+      );
+      expect((await f.store.requests.get(f.request.id))?.status).toBe("pending");
+    } finally {
+      f.controller.abort();
+      vi.useRealTimers();
+      await Promise.allSettled([hold.call]);
+      await f.continuations.close();
+    }
+  });
+
+  it("releases a parked call once a steer reached the engine, not while it is on its way", async ({
+    storeFixture,
+  }) => {
+    const f = await setup(storeFixture, "parked-steer");
+    const hold = await parked(f);
+    try {
+      const steered = await f.store.enqueueThreadInput({
+        content: [{ type: "text", text: "Use another route" }],
+        idempotencyKey: "steer-while-parked",
+        policy: "steer",
+        requestedBy: f.userId,
+        source: { kind: "human" },
+        threadId: f.thread.id,
+      });
+      await f.store.claimCommand(steered.command!.id, "steer-dispatch");
+      await hold.quiet();
+      await f.emit("message.injected", { messageId: steered.input.messageId });
+      expect(await hold.ends("The steer never released the call")).toMatchObject({
+        record: { status: "pending", next: expect.stringContaining("private steer") },
+      });
+      expect((await f.store.requests.get(f.request.id))?.status).toBe("pending");
+    } finally {
+      f.controller.abort();
+      vi.useRealTimers();
+      await Promise.allSettled([hold.call]);
+      await f.continuations.close();
+    }
+  });
+
+  it("hands a parked call back when its Run goes on in the background", async ({
+    storeFixture,
+  }) => {
+    const f = await setup(storeFixture, "parked-background");
+    const hold = await parked(f);
+    try {
+      await f.emit("run.phase", { phase: "background" });
+      expect(await hold.ends("The call stayed parked")).toMatchObject({
+        record: { status: "pending", next: expect.any(String) },
+      });
+    } finally {
+      f.controller.abort();
+      vi.useRealTimers();
+      await Promise.allSettled([hold.call]);
+      await f.continuations.close();
+    }
+  });
 
   it("reads as stopped when the person also stopped a Run its hold ended", async ({
     storeFixture,

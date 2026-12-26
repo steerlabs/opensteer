@@ -2,7 +2,6 @@ export { AcpCommandCatalog } from "./command.js";
 export * from "./adapter.js";
 export { AcpAgentDriver } from "./agents/driver.js";
 export { integrationFromExecutable } from "./agents/compatibility.js";
-export * from "./elicitation-form.js";
 export * from "./mcp-bridge.js";
 export * from "./protocol.js";
 export * from "./terminals.js";

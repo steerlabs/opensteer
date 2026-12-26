@@ -187,3 +187,31 @@ export async function cloneTestDatabase(
   }
   return Object.freeze({ url, drop });
 }
+
+/**
+ * Makes an owned database anew from its template, at the same URL. Nothing of an earlier test
+ * stays, not even what a session of it was still about to commit: that session is ended.
+ */
+export async function recreateTestDatabase(
+  authority: TestDatabaseAuthority,
+  url: string,
+): Promise<void> {
+  const run = testDatabaseRunSchema.parse(
+    JSON.parse(process.env.OPENSTEER_TEST_DATABASE_TEMPLATES ?? "null"),
+  );
+  const template = new URL(run[authority]);
+  const name = new URL(url).pathname.slice(1);
+  if (
+    new URL(url).host !== template.host ||
+    !name.startsWith(`opensteer_it_${run.run}_`) ||
+    name.endsWith("_template")
+  )
+    throw new Error("Only a test's own database can be made anew");
+  const administrator = databaseAdministrator(run[authority]);
+  try {
+    await dropOwnedDatabase(administrator, name);
+    await administrator.query(`create database "${name}" template "${template.pathname.slice(1)}"`);
+  } finally {
+    await administrator.end();
+  }
+}

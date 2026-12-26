@@ -16,6 +16,7 @@ import {
   RunAttemptIdSchema,
   RunIdSchema,
   RunRetryViewSchema,
+  RunStatusSchema,
   RunStartHoldReasonSchema,
   TaskOrderKeySchema,
   TaskGroupIdSchema,
@@ -235,6 +236,8 @@ export const PersonalShellTaskSchema = z.object({
   orderKey: TaskOrderKeySchema.optional().catch(undefined),
   /** Its person's group, or null in none. Absent from Homes without `task-groups-v1`. */
   groupId: TaskGroupIdSchema.nullable().optional().catch(undefined),
+  /** The person talks with it as with someone they text. Absent from Homes without `chat-tasks-v1`. */
+  chat: z.boolean().optional().catch(undefined),
   revision: PersonalRevisionSchema,
   status: ThreadStatusSchema,
   inputQueuePaused: z.boolean().optional(),
@@ -259,6 +262,13 @@ export const PersonalShellTaskSchema = z.object({
   harnessInstanceId: HarnessInstanceIdSchema,
   /** A Run waits to start and none is executing. */
   runQueued: z.boolean(),
+  /**
+   * The person waits for the Run under way: they wrote in it, or answered it. False while a task
+   * works on its own, or on what a reply left running. Absent from Homes without `chat-tasks-v1`.
+   */
+  personWaiting: z.boolean().optional().catch(undefined),
+  /** Newest non-maintenance Run after rewind. Older Homes omit it. */
+  latestRunStatus: RunStatusSchema.nullable().optional().catch(undefined),
   /** Why a queued Run is being held back from starting on its device. */
   runStartHoldReason: RunStartHoldReasonSchema.nullable().optional(),
   /** Active provider retry on the earliest executing Run, when retrying. */

@@ -77,6 +77,7 @@ export function sameChromePresentation(
     left.canGoForward === right.canGoForward &&
     left.pageColor === right.pageColor &&
     left.documentId === right.documentId &&
+    left.download === right.download &&
     left.dialog === right.dialog
   );
 }

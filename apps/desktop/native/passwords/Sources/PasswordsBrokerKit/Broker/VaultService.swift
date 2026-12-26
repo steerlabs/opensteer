@@ -129,6 +129,23 @@ public struct LoginSummary: Equatable, Sendable, Identifiable {
   }
 }
 
+/// An iPhone as the window lists it: whether its passcode is saved, never the passcode.
+public struct PhoneRow: Equatable, Sendable, Identifiable {
+  public enum Passcode: Equatable, Sendable { case missing, saved, refused }
+  public let id: String
+  public let name: String
+  public let passcode: Passcode
+  /// The saved entry, once there is one.
+  let itemID: String?
+
+  init(_ phone: Wire.Phone, saved: PhoneItem?) {
+    id = phone.id
+    name = Display.name(phone.name, unnamed: "iPhone", limit: 60)
+    passcode = saved.map { $0.refused ? .refused : .saved } ?? .missing
+    itemID = saved?.id
+  }
+}
+
 /// What an import would do, counted for the preview. No passwords.
 public struct ImportPreview: Equatable, Sendable {
   public let new: Int
@@ -251,6 +268,7 @@ public final class VaultService: @unchecked Sendable {
     return try await run {
       guard self.keys.isAvailable else { throw VaultServiceError.unsupported }
       guard !Vault.exists(at: self.root) else { throw VaultServiceError.alreadySetUp }
+      try self.removeOldLists()
       for name in ProtectedName.allCases { try self.protectedStore.delete(name) }
       let owner = try self.keys.create(in: self.protectedStore)
       try self.protectedStore.write(.ownerKeyPolicy, try OwnerKeyPolicy.record())
@@ -265,6 +283,7 @@ public final class VaultService: @unchecked Sendable {
   public func startFresh() async throws -> VaultCondition {
     try await run {
       guard case .needsReset = self.examineNow() else { throw VaultServiceError.notReady }
+      try self.removeOldLists()
       self.discardImportNow()
       self.vault = nil
       self.owner = nil
@@ -274,17 +293,61 @@ public final class VaultService: @unchecked Sendable {
     }
   }
 
-  /// Removes the vault folder (saved logins, cards, grants) and every protected
-  /// value unconditionally when this Mac is removed from Opensteer.
-  public func erase() async throws -> VaultCondition {
+  /// What an erase calls the vault by: its folder, whatever the vault in it is
+  /// worth. One set up later is another one.
+  public func name() async throws -> String {
+    try await run { try self.nameNow() }
+  }
+
+  static let noVault = "none"
+
+  private func nameNow() throws -> String {
+    guard AtomicFile.exists(root) else { return Self.noVault }
+    let folder = try FileManager.default.attributesOfItem(atPath: root.path)
+    guard let number = folder[.systemFileNumber] as? UInt64, let made = folder[.creationDate] as? Date
+    else { throw VaultServiceError.notReady }
+    return "\(number)-\(Int(made.timeIntervalSince1970 * 1_000))"
+  }
+
+  /// Removes the vault of that name (saved logins, cards, grants and lists) and
+  /// the protected values, when this Mac is removed from Opensteer. Another
+  /// vault is left alone (nil), so this can be asked for again whatever came of
+  /// it.
+  public func erase(named name: String) async throws -> VaultCondition? {
     try await run {
-      self.discardImportNow()
-      self.vault = nil
-      self.owner = nil
-      if AtomicFile.exists(self.root) { try FileManager.default.removeItem(at: self.root) }
+      if AtomicFile.exists(self.root) {
+        guard try self.nameNow() == name else { return nil }
+        self.discardImportNow()
+        self.vault = nil
+        self.owner = nil
+        try FileManager.default.removeItem(at: self.root)
+        guard !AtomicFile.exists(self.root) else { throw VaultServiceError.notReady }
+      }
       for name in ProtectedName.allCases { try self.protectedStore.delete(name) }
+      try self.removeOldLists()
       return self.examineNow()
     }
+  }
+
+  /// Earlier versions kept the lists beside the vault. They move in with the
+  /// vault they are from. No erase counts as done, and no
+  /// other vault is set up, before those that didn't are gone.
+  public func takeInLists() async {
+    try? await run {
+      guard AtomicFile.exists(self.root) else { return try self.removeOldLists() }
+      for name in BrokerPaths.lists {
+        try? FileManager.default.moveItem(
+          at: self.oldList(name), to: self.root.appendingPathComponent(name))
+      }
+    }
+  }
+
+  private func oldList(_ name: String) -> URL {
+    root.deletingLastPathComponent().appendingPathComponent(name)
+  }
+
+  private func removeOldLists() throws {
+    for name in BrokerPaths.lists { try AtomicFile.remove(oldList(name)) }
   }
 
   // MARK: Settings
@@ -624,6 +687,48 @@ public final class VaultService: @unchecked Sendable {
       let unlocked = try self.unlockNow()
       defer { unlocked.close() }
       return try unlocked.card(id: id)
+    }
+  }
+
+  // MARK: iPhone passcodes
+
+  /// The passcode saved for `phone`, for the desktop app to type on it. It
+  /// follows the switch that lets agents use what is saved here.
+  func passcode(for phone: String) async throws -> Wire.PhonePasscode {
+    try await run {
+      guard self.agentSignInsNow() else { return .kept(.passwordsOff) }
+      let unlocked = try self.unlockNow()
+      defer { unlocked.close() }
+      guard let saved = try unlocked.phones().first(where: { $0.draft.phone == phone }) else {
+        return .kept(.notSaved)
+      }
+      return saved.refused ? .kept(.refused) : .released(saved.draft.passcode, saved: saved.saved)
+    }
+  }
+
+  /// The iPhone refused the passcode that was `saved`; one saved since stays usable.
+  func passcodeRefused(for phone: String, saved: String) async throws {
+    try await run {
+      let unlocked = try self.unlockNow()
+      defer { unlocked.close() }
+      guard let item = try unlocked.phones().first(where: { $0.draft.phone == phone && $0.saved == saved })
+      else { return }
+      _ = try unlocked.commit(VaultChanges(refusePhone: item.id))
+    }
+  }
+
+  /// `phones`, and any other with a saved passcode, as the window lists them.
+  func phoneRows(_ phones: [Wire.Phone]) async throws -> [PhoneRow] {
+    try await run {
+      let unlocked = try self.unlockNow()
+      defer { unlocked.close() }
+      let saved = try unlocked.phones()
+      let driven = phones.map { phone in
+        PhoneRow(phone, saved: saved.first { $0.draft.phone == phone.id })
+      }
+      let others = saved.filter { item in !phones.contains { $0.id == item.draft.phone } }
+        .map { PhoneRow(Wire.Phone(id: $0.draft.phone, name: $0.draft.name), saved: $0) }
+      return (driven + others).sorted { ($0.name, $0.id) < ($1.name, $1.id) }
     }
   }
 

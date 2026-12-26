@@ -16,6 +16,7 @@ import type { FinishIntent } from "./personal-state-schema.js";
 import { recordFinishedRunnerStatement } from "./personal-runner-receipts.js";
 import { storableText } from "./storable-json.js";
 import { publishTranscriptRun } from "./execution-changes.js";
+import { runOwnWords } from "./run-reply.js";
 import { publishRunQueue, publishThreadSummary } from "./thread-status.js";
 
 type Tx = PersonalMutationTransaction;
@@ -196,7 +197,7 @@ export async function beginPersonalRunFinish(
         .where("runId", "=", run.id)
         .where("threadId", "=", run.threadId)
         .where("kind", "=", "assistant")
-        .where("addressedToUserId", "is", null)
+        .where(runOwnWords)
         .executeTakeFirst()))
   )
     throw new OpensteerError({
@@ -248,7 +249,7 @@ export async function advancePersonalRunFinish(
       children: Awaited<ReturnType<typeof readFinishChildren>>,
       intent: FinishIntent,
     ) => Promise<void>;
-    readonly finalize: (intent: FinishIntent) => Promise<void>;
+    readonly finalize: (intent: FinishIntent) => Promise<void | "more">;
   },
 ) {
   const run = await tx
@@ -280,7 +281,7 @@ export async function advancePersonalRunFinish(
     remaining.tools.length
   )
     throw new Error("The finishing Run still has unsettled children");
-  await actions.finalize(run.finishIntent);
+  if ((await actions.finalize(run.finishIntent)) === "more") return "more" as const;
   await recordFinishedRunnerStatement(tx, mutation, runId, run.finishIntent);
   mutation.react({
     type: "runFinished",

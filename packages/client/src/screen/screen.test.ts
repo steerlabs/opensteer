@@ -310,7 +310,7 @@ it("a pending request change alone never confirms navigation", async () => {
 });
 
 /** A Home's socket as the client uses it: what it said of its screen, and a way to ask it. */
-type Capability = "workspace-v1" | "screens-v1";
+type Capability = "screens-v1";
 async function attached(
   capabilities: Capability[] | ((options?: { revalidate: boolean }) => Promise<Capability[]>),
 ) {
@@ -395,7 +395,7 @@ async function attached(
 const observed = { status: "observed" as const };
 
 it("tells its Home of the window as it opens, is hidden, is suspended and closes, and answers in between", async () => {
-  const f = await attached(["workspace-v1", "screens-v1"]);
+  const f = await attached(["screens-v1"]);
   f.said();
   const answer = vi.fn(
     async (_: Pick<WorkspaceRequest, "target">, _signal: AbortSignal) => observed,
@@ -469,7 +469,7 @@ it("tells its Home of the window as it opens, is hidden, is suspended and closes
 });
 
 it("tells a Home from before screens of its calls alone, in the words that Home reads", async () => {
-  const f = await attached(["workspace-v1"]);
+  const f = await attached([]);
   f.client.bindScreen(async () => observed);
   f.see("background");
   f.see("foreground");
@@ -501,7 +501,7 @@ it("tells a Home from before screens of its calls alone, in the words that Home 
 });
 
 it("acts on what a Home from before screens asks every app, only in view and with no answer", async () => {
-  const f = await attached(["workspace-v1"]);
+  const f = await attached([]);
   const answer = vi.fn(
     async (_: Pick<WorkspaceRequest, "target">, _signal: AbortSignal) => observed,
   );
@@ -525,11 +525,11 @@ it("acts on what a Home from before screens asks every app, only in view and wit
 it("never tells a Home what it may no longer read, and tells it once it says it does", async () => {
   // A Home that does not know `screen` closes the socket on it, over and over. The app remembers
   // what the Home read last time, and is told what it reads now only when it asks again.
-  let now: Capability[] = ["workspace-v1", "screens-v1"];
+  let now: Capability[] = ["screens-v1"];
   const start = Promise.withResolvers<void>();
   let held: Promise<unknown> = start.promise;
   const f = await attached(async (options) => {
-    if (!options?.revalidate) return ["workspace-v1", "screens-v1"];
+    if (!options?.revalidate) return ["screens-v1"];
     await held;
     return now;
   });
@@ -550,18 +550,18 @@ it("never tells a Home what it may no longer read, and tells it once it says it 
   );
 
   // Rolled back to a version from before screens while the app was away.
-  now = ["workspace-v1"];
+  now = [];
   await f.reconnect();
   f.see("background");
   f.see("foreground");
-  await vi.waitFor(() => expect(f.client.workspaceAvailable).toBe(true));
+  await vi.waitFor(() => expect(f.client.getSnapshot().connection).toBe("connected"));
   expect(f.said()).toEqual([]);
 });
 
 it("registers with a Home that was updated since it was last known", async () => {
   // The app remembers a Home from before screens. This one reads them.
   const asked = vi.fn(async (options?: { revalidate: boolean }): Promise<Capability[]> =>
-    options?.revalidate ? ["workspace-v1", "screens-v1"] : ["workspace-v1"],
+    options?.revalidate ? ["screens-v1"] : [],
   );
   const f = await attached(asked);
   expect(asked.mock.calls.filter(([options]) => options?.revalidate)).toHaveLength(0);

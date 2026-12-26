@@ -288,6 +288,9 @@ async function main(): Promise<void> {
         "--outDir",
         webBuildDirectory,
         "--emptyOutDir",
+        // Nothing reads the maps on a person's computer, and every launch would check them.
+        "--sourcemap",
+        "false",
       ]),
     );
     if (!existsSync(path.join(webBuildDirectory, "browser-extension.zip"))) {
@@ -2116,7 +2119,7 @@ async function buildGo(options: {
       `-ldflags=${[
         "-s",
         "-w",
-        `-buildid=opensteer-native-fs-v1.7.0-${options.targetOs}-${options.targetArch}-production`,
+        `-buildid=opensteer-native-fs-v1.8.0-${options.targetOs}-${options.targetArch}-production`,
         ...(options.targetOs === "darwin" ? ["-B", "gobuildid"] : []),
         ...(options.linkerFlags ?? []),
       ].join(" ")}`,
@@ -2226,7 +2229,7 @@ async function capture(
       output += chunk;
     });
     child.once("error", rejectPromise);
-    child.once("exit", (code, signal) => {
+    child.once("close", (code, signal) => {
       if (code === 0) resolvePromise(output.trim());
       else rejectPromise(new Error(`${executable} failed (${signal ?? `exit ${code}`}).`));
     });

@@ -1,6 +1,9 @@
 import { redactNetworkCredentials } from "@opensteer/shared/safeMessage";
 import type { RunnerLogger } from "../host/host-connection.js";
 
+// A log that nobody can write, on a full disk say, must not end the Runner and its agents with it.
+for (const stream of [process.stdout, process.stderr]) stream.on("error", () => undefined);
+
 export class JsonRunnerLogger implements RunnerLogger {
   info(message: string, details: Readonly<Record<string, unknown>> = {}): void {
     process.stdout.write(formatLog("info", message, details));

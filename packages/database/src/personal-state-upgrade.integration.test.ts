@@ -1,4 +1,6 @@
 import { onePluginMigrationName } from "./one-plugin-migration.js";
+import { retainedChangeBytesMigrationName } from "./retained-change-bytes-migration.js";
+import { hostedBrowserLogoutNotifyMigrationName } from "./hosted-browser-migration.js";
 import { iphoneDeviceKindMigrationName } from "./iphone-device-kind-migration.js";
 import { deviceUseSwitchMigrationName } from "./device-use-switch-migration.js";
 import { removePersonalPairingCodesMigrationName } from "./remove-personal-pairing-codes-migration.js";
@@ -280,7 +282,12 @@ test.each(["empty", "personal", "personal-0035"] as const)(
         "0263_main_computer_stayed",
         "0264_history_indexes",
         "0265_account_origin",
-        "0266_company_connection",
+        "0266_chat_tasks",
+        "0267_memory_passes_end_contract",
+        retainedChangeBytesMigrationName,
+        hostedBrowserLogoutNotifyMigrationName,
+        "0270_retained_history_indexes",
+        "0271_company_connection",
       ]);
       const endings = await sql<{ name: string; definition: string }>`
         select conname as name, pg_get_constraintdef(oid) as definition

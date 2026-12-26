@@ -90,6 +90,7 @@ describe.skipIf(process.platform === "win32")("the desktop runtime's Runner bund
       scripts: [
         'set -eu\nprintf "PATH=%s\\n" "$PATH"\nopensteer --help 2>&1',
         'set -eu\n"$OPENSTEER_NODE" "$OPENSTEER_CLI" --help 2>&1',
+        'set -eu\n"$OPENSTEER_CLI" --help 2>&1',
       ],
       workspace,
     });
@@ -99,9 +100,13 @@ describe.skipIf(process.platform === "win32")("the desktop runtime's Runner bund
       scriptPath: path.join(cliDirectory, "opensteer-cli.mjs"),
     });
     expect((await readdir(cliDirectory)).sort()).toEqual(["opensteer", "opensteer-cli.mjs"]);
-    expect(await readFile(cli.scriptPath, "utf8")).toBe(
-      await readFile(path.join(repositoryRoot, "apps/runner/cli/opensteer-cli.mjs"), "utf8"),
+    // Its first line differs, so that the installed one runs with the Runner's own Node.
+    const source = await readFile(
+      path.join(repositoryRoot, "apps/runner/cli/opensteer-cli.mjs"),
+      "utf8",
     );
+    const code = source.slice(source.indexOf("\n") + 1);
+    expect((await readFile(cli.scriptPath, "utf8")).slice(-code.length)).toBe(code);
     for (const output of outputs) {
       expect(output).toMatchObject({ exitCode: 0, stderr: "" });
       expect(output.stdout).toContain("opensteer tool <name>");

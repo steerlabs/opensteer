@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { AgentConnectionStore, PluginHostingStore, PluginStore } from "@opensteer/database";
+import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
 import { RunnerRegistry } from "@opensteer/orchestration";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
@@ -102,7 +103,12 @@ async function publishingHome(owner: FixtureOwner) {
     {
       target,
       ...more
-    }: { pluginId?: string; pageSource?: PageSource; target?: { readonly id: string } } = {},
+    }: {
+      pluginId?: string;
+      expectedVersion?: number;
+      pageSource?: PageSource;
+      target?: { readonly id: string };
+    } = {},
   ) =>
     host.api["commands.dispatch"]({
       type: "plugins.publish",
@@ -281,6 +287,41 @@ it("publishes each of the seven part combinations onto a new plugin, one row and
   expect(await home.db.selectFrom("plugins").select("id").execute()).toEqual(before);
 }, 480_000);
 
+it.each(["pages", "sandbox"] as const)(
+  "keeps the version the person went back to while a %s publish made from the later one runs",
+  async (part) => {
+    const name = `Goes back during ${part}`;
+    const chosen: Parts = part === "pages" ? { pages: true } : { sandbox: "plain" };
+    const { pluginId } = await home.published(name, chosen);
+    await home.published(name, chosen, { pluginId });
+    const real = PluginStore.prototype.reserve;
+    const reserve = vi
+      .spyOn(PluginStore.prototype, "reserve")
+      .mockImplementationOnce(async function (this: PluginStore, input) {
+        const reserved = await real.call(this, input);
+        await commitPersonalMutation(home.db, (tx) =>
+          this.activateVersion(tx, {
+            pluginId,
+            ownerId: home.host.ownerId,
+            version: 1,
+            expectedVersion: 2,
+          }),
+        );
+        return reserved;
+      });
+    try {
+      expect(await home.publish(name, chosen, { pluginId, expectedVersion: 2 })).toMatchObject({
+        ok: false,
+        error: { message: expect.stringContaining("Version 1 is active now, not 2") },
+      });
+    } finally {
+      reserve.mockRestore();
+    }
+    expect(await home.rows(name)).toEqual([{ id: pluginId, activeVersion: 1 }]);
+  },
+  240_000,
+);
+
 it("publishes new parts onto an existing plugin: the same ID, its data and share kept, versions in order", async () => {
   const { host, db } = home;
   const kv = new PluginHostingStore(db);
@@ -290,7 +331,7 @@ it("publishes new parts onto an existing plugin: the same ID, its data and share
     name: string,
     pluginId: string,
     parts: Parts,
-    more: { pageSource?: PageSource } = {},
+    more: { pageSource?: PageSource; expectedVersion?: number } = {},
   ) => {
     const { result, most } = await mostRows(home, name, () =>
       home.published(name, parts, { pluginId, ...more }),
@@ -317,12 +358,31 @@ it("publishes new parts onto an existing plugin: the same ID, its data and share
       .execute();
   const shares = shared.ok ? await access() : [];
   expect(
-    (await next("Grows a sandbox", pages.pluginId, { sandbox: "plain", pages: true })).version,
+    (
+      await next(
+        "Grows a sandbox",
+        pages.pluginId,
+        { sandbox: "plain", pages: true },
+        { expectedVersion: 1 },
+      )
+    ).version,
   ).toBe(2);
   expect(await home.versions(pages.pluginId)).toEqual([
     { version: 1, sandbox: false, pages: true, server: null, pageSource: "pages" },
     { version: 2, sandbox: true, pages: true, server: null, pageSource: "pages" },
   ]);
+  // One made from the version before, by a task that did not see this one, replaces nothing.
+  expect(
+    await home.publish(
+      "Grows a sandbox",
+      { sandbox: "plain", pages: true },
+      { pluginId: pages.pluginId, expectedVersion: 1 },
+    ),
+  ).toMatchObject({
+    ok: false,
+    error: { message: expect.stringContaining("Version 2 is active now, not 1") },
+  });
+  expect(await home.versions(pages.pluginId)).toHaveLength(2);
   expect(await home.call(pages.pluginId, "count")).toMatchObject(counted(7));
   expect(await home.page(pages.pluginId)).toContain("Static page");
   expect(await kept(pages.pluginId)).toEqual({ from: "version 1" });
@@ -926,6 +986,27 @@ it("holds a yes to a sandbox and its connection to what the card compared, until
     { grant: more.grant, pluginVersion: 3, parentConnectionId: agent.id },
   ]);
 }, 480_000);
+
+it("takes a folder inside Agent home by its full path, and refuses one outside before anything happens", async () => {
+  const { host } = home;
+  const publish = (path: string) =>
+    host.api["commands.dispatch"]({
+      type: "plugins.publish",
+      name: "Full path",
+      idempotencyKey: randomUUID(),
+      parts: { pages: { path } },
+    });
+  expect(await publish(join(host.agentHome.path, "site"))).toMatchObject({ ok: true });
+  for (const path of ["/srv/site", `${host.agentHome.path}/site/../site`])
+    expect(await publish(path)).toMatchObject({ ok: false, error: { code: "bad_request" } });
+  for (const path of [".", host.agentHome.path])
+    expect(await publish(path)).toMatchObject({
+      ok: false,
+      error: { code: "bad_request", message: expect.stringContaining("Agent home itself") },
+    });
+  // A refused publish leaves no plugin behind.
+  expect(await home.rows("Full path")).toHaveLength(1);
+}, 240_000);
 
 it("gives a key to one command: a publish under the key of an install in flight is refused, and neither is answered as the other", async () => {
   const { host } = home;

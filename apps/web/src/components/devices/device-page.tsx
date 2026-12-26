@@ -37,8 +37,9 @@ import {
 } from "@opensteer/client/integrations";
 import { DeploymentIdSchema, DeviceIdSchema } from "@opensteer/core";
 import { act, failureWords } from "../use-action.js";
+import { useReturn } from "../use-return.js";
 import { useShell } from "../app-shell.js";
-import { AddPhoneDialog } from "../computers/add-phone-dialog.js";
+import { AndroidScreenSetup } from "../computers/android-screen-setup.js";
 import { DeviceArt } from "../computers/device-art.js";
 import { HerePin } from "../computers/here-pin.js";
 import { useHereId } from "../computers/here.js";
@@ -62,7 +63,9 @@ import { useIsHere } from "./device-permissions.js";
 import { useOpenPhoneScreen } from "./phone-screen-finish.js";
 
 export function DevicePage() {
-  const { deviceId } = useParams();
+  const { deviceId = null } = useParams();
+  const navigate = useNavigate();
+  const onGone = useReturn(deviceId, () => void navigate(devicesRoute));
   const { snapshot } = useShell();
   const deploymentName = useDeploymentName();
   const machine = snapshot.machines.find((candidate) => candidate.id === deviceId);
@@ -79,20 +82,28 @@ export function DevicePage() {
   }
   const enrollmentId = pendingEnrollmentId(machine);
   if (enrollmentId)
-    return <PendingDeviceDetail enrollmentId={enrollmentId} key={machine.id} machine={machine} />;
-  return <DeviceDetail key={machine.id} machine={machine} />;
+    return (
+      <PendingDeviceDetail
+        enrollmentId={enrollmentId}
+        key={machine.id}
+        machine={machine}
+        onGone={onGone}
+      />
+    );
+  return <DeviceDetail key={machine.id} machine={machine} onGone={onGone} />;
 }
 
 /** Nothing has redeemed its setup token yet, so only the token can be retired. */
 function PendingDeviceDetail({
   enrollmentId,
   machine,
+  onGone,
 }: {
   readonly enrollmentId: string;
   readonly machine: MachineSummary;
+  readonly onGone: () => void;
 }) {
   const { hostClient } = useShell();
-  const navigate = useNavigate();
   const [confirming, setConfirming] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -113,7 +124,7 @@ function PendingDeviceDetail({
         setError(`${machine.name} already joined. Remove it from Devices instead.`);
         return;
       }
-      void navigate(devicesRoute);
+      onGone();
     } catch (reason) {
       setConfirming(false);
       setError(failureWords(reason));
@@ -200,7 +211,7 @@ function PendingDeviceDetail({
 export function deviceRemovalCopy(input: {
   readonly machine: Pick<
     MachineSummary,
-    "id" | "name" | "status" | "selfRunnerId" | "capabilities"
+    "id" | "name" | "status" | "selfRunnerId" | "capabilities" | "device"
   >;
   readonly thisDevice: boolean;
   readonly profiles: Parameters<typeof deviceRemovalImpact>[1];
@@ -209,7 +220,11 @@ export function deviceRemovalCopy(input: {
   if (input.thisDevice)
     return {
       title: "Sign out and remove this computer?",
-      body: "Agents can no longer use this computer. Opensteer’s browser profiles and saved passwords here are deleted. Your files stay.",
+      body: `Agents can no longer use this computer. Opensteer’s browser profiles here are deleted${
+        input.machine.device?.platform === "macos"
+          ? ", and so are the passwords, cards and iPhone passcodes saved in it"
+          : ""
+      }. Your files stay.`,
       confirm: "Sign out and remove",
     };
   return {
@@ -225,7 +240,13 @@ export function deviceRemovalCopy(input: {
   };
 }
 
-function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
+function DeviceDetail({
+  machine,
+  onGone,
+}: {
+  readonly machine: MachineSummary;
+  readonly onGone: () => void;
+}) {
   const homeKind = useHomeKind();
   const { desktopBridge, desktopDeployment, hostClient, snapshot } = useShell();
   const navigate = useNavigate();
@@ -271,6 +292,7 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
   const [name, setName] = useState(machine.name);
   const [renaming, setRenaming] = useState(false);
   const [savingName, setSavingName] = useState(false);
+  const [nameError, setNameError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<
     | { readonly kind: "remove" }
@@ -450,9 +472,9 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
 
   async function saveName() {
     const next = name.trim();
-    if (!next || next === machine.name) return;
+    if (!next || next === machine.name || savingName) return;
     setSavingName(true);
-    setError(null);
+    setNameError(null);
     try {
       const result = await act(
         hostClient,
@@ -466,13 +488,13 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
           }),
       );
       if (result.type !== "machine.rename") {
-        setError("The rename didn’t finish.");
+        setNameError("The rename didn’t finish.");
         return;
       }
       await hostClient.refresh();
       setRenaming(false);
     } catch (reason) {
-      setError(failureWords(reason));
+      setNameError(failureWords(reason));
     } finally {
       setSavingName(false);
     }
@@ -497,8 +519,8 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
         { label: "remove this device", done: "removed", happened: "this device was removed" },
         () => removeOtherDevice(hostClient, machine.id),
       );
-      await hostClient.refresh();
-      void navigate(devicesRoute);
+      await hostClient.refresh().catch(() => undefined);
+      onGone();
     } catch (reason) {
       setError(failureWords(reason));
       setConfirming(null);
@@ -562,6 +584,9 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
                   onKeyDown={(event) => {
                     if (event.key === "Enter") void saveName();
                     if (event.key === "Escape") {
+                      // Only the name is given up, not Settings around it; nor a name being saved.
+                      event.stopPropagation();
+                      if (savingName) return;
                       setName(machine.name);
                       setRenaming(false);
                     }
@@ -594,7 +619,10 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
                 <button
                   aria-label={`Rename ${machine.name}`}
                   className="icon-btn computer-header__rename"
-                  onClick={() => setRenaming(true)}
+                  onClick={() => {
+                    setNameError(null);
+                    setRenaming(true);
+                  }}
                   type="button"
                 >
                   <Icon name="pencil" />
@@ -621,6 +649,7 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
             {temporaryDetail ? <p className="settings-footnote">{temporaryDetail}</p> : null}
           </div>
         </header>
+        {renaming ? <SettingsError message={nameError} /> : null}
 
         {onThisMac && machine.device?.platform === "macos" ? (
           <ThisMacAppsNote deviceId={DeviceIdSchema.parse(machine.id)} />
@@ -745,15 +774,14 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
                 <h2 className="settings-group__title" id="device-home-folder">
                   Agent home folder
                 </h2>
-                <Link className="card card__row device-uses__link" to="/settings/general">
+                <div className="card card__row">
                   <Icon name="folder" />
                   <span className="card__row-body">
                     <span className="card__row-title device-page__path">
                       {snapshot.personalSettings.agentHome.path}
                     </span>
                   </span>
-                  <Icon name="chevron-right" />
-                </Link>
+                </div>
               </section>
             ) : null}
             <p className="settings-footnote">{homeKeptWords(homeKind.kind)}</p>
@@ -835,7 +863,7 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
         />
       ) : null}
       {pluggingIn ? (
-        <AddPhoneDialog
+        <AndroidScreenSetup
           client={hostClient}
           deploymentName={deploymentName}
           desktopBridge={desktopBridge}

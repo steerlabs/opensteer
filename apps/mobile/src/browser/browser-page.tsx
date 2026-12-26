@@ -26,13 +26,13 @@ import {
   useTabStrip,
 } from "@opensteer/client/react";
 import {
-  workspaceBrowsers,
   passkeyNotice,
   passwordSaveResultMessage,
   browserSiteForTab,
   browserTabTitle,
   browserViewState,
   webSearchUrl,
+  type BrowserIdentityChoice,
   type BrowserCommand,
   type BrowserSessionSummary,
   type HostedBrowserState,
@@ -43,6 +43,8 @@ import { BrowserSurfaceIdSchema, type BrowserPageContentPart } from "@opensteer/
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
 import {
+  lazy,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -55,7 +57,7 @@ import {
   type Ref,
 } from "react";
 import { HeaderHeightContext } from "@react-navigation/elements";
-import { useIsFocused, useNavigation } from "@react-navigation/native";
+import { StackActions, useIsFocused, useNavigation } from "@react-navigation/native";
 import {
   AccessibilityInfo,
   Alert,
@@ -119,6 +121,8 @@ import { useConnectionInBar } from "../ui/shell-gate.js";
 import { usePageStatusBar, useStatusBarVeil } from "../ui/status-bar-veil.js";
 import { Symbol } from "../ui/symbol.js";
 import { topBarExtent, topRowRegion } from "../ui/top-band.js";
+import { useBrowserHere } from "./browser-here.js";
+import { PageProfileMenu } from "./page-profile.js";
 import { AddressCapsule } from "./address-bar.js";
 import { collapseGeometry, miniPillHeight } from "./bar-collapse.js";
 import { BrowserStream, submitBrowserCommand, useBrowserFeedState } from "./browser-stream.js";
@@ -150,14 +154,20 @@ import { useSidebarVisible } from "../sidebar/sidebar-context.js";
 import type { PagePresence } from "../ui/page-presence.js";
 import { Toolbar, ToolbarButton, ToolbarCapsule, ToolbarGroup, ToolbarMenu } from "./toolbar.js";
 import { systemBrowserLabel } from "./system-browser.js";
-import { failureWords, refusal } from "../ui/client-feedback.js";
+import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
+import { failureWords, useScreenAction } from "../ui/client-feedback.js";
 import { useStandsAtFoot } from "../tabs/pins.js";
-import { tabActionSpecs } from "../tabs/tab-actions.js";
+import { closeTabs, tabActionKey, tabActionSpecs } from "../tabs/tab-actions.js";
 import type { SentencePart } from "../ui/sentence-parts.js";
 import { PageDialog } from "./page-dialog.js";
 import type { PhoneBrowserManager, PhoneTabPresentation } from "../phone-browser/manager.js";
 import { pageRunsUnderBars } from "../phone-browser/page-place.js";
 import { sameChromePresentation, usePhoneTabSelector } from "../phone-browser/presentation.js";
+
+// Only a local page with a completed download needs the native Share button.
+const PhoneBrowserDownload = lazy(async () => ({
+  default: (await import("../../modules/phone-browser/index.js")).PhoneBrowserDownload,
+}));
 
 const identityPresentation = (
   presentation: PhoneTabPresentation | null,
@@ -166,8 +176,8 @@ const identityPresentation = (
 /** What a control on a page this phone draws was for, when its own browser refuses it. */
 const localCommandWords = { label: "reach this page" } as const;
 
-/** How long a fill that did not happen is said, over a page the person is still using. */
-const fillNoticeMs = 5000;
+type PageNotice = ActionLineValue | { title: string; detail: string | readonly SentencePart[] };
+const pageNoticeMs = 5000;
 /** What the page's bar adds while a Thread is beside it. */
 export interface PagePairChrome {
   /** Ask, and whose Thread is beside the page, as More's own sections. */
@@ -219,6 +229,7 @@ export interface PageDevice {
  * from either.
  */
 export function BrowserPage(props: {
+  readonly deploymentId: string;
   readonly nativeContent?: ReactNode;
   readonly hosted?: {
     menu: NativeMenuOption[];
@@ -247,8 +258,8 @@ export function BrowserPage(props: {
   readonly onWent: () => void;
   /** Opens search: on this page's address, or for a new tab. */
   readonly onSearch: (address: string | null) => void;
-  /** A new tab of this browser's profile, at this address, opened by the person. */
-  readonly onOpenTab: (url: string) => void;
+  /** A link stays in this browser unless the person explicitly chooses another. */
+  readonly onOpenTab: (url: string, identity?: BrowserIdentityChoice) => void;
   /** Another tab of this browser, swiped to from its address. */
   readonly onSwitchTab: (tabId: string) => void;
   /** The device the page runs on, where that is not this one. */
@@ -277,6 +288,7 @@ export function BrowserPage(props: {
   );
   const foreground = useAppForeground();
   const network = useHostSelector(hostClient, (snapshot) => snapshot.network);
+  const download = localPresentation?.download;
   const hostDialog = session?.dialog?.surfaceId === tabId ? session.dialog : null;
   // While this phone's own browser holds the page its word on a dialog is the only one: one it
   // has answered (or never had) is never brought back by an older word of the Host's.
@@ -405,7 +417,22 @@ export function BrowserPage(props: {
   const hasHistory = history !== null && history.entries.length > 1;
   const [showHistory, setShowHistory] = useState<HistoryDirection | null>(null);
   const shield = !foreground && local && (localPresentation?.isGuest ?? listed?.profile === null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [localProblem, setLocalProblem] = useState<string | null>(null);
+  const closing = useScreenAction(
+    hostClient,
+    tabActionKey("close", surfaceId),
+    tabActionSpecs.close,
+  );
+  const [notice, setNotice] = useState<PageNotice | null>(null);
+  const noticeId = useRef(0);
+  const editingNotice = useCallback((text: string) => {
+    setNotice({ key: `editing:${++noticeId.current}`, tone: "muted", text });
+  }, []);
+  useEffect(() => {
+    if (notice === null) return;
+    const timer = setTimeout(() => setNotice(null), pageNoticeMs);
+    return () => clearTimeout(timer);
+  }, [notice]);
   const proxy = useRef<NativeEditingProxyHandle>(null);
   const menuInteraction = useRef(0);
   useEffect(
@@ -535,25 +562,10 @@ export function BrowserPage(props: {
       return;
     }
     return editing.activate((message) => {
-      setProblem(message);
+      editingNotice(message);
       if (!editing.get().negotiated) setTyping(false);
     });
-  }, [editing, interactive, local, props.connected]);
-  const [fillNotice, setFillNotice] = useState<string | null>(null);
-  useEffect(() => {
-    if (fillNotice === null) return;
-    const timer = setTimeout(() => setFillNotice(null), fillNoticeMs);
-    return () => clearTimeout(timer);
-  }, [fillNotice]);
-  const [saveNotice, setSaveNotice] = useState<{
-    title: string;
-    detail: string | readonly SentencePart[];
-  } | null>(null);
-  useEffect(() => {
-    if (saveNotice === null) return;
-    const timer = setTimeout(() => setSaveNotice(null), fillNoticeMs);
-    return () => clearTimeout(timer);
-  }, [saveNotice]);
+  }, [editing, editingNotice, interactive, local, props.connected]);
   const passwordSave = editingState.passwordSave;
   useEffect(() => {
     const result = passwordSave?.result;
@@ -566,7 +578,7 @@ export function BrowserPage(props: {
     );
     const { offer } = passwordSave.offer;
     if (said)
-      setSaveNotice(
+      setNotice(
         said.ok && offer.kind === "save"
           ? {
               title: said.message,
@@ -585,14 +597,14 @@ export function BrowserPage(props: {
       createPageAutofill({
         editing,
         onChosen: () => {
-          setFillNotice(null);
+          setNotice(null);
           setPageFocused(true);
           setTyping(true);
         },
         onFilled: () => void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success),
         onUnfilled: (detail) => {
           void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-          setFillNotice(detail);
+          setNotice({ title: "Your login wasn’t filled", detail });
         },
       }),
     [editing],
@@ -781,13 +793,16 @@ export function BrowserPage(props: {
                     : null;
     if (run === null) return false;
     void run.catch((error: unknown) =>
-      setProblem(failureWords(error, localCommandWords) ?? "That didn’t reach the page."),
+      setLocalProblem(failureWords(error, localCommandWords) ?? "That didn’t reach the page."),
     );
     return true;
   };
   const send = (command: BrowserCommand, historyUrl?: string): boolean => {
     if (!ready) return false;
     if (command.type.startsWith("navigation.")) {
+      setNotice(null);
+      setLocalProblem(null);
+      closing.dismiss();
       setInputEpoch((value) => value + 1);
       editing.dismissMenu();
     }
@@ -887,26 +902,16 @@ export function BrowserPage(props: {
     const { typed, url } = goTo;
     if (!latestSend.current({ type: "navigation.go", url, ...(typed ? { typed } : {}) })) return;
     sent.current = goTo;
-    setProblem(null);
     onWent();
   }, [goTo, interactive, onWent, ready]);
   // Closing takes the tab off the list; an agent working in it keeps working.
   const closeTab = () => {
-    const closing = closeOnPhone(hostClient, surfaceId);
-    if (closing) {
-      void closing.catch(() => Alert.alert("Couldn’t finish closing the tab."));
+    const localClose = closeOnPhone(hostClient, surfaceId);
+    if (localClose) {
+      void localClose.catch(() => Alert.alert("Couldn’t finish closing the tab."));
       return;
     }
-    void workspaceBrowsers(hostClient)
-      .closeTabs([surfaceId])
-      .then((result) => {
-        const failed = result.failed.find((item) => item.tabId === surfaceId);
-        if (failed)
-          setProblem(
-            failureWords(refusal(failed.error.code, failed.error.message), tabActionSpecs.close),
-          );
-      })
-      .catch((error: unknown) => setProblem(failureWords(error, tabActionSpecs.close)));
+    void closing.run(() => closeTabs(hostClient, [surfaceId]));
   };
   const openTab = () => onSearch(null);
   // Only an explicit choice can take over the size from a second viewer or an agent.
@@ -935,7 +940,13 @@ export function BrowserPage(props: {
 
   const navigationProblem =
     navigationFailed && !failed ? "This page could not be loaded. Reload to try again." : null;
-  const pageProblem = problem ?? navigationProblem;
+  const closeNotice = closing.line ? (
+    <View style={styles.card}>
+      <ActionLine line={closing.line} onDismiss={closing.dismiss} />
+    </View>
+  ) : null;
+  const hasNotice =
+    navigationProblem || feed.inputError || passkey || notice || closeNotice || tabReturn.note;
   const site = pageSite(addressUrl);
   const title = tab ? browserTabTitle(tab) : "Page";
   const signInSite =
@@ -1061,7 +1072,7 @@ export function BrowserPage(props: {
             return;
           const bytes = new TextEncoder().encode(text);
           if (bytes.length > editingClipboardMaxBytes) {
-            setProblem("Clipboard too large.");
+            editingNotice("Clipboard too large.");
             return;
           }
           if (bytes.length)
@@ -1071,14 +1082,14 @@ export function BrowserPage(props: {
               contextId: context,
             });
         })
-        .catch(() => setProblem("Clipboard unavailable."));
+        .catch(() => editingNotice("Clipboard unavailable."));
     } else if (action === "copy-link" && pageMenu.linkUrl) {
       void clipboard
         .write([{ type: "text/plain", bytes: new TextEncoder().encode(pageMenu.linkUrl) }])
         .then((outcome) => {
-          if (outcome !== "written" && outcome !== "empty") setProblem(`Clipboard ${outcome}.`);
+          if (outcome !== "written" && outcome !== "empty") editingNotice(`Clipboard ${outcome}.`);
         })
-        .catch(() => setProblem("Clipboard unavailable."));
+        .catch(() => editingNotice("Clipboard unavailable."));
     } else if (action === "open-link" && pageMenu.linkUrl) {
       props.onOpenTab(pageMenu.linkUrl);
     }
@@ -1110,6 +1121,7 @@ export function BrowserPage(props: {
   // The page's leading edge is its own history's, at its first page too, as Safari's is: the
   // screen's swipe never takes the person out of the browser.
   const stack = useNavigation();
+  const browserHere = useBrowserHere(hostClient, props.deploymentId);
   useLayoutEffect(() => {
     if (Platform.OS !== "ios") return;
     stack.setOptions({ gestureEnabled: false });
@@ -1452,13 +1464,42 @@ export function BrowserPage(props: {
       ) : null}
     </ToolbarGroup>
   );
+  const more = <ToolbarMenu label="More" sections={menu} symbol="ellipsis" title={title} />;
   const addressCapsule = (
     <AddressCapsule
       place={place}
       acting={acting}
       loading={loading}
       localManager={localManager}
-      menu={<ToolbarMenu label="More" sections={menu} symbol="ellipsis" title={title} />}
+      menu={
+        listed ? (
+          <PageProfileMenu
+            here={browserHere}
+            onManage={() =>
+              stack.dispatch(
+                StackActions.push("BrowserProfiles", { deploymentId: props.deploymentId }),
+              )
+            }
+            hostClient={hostClient}
+            tab={listed}
+            url={
+              ready
+                ? hostedTab?.committedUrl ||
+                  hostedTab?.url ||
+                  localPresentation?.url ||
+                  committed?.url ||
+                  listed.url ||
+                  null
+                : null
+            }
+            onOpenTab={props.onOpenTab}
+            pageActions={barRoom.more ? [] : menu}
+          />
+        ) : (
+          more
+        )
+      }
+      more={listed && barRoom.more ? more : null}
       progress={viewer?.progress ?? null}
       reload={
         barRoom.reload ? (
@@ -1675,15 +1716,42 @@ export function BrowserPage(props: {
           {floatingHead}
           {footEdge(
             <>
-              {problem !== null ? (
+              {closeNotice}
+              {localProblem !== null ? (
                 <Animated.View entering={appear} exiting={exit} style={styles.localNotice}>
                   <Notice
-                    action={{ label: "OK", onPress: () => setProblem(null) }}
-                    detail={problem}
+                    action={{ label: "OK", onPress: () => setLocalProblem(null) }}
+                    detail={localProblem}
                     title="That didn’t reach the page"
                     tone="neutral"
                   />
                 </Animated.View>
+              ) : null}
+              {download && localManager ? (
+                <View style={styles.localNotice}>
+                  <View style={[styles.card, styles.row]}>
+                    <AppText role="secondary" style={styles.grow} numberOfLines={2}>
+                      {download.state === "complete" ? "Downloaded" : "Couldn’t download"}{" "}
+                      {download.name}
+                    </AppText>
+                    {download.state === "complete" ? (
+                      <Suspense fallback={null}>
+                        <PhoneBrowserDownload
+                          downloadId={download.downloadId}
+                          style={styles.iconButton}
+                        />
+                      </Suspense>
+                    ) : null}
+                    <Pressable
+                      accessibilityLabel="Dismiss download"
+                      accessibilityRole="button"
+                      onPress={() => localManager.dismissDownload(tabId, download.downloadId)}
+                      style={styles.iconButton}
+                    >
+                      <Symbol name="xmark" size={13} tint={color.muted} weight="semibold" />
+                    </Pressable>
+                  </View>
+                </View>
               ) : null}
               <PlaceVoiceDock />
             </>,
@@ -1827,33 +1895,37 @@ export function BrowserPage(props: {
                 </Animated.View>
               ) : null}
               {errorPage}
-              {(props.notices === null || props.notices === undefined) &&
-              pageProblem === null &&
-              !feed.inputError &&
-              !passkey &&
-              !fillNotice &&
-              !saveNotice &&
-              !tabReturn.note ? null : (
+              {(props.notices === null || props.notices === undefined) && !hasNotice ? null : (
                 <View pointerEvents="box-none" style={[styles.stageTopStack, { top: pageHead }]}>
                   {props.notices === null || props.notices === undefined ? null : (
                     <View pointerEvents="box-none" testID="page-notices">
                       {props.notices}
                     </View>
                   )}
-                  {pageProblem === null &&
-                  !feed.inputError &&
-                  !passkey &&
-                  !fillNotice &&
-                  !saveNotice &&
-                  !tabReturn.note ? null : (
+                  {!hasNotice ? null : (
                     <View pointerEvents="box-none" style={styles.top}>
                       {passkey ? (
                         <View style={styles.card}>
                           <AppText role="secondary">{passkeyNotice}</AppText>
                         </View>
                       ) : null}
-                      {pageProblem !== null ? (
-                        <Notice detail={pageProblem} title="Page unavailable" tone="neutral" />
+                      {closeNotice}
+                      {notice &&
+                        ("text" in notice ? (
+                          <View style={styles.card}>
+                            <ActionLine line={notice} onDismiss={() => setNotice(null)} />
+                          </View>
+                        ) : (
+                          <Animated.View entering={appear} exiting={exit}>
+                            <Notice detail={notice.detail} title={notice.title} tone="neutral" />
+                          </Animated.View>
+                        ))}
+                      {navigationProblem !== null ? (
+                        <Notice
+                          detail={navigationProblem}
+                          title="Page unavailable"
+                          tone="neutral"
+                        />
                       ) : feed.inputError ? (
                         // The page refused a touch or key, and says why; the next one clears it.
                         <Notice
@@ -1861,22 +1933,6 @@ export function BrowserPage(props: {
                           title="That didn’t reach the page"
                           tone="neutral"
                         />
-                      ) : fillNotice !== null ? (
-                        <Animated.View entering={appear} exiting={exit}>
-                          <Notice
-                            detail={fillNotice}
-                            title="Your login wasn’t filled"
-                            tone="neutral"
-                          />
-                        </Animated.View>
-                      ) : saveNotice !== null ? (
-                        <Animated.View entering={appear} exiting={exit}>
-                          <Notice
-                            detail={saveNotice.detail}
-                            title={saveNotice.title}
-                            tone="neutral"
-                          />
-                        </Animated.View>
                       ) : tabReturn.note !== null ? (
                         <Animated.View entering={appear} exiting={exit}>
                           <Notice

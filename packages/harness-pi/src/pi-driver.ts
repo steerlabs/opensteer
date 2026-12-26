@@ -4,7 +4,6 @@ import {
   contextMeasurement,
   slashInput,
   SubagentNodes,
-  workerEligibility,
   toolOutputWithImages,
   type HarnessLog,
   type ProviderProtocolLogger,
@@ -149,6 +148,7 @@ import {
 } from "./mcp.js";
 import {
   PiRpcClient,
+  piCommand,
   piProtocolLineBytes,
   piWriteBufferBytes,
   runPiCommand,
@@ -488,17 +488,6 @@ export class PiHarnessDriver implements HarnessDriver {
       ? await readPiCredential(context.providerState, row.authKey)
       : undefined;
     const { authKind } = piConnectionAuthKind(row, credential);
-    // A source can offer both kinds. A label inferred from the available
-    // methods alone is not evidence of which one an ambient sign-in uses.
-    const credentialKind =
-      credential?.type === "oauth" || auth.authType === "oauth"
-        ? "subscription"
-        : credential?.type === "api_key" ||
-            (auth.authType === "api_key" && row.credentials.includes("api-key"))
-          ? "api-key"
-          : row.credentials.includes("device-code")
-            ? undefined
-            : authKind;
     const grouped = attachLabSubProviders(models);
     return {
       connections: [
@@ -516,7 +505,6 @@ export class PiHarnessDriver implements HarnessDriver {
       commands,
       ...(grouped.subProviders.length > 0 ? { subProviders: grouped.subProviders } : {}),
       ...(isolated ? { setupMethods: piSetupMethods(row) } : {}),
-      workerEligibility: workerEligibility(credentialKind),
       status: "ready",
     };
   }
@@ -599,7 +587,7 @@ class PiHarnessAdapter implements HarnessAdapter {
           {
             executable: this.#dependencies.nodeExecutable,
             args: [
-              this.#dependencies.executable,
+              ...piCommand(this.#dependencies.executable),
               "--print",
               "--no-session",
               "--no-tools",
@@ -3836,7 +3824,6 @@ async function inspectPiCompatibleEndpoint(
     detail: `${host} is reachable and ready`,
     models,
     setupMethods: piSetupMethods(row),
-    workerEligibility: workerEligibility(apiKey === undefined ? "none" : "api-key"),
     status: "ready",
   };
 }
@@ -3901,9 +3888,12 @@ async function startPiDeviceCodeLogin(
       ? parsedConfig.data.enterpriseDomain
       : undefined;
   const login = (dependencies.spawnLoginProcess ?? spawnSupervised)({
-    args: enterpriseDomain
-      ? [scriptPath, entryUrl, row.provider, enterpriseDomain]
-      : [scriptPath, entryUrl, row.provider],
+    args: [
+      ...piCommand(scriptPath),
+      entryUrl,
+      row.provider,
+      ...(enterpriseDomain ? [enterpriseDomain] : []),
+    ],
     cwd: home,
     environment: await piProcessEnvironment(context.environment, context.providerState),
     executable: dependencies.nodeExecutable,

@@ -285,6 +285,7 @@ async function run(): Promise<void> {
   assert(runtime);
   const remoteHost = new NativePersonalRemoteHostControl({
     fetch: (id, url, init) => network.partitionFetch(id, url, init),
+    runtime: supervisor,
   });
   const remoteStatus = await remoteHost.configure(runtime, {
     mode: "private",
@@ -314,13 +315,12 @@ async function run(): Promise<void> {
     throw new Error("Quit must not request remote access");
   };
   const store = {
-    clear: unexpectedRemoteWork,
     load: unexpectedRemoteWork,
-    save: unexpectedRemoteWork,
+    replace: unexpectedRemoteWork,
   };
   const projection = { publish: unexpectedRemoteWork };
   const teardown = new PersonalHostConnectTeardownCoordinator({
-    deploymentId: manifest.deploymentId,
+    home: runtime,
     projection,
     revocation: { revokeConnectResource: unexpectedRemoteWork },
     runtime: supervisor,
@@ -329,7 +329,7 @@ async function run(): Promise<void> {
   });
   const connect = new PersonalHostConnectOrchestrator({
     controlPlane: { provision: unexpectedRemoteWork, rotate: unexpectedRemoteWork },
-    deploymentId: manifest.deploymentId,
+    home: runtime,
     projection,
     routes: { configureConnect: unexpectedRemoteWork, disableConnect: unexpectedRemoteWork },
     runtime: supervisor,

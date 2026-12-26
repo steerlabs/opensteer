@@ -11,11 +11,7 @@ import {
   type PersonalRemoteAccountLink,
 } from "@opensteer/protocol";
 import { z } from "zod";
-import {
-  desktopPersonalAccountLinkSecretsPath,
-  prepareDesktopDeploymentDirectories,
-  preparePrivateDesktopDeploymentDirectories,
-} from "../app/application-paths.js";
+import { desktopPersonalAccountLinkSecretsPath } from "../app/application-paths.js";
 import {
   assertSamePersonalHostAuthority,
   PersonalHostRuntimeRecordSchema,
@@ -150,15 +146,6 @@ export class DesktopPersonalAccountLinkStore {
       throw new Error("A Personal Account link cannot be stored under another Deployment.");
     }
     return this.#serialize(id, async () => {
-      if (this.#privateFiles) {
-        await preparePrivateDesktopDeploymentDirectories(
-          this.#privateFiles,
-          this.#dataDirectory,
-          id,
-        );
-      } else {
-        prepareDesktopDeploymentDirectories(this.#dataDirectory, id);
-      }
       await this.#file(id).write(state);
       return state;
     });

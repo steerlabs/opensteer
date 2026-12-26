@@ -429,7 +429,7 @@ export class CommandRequestStore {
    * attempt (nothing ran): the Request closes, as an ask that ended before it was answered.
    */
   async closeRefusedApproval(requestId: RequestId): Promise<void> {
-    await commitPersonalMutation(this.#database, async (transaction) => {
+    await commitPersonalMutation(this.#database, async (transaction, mutation) => {
       const origin = await transaction
         .selectFrom("requests")
         .select("originatingThreadId")
@@ -474,6 +474,8 @@ export class CommandRequestStore {
         .where("id", "=", requestId)
         .returningAll()
         .executeTakeFirstOrThrow();
+      // The approval already removed the attention row, so whoever waits is told here (see `settle`).
+      mutation.pendingRequestsChanged();
       const request = requestFromRow(closed);
       if (!request.originatingConnectionId) await enqueueContinuation(transaction, request, now);
       await refreshRequestState(transaction, requestId);

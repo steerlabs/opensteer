@@ -25,8 +25,7 @@ export function useModelAccess(client: HostClient | null) {
         if (!entries.some((e) => e.providerId === providerId && e.modelId === modelId))
           options.set(label({ providerId, modelId }), { providerId, modelId });
       }
-  if (!client?.modelAccessAvailable?.() || (!options.size && !entries.length && !allowed))
-    return null;
+  if (!client || (!options.size && !entries.length && !allowed)) return null;
   const save = async (next: AllowedModels | null) => {
     if (saving) return;
     setSaving(true);

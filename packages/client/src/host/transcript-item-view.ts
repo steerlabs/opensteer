@@ -3,7 +3,7 @@ import { readRunStopCause, type MessageAuthor } from "@opensteer/core";
 import type { NodeDetailEntry } from "./node-detail.js";
 import type { MessageEntry, TranscriptEntry, RunEntryStatus } from "./client.js";
 import { executionNodeEntry } from "./subagent-model.js";
-import { hydrateTranscriptMessage } from "./transcript.js";
+import { hydrateTranscriptMessage, requestReceiptDecision } from "./transcript.js";
 import { transcriptMessageKind } from "./thread-transcript-store.js";
 
 export function transcriptCard(
@@ -89,7 +89,7 @@ export function transcriptCard(
         : {
             ...base,
             kind: "request",
-            ...(view.status === "declined" ? { declined: true } : {}),
+            ...requestReceiptDecision(view.status),
             requestId: item.requestId,
             requestKind: item.requestKind ?? null,
             title: view.title ?? "Request",
@@ -116,6 +116,7 @@ export function transcriptCard(
         ...(item.returnForAssignmentId
           ? { returnForAssignmentId: item.returnForAssignmentId }
           : {}),
+        ...(item.personWaited === undefined ? {} : { personWaiting: item.personWaited }),
         ...(item.endedAt ? { endedAt: item.endedAt } : {}),
         ...(interruptedCause ? { interruptedCause } : {}),
         ...(item.stopConfirmedAt ? { stopConfirmedAt: item.stopConfirmedAt } : {}),

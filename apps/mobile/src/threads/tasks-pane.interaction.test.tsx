@@ -2,7 +2,7 @@
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
-import { taskList, phoneSentence, type SentencePart } from "@opensteer/client/host";
+import { mainDoneTasks, taskList, phoneSentence, type SentencePart } from "@opensteer/client/host";
 import { MockHostClient, mockConnectedAgents } from "@opensteer/client/mock";
 
 vi.mock("react-native-reanimated", async () => ({
@@ -219,6 +219,48 @@ it("keeps direct tasks out of Tasks, keeps them searchable, and names a person's
     expect(node.textContent).toContain("Find flights to Lisbon");
   } finally {
     await act(async () => root.unmount());
+    client.dispose();
+  }
+});
+
+it("finds a finished task that only the Done list holds", async () => {
+  const client = new MockHostClient({ latencyMs: 0 });
+  await client.load();
+  await client.loadDoneTasks();
+  const base = client.getSnapshot();
+  const held = base.tasks!.entries[0]!;
+  const threadId = "thr_00000000-0000-4000-8000-000000009997";
+  const title = "Compare ferry times";
+  const thread = {
+    ...held.thread,
+    id: threadId,
+    title,
+    status: "idle" as const,
+    doneAt: "2026-10-01T00:00:00Z",
+  };
+  const done = base.doneTasks[mainDoneTasks]!;
+  vi.spyOn(client, "getSnapshot").mockReturnValue({
+    ...base,
+    doneTasks: { ...base.doneTasks, [mainDoneTasks]: { ...done, entries: [{ ...held, thread }] } },
+  });
+  const search = vi.fn(async () => ({
+    ok: true,
+    data: { matches: [{ byTitle: true, excerpt: "", messageId: "m1", threadId, title }] },
+  }));
+  Object.assign(client, { rpc: { "tasks.search": search } });
+  const node = document.createElement("div");
+  const root = createRoot(node);
+  try {
+    await act(async () =>
+      root.render(
+        <TasksPane deploymentId="test" hostClient={client} query="ferry" onOpenTask={() => {}} />,
+      ),
+    );
+    await vi.waitFor(() => expect(search).toHaveBeenCalled());
+    await act(async () => undefined);
+    expect(node.textContent).toContain(title);
+  } finally {
+    act(() => root.unmount());
     client.dispose();
   }
 });

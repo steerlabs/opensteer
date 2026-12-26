@@ -44,10 +44,12 @@ afterEach(async () => {
 
 const install = async (files: Record<string, string>) => {
   await mkdir(directory, { recursive: true, mode: 0o755 });
-  for (const [path, text] of Object.entries(files)) {
-    await mkdir(dirname(join(directory, path)), { recursive: true, mode: 0o755 });
-    await writeFile(join(directory, path), text, { mode: 0o644 });
-  }
+  await Promise.all(
+    Object.entries(files).map(async ([path, text]) => {
+      await mkdir(dirname(join(directory, path)), { recursive: true, mode: 0o755 });
+      await writeFile(join(directory, path), text, { mode: 0o644 });
+    }),
+  );
 };
 const reader = () => new SystemFolder(systemFolderAt(directory));
 const unusable = (problem: keyof typeof systemFolderProblem) => ({
@@ -67,7 +69,7 @@ describe.skipIf(process.platform === "win32")("the System folder", () => {
 
   it("takes one with nothing in it for none", async () => {
     await install({ ".DS_Store": "" });
-    await mkdir(join(directory, "secrets"));
+    await mkdir(join(directory, "secrets"), { mode: 0o755 });
     const folder = reader();
     const nothing = await folder.read();
     expect(nothing).toEqual({ kind: "none" });
@@ -227,13 +229,12 @@ describe.skipIf(process.platform === "win32")("the System folder", () => {
     expect(await reader().read()).toEqual(unusable("text"));
     await writeFile(join(directory, "AGENTS.md"), Buffer.alloc(16 * 1024 * 1024 + 1, 0x61));
     expect(await reader().read()).toEqual(unusable("large"));
-    await writeFile(join(directory, "AGENTS.md"), "ok");
-    await mkdir(join(directory, "plugins/crm"), { recursive: true });
-    await Promise.all(
-      Array.from({ length: 1_000 }, (_, index) =>
-        writeFile(join(directory, `plugins/crm/${index}.ts`), "x"),
+    await install({
+      "AGENTS.md": "ok",
+      ...Object.fromEntries(
+        Array.from({ length: 1_000 }, (_, index) => [`plugins/crm/${index}.ts`, "x"]),
       ),
-    );
+    });
     expect(await reader().read()).toEqual(unusable("large"));
   });
 

@@ -65,7 +65,9 @@ import {
 } from "./deployment-catalog.js";
 import {
   ClientOperationError,
+  classifyClientFailure,
   clientTimeoutError,
+  hostUnanswered,
   transientHttpStatus,
   unrefTimer,
 } from "./operation-error.js";
@@ -122,6 +124,8 @@ interface DirectoryVerificationFailure {
 export interface AccountDeploymentDirectoryUnavailable extends DirectoryVerificationFailure {
   /** The directory's name for the place, since it never entered the local catalog. */
   readonly name: string;
+  /** The computer it runs on (`Opensteer.computer`). */
+  readonly computer: string | null;
   /** What it runs on, so one that doesn't answer is said the right way: a Cloud Computer never sleeps. */
   readonly kind: Opensteer["kind"];
   /** True when the Account says the person signed out on this main computer. */
@@ -132,6 +136,8 @@ export interface AccountDeploymentDirectoryUnavailable extends DirectoryVerifica
 export interface AccountOpensteer {
   readonly deploymentId: DeploymentId;
   readonly name: string;
+  /** The computer it runs on (`Opensteer.computer`). */
+  readonly computer: string | null;
   readonly kind: Opensteer["kind"];
   /** Why it can't be opened right now; null when it can. */
   readonly cantOpen: CantOpenReason | null;
@@ -406,6 +412,7 @@ export class AccountDeploymentDirectoryService {
     const unavailable: AccountDeploymentDirectoryUnavailable[] = [];
     const connections: ReturnType<typeof deploymentConnectionFromVerifiedEndpoints>[] = [];
     const probes = new Map<string, OpensteerProbe>();
+    const unanswered = new Set<DeploymentId>();
     // A record whose signed identity doesn't hold up can never be opened, so no destination.
     const untrusted = new Set<string>();
     for (let offset = 0; offset < deployments.length; offset += verificationConcurrency) {
@@ -420,6 +427,7 @@ export class AccountDeploymentDirectoryService {
             credential.signal.throwIfAborted();
             await this.#personalProjection?.(deployment, source, credential.signal);
           }
+          if (result.unanswered) unanswered.add(result.deploymentId);
           connections.push(result.connection);
           syncedDeploymentIds.push(result.deploymentId);
           if (result.probe) probes.set(result.deploymentId, result.probe);
@@ -435,6 +443,7 @@ export class AccountDeploymentDirectoryService {
           unavailable.push({
             ...result,
             name: deployment.name,
+            computer: deployment.mainComputer?.name ?? null,
             kind: opensteerKind(deployment, cloudComputers),
             ...(deployment.mainComputer?.signedOut ? { signedOut: true } : {}),
           });
@@ -445,6 +454,7 @@ export class AccountDeploymentDirectoryService {
     await this.#catalog.reconcileAccountDeployments({
       connections,
       directoryDeployments: deployments,
+      ...(unanswered.size ? { unanswered } : {}),
       source,
     });
     return {
@@ -682,6 +692,7 @@ export class AccountDeploymentDirectoryService {
         readonly deploymentId: DeploymentId;
         /** What trying it said; absent when it wasn't tried (no route, or signed out there). */
         readonly probe?: OpensteerProbe;
+        readonly unanswered?: boolean;
       }
     | DirectoryVerificationFailure
   > {
@@ -800,6 +811,7 @@ export class AccountDeploymentDirectoryService {
               }),
               deploymentId,
               probe: "silent",
+              unanswered: hostUnanswered(classifyClientFailure(error)),
             };
           }
           throw error;
@@ -900,6 +912,20 @@ function accountDestination(
   }
 }
 
+/** The computer one of the account's Opensteers runs on, as its list says; null until it does. */
+export function destinationComputer(
+  destination: AccountDestination | undefined,
+  deploymentId: string,
+): string | null {
+  const listed =
+    destination?.kind === "choose"
+      ? destination.opensteers
+      : destination?.kind === "open" || destination?.kind === "cant-open"
+        ? [destination.opensteer]
+        : [];
+  return listed.find((one) => one.deploymentId === deploymentId)?.computer ?? null;
+}
+
 /** What a stopped Cloud Computer's own page says of it, the website's words; else null. */
 function stoppedReason(computer: CloudComputerView | undefined): string | null {
   if (computer?.status !== "suspended" && computer?.status !== "needs_attention") return null;
@@ -907,7 +933,7 @@ function stoppedReason(computer: CloudComputerView | undefined): string | null {
 }
 
 function accountOpensteer(
-  { entry, kind, reach }: Opensteer,
+  { computer, entry, kind, reach }: Opensteer,
   cloudComputers: readonly CloudComputerView[] | null,
 ): AccountOpensteer {
   const cantOpen = "cant" in reach ? reach.cant : null;
@@ -921,6 +947,7 @@ function accountOpensteer(
   return {
     deploymentId: DeploymentIdSchema.parse(entry.id),
     name: entry.name,
+    computer,
     kind,
     cantOpen,
     ...(cloudReason ? { cloudReason } : {}),

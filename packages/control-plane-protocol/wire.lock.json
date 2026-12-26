@@ -3686,6 +3686,10 @@
                         "unconfirmed"
                       ]
                     },
+                    "idleProgram": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9 ._+'-]{0,31}$"
+                    },
                     "activeWorkers": {
                       "type": "integer",
                       "minimum": 0,
@@ -12577,6 +12581,10 @@
                         "opensteer",
                         "unconfirmed"
                       ]
+                    },
+                    "idleProgram": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9 ._+'-]{0,31}$"
                     },
                     "activeWorkers": {
                       "type": "integer",

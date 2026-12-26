@@ -1,4 +1,4 @@
-import type { HostClient } from "@opensteer/client/host";
+import { managerWords, type HostClient } from "@opensteer/client/host";
 import { useClientConnectionEverReady } from "@opensteer/client/react";
 import { normalizeThreadFolder } from "@opensteer/core";
 import {
@@ -50,6 +50,8 @@ export type HomeScreenProps = StaticScreenProps<{
   readonly compose?: boolean | undefined;
   readonly folder?: string | undefined;
   readonly groupId?: string | undefined;
+  /** The new task is a personal manager, being set up. */
+  readonly manager?: boolean | undefined;
 }>;
 
 const Places = createHomePlacesNavigator<{ NewTask: undefined; Tabs: undefined }>();
@@ -70,6 +72,7 @@ const Places = createHomePlacesNavigator<{ NewTask: undefined; Tabs: undefined }
  */
 export function HomeScreen(props: HomeScreenProps): ReactNode {
   const { deploymentId, compose, groupId, folder: rawFolder } = props.route.params;
+  const manager = props.route.params.manager === true;
   const navigation = useNavigation();
   const noRow = useVerticalBar();
   const [tabHeader, setTabHeader] = useState<NativeStackNavigationOptions | null>(null);
@@ -80,10 +83,10 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
   useLayoutEffect(() => {
     navigation.setOptions({
       // Search opens over the new task, and its Cancel and Back return here.
-      ...homeBar(place, noRow, () => navigation.dispatch(openSearch(deploymentId))),
+      ...homeBar(place, noRow, manager, () => navigation.dispatch(openSearch(deploymentId))),
       ...(place === "Tabs" && !noRow ? tabHeader : null),
     });
-  }, [deploymentId, navigation, noRow, place, tabHeader]);
+  }, [deploymentId, manager, navigation, noRow, place, tabHeader]);
   const folder = rawFolder ? normalizeThreadFolder(rawFolder) : null;
   const composing = compose === true || folder !== null;
   const setHomeParams = useCallback(
@@ -91,6 +94,7 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
       readonly groupId?: string | undefined;
       readonly compose?: boolean | undefined;
       readonly folder?: string | undefined;
+      readonly manager?: boolean | undefined;
     }) => {
       if (typeof navigation.setParams === "function") {
         (navigation.setParams as (params: Record<string, unknown>) => void)(next);
@@ -104,6 +108,10 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
   );
   const onFolder = useCallback(
     (next: string | null) => setHomeParams({ folder: next ?? undefined }),
+    [setHomeParams],
+  );
+  const onManager = useCallback(
+    (next: boolean) => setHomeParams({ manager: next ? true : undefined }),
     [setHomeParams],
   );
   const onStarted = useCallback(
@@ -123,8 +131,10 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
             deploymentId={deploymentId}
             folder={folder}
             groupId={groupId ?? null}
+            manager={manager}
             onGroup={onGroup}
             onFolder={onFolder}
+            onManager={onManager}
             onStarted={onStarted}
           />
         )}
@@ -157,6 +167,7 @@ const connectionTitle = () => <ConnectionTitle />;
 function homeBar(
   place: HomePlace,
   noRow: boolean,
+  manager: boolean,
   onSearch: () => void,
 ): NativeStackNavigationOptions {
   // headerTransparent alone still paints the stack's background over the first part
@@ -176,7 +187,7 @@ function homeBar(
     // With no row there is nowhere in the bar to say it: the pill does.
     headerTitle: noRow ? "" : connectionTitle,
     headerTransparent: noRow,
-    title: "New task",
+    title: manager ? managerWords.name : "New task",
     ...searchHeaderOptions(onSearch),
   };
 }
@@ -195,6 +206,8 @@ const NewTaskPlace = memo(function NewTaskPlace(props: {
   readonly groupId: string | null;
   readonly onGroup: (groupId: string | null) => void;
   readonly onFolder: (folder: string | null) => void;
+  readonly manager: boolean;
+  readonly onManager: (manager: boolean) => void;
   /** Opens the task just sent, and says whether it did. */
   readonly onStarted: (threadId: string) => boolean;
 }): ReactNode {
@@ -241,11 +254,13 @@ const NewTaskPlace = memo(function NewTaskPlace(props: {
         key={deploymentId}
         onFolder={props.onFolder}
         groupId={props.groupId}
+        manager={props.manager}
+        onManager={props.onManager}
         onGroup={props.onGroup}
         onStarted={onStarted}
         root={root}
         topInset={topInset}
-        voice
+        voice={!props.manager}
       />
     </Gated>
   );

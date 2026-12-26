@@ -1,10 +1,16 @@
 import { createId } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
 import { expect, it } from "vitest";
+import { accountOriginMigrationName } from "./account-origin-migration.js";
+import { chatTasksMigrationName } from "./chat-tasks-migration.js";
 import { companyConnectionMigrationName } from "./company-connection-migration.js";
 import { createDatabase } from "./connection.js";
 import { withLockOrderMode } from "./lock-order-checker.test-support.js";
-import { migrateToLatest, migrationProvider } from "./migrations.js";
+import {
+  migrateToLatest,
+  migrationProvider,
+  retainedChangeBytesMigrationName,
+} from "./migrations.js";
 import type { DatabaseSchema } from "./schema.js";
 import { createStoreFixture, pendingEvent } from "./store.integration.test-support.js";
 
@@ -12,8 +18,8 @@ type Fixture = Awaited<ReturnType<typeof createStoreFixture>>;
 type Run = Awaited<ReturnType<Fixture["startRunFixture"]>>;
 
 const connections = 6;
-/** What the older Home's database has: this code runs on it, so all the columns it names. */
-const released = companyConnectionMigrationName;
+/** The last migration a released Home had when statements of a write first kept their plans. */
+const released = "0262_one_plugin_system_contract";
 /** Tables whose rows a Run's report reads or returns whole. */
 const wholeRows = ["runs", "threads", "messages"] as const;
 
@@ -47,7 +53,17 @@ it("writes on while a newer Home, started beside it, migrates the database", asy
     await sql`drop schema public cascade; create schema public`.execute(database);
     await migrateToLatest(database, {
       getMigrations: async () =>
-        Object.fromEntries(Object.entries(everything).filter(([name]) => name <= released)),
+        Object.fromEntries(
+          // This code plays the older Home: its accounts, tasks and commits need these columns.
+          Object.entries(everything).filter(
+            ([name]) =>
+              name <= released ||
+              name === accountOriginMigrationName ||
+              name === chatTasksMigrationName ||
+              name === retainedChangeBytesMigrationName ||
+              name === companyConnectionMigrationName,
+          ),
+        ),
     });
   });
   const newer = createDatabase({

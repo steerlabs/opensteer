@@ -183,11 +183,9 @@ it("wipes Guest immediately and serializes closes made during a failed or in-fli
     inFlight.resolve({ tabs: [], layout: f.layout, closeTabIds: [] });
     await vi.advanceTimersByTimeAsync(100);
     expect(closes()).toEqual([]);
-    expect(f.sync.mock.calls.map(([input]) => input.closedTabIds)).toEqual([
-      [first.tabId],
-      [first.tabId],
-      [second.tabId],
-    ]);
+    expect(f.sync.mock.calls.map(([input]) => input.closedTabs?.map(({ tabId }) => tabId))).toEqual(
+      [[first.tabId], [first.tabId], [second.tabId]],
+    );
   } finally {
     f.detach();
   }
@@ -320,14 +318,16 @@ it.each([
         closeTabIds: [],
       });
       await vi.advanceTimersByTimeAsync(100);
-      expect(f.sync.mock.calls[0]![0].closedTabIds).toEqual(closes.slice(0, 500));
+      expect(f.sync.mock.calls[0]![0].closedTabs?.map(({ tabId }) => tabId)).toEqual(
+        closes.slice(0, 500),
+      );
       if (retry) expect(pendingCloses()).toEqual(closes.slice(500));
       expect(f.sync).toHaveBeenCalledTimes(2);
       await vi.advanceTimersByTimeAsync(1100);
       const requests = f.sync.mock.calls.map(([input]) => TabSyncLocalInputSchema.parse(input));
       expect(requests.map((batch) => batch.tabs.length)).toEqual(retry ? [500, 50, 50] : [500, 50]);
-      expect(requests[0]!.closedTabIds).toEqual(closes.slice(0, 500));
-      expect(requests[1]!.closedTabIds).toEqual(closes.slice(500));
+      expect(requests[0]!.closedTabs?.map(({ tabId }) => tabId)).toEqual(closes.slice(0, 500));
+      expect(requests[1]!.closedTabs?.map(({ tabId }) => tabId)).toEqual(closes.slice(500));
       if (retry) expect(requests[2]).toEqual(requests[1]);
       expect([...requests[0]!.tabs, ...requests.at(-1)!.tabs]).toEqual(tabs);
       expect(pendingCloses()).toEqual([]);
@@ -373,9 +373,9 @@ it.each([
     expect(deviceOwnsTab(f.host, tabId)).toBe(false);
     expect(f.tabs.strip.pinned).toEqual(pinned ? [tabId] : []);
     expect(f.tabs.get(tabId) !== undefined).toBe(pinned);
-    expect(f.sync.mock.calls.flatMap(([input]) => input.closedTabIds ?? [])).toEqual(
-      pinned ? [] : [tabId],
-    );
+    expect(
+      f.sync.mock.calls.flatMap(([input]) => (input.closedTabs ?? []).map(({ tabId }) => tabId)),
+    ).toEqual(pinned ? [] : [tabId]);
     // Nothing of a page goes with a kept tab, so the Home has it asleep.
     expect(f.sync.mock.calls.flatMap(([input]) => input.tabs)).toEqual(
       pinned
@@ -691,50 +691,7 @@ it("keeps a saved tab's title when its woken page has no title yet", async () =>
   }
 });
 
-it("ends a tab whose profile an older Home deleted, and tells of the others", async () => {
-  const f = await fixture();
-  try {
-    const now = new Date().toISOString();
-    const goneProfileId = createId("browserProfile");
-    const makeSaved = (tabId: TabId, profileId: typeof f.binding.profileId) =>
-      TabSchema.parse({
-        tabId,
-        kind: "page",
-        computer: { computerId: f.guest.computerId, name: "Phone" },
-        state: "open",
-        title: "Tab",
-        url: "https://saved.example/",
-        groupId: null,
-        openedBy: "person",
-        usedBy: [],
-        profile: { profileId, name: "Profile" },
-        generation: 1,
-        createdAt: now,
-        updatedAt: now,
-      });
-    const good = makeSaved(createLocalTabId(), f.binding.profileId);
-    const bad = makeSaved(createLocalTabId(), goneProfileId);
-    f.tabs.updateDeviceTabs((d) => {
-      opened(d, good);
-      opened(d, bad);
-    });
-    const snapshot = f.host.getSnapshot() as unknown as {
-      tabCloseGenerationAvailable?: boolean;
-      loadedResources: string[];
-    };
-    snapshot.tabCloseGenerationAvailable = false;
-    snapshot.loadedResources = ["browser-profile"];
-    f.connect(true);
-    await vi.advanceTimersByTimeAsync(100);
-    expect(f.sync).toHaveBeenCalledOnce();
-    expect(f.sync.mock.calls[0]![0].tabs.map((t) => t.tabId)).toEqual([good.tabId]);
-    expect(f.tabs.strip.ordered).toEqual([good.tabId]);
-  } finally {
-    f.detach();
-  }
-});
-
-it("has the Home's tabs and an older one's profiles read while no screen asks for them", async () => {
+it("has the Home's tabs read while no screen asks for them", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const home = new MockPersonalHost(new MockHostClient({ latencyMs: 0 }));
   let watched: readonly string[] = [];
@@ -759,7 +716,7 @@ it("has the Home's tabs and an older one's profiles read while no screen asks fo
     await client.load();
     // What was read in passing is let go by then.
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(watched.toSorted()).toEqual(["browser-profile", "machine", "tab", "tab-layout"]);
+    expect(watched.toSorted()).toEqual(["machine", "tab", "tab-layout"]);
   } finally {
     detach();
     client.dispose();

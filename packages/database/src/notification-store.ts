@@ -1,3 +1,4 @@
+import { quietChatRun } from "./personal-attention-store.js";
 import { personalOwner } from "./personal-settings-store.js";
 import { personalDeploymentOwner } from "./machine-store.js";
 import { withPersonalReadTransaction } from "./personal-transaction.js";
@@ -605,10 +606,12 @@ async function replyCandidates(
       : [];
   }
   const recipient = await personAnswered(transaction, change, addressed);
-  // Work the Home started on its own finishes quietly unless it explicitly addressed the person.
+  // Work the Home or a chat started on its own finishes quietly unless it explicitly addressed the
+  // person.
   if (
     !recipient ||
-    ((recipient.homeStarted || recipient.betweenResults) && addressed === undefined)
+    ((recipient.homeStarted || recipient.quietChat || recipient.betweenResults) &&
+      addressed === undefined)
   )
     return [];
   const reply = await transaction
@@ -631,10 +634,11 @@ async function replyCandidates(
     .where("messages.threadId", "=", change.threadId)
     .where("messages.published", "=", true)
     .executeTakeFirst();
+  // The person heard of a message to them when it was sent, though a Run also ended on it.
   if (
     !reply ||
-    (addressed !== undefined &&
-      (reply.addressedToUserId !== addressed || reply.runId !== change.runId))
+    reply.addressedToUserId !== (addressed ?? null) ||
+    (addressed !== undefined && reply.runId !== change.runId)
   )
     return [];
   if (reply.lastVisitedAt !== null && reply.lastVisitedAt >= reply.createdAt) {
@@ -681,7 +685,7 @@ async function failureCandidates(
   sequence: string,
 ): Promise<readonly NotificationCandidate[]> {
   const recipient = await personAnswered(transaction, change);
-  if (!recipient) return [];
+  if (!recipient || recipient.quietChat) return [];
   const visit = await transaction
     .selectFrom("threadVisits")
     .select("lastVisitedAt")
@@ -724,6 +728,8 @@ async function personAnswered(
   readonly connectionId: string | null;
   /** The Home started this Run's work on its own, and the person neither wrote in it nor waited. */
   readonly homeStarted: boolean;
+  /** A chat's own Run, which says nothing by ending (`quietChatRun`). */
+  readonly quietChat: boolean;
   /** A helper's result started this Run and others still work: the person hears of it at the end. */
   readonly betweenResults: boolean;
 } | null> {
@@ -740,6 +746,7 @@ async function personAnswered(
       "runs.requestedBy",
       "threads.parentThreadId",
       "threads.purpose",
+      "threads.chat",
       // In the same statement: a connection's Run has its alert handed off through that
       // connection's Disconnect set (F1); your own agents' Runs read nothing more.
       sql<string | null>`coalesce(runs.connection_id, threads.origin_connection_id)`.as(
@@ -765,6 +772,7 @@ async function personAnswered(
       and exists (select 1 from delegations where delegations.parent_thread_id = runs.thread_id
       and ${outstandingDelegation()}))`.as("betweenResults"),
     )
+    .select(quietChatRun("runs").as("quietChat"))
     .where("runs.id", "=", change.runId)
     .where("runs.maintenance", "is", null)
     .where("threads.removedAt", "is", null)
@@ -789,7 +797,9 @@ async function personAnswered(
     revision: run.revision,
     connectionId: run.lineageConnectionId,
     homeStarted: run.homeStartedSeed && !run.personWaited && !run.personInput,
-    betweenResults: run.betweenResults && !run.personWaited && !run.personInput,
+    quietChat: run.quietChat && !run.personInput,
+    // In a chat the person waits for the last of what was handed out, and reads the rest there.
+    betweenResults: run.betweenResults && (!run.personWaited || run.chat) && !run.personInput,
   };
 }
 

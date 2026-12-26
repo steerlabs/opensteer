@@ -1,6 +1,7 @@
+import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "@opensteer/access/host";
 import { ofNoCompany } from "@opensteer/database/test-support/company";
 import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
-import { closeSync, createReadStream, createWriteStream, openSync } from "node:fs";
+import { createReadStream, createWriteStream } from "node:fs";
 import {
   chmod,
   mkdir,
@@ -39,6 +40,7 @@ import {
 import { transferCopySecrets } from "@opensteer/control-plane-protocol/transfer-copy-secrets";
 import {
   acquireDeploymentAuthorityLease,
+  AutomationFailureStore,
   beginDeploymentAdoption,
   buildMessageSearchIndex,
   databaseIsEmpty,
@@ -55,6 +57,7 @@ import {
   readMainComputer,
   recordLeaseRenewed,
   sealMainComputer,
+  TriggerStore,
   type DatabaseSchema,
 } from "@opensteer/database";
 import { createDatabase } from "@opensteer/database/connection";
@@ -73,10 +76,10 @@ import {
   unpackArchive,
   type ArchiveManifest,
 } from "@opensteer/deployment-archive";
-import {
-  personalCredentialKeySecret,
-  personalCredentialKeySource,
-} from "@opensteer/shared/processSecrets";
+import { personalCredentialKeySource } from "@opensteer/shared/processSecrets";
+import { testHome } from "../company/company-home.test-support.js";
+import { copiedCompanyServer } from "../company/company-server.test-support.js";
+import { CompanyService } from "../company/company-service.js";
 import { CredentialService, loadOrCreateCredentialKey } from "../identity/credential-service.js";
 import { loadOrCreateHostKeys } from "../identity/host-keys.js";
 import { PluginHosting } from "../plugins/plugin-hosting.js";
@@ -252,7 +255,6 @@ it(
         promotedRunnerId: null,
         runsSettledUnknown: 1,
         occurrencesSettledUnknown: 1,
-        occurrencesCanceled: 0,
         automationsSkipped: [],
       });
       const movedHome = destination.config.personal!.agentHome;
@@ -416,11 +418,25 @@ it(
     try {
       const bin = await postgresTools(scratch);
       const { fixture, run, occurrence, source } = await seedSource(bin, "onto-device");
+      // Both schedules are overdue. Only the one started by seedSource has a
+      // script in flight, so only that one needs the person's check before Resume.
+      const { trigger: idle } = await fixture.triggers.create({
+        actorThreadId: null,
+        anchorThreadId: run.threadId,
+        createdBy: run.userId,
+        idempotencyKey: "onto-device-idle",
+        name: "Morning report",
+        script: { interpreter: null, text: "console.log('ok')" },
+        source: {
+          kind: "schedule",
+          schedule: { expression: "0 9 * * *", kind: "cron", timezone: "UTC" },
+        },
+      });
       const overdue = new Date(Date.now() - 3 * 86_400_000);
       await fixture.database
         .updateTable("triggers")
         .set({ nextFireAt: overdue })
-        .where("id", "=", occurrence.triggerId)
+        .where("id", "in", [occurrence.triggerId, idle.id])
         .execute();
       const remoteAccess = {
         generation: 1,
@@ -466,23 +482,39 @@ it(
         formerMainRunnerIds: [run.runnerId],
         promotedRunnerId: deviceRunnerId,
         occurrencesSettledUnknown: 1,
-        automationsSkipped: [occurrence.triggerId],
+        automationsSkipped: [idle.id],
       });
       expect(await readdir(join(destination.config.dataDirectory, "ui-builds"))).toEqual([]);
-      const trigger = await target.database
-        .selectFrom("triggers")
-        .select("nextFireAt")
-        .where("id", "=", occurrence.triggerId)
-        .executeTakeFirstOrThrow();
-      expect(trigger.nextFireAt!.getTime()).toBeGreaterThan(now.getTime());
+      const triggers = new TriggerStore(target.database);
+      const active = await triggers.getForOwner(idle.id, run.userId, 1);
+      expect(active?.trigger.status).toBe("active");
+      expect(Date.parse(active!.trigger.nextFireAt!)).toBeGreaterThan(now.getTime());
+      const paused = await triggers.getForOwner(occurrence.triggerId, run.userId, 1);
+      expect(paused?.trigger).toMatchObject({
+        status: "paused",
+        nextFireAt: null,
+        pauseReason: expect.stringContaining("still be running on the old computer"),
+      });
+      const notices = await new AutomationFailureStore(target.database).listDue();
+      expect(notices).toHaveLength(2);
+      expect(notices.find((n) => n.triggerId === idle.id)?.reason).toBe("skipped-after-move");
+      expect(notices.find((n) => n.triggerId === occurrence.triggerId)).toMatchObject({
+        reason: "started-unknown",
+        destinationThreadId: run.threadId,
+      });
+
+      const beforeResume = Date.now();
+      const resumed = await triggers.setStatus({
+        actorThreadId: null,
+        ownerId: run.userId,
+        status: "active",
+        triggerId: occurrence.triggerId,
+      });
+      expect(resumed.status).toBe("active");
+      expect(Date.parse(resumed.nextFireAt!)).toBeGreaterThan(beforeResume);
       expect(
-        await target.database
-          .selectFrom("automationFailureNotices")
-          .select("reason")
-          .where("triggerId", "=", occurrence.triggerId)
-          .where("reason", "=", "skipped-after-move")
-          .execute(),
-      ).toHaveLength(1);
+        (await triggers.getForOwner(occurrence.triggerId, run.userId, 2))?.occurrences,
+      ).toMatchObject([{ id: occurrence.id, status: "unknown" }]);
       expect(
         await target.database
           .selectFrom("runners")
@@ -658,7 +690,8 @@ it(
       await rm(placedLink);
       await symlink("MEMORY.md", placedLink);
 
-      // The same archive again discards all of that and completes.
+      // The same archive again discards all of that and completes. An extension stays, views and all.
+      await sql`create extension pg_stat_statements`.execute(target.database);
       const adopted = await adoptDeployment(destination.config, sealedFile(first), {});
       expect(adopted.adoption).toMatchObject({ epoch: 2, formerMainRunnerIds: [run.runnerId] });
       expect(await deploymentAdoptionUnfinished(target.database)).toBe(false);
@@ -1497,11 +1530,9 @@ it(
 );
 
 it(
-  "writes a move's archive and the owner's download on a running Mac Host whose credential key came on a one-use descriptor",
+  "writes a move's archive and the owner's download on a running Mac Host whose credential key the desktop handed over",
   async () => {
     const scratch = await realpath(await mkdtemp(join(tmpdir(), "opensteer-mac-key-export-")));
-    const previousSecretsFd = process.env.OPENSTEER_SECRETS_FD;
-    let descriptor: number | undefined;
     try {
       const bin = await postgresTools(scratch);
       const clone = await cloneTestDatabase("host");
@@ -1512,19 +1543,11 @@ it(
       await writeFile(join(agentHome, "NOTE.md"), "mac note\n");
 
       const credentialKey = randomBytes(32);
-      const secretsPath = join(scratch, "process-secrets.json");
-      await writeFile(
-        secretsPath,
-        JSON.stringify({ [personalCredentialKeySecret]: credentialKey.toString("base64url") }),
-        { mode: 0o600 },
-      );
-      descriptor = openSync(secretsPath, "r");
-      process.env.OPENSTEER_SECRETS_FD = String(descriptor);
-
       const port = await freePort();
       const base = privateMachineHostConfig(port, dataDirectory, clone.url);
       const config: HostConfig = {
         ...base,
+        credentialKey: credentialKey.toString("base64url"),
         credentialKeyPath: personalCredentialKeySource,
         mainComputer: "mac",
         postgresBinDirectory: bin,
@@ -1614,9 +1637,6 @@ it(
 
       const runtime = await createHostRuntime(config, { accountControlFetch });
       try {
-        // Startup already consumed the one-use secrets descriptor.
-        expect(process.env.OPENSTEER_SECRETS_FD).toBeUndefined();
-
         // 1. Owner archive download (POST /maintenance/v1/archive) exports with the in-memory key.
         const ownerHeaders = await claimPrivateMachineOwner(runtime, config);
         const owner = await runtime.store.database
@@ -1779,9 +1799,6 @@ it(
         await runtime.close();
       }
     } finally {
-      if (descriptor !== undefined) closeSync(descriptor);
-      if (previousSecretsFd === undefined) delete process.env.OPENSTEER_SECRETS_FD;
-      else process.env.OPENSTEER_SECRETS_FD = previousSecretsFd;
       await rm(scratch, { recursive: true, force: true });
     }
   },
@@ -1920,7 +1937,7 @@ it.each(["connect", "off"] as const)(
 );
 
 it(
-  "waits for the owner before starting plugins, their updates and removals, hosted jobs, usage-limit recovery, following tasks and interface updates",
+  "waits for the owner before asking the company and starting plugins, their updates and removals, hosted jobs, usage-limit recovery, following tasks and interface updates",
   async () => {
     const directory = await mkdtemp(join(tmpdir(), "restore-background-"));
     const clone = await cloneTestDatabase("host");
@@ -1935,6 +1952,7 @@ it(
       }
       await prepareRestoredDeployment(config);
       const starts = [
+        vi.spyOn(CompanyService.prototype, "start"),
         vi.spyOn(PluginService.prototype, "start"),
         vi.spyOn(PluginHosting.prototype, "resume"),
         vi.spyOn(PluginPublisher.prototype, "finishRemovals"),
@@ -1986,6 +2004,94 @@ it(
         for (const spy of [...starts, ...updates, ...wakes]) spy.mockRestore();
       }
     } finally {
+      await clone.drop();
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+  wholeLoopMs,
+);
+
+it(
+  "restores a company's Home that asks the company nothing before Resume, and once after it",
+  async () => {
+    const directory = await mkdtemp(join(tmpdir(), "restore-company-"));
+    const clone = await cloneTestDatabase("host");
+    const company = await copiedCompanyServer();
+    const config = privateMachineHostConfig(await freePort(), directory, clone.url);
+    try {
+      await mkdir(config.personal!.agentHome, { recursive: true });
+      const original = await createHostRuntime(config, { logger: false });
+      try {
+        await claimPrivateMachineOwner(original, config);
+        const { database } = original.store;
+        const owner = await database.selectFrom("users").select("id").executeTakeFirstOrThrow();
+        const deployment = await database
+          .selectFrom("deployments")
+          .select("activeHostInstanceId")
+          .executeTakeFirstOrThrow();
+        const key = await loadOrCreateCredentialKey({ dataDirectory: directory });
+        const home = testHome({
+          database,
+          owner: owner.id,
+          vault: new AesGcmSecretVault(new StaticEncryptionKeyProvider(new Map([[1, key]]), 1)),
+        });
+        home.instance = deployment.activeHostInstanceId;
+        home.clock.pass(Date.now() - home.clock.wall());
+        await company.rules({ name: "Acme" });
+        await home.start();
+        try {
+          expect(await home.join(company)).toMatchObject({ joined: true });
+        } finally {
+          await home.service.close();
+        }
+      } finally {
+        await original.close();
+      }
+      await prepareRestoredDeployment(config);
+      const before = company.seen.length;
+      const asked = () => company.seen.slice(before).map(({ path }) => path);
+      const load = vi.spyOn(CompanyService.prototype, "load");
+      const accounts = vi.spyOn(CompanyService.prototype, "reportAccounts");
+      try {
+        const runtime = await createHostRuntime(config, {
+          logger: false,
+          company: { folder: { read: async () => ({ kind: "none" }) } },
+        });
+        try {
+          const headers = await claimPrivateMachineOwner(runtime, config);
+          const restoreId = (await readMainComputer(runtime.store.database))?.restoreId;
+          expect(restoreId).toBeTruthy();
+          const service = load.mock.instances[0] as CompanyService;
+          await service.settled();
+          expect(service.state()).toMatchObject({ name: "Acme" });
+          expect(asked()).toEqual([]);
+          // Nor does a pass over the company's AI accounts run.
+          expect(accounts).not.toHaveBeenCalled();
+          const response = await runtime.app.inject({
+            method: "POST",
+            url: "/v1/rpc/commands.dispatch",
+            headers,
+            payload: {
+              type: "mainComputer.restore.resume",
+              restoreId,
+              idempotencyKey: randomUUID(),
+            },
+          });
+          expect(response.statusCode, response.body).toBe(200);
+          await vi.waitFor(() => expect(asked()).toEqual(["POST /check-in"]), { timeout: 10_000 });
+          await vi.waitFor(() => expect(accounts).toHaveBeenCalled(), { timeout: 10_000 });
+          await service.settled();
+          expect(asked()).toEqual(["POST /check-in"]);
+          expect(service.state()).toMatchObject({ status: "active", problem: null });
+        } finally {
+          await runtime.close();
+        }
+      } finally {
+        load.mockRestore();
+        accounts.mockRestore();
+      }
+    } finally {
+      await company.close();
       await clone.drop();
       await rm(directory, { recursive: true, force: true });
     }

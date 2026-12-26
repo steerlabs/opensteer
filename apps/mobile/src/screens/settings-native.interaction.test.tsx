@@ -29,6 +29,7 @@ vi.mock("react-native", () => ({
   Alert: { alert: vi.fn() },
 }));
 vi.mock("@react-navigation/native", () => ({
+  useIsFocused: () => true,
   useNavigation: () => ({ navigate: state.navigate }),
 }));
 vi.mock("../navigation-header.js", () => ({ headerActions: () => ({}) }));

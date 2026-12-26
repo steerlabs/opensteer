@@ -202,12 +202,26 @@ export async function unreadTaskContribution(tx: Tx, threadId: ThreadId) {
 }
 
 /**
+ * The Run aliased `run` is a chat's own (`Thread.chat`): nobody wrote in it, so nobody waits for
+ * its reply and it is not said to them. What it sends them stands on its own, and a failure is
+ * theirs to hear of, once until a Run succeeds (`RunFailure.repeated`). What counts as unread, is
+ * notified and stands in the conversation all ask it here.
+ */
+export function quietChatRun(run: string) {
+  return sql<boolean>`((${sql.ref(`${run}.status`)}<>'failed'
+      or coalesce(${sql.ref(`${run}.failure`)} ? 'repeated', false))
+    and not ${sql.ref(`${run}.person_waited`)}
+    and exists (select 1 from threads chat where chat.id=${sql.ref(`${run}.thread_id`)} and chat.chat))`;
+}
+
+/**
  * When the end of the Run aliased `run` is news to its task's owner, or null.
  * Completed Runs and genuine failures are news. Interrupted Runs (whether
  * stopped by the person, locally on the Runner, by shared-engine retirement, or
  * by cancellation) and unproven stop holds (`execution_termination_unproven`)
- * are not news. A task's `latest_run_completed_at` is this for its latest Run,
- * and unread compares it with the owner's visit.
+ * are not news. A task's `latest_run_completed_at` is this for its latest Run (in a chat, the
+ * latest that is not the chat's own and did not end on what the person had been told already), and
+ * unread compares it with the owner's visit.
  */
 export function runNewsAt(run: string) {
   const status = sql.ref(`${run}.status`);
@@ -225,7 +239,11 @@ export async function refreshLatestRunCompletion(
   onlyCompletion = false,
 ): Promise<{ readonly latestRunCompletedAt: Date | null } | undefined> {
   const completion = sql<Date | null>`(select ${runNewsAt("runs")}
-      from runs where thread_id=${threadId} and maintenance is null and run_ordinal >= threads.rewind_ordinal order by run_ordinal desc limit 1)`;
+      from runs where thread_id=${threadId} and maintenance is null and run_ordinal >= threads.rewind_ordinal
+        and not ${quietChatRun("runs")}
+        and not exists (select 1 from messages told where told.id = runs.terminal_reply_message_id
+          and told.addressed_to_user_id is not null)
+      order by run_ordinal desc limit 1)`;
   const changed = await tx
     .updateTable("threads")
     .set({ latestRunCompletedAt: completion, revision: mutation.sequence })

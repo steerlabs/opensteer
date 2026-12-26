@@ -40,7 +40,7 @@ describe("ChannelService settling interrupted sends", () => {
     service = new ChannelService({
       channels: new ChannelStore(database),
       credentials: {} as never,
-      relay: { connectedRunnerIds: () => [] } as never,
+      relay: { connectedRunnerIds: () => [], deliveriesAvailable: () => undefined } as never,
       store: storeFixture.store,
       bridgeTools: () => ({}) as never,
       onError: (error) => errors.push(error),

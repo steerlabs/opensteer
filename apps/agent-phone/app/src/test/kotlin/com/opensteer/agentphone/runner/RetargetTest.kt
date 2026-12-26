@@ -1,5 +1,7 @@
 package com.opensteer.agentphone.runner
 
+import com.opensteer.agentphone.control.PhoneRuntime
+import com.opensteer.agentphone.wire.DisplayMessage
 import com.opensteer.agentphone.wire.HostTarget
 import com.opensteer.agentphone.wire.IssueCode
 import com.opensteer.agentphone.wire.JsonText
@@ -84,6 +86,20 @@ class RetargetTest {
     @Test
     fun leavesAPhoneAtTheAddressItConfirmedAlone() {
         assertSame(Retarget.Unchanged, enrolled.retarget(enrolled.target))
+    }
+
+    @Test
+    fun displayFollowsTheSessionAcrossAMove() {
+        val addresses = mutableListOf<String>()
+        val session = PhoneRuntime.Session(enrolled) { hostUrl ->
+            IntegrationsModule(StreamOutbox(), FakePhone(), MemoryJournal(), paused = { false }, log = {},
+                display = { addresses += hostUrl() })
+        }
+        val message = DisplayMessage.Refresh(testFence, "stream")
+        session.module.handle(message, 0)
+        session.identity = (enrolled.retarget(moved) as Retarget.Moved).identity.confirmed()
+        session.module.handle(message, 1)
+        assertEquals(listOf(enrolled.hostUrl, moved.hostUrl), addresses)
     }
 
     @Test

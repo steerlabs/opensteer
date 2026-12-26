@@ -234,6 +234,7 @@ vi.mock("../screens/deployment-gate.js", () => ({
   useAttachedHost: () => null,
 }));
 vi.mock("../threads/task-row.js", () => ({ TaskRowView: () => null, plainTaskTextInset: 24 }));
+vi.mock("../ui/icon-glyph.js", () => ({ IconGlyph: () => null }));
 
 const { NewTaskPane } = await import("../screens/new-task.js");
 const { TabDockLayer } = await import("./tab-dock.js");

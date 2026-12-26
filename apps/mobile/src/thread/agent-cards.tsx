@@ -1,3 +1,4 @@
+import { useSecondClock } from "./second-clock.js";
 import {
   accessModeOptions,
   agentQuestionShare,
@@ -24,7 +25,7 @@ import {
   type RequestView,
 } from "@opensteer/client/host";
 import type { AgentConnection } from "@opensteer/protocol";
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import { ExternalAgentMark } from "../screens/external-agent-mark.js";
 import { bottomBarHeight } from "../shell/bottom-bar.js";
@@ -469,13 +470,7 @@ function AgentTime(props: {
   readonly at: string | null;
 }): ReactNode {
   const { since, at } = props;
-  const [now, setNow] = useState(() => new Date());
-  useEffect(() => {
-    if (since === null) return;
-    setNow(new Date());
-    const timer = setInterval(() => setNow(new Date()), 1_000);
-    return () => clearInterval(timer);
-  }, [since]);
+  const now = new Date(useSecondClock(since !== null));
   const text = since !== null ? workClock(since, now) : at !== null ? formatTimeAgo(at) : null;
   if (!text) return null;
   return (

@@ -71,7 +71,7 @@ export type ReferencePickerRow =
 
 /** The task's folder `@` finds files in, and the computer it is on. */
 export interface ComposerFiles {
-  readonly client: Pick<HostClient, "searchFiles">;
+  readonly client: Pick<HostClient, "searchFiles" | "getSnapshot" | "subscribe">;
   readonly computer: string | null;
   readonly place: FileSearchPlace;
 }

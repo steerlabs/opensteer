@@ -3,6 +3,7 @@ import {
   connectedLabel,
   presentConnectionStarting,
 } from "../feedback/client-issue.js";
+import { hostsDeployment } from "../computers/computers.js";
 import type { ConnectionController } from "../connections/connection-controller.js";
 import type { HostSnapshot } from "./client.js";
 
@@ -77,19 +78,34 @@ export function canRespondToRequests(snapshot: ConnectionState | null): boolean 
   );
 }
 
+/** The connections whose Host said which computer the agents run on. Another one has its own. */
+const namedByHost = new WeakSet<object>();
+
 /**
- * Gives an unnamed connection the name its Host verified, so the shell says
- * "Can't reach Mac mini" like the sidebar. A name the app already chose stays.
+ * The name for an open connection: the computer the agents run on, as its Host said, also once it
+ * says nothing any more; until then as the account's list says now. An Opensteer's own name is no
+ * substitute: it keeps the one of its first computer after a move.
  */
+export function connectionName(
+  connection: Pick<ConnectionController, "getSnapshot">,
+  listed: string | null,
+): string | null {
+  const { name } = connection.getSnapshot();
+  return namedByHost.has(connection) ? name : (listed ?? name);
+}
+
+/** Names the connection as its Host says, so the shell says "Can't reach Mac mini" like the sidebar. */
 export function nameConnectionFromHost(
   connection: Pick<ConnectionController, "getSnapshot" | "setPresentation">,
-  snapshot: Pick<HostSnapshot, "identityConfig">,
+  snapshot: Pick<HostSnapshot, "machines">,
 ): void {
-  const verified = snapshot.identityConfig?.deployment.name;
+  const name = snapshot.machines.find(hostsDeployment)?.name;
   const state = connection.getSnapshot();
-  if (!verified || state.name !== null || state.target !== "computer") return;
+  if (!name || state.target !== "computer") return;
+  namedByHost.add(connection);
+  if (state.name === name) return;
   connection.setPresentation({
-    name: verified,
+    name,
     target: state.target,
     route: state.route,
     ...(state.asleep !== undefined ? { asleep: state.asleep } : {}),

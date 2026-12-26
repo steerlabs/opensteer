@@ -279,6 +279,7 @@ describe("Personal user environment", () => {
       ),
     }));
     const log = vi.fn();
+    const onUpdated = vi.fn();
     const environment = new NativePersonalUserEnvironment({
       environment: {
         ComSpec: "C:\\Windows\\system32\\cmd.exe",
@@ -291,6 +292,7 @@ describe("Personal user environment", () => {
       },
       isDirectory: () => false,
       log,
+      onUpdated,
       platform: "win32",
       probe: shellProbe,
       registryProbe,
@@ -303,7 +305,7 @@ describe("Personal user environment", () => {
       PNPM_HOME: "C:\\Users\\Ada\\AppData\\Local\\pnpm",
       SystemRoot: "C:\\Windows",
     });
-    await environment.resolve();
+    expect(onUpdated).toHaveBeenCalledExactlyOnceWith(await environment.resolve());
     expect(registryProbe).toHaveBeenCalledOnce();
     expect(registryProbe).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -318,10 +320,12 @@ describe("Personal user environment", () => {
 
   it("says so when the Windows registry is unreadable and uses only the inherited environment", async () => {
     const log = vi.fn();
+    const onUpdated = vi.fn();
     const environment = new NativePersonalUserEnvironment({
       environment: { Path: "C:\\Windows\\system32", SystemRoot: "C:\\Windows" },
       isDirectory: () => false,
       log,
+      onUpdated,
       platform: "win32",
       registryProbe: async () => {
         throw new PersonalUserEnvironmentError("The Windows registry environment probe timed out.");
@@ -331,6 +335,7 @@ describe("Personal user environment", () => {
       PATH: "C:\\Windows\\system32",
       SystemRoot: "C:\\Windows",
     });
+    expect(onUpdated).toHaveBeenCalledExactlyOnceWith(null);
     expect(log).toHaveBeenCalledWith(
       "personal.user_environment.windows_registry_unavailable",
       expect.objectContaining({
@@ -711,6 +716,90 @@ describe("Personal user environment", () => {
     });
   });
 
+  it.each(["current", "cached", "launchctl"] as const)(
+    "only reports the current login shell for telemetry even when PATH comes from %s",
+    async (source) => {
+      const dir = await mkdtemp(path.join(tmpdir(), "opensteer-env-answer-"));
+      temporaryDirectories.push(dir);
+      const options = {
+        cachePath: path.join(dir, "shell.json"),
+        environment: {},
+        isDirectory: () => false,
+        log: vi.fn(),
+        platform: "darwin" as const,
+        readLaunchctlPath: async () => "/usr/bin:/bin",
+        userInfo: () => ({
+          gid: 20,
+          homedir: "/Users/person",
+          shell: "/bin/zsh",
+          uid: 501,
+          username: "alex",
+        }),
+      };
+      if (source === "cached") {
+        await new NativePersonalUserEnvironment({
+          ...options,
+          probe: async () => Buffer.from("__OPENSTEER_LOGIN_ENV_V1__\0PATH=/usr/bin\0"),
+        }).resolve();
+      }
+      const answer = Promise.withResolvers<Buffer>();
+      const onUpdated = vi.fn();
+      const started = Promise.withResolvers<void>();
+      const env = new NativePersonalUserEnvironment({
+        ...options,
+        onUpdated,
+        probe: () => {
+          started.resolve();
+          return answer.promise;
+        },
+      });
+      const ready = env.resolve();
+      await started.promise;
+      if (source === "cached") expect((await ready).PATH).toBe("/usr/bin");
+      expect(onUpdated).not.toHaveBeenCalled();
+      if (source === "current")
+        answer.resolve(Buffer.from("__OPENSTEER_LOGIN_ENV_V1__\0PATH=/usr/bin\0DO_NOT_TRACK=1\0"));
+      else answer.reject(new Error("Timeout"));
+      expect((await ready).PATH).toContain("/usr/bin");
+      await vi.waitFor(() =>
+        expect(onUpdated).toHaveBeenCalledExactlyOnceWith(
+          source === "current" ? expect.objectContaining({ DO_NOT_TRACK: "1" }) : null,
+        ),
+      );
+    },
+  );
+
+  it("never replaces a newer shell opt-out with a late answer", async () => {
+    const old = Promise.withResolvers<Buffer>();
+    const onUpdated = vi.fn();
+    const env = new NativePersonalUserEnvironment({
+      environment: {},
+      isDirectory: () => false,
+      platform: "darwin",
+      onUpdated,
+      probe: vi
+        .fn()
+        .mockReturnValueOnce(old.promise)
+        .mockResolvedValueOnce(
+          Buffer.from("__OPENSTEER_LOGIN_ENV_V1__\0PATH=/usr/bin\0DO_NOT_TRACK=1\0"),
+        ),
+      userInfo: () => ({
+        gid: 20,
+        homedir: "/Users/person",
+        shell: "/bin/zsh",
+        uid: 501,
+        username: "alex",
+      }),
+    });
+    const previous = env.refresh();
+    await env.refresh();
+    old.resolve(Buffer.from("__OPENSTEER_LOGIN_ENV_V1__\0PATH=/bin\0"));
+    await previous;
+    expect(onUpdated).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ DO_NOT_TRACK: "1" }),
+    );
+  });
+
   it("returns cached shell environment immediately and refreshes it in the background", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "opensteer-env-cache-"));
     temporaryDirectories.push(dir);
@@ -759,6 +848,59 @@ describe("Personal user environment", () => {
     });
     expect((await second.resolve()).PATH).toBe("/opt/tool-v2:/usr/bin");
   });
+
+  it.each(["linux", "darwin"] as const)(
+    "keeps the environment the login shell gave before when it does not answer in time on %s",
+    async (platform) => {
+      const directory = await mkdtemp(path.join(tmpdir(), "opensteer-env-busy-"));
+      temporaryDirectories.push(directory);
+      const cachePath = path.join(directory, "shell-environment-cache.json");
+      const log = vi.fn();
+      let busy = false;
+      let installed = false;
+      const environment = () =>
+        new NativePersonalUserEnvironment({
+          cachePath,
+          environment: { PATH: "/minimal" },
+          isDirectory: (directory) => installed && directory === "/Users/person/.local/bin",
+          log,
+          platform,
+          probe: async () => {
+            if (busy) throw new PersonalUserEnvironmentError("The login-shell probe timed out.");
+            return Buffer.from("__OPENSTEER_LOGIN_ENV_V1__\0PATH=/opt/tool:/usr/bin\0");
+          },
+          readLaunchctlPath: async () => "/usr/bin:/bin",
+          userInfo: () => ({
+            gid: 20,
+            homedir: "/Users/person",
+            shell: "/bin/zsh",
+            uid: 501,
+            username: "alex",
+          }),
+        });
+      await environment().refresh();
+      const cached = async () => JSON.parse(await readFile(cachePath, "utf8")) as unknown;
+      const kept = await cached();
+
+      busy = true;
+      // Failure mode: on Linux the whole start ends here, and on a Mac this session, and the next
+      // start's first answer, get a PATH without the person's own tools.
+      await expect(environment().refresh()).resolves.toMatchObject({
+        PATH: "/opt/tool:/usr/bin",
+      });
+      expect(await cached()).toEqual(kept);
+      expect(log).toHaveBeenCalledWith(
+        "personal.user_environment.login_shell_kept",
+        expect.objectContaining({ error: "The login-shell probe timed out." }),
+      );
+
+      // A tool installed since then is found all the same.
+      installed = true;
+      await expect(environment().refresh()).resolves.toMatchObject({
+        PATH: "/opt/tool:/usr/bin:/Users/person/.local/bin",
+      });
+    },
+  );
 
   it("falls back to launchctl PATH when login shell probe fails", async () => {
     const log = vi.fn();

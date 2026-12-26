@@ -21,6 +21,7 @@ import {
   type CompanyHome,
 } from "./company-plugins.test-support.js";
 import { runnerHome, stdio } from "./parts/server-runner.test-support.js";
+import { lookForDueWork } from "./plugin-publish.test-support.js";
 import { PluginAuthority } from "./plugin-authority.js";
 
 /**
@@ -95,9 +96,11 @@ function toldToWait(test: TestContext) {
   };
 }
 /** Both schedules are due now. */
-const makeDue = ({ parts }: CompanyHome) =>
-  sql`update plugin_engine.plugin_engine_schedules
+const makeDue = async ({ parts }: CompanyHome) => {
+  await sql`update plugin_engine.plugin_engine_schedules
     set next_at = (now() at time zone 'UTC') - interval '1 minute'`.execute(parts().database);
+  await lookForDueWork(parts().runtime.plugins);
+};
 const scheduled = async ({ parts }: CompanyHome) =>
   (
     await sql<{ status: string }>`select status from plugin_engine.plugin_engine_scheduled_runs

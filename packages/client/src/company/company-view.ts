@@ -93,6 +93,10 @@ export function companyNeedsJoin({
   return !joined || status === "join-again";
 }
 
+/** Whether the Home still waits for its company, and answers nothing but to join it. */
+export const companyGateClosed = (state: CompanyState | null): boolean =>
+  state !== null && state.locked && !state.joined;
+
 /** The one way on: ask the server now, or join it again. Null for rules IT put here. */
 const wayOn = (state: CompanyState): "check" | "join" | null =>
   state.source === "folder" ? null : companyNeedsJoin(state) ? "join" : "check";

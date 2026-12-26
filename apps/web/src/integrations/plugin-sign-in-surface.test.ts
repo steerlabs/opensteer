@@ -11,11 +11,7 @@ const started = { expiresAt: "2099-08-20T23:10:00.000Z" };
 
 describe("pluginSignInFinish", () => {
   const capable = {
-    getSnapshot: () => ({
-      deploymentId,
-      integrationAppFinishAvailable: true,
-      integrationAppReturnPortAvailable: true,
-    }),
+    getSnapshot: () => ({ deploymentId }),
   } as unknown as HostClient;
   const preparation = "00000000-0000-4000-8000-000000000009";
   const prepared = (port: number | null) => ({
@@ -31,17 +27,6 @@ describe("pluginSignInFinish", () => {
       preparation,
     });
     expect(bridge.prepareIntegrationAuthorizationReturn).toHaveBeenCalledWith({ deploymentId });
-  });
-
-  it("sends no port to a Host that would refuse it, and opens no listener", async () => {
-    const bridge = prepared(48_203);
-    const finishOnly = {
-      getSnapshot: () => ({ deploymentId, integrationAppFinishAvailable: true }),
-    } as unknown as HostClient;
-    await expect(pluginSignInFinish(bridge, finishOnly)).resolves.toEqual({
-      finish: { finish: "app" },
-    });
-    expect(bridge.prepareIntegrationAuthorizationReturn).not.toHaveBeenCalled();
   });
 
   it("goes on through the app link when no port is free", async () => {

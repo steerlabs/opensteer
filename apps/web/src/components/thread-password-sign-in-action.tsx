@@ -1,3 +1,4 @@
+import { useExpiryClock } from "./use-expiry-clock.js";
 import { agentAskAnswers, requestDecision } from "@opensteer/client/host";
 import {
   useEffect,
@@ -47,8 +48,6 @@ const reasonLabel = "Agent’s reason";
 /** The Mac no longer runs a sign-in whose Request the Host has not settled yet. */
 const signInGone = "This sign-in is no longer running.";
 
-/** Often enough that "Expires in" never lags the deadline by more than a moment. */
-const expiryTickMs = 5_000;
 /** Past this many accounts in view the list offers a filter. */
 const filterAbove = 8;
 
@@ -129,16 +128,10 @@ export function PasswordSignInRequestBody({
   const forwardRef = useRef<HTMLButtonElement | null>(null);
   // Where the keyboard starts in a list of accounts: its filter or its first row.
   const listEntryRef = useRef<HTMLInputElement | null>(null);
-  const [now, setNow] = useState(() => new Date());
+  const now = useExpiryClock(pending ? payload?.expiresAt : undefined);
   const { state } = signIn;
   const stage = state?.stage ?? null;
   const mac = useVaultMacName(payload ?? { computerName: "", runnerId: "" });
-
-  useEffect(() => {
-    if (!pending) return;
-    const timer = window.setInterval(() => setNow(new Date()), expiryTickMs);
-    return () => window.clearInterval(timer);
-  }, [pending]);
 
   // The forward action takes focus as its stage appears, so Return answers it,
   // or the list does when there is an account to choose first, unless the

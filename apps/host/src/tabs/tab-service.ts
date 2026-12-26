@@ -106,7 +106,7 @@ export interface TabServiceOptions {
   deviceNativeTargets?: DeviceNativeTabTargetsPort;
   pages: PageTabsPort;
   /** A plugin's page as a tab shows it: its name and whether it serves now; null when it has none. */
-  plugins: Pick<PluginTabPort, "page">;
+  plugins: PluginTabPort;
   computer(ownerId: UserId, computerId: DeviceId, database: TabDatabase): Promise<TabComputerFact>;
   /** Metadata reach includes offline computers; this must not depend on runtime connectivity. */
   canRead(actor: TabActor, row: TabRecord, database: TabDatabase): Promise<boolean>;
@@ -747,14 +747,9 @@ export class TabService implements TabServicePort {
         }),
       ),
     ];
-    const pluginPages = new Map(
-      await Promise.all(
-        pluginIds.map(
-          async (pluginId) =>
-            [pluginId, await this.options.plugins.page(ownerId, pluginId, database)] as const,
-        ),
-      ),
-    );
+    const pluginPages = pluginIds.length
+      ? await this.options.plugins.pages(ownerId, pluginIds, database)
+      : undefined;
     const selfRunnerIds = new Map<DeviceId, RunnerId>();
     const needRunnerIds = [
       ...new Set(
@@ -813,7 +808,8 @@ export class TabService implements TabServicePort {
               : row.kind === "window"
                 ? windowStates?.get(row.id)
                 : undefined,
-          plugin: row.kind === "plugin" && row.pluginId ? pluginPages.get(row.pluginId) : undefined,
+          plugin:
+            row.kind === "plugin" && row.pluginId ? pluginPages?.get(row.pluginId) : undefined,
           selfRunnerId: selfRunnerIds.get(row.computerId),
           groupId: catalog ? catalog.get(row.id)?.groupId : (groupByTab?.get(row.id) ?? null),
         });
@@ -2350,7 +2346,7 @@ export class TabService implements TabServicePort {
   ) {
     const store = this.options.store;
     const rows = await store.resourceTabs(database, ownerId, input);
-    const groups = await store.resourceTabGroups(
+    const groups = await store.resourcePageGroups(
       database,
       ownerId,
       rows.map(({ id }) => id),

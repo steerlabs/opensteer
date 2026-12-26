@@ -1,5 +1,6 @@
+import { useScreenVisible } from "./screen-visible.js";
 import type { CommandRequestOutcome } from "@opensteer/core";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { accessRead } from "../access/client.js";
 import {
   type AccessRequest,
@@ -49,12 +50,19 @@ export function useAccessRequest(client: HostClient | null, request: ReviewReque
   // What it asks is the Home's own words; only what it came to is read from the settings.
   const asked = current?.status === "pending" && !current.command?.outcome;
   const loading = !!enabled && !asked && !read.data && !read.issue;
+  const visible = useScreenVisible(saving);
+  const paused = useRef(false);
   const refresh = result.refresh;
   useEffect(() => {
-    if (!saving) return;
+    if (!saving || !visible) {
+      paused.current = !!saving;
+      return;
+    }
+    if (paused.current) refresh();
+    paused.current = false;
     const timer = setInterval(refresh, 2000);
     return () => clearInterval(timer);
-  }, [saving, refresh]);
+  }, [saving, refresh, visible]);
   return {
     card: enabled && current && !loading ? accessRequestView(current, read.data) : null,
     loading,

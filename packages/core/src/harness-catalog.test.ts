@@ -28,7 +28,7 @@ describe("harness catalog", () => {
       harnessCatalog
         .filter((entry) => entry.runtime.shape === "installed")
         .map((entry) => entry.kind),
-    ).toEqual(["claude", "grok", "muse", "kiro", "fx"]);
+    ).toEqual(["claude", "grok", "muse", "copilot", "kiro", "fx"]);
     expect(
       harnessCatalog.filter((entry) => entry.runtime.shape === "sdk").map((entry) => entry.kind),
     ).toEqual(["cursor"]);
@@ -100,7 +100,7 @@ describe("harness catalog", () => {
     }
   });
 
-  it.each(["cursor", "grok", "muse", "antigravity", "kiro", "fx", "acp"] as const)(
+  it.each(["cursor", "grok", "muse", "copilot", "antigravity", "kiro", "fx", "acp"] as const)(
     "refuses to state a distribution version for the unshipped %s engine",
     (kind) => {
       expect(() => harnessRuntimeExpectedVersion(kind)).toThrow(

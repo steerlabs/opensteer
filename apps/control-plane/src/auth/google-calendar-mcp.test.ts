@@ -206,14 +206,59 @@ describe.each([...applications, ...rollout])("hosted $provider revocation", (app
 
 // Homes bind each saved sign-in to its provider's published settings. Changing any of them, even
 // adding a scope, disconnects every linked account until the person signs in again.
-describe.each([
-  { app: legacy, digest: "fcc3c4a6f667a0b1bcb15c3ce8d3f7eb3f656f27886da281648a61ff654f94bb" },
-  { app: calendar, digest: "3c5a8a25015e8c4149f80faac79c2c1003fa18a2c80eb4a99cb224f17cc04f20" },
-])("published $app.provider settings", ({ app, digest }) => {
+const publishedSettings: Readonly<Record<string, string>> = {
+  discord: "88429583c931fbb64bc31a557d191f753bd87afd5b0e7ef31f206069f9553f01",
+  "dropbox-files": "a551932725d0b4b3101cb612cdcc95503c4966a55cd9ffd3ad35065bd83f2e1b",
+  github: "98f2e56ab8a98625b189376df62beef14d9df74aed436440677ecae0f1569448",
+  google: "fcc3c4a6f667a0b1bcb15c3ce8d3f7eb3f656f27886da281648a61ff654f94bb",
+  "google-analytics-rest": "cc5cdf343e1dfcb4a4dd57a683d008b3063e675857f2946e4b74a8ac64c54fb5",
+  "google-bigquery-rest": "9497b418ccbf441341017a8da6f257e751489935ff1e379dce5eef124e526f95",
+  "google-calendar-mcp": "3c5a8a25015e8c4149f80faac79c2c1003fa18a2c80eb4a99cb224f17cc04f20",
+  "google-chat-restricted-mcp": "e01b98c22ff48b48a17a514007b36eb24503fb1079d0ab2e069c7125dbb0fb87",
+  "google-docs-mcp": "7fbad71700aeedc434a06e0e8ea56f2d3ebaddcd2dd1179dae118adfb1aa0a38",
+  "google-drive-mcp": "2c210b13e5cb0b127694aed11a1e48dca5494ed87a0e88ac1d043f81b0d3e9c4",
+  "google-drive-restricted-read-mcp":
+    "b66cca1ec4bbc78099ca3c77b9328eb2003230a1728c66bda74672bab6595a25",
+  "google-drive-restricted-write-mcp":
+    "555dced48e44edbbc3089a723f6470f666660cdeee41821f7ee45ea4d4684e06",
+  "google-gmail-mcp": "bd241bcc2d6c2ded0b4652ac73139e70b1b8f4ce45f7d60a8f2dd0a94fdc7520",
+  "google-gmail-restricted-mcp": "dc91109c2549973db492c1a6b30c24531d562ebeb44f86f39c0761a7c20fc327",
+  "google-people-mcp": "fd945cfcf8ae0f25a3cb06d6beccecb28f93fd2745b19b51a65067e7330bedad",
+  "google-photos-picker": "9a575d7206bd2a749b1eb0c0a1e281ab90cc9ad840630e1bb3f4d03a2f2d544c",
+  "google-search-console-rest": "2bd8cb263143ca99eaec9c2626e67ced868210826941f5cd4be833510cd03c3e",
+  "google-sheets-mcp": "4fb6c5038fcfddcbfbd6af4291d5e11556d10cea78accd2055399bb94f15d246",
+  "google-slides-mcp": "aa45a568b69022f7b8f085ffb700a8a222adc694ecf9d9e73a05d23512fdab48",
+  "google-tasks-mcp": "33b13350ada0827244ca3368d25bf606cd8f7f5f967f9c0d1dc6623c3fe1155b",
+  microsoft: "7c4e58149eacd71c1c485790b957bb6e11549afad4ae848aa216518ce88bd2ad",
+  slack: "090ebddddd0d652c84aadfe8faf7139f06d723c60ec5b786d73ea455add3e6c5",
+  "zoom-meetings": "2871da6781ca350fa2ff2ebcfa95b0b8116f896129ee23a6c79406f519e19d30",
+};
+const published = [
+  ...(template("oauth-providers.json") as Parameters<typeof application>[0][]).map((entry) => ({
+    ...application(entry),
+    ...(entry.provider === "github"
+      ? { installationUrl: "https://github.com/apps/opensteer/installations/new" }
+      : {}),
+  })),
+  calendar,
+  drive,
+  gmail,
+  ...rollout,
+];
+
+describe.each(published)("published $provider settings", (app) => {
   it("stay exactly as existing sign-ins were bound to", () => {
-    const scenario = providerScenario(app, vi.fn(), [app.allowedScopes[0]!]);
-    const published = scenario.broker.metadata().pluginProviders[app.provider];
-    expect(createHash("sha256").update(JSON.stringify(published)).digest("hex")).toBe(digest);
+    const scenario = providerScenario(app, vi.fn(), app.allowedScopes.slice(0, 1));
+    const settings = scenario.broker.metadata().pluginProviders[app.provider];
+    const expected = publishedSettings[app.provider];
+    expect(
+      expected,
+      `Pin published settings for ${app.provider} in publishedSettings once added; changing them later signs out every linked account.`,
+    ).toBeDefined();
+    expect(
+      createHash("sha256").update(JSON.stringify(settings)).digest("hex"),
+      `Published metadata for ${app.provider} changed. Homes hash this payload into clientDigest; changing it signs out every linked account on refresh. Add a new provider entry instead of mutating a live one, or update this digest only when intentionally forcing reconnects.`,
+    ).toBe(expected);
   });
 });
 

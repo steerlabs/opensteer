@@ -64,6 +64,36 @@ describe("ConnectChrome auto-connect guidance", () => {
     expect(dispatch).not.toHaveBeenCalled();
   });
 
+  it("stops checking Chrome when hidden and reads immediately on return", async () => {
+    vi.useFakeTimers();
+    const get = vi.fn(async () => ({
+      ok: true,
+      data: { extensionDirectory: null, sites: [], sources: [] },
+    }));
+    const client = { rpc: { "browser.sources.get": get } } as unknown as ConnectChromeClient;
+    const root = createRoot(document.createElement("div"));
+    roots.push(root);
+    const setVisibility = async (value: string) => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, value });
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+    };
+    try {
+      await act(async () => root.render(<ConnectChrome client={client} environment={desktop()} />));
+      get.mockClear();
+      await setVisibility("hidden");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(get).not.toHaveBeenCalled();
+      await setVisibility("visible");
+      expect(get).toHaveBeenCalledTimes(1);
+    } finally {
+      Reflect.deleteProperty(document, "visibilityState");
+    }
+  });
+
   it("finishes automatically once Chrome connects on its own", async () => {
     vi.useFakeTimers();
     let connected = false;

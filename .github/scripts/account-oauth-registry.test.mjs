@@ -12,9 +12,10 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { parseAllDocuments } from "yaml";
 
-const root = new URL("../../", import.meta.url).pathname;
+const root = fileURLToPath(new URL("../../", import.meta.url));
 const script = path.join(root, ".github/scripts/account-oauth-registry.ts");
 const tsx = path.join(root, "node_modules/.bin/tsx");
 const manifest = readFileSync(path.join(root, "deploy/account/account.yaml"), "utf8");

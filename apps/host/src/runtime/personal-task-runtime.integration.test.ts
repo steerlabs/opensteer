@@ -1,7 +1,6 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MemoryPassService } from "../agents/memory-pass-service.js";
 import { expect, it } from "vitest";
 import { createId } from "@opensteer/core";
 import {
@@ -57,31 +56,6 @@ it("executes a private task through the real Host and Runner with a fake Codex e
     const turn = await runtime.waitForInput(sent.data.message.id, AbortSignal.timeout(15000));
     expect(turn.status).toBe("completed");
     expect(turn.assistantText).toContain("Done.");
-    const memory = new MemoryPassService({
-      store: runtime.host.store,
-      runners: {
-        isAvailable: () => false,
-        canRunHarness: () => false,
-        harnessAccessModes: () => undefined,
-      },
-      readAgentInstructions: async () => null,
-      onChanged: () => {},
-      onError: (error) => {
-        throw error;
-      },
-    });
-    await memory.ensureForPersonal();
-    expect(
-      (
-        await runtime.host.store.database
-          .selectFrom("triggers")
-          .select("systemRole")
-          .where("systemRole", "is not", null)
-          .execute()
-      )
-        .map((row) => row.systemRole)
-        .sort(),
-    ).toEqual(["memory-light", "memory-nightly"]);
     const previousHost = runtime.host;
     await runtime.restartHost();
     expect(runtime.host).not.toBe(previousHost);

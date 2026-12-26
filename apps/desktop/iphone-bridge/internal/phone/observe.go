@@ -460,7 +460,7 @@ func (s *screenSession) observe(ctx context.Context, p *wire.ObserveParams, guar
 	private := first != nil && first.AppID == opensteerAppID
 	var capture capturedScreen
 	if !private {
-		capture, err = s.capture(ctx, p.NativeEpoch, before, guard)
+		capture, err = s.capture(ctx, p.NativeEpoch, before, *p.IncludeScreenshot, guard)
 		if err != nil {
 			return nil, err
 		}

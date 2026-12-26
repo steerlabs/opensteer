@@ -64,6 +64,26 @@ test("a push while a read flies: the older answer installs nothing and the newes
   release();
 });
 
+test("an answer a notice overtook installs nothing and is read again; without one nothing is read", async () => {
+  const { reads, pending, applied } = harness();
+  const release = reads.watch("machine", () => {});
+  reads.overtaken("machine");
+  pending[0]!.answer("1", false);
+  await vi.waitFor(() => expect(pending).toHaveLength(2));
+  expect(applied).toEqual([]);
+  pending[1]!.answer("1", true);
+  await vi.waitFor(() => expect(applied).toEqual([{ kind: "machine", available: true }]));
+  vi.useFakeTimers();
+  try {
+    reads.overtaken("machine");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(pending).toHaveLength(2);
+  } finally {
+    vi.useRealTimers();
+  }
+  release();
+});
+
 test("reads each watched kind until it holds the newest revision, as after a Host restart", async () => {
   const { reads, pending } = harness();
   const kinds = ["settings", "machine", "environment"] as const;

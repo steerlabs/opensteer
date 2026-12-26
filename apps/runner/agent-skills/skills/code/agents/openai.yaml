@@ -1,0 +1,4 @@
+interface:
+  display_name: "Opensteer Code"
+  short_description: "Work in code projects beside other tasks"
+  default_prompt: "Use $opensteer:code to fix a bug in the person's project."

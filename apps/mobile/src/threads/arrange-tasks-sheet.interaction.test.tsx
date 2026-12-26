@@ -253,26 +253,6 @@ function order(): { readonly pinned: string[]; readonly open: string[] } {
 }
 const titleOf = (threadId: string) =>
   taskList(host.getSnapshot()).open.find((row) => row.threadId === threadId)!.title;
-/** Opens the sheet of another Home instead, one that takes no group into Pinned. */
-async function openWithoutGroupPins() {
-  act(() => root.unmount());
-  host.dispose();
-  host = new MockHostClient({ latencyMs: 0 });
-  await host.load();
-  const read = host.getSnapshot;
-  let last = read();
-  const unpinnable = (snapshot: typeof last) => ({ ...snapshot, taskGroupPinsAvailable: false });
-  let shown = unpinnable(last);
-  vi.spyOn(host, "getSnapshot").mockImplementation(() => {
-    const snapshot = read();
-    if (snapshot !== last) shown = unpinnable(snapshot);
-    last = snapshot;
-    return shown;
-  });
-  harness.selection = { deploymentId: "dep", hostClient: host };
-  await open();
-}
-
 /** Where a line stands, as the UI thread draws it now. */
 function standing(key: string): number {
   const parts = [harness.styles.get(`arrange-line:${key}`)].flat(Infinity);
@@ -485,24 +465,17 @@ describe("the arrange sheet", () => {
     ]);
   });
 
-  it("keeps a group out of Pinned on a Home that pins none, and restores its members after cancellation or refusal", async () => {
-    await openWithoutGroupPins();
+  it("restores a group's members after cancellation or refusal", async () => {
     const task = order().open[0]!;
     await act(async () => host.createTaskGroup("Ops", task));
     land();
     const before = drawnOrder();
     const move = vi.spyOn(host, "moveTaskGroup");
     const pan = harness.pans.get("Ops, group")!;
-    expect(
-      container.querySelector('[aria-label="Ops, group"]')!.getAttribute("data-actions"),
-    ).not.toContain("Pin");
-    for (const [distance, canceled] of [
-      [-500, false],
-      [108, true],
-    ] as const) {
+    for (const distance of [-500, 108]) {
       act(() => pan.onActivate());
       act(() => pan.onUpdate({ translationY: distance }));
-      act(() => pan.onDeactivate({ canceled }));
+      act(() => pan.onDeactivate({ canceled: true }));
       land();
       expect(drawnOrder()).toEqual(before);
     }

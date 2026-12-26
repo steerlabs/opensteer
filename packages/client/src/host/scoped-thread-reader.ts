@@ -38,7 +38,6 @@ export interface ThreadViewState {
   readonly cuts?: number;
   readonly pendingRequestIds?: readonly string[];
   readonly inputQueueError?: unknown;
-  readonly moreTools?: boolean;
   readonly moreNodes?: boolean;
   readonly hasMore: boolean;
   readonly moreRequests: boolean;
@@ -128,10 +127,13 @@ export class ScopedThreadReader implements ThreadViewSource {
   readonly #liveCards = new WeakMap<TranscriptItem, TranscriptEntry | undefined>();
   /** Every read that installs into the detail: fenced by its generation and repair count. */
   readonly #reads: FencedReads;
+  /** Deferred work being read now, by its anchor: whoever asks for it meanwhile shares that read. */
+  readonly #work = new Map<string, Promise<boolean>>();
   /** Overlay pages the person loaded past the cut; a repair reads them again to this depth. */
   readonly #overlayDepth = new Map<Overlay, number>();
-  readonly #overlayLoaded = new Map<Overlay, { epoch: string; pages: number }>();
+  readonly #overlayLoaded = new Map<Overlay, { epoch: string; pages: number; restart?: true }>();
   #repairs = 0;
+  #toolsCut: string | undefined;
   /** The queue cut a tail read filled: it is read once per queue revision and repair. */
   #queueFilled: string | undefined;
   #queueFailure: { cut: string; error: unknown } | undefined;
@@ -179,11 +181,14 @@ export class ScopedThreadReader implements ThreadViewSource {
    * projection stays, so showing the task again draws its rows in the first frame.
    */
   park() {
+    this.#work.clear();
     this.#reads.stopAll();
+    this.#toolsCut = undefined;
   }
 
   dispose() {
     this.#disposed = true;
+    this.#work.clear();
     this.#reads.dispose();
     this.#release();
     this.#listeners.clear();
@@ -254,7 +259,17 @@ export class ScopedThreadReader implements ThreadViewSource {
     const inputQueue = state.inputQueue;
     const hasMore = state.snapshot?.nextBefore != null;
     const moreRequests = state.synchronized && state.snapshot?.overlayCursors?.requests != null;
-    const moreTools = state.synchronized && state.snapshot?.overlayCursors?.tools != null;
+    // The stream carries every live tool. Complete the same set on a snapshot or resume,
+    // including older calls outside the history window. Paging is internal to this read.
+    if (
+      state.snapshot?.overlayCursors?.tools &&
+      this.#observed() &&
+      this.#toolsCut !== readEpoch(state) &&
+      !this.#reads.busy("overlay:tools")
+    ) {
+      this.#toolsCut = readEpoch(state);
+      void this.#requestOverlays("tools", true).catch(() => undefined);
+    }
     const moreNodes = state.synchronized && state.snapshot?.overlayCursors?.nodes != null;
     const pending = state.snapshot?.pendingRequests;
     const inputQueueError =
@@ -304,7 +319,6 @@ export class ScopedThreadReader implements ThreadViewSource {
       runQueue !== this.#view.runQueue ||
       hasMore !== this.#view.hasMore ||
       moreRequests !== this.#view.moreRequests ||
-      moreTools !== this.#view.moreTools ||
       moreNodes !== this.#view.moreNodes ||
       requestChanged ||
       state.generation !== this.#view.generation ||
@@ -322,7 +336,6 @@ export class ScopedThreadReader implements ThreadViewSource {
         inputQueue,
         hasMore,
         moreRequests,
-        moreTools,
         moreNodes,
         pendingRequestIds:
           requestChanged || !state.synchronized
@@ -465,10 +478,14 @@ export class ScopedThreadReader implements ThreadViewSource {
    * Extends the transcript backward while staying attached to the live tail.
    *
    * Without `throughItemId`: loads earlier pages until at least one turn boundary arrives (or
-   * history ends). With `throughItemId`: extends backward until that item (or message id) is
+   * history ends); false when it brought nothing. With `throughItemId`: extends backward until that item (or message id) is
    * loaded, rejecting with `not_found` when the Host no longer holds it.
    */
-  loadEarlier(options?: { readonly throughItemId?: string | undefined }): Promise<boolean> {
+  loadEarlier(options?: {
+    readonly throughItemId?: string | undefined;
+    /** Pass over what a chat's own Runs did (`view: "chat"`). */
+    readonly chat?: boolean;
+  }): Promise<boolean> {
     if (this.#disposed) return Promise.resolve(false);
     // Do not let plain upward scrolling cancel an active targeted jump (e.g., mobile link load).
     if (
@@ -487,7 +504,7 @@ export class ScopedThreadReader implements ThreadViewSource {
         async (read) => {
           if (!this.#ready() && (!(await this.#untilObserved(read.signal)) || !read.current()))
             return;
-          landed = await this.#readEarlier(read, throughItemId);
+          landed = await this.#readEarlier(read, throughItemId, options?.chat === true);
         },
         { observed: () => !this.#disposed, retry: false },
       )
@@ -504,13 +521,25 @@ export class ScopedThreadReader implements ThreadViewSource {
       );
   }
 
+  /** Lets go of the history read for a chat, whose gaps a whole transcript would not show. */
+  showWhole() {
+    if (this.#disposed) return;
+    // A page of it still on its way would bring its gaps back.
+    if (this.#activeTarget === undefined) this.#reads.stop("history:earlier");
+    this.#detail.transcript.dropChatHistory();
+  }
+
   /** Hydrates all deferred work items folded into `workAnchorId` while staying live-tail-anchored. */
   loadDeferredWork(workAnchorId: string): Promise<boolean> {
     if (this.#disposed) return Promise.resolve(false);
+    const key = `work:${workAnchorId}`;
+    const running = this.#work.get(workAnchorId);
+    // Once the read has ended its answer may be out of date, though its entry is not yet gone.
+    if (running && this.#reads.busy(key)) return running;
     let landed = false;
-    return this.#reads
+    const reading = this.#reads
       .request(
-        `work:${workAnchorId}`,
+        key,
         async (read) => {
           if (!this.#ready() && (!(await this.#untilObserved(read.signal)) || !read.current()))
             return;
@@ -518,7 +547,12 @@ export class ScopedThreadReader implements ThreadViewSource {
         },
         { observed: () => !this.#disposed, retry: false },
       )
-      .then(() => landed);
+      .then(() => landed)
+      .finally(() => {
+        if (this.#work.get(workAnchorId) === reading) this.#work.delete(workAnchorId);
+      });
+    this.#work.set(workAnchorId, reading);
+    return reading;
   }
 
   #ready() {
@@ -543,7 +577,11 @@ export class ScopedThreadReader implements ThreadViewSource {
     });
   }
 
-  async #readEarlier(read: FencedRead, throughItemId: string | undefined): Promise<boolean> {
+  async #readEarlier(
+    read: FencedRead,
+    throughItemId: string | undefined,
+    chat: boolean,
+  ): Promise<boolean> {
     const transcript = this.#detail.transcript;
     const maxPages = throughItemId ? maxTargetedEarlierPages : maxEarlierPagesPerClick;
     const unavailable = () =>
@@ -559,19 +597,25 @@ export class ScopedThreadReader implements ThreadViewSource {
       const snapshot = state.snapshot;
       if (!snapshot) return false;
       if (throughItemId && holdsTarget(state.items.values(), throughItemId)) return true;
+      // It may be in what pages read for a chat passed over: read back from before the first one.
+      if (throughItemId && state.chatFrom) {
+        transcript.dropChatHistory();
+        continue;
+      }
       const before = snapshot.nextBefore;
       if (!before) {
         if (throughItemId) throw unavailable();
         return pages > 0;
       }
       const token = transcript.beginRead();
-      const supportsDeferredWork = this.#detail.acceptDeferredWork();
       try {
         const page = await this.#page(read.signal, before, {
-          ...(supportsDeferredWork ? { acceptDeferredWork: true } : {}),
+          acceptDeferredWork: true,
           ...(throughItemId
-            ? { ...(supportsDeferredWork ? { throughItemId } : {}), limit: 100 }
-            : {}),
+            ? { throughItemId, limit: 100 }
+            : chat
+              ? { view: "chat" as const }
+              : {}),
         });
         if (!read.current()) return false;
         if (page.kind === "history-reset") {
@@ -582,7 +626,7 @@ export class ScopedThreadReader implements ThreadViewSource {
         const outcome = transcript.installPage(
           page,
           state.generation,
-          { mode: "earlier", from: before },
+          { mode: "earlier", from: before, ...(chat && !throughItemId ? { chat: true } : {}) },
           token,
         );
         if (outcome === "stale") {
@@ -605,7 +649,7 @@ export class ScopedThreadReader implements ThreadViewSource {
         }
         if (!page.hasMore || !page.nextBefore || page.items.some((item) => item.isTurnStart))
           return true;
-        if (sameCursor(page.nextBefore, before)) return true;
+        if (sameCursor(page.nextBefore, before)) return false;
       } finally {
         transcript.endRead(token);
       }
@@ -710,7 +754,7 @@ export class ScopedThreadReader implements ThreadViewSource {
     options?: {
       readonly acceptDeferredWork?: boolean;
       readonly throughItemId?: string;
-      readonly view?: "work";
+      readonly view?: "work" | "chat";
       readonly workAnchorId?: string;
       readonly limit?: number;
     },
@@ -772,7 +816,7 @@ export class ScopedThreadReader implements ThreadViewSource {
   }
 
   /** Loads one more page of `kind`; a repair reads the pages loaded so far again. */
-  async loadMoreOverlays(kind: Overlay): Promise<void> {
+  async loadMoreOverlays(kind: "requests" | "nodes"): Promise<void> {
     const state = this.#detail.transcript.getSnapshot();
     if (!this.#observed() || !state.snapshot?.overlayCursors?.[kind]) return;
     const loaded = this.#overlayLoaded.get(kind);
@@ -788,7 +832,7 @@ export class ScopedThreadReader implements ThreadViewSource {
     });
   }
 
-  /** Reads `kind`'s pages past the cut until the depth the person loaded, or the end. */
+  /** Complete live tools and restore the requested depth of other overlays. */
   async #readOverlays(read: FencedRead, kind: Overlay) {
     const { scope } = this.#detail;
     const nodeId = scope.kind === "node" ? scope.nodeId : null;
@@ -797,15 +841,28 @@ export class ScopedThreadReader implements ThreadViewSource {
       const state = this.#detail.transcript.getSnapshot();
       const loaded = this.#overlayLoaded.get(kind);
       const pages = loaded?.epoch === epoch ? loaded.pages : 0;
-      const cursor = state.snapshot?.overlayCursors?.[kind];
-      if (!cursor || pages >= (this.#overlayDepth.get(kind) ?? 0)) return;
+      const next = state.snapshot?.overlayCursors?.[kind];
+      if (!next || (kind !== "tools" && pages >= (this.#overlayDepth.get(kind) ?? 0))) return;
+      const cursor = loaded?.epoch === epoch && loaded.restart ? undefined : next;
       const token = this.#detail.transcript.beginRead();
       try {
         const result = await this.#rpc["thread.overlays.page"](
-          { threadId: scope.threadId, ...(nodeId ? { nodeId } : {}), kind, cursor },
+          {
+            threadId: scope.threadId,
+            ...(nodeId ? { nodeId } : {}),
+            kind,
+            ...(cursor ? { cursor } : {}),
+            ...(state.through ? { expectedRevision: state.through } : {}),
+          },
           { signal: read.signal },
         );
         if (!read.current()) return;
+        // If the Host invalidated a cursor, start at the new first page and continue
+        // to the requested depth. FencedReads coalesces repeated resets under churn.
+        if (cursor && !result.ok && result.error.code === "conflict") {
+          this.#overlayLoaded.set(kind, { epoch, pages: 0, restart: true });
+          return this.#reads.changed(`overlay:${kind}`);
+        }
         const page = unwrapRpcResult(result);
         if (
           page.threadId !== scope.threadId ||
@@ -828,7 +885,7 @@ export class ScopedThreadReader implements ThreadViewSource {
         // A refused install leaves the depth unread: the key runs again rather than settling.
         if (!this.#detail.transcript.installOverlays(kind, page, state.generation, token))
           return this.#reads.changed(`overlay:${kind}`);
-        this.#overlayLoaded.set(kind, { epoch, pages: pages + 1 });
+        this.#overlayLoaded.set(kind, { epoch, pages: cursor ? pages + 1 : 0 });
       } finally {
         this.#detail.transcript.endRead(token);
       }

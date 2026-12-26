@@ -17,6 +17,7 @@ import {
 import { testRpcData, testRpcRequest } from "../server/test-host-api-request.js";
 import { workAccount } from "./company-account.test-support.js";
 import { answeringAtTheGate, systemFolder } from "./company-home.test-support.js";
+import { CompanyService } from "./company-service.js";
 import {
   copiedCompanyServer,
   realCompanyServer,
@@ -326,6 +327,8 @@ it("keeps a locked Home in the Account it joined with, and lets it go before and
   let folder: SystemFolderContent = { kind: "none" };
   const looked = vi.fn(async () => folder);
   const timers = vi.spyOn(systemClock, "schedule");
+  const loads = vi.spyOn(CompanyService.prototype, "load");
+  onTestFinished(() => loads.mockRestore());
   const home = await commandHome(close, {
     start: { ...account.options, company: { folder: { read: looked } } },
   });
@@ -341,10 +344,14 @@ it("keeps a locked Home in the Account it joined with, and lets it go before and
   // The computer is the company's now. A Home that nobody uses sees it with its own next look, a
   // minute after the last one, whether there was something before or not.
   const nextMinute = async () => {
-    const due = timers.mock.calls.findLast(([, wait]) => wait >= 54_000 && wait <= 66_000)!;
+    // Everything else that waits a minute or more looks at its clock then, and goes on waiting.
+    const due = timers.mock.calls.filter(([, wait]) => wait >= 54_000 && wait <= 66_000);
+    const before = looked.mock.calls.length;
     timers.mockClear();
-    due[0]();
-    await vi.waitFor(() => expect(timers).toHaveBeenCalled());
+    for (const [run] of due) run();
+    // Its own look comes up to six seconds after the minute.
+    await vi.waitFor(() => expect(looked.mock.calls.length).toBeGreaterThan(before), 10_000);
+    await (loads.mock.contexts.at(-1) as CompanyService).settled();
   };
   const quiet = looked.mock.calls.length;
   await nextMinute();

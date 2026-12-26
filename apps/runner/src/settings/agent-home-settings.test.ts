@@ -35,40 +35,40 @@ it("reads settings.json and says exactly where a broken one is wrong", async () 
   const path = await home();
   const file = join(path, "settings.json");
   expect(await readAgentHomeSettings(path)).toEqual({ status: "missing" });
-  await writeFile(file, JSON.stringify({ backgroundModels: { light: [{ engine: "codex" }] } }));
+  await writeFile(file, JSON.stringify({ backgroundModels: { naming: [{ engine: "codex" }] } }));
   expect(await readAgentHomeSettings(path)).toEqual({
     status: "valid",
-    settings: { backgroundModels: { light: [{ engine: "codex" }] } },
+    settings: { backgroundModels: { naming: [{ engine: "codex" }] } },
   });
   await writeFile(
     file,
     JSON.stringify({
       theme: "old-theme",
       taskTitleInstructions: "Keep titles short.",
-      backgroundModels: { light: [{ engine: "codex" }] },
+      backgroundModels: { naming: [{ engine: "codex" }] },
     }),
   );
   expect(await readAgentHomeSettings(path)).toEqual({
     status: "valid",
     settings: {
       taskTitleInstructions: "Keep titles short.",
-      backgroundModels: { light: [{ engine: "codex" }] },
+      backgroundModels: { naming: [{ engine: "codex" }] },
     },
   });
-  await writeFile(file, '{\n  "backgroundModels": {\n    "light": [,]\n  }\n}');
+  await writeFile(file, '{\n  "backgroundModels": {\n    "naming": [,]\n  }\n}');
   expect(await readAgentHomeSettings(path)).toMatchObject({
     status: "invalid",
-    error: { path: file, line: 3, column: 15, message: "Unexpected token ','" },
+    error: { path: file, line: 3, column: 16, message: "Unexpected token ','" },
   });
   await writeFile(file, "");
   expect(await readAgentHomeSettings(path)).toMatchObject({
     status: "invalid",
     error: { path: file, line: 1, column: 1, message: "Unexpected end of JSON input" },
   });
-  await writeFile(file, JSON.stringify({ backgroundModels: { light: [{ engine: "nope" }] } }));
+  await writeFile(file, JSON.stringify({ backgroundModels: { naming: [{ engine: "nope" }] } }));
   expect(await readAgentHomeSettings(path)).toEqual({
     status: "invalid",
-    error: { path: file, at: "backgroundModels.light.0.engine", message: "Unknown engine" },
+    error: { path: file, at: "backgroundModels.naming.0.engine", message: "Unknown engine" },
   });
   await rm(file);
   const elsewhere = join(await home(), "secret.json");

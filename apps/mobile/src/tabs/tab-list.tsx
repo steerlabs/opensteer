@@ -89,7 +89,6 @@ import { FloatingToast, toastGap, type ToastNotice } from "../ui/toast.js";
 import { HoldMenu, type HoldMenuItem } from "../ui/hold-menu.js";
 import { pinPlate } from "./pin-plate.js";
 import { PinnedShelf, PinOutcome } from "./pinned-shelf.js";
-import { selectTabPins } from "./pins.js";
 import {
   closeTabGroup,
   closeTabs,
@@ -530,7 +529,6 @@ export function TabList(props: TabListProps): ReactNode {
 
   // What holding a tab's card or its pin offers: pinning it, where it goes, which group it is in,
   // and closing it.
-  const canPin = useHostSelector(hostClient, selectTabPins);
   const tabActions = useCallback(
     (place: PlaceItem): readonly HoldMenuItem[] => {
       const tab = place.tab;
@@ -552,7 +550,7 @@ export function TabList(props: TabListProps): ReactNode {
         label: "Close tab",
         onPress: () => close(tab.tabId, title),
       };
-      const pinItems: readonly HoldMenuItem[] = tabTakesPin({ tabPinsAvailable: canPin }, tab)
+      const pinItems: readonly HoldMenuItem[] = tabTakesPin(tab)
         ? [
             {
               icon: pinned ? "pin.slash" : "pin",
@@ -605,7 +603,7 @@ export function TabList(props: TabListProps): ReactNode {
         closeItem,
       ];
     },
-    [canPin, close, groups, layout, organize, setPinned],
+    [close, groups, layout, organize, setPinned],
   );
   // What a group can do, for the menu its card opens when held and the one over its own tabs.
   const groupChoices = useCallback(
@@ -1090,10 +1088,10 @@ export function TabList(props: TabListProps): ReactNode {
   const movingPins = useMemo(() => {
     if (moving === null) return null;
     const tab = moving.kind === "tab" ? client.getSnapshot().tabs.get(moving.tabId) : undefined;
-    const refused = tab === undefined || pinRefusal(layout, tab) !== null || !canPin;
+    const refused = tab === undefined || pinRefusal(layout, tab) !== null;
     return (tabId: TabId) =>
       tab?.tabId === tabId ? ("moving" as const) : refused ? ("refused" as const) : null;
-  }, [canPin, client, layout, moving]);
+  }, [client, layout, moving]);
   const pinsShown = strip.pinned.length > 0 && naming === null;
   const barPad = useMemo(
     () => physicalPadding(bottomBar.left, bottomBar.right, rtl),

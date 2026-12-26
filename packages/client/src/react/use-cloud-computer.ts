@@ -1,3 +1,4 @@
+import { useScreenVisible } from "./screen-visible.js";
 import {
   createContext,
   useContext,
@@ -145,7 +146,9 @@ export function useCloudComputerSettings(
         (workspace.workerAccess?.expiresAt && workspace.workerAccess.limit) ||
         workspace.autoWake ||
         workspace.connectionPendingUpdate));
-  const interval = cloud.pending ? null : fast ? cloudComputerPollMs : track ? 30_000 : null;
+  const shown = useScreenVisible(!!store);
+  const interval =
+    !shown || cloud.pending ? null : fast ? cloudComputerPollMs : track ? 30_000 : null;
   useEffect(() => {
     if (!interval) return;
     const timer = setInterval(() => check(), interval);

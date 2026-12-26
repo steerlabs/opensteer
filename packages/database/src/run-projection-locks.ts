@@ -11,6 +11,7 @@ import {
 } from "@opensteer/core";
 import { sql, type Transaction } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
+import { assignmentsAbove } from "./work-predicates.js";
 
 type ProjectionScope = {
   /**
@@ -182,7 +183,7 @@ export async function lockThreadProjectionParents(
     .select("id")
     .where((eb) =>
       eb.or([
-        eb.and([eb("childThreadId", "in", [...input.threadIds]), eb("status", "=", "open")]),
+        eb.and([eb("id", "in", assignmentsAbove(input.threadIds)), eb("status", "=", "open")]),
         eb("id", "in", projectionInputs(transaction, input).select("assignmentId")),
         ...(runIds.length
           ? [eb("id", "in", eb.selectFrom("runs").select("assignmentId").where("id", "in", runIds))]

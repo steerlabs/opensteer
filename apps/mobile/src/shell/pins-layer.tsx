@@ -1,11 +1,5 @@
 import { isTabPinned, pinRefusal, tabTakesPin, type HostClient } from "@opensteer/client/host";
-import {
-  useHostSelector,
-  usePlace,
-  useTab,
-  useTabLayout,
-  useTabStrip,
-} from "@opensteer/client/react";
+import { usePlace, useTab, useTabLayout, useTabStrip } from "@opensteer/client/react";
 import type { TabId } from "@opensteer/core";
 import * as Haptics from "expo-haptics";
 import {
@@ -49,7 +43,6 @@ import {
 import { pinPlateRadius, PinTile, pinTileRadius, pinWords } from "../tabs/pin-tile.js";
 import {
   PinsContext,
-  selectTabPins,
   setPinned,
   type Pins,
   type TabsHoldActions,
@@ -281,13 +274,12 @@ function footHeight(
 
 /** What the glass holds over this tab, in order. Nothing to raise where it is empty. */
 function usePinSlots(hostClient: HostClient, front: TabId | null): readonly Slot[] {
-  const available = useHostSelector(hostClient, selectTabPins);
   const { pinned } = useTabStrip(hostClient);
   const layout = useTabLayout(hostClient);
   const tab = useTab(hostClient, front);
   const offered =
     tab !== undefined &&
-    tabTakesPin({ tabPinsAvailable: available }, tab) &&
+    tabTakesPin(tab) &&
     !isTabPinned(layout, tab.tabId) &&
     pinRefusal(layout, tab) === null
       ? tab.tabId

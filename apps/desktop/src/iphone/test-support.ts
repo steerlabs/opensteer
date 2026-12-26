@@ -11,7 +11,7 @@ import {
 import { openDesktopPrivateFilesystem } from "../secrets/desktop-private-files.js";
 import type { IphoneNativeTransport } from "./bridge-client.js";
 import { IphoneStore } from "./iphone-store.js";
-import { IphoneService } from "./iphone-service.js";
+import { IphoneService, type IphoneServiceOptions } from "./iphone-service.js";
 import type { IphoneMacSupport } from "./mac-support.js";
 
 const nativeFsTestBinary = path.resolve(
@@ -35,6 +35,7 @@ export class FakeIphoneNative implements IphoneNativeTransport {
   closed = 0;
   readonly held = new Map<string, Promise<void>>();
   readonly failures = new Map<string, Error>();
+  unlockResult: unknown;
   readonly identities = new Map<string, string>();
   epoch = 1;
   images: { build: string; version?: string | undefined }[] = [{ build: "test" }];
@@ -188,8 +189,14 @@ export class FakeIphoneNative implements IphoneNativeTransport {
         };
         break;
       case "phone.perform":
-      case "phone.unlock":
         value = { effect: "submitted", completedSteps: 1, observationRequired: true };
+        break;
+      case "phone.unlock":
+        value = this.unlockResult ?? {
+          effect: "submitted",
+          completedSteps: 1,
+          observationRequired: true,
+        };
         break;
     }
     return schema.parse(value);
@@ -244,7 +251,7 @@ export class FakeIphoneNative implements IphoneNativeTransport {
     this.lose();
   }
 }
-export async function fixture(optionsInput?: { mac?: IphoneMacSupport }) {
+export async function fixture(optionsInput?: Pick<IphoneServiceOptions, "mac" | "passcodes">) {
   const root = await mkdtemp(path.join(tmpdir(), "opensteer-iphone-service-"));
   const files = await openDesktopPrivateFilesystem({
     binary: nativeFsTestBinary,
@@ -265,7 +272,7 @@ export async function fixture(optionsInput?: { mac?: IphoneMacSupport }) {
   const restart = () => {
     const service = new IphoneService({
       store,
-      ...(optionsInput?.mac ? { mac: optionsInput.mac } : {}),
+      ...optionsInput,
       startNative: async () => ({ client: native, images: [{ build: "test" }] }),
     });
     services.push(service);

@@ -137,7 +137,7 @@ export const BrowserAttachTicketIdentitySchema = z.discriminatedUnion("kind", [
 ]);
 export type BrowserAttachTicketIdentity = z.infer<typeof BrowserAttachTicketIdentitySchema>;
 const BrowserInitialNavigationUrlSchema = z
-  .url()
+  .url({ abort: true })
   .max(8_192)
   .refine((value) => {
     const url = new URL(value);
@@ -1311,11 +1311,12 @@ export type BrowserCaptureDescriptor = z.infer<typeof BrowserCaptureDescriptorSc
  * a person who can no longer see the session.
  */
 export const browserViewerCloseCodes = {
-  /** The login that opened the socket ended or expired; reconnect with the current one. */
+  /** The credential that opened the socket ran out; reconnect with the current one. */
   loginEnded: 1008,
   /** The viewer could not be served for now: it fell behind, or access could not be read. */
   tryAgain: 1013,
   protocolViolation: 4002,
+  /** The login is over (signed out, revoked, its device removed), or may not see this any more. */
   accessEnded: 4003,
 } as const;
 
@@ -1325,6 +1326,8 @@ export const browserViewerCloseCodes = {
  * that has not been opened yet, and from a Host older than this field.
  */
 export const BrowserProfileSchema = z.object({
+  /** Index in the shared cloud profile palette. Local profiles and earlier Homes omit it. */
+  colour: z.int().nonnegative().optional(),
   homeRunnerId: RunnerIdSchema.nullable().default(null),
   id: BrowserProfileIdSchema,
   name: z.string().min(1).max(120),
@@ -1556,7 +1559,7 @@ export const browserTabPreviewLimits = {
 
 /** A browsing-history address: web only, without credentials. */
 export const BrowserHistoryUrlSchema = z
-  .url()
+  .url({ abort: true })
   .max(2048)
   .refine((value) => {
     const url = new URL(value);

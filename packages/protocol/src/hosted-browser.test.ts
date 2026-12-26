@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
+import { BrowserHistoryUrlSchema, InitialNavigationSchema } from "./browser.js";
 import {
   HostedBrowserCommandSchema,
   HostedBrowserEventSchema,
@@ -19,6 +20,15 @@ for (const [name, schema] of [
     expect(schema.array().min(1).parse(messages)).toStrictEqual(messages);
   });
 }
+
+it("refuses an address that is none, instead of throwing the visits beside it away", () => {
+  for (const url of ["", "not an address", "https://"])
+    expect(BrowserHistoryUrlSchema.safeParse(url).success).toBe(false);
+  expect(BrowserHistoryUrlSchema.safeParse("https://example.com/a").success).toBe(true);
+  const tab = (url: string) => InitialNavigationSchema.safeParse({ operationKey: "k", url });
+  expect(tab("nowhere").success).toBe(false);
+  expect(tab("https://example.com/a").success).toBe(true);
+});
 
 it("allows engines with fewer fields and preserves a reported navigation failure", () => {
   const message = { t: "connected", v: 1, caps: { find: false, print: true } };

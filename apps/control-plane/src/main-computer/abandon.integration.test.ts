@@ -24,7 +24,7 @@ import { createControlPlaneDatabase } from "../database/database.js";
 import { migrateControlPlaneToLatest } from "../database/migrations.js";
 import { ControlPlaneStore } from "../database/store.js";
 import { createControlPlaneServer } from "../server/server.js";
-import { MainComputerLeaseStore } from "./lease.js";
+import { hostLeaseAccountMilliseconds, MainComputerLeaseStore } from "./lease.js";
 import {
   bearer,
   endLease,
@@ -286,10 +286,14 @@ integration("Start new: abandoning a lost Opensteer", () => {
     expect(await store.listDeployments(owner.id)).toEqual([]);
   });
 
-  it("never abandons a self-hosted Home, which keeps no lease", async () => {
+  it("never abandons a Home on its owner's own server, however long it was not heard", async () => {
     const owner = await createSessionAccount();
-    // Linked, never renewed: a Home on the owner's own server keeps no lease.
     const { host } = await insertMacDeployment(database, owner.id, undefined, { renewed: false });
+    await database
+      .updateTable("deployments")
+      .set({ accountLink: null, reachability: "canonical" })
+      .where("id", "=", host.deploymentId)
+      .execute();
     clock = new Date(clock.getTime() + 2 * 60 * 60 * 1_000);
     const refused = await http({
       method: "POST",
@@ -297,7 +301,62 @@ integration("Start new: abandoning a lost Opensteer", () => {
       headers: owner.headers,
     });
     expect(refused.statusCode).toBe(409);
-    expect(await store.listDeployments(owner.id)).toHaveLength(1);
+    expect(await store.listDeployments(owner.id)).toMatchObject([{ mainComputer: null }]);
+  });
+
+  it("lets a lost Mac from before leases go once it was not heard for as long as a lease", async () => {
+    const owner = await createSessionAccount();
+    // Its app never learned of leases: all it ever says is that its Connect route is up.
+    const { host, credential } = await insertMacDeployment(database, owner.id, undefined, {
+      renewed: false,
+    });
+    const authority = await store.authenticateHostCredential(bearer(credential));
+    await connectLifecycle.provision(authority, host.deploymentId, {
+      hostInstanceId: host.hostInstanceId,
+      localOrigin: "http://127.0.0.1:4310",
+      operationId: ConnectOperationIdSchema.parse(`cop_${crypto.randomUUID()}`),
+    });
+    const heard = (at: Date) => publishConnectRoute(database, host.deploymentId, undefined, at);
+    const startNew = () =>
+      http({
+        method: "POST",
+        url: accountDeploymentAbandonPath(host.deploymentId),
+        headers: owner.headers,
+      });
+    const listed = async () => (await store.listDeployments(owner.id))[0];
+
+    // With Connect off it says nothing, and may well be in use: it is never called lost.
+    await endLease(database, host.deploymentId, clock);
+    await database
+      .updateTable("deploymentConnect")
+      .set({ updatedAt: new Date(clock.getTime() - 2 * hostLeaseAccountMilliseconds) })
+      .where("deploymentId", "=", host.deploymentId)
+      .execute();
+    expect(await listed()).toMatchObject({ mainComputer: null });
+    expect((await startNew()).statusCode).toBe(409);
+
+    // Heard just now: it is in use, whatever the row's own lease column says.
+    await heard(clock);
+    expect(await listed()).toMatchObject({ leaseExpired: false, mainComputer: null });
+    expect((await startNew()).json()).toEqual({
+      status: "lease-active",
+      leaseEndsAt: new Date(clock.getTime() + hostLeaseAccountMilliseconds).toISOString(),
+    });
+
+    // Gone quiet: the list names it, which is what lets the app offer Start new, and it revokes
+    // Connect and removes the deployment in full.
+    const lastHeard = new Date(clock.getTime() - hostLeaseAccountMilliseconds);
+    await heard(lastHeard);
+    expect(await listed()).toMatchObject({
+      leaseExpired: true,
+      mainComputer: { kind: "mac", name: "This Mac", lastSeenAt: lastHeard.toISOString() },
+    });
+    expect((await startNew()).json()).toEqual({ status: "abandoned" });
+    expect(provider.calls).toContainEqual({ call: "delete", deploymentId: host.deploymentId });
+    expect(await listed()).toBeUndefined();
+    await expect(store.authenticateHostCredential(bearer(credential))).rejects.toMatchObject({
+      code: "unauthorized",
+    });
   });
 
   it("decides in one locked step: a Mac that renews after the decision is refused, and Connect goes only then", async () => {

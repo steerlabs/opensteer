@@ -20,7 +20,6 @@ import {
   createDatabase,
   migrateToLatest,
   migrationProvider,
-  personTaskReader,
   storedProposal,
 } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
@@ -423,12 +422,7 @@ describeStore("automation secrets through the one door", (it) => {
     });
     expect(watchChanged).toHaveBeenCalledWith(watch.trigger.id);
 
-    const afterWatchSet = await triggerStore.getForOwner(
-      watch.trigger.id,
-      f.userId,
-      5,
-      personTaskReader,
-    );
+    const afterWatchSet = await triggerStore.getForOwner(watch.trigger.id, f.userId, 5);
     expect(afterWatchSet?.activation?.desired).toBe("active");
     expect(afterWatchSet?.revision.id).not.toBe(watch.trigger.currentRevisionId);
 
@@ -2342,7 +2336,7 @@ describe("0119_automation_secret_names upgrade from an already-applied 0113 data
         });
 
         // First read decrypts once and backfills triggers.secret_names in PostgreSQL.
-        const firstRead = await triggerService.get(home.userId, triggerId, 10, personTaskReader);
+        const firstRead = await triggerService.get(home.userId, triggerId, 10);
         expect(firstRead.secretNames).toEqual(["KEEP_ME", "LEGACY_TOKEN"]);
 
         const backfilledRow = (
@@ -2365,9 +2359,10 @@ describe("0119_automation_secret_names upgrade from an already-applied 0113 data
           store: triggerStore,
           threads: store,
         });
-        expect(
-          (await wrongKeyService.get(home.userId, triggerId, 10, personTaskReader)).secretNames,
-        ).toEqual(["KEEP_ME", "LEGACY_TOKEN"]);
+        expect((await wrongKeyService.get(home.userId, triggerId, 10)).secretNames).toEqual([
+          "KEEP_ME",
+          "LEGACY_TOKEN",
+        ]);
 
         // Replace LEGACY_TOKEN and remove KEEP_ME through the command door.
         const sessionId = `ses_${randomUUID()}`;
@@ -2424,9 +2419,9 @@ describe("0119_automation_secret_names upgrade from an already-applied 0113 data
           type: "trigger.secrets.set",
         });
 
-        expect(
-          (await triggerService.get(home.userId, triggerId, 10, personTaskReader)).secretNames,
-        ).toEqual(["LEGACY_TOKEN"]);
+        expect((await triggerService.get(home.userId, triggerId, 10)).secretNames).toEqual([
+          "LEGACY_TOKEN",
+        ]);
         const finalEnvelope = await triggerStore.getEncryptedSecrets(home.userId, triggerId);
         expect(await secrets.values(triggerId, finalEnvelope)).toEqual({
           LEGACY_TOKEN: "tok-v2",

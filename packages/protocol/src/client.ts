@@ -24,6 +24,7 @@ import {
   PendingRequestViewSchema,
   readableRequestList,
   RunRetryViewSchema,
+  RunStatusSchema,
   SequenceSchema,
   ThreadRunQueueEntryViewSchema,
   ThreadIdSchema,
@@ -46,7 +47,7 @@ import {
   computerUseMaxSessionApps,
   computerUseSessionAppKeyMaxLength,
 } from "./computer-use.js";
-import { TaskWorkViewSchema } from "./personal-sync.js";
+import { ScopedHostMessageSchema, TaskWorkViewSchema } from "./personal-sync.js";
 import { ShellCloseReasonSchema, ShellSessionSummarySchema } from "./shell.js";
 
 const clientMessageBase = {} as const;
@@ -206,6 +207,10 @@ export const TaskEntryViewSchema = z.object({
   thread: ThreadViewSchema,
   /** A Run waits to start and none is executing, as on the shell's task row. */
   runQueued: z.boolean().optional(),
+  /** The person waits for the Run under way, as on the shell's task row. */
+  personWaiting: z.boolean().optional().catch(undefined),
+  /** Newest non-maintenance Run after rewind. Older Homes omit it. */
+  latestRunStatus: RunStatusSchema.nullable().optional().catch(undefined),
   /** Active provider retry on the task's executing Run, when retrying. */
   retry: RunRetryViewSchema.nullable().optional(),
   work: TaskWorkViewSchema.optional(),
@@ -219,6 +224,8 @@ export function taskPageEntryView({
   lastReply,
   originConnectionId,
   runQueued,
+  personWaiting,
+  latestRunStatus,
   retry,
   work,
 }: Omit<TaskEntryView, "originConnectionId"> & {
@@ -230,6 +237,8 @@ export function taskPageEntryView({
     failure: failure?.slice(0, taskLineMaxLength) ?? null,
     lastReply: lastReply?.slice(0, taskLineMaxLength) ?? null,
     ...(runQueued === undefined ? {} : { runQueued }),
+    ...(personWaiting === undefined ? {} : { personWaiting }),
+    ...(latestRunStatus === undefined ? {} : { latestRunStatus }),
     ...(retry === undefined ? {} : { retry }),
     ...(work === undefined ? {} : { work }),
   };
@@ -494,7 +503,8 @@ let realtimeWireFields: ReadonlySet<string> | undefined;
 export function isRealtimeWireField(part: string): boolean {
   if (!realtimeWireFields) {
     const names = new Set<string>();
-    collectFieldNames(HostToClientMessageSchema, names, new Set());
+    for (const schema of [HostToClientMessageSchema, ScopedHostMessageSchema])
+      collectFieldNames(schema, names, new Set());
     realtimeWireFields = names;
   }
   return realtimeWireFields.has(part);
@@ -514,6 +524,7 @@ export function isRealtimeFrameMetadata(
   );
 }
 
-export const realtimeEnvelopeTypes: ReadonlySet<string> = new Set(
-  HostToClientMessageSchema.options.map((schema) => schema.shape.type.value),
-);
+export const realtimeEnvelopeTypes: ReadonlySet<string> = new Set([
+  ...HostToClientMessageSchema.options.map((schema) => schema.shape.type.value),
+  ...ScopedHostMessageSchema.options.map((schema) => schema.shape.type.value),
+]);

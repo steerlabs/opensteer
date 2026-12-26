@@ -104,6 +104,8 @@ export class LocalMcpServers {
   readonly #sessions = new Map<string, Session>();
   readonly #opening = new Map<string, Opening>();
   readonly #closing = new Map<string, { session: Session; done: Promise<void> }>();
+  /** Each plugin's last removal. What opens for it next waits, so nothing new is deleted with it. */
+  readonly #removals = new Map<string, Promise<void>>();
   /** Bumped by every attach and detach; work begun under another one stops. */
   #generation = 0;
   #send: ((frame: LocalMcpFrame) => Promise<void>) | undefined;
@@ -178,6 +180,8 @@ export class LocalMcpServers {
   async #open(frame: HostIntegrationsMcpOpen, opening: Opening) {
     const generation = this.#generation;
     const cancelled = () => opening.cancelled || generation !== this.#generation;
+    if (opening.pluginId) await this.#removals.get(opening.pluginId);
+    if (cancelled()) return;
     let releasePackage: (() => Promise<void>) | undefined;
     // A plugin that comes with the device is an iPhone's.
     if (frame.launch.type === "builtin" || (frame.launch.type === "mac-app" && !this.#macApps)) {
@@ -334,7 +338,18 @@ export class LocalMcpServers {
     await this.#closeSession(frame.sessionId, session);
   }
 
-  async removePluginData(pluginId: string): Promise<void> {
+  removePluginData(pluginId: string): Promise<void> {
+    const removal = this.#removePluginData(pluginId, this.#removals.get(pluginId));
+    const ended = removal
+      .catch(() => undefined)
+      .then(() => {
+        if (this.#removals.get(pluginId) === ended) this.#removals.delete(pluginId);
+      });
+    this.#removals.set(pluginId, ended);
+    return removal;
+  }
+
+  async #removePluginData(pluginId: string, previous: Promise<void> | undefined): Promise<void> {
     const app = MacAppBundleIdSchema.safeParse(pluginId).success;
     // Only this Mac's Opensteer app removes one. Unconfirmed, it is asked for again as this computer
     // next connects, which is how it comes back with that app beside it.
@@ -353,6 +368,7 @@ export class LocalMcpServers {
         .map(({ done }) => done),
     );
     const ended = await Promise.allSettled(ending);
+    await previous;
     // An app finishes what is under way before it goes, whatever its sessions said.
     if (!app) for (const each of ended) if (each.status === "rejected") throw each.reason;
     if (app) await this.#macApps!.remove(pluginId);

@@ -2,13 +2,18 @@ import { OpensteerError } from "@opensteer/core";
 import { companyOf } from "@opensteer/database";
 import type { HostServerDependencies } from "../server.js";
 
-/** The database of a Home that nothing holds: it has no main computer row, and no company. */
-export const unheldHome = () => {
-  const row = { managed: null, heldBecause: null, freshUntil: null };
+/** The database of a Home without a company, which nothing holds unless its `mainComputer` does. */
+export const unheldHome = (mainComputer: () => object | undefined = () => undefined) => {
+  const row = () => ({
+    managed: null,
+    heldBecause: null,
+    freshUntil: null,
+    ...mainComputer(),
+  });
   const query = {
     leftJoin: () => query,
     select: () => query,
-    executeTakeFirstOrThrow: async () => row,
+    executeTakeFirstOrThrow: async () => row(),
   };
   const executor = { adapter: {} };
   const home = { getExecutor: () => executor, selectFrom: () => query };

@@ -5,7 +5,11 @@ import {
   type RunnerId,
   type UserId,
 } from "@opensteer/core";
-import type { OpensteerStore, RunnerEnrollmentScreenSetup } from "@opensteer/database";
+import type {
+  AdministrationCommandIdentity,
+  OpensteerStore,
+  RunnerEnrollmentScreenSetup,
+} from "@opensteer/database";
 import { requirePersonalOwner } from "@opensteer/database";
 import type {
   IphoneScreenAttachCommand,
@@ -31,7 +35,11 @@ export type DeviceDriverCommand =
   | IphoneScreenDetachCommand
   | PhoneScreenAttachCommand
   | PhoneScreenDetachCommand;
-type Actor = { readonly userId: UserId; readonly sessionId: AuthSessionId | null };
+type Actor = {
+  readonly userId: UserId;
+  readonly sessionId: AuthSessionId | null;
+  readonly administration?: AdministrationCommandIdentity | undefined;
+};
 interface DeviceDriverResults {
   "iphone.screen.attach": Awaited<ReturnType<OpensteerStore["attachIphoneScreen"]>>;
   "iphone.screen.detach": Awaited<ReturnType<OpensteerStore["detachIphoneScreen"]>>;

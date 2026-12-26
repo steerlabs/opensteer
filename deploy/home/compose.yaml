@@ -15,13 +15,14 @@ x-pod: &pod
   <<: *container
   network_mode: "service:host"
 
-# Checked every 2 s while a service starts (up to 60 s, so a start is seen as soon as before),
-# then every 30 s: on a small machine the old 3 s checks, each starting Node, kept about 0.4 of a
-# core busy at idle. Two failures in a row (about a minute, as before) mark a service unhealthy.
+# Checked every half second while a service starts (up to 60 s; a start waits for the next check of
+# one service after another), then every 30 s: on a small machine the old 3 s checks, each starting
+# Node, kept about 0.4 of a core busy at idle. Two failures in a row (about a minute, as before)
+# mark a service unhealthy.
 # The probes are bash's own /dev/tcp and a file read: no process beyond the shell itself.
 x-health: &health
   interval: 30s
-  start_interval: 2s
+  start_interval: 500ms
   start_period: 60s
   timeout: 4s
   retries: 2
@@ -155,7 +156,7 @@ services:
       test:
         [
           CMD,
-          bash,
+          /bin/bash,
           -c,
           'exec 3<>/dev/tcp/127.0.0.1/4310 && printf "GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:4310\r\nConnection: close\r\n\r\n" >&3 && IFS= read -r line <&3 && [[ $$line == "HTTP/1.1 200 "* ]]',
         ]
@@ -217,7 +218,7 @@ services:
       test:
         [
           CMD,
-          bash,
+          /bin/bash,
           -c,
           'r=$$(<"$$OPENSTEER_RUNNER_READINESS_PATH") && [[ $$r =~ \"pid\":([0-9]+), && $$r == *\"state\":\"connected\"* ]] && kill -0 "$${BASH_REMATCH[1]}"',
         ]
@@ -253,7 +254,7 @@ services:
       test:
         [
           CMD,
-          bash,
+          /bin/bash,
           -c,
           'exec 3<>/dev/tcp/127.0.0.1/4312 && printf "GET /health HTTP/1.1\r\nHost: 127.0.0.1:4312\r\nConnection: close\r\n\r\n" >&3 && IFS= read -r line <&3 && [[ $$line == "HTTP/1.1 200 "* ]]',
         ]
@@ -269,7 +270,7 @@ services:
       test:
         [
           CMD,
-          bash,
+          /bin/bash,
           -c,
           'exec 3<>/dev/tcp/127.0.0.1/4313 && printf "GET /health HTTP/1.1\r\nHost: 127.0.0.1:4313\r\nConnection: close\r\n\r\n" >&3 && IFS= read -r line <&3 && [[ $$line == "HTTP/1.1 200 "* ]]',
         ]
@@ -291,7 +292,7 @@ services:
       test:
         [
           CMD,
-          bash,
+          /bin/bash,
           -c,
           'exec 3<>/dev/tcp/127.0.0.1/4320 && printf "GET /readyz HTTP/1.1\r\nHost: 127.0.0.1:4320\r\nConnection: close\r\n\r\n" >&3 && IFS= read -r line <&3 && [[ $$line == "HTTP/1.1 200 "* ]]',
         ]

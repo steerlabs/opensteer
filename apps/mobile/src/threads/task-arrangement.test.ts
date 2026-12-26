@@ -96,34 +96,13 @@ describe("the arrange sheet's lines", () => {
       "arrange:end:sales",
       "x",
     ]);
-    const layout = arrangeLayout(lines, { task: 50, heading: 40 }, true);
+    const layout = arrangeLayout(lines, { task: 50, heading: 40 });
     expect(layout.heights).toEqual([40, 50, 40, 50, 50, 50, 50, 0, 50]);
     // Below its heading and its tasks a drop lands in the group; below its end, just after it.
     expect(layout.grouped).toEqual([false, false, false, false, true, true, true, false, false]);
     expect(layout.ends).toEqual([false, false, false, false, false, false, false, true, false]);
-    // A group goes wherever a task lands in no group, and into Pinned where the Home pins groups.
+    // A group goes wherever a task lands in no group, Pinned too.
     expect(layout.takesGroup).toEqual(layout.grouped.map((inside) => !inside));
-    expect(arrangeLayout(lines, { task: 50, heading: 40 }, false).takesGroup).toEqual([
-      false,
-      false,
-      true,
-      true,
-      false,
-      false,
-      false,
-      true,
-      true,
-    ]);
-    // Without groups, every task is in none.
-    expect(arrangeLines(arrangeable(grouped, false)).map((line) => line.key)).toEqual([
-      "arrange:pinned",
-      "p",
-      "arrange:tasks",
-      "r",
-      "s1",
-      "s2",
-      "x",
-    ]);
   });
 
   it("folds only the lifted group and offers only whole tasks and groups as neighbors", () => {
@@ -139,17 +118,19 @@ describe("the arrange sheet's lines", () => {
         ],
       ),
     );
-    const layoutOn = (pinnable: boolean) =>
-      arrangeLayout(lines, { task: 50, heading: 40 }, pinnable);
-    const from = layoutOn(true).keys.indexOf("arrange:group:sales");
-    const rest = restOf(layoutOn(true), from, true);
+    const layout = arrangeLayout(lines, { task: 50, heading: 40 });
+    const from = layout.keys.indexOf("arrange:group:sales");
+    const rest = restOf(layout, from, true);
     expect(rest.folded).toBe(100);
-    const inTasks = ["arrange:tasks", "r", "arrange:end:ops", "arrange:end:empty", "x"];
     expect(rest.gaps.map((index) => rest.keys[index])).toEqual([
       "arrange:pinned",
       "p",
       "arrange:end:top",
-      ...inTasks,
+      "arrange:tasks",
+      "r",
+      "arrange:end:ops",
+      "arrange:end:empty",
+      "x",
     ]);
     expect(rest.keys).not.toContain("s1");
     expect(rest.keys).toContain("o1");
@@ -159,10 +140,6 @@ describe("the arrange sheet's lines", () => {
     for (const gap of rest.gaps) {
       expect(nearestGap(rest, 50, gapTop(rest, gap) + 25, home)).toBe(gap);
     }
-    // A Home that pins no group offers a group nothing in Pinned, however far up it is held.
-    const unpinnable = restOf(layoutOn(false), from, true);
-    expect(unpinnable.gaps.map((index) => unpinnable.keys[index])).toEqual(inTasks);
-    expect(unpinnable.keys[nearestGap(unpinnable, 50, -500, home)]).toBe("arrange:tasks");
 
     const drop = (aboveKey: string, id = "sales") => groupDropPlacement(lines, id, aboveKey);
     expect(drop("arrange:pinned")).toEqual({ pinned: true, after: null });

@@ -210,9 +210,10 @@ export async function runnerHome(
   const database = await cloneTestDatabase("host");
   const work = await realpath(await mkdtemp(join(tmpdir(), "plugin-part-runner-")));
   test.onTestFinished(async () => {
-    // A Runner that lived long enough leaves its engine cache read-only.
-    execFileSync("chmod", ["-R", "u+w", work]);
-    await rm(work, { recursive: true, force: true });
+    // A Runner that lived long enough leaves its engine cache read-only, where that keeps files.
+    if (process.platform !== "win32") execFileSync("chmod", ["-R", "u+w", work]);
+    // Windows lets go of an ended program's files a moment later.
+    await rm(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     await database.drop();
   });
   const relay = new RunFileRelay();
@@ -259,7 +260,9 @@ export async function startRunner(
       mkdir(directory, { recursive: true }),
     ),
   );
-  await symlink(process.execPath, join(fixtureBin, "node")).catch((error: unknown) => {
+  // Windows finds a program by its extension.
+  const node = join(fixtureBin, process.platform === "win32" ? "node.exe" : "node");
+  await symlink(process.execPath, node).catch((error: unknown) => {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
   });
   // The Runner as the integration launcher built it: transpiling its source at each start cost

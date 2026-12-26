@@ -122,6 +122,15 @@ export function browserMessageRecords({ notify = true } = {}): MessageRecordStor
         };
       });
     },
+    async keys() {
+      const db = await database();
+      return new Promise((resolve, reject) => {
+        const request = db.transaction("scopes", "readonly").objectStore("scopes").getAllKeys();
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () =>
+          resolve(request.result.filter((key): key is string => typeof key === "string"));
+      });
+    },
     mutate,
     write: (key, value) => mutate(key, () => value),
     remove: (key) => mutate(key, () => null),

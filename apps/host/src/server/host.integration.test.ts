@@ -12,7 +12,6 @@ import {
 import {
   advertisedCapabilities,
   createHostServer as createProductionHostServer,
-  RunnerChallengeAdmission,
 } from "../server.js";
 import { unroutedShellControlStream } from "../shell/shell-control-stream.test-support.js";
 import {
@@ -332,25 +331,17 @@ const personalDiscovery = signHostDiscovery(testDiscoveryKeys, {
   deploymentShape: { kind: "personal" },
 });
 
-describe("public Runner challenge admission", () => {
-  it("bounds unauthenticated sockets and releases each slot exactly once", () => {
-    const admission = new RunnerChallengeAdmission(2);
-    const first = admission.acquire();
-    const second = admission.acquire();
-    expect(first).toBeTypeOf("function");
-    expect(second).toBeTypeOf("function");
-    expect(admission.acquire()).toBeNull();
-    first?.();
-    first?.();
-    expect(admission.acquire()).toBeTypeOf("function");
-  });
-});
-
 afterEach(async () => {
   vi.useRealTimers();
   await Promise.all(
     temporaryDirectories.splice(0).map((path) => rm(path, { force: true, recursive: true })),
   );
+});
+
+/** A Home's descriptor with its features sorted: apps ask whether one is there, never where. */
+const inOrder = (descriptor: { readonly capabilities: readonly string[] }) => ({
+  ...descriptor,
+  capabilities: [...descriptor.capabilities].sort(),
 });
 
 describe("Host signing keys", () => {
@@ -485,7 +476,7 @@ describe("Host signing keys", () => {
       expect(discovery.statusCode).toBe(200);
       expect(discovery.json().apiVersion).toBe(minimumServedApiVersion);
       expect(discovery.headers["cache-control"]).toBe("no-store");
-      expect(discovery.json()).toEqual({
+      expect(inOrder(discovery.json())).toEqual({
         kind: "personal",
         apiVersion: minimumServedApiVersion,
         currentApiVersion: hostApiVersion,
@@ -512,9 +503,11 @@ describe("Host signing keys", () => {
           "mcp-servers-v1",
           "restore-resume-v1",
           "message-execution-v1",
+          "task-id-v1",
           "automation-reschedule-v1",
           "file-pieces-v1",
           "work-follows-main-computer-v1",
+          "chat-tasks-v1",
           "company-v1",
           "harness-update-v1",
           "automatic-engine-updates-v1",
@@ -525,13 +518,14 @@ describe("Host signing keys", () => {
           "integration-app-return-port-v1",
           "browser-control-retarget-v1",
           "browser-search-suggestions-v1",
+          "browser-sign-in-copy-status-v1",
           "browser-sign-in-copy-v1",
           "tab-reopen-v1",
           "tab-pins-v1",
           "tab-close-generation-v1",
           "page-by-tab-v1",
           "browser-profile-manage-v1",
-        ],
+        ].sort(),
       });
       await app.inject({
         headers: {
@@ -653,7 +647,7 @@ describe("Host signing keys", () => {
     try {
       const discovery = await app.inject({ method: "GET", url: "/.well-known/opensteer" });
 
-      expect(discovery.json()).toMatchObject({
+      expect(inOrder(discovery.json())).toMatchObject({
         apiVersion: minimumServedApiVersion,
         currentApiVersion: hostApiVersion,
         capabilities: [
@@ -677,9 +671,11 @@ describe("Host signing keys", () => {
           "mcp-servers-v1",
           "restore-resume-v1",
           "message-execution-v1",
+          "task-id-v1",
           "automation-reschedule-v1",
           "file-pieces-v1",
           "work-follows-main-computer-v1",
+          "chat-tasks-v1",
           "company-v1",
           "harness-update-v1",
           "automatic-engine-updates-v1",
@@ -690,6 +686,7 @@ describe("Host signing keys", () => {
           "integration-app-return-port-v1",
           "browser-control-retarget-v1",
           "browser-search-suggestions-v1",
+          "browser-sign-in-copy-status-v1",
           "browser-sign-in-copy-v1",
           "tab-reopen-v1",
           "tab-pins-v1",
@@ -698,7 +695,7 @@ describe("Host signing keys", () => {
           "browser-profile-manage-v1",
           "native-oauth",
           "personal-session-header",
-        ],
+        ].sort(),
       });
     } finally {
       await app.close();
@@ -2608,7 +2605,7 @@ describe("durable harness catalogs", () => {
         id: threadId,
       }),
       hasAcceptedThreadInput: async () => false,
-      // A command on a task reads it through the reader rule (`readTask`), as the real store does.
+      // A command on a task reads it with `readTask`, as the real store does.
       readTask: async () => ({
         accessMode: "full-access" as const,
         environmentId,

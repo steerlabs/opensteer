@@ -10,7 +10,6 @@ it("shows the Host's Done total while more pages remain", () => {
     const entry = snapshot.tasks!.entries[0]!;
     const done = doneTaskList({
       ...snapshot,
-      quietTasksAvailable: true,
       doneTasks: {
         [mainDoneTasks]: {
           entries: [{ ...entry, thread: { ...entry.thread, doneAt: entry.thread.updatedAt } }],

@@ -10,7 +10,7 @@ import {
 } from "@opensteer/core";
 import { sql } from "kysely";
 import type { ExecutionBindingFacts } from "./execution-authority.js";
-import { executionEnvironmentAdmitted, threadExecutionAdmitted } from "./resource-access.js";
+import { executionEnvironmentAdmitted } from "./resource-access.js";
 import type { PersonalMutation, PersonalMutationTransaction } from "./personal-mutation.js";
 import type { FinishIntent, RunnerEventReceiptTable } from "./personal-state-schema.js";
 import type { RunRow } from "./schema.js";
@@ -123,6 +123,35 @@ export async function recordReceipts(
   return true;
 }
 
+/** `recordReceipts` for several Runs in one commit: true only if every one of them advanced. */
+export async function recordReceiptsTogether(
+  tx: Tx,
+  mutation: PersonalMutation,
+  runs: readonly (readonly Receipt[])[],
+) {
+  const said = runs.map((receipts) => ({ first: receipts[0]!, last: receipts.at(-1)! }));
+  const { rows } = await sql<{ id: RunId }>`
+    update runs set next_runner_ordinal = said.last + 1, last_runner_digest = said.digest
+    from unnest(
+      ${said.map(({ first }) => first.runId)}::text[],
+      ${said.map(({ first }) => first.ordinal)}::int[],
+      ${said.map(({ last }) => last.ordinal)}::int[],
+      ${said.map(({ last }) => last.reportedDigest)}::bytea[]
+    ) as said(run_id, first, last, digest)
+    where runs.id = said.run_id and runs.next_runner_ordinal = said.first
+      and runs.finish_intent is null
+    returning runs.id
+  `.execute(tx);
+  if (rows.length !== runs.length) return false;
+  mutation.receipt(async (committedHead) => {
+    await tx
+      .insertInto("runnerEventReceipts")
+      .values(runs.flat().map((receipt) => ({ ...receipt, committedHead })))
+      .execute();
+  });
+  return true;
+}
+
 /** Called when a Run becomes terminal; its Runner binding retires in the same commit. */
 export function deleteTerminalRunReceipts(tx: Tx, mutation: PersonalMutation, runId: RunId) {
   mutation.receipt(async () => {
@@ -153,6 +182,159 @@ function matchFinish(intent: FinishIntent, statement: RunnerStatement, digest: B
       message: "The Run is finishing",
       retryable: true,
     });
+}
+
+/** An attempt with the session its Run is bound to, that session's Runner, and the task's place. */
+function boundRows(tx: Tx) {
+  return tx
+    .selectFrom("runAttempts")
+    .innerJoin("runs", "runs.id", "runAttempts.runId")
+    .leftJoin("providerSessions as session", "session.id", "runs.providerSessionId")
+    .leftJoin("runners as sessionRunner", "sessionRunner.id", "session.runnerId")
+    .selectAll("runAttempts")
+    .select((eb) => [
+      "session.id as sessionId",
+      "session.active as sessionActive",
+      "session.leaseExpiresAt as sessionLeaseExpiresAt",
+      "session.runnerId as sessionRunnerId",
+      "session.runnerBootId as sessionRunnerBootId",
+      "session.bindingGeneration as sessionBindingGeneration",
+      "session.harnessInstanceId as sessionHarnessInstanceId",
+      "session.status as sessionStatus",
+      "sessionRunner.id as sessionRunnerRowId",
+      "sessionRunner.revokedAt as sessionRunnerRevokedAt",
+      eb
+        .exists(
+          eb
+            .selectFrom("threads")
+            .select(sql.lit(1).as("admitted"))
+            .whereRef("threads.id", "=", "runs.threadId")
+            .where(
+              executionEnvironmentAdmitted(
+                sql.ref("threads.environmentId"),
+                sql.ref("runs.requestedBy"),
+              ),
+            ),
+        )
+        .as("threadAdmitted"),
+    ]);
+}
+type BoundRow = RunnerStatementAttempt &
+  Omit<
+    NonNullable<Awaited<ReturnType<ReturnType<typeof boundRows>["executeTakeFirst"]>>>,
+    keyof RunAttemptRow
+  >;
+
+/** The session a statement speaks for, where the attempt's row still carries it. */
+function statedSession(candidate: BoundRow | undefined, statement: RunnerStatement) {
+  return candidate?.sessionId &&
+    candidate.sessionRunnerId === statement.runnerId &&
+    candidate.sessionRunnerBootId === statement.runnerBootId &&
+    candidate.sessionBindingGeneration === statement.bindingGeneration
+    ? { active: candidate.sessionActive!, leaseExpiresAt: candidate.sessionLeaseExpiresAt }
+    : undefined;
+}
+
+function statementContext(run: RunRow, bound: BoundRow): RunnerStatementContext {
+  const {
+    sessionId: _sessionId,
+    sessionActive,
+    sessionLeaseExpiresAt,
+    sessionRunnerId,
+    sessionRunnerBootId,
+    sessionBindingGeneration,
+    sessionHarnessInstanceId,
+    sessionStatus,
+    sessionRunnerRowId,
+    sessionRunnerRevokedAt,
+    threadAdmitted,
+    ...attempt
+  } = bound;
+  return {
+    run,
+    attempt,
+    binding:
+      sessionActive && sessionRunnerRowId
+        ? {
+            environmentId: run.environmentId,
+            finishIntent: run.finishIntent,
+            runHarnessInstanceId: run.harnessInstanceId,
+            requestedBy: run.requestedBy,
+            runStatus: run.status,
+            runBindingGeneration: run.bindingGeneration,
+            threadId: run.threadId,
+            bindingGeneration: sessionBindingGeneration,
+            providerSessionHarnessInstanceId: sessionHarnessInstanceId!,
+            leaseExpiresAt: sessionLeaseExpiresAt,
+            runnerBootId: sessionRunnerBootId,
+            runnerId: sessionRunnerId,
+            providerSessionStatus: sessionStatus!,
+            revokedAt: sessionRunnerRevokedAt,
+          }
+        : undefined,
+    threadAdmitted: Boolean(threadAdmitted),
+  };
+}
+
+/**
+ * The first reports of several Runs, for one commit: their Runs are locked in order, and what they
+ * are admitted against is read once for all, under those locks. Only a Run whose report is plainly
+ * its next one, from the attempt at work, is answered. Any other is for its own commit to judge.
+ */
+export async function admitReportsTogether(
+  tx: Tx,
+  statements: readonly RunnerStatement[],
+  nowMs: number,
+): Promise<ReadonlyMap<RunId, RunnerStatementContext>> {
+  const stated = new Map(statements.map((statement) => [statement.runId, statement]));
+  const runs = await tx
+    .selectFrom("runs")
+    .selectAll()
+    .where(sql<boolean>`id = any(${[...stated.keys()]}::text[])`)
+    .orderBy("id")
+    .forNoKeyUpdate()
+    .execute();
+  const next = runs.filter((run) => {
+    const statement = stated.get(run.id)!;
+    return (
+      run.threadId === statement.threadId &&
+      run.environmentId === statement.environmentId &&
+      run.bindingGeneration === statement.bindingGeneration &&
+      run.nextRunnerOrdinal === statement.ordinal &&
+      !run.finishIntent &&
+      !isTerminal(run.status)
+    );
+  });
+  const admitted = new Map<RunId, RunnerStatementContext>();
+  if (!next.length) return admitted;
+  const rows: readonly BoundRow[] = await boundRows(tx)
+    .distinctOn("runAttempts.runId")
+    .where(sql<boolean>`run_attempts.run_id = any(${next.map(({ id }) => id)}::text[])`)
+    .whereRef("runAttempts.bindingGeneration", "=", "runs.bindingGeneration")
+    .orderBy("runAttempts.runId")
+    .orderBy("runAttempts.ordinal", "desc")
+    .execute();
+  const bound = new Map(rows.map((row) => [row.runId, row]));
+  for (const run of next) {
+    const statement = stated.get(run.id)!;
+    const attempt = bound.get(run.id);
+    const session = statedSession(attempt, statement);
+    if (
+      attempt &&
+      attempt.runnerId === statement.runnerId &&
+      attempt.runnerBootId === statement.runnerBootId &&
+      attempt.status === "current" &&
+      attempt.endedAt === null &&
+      session?.active &&
+      session.leaseExpiresAt &&
+      session.leaseExpiresAt.getTime() > nowMs &&
+      attempt.threadAdmitted &&
+      attempt.sessionRunnerRowId &&
+      attempt.sessionRunnerRevokedAt === null
+    )
+      admitted.set(run.id, statementContext(run, attempt));
+  }
+  return admitted;
 }
 
 export async function acceptPersonalRunnerStatement<Statement extends RunnerStatement>(
@@ -224,34 +406,7 @@ export async function acceptPersonalRunnerStatement<Statement extends RunnerStat
     return { throughOrdinal: statement.ordinal, replayed: false };
   }
   const queryBoundAfterLock = (run: RunRow) =>
-    tx
-      .selectFrom("runAttempts")
-      .leftJoin("providerSessions as session", (join) =>
-        join.on("session.id", "=", run.providerSessionId),
-      )
-      .leftJoin("runners as sessionRunner", "sessionRunner.id", "session.runnerId")
-      .selectAll("runAttempts")
-      .select((eb) => [
-        "session.id as sessionId",
-        "session.active as sessionActive",
-        "session.leaseExpiresAt as sessionLeaseExpiresAt",
-        "session.runnerId as sessionRunnerId",
-        "session.runnerBootId as sessionRunnerBootId",
-        "session.bindingGeneration as sessionBindingGeneration",
-        "session.harnessInstanceId as sessionHarnessInstanceId",
-        "session.status as sessionStatus",
-        "sessionRunner.id as sessionRunnerRowId",
-        "sessionRunner.revokedAt as sessionRunnerRevokedAt",
-        eb
-          .exists(
-            eb
-              .selectFrom("threads")
-              .select(sql.lit(1).as("admitted"))
-              .where("threads.id", "=", run.threadId)
-              .where(threadExecutionAdmitted(run.requestedBy)),
-          )
-          .as("threadAdmitted"),
-      ])
+    boundRows(tx)
       .where("runAttempts.runId", "=", run.id)
       .where("runAttempts.bindingGeneration", "=", statement.bindingGeneration)
       .where("runAttempts.runnerId", "=", statement.runnerId)
@@ -259,9 +414,6 @@ export async function acceptPersonalRunnerStatement<Statement extends RunnerStat
       .orderBy("runAttempts.ordinal", "desc")
       .limit(1)
       .executeTakeFirst();
-
-  type BoundRow = RunnerStatementAttempt &
-    Omit<NonNullable<Awaited<ReturnType<typeof queryBoundAfterLock>>>, keyof RunAttemptRow>;
 
   let loadedRun: RunRow | undefined;
   let receiptRunnerId: RunnerId | null = null;
@@ -542,16 +694,8 @@ export async function acceptPersonalRunnerStatement<Statement extends RunnerStat
     run.failure?.code === runTerminationUnprovenCode &&
     statement.type === "run.interrupted";
 
-  const extractSession = (candidate: BoundRow | undefined) =>
-    candidate?.sessionId &&
-    candidate.sessionRunnerId === statement.runnerId &&
-    candidate.sessionRunnerBootId === statement.runnerBootId &&
-    candidate.sessionBindingGeneration === statement.bindingGeneration
-      ? { active: candidate.sessionActive!, leaseExpiresAt: candidate.sessionLeaseExpiresAt }
-      : undefined;
-
   const isBoundHealthy = (candidate: BoundRow | undefined) => {
-    const sess = extractSession(candidate);
+    const sess = statedSession(candidate, statement);
     return Boolean(
       candidate &&
       (lateStopProof || sess) &&
@@ -571,7 +715,7 @@ export async function acceptPersonalRunnerStatement<Statement extends RunnerStat
   // `runs FOR NO KEY UPDATE`; only the run row is re-read after the wait. Before refusing,
   // re-read them once after the lock.
   const bound = isBoundHealthy(joinedBound) ? joinedBound : await queryBoundAfterLock(run);
-  const session = extractSession(bound);
+  const session = statedSession(bound, statement);
   if (
     !bound ||
     (!lateStopProof && !session) ||
@@ -586,44 +730,7 @@ export async function acceptPersonalRunnerStatement<Statement extends RunnerStat
       code: "forbidden",
       message: "Runner statement binding is no longer current",
     });
-  const {
-    sessionId: _sessionId,
-    sessionActive,
-    sessionLeaseExpiresAt,
-    sessionRunnerId,
-    sessionRunnerBootId,
-    sessionBindingGeneration,
-    sessionHarnessInstanceId,
-    sessionStatus,
-    sessionRunnerRowId,
-    sessionRunnerRevokedAt,
-    threadAdmitted,
-    ...attempt
-  } = bound;
-  const context: RunnerStatementContext = {
-    run,
-    attempt,
-    binding:
-      sessionActive && sessionRunnerRowId
-        ? {
-            environmentId: run.environmentId,
-            finishIntent: run.finishIntent,
-            runHarnessInstanceId: run.harnessInstanceId,
-            requestedBy: run.requestedBy,
-            runStatus: run.status,
-            runBindingGeneration: run.bindingGeneration,
-            threadId: run.threadId,
-            bindingGeneration: sessionBindingGeneration,
-            providerSessionHarnessInstanceId: sessionHarnessInstanceId!,
-            leaseExpiresAt: sessionLeaseExpiresAt,
-            runnerBootId: sessionRunnerBootId,
-            runnerId: sessionRunnerId,
-            providerSessionStatus: sessionStatus!,
-            revokedAt: sessionRunnerRevokedAt,
-          }
-        : undefined,
-    threadAdmitted: Boolean(threadAdmitted),
-  };
+  const context = statementContext(run, bound);
 
   const receipt = await applyWith(context, digest, lateStopProof);
   if (!together && !(await recordReceipts(tx, mutation, [receipt], true))) {

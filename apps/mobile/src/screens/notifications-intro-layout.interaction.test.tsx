@@ -26,6 +26,12 @@ import {
  * the screen below the status bar; here the answers can be reached and no word breaks.
  */
 
+const presented = vi.hoisted(() => vi.fn());
+const listen = vi.hoisted(() =>
+  vi.fn(
+    (_name: string, _callback: (event: { data: { closing: boolean } }) => void) => () => undefined,
+  ),
+);
 const platform = vi.hoisted(() => ({ os: "ios" as "ios" | "android" }));
 const geometry = vi.hoisted(() => ({
   /** The frame the sheet's content is given: the sheet's own, below the status bar. */
@@ -65,6 +71,7 @@ vi.mock("../../assets/icon.png", () => ({ default: 1 }));
 vi.mock("@react-navigation/native", () => ({
   useIsFocused: () => true,
   useNavigation: () => ({
+    addListener: listen,
     goBack: () => undefined,
     isFocused: () => true,
     navigate: () => undefined,
@@ -73,7 +80,7 @@ vi.mock("@react-navigation/native", () => ({
 vi.mock("../ui/mobile-client-context.js", () => ({ useHostValue: () => true }));
 vi.mock("../ui/notifications-context.js", () => ({
   useMobileNotifications: () => ({
-    intro: null,
+    intro: { presented },
     registration: { requestPermission: async () => undefined },
   }),
   usePushRegistration: () => ({ status: "unknown" }),
@@ -196,4 +203,16 @@ describe("the notifications sheet", () => {
           expect(inside(close, sheet), "Close is past the sheet's edge").toBe(true);
           expect(overlaps(close, words), "Close covers the words").toBe(false);
         });
+});
+
+it("records the intro only after the sheet has opened", async () => {
+  presented.mockClear();
+  await draw(layoutPhones[0]!, 1);
+  expect(presented).not.toHaveBeenCalled();
+  const transition = listen.mock.calls.findLast(([name]) => name === "transitionEnd")?.[1];
+  expect(transition).toBeDefined();
+  transition!({ data: { closing: true } });
+  expect(presented).not.toHaveBeenCalled();
+  transition!({ data: { closing: false } });
+  expect(presented).toHaveBeenCalledOnce();
 });

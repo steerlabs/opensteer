@@ -25,6 +25,7 @@ import {
   type PersonalAccountUnlinkStep,
 } from "./personal-account-link-store.js";
 import type { PersonalDeploymentManifest } from "../secrets/personal-deployment-store.js";
+import { DesktopPersonalAccountMutationCoordinator } from "./personal-account-mutation.js";
 import { testPersonalHostRuntime } from "../supervisor/personal-host-runtime-test-support.js";
 
 const steps = [
@@ -63,6 +64,24 @@ describe("DesktopPersonalAccountService", () => {
       expect(fixture.privateRoute).toBe("https://studio.tailnet.test");
       expect(fixture.tokens).toEqual(["vault-token-kept"]);
       await expect(fixture.links.load()).resolves.toBeNull();
+    },
+  );
+
+  // Failure mode: a sign-out waited for its turn, or was taken up again, and another Home had come
+  // by then. That one was signed out.
+  it.each(["unlink", "recover"] as const)(
+    "signs out the Home it was asked for and no other, on %s",
+    async (asked) => {
+      const fixture = unlinkFixture(1);
+      const other = testPersonalHostRuntime({
+        ...fixture.runtime,
+        discovery: { ...fixture.runtime.discovery, deploymentId: createId("deployment") },
+      });
+      const otherComes = fixture.mutations.run("background", async () => {
+        fixture.home.current = other;
+      });
+      await Promise.all([otherComes, fixture.service[asked]()]);
+      expect(fixture.host.removeAccountLinkForUnlink.mock.calls).toEqual([[fixture.runtime]]);
     },
   );
 
@@ -469,6 +488,8 @@ function unlinkFixture(boundary: number) {
     ),
   };
   const link = { ensureLinkedForMutation: vi.fn(async () => initialState) };
+  const home = { current: runtime };
+  const mutations = new DesktopPersonalAccountMutationCoordinator();
   const createService = (
     linkStore: ConstructorParameters<typeof DesktopPersonalAccountService>[0]["links"],
   ) =>
@@ -491,7 +512,8 @@ function unlinkFixture(boundary: number) {
         },
         revokeConnectResourceForUnlink: async () => void events.push("resource"),
       },
-      runtime: { current: async () => runtime },
+      mutations,
+      runtime: { current: async () => home.current },
     });
   const service = createService(links);
   const challenge = IssuePersonalHostAccountLinkChallengeResponseSchema.parse({
@@ -553,6 +575,8 @@ function unlinkFixture(boundary: number) {
     links,
     initialManifestName: boundary >= 4 ? "Account-owned label" : "Local last-known label",
     privateRoute: "https://studio.tailnet.test",
+    home,
+    mutations,
     runtime,
     service,
     createService,

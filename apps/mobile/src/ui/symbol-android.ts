@@ -53,6 +53,7 @@ export const androidMaterialSymbol: Readonly<Record<SFSymbolName, AndroidSymbol>
   // Drawn beside work that is still running.
   "circle.dotted": "progress_activity",
   clock: "schedule",
+  "clock.arrow.circlepath": "history",
   cloud: "cloud",
   cpu: "memory",
   desktopcomputer: "desktop_mac",
@@ -102,6 +103,7 @@ export const androidMaterialSymbol: Readonly<Record<SFSymbolName, AndroidSymbol>
   "pin.slash": "keep_off",
   play: "play_arrow",
   plus: "add",
+  power: "power_settings_new",
   powerplug: "power",
   "puzzlepiece.extension": "extension",
   "qrcode.viewfinder": "qr_code_scanner",

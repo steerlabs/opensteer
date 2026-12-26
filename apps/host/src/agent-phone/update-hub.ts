@@ -122,10 +122,7 @@ export class AgentPhoneUpdateHub {
       return;
     }
     this.#sockets.add(socket);
-    // Installed Agent Phones refuse challenge fields they do not know, and a phone never handles
-    // MCP sessions, so omit `mcpClosedConfirmed` on the phone update path.
-    const { mcpClosedConfirmed: _omitted, ...challenge } =
-      this.#options.authenticator.issueChallenge();
+    const challenge = this.#options.authenticator.issueChallenge("phone");
     let authenticated = false;
     let downloaded = false;
     let proof: z.infer<typeof RunnerUpdateProofSchema> | null = null;

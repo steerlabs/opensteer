@@ -78,7 +78,8 @@ interface CompanyAllowance {
 }
 const allowanceMilliseconds = 7 * 24 * 60 * 60 * 1_000;
 
-type DomainCheck = "proven" | "not-found" | "no-answer";
+/** `changed`: while DNS was asked, somebody else checked or changed the domain. That one counts. */
+type DomainCheck = "proven" | "not-found" | "no-answer" | "changed";
 interface CompanyCheck {
   readonly id: string;
   /** `reachable`, or which address of the provider the Account can't use and why. */
@@ -206,15 +207,15 @@ export class CompanyStore {
   async change(key: string, input: unknown): Promise<CompanyView> {
     const change = parse(ChangeCompanySchema, input);
     const id = idPrefix + key;
-    const stored = await this.#config(id);
+    const stored = await this.#storedConfig(id);
     if (!stored) throw notFound(key);
     const config = await discover({
-      ...stored,
+      ...openOidcConfig(this.#secrets, stored),
       ...(change.clientSecret ? { clientSecret: change.clientSecret } : {}),
     });
     await this.#database.transaction().execute(async (transaction) => {
       if (!(await lockCompany(transaction, id))) throw notFound(key);
-      await transaction
+      const changed = await transaction
         .updateTable("companies")
         .set({
           ...(change.name ? { name: change.name } : {}),
@@ -222,7 +223,25 @@ export class CompanyStore {
           updatedAt: new Date(),
         })
         .where("id", "=", id)
-        .execute();
+        // Another change while the provider was asked may have brought a newer client secret.
+        .where("oidcConfig", "=", stored)
+        .executeTakeFirst();
+      if (changed.numUpdatedRows !== 1n)
+        throw new ControlPlaneError(
+          "conflict",
+          `Company ${key} was changed meanwhile. Run this again.`,
+        );
+      const domain = await transaction
+        .selectFrom("companyDomains")
+        .select("id")
+        .where("companyId", "=", id)
+        .executeTakeFirst();
+      // `remove` took them first. With new ones somebody could get in until it is done.
+      if (!domain)
+        throw new ControlPlaneError(
+          "conflict",
+          `Company ${key} is being removed. Run remove again to finish that.`,
+        );
       if (change.domains) await setDomains(transaction, id, change.domains);
     });
     return this.#view(key);
@@ -237,8 +256,10 @@ export class CompanyStore {
     const companies = key === undefined ? await this.list() : [await this.#view(key)];
     return Promise.all(
       companies.map(async ({ id, domains }) => {
-        const config = await this.#config(idPrefix + id);
-        const problem = config && (await unreachableProvider(providerAddresses(config)));
+        const stored = await this.#storedConfig(idPrefix + id);
+        const problem =
+          stored &&
+          (await unreachableProvider(providerAddresses(openOidcConfig(this.#secrets, stored))));
         return { id, provider: problem ?? "reachable", domains: await this.#prove(domains) };
       }),
     );
@@ -248,15 +269,16 @@ export class CompanyStore {
     return Promise.all(
       domains.map(async ({ domain, provenAt, record }) => {
         const result = await this.#look(record);
-        if (result !== "no-answer")
-          await this.#database
-            .updateTable("companyDomains")
-            .set({ provenAt: result === "proven" ? (provenAt ?? new Date()) : null })
-            .where("id", "=", domain)
-            // The record that was looked for: the domain may have changed hands meanwhile.
-            .where("token", "=", record.value.slice(recordPrefix.length))
-            .execute();
-        return { domain, result };
+        if (result === "no-answer") return { domain, result };
+        const written = await this.#database
+          .updateTable("companyDomains")
+          .set({ provenAt: result === "proven" ? (provenAt ?? new Date()) : null })
+          .where("id", "=", domain)
+          // The record that was looked for: the domain may have changed hands meanwhile.
+          .where("token", "=", record.value.slice(recordPrefix.length))
+          .where("provenAt", provenAt ? "=" : "is", provenAt)
+          .executeTakeFirst();
+        return { domain, result: written.numUpdatedRows === 1n ? result : "changed" };
       }),
     );
   }
@@ -265,8 +287,9 @@ export class CompanyStore {
    * Lets the company's provider open the Account with this email once, for whichever subject it
    * next vouches for: IT made the person anew, or the company changed its provider. Only an
    * Account that signs in with this company, or did with one since removed that had proven the
-   * same domain. Everybody is signed out of it first, so nobody who had it open stays beside
-   * whoever opens it next. `otherSignIns` are the ways into it that this leaves.
+   * same domain. The company's subject so far loses it and everybody is signed out of it first, so
+   * nobody who had it open stays beside whoever opens it next. `otherSignIns` are the ways into it
+   * that this leaves.
    */
   async allow(
     key: string,
@@ -290,6 +313,16 @@ export class CompanyStore {
           "bad_request",
           `${domain || email} is not a proven domain of company ${key}`,
         );
+      // Before the Account is held: the order of locks.
+      await transaction
+        .deleteFrom("authAccounts")
+        .where("providerId", "=", id)
+        .where(
+          "userId",
+          "in",
+          transaction.selectFrom("users").select("id").where("email", "=", email),
+        )
+        .execute();
       const account = await transaction
         .selectFrom("users")
         .select(["id", "companyId", "formerCompanyDomain"])
@@ -336,48 +369,53 @@ export class CompanyStore {
    * The company loses its bindings and domains first, so nobody of it gets in from then on. Its
    * people follow one by one, each in a transaction of their own: a large company never holds
    * everybody's rows, and the connections of their apps, at once. Until the last one is signed out
-   * the company stays, and running this again goes on with whoever is left.
+   * the company stays, unchanged, and running this again goes on with whoever is left. A run that
+   * another one overtook leaves a company alone that was added again under the same ID since.
    */
   async remove(key: string): Promise<{ readonly removed: string; readonly signedOut: number }> {
     const id = idPrefix + key;
-    const people = await this.#database.transaction().execute(async (transaction) => {
-      if (!(await lockCompany(transaction, id))) throw notFound(key);
-      const domains = await deleteDomains(transaction, id);
-      await transaction
-        .selectFrom("authAccounts")
-        .select("id")
-        .where("providerId", "=", id)
-        .orderBy("id")
-        // FOR UPDATE: in id order, before they are deleted.
-        .forUpdate()
-        .execute();
-      await transaction.deleteFrom("authAccounts").where("providerId", "=", id).execute();
-      const bound = await transaction
-        .selectFrom("users")
-        .select("id")
-        .where("companyId", "=", id)
-        .orderBy("id")
-        .forNoKeyUpdate()
-        .execute();
-      // What `allow` needs to know once the company is gone. No domains: an earlier run took them.
-      if (domains.length > 0) {
-        const proven = domains.filter(({ provenAt }) => provenAt).map((domain) => domain.id);
+    const { people, registered } = await this.#database
+      .transaction()
+      .execute(async (transaction) => {
+        const company = await lockCompany(transaction, id);
+        if (!company) throw notFound(key);
+        const domains = await deleteDomains(transaction, id);
         await transaction
-          .updateTable("users")
-          .set({
-            formerCompanyDomain: sql<string | null>`(
+          .selectFrom("authAccounts")
+          .select("id")
+          .where("providerId", "=", id)
+          .orderBy("id")
+          // FOR UPDATE: in id order, before they are deleted.
+          .forUpdate()
+          .execute();
+        await transaction.deleteFrom("authAccounts").where("providerId", "=", id).execute();
+        const bound = await transaction
+          .selectFrom("users")
+          .select("id")
+          .where("companyId", "=", id)
+          .orderBy("id")
+          .forNoKeyUpdate()
+          .execute();
+        // What `allow` needs to know once the company is gone. No domains: an earlier run took them.
+        if (domains.length > 0) {
+          const proven = domains.filter(({ provenAt }) => provenAt).map((domain) => domain.id);
+          await transaction
+            .updateTable("users")
+            .set({
+              formerCompanyDomain: sql<string | null>`(
               select domain from unnest(${proven}::text[]) as domain
                 where domain = split_part(users.email, '@', 2)
             )`,
-          })
-          .where("companyId", "=", id)
-          .execute();
-      }
-      return bound;
-    });
+            })
+            .where("companyId", "=", id)
+            .execute();
+        }
+        return { people: bound, registered: company.oidcConfig };
+      });
     let signedOut = 0;
     for (const person of people)
       await this.#database.transaction().execute(async (transaction) => {
+        if ((await lockCompany(transaction, id))?.oidcConfig !== registered) return;
         const left = await transaction
           .updateTable("users")
           .set({ companyId: null })
@@ -390,17 +428,21 @@ export class CompanyStore {
         await endAccountSessions(transaction, left.id);
         signedOut += 1;
       });
-    await this.#database.deleteFrom("companies").where("id", "=", id).execute();
+    await this.#database
+      .deleteFrom("companies")
+      .where("id", "=", id)
+      .where("oidcConfig", "=", registered)
+      .execute();
     return { removed: key, signedOut };
   }
 
-  async #config(id: string): Promise<CompanyOidcConfig | null> {
+  async #storedConfig(id: string): Promise<string | null> {
     const row = await this.#database
       .selectFrom("companies")
       .select("oidcConfig")
       .where("id", "=", id)
       .executeTakeFirst();
-    return row ? openOidcConfig(this.#secrets, row.oidcConfig) : null;
+    return row?.oidcConfig ?? null;
   }
 
   async #view(key: string): Promise<CompanyView> {
@@ -424,12 +466,15 @@ const recordPrefix = "opensteer-domain=";
 const recordName = (domain: string) => `_opensteer.${domain}`;
 const recordValue = (token: string) => recordPrefix + token;
 
-/** A sign-in under way holds its company's row until it is done, and the next one waits here. */
+/**
+ * A sign-in under way holds its company's row until it is done, and the next one waits here. The
+ * sealed configuration is never the same for two companies, also not for one added again.
+ */
 function lockCompany(transaction: Transaction<ControlPlaneDatabaseSchema>, id: string) {
   return (
     transaction
       .selectFrom("companies")
-      .select("id")
+      .select("oidcConfig")
       .where("id", "=", id)
       // FOR UPDATE: `remove` deletes this row.
       .forUpdate()

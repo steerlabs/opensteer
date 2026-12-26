@@ -70,6 +70,7 @@ import {
   pluginOwnerApi,
   program,
   readCall,
+  realtime,
   record,
   records,
   ruleFor,
@@ -1517,6 +1518,7 @@ test("a task told Not now, before a plugin call or in the middle of a program, i
       outcome: async (request) =>
         request.status === "pending" ? null : { request, text: request.status },
     },
+    realtime,
     onError: (error) => errors.push(error),
     onStopped: () => {},
   });

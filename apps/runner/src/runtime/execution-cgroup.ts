@@ -222,7 +222,7 @@ export function runsMemoryLimitBytes(totalBytes: number): number | undefined {
  * pages, reads them back from the disk, counts that as progress and lets every Run stand still.
  * `lru_gen/min_ttl_ms` makes it end a process instead, but the kernel looks at it only while the
  * whole computer runs short. Where it is on, `runs/` therefore has no limit of its own; the Runner
- * and the system are safe because every Run starts at `oom_score_adj` 1000.
+ * and system normally outlive Runs because engines and commands raise `oom_score_adj`.
  */
 export function runsMemoryMax(
   memoryBytes: number,

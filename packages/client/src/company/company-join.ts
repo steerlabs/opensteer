@@ -19,7 +19,8 @@ async function command(
   { rpc }: CompanyHost,
   input:
     | { readonly type: "company.join"; readonly server: string }
-    | { readonly type: "company.cancel" | "company.check" | "company.leave" },
+    | { readonly type: "company.cancel"; readonly onlyFailed?: true }
+    | { readonly type: "company.check" | "company.leave" },
 ) {
   return unwrapRpcResult(
     await rpc["commands.dispatch"]({
@@ -36,10 +37,8 @@ export const leaveCompany = (host: CompanyHost) => command(host, { type: "compan
 /** Ends the attempt to join, or puts away the one that failed. It never leaves a company. */
 const cancelJoin = (host: CompanyHost) => command(host, { type: "company.cancel" });
 /** Puts a failed attempt away, and lets go on what somebody has begun elsewhere since. */
-async function putAwayFailed(host: CompanyHost): Promise<void> {
-  const { joining } = await readCompany(host);
-  if (joining?.state === "failed") await cancelJoin(host);
-}
+const putAwayFailed = (host: CompanyHost) =>
+  command(host, { type: "company.cancel", onlyFailed: true });
 
 /** The browser a join goes on in, taken during the click so the browser lets it open. */
 export interface CompanyBrowser {

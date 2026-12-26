@@ -15,9 +15,9 @@ const MAX_SEARCH_RESULTS = 10;
  */
 export const PROXY_DIRECT_TOOLS: ReadonlySet<AgentToolName> = new Set([
   "opensteer_task_delegate",
+  "opensteer_task_list",
   "opensteer_task_read",
   "opensteer_task_send",
-  "opensteer_delegation_status",
   "opensteer_delegation_wait",
   "opensteer_ai_account_list",
   "ask_person",
@@ -26,12 +26,15 @@ export const PROXY_DIRECT_TOOLS: ReadonlySet<AgentToolName> = new Set([
   "html_render",
   "tab_list",
   "tab_open",
+  "tab_close",
+  "opensteer_plugin_list",
+  "plugin_search",
   "computer_use",
   "opensteer_state",
 ]);
 
 export const DEFERRED_PROXY_GUIDE =
-  "Only core Opensteer tools are declared directly. For any other Opensteer tool named here, call `tool_search` with its name, then `tool_call({ name, arguments })`.";
+  "Only core Opensteer tools are declared directly. Call any other Opensteer tool named here with `tool_call({ name, arguments })`. `tool_search` finds tools and their schemas; a call that does not fit also returns its schema.";
 
 export function toolExposureForDriver(driverKind: string): ToolExposureMode | undefined {
   return driverKind === "antigravity" ? "deferred-proxy" : undefined;
@@ -182,7 +185,7 @@ export const toolSearchDefinition: Tool = {
 export const toolCallDefinition: Tool = {
   name: TOOL_CALL,
   description:
-    "Invoke any Opensteer MCP tool by exact name (find schemas with `tool_search` first).",
+    "Invoke any Opensteer MCP tool by exact name. A call that does not fit returns its schema.",
   inputSchema: {
     type: "object",
     properties: {

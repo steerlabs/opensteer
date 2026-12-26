@@ -85,6 +85,8 @@ async function mainComputer({ database, store, createRunFixture }: StoreFixture,
     /** By address or key: what the provider answers to it. */
     refuses: new Map<string, { status: "error" | "unavailable"; detail: string }>(),
     hangs: new Set<string>(),
+    /** Happens once, while an engine is asked what its account offers. */
+    meanwhile: (): void => undefined,
     /** It signs nothing out just now, and answers so. */
     busy: false,
     /** What each account's engine holds. */
@@ -94,6 +96,8 @@ async function mainComputer({ database, store, createRunFixture }: StoreFixture,
     here: "localhost",
     /** One it can't look up now. */
     unknown: "",
+    /** The Home came back from an older copy, and its owner has not resumed it. */
+    restored: false,
   };
   const waiting = new Set<HarnessInstanceId>();
   type Harness = Parameters<CompanyAccountsOptions["authentication"]["ensure"]>[0]["harness"];
@@ -152,11 +156,15 @@ async function mainComputer({ database, store, createRunFixture }: StoreFixture,
               modules: { agents: { harnessDrivers: computer.drivers } },
             } as never)
           : undefined,
-      inspectHarnesses: async (_id, harnesses) =>
-        harnesses.map((harness) => {
+      inspectHarnesses: async (_id, harnesses) => {
+        const { meanwhile } = computer;
+        computer.meanwhile = () => undefined;
+        meanwhile();
+        return harnesses.map((harness) => {
           known(harness);
           return catalog(harness);
-        }),
+        });
+      },
     },
     authentication: {
       ensure: async ({ harness }, signal) => {
@@ -204,6 +212,7 @@ async function mainComputer({ database, store, createRunFixture }: StoreFixture,
     digestKey: Buffer.alloc(32, 1),
     report: (_applied, report) => reports.push(report),
     wakeExecution: vi.fn(),
+    restorePending: () => computer.restored,
     onError: (error) => errors.push(error),
     clock,
   });
@@ -390,6 +399,26 @@ describeStore("The pass over a company's AI accounts", (it) => {
     expect(computer.keys.size).toBe(0);
     expect(computer.profiles.size).toBe(0);
     expect(main.errors).toEqual([]);
+  });
+
+  it("sets up nothing on a restored Home before its owner resumes it", async ({
+    storeFixture,
+    onTestFinished,
+  }) => {
+    const main = await mainComputer(storeFixture, "accounts-restored");
+    onTestFinished(() => main.accounts.close());
+    const { accounts, apply, computer, reports, rows } = main;
+    computer.restored = true;
+    await apply(rules());
+    // Its computer attaches, and an account of it answers.
+    accounts.wake();
+    await accounts.settled();
+    expect([await rows(), reports, computer.submissions]).toEqual([[], [], 0]);
+    computer.restored = false;
+    accounts.wake();
+    await accounts.settled();
+    expect(await rows()).toHaveLength(1);
+    expect(computer.submissions).toBe(1);
   });
 
   it("does nothing for a person without a company", async ({ storeFixture, onTestFinished }) => {
@@ -736,6 +765,22 @@ describeStore("The pass over a company's AI accounts", (it) => {
     expect(await history()).toEqual(["own", "b"]);
     await apply(null);
     expect(await history()).toEqual(["own"]);
+  });
+
+  it("never makes an account the last choice that the company unmarked while it was set up", async ({
+    storeFixture,
+    onTestFinished,
+  }) => {
+    const { database, store } = storeFixture;
+    const { accounts, apply, computer, userId } = await mainComputer(
+      storeFixture,
+      "accounts-unmarked",
+    );
+    onTestFinished(() => accounts.close());
+    computer.meanwhile = () => putCompanyInForce(database, rules(), { secrets });
+    expect(await apply(rules({ default: true }))).toMatchObject([{ key: "ai", state: "ready" }]);
+    expect(await listProvidedAccounts(database)).toMatchObject([{ providedStart: false }]);
+    expect((await store.getExecutionPreferences(userId)).history).toEqual([]);
   });
 
   it("starts new tasks on the account the company marks, also when its model is a free one", async ({

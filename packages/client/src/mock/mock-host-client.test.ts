@@ -1210,35 +1210,20 @@ it("pairs an iPhone, asks before its own features are used, and removes it", asy
 });
 
 describe("shared task Done", () => {
-  it.each([true, false])(
-    "stops work, and a person's message reopens it only where the Host does so: %s",
-    async (quietTasksAvailable) => {
-      const client = new MockHostClient({ latencyMs: 0, now: () => fixedNow, quietTasksAvailable });
-      try {
-        const task = await client.seedTask(threadInput(client));
-        await client.setTaskDone(task.id, true);
-        const done = client.getSnapshot().threads.find(({ id }) => id === task.id)!;
-        expect(done.doneAt).toBe(fixedNow.toISOString());
-        expect(done.inputQueuePaused).toBe(false);
-        const held = () => client.getSnapshot().threads.find(({ id }) => id === task.id)!;
-        if (quietTasksAvailable) {
-          await expect(sendMessage(client, task.id, "More work")).resolves.toBeDefined();
-          expect(held()).toMatchObject({ doneAt: null, doneReason: null });
-          return;
-        }
-        await expect(sendMessage(client, task.id, "More work")).rejects.toThrow(
-          "This task is Done. Reopen it first.",
-        );
-        await client.setTaskDone(task.id, false);
-        const reopened = client.getSnapshot().threads.find(({ id }) => id === task.id)!;
-        expect(reopened.doneAt).toBeNull();
-        expect(reopened.status).toBe("idle");
-        await expect(sendMessage(client, task.id, "More work")).resolves.toBeDefined();
-      } finally {
-        client.dispose();
-      }
-    },
-  );
+  it("stops work, and a person's message reopens it", async () => {
+    const client = new MockHostClient({ latencyMs: 0, now: () => fixedNow });
+    try {
+      const task = await client.seedTask(threadInput(client));
+      await client.setTaskDone(task.id, true);
+      const held = () => client.getSnapshot().threads.find(({ id }) => id === task.id)!;
+      expect(held().doneAt).toBe(fixedNow.toISOString());
+      expect(held().inputQueuePaused).toBe(false);
+      await expect(sendMessage(client, task.id, "More work")).resolves.toBeDefined();
+      expect(held()).toMatchObject({ doneAt: null, doneReason: null });
+    } finally {
+      client.dispose();
+    }
+  });
 
   it("a second client receives absolute Done state and then Reopen", () => {
     const second = createClient();
@@ -1369,21 +1354,6 @@ it("opens its own connection only once its Host state has loaded", async () => {
     expect(early).toEqual([]);
   } finally {
     stop();
-    client.dispose();
-  }
-});
-
-it("loads managed memory passes through the current strict trigger contract", async () => {
-  const client = new MockHostClient({ latencyMs: 0, memoryPasses: "active" });
-  try {
-    await client.load();
-    const snapshot = client.getSnapshot();
-    const workers = snapshot.threads.filter(
-      (thread) => thread.purpose === "background-job" && thread.title.startsWith("Memory "),
-    );
-    expect(workers).toHaveLength(2);
-    for (const worker of workers) expect(snapshot.threadAutomations[worker.id]).toHaveLength(1);
-  } finally {
     client.dispose();
   }
 });
@@ -1631,6 +1601,58 @@ describe("sending with a pick", () => {
     ).toHaveLength(1);
     // A person's own pick is what their next task starts from.
     expect(executionPreferences.history[0]?.harnessInstanceId).toBe(other.harnessInstanceId);
+  });
+
+  it("starts a chat that gets a name but no symbol, and makes it an ordinary task again", async () => {
+    const { client, execution, other } = await open();
+    const started = await client.dispatch({
+      type: "thread.start",
+      chat: true,
+      content: [{ type: "text", text: "Book a hotel in Seoul for May" }],
+      environmentId: EnvironmentIdSchema.parse(other.environmentId),
+      execution,
+      idempotencyKey: "chat-start",
+    });
+    if (started.type !== "thread.start") throw new Error("Command mismatch.");
+    const { threadId } = started.message;
+    const task = () => client.getSnapshot().threads.find(({ id }) => id === threadId)!;
+    await vi.waitFor(() => expect(task().title).toBe("Book a hotel in Seoul"));
+    expect(task()).toMatchObject({ chat: true, icon: null });
+    const set = await client.dispatch({
+      type: "thread.chat.set",
+      threadId,
+      chat: false,
+      idempotencyKey: "chat-end",
+    });
+    expect(set).toMatchObject({ thread: { chat: false } });
+    expect(task().chat).toBe(false);
+  });
+
+  it("says who waits for a reply under way, and lets a chat go on after Stop", async () => {
+    const { client, send, thread, waiting } = await open();
+    vi.useFakeTimers();
+    try {
+      await client.dispatch({
+        type: "thread.chat.set",
+        threadId: thread().id,
+        chat: true,
+        idempotencyKey: "chat",
+      });
+      expect(thread().personWaiting ?? false).toBe(false);
+      void send("When do I fly?");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(thread()).toMatchObject({ status: "running", personWaiting: true });
+      void send("And from where?", { delivery: "queue" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(waiting()).toEqual(["And from where?"]);
+      await client.stopRun(thread().id);
+      expect(waiting()).toEqual([]);
+      expect(thread()).toMatchObject({ inputQueuePaused: false, personWaiting: true });
+      await vi.runAllTimersAsync();
+      expect(thread()).toMatchObject({ status: "idle", personWaiting: false });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("takes over from the reply when the message picks another engine, and says the change", async () => {

@@ -1,7 +1,10 @@
 import { sql } from "kysely";
 import { expect } from "vitest";
 import { describeStore } from "./store.integration.test-support.js";
-import { taskItemsPredicate } from "./personal-state-schema.js";
+import {
+  createNextPersonalTranscriptOrderIndex,
+  taskItemsPredicate,
+} from "./personal-state-schema.js";
 
 describeStore("what a Run writes, beside a long history", (it) => {
   it("leaves the indexes of a transcript card alone when the card changes", async ({
@@ -23,6 +26,29 @@ describeStore("what a Run writes, beside a long history", (it) => {
     expect(rows).toEqual([]);
   });
 
+  it("stores one ordered index for both task pages and root pages", async ({
+    storeFixture: { database },
+  }) => {
+    // A Home that stopped after building the old index still has that name as its cursor.
+    expect(await createNextPersonalTranscriptOrderIndex(database, "transcript_root")).toBe(
+      "transcript_node",
+    );
+    const { rows } = await sql`select to_regclass('transcript_root') as redundant`.execute(
+      database,
+    );
+    expect(rows).toEqual([{ redundant: null }]);
+  });
+
+  it("can find the remaining automation outputs without walking pruned history", async ({
+    storeFixture: { database },
+  }) => {
+    const { rows } = await sql`
+      select pg_get_expr(indpred, indrelid) as predicate from pg_index
+      where indexrelid = to_regclass('trigger_occurrences_unpruned')
+    `.execute(database);
+    expect(rows).toEqual([{ predicate: "(output_pruned_at IS NULL)" }]);
+  });
+
   it("reads a task's items and its waiting messages by an index", async ({
     storeFixture: { database },
   }) => {
@@ -35,6 +61,11 @@ describeStore("what a Run writes, beside a long history", (it) => {
     expect(
       await plan(`select id from transcript_items
         where thread_id = 'thr_x' and visible and ${taskItemsPredicate}
+        order by position desc, id desc limit 50`),
+    ).toMatch(/Index Scan using transcript_task_items/);
+    expect(
+      await plan(`select id from transcript_items
+        where thread_id = 'thr_x' and visible and node_id is null
         order by position desc, id desc limit 50`),
     ).toMatch(/Index Scan using transcript_task_items/);
     expect(

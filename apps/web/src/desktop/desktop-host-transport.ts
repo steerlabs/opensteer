@@ -24,7 +24,8 @@ type HostCapability = Exclude<DesktopHomeVerification, string>["capabilities"][n
 /**
  * The Home's capabilities and API version for the bundled UI. When the Home refuses an
  * attach, the client asks again: main verifies the Home once more, and its refusal comes
- * back here as a typed failure the client classifies.
+ * back here as a typed failure the client classifies. A client opened before main attached the
+ * Home waits for `arrival`, which says both.
  */
 export function createDesktopHomeVersion(
   bridge: Pick<OpensteerDesktopBridge, "reverifyHome">,
@@ -33,6 +34,7 @@ export function createDesktopHomeVersion(
     readonly capabilities?: readonly HostCapability[] | null | undefined;
     readonly currentApiVersion?: number | undefined;
   },
+  arrival?: Promise<typeof initial>,
 ): {
   readonly capabilities:
     | readonly HostCapability[]
@@ -43,9 +45,14 @@ export function createDesktopHomeVersion(
   const reverify = bridge.reverifyHome;
   let currentApiVersion = initial.currentApiVersion;
   let capabilities = initial.capabilities ?? [];
+  const arrived = arrival?.then((home) => {
+    currentApiVersion = home.currentApiVersion;
+    capabilities = home.capabilities ?? [];
+  });
   return {
     capabilities: reverify
       ? async (options) => {
+          await arrived;
           if (options?.revalidate) {
             const result = await reverify({ deploymentId });
             if (typeof result === "string") throw new CapabilityVerificationError(result);

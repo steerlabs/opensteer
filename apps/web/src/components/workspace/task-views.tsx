@@ -2,7 +2,6 @@ import { useRef, useState, type MouseEvent } from "react";
 import { Link } from "react-router";
 import {
   automationGlyph,
-  automationName,
   automationShape,
   describeCadence,
   formatFullMoment,
@@ -57,8 +56,8 @@ export function TaskViewSwitch({
   readonly counts: Partial<Record<TaskView, number>>;
   readonly onArrange: (() => void) | null;
   readonly onChange: (view: TaskView) => void;
-  /** Makes a group of this name; null where this Home keeps no groups. */
-  readonly onNewGroup: ((name: string) => void) | null;
+  /** Makes a group of this name. */
+  readonly onNewGroup: (name: string) => void;
   readonly view: TaskView;
 }) {
   const anchor = useRef<HTMLButtonElement | null>(null);
@@ -119,46 +118,42 @@ export function TaskViewSwitch({
               </button>
             ))}
           </div>
-          {onNewGroup || onArrange ? (
-            <div className="picker__section">
-              {onArrange ? (
-                <button
-                  className="picker__row"
-                  onClick={() => {
-                    setOpen(false);
-                    onArrange();
-                  }}
-                  role="menuitem"
-                  type="button"
-                >
-                  <span className="picker__check picker__check--icon">
-                    <Icon name="grip" />
-                  </span>
-                  <span className="picker__label">Arrange tasks…</span>
-                </button>
-              ) : null}
-              {onNewGroup ? (
-                <button
-                  className="picker__row"
-                  data-action="new-group"
-                  onClick={() => {
-                    setOpen(false);
-                    setNaming(true);
-                  }}
-                  role="menuitem"
-                  type="button"
-                >
-                  <span className="picker__check picker__check--icon">
-                    <Icon name="plus" />
-                  </span>
-                  <span className="picker__label">New group…</span>
-                </button>
-              ) : null}
-            </div>
-          ) : null}
+          <div className="picker__section">
+            {onArrange ? (
+              <button
+                className="picker__row"
+                onClick={() => {
+                  setOpen(false);
+                  onArrange();
+                }}
+                role="menuitem"
+                type="button"
+              >
+                <span className="picker__check picker__check--icon">
+                  <Icon name="grip" />
+                </span>
+                <span className="picker__label">Arrange tasks…</span>
+              </button>
+            ) : null}
+            <button
+              className="picker__row"
+              data-action="new-group"
+              onClick={() => {
+                setOpen(false);
+                setNaming(true);
+              }}
+              role="menuitem"
+              type="button"
+            >
+              <span className="picker__check picker__check--icon">
+                <Icon name="plus" />
+              </span>
+              <span className="picker__label">New group…</span>
+            </button>
+          </div>
         </Popover>
       ) : null}
-      {naming && onNewGroup && anchor.current ? (
+      {naming && anchor.current ? (
         <TaskGroupNamer
           action="Create group"
           align="end"
@@ -177,9 +172,7 @@ export function scheduledAutomations(
   summaries: readonly TriggerSummary[],
   now: number,
 ): readonly { readonly item: TriggerSummary; readonly problem: string | null }[] {
-  return sectionAutomations(summaries, now)
-    .filter((section) => section.id !== "system" || section.items.some(({ problem }) => problem))
-    .flatMap((section) => section.items);
+  return sectionAutomations(summaries, now).flatMap((section) => section.items);
 }
 
 /** A plain click opens the page beside the place in the middle; other clicks keep the link's own. */
@@ -238,7 +231,7 @@ export function ScheduledRows({
           type="button"
         >
           <Icon name="plus" />
-          <span>New automation</span>
+          <span>Ask for an automation</span>
         </button>
       </li>
       {error ? (
@@ -269,7 +262,7 @@ export function ScheduledRows({
               : shape === "once" && item.nextFireAt
                 ? formatMoment(item.nextFireAt, now)
                 : describeCadence(item.source, machineOf(snapshot, item.anchorThreadId)));
-          const name = automationName(item);
+          const { name } = item;
           const glyph: IconName = problem ? "alert-circle" : automationGlyph[shape];
           return (
             <li

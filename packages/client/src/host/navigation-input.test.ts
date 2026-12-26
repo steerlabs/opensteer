@@ -90,6 +90,37 @@ describe("parseNavigationInput", () => {
     expect(normalizeNavigationInput("hello world")).toBe(webSearchUrl("hello world"));
   });
 
+  it.each([
+    "site:reddit.com best laptop",
+    "define: ennui",
+    "TypeError: x is not a function",
+    "localhost:3000 refused to connect",
+  ])("searches for words that hold a colon: %s", (query) => {
+    expect(parseNavigationInput(query)).toEqual({ kind: "search", query });
+  });
+
+  it.each([
+    "https://example.com/my file",
+    "https:/example.com/my file",
+    "https:example.com/my file",
+  ])("opens a pasted address that holds a space: %s", (address) => {
+    expect(parseNavigationInput(address)).toEqual({
+      kind: "url",
+      url: "https://example.com/my%20file",
+    });
+  });
+
+  it.each([
+    "mailto:a@example.com",
+    "mailto:a@example.com?subject=Hello there",
+    "file:/Users/example/my notes",
+    "data:text/plain,hello there",
+    "example-app://open?name=my notes",
+    "about:blank",
+  ])("never searches for an address it does not open: %s", (address) => {
+    expect(parseNavigationInput(address)).toEqual({ kind: "invalid" });
+  });
+
   it("preserves standard domain, localhost, IPv4/IPv6, and explicit scheme handling", () => {
     expect(parseNavigationInput("example.com")).toEqual({
       kind: "url",

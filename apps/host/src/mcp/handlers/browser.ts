@@ -374,6 +374,10 @@ export class BrowserToolHandlers {
   }
 
   async #attach(context: DirectOperationContext, target: BrowserTarget) {
+    // Asked first: a Cloud Computer may have no address yet, and then no page is opened and no
+    // ticket made that nobody could use.
+    const origin = new URL(this.#ports.origin);
+    origin.protocol = origin.protocol === "https:" ? "wss:" : "ws:";
     const actor = agentActor(context);
     const tabId =
       target.tabId ??
@@ -421,8 +425,6 @@ export class BrowserToolHandlers {
       if (error instanceof BrowserCdpConnectionEnded) throw refused("conflict", error.message);
       throw error;
     }
-    const origin = new URL(this.#ports.origin);
-    origin.protocol = origin.protocol === "https:" ? "wss:" : "ws:";
     return {
       endpoint: new URL(issued.path, origin).href,
       mode: issued.mode,
@@ -471,9 +473,14 @@ export class BrowserToolHandlers {
               authority: { ownerId: caller.userId, agentBindingId: caller.key },
               owner: { kind: "task" as const, threadId: callerThread(caller).id },
             };
-      const visible = await this.#ports.tabs.list(actor, {});
-      const tab = visible.tabs.find((entry) => entry.tabId === tabId);
-      if (!tab) throw tabNotFound();
+      // Asked for by itself: a list shows only its first page.
+      const visible = await this.#ports.tabs.list(
+        actor,
+        {},
+        undefined,
+        (entry) => entry.tabId === tabId,
+      );
+      if (!visible.tabs.some((entry) => entry.tabId === tabId)) throw tabNotFound();
       const row = await this.#ports.tabs.connectionTab(actor, tabId);
       generation = row.generation;
       const owned = row.kind === "page" ? row.profileId : undefined;

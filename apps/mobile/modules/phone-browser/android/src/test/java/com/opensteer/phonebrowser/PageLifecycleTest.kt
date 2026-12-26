@@ -244,6 +244,18 @@ class PageLifecycleTest {
     assertTrue(teardown.fullSuspend)
     assertTrue(teardown.cancelPersonChooser)
   }
+  @Test fun restartingWhileActiveCleansUpOldTabsAndResumesTheNewBrowser() {
+    val tracker = PendingFenceTracker()
+    tracker.record(5, "disposed", true)
+    tracker.record(6, "initialize", false)
+    val restart = tracker.takePending()!!
+    assertTrue(restart.fullSuspend)
+    assertTrue(restart.cancelPersonChooser)
+    assertTrue(restart.resume(true))
+    assertFalse(restart.resume(false))
+    tracker.record(7, "disposed", true)
+    assertFalse(tracker.takePending()!!.resume(true))
+  }
   @Test fun androidModuleExposesCurrentLifecycleWithoutProcessLifecycleOwner() {
     val repo = File(System.getProperty("phone.repo"))
     val module = repo.resolve("apps/mobile/modules/phone-browser/android/src/main/java/com/opensteer/phonebrowser/PhoneBrowserModule.kt").readText()

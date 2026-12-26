@@ -3,14 +3,14 @@ import type { FailureWords } from "./client-issue.js";
 /**
  * Pop-ups, as every app holds them: the one place that tells the person about something that is
  * not on the screen they are looking at. It is done, with Undo; it failed after its own control
- * was gone; another task asks, failed or finished. What belongs to the task in view is said in the
+ * was gone; another task asks, failed or finished, or a chat said something. What belongs to the task in view is said in the
  * task, what stops the next message is said above the message box, and a failure in Settings or a
  * form is said beside its control.
  *
  * What only confirms leaves by itself, once it has been in view long enough to read. A failure and
  * a question stay until they are closed, acted on or no longer true.
  */
-export type PopUpTone = "done" | "failed" | "asking";
+export type PopUpTone = "done" | "failed" | "asking" | "said";
 
 export interface PopUpAction {
   readonly label: string;
@@ -133,7 +133,12 @@ export class PopUpStore<Icon extends string = string> implements PopUps<Icon> {
 
   #put(key: string, popUp: PopUp<Icon>, dwell?: number): () => void {
     const tone = popUp.tone ?? "done";
-    const card = { ...popUp, key, tone, stays: popUp.stays ?? tone !== "done" };
+    const card = {
+      ...popUp,
+      key,
+      tone,
+      stays: popUp.stays ?? (tone === "failed" || tone === "asking"),
+    };
     if (card.stays) this.#left.delete(key);
     else
       this.#left.set(key, {

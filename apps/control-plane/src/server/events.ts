@@ -19,6 +19,8 @@ export const accountEvents = {
   "account.cloud_computer.unstable": "warn",
   /** A ready Cloud Computer has not sent its health report for an hour. */
   "account.cloud_computer.report_missing": "warn",
+  /** A Cloud Computer's lapse is over. It is kept until a person deletes it. */
+  "account.cloud_computer.deletion_due": "warn",
   /** A Cloud Computer's health report names a problem that needs someone. */
   "account.cloud_computer.unhealthy": "warn",
   /** A billing pass step failed; it is retried every 60 seconds. */
@@ -35,6 +37,10 @@ export const accountEvents = {
   "account.browser_apps.paused": "warn",
   /** A sign-in used the one the operator allowed with `company-operator-main.js allow`. */
   "account.company.allowance_used": "info",
+  /** Every Cloud Computer is given this release from now on. */
+  "account.home_release.named": "info",
+  /** The newest public release is given to nobody. Said once for each reason. */
+  "account.home_release.refused": "warn",
   /** A heartbeat request was not answered with success. */
   "account.heartbeat.failed": "warn",
 } as const satisfies Record<string, "error" | "warn" | "info">;

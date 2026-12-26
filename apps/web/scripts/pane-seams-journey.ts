@@ -169,6 +169,29 @@ const sampleWidths = (page: Page, selector: string, ms: number) =>
     { selector, ms },
   );
 
+/**
+ * `selector`'s width in every frame of a spring, up to the one that lands: a spring needs its
+ * number of frames, so a slow machine takes longer over it. The page wears `is-resizing-pane`
+ * until every seam rests, and may ease the last pixel after that: `settle` waits for it. A spring
+ * that never lands ends the list after ten seconds.
+ */
+const springWidths = (page: Page, selector: string) =>
+  page.evaluate(
+    (selector) =>
+      new Promise<number[]>((resolve) => {
+        const widths: number[] = [];
+        const start = performance.now();
+        const tick = () => {
+          widths.push(Math.round(document.querySelector(selector)!.getBoundingClientRect().width));
+          const moving = document.documentElement.classList.contains("is-resizing-pane");
+          if (moving && performance.now() - start < 10_000) requestAnimationFrame(tick);
+          else resolve(widths);
+        };
+        requestAnimationFrame(tick);
+      }),
+    selector,
+  );
+
 /** Presses the seam, moves by `dx` in steps (sampling the pane each step), and holds. */
 async function hold(page: Page, name: string, pane: string, dx: number, steps = 12) {
   const at = await seamAt(page, name);
@@ -440,9 +463,10 @@ try {
     const held = await hold(page, sidebar.name, sidebar.pane, 200);
     const strained = await pill(page, sidebar.name);
     await page.mouse.up();
-    const spring = await sampleWidths(page, sidebar.pane, 500);
+    const spring = await springWidths(page, sidebar.pane);
     await settle(page);
-    const observed = { widths: held.widths, strained: strained.edge, spring };
+    const end = await widthOf(page, sidebar.pane);
+    const observed = { widths: held.widths, strained: strained.edge, spring, end };
     const furthest = Math.max(...held.widths);
     expectThat(
       observed,
@@ -450,7 +474,7 @@ try {
       "it did not give a little",
     );
     expectThat(observed, strained.edge === "strain", "the pill does not strain");
-    expectThat(observed, spring.at(-1) === sidebar.max, "it did not settle at its most");
+    expectThat(observed, end === sidebar.max, "it did not settle at its most");
     expectThat(observed, new Set(spring).size >= 3, "it jumped back instead of springing");
     return observed;
   });
@@ -473,19 +497,16 @@ try {
     const middle = await widthOf(page, ".place");
     const max = Number(await seam.getAttribute("aria-valuemax"));
     await seam.dblclick();
-    const spring = await sampleWidths(page, dock.pane, 500);
+    const spring = await springWidths(page, dock.pane);
     await settle(page);
-    const observed = { keyed, max, middle, spring };
+    const end = await widthOf(page, dock.pane);
+    const observed = { keyed, max, middle, spring, end };
     expectThat(
       observed,
       keyed === max && middle === sheetFloor,
       "End did not reach the tab's floor",
     );
-    expectThat(
-      observed,
-      spring.at(-1) === dock.home,
-      "the double-click did not land at the default",
-    );
+    expectThat(observed, end === dock.home, "the double-click did not land at the default");
     expectThat(observed, new Set(spring).size >= 4, "the double-click jumped instead of springing");
     return observed;
   });

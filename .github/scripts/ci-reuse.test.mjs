@@ -2,9 +2,23 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { parse } from "yaml";
-import { lanes, nativeMacMatrix } from "./ci-changes.mjs";
+import {
+  allNativeMacTasks,
+  detect,
+  fullRunPlan,
+  lanes,
+  nativeMacMatrix,
+  withoutRepeats,
+} from "./ci-changes.mjs";
 import { validateResults } from "./ci-check.mjs";
-import { applyReuse, findReuse, reusableLanes, verifyReuse } from "./ci-reuse.mjs";
+import {
+  applyReuse,
+  findFullRun,
+  findReuse,
+  reusableLanes,
+  verifyFullRun,
+  verifyReuse,
+} from "./ci-reuse.mjs";
 
 const repository = "steerlabs/opensteer";
 const sha = "1".repeat(40);
@@ -54,11 +68,18 @@ function github() {
     const runs = /^actions\/workflows\/ci\.yml\/runs\?(.*)$/u.exec(path);
     if (runs) {
       const query = new URLSearchParams(runs[1]);
+      if (query.get("event") === "workflow_dispatch")
+        return reply({
+          workflow_runs: Object.values(state.runs).filter((run) => run.event !== "pull_request"),
+        });
       assert.equal(query.get("event"), "pull_request");
       assert.equal(query.get("status"), "success");
       return reply({
         workflow_runs: Object.values(state.runs).filter(
-          (run) => run.head_sha === query.get("head_sha") && run.conclusion === "success",
+          (run) =>
+            run.event === "pull_request" &&
+            run.head_sha === query.get("head_sha") &&
+            run.conclusion === "success",
         ),
       });
     }
@@ -133,6 +154,13 @@ test("Check refuses a reused run that is no longer green or did not test this tr
       /green/,
     ],
     [(state) => (state.runs[7].artifacts = [`plan-${"6".repeat(40)}`]), /did not test/],
+    [
+      (state) => {
+        delete state.commits[merge].tree;
+        delete state.commits[sha].tree;
+      },
+      /another tree/,
+    ],
     [(state) => (state.commits[merge].tree.sha = "9".repeat(40)), /another tree/],
     [(state) => (state.commits[merge].parents[0].sha = "9".repeat(40)), /another first parent/],
     [(state) => (state.fail = "actions/runs/7"), /HTTP 502/],
@@ -156,7 +184,7 @@ function mainPlan() {
     nativeMac: ["iphone"],
     files: { tests: ["a.test.ts"], integration: ["b.integration.test.ts"] },
     whole: { tests: false, integration: false },
-    shards: { tests: 1, integration: 1, "browser-journeys": 4 },
+    shards: { tests: 1, integration: 1, "browser-journeys": 3 },
     browser: { chromium: true, extension: true, web: true },
     typecheck: ["@opensteer/host"],
     build: ["@opensteer/host"],
@@ -188,7 +216,14 @@ function needsFor(plan) {
 test("reuse skips only the lanes a pull request selects exactly as main, and records them", () => {
   const plan = mainPlan();
   const reused = applyReuse(plan, { run: 7, pullRequest: 683, merge });
-  assert.deepEqual(reusableLanes, ["build-types", "tests", "integration", "browser-journeys"]);
+  assert.deepEqual(reusableLanes, [
+    "build-types",
+    "build",
+    "tests",
+    "integration",
+    "native-windows",
+    "browser-journeys",
+  ]);
   assert.deepEqual(reused.reused, {
     run: 7,
     pullRequest: 683,
@@ -202,7 +237,7 @@ test("reuse skips only the lanes a pull request selects exactly as main, and rec
   assert.deepEqual(reused.files, { tests: [], integration: [] });
   assert.deepEqual(reused.shards, { tests: 0, integration: 0, "browser-journeys": 0 });
   assert.deepEqual(reused.nativeMac, plan.nativeMac);
-  assert.deepEqual(reused.build, plan.build);
+  assert.deepEqual(reused.build, []);
   // A plan selecting none of them is left alone.
   const lint = {
     ...plan,
@@ -244,15 +279,21 @@ test("main runs what the pull request left out", () => {
   const rest = applyReuse(plan, { run: 7, pullRequest: 683, merge }, ran);
   assert.deepEqual(rest.files, { tests: ["a.test.ts", "c.test.ts", "d.test.ts"], integration: [] });
   assert.deepEqual(rest.browser, { chromium: false, extension: true, web: true });
-  assert.deepEqual(rest.shards, { tests: 3, integration: 0, "browser-journeys": 4 });
-  assert.deepEqual(rest.reused.lanes, ["build-types", "integration"]);
+  assert.deepEqual(rest.shards, { tests: 3, integration: 0, "browser-journeys": 3 });
+  assert.deepEqual(rest.reused.lanes, ["build-types", "build", "integration", "native-windows"]);
   assert.equal(rest.lanes.tests, true);
   assert.equal(rest.lanes["browser-journeys"], true);
   assert.doesNotThrow(() => validateResults(rest, needsFor(rest), "push"));
-  // Types a pull request did not check stay main's to check.
-  const types = applyReuse(plan, { run: 7, pullRequest: 683, merge }, { ...ran, typecheck: [] });
-  assert.equal(types.lanes["build-types"], true);
+  // Types, builds and Windows work a pull request did not do stay main's to do.
+  const types = applyReuse(
+    plan,
+    { run: 7, pullRequest: 683, merge },
+    { ...ran, typecheck: [], build: [], lanes: { ...ran.lanes, "native-windows": false } },
+  );
+  for (const lane of ["build-types", "build", "native-windows"])
+    assert.equal(types.lanes[lane], true, lane);
   assert.deepEqual(types.typecheck, plan.typecheck);
+  assert.deepEqual(types.build, plan.build);
   assert.deepEqual(types.reused.lanes, ["integration"]);
   // Not knowing what the pull request ran, main runs it all.
   const unknown = { ...plan, detectionError: true };
@@ -273,4 +314,133 @@ test("changes can read the pull request a main push merged, and Check verifies w
     readFileSync(new URL("../../scripts/ci-check.ts", import.meta.url), "utf8"),
     /verifyReuse\(plan\.reused/,
   );
+});
+
+/** The full run of a branch whose head has main's tree on another parent. */
+function withFullRun() {
+  const { state, options } = github();
+  state.commits[head] = { tree: { sha: tree }, parents: [{ sha: "6".repeat(40) }] };
+  state.runs[8] = {
+    ...state.runs[7],
+    id: 8,
+    run_number: 80,
+    event: "workflow_dispatch",
+    artifacts: [],
+    head_repository: { full_name: repository },
+    head_commit: { id: head, tree_id: tree },
+  };
+  return { state, options };
+}
+test("a main push finds the newest full run of its exact tree, whatever branch it ran on", async () => {
+  const { options } = withFullRun();
+  const found = { run: 8, head };
+  assert.deepEqual(await findFullRun(options), found);
+  await verifyFullRun(found, options);
+  for (const change of [
+    (s) => (s.commits[head].tree.sha = "7".repeat(40)),
+    (s) => (s.runs[8].conclusion = "failure"),
+    (s) => (s.runs[8].event = "schedule"),
+    (s) => (s.runs[8].path = ".github/workflows/other.yml"),
+    (s) => (s.runs[8].head_repository.full_name = "someone/opensteer"),
+    (s) => (s.runs[8].head_commit.tree_id = "7".repeat(40)),
+    (s) => delete s.runs[8].head_commit,
+    (s) => delete s.runs[8],
+    // Red, cancelled or still running since the green one.
+    (s) => (s.runs[9] = { ...s.runs[8], id: 9, run_number: 90, conclusion: "failure" }),
+    (s) => (s.runs[9] = { ...s.runs[8], id: 9, run_number: 90, status: "in_progress" }),
+  ]) {
+    const { state, options } = withFullRun();
+    change(state);
+    assert.equal(await findFullRun(options), undefined);
+  }
+});
+test("Check refuses a full run that no longer holds", async () => {
+  const fullRun = { run: 8, head };
+  const refuse = async (change, expected) => {
+    const { state, options } = withFullRun();
+    change(state);
+    await assert.rejects(verifyFullRun(fullRun, options), expected);
+  };
+  // Run again since, and red or not finished this time.
+  await refuse((s) => (s.runs[8].conclusion = "failure"), /not a green full CI run/);
+  await refuse((s) => (s.runs[8].status = "in_progress"), /not a green full CI run/);
+  await refuse((s) => (s.runs[8].head_sha = merge), /not a green full CI run/);
+  await refuse((s) => (s.runs[8].event = "pull_request"), /not a green full CI run/);
+  await refuse((s) => (s.runs[8].head_repository.full_name = "x/y"), /not a green full CI run/);
+  await refuse((s) => (s.commits[head].tree.sha = "7".repeat(40)), /another tree/);
+  await refuse((s) => (s.fail = "actions/runs/8"), /HTTP 502/);
+  const { options } = withFullRun();
+  for (const malformed of [{}, { run: "8", head }, { run: 8, head: "main" }])
+    await assert.rejects(verifyFullRun(malformed, options), /malformed/);
+});
+test("a push that rests on a full run still lints, and nothing else may rest on one", () => {
+  const plan = fullRunPlan({ run: 8, head });
+  assert.deepEqual(
+    lanes.filter((lane) => plan.lanes[lane]),
+    ["lint"],
+  );
+  assert.match(plan.reasons[0], /full run 8 of 3{40} passed on this tree/);
+  const outputs = {
+    ...Object.fromEntries(lanes.map((lane) => [lane, String(plan.lanes[lane])])),
+    ...Object.fromEntries(Object.keys(plan.browser).map((part) => [`browser-${part}`, "false"])),
+    "tests-shards": "[]",
+    "integration-shards": "[]",
+    "browser-shards": "[]",
+    "native-mac-tasks": JSON.stringify(nativeMacMatrix([])),
+  };
+  const needs = {
+    changes: { result: "success", outputs },
+    ...Object.fromEntries(
+      lanes.map((lane) => [lane, { result: lane === "lint" ? "success" : "skipped" }]),
+    ),
+  };
+  assert.doesNotThrow(() => validateResults(plan, needs, "push", sha));
+  const refused = /Only a main push may rest on a full run of its tree/;
+  for (const event of ["pull_request", "schedule", "workflow_dispatch"])
+    assert.throws(() => validateResults(plan, needs, event, sha), refused);
+  const wider = { ...plan, lanes: { ...plan.lanes, tests: true } };
+  assert.throws(() => validateResults(wider, needs, "push", sha), refused);
+  const unlinted = { ...plan, lanes: { ...plan.lanes, lint: false } };
+  assert.throws(() => validateResults(unlinted, needs, "push", sha), refused);
+  for (const fullRun of [null, false, {}, { run: 8 }, { run: "8", head }, { run: 8, head: "main" }])
+    assert.throws(() => validateResults({ ...plan, fullRun }, needs, "push", sha), refused);
+  assert.throws(
+    () => validateResults(plan, { ...needs, lint: { result: "failure" } }, "push", sha),
+    /lint: failure/,
+  );
+});
+test("a main push asks for the full run first, and any doubt runs what was selected", async () => {
+  const plan = { ...detect({ event: "workflow_dispatch" }), full: false };
+  const decide = async (change = () => {}, given = plan, single = true) => {
+    const { state, options } = withFullRun();
+    change(state);
+    const result = await withoutRepeats(given, { single, options, ran: () => plan });
+    return { result, asked: state.requests.length };
+  };
+  const { result } = await decide();
+  assert.deepEqual(result, fullRunPlan({ run: 8, head }));
+  // Also after a change of CI itself, for which main selects everything.
+  assert.deepEqual((await decide(undefined, { ...plan, full: true })).result, result);
+  // Without a full run, the pull request's own run still counts as before.
+  const own = (await decide((s) => delete s.runs[8])).result;
+  assert.equal(own.fullRun, undefined);
+  assert.equal(own.reused.run, 7);
+  for (const [change, given, single] of [
+    [(s) => (s.fail = "git/commits/"), plan, true],
+    // Several commits, a force push or a new branch: everything, and nobody is asked.
+    [undefined, { ...plan, full: true }, false],
+    [undefined, { ...plan, detectionError: true }, true],
+  ])
+    assert.equal((await decide(change, given, single)).result, given);
+  assert.equal((await decide(undefined, { ...plan, full: true }, false)).asked, 0);
+});
+test("a manual run is whole, so nothing of it depends on the diff", () => {
+  const plan = detect({ event: "workflow_dispatch" });
+  assert.equal(plan.detectionError, undefined);
+  assert.ok(lanes.every((lane) => plan.lanes[lane]));
+  assert.deepEqual(plan.nativeMac, allNativeMacTasks);
+  assert.ok(Object.values(plan.androidTasks).every(Boolean));
+  assert.ok(Object.values(plan.browser).every(Boolean));
+  assert.deepEqual([plan.typecheck, plan.build], ["all", "all"]);
+  assert.deepEqual([plan.whole.tests, plan.whole.integration], [true, true]);
 });

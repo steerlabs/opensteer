@@ -107,23 +107,32 @@ describe("engineGroups", () => {
           },
         ],
       },
-      ...["grok", "antigravity", "muse", "opencode", "pi", "cursor", "kiro", "fx", "acp"].map(
-        (driverKind): HarnessDriverSummary => ({
-          accessModes: ["approval-required", "auto-accept-edits", "full-access"],
-          driverKind,
-          readiness: "runtime-check",
-          sources: [
-            {
-              fields: [],
-              kind: "gateway",
-              label: driverKind,
-              quota: "none",
-              sourceId: driverKind,
-              stateKinds: ["isolated"],
-            },
-          ],
-        }),
-      ),
+      ...[
+        "grok",
+        "antigravity",
+        "muse",
+        "opencode",
+        "pi",
+        "cursor",
+        "copilot",
+        "kiro",
+        "fx",
+        "acp",
+      ].map((driverKind): HarnessDriverSummary => ({
+        accessModes: ["approval-required", "auto-accept-edits", "full-access"],
+        driverKind,
+        readiness: "runtime-check",
+        sources: [
+          {
+            fields: [],
+            kind: "gateway",
+            label: driverKind,
+            quota: "none",
+            sourceId: driverKind,
+            stateKinds: ["isolated"],
+          },
+        ],
+      })),
       // A driver kind the product no longer ships, still reported by the Runner.
       { driverKind: "legacy-engine", readiness: "unavailable", reason: "Not installed" },
     ],
@@ -150,6 +159,7 @@ describe("engineGroups", () => {
     const refused: Record<string, string> = {
       fx: "Install fx",
       kiro: "Install Kiro CLI",
+      copilot: "Install GitHub Copilot CLI",
       claude: `Install Claude Code from https://code.claude.com/docs/en/setup. ${finds}`,
       cursor: `Cursor's CLI is not installed on this computer. Install it from https://cursor.com/install. ${finds}`,
       grok: `Grok's CLI is not installed on this computer. Install it from https://x.ai/cli. ${finds}`,
@@ -547,7 +557,7 @@ describe("an AI engine row's actions", () => {
     ).toBeNull();
   });
 
-  it("says whose account it was before a move, until that address is signed in", () => {
+  it("says whose account it was before a move, until somebody is signed in", () => {
     const line = (accountLabel: string | null, connected = accountLabel !== null) => {
       const { name, line } = aiEngineAccountRow({
         catalog: {
@@ -568,9 +578,7 @@ describe("an AI engine row's actions", () => {
       return line;
     };
     expect(line(null)).toBe("Before the move: me@example.test");
-    expect(line("other@example.test")).toBe(
-      "other@example.test · Before the move: me@example.test",
-    );
+    expect(line("other@example.test")).toBe("other@example.test");
     expect(line("me@example.test")).toBe("me@example.test");
     expect(line(null, true)).toBeNull();
   });
@@ -789,8 +797,7 @@ describe("an engine's status line", () => {
   ) =>
     engineStatus({
       engine: group,
-      environment: here,
-      hostTakesUpdates: options.allowed ?? true,
+      environment: { ...here, harnessAuthenticationAllowed: options.allowed ?? true },
       pending: options.pending ?? null,
     });
 
@@ -975,18 +982,15 @@ describe("an engine's status line", () => {
         engineStatus({
           engine: missing({ manualCommand: "curl x | bash", status: "available" }, "cursor"),
           environment: { connected: false, harnessAuthenticationAllowed: true },
-          hostTakesUpdates: true,
         }),
       ).toMatchObject({
         action: null,
         manual: { command: "curl x | bash", label: "How to install", url: null },
       });
-      // Installing doesn't need the Host's update capability, only the computer and the person.
       expect(
         engineStatus({
           engine: missing({ detail: "Install Grok from its website.", status: "manual" }),
           environment: { connected: true, harnessAuthenticationAllowed: false },
-          hostTakesUpdates: true,
         }),
       ).toMatchObject({
         detail: "Install it yourself. Opensteer finds it within a minute.",
@@ -1148,14 +1152,11 @@ describe("automatic engine updates", () => {
 });
 
 describe("engineUpdatesAllowed", () => {
-  it("needs the Host's update capability, a connected computer and a person who manages it", () => {
+  it("needs a connected computer and a person who manages it", () => {
     const here = { connected: true, harnessAuthenticationAllowed: true };
-    expect(engineUpdatesAllowed(here, true)).toBe(true);
-    expect(engineUpdatesAllowed(here, false)).toBe(false);
-    expect(engineUpdatesAllowed({ ...here, connected: false }, true)).toBe(false);
-    expect(engineUpdatesAllowed({ ...here, harnessAuthenticationAllowed: false }, true)).toBe(
-      false,
-    );
+    expect(engineUpdatesAllowed(here)).toBe(true);
+    expect(engineUpdatesAllowed({ ...here, connected: false })).toBe(false);
+    expect(engineUpdatesAllowed({ ...here, harnessAuthenticationAllowed: false })).toBe(false);
   });
 });
 

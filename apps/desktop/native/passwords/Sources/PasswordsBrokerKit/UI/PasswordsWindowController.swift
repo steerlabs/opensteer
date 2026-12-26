@@ -54,7 +54,7 @@ public final class PasswordsWindowController: NSObject, PasswordsWindowPresenter
 
   private func makeWindow() -> NSWindow {
     let window = NSWindow(
-      contentRect: NSRect(x: 0, y: 0, width: 560, height: 600),
+      contentRect: NSRect(x: 0, y: 0, width: 560, height: 640),
       styleMask: [.titled, .closable, .miniaturizable, .resizable],
       backing: .buffered,
       defer: false)

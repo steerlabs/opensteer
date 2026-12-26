@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import type { HostSnapshot } from "@opensteer/client/host";
 import type { FileSearchAnswer, HarnessCommand } from "@opensteer/protocol";
 import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -96,7 +97,8 @@ const files = (answer: (query: string) => FileSearchAnswer | Error) => {
     if (result instanceof Error) throw result;
     return result;
   });
-  return { client: { searchFiles }, computer: "Studio Mac", place: { threadId: "thr_1" } };
+  const home = { getSnapshot: () => ({}) as HostSnapshot, subscribe: () => () => undefined };
+  return { client: { ...home, searchFiles }, computer: "Studio Mac", place: { threadId: "thr_1" } };
 };
 const settle = () => act(async () => vi.advanceTimersByTimeAsync(150));
 

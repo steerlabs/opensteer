@@ -11,6 +11,29 @@ final class LockedUseGuardianProcessTests: XCTestCase {
     XCTAssertEqual(LockedUseGuardianControlPolicy.interruption(started: true), .relock)
   }
 
+  func testTheGuardianGetsItsChannelAndNoOtherOpenSocket() throws {
+    // A client's socket, as the helper has them while it starts the guardian.
+    let opened = socket(AF_UNIX, SOCK_STREAM, 0)
+    let client = fcntl(opened, F_DUPFD, 60)
+    Darwin.close(opened)
+    XCTAssertGreaterThanOrEqual(client, 60)
+    defer { Darwin.close(client) }
+    let script = FileManager.default.temporaryDirectory
+      .appendingPathComponent("guardian-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: script) }
+    try Data("#!/bin/sh\n[ -S /dev/fd/\(client) ] && echo held >&3 || echo free >&3\n".utf8)
+      .write(to: script)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+
+    let guardian = try LockedUseGuardianProcess.launch(executable: script)
+    defer { Darwin.close(guardian.descriptor) }
+    var answer = [UInt8](repeating: 0, count: 16)
+    let count = Darwin.read(guardian.descriptor, &answer, answer.count)
+    XCTAssertEqual(String(decoding: answer.prefix(max(0, count)), as: UTF8.self), "free\n")
+    var status: Int32 = 0
+    XCTAssertEqual(waitpid(guardian.pid, &status, 0), guardian.pid)
+  }
+
   func testChannelCancellationOwnsDescriptorAndClosesItExactlyOnce() throws {
     for _ in 0..<64 {
       var pair: [Int32] = [-1, -1]

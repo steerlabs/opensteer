@@ -49,6 +49,7 @@ export interface PhoneTab {
   metadata: NativeTabMetadata;
   lastDocumentId: string;
   state: PhoneTabState;
+  downloads?: { downloadId: string; name: string; state: "complete" | "failed" }[];
   dialog: BrowserDialog | null;
   /** What the open prompt suggests as its answer. */
   dialogDefault: string;
@@ -139,6 +140,7 @@ export interface PhoneTabPresentation {
   readonly pageColor?: string | null;
   readonly documentId: string;
   readonly geometryRevision: number;
+  readonly download?: NonNullable<PhoneTab["downloads"]>[number] | null;
   readonly dialog: PhoneTab["dialog"];
   readonly dialogDefault?: string;
 }
@@ -262,6 +264,7 @@ function phoneTabPresentation(
     pageColor: tab.metadata.pageColor ?? null,
     documentId: tab.metadata.documentId,
     geometryRevision: tab.metadata.geometryRevision,
+    download: tab.downloads?.[0] ?? null,
     dialog: tab.dialog,
     dialogDefault: tab.dialogDefault,
   };
@@ -329,6 +332,7 @@ function samePresentation(
     left.pageColor === right.pageColor &&
     left.documentId === right.documentId &&
     left.geometryRevision === right.geometryRevision &&
+    left.download === right.download &&
     left.dialog === right.dialog
   );
 }

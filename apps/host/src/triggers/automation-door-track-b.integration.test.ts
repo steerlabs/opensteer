@@ -282,7 +282,7 @@ describeStore("Track B: automation commands through the one door (brief section 
     expect(pauseResult).toMatchObject({
       trigger: expect.objectContaining({ id: triggerId, status: "paused" }),
     });
-    const pausedRow = await triggerStore.getForOwner(triggerId, f.userId, 5, { kind: "person" });
+    const pausedRow = await triggerStore.getForOwner(triggerId, f.userId, 5);
     expect(pausedRow?.trigger.status).toBe("paused");
 
     const archiveResult = await handlers.write({
@@ -296,7 +296,7 @@ describeStore("Track B: automation commands through the one door (brief section 
     expect(archiveResult).toMatchObject({
       trigger: expect.objectContaining({ id: triggerId, status: "archived" }),
     });
-    const archivedRow = await triggerStore.getForOwner(triggerId, f.userId, 5, { kind: "person" });
+    const archivedRow = await triggerStore.getForOwner(triggerId, f.userId, 5);
     expect(archivedRow?.trigger.status).toBe("archived");
   });
 
@@ -759,9 +759,7 @@ describeStore("Track B: automation commands through the one door (brief section 
         trigger: expect.objectContaining({ id: created.trigger.id, status: "paused" }),
       }),
     });
-    const pausedRow = await triggerStore.getForOwner(created.trigger.id, f.userId, 5, {
-      kind: "person",
-    });
+    const pausedRow = await triggerStore.getForOwner(created.trigger.id, f.userId, 5);
     expect(pausedRow?.trigger.status).toBe("paused");
 
     // 2. Agent lacking Full access gets the door's ask (with T4's script-place sentence) on trigger.run.

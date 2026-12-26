@@ -1,6 +1,6 @@
 import { Config, Effect, FileSystem, Option, Path, Schema } from "effect";
 import type { RuntimeWorker } from "@alchemy.run/cloudflare-runtime/core";
-import { RuntimeBuildFailed } from "../contracts/runtime.ts";
+import { describeBuildCause, RuntimeBuildFailed } from "../contracts/runtime.ts";
 
 const AssetName = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9_.-]+$/u)).check(
   Schema.makeFilter((name: string) => name !== "." && name !== ".."),
@@ -36,7 +36,11 @@ export const workerdHostArtifact = Effect.gen(function* () {
     .readFileString(file)
     .pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(HostArtifact))));
   return { directory: path.resolve(file + ".modules"), ...modules };
-}).pipe(Effect.mapError(() => new RuntimeBuildFailed({ stage: "compile" })));
+}).pipe(
+  Effect.mapError(
+    (cause) => new RuntimeBuildFailed({ stage: "compile", message: describeBuildCause(cause) }),
+  ),
+);
 
 class Embedded {
   readonly path: string;

@@ -156,14 +156,27 @@ describe("app-snapshot", () => {
     expect(extracted.find((entry) => entry.path === "README.md")?.mode).toBe(0o644);
   });
 
+  it("never packs Agent home itself, not even for a server that was published from it", async () => {
+    const folder = { computerId, path: "/Users/me/Opensteer" };
+    const files = fakeHomeFiles({ "server.js": "serve", "notes.md": "private" });
+    for (const use of [{ portable: true }, { launch: true }])
+      await expect(collectAppSources({ agentHome: folder, folder, files, ...use })).rejects.toThrow(
+        "Agent home itself",
+      );
+  });
+
   it("synthesizes missing launch bits only for Windows sources", async () => {
-    const files = fakeHomeFiles({ start: "launch" }, new Set(["start"]), 0o644);
-    for (const [path, mode] of [
-      ["/Users/me/work", 0o644],
-      ["C:\\work", 0o744],
+    const files = fakeHomeFiles({ "work/start": "launch" }, new Set(["work/start"]), 0o644);
+    for (const [path, folder, mode] of [
+      ["/Users/me", "/Users/me/work", 0o644],
+      ["C:\\me", "C:\\me\\work", 0o744],
     ] as const) {
-      const folder = { computerId, path };
-      const entries = await collectAppSources({ agentHome: folder, folder, files, launch: true });
+      const entries = await collectAppSources({
+        agentHome: { computerId, path },
+        folder: { computerId, path: folder },
+        files,
+        launch: true,
+      });
       expect(entries[0]?.mode).toBe(mode);
     }
   });

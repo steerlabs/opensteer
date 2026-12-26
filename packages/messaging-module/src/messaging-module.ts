@@ -1,8 +1,5 @@
-import type {
-  ChannelAdapter,
-  ChannelProvider,
-  ChannelRuntimeCapability,
-} from "@opensteer/channel-core";
+import type { ChannelAdapter, ChannelProvider } from "@opensteer/channel-core";
+import type { RunnerMessagingModule } from "@opensteer/protocol";
 import type { RunnerModuleStream } from "@opensteer/runner-client";
 import { ChannelAdapterRegistry } from "./adapter-registry.js";
 import { ChannelConnectionSupervisor } from "./connection-supervisor.js";
@@ -18,7 +15,9 @@ import { MessagingFrameRouter, RoutedChannelHostClient } from "./host-client.js"
 export class MessagingModule {
   readonly #adapters: ChannelAdapterRegistry;
   readonly #connections: ChannelConnectionSupervisor;
-  readonly #router = new MessagingFrameRouter();
+  readonly #router = new MessagingFrameRouter({
+    onDeliveriesAvailable: () => this.#worker.wake(),
+  });
   readonly #worker: ChannelDeliveryWorker;
   #stream: { readonly stop: AbortController; readonly stream: RunnerModuleStream } | undefined;
 
@@ -38,8 +37,9 @@ export class MessagingModule {
     return this.#router.attached;
   }
 
-  capabilities(): readonly ChannelRuntimeCapability[] {
-    return this.#adapters.capabilities();
+  /** What the Runner that carries this module tells the Host about it. */
+  descriptor(): RunnerMessagingModule {
+    return { capabilities: [...this.#adapters.capabilities()], deliveryWake: 1 };
   }
 
   providers(): readonly ChannelProvider[] {
@@ -55,7 +55,7 @@ export class MessagingModule {
       this.#router.detach(new Error("The messaging module stream could not open"), stream);
       throw error;
     }
-    this.#worker.resume();
+    this.#worker.resume({ hostWakes: stream.deliveryWake === 1 });
   }
 
   async detach(): Promise<void> {

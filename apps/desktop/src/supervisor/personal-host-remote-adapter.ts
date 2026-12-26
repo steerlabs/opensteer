@@ -2,97 +2,65 @@ import type {
   ConnectOperationId,
   PersonalHostAccessRouteEnvelope,
 } from "@opensteer/control-plane-protocol";
-import { PersonalRemoteAccessStatusSchema } from "@opensteer/protocol";
 import type { NativePersonalRemoteHostControl } from "./personal-host-control.js";
-import {
-  assertSamePersonalHostAuthority,
-  type PersonalHostConnectProjection,
-  type PersonalHostConnectProjectionSink,
-  type PersonalHostConnectRouteSource,
-  type PersonalHostRuntimeRecord,
-  type PersonalHostRuntimeSource,
+import type {
+  PersonalHostConnectProjection,
+  PersonalHostConnectProjectionSink,
+  PersonalHostConnectRouteSource,
+  PersonalHostRuntimeRecord,
 } from "./personal-host-runtime.js";
 
-/** Adapts authenticated owner APIs to the desktop Connect executor. Account Host
- * credentials remain private to the Host for projection and revocation. */
+/** What Remote access asks of a Home. Each call names the Home it is for, the one its work began
+ * with: another may run in its place by now, and must not be the one that is changed. */
 export class DesktopPersonalHostRemoteAdapter
   implements PersonalHostConnectRouteSource, PersonalHostConnectProjectionSink
 {
   readonly #host: Pick<
     NativePersonalRemoteHostControl,
-    | "configure"
-    | "publishConnectProjection"
-    | "revokeConnectResource"
-    | "removeAccountLinkForUnlink"
-    | "revokeAccountSessionsForUnlink"
-    | "resumeAccountLink"
-    | "status"
+    "configure" | "publishConnectProjection" | "revokeConnectResource" | "status"
   >;
-  readonly #runtime: PersonalHostRuntimeSource;
 
-  constructor(options: {
-    readonly host: Pick<
+  constructor(
+    host: Pick<
       NativePersonalRemoteHostControl,
-      | "configure"
-      | "publishConnectProjection"
-      | "revokeConnectResource"
-      | "removeAccountLinkForUnlink"
-      | "revokeAccountSessionsForUnlink"
-      | "resumeAccountLink"
-      | "status"
-    >;
-    readonly runtime: PersonalHostRuntimeSource;
-  }) {
-    this.#host = options.host;
-    this.#runtime = options.runtime;
+      "configure" | "publishConnectProjection" | "revokeConnectResource" | "status"
+    >,
+  ) {
+    this.#host = host;
   }
 
-  async configureConnect(routeOrigin: string): Promise<PersonalHostAccessRouteEnvelope> {
-    const runtime = await this.#requireRuntime();
-    const status = PersonalRemoteAccessStatusSchema.parse(
-      await this.#host.configure(runtime, {
-        mode: "connect",
-        routeOrigin,
-        schemaVersion: 1,
-      }),
-    );
+  async configureConnect(
+    home: PersonalHostRuntimeRecord,
+    routeOrigin: string,
+  ): Promise<PersonalHostAccessRouteEnvelope> {
+    const status = await this.#host.configure(home, {
+      mode: "connect",
+      routeOrigin,
+      schemaVersion: 1,
+    });
     if (status.mode !== "connect" || !status.route) {
       throw new Error("Personal Host did not commit the signed Connect route.");
     }
     return status.route;
   }
 
-  async disableConnect(): Promise<void> {
-    const runtime = await this.#requireRuntime();
-    const status = PersonalRemoteAccessStatusSchema.parse(
-      await this.#host.configure(runtime, { mode: "off", routeOrigin: null, schemaVersion: 1 }),
-    );
+  async disableConnect(home: PersonalHostRuntimeRecord): Promise<void> {
+    const status = await this.#host.configure(home, {
+      mode: "off",
+      routeOrigin: null,
+      schemaVersion: 1,
+    });
     if (status.mode !== "off" || status.route !== null) {
       throw new Error("Personal Host did not revoke its remote route.");
     }
   }
 
-  async configureConnectPrivate(routeOrigin: string) {
-    const runtime = await this.#requireRuntime();
-    return this.#host.configure(runtime, {
-      mode: "private",
-      routeOrigin,
-      schemaVersion: 1,
-    });
-  }
-
-  async revokeAccountSessionsForUnlink(): Promise<void> {
-    await this.#host.revokeAccountSessionsForUnlink(await this.#requireRuntime());
-  }
-
-  async removeAccountLinkForUnlink(): Promise<void> {
-    await this.#host.removeAccountLinkForUnlink(await this.#requireRuntime());
+  configureConnectPrivate(home: PersonalHostRuntimeRecord, routeOrigin: string) {
+    return this.#host.configure(home, { mode: "private", routeOrigin, schemaVersion: 1 });
   }
 
   async publish(projection: PersonalHostConnectProjection): Promise<void> {
-    const runtime = await this.#requireRuntime();
-    assertSamePersonalHostAuthority(projection.authority, runtime);
-    await this.#host.publishConnectProjection(runtime, {
+    await this.#host.publishConnectProjection(projection.authority, {
       ...(projection.connector ? { connector: projection.connector } : {}),
       expectedAccessRoute: projection.accessRoute,
       schemaVersion: 2,
@@ -100,26 +68,17 @@ export class DesktopPersonalHostRemoteAdapter
     });
   }
 
-  async revokeConnectResource(operationId: ConnectOperationId): Promise<void> {
-    const runtime = await this.#requireRuntime();
-    await this.#host.revokeConnectResource(runtime, {
-      hostInstanceId: runtime.discovery.hostInstanceId,
+  async revokeConnectResource(
+    home: PersonalHostRuntimeRecord,
+    operationId: ConnectOperationId,
+  ): Promise<void> {
+    await this.#host.revokeConnectResource(home, {
+      hostInstanceId: home.discovery.hostInstanceId,
       operationId,
     });
   }
 
-  async resumeAccountLink() {
-    return this.#host.resumeAccountLink(await this.#requireRuntime());
-  }
-
-  async status() {
-    const runtime = await this.#requireRuntime();
-    return this.#host.status(runtime);
-  }
-
-  async #requireRuntime(): Promise<PersonalHostRuntimeRecord> {
-    const runtime = await this.#runtime.current();
-    if (!runtime) throw new Error("A ready Desktop-owned Personal Host is required.");
-    return runtime;
+  status(home: PersonalHostRuntimeRecord) {
+    return this.#host.status(home);
   }
 }

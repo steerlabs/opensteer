@@ -36,7 +36,7 @@ const npmPackage = new RegExp(`^(?:@[a-z0-9._-]+/)?[a-z0-9][a-z0-9._-]*@${packag
 const uvPackage = new RegExp(`^[a-z0-9][a-z0-9._-]*(?:@|==)${packageVersion}$`, "iu");
 const binary = z.object({
   archive: z
-    .url({ protocol: /^https$/u })
+    .url({ abort: true, protocol: /^https$/u })
     .refine((url) => !new URL(url).username && !new URL(url).password),
   cmd: argument.min(1),
   sha256: z

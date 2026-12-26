@@ -46,6 +46,8 @@ it("writes no line for a health check that went well", async () => {
     expect(await logged("/healthz")).toEqual({ statusCode: 200, messages: [] });
     expect(await logged("/ready")).toEqual({ statusCode: 200, messages: [] });
     expect((await logged("/missing")).messages).toContain("request completed");
+    // An address that carries a ticket leaves none, also when it leads nowhere.
+    expect((await logged("/v1/plugin-pages/app/light/ticket")).messages).toEqual([]);
   } finally {
     await app.close();
   }

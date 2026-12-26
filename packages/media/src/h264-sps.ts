@@ -386,7 +386,11 @@ function patchSpsNalZeroReorder(nal: Uint8Array): Uint8Array | null {
  * `max_num_reorder_frames = 0`. Returns the original `annexB` untouched
  * when no SPS needs modification.
  */
-export function normalizeH264ZeroReorder(annexB: Uint8Array): Uint8Array {
+export function normalizeH264ZeroReorder(
+  annexB: Uint8Array,
+  // A wire writer can reserve its header in the same allocation or decline an oversized patch.
+  allocate?: (length: number) => Uint8Array | null,
+): Uint8Array {
   if (annexB.length < 8) return annexB;
   const { nals, tailStart } = splitPrefixNals(annexB);
   if (nals.length === 0) return annexB;
@@ -413,7 +417,8 @@ export function normalizeH264ZeroReorder(annexB: Uint8Array): Uint8Array {
     totalBytes += startCodeLen + bodyLen;
   }
 
-  const out = new Uint8Array(totalBytes);
+  const out = allocate ? allocate(totalBytes) : new Uint8Array(totalBytes);
+  if (!out) return annexB;
   let offset = 0;
   if (nals[0]!.prefixStart > 0) {
     out.set(annexB.subarray(0, nals[0]!.prefixStart), 0);

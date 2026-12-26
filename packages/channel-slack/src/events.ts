@@ -165,7 +165,6 @@ function slackTimestamp(
   fallback: number | undefined,
   receivedAt: Date,
 ): Date {
-  const seconds = value ? Number(value) : fallback;
-  if (seconds !== undefined && Number.isFinite(seconds)) return new Date(seconds * 1_000);
-  return receivedAt;
+  const at = new Date((value ? Number(value) : (fallback ?? NaN)) * 1_000);
+  return Number.isNaN(at.getTime()) ? receivedAt : at;
 }

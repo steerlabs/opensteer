@@ -129,7 +129,7 @@ describe("how full a working agent's conversation is", () => {
       await withLockOrderMode("off", async () => {
         await run.measured(250_000);
         // An agent's tools read a task several times in one call.
-        read = await fixture.store.readTask({ kind: "connection" }, run.threadId, run.userId);
+        read = await fixture.store.readTask(run.threadId, run.userId);
       });
     } finally {
       trace.mockRestore();

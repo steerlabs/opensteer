@@ -40,11 +40,6 @@ import { moveWatchActivation, watchEndUnconfirmed } from "./trigger-store.js";
  * The person can still have either go on at the main computer (`continueAtMainComputer`).
  */
 
-/** Not a memory job: those are placed by themselves, with the choice made for them. */
-const anchorsNoSystemJob = sql<boolean>`not exists (
-  select 1 from triggers system_job
-  where system_job.anchor_thread_id = threads.id and system_job.system_role is not null)`;
-
 /** Marks what follows the main computer away from `environmentIds`. Agent home is still the former one's. */
 export async function markFollowingTasks(
   transaction: Transaction<DatabaseSchema>,
@@ -56,7 +51,6 @@ export async function markFollowingTasks(
     .select(["id", "folder"])
     .where("environmentId", "in", environmentIds)
     .where("removedAt", "is", null)
-    .where(anchorsNoSystemJob)
     .orderBy("id")
     .forNoKeyUpdate()
     .execute();
@@ -180,12 +174,18 @@ export interface FollowingAccount {
   readonly harnessInstanceId: HarnessInstanceId;
 }
 
+/**
+ * What became of each account that was looked up (`followedAccounts`): its counterpart, or null for
+ * one that has none. One that is not in here was not looked up.
+ */
+export type FollowingAccounts = ReadonlyMap<HarnessInstanceId, FollowingAccount | null>;
+
 /** Names the account that takes the place of a former one in what the person chose. */
 export async function placeChoices(
   database: Kysely<DatabaseSchema>,
   input: {
     readonly environmentId: EnvironmentId;
-    readonly accounts: ReadonlyMap<HarnessInstanceId, FollowingAccount>;
+    readonly accounts: FollowingAccounts;
   },
 ): Promise<void> {
   await commitPersonalMutation(database, async (tx, mutation) => {
@@ -231,48 +231,29 @@ export async function placeFollowingTasks(
   database: Kysely<DatabaseSchema>,
   input: {
     readonly environmentId: EnvironmentId;
-    readonly accounts: ReadonlyMap<HarnessInstanceId, FollowingAccount>;
-    /** A task with a message for one of these waits with it: the message goes to no other. */
-    readonly waiting?: readonly HarnessInstanceId[];
+    readonly accounts: FollowingAccounts;
     readonly after: ThreadId | null;
   },
 ): Promise<{ readonly last: ThreadId | null; readonly placed: number }> {
-  const { waiting = [] } = input;
   return commitPersonalMutation(database, async (tx) => {
     const candidates = await tx
       .selectFrom("threads")
       .select(["id", "environmentId", "harnessInstanceId", "unconfirmedStopRunId"])
       .where("followsMainComputer", "=", true)
       .$if(input.after !== null, (query) => query.where("id", ">", input.after!))
-      .$if(waiting.length > 0, (query) =>
-        query.where((eb) =>
-          eb.or([
-            eb("environmentId", "=", input.environmentId),
-            eb.not(
-              eb.exists(
-                eb
-                  .selectFrom("threadInputs")
-                  .select("threadInputs.messageId")
-                  .whereRef("threadInputs.threadId", "=", "threads.id")
-                  .where("threadInputs.state", "=", "pending")
-                  .where(pickedAccount, "in", waiting),
-              ),
-            ),
-          ]),
-        ),
-      )
       .orderBy("id")
       .limit(placedAtOnce)
       .execute();
     const last = candidates.at(-1)?.id ?? null;
+    const away = candidates.filter((task) => task.environmentId !== input.environmentId);
+    if (away.some((task) => input.accounts.get(task.harnessInstanceId) === undefined))
+      throw matchAgain("A task got another AI account just now. Try again.");
     const placed = await placeTasks(
       tx,
       input.environmentId,
-      candidates.flatMap((task) => {
+      away.flatMap((task) => {
         const account = input.accounts.get(task.harnessInstanceId);
-        return task.environmentId !== input.environmentId && !task.unconfirmedStopRunId && account
-          ? [{ threadId: task.id, account }]
-          : [];
+        return !task.unconfirmedStopRunId && account ? [{ threadId: task.id, account }] : [];
       }),
       input.accounts,
     );
@@ -295,6 +276,43 @@ export async function placeFollowingTasks(
 }
 
 /**
+ * Which of these tasks have a waiting message for an account without a counterpart that is another
+ * owner's than the task's: the company's and not the person's own, or the other way round. It never
+ * goes to the task's account, so they wait with it.
+ *
+ * Read where they are placed: for an account of a message that came since the matching, the
+ * accounts are matched again.
+ */
+async function waitForAnotherOwner(
+  tx: Transaction<DatabaseSchema>,
+  threadIds: readonly ThreadId[],
+  accounts: FollowingAccounts,
+): Promise<readonly ThreadId[]> {
+  const messages = await tx
+    .selectFrom("threadInputs")
+    .innerJoin("harnessInstances as picked", (join) => join.on("picked.id", "=", pickedAccount))
+    .innerJoin("threads", "threads.id", "threadInputs.threadId")
+    .innerJoin("harnessInstances as own", "own.id", "threads.harnessInstanceId")
+    .select([
+      "threadInputs.threadId",
+      "picked.id as account",
+      sql<boolean>`picked.provided_by is distinct from own.provided_by`.as("anotherOwner"),
+    ])
+    .where("threadInputs.threadId", "in", threadIds)
+    .where("threadInputs.state", "=", "pending")
+    .execute();
+  if (messages.some(({ account }) => accounts.get(account) === undefined))
+    throw matchAgain("This task got a message just now. Try again.");
+  return messages.flatMap(({ account, anotherOwner, threadId }) =>
+    anotherOwner && !accounts.get(account) ? threadId : [],
+  );
+}
+
+/** What was matched is not true any more where the tasks are placed. */
+const matchAgain = (message: string) =>
+  new OpensteerError({ code: "conflict", message, retryable: true });
+
+/**
  * Moves tasks onto the main computer, with what is queued in them. One that runs somewhere now, or
  * whose watch was never confirmed as ended there, is left as it is. Personal mutations are
  * serialized, so nothing starts or is queued meanwhile; rows are taken table by table in the lock
@@ -304,8 +322,11 @@ async function placeTasks(
   tx: Transaction<DatabaseSchema>,
   environmentId: EnvironmentId,
   placements: readonly { readonly threadId: ThreadId; readonly account: FollowingAccount }[],
-  /** Of every account the tasks and their messages name; a message without one goes with its task. */
-  accounts: ReadonlyMap<HarnessInstanceId, FollowingAccount>,
+  /**
+   * Of every account the tasks and their messages name. A message without one goes with its task,
+   * unless that is another owner's: then the task is left as it is.
+   */
+  accounts: FollowingAccounts,
   /** The person's own word for one task: out of a folder that stays, or past an unconfirmed stop. */
   leaving: {
     readonly folder?: true;
@@ -318,6 +339,9 @@ async function placeTasks(
   const notices = await leftBehindNotices(tx, candidateIds);
   for (const notice of [...notices].sort((a, b) => (a.idempotencyKey < b.idempotencyKey ? -1 : 1)))
     await lockThreadInputIdempotency(tx, notice);
+  const counterparts = [...accounts.values()].flatMap(
+    (account) => account?.harnessInstanceId ?? [],
+  );
   const lockedRuns = await tx
     .selectFrom("runs")
     .select(["id", "threadId", "status", "harnessInstanceId"])
@@ -373,13 +397,7 @@ async function placeTasks(
       await tx
         .selectFrom("harnessInstances")
         .select("id")
-        .where("id", "in", [
-          ...new Set(
-            [...accounts.values(), ...placements.map(({ account }) => account)].map(
-              ({ harnessInstanceId }) => harnessInstanceId,
-            ),
-          ),
-        ])
+        .where("id", "in", [...new Set(counterparts)])
         .where("environmentId", "=", environmentId)
         .where("removedAt", "is", null)
         .orderBy("id")
@@ -387,6 +405,9 @@ async function placeTasks(
         .execute()
     ).map(({ id }) => id),
   );
+  // What names one that was removed since the matching goes to no other account by that.
+  if (counterparts.some((id) => !available.has(id)))
+    throw matchAgain("An AI account of your main computer was removed just now. Try again.");
   const watching = leaving.unconfirmedWatch
     ? []
     : await tx
@@ -398,6 +419,7 @@ async function placeTasks(
         .where(watchEndUnconfirmed())
         .execute();
   const busy = new Set<ThreadId>([
+    ...(await waitForAnotherOwner(tx, candidateIds, accounts)),
     ...watching.map(({ anchorThreadId }) => anchorThreadId),
     ...runs.filter(({ status }) => status !== "queued").map(({ threadId }) => threadId),
     ...occurrences
@@ -405,9 +427,7 @@ async function placeTasks(
       .map(({ anchorThreadId }) => anchorThreadId),
   ]);
   const moving = placements
-    .filter(
-      ({ threadId, account }) => !busy.has(threadId) && available.has(account.harnessInstanceId),
-    )
+    .filter(({ threadId }) => !busy.has(threadId))
     .sort((a, b) => (a.threadId < b.threadId ? -1 : 1));
   if (moving.length === 0) return 0;
   const ids = moving.map(({ threadId }) => threadId);
@@ -428,10 +448,8 @@ async function placeTasks(
       .where("id", "=", threadId)
       .execute();
   /** The counterpart of an account a Run or a message names, in a task that goes to `account`. */
-  const counterpart = (named: HarnessInstanceId, account: FollowingAccount) => {
-    const found = accounts.get(named);
-    return found && available.has(found.harnessInstanceId) ? found : account;
-  };
+  const counterpart = (named: HarnessInstanceId, account: FollowingAccount) =>
+    accounts.get(named) ?? account;
   for (const { threadId, account } of moving)
     for (const run of runs.filter((queued) => queued.threadId === threadId))
       await tx
@@ -533,7 +551,7 @@ export async function continueAtMainComputer(
     readonly threadId: ThreadId;
     readonly environmentId: EnvironmentId;
     /** For the accounts the task and its waiting messages name (`followedAccounts`). */
-    readonly accounts: ReadonlyMap<HarnessInstanceId, FollowingAccount>;
+    readonly accounts: FollowingAccounts;
     /** The boot of the computer the task is on, while that is connected. */
     readonly connectedBootId: string | null;
   },
@@ -564,6 +582,12 @@ export async function continueAtMainComputer(
           message: "An automation of this task is running on that computer now. Pause it first.",
         });
     }
+    if ((await waitForAnotherOwner(tx, [input.threadId], input.accounts)).length > 0)
+      throw new OpensteerError({
+        code: "conflict",
+        message: "Your main computer has no AI account that can run this task yet.",
+        retryable: true,
+      });
     const account = input.accounts.get(task.harnessInstanceId);
     const placed = await placeTasks(
       tx,
@@ -608,7 +632,6 @@ export async function followingWork(
     .where("executionEnvironments.runnerId", "=", agentHome.computerId)
     .where("threads.createdBy", "=", ownerId)
     .where("threads.removedAt", "is", null)
-    .where(anchorsNoSystemJob)
     .groupBy("threads.folder")
     .orderBy("threads.folder")
     .execute();

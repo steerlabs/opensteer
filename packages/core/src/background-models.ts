@@ -4,8 +4,6 @@ import { HarnessInstanceIdSchema } from "./ids.js";
 import { harnessKinds } from "./harness-catalog.js";
 import { ModelEffortSchema, type ModelEffort } from "./model-effort.js";
 
-export const BackgroundModelRoleSchema = z.enum(["naming", "light", "deep"]);
-export type BackgroundModelRole = z.infer<typeof BackgroundModelRoleSchema>;
 const EngineSchema = HarnessIdSchema.refine(
   (value) => harnessKinds.some((kind) => kind === value),
   "Unknown engine",
@@ -27,8 +25,9 @@ export const AgentHomeSettingsSchema = z.strictObject({
   backgroundModels: z
     .strictObject({
       naming: choices,
-      light: choices,
-      deep: choices,
+      /** Retired: what ran memory passes. Files that still have them stay valid. */
+      light: z.unknown().optional(),
+      deep: z.unknown().optional(),
       excludedAccounts: z.array(HarnessInstanceIdSchema).max(256).optional(),
     })
     .optional(),
@@ -51,9 +50,9 @@ export const AutomaticModelRankSchema = z.discriminatedUnion("kind", [
     modelId: ModelSelectionSchema.shape.modelId,
     effort: ModelEffortSchema,
   }),
-  // The account's own small model, or the one it recommends: no id here to go out of date.
+  // The account's own small model: no id here to go out of date.
   z.strictObject({
-    kind: z.enum(["catalog-light", "catalog-default"]),
+    kind: z.literal("catalog-light"),
     driverKind: HarnessIdSchema,
     effort: ModelEffortSchema,
   }),
@@ -69,34 +68,22 @@ const fixed = (
   modelIds.map((modelId) =>
     AutomaticModelRankSchema.parse({ kind: "model", driverKind, providerId, modelId, effort }),
   );
-const recommendedLight = (effort: ModelEffort): readonly AutomaticModelRank[] => [
+/** The recommended order for background text, which always follows a person's own list. */
+export const automaticModelDefaults: readonly AutomaticModelRank[] = [
   ...fixed(
     "claude",
     "anthropic",
     ["claude-haiku-5-5", "claude-haiku-4-5", "claude-haiku-4-5-20251001"],
-    effort,
+    "low",
   ),
-  ...fixed("codex", "openai", ["gpt-6-luna", "gpt-5.6-luna"], effort),
-  ...fixed("cursor", "xai", ["composer-2.5", "composer-2"], effort),
-  { kind: "catalog-light", driverKind: HarnessIdSchema.parse("opencode"), effort },
-  { kind: "catalog-light", driverKind: HarnessIdSchema.parse("pi"), effort },
+  ...fixed("codex", "openai", ["gpt-6-luna", "gpt-5.6-luna"], "low"),
+  ...fixed("cursor", "xai", ["composer-2.5", "composer-2"], "low"),
+  { kind: "catalog-light", driverKind: HarnessIdSchema.parse("opencode"), effort: "low" },
+  { kind: "catalog-light", driverKind: HarnessIdSchema.parse("pi"), effort: "low" },
 ];
-/** The recommended order, which always follows a person's own list. */
-export const automaticModelDefaults: Readonly<
-  Record<BackgroundModelRole, readonly AutomaticModelRank[]>
-> = {
-  naming: recommendedLight("low"),
-  // The light pass decides what interrupts the person, so it reasons harder than naming.
-  light: recommendedLight("high"),
-  deep: [
-    { kind: "catalog-default", driverKind: HarnessIdSchema.parse("claude"), effort: "high" },
-    ...fixed("codex", "openai", ["gpt-6.1-sol", "gpt-6-sol"], "high"),
-    ...fixed("cursor", "xai", ["composer-2.5", "composer-2"], "high"),
-  ],
-};
 /** Catalog owners use the same fixed ranking as background resolution. */
 export function backgroundLightModels(driverKind: string) {
-  return automaticModelDefaults.naming.flatMap((entry) =>
+  return automaticModelDefaults.flatMap((entry) =>
     entry.kind === "model" && entry.driverKind === driverKind
       ? [{ modelId: entry.modelId, options: { effort: entry.effort } }]
       : [],
@@ -112,11 +99,8 @@ export type ModelWant = BackgroundModelChoice | AutomaticModelRank;
  * The person's list first, then the recommended order, so no list can strand a
  * job. The resolver drops a recommended entry that repeats one already chosen.
  */
-export function backgroundModelWants(
-  settings: AgentHomeSettings,
-  role: BackgroundModelRole,
-): readonly ModelWant[] {
-  return [...(settings.backgroundModels?.[role] ?? []), ...automaticModelDefaults[role]];
+export function backgroundModelWants(settings: AgentHomeSettings): readonly ModelWant[] {
+  return [...(settings.backgroundModels?.naming ?? []), ...automaticModelDefaults];
 }
 export function excludedBackgroundAccounts(settings: AgentHomeSettings) {
   return settings.backgroundModels?.excludedAccounts ?? [];

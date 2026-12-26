@@ -229,7 +229,7 @@ it("ends the browser the person's phone shows, and not the one shown here", asyn
   );
 
   putCompanyInForce(host.store.database, { name: "Acme", limits: { companyOnly: ["computers"] } });
-  expect(await there!.closed).toBe(browserViewerCloseCodes.loginEnded);
+  expect(await there!.closed).toBe(browserViewerCloseCodes.accessEnded);
   await expect(opened(host, path, phone.headers)).rejects.toThrow("403");
   expect(here!.socket.readyState).toBe(WebSocket.OPEN);
   here!.socket.terminate();

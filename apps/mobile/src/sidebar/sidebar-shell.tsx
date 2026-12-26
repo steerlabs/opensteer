@@ -451,6 +451,8 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
         if (deployment === null) return leave();
         present(openSearch(deployment));
       },
+      onSetUpManager: (targetDeploymentId) =>
+        go({ name: "Home", params: { deploymentId: targetDeploymentId, manager: true } }),
       onSettings: () => {
         const deployment = homeDeployment();
         present(

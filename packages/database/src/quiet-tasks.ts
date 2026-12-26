@@ -11,13 +11,14 @@ import { sidebarTaskSql } from "./sidebar-task.js";
  * A Stop's hold counts only for the messages it holds, which are work.
  * Touched means the Host last changed it (a reply, a rename, a reopen, a move) or
  * its creator last acknowledged newer work. A pinned task stays until its person
- * moves it.
+ * moves it, and a chat (`Thread.chat`) has no end to be moved at.
  * Reads `thread`, its creator as `person` and their visit as `visit`.
  */
 function quietTask(now: Date): RawBuilder<boolean> {
   return sql<boolean>`${sidebarTaskSql("thread")} and thread.done_at is null
     and thread.snoozed_until is null
     and not thread.pinned
+    and not thread.chat
     and thread.status = 'idle'
     and not ${hasBackgroundWork("thread")}
     and person.disabled_at is null and settings.quiet_task_days > 0

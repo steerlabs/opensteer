@@ -43,6 +43,15 @@ export interface PiLaunch {
   readonly executable: string;
 }
 
+/**
+ * What starts Pi with that Node. It trusts the certificates its computer trusts where the Runner
+ * does, or an AI service behind a company's own certificate authority would list its models and
+ * then answer no message. An argument and not Node's variable for it: Pi hands its environment to
+ * the commands an agent runs.
+ */
+export const piCommand = (script: string): readonly string[] =>
+  process.env.NODE_USE_SYSTEM_CA === "1" ? ["--use-system-ca", script] : [script];
+
 export const piProtocolLineBytes = 8 * 1_024 * 1_024;
 export const piWriteBufferBytes = 4 * 1_024 * 1_024;
 const maxStderrBytes = 256 * 1_024;
@@ -123,7 +132,7 @@ export class PiRpcClient {
       ...(options.extraSecrets ?? []),
     ].filter((secret) => secret.length > 0);
     const launch = {
-      args: [options.launch.executable, "--mode", "rpc", ...options.args],
+      args: [...piCommand(options.launch.executable), "--mode", "rpc", ...options.args],
       cwd: options.cwd,
       environment: options.environment,
       executable: options.launch.nodeExecutable,
@@ -499,7 +508,7 @@ export async function runPiCommand(options: {
   if (options.signal.aborted) abort();
   else options.signal.addEventListener("abort", abort, { once: true });
   const supervised = spawnSupervised({
-    args: [options.launch.executable, ...options.args],
+    args: [...piCommand(options.launch.executable), ...options.args],
     cwd: options.cwd,
     environment: options.environment,
     executable: options.launch.nodeExecutable,

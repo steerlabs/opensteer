@@ -22,6 +22,7 @@ import {
 } from "@opensteer/core";
 import { appIdFromHostname, isAppHostSuffix } from "@opensteer/shared/appFrame";
 import { noFollowFlag } from "@opensteer/shared/privateFiles";
+import { personalCredentialKeySecret, readProcessSecrets } from "@opensteer/shared/processSecrets";
 import { digestSecret } from "@opensteer/shared/secretDigest";
 import {
   closeSync,
@@ -335,6 +336,8 @@ export interface HostConfig {
   readonly browserRuntime: { readonly attachKeyId: string };
   readonly databaseUrl: string;
   readonly credentialKeyPath: string | undefined;
+  /** The key itself, when the desktop handed it over instead of naming a file. */
+  readonly credentialKey?: string | undefined;
   /** The directory with `pg_dump` and `pg_restore` for exporting and adopting this Home. */
   readonly postgresBinDirectory?: string;
   /**
@@ -568,8 +571,15 @@ const secretsReadFromFilesOnly = new Set<string>([
   "OPENSTEER_MANAGED_HOME_OIDC_CLIENT_SECRET",
 ]);
 
+/**
+ * The Host's configuration: its environment, and the secrets a desktop hands over on the
+ * descriptor `OPENSTEER_SECRETS_FD` names (see `@opensteer/shared/processSecrets`), read once.
+ */
 export function parseHostConfig(environment: NodeJS.ProcessEnv): HostConfig {
-  const values = { ...environment };
+  // The credential key counts only when it was handed over, never from the environment.
+  const { [personalCredentialKeySecret]: credentialKey, ...secrets } =
+    readProcessSecrets(environment);
+  const values: NodeJS.ProcessEnv = { ...environment, ...secrets };
   for (const name of [
     "OPENSTEER_AUTH_SECRET",
     "OPENSTEER_DATABASE_URL",
@@ -588,7 +598,7 @@ export function parseHostConfig(environment: NodeJS.ProcessEnv): HostConfig {
     )
       throw new Error(`${name} must be delivered as ${name}_FILE in production`);
     if (!file) continue;
-    if (environment[name] !== undefined)
+    if (values[name] !== undefined)
       throw new Error(`Configure exactly one of ${name} or ${name}_FILE`);
     const descriptor = openSync(
       file,
@@ -656,14 +666,17 @@ export function parseHostConfig(environment: NodeJS.ProcessEnv): HostConfig {
     bindAddress: parsed.OPENSTEER_BIND_ADDRESS,
     canonicalOrigin,
   });
+  const managedHome = parseManagedHome(parsed);
   // A bearer token minted by the Host's own OAuth server skips every origin
   // check, and on a loopback Personal Host the canonical-origin fence is what
   // stands in for "the owner is at this keyboard". That Host therefore does not
   // serve the surface at all, and saying otherwise is refused by
-  // assertHostConfigInvariants rather than quietly ignored. A networked Home
-  // signs its owner in at a public origin, so its phone and desktop apps use it.
+  // assertHostConfigInvariants rather than quietly ignored. Only a self-hosted
+  // server signs native apps in at its own origin. A Cloud Computer uses the
+  // Account for sign-in and leaves root OAuth discovery to MCP on Connect.
   const nativeOAuthEnabled =
-    parsed.OPENSTEER_NATIVE_OAUTH_ENABLED ?? !hostExposurePolicy(exposure).localOwnerClaim;
+    !managedHome &&
+    (parsed.OPENSTEER_NATIVE_OAUTH_ENABLED ?? !hostExposurePolicy(exposure).localOwnerClaim);
   // Navigation metadata, not trust material: any Deployment may name the apex
   // portal it belongs to; absent metadata renders no portal link.
   const portalOrigin = parsed.OPENSTEER_PORTAL_ORIGIN
@@ -677,7 +690,6 @@ export function parseHostConfig(environment: NodeJS.ProcessEnv): HostConfig {
   ) {
     throw new Error("OPENSTEER_PORTAL_ORIGIN must use HTTPS except for loopback development");
   }
-  const managedHome = parseManagedHome(parsed);
   const dataDirectory = resolve(parsed.OPENSTEER_HOST_DATA_DIR);
   const environmentId =
     parsed.OPENSTEER_HOSTING_ENVIRONMENT_ID ??
@@ -726,6 +738,7 @@ export function parseHostConfig(environment: NodeJS.ProcessEnv): HostConfig {
     passkeys: parsed.OPENSTEER_PASSKEYS,
     databaseUrl: parsed.OPENSTEER_DATABASE_URL,
     credentialKeyPath: parsed.OPENSTEER_CREDENTIAL_KEY_PATH,
+    ...(credentialKey ? { credentialKey } : {}),
     ...(managedHome
       ? { mainComputer: "cloud-computer" as const }
       : parsed.OPENSTEER_MAIN_COMPUTER

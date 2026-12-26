@@ -696,11 +696,13 @@ describe("Claude harness T3 parity overhaul", () => {
     const refusing = (refusals: number) => {
       const received: SDKUserMessage[] = [];
       let processes = 0;
+      let connection = "connected";
       const sdk: ClaudeAgentSdk = {
         twoPhaseMcpRegistration: true,
         query: ({ options, prompt }) => {
           const id = providerSessionIdOf(options);
           const refused = processes++ < refusals;
+          connection = refused ? "failed" : "connected";
           return generatedHandle(
             async function* () {
               for await (const message of prompt as AsyncIterable<SDKUserMessage>) {
@@ -719,6 +721,7 @@ describe("Claude harness T3 parity overhaul", () => {
             },
             {
               initializationResult: async () => ({}),
+              mcpServerStatus: async () => [{ name: "opensteer", status: connection }],
               setMcpServers: async (servers) => ({
                 added: Object.keys(servers),
                 errors: refused ? { opensteer: "HTTP 503" } : {},
@@ -728,7 +731,14 @@ describe("Claude harness T3 parity overhaul", () => {
           );
         },
       };
-      return { sdk, received, processes: () => processes };
+      return {
+        sdk,
+        received,
+        processes: () => processes,
+        lose: (status: string) => {
+          connection = status;
+        },
+      };
     };
     const notices = (observer: ReturnType<typeof observe>) =>
       observer.events.flatMap((event) =>
@@ -750,6 +760,33 @@ describe("Claude harness T3 parity overhaul", () => {
       expect(JSON.stringify(claude.received)).not.toContain("could not be reached");
       expect(notices(observer)).toEqual([]);
     });
+
+    it.each(["failed", "pending"])(
+      "starts afresh for the next message when a waiting Claude lost them (%s)",
+      async (status) => {
+        const claude = refusing(0);
+        const { adapter, context, session } = await openHarness(claude.sdk);
+        const observer = observe(session.events);
+        const next = async (words: string) => {
+          expect(await session.releaseForReuse?.()).toBe(true);
+          session.rebind?.(context);
+          await runTurn(session, words);
+        };
+        await runTurn(session, "First");
+        await next("Second");
+        expect(claude.processes()).toBe(1);
+        claude.lose(status);
+        await next("Third");
+        expect(claude.processes()).toBe(2);
+        await next("Fourth");
+        expect(claude.processes()).toBe(2);
+        await session.stop();
+        await observer.done;
+        await adapter.close();
+        expect(claude.received).toHaveLength(4);
+        expect(notices(observer)).toEqual([]);
+      },
+    );
 
     it("tells the person and the agent once they stay away, and the next message starts afresh", async () => {
       const claude = refusing(2);
@@ -1435,6 +1472,8 @@ describe("Claude harness T3 parity overhaul", () => {
                 mode: "form",
                 requestedSchema: {
                   properties: {
+                    note: { title: "Note", type: "string" },
+                    weight: { title: "Weight", type: "number" },
                     confirm: { title: "Proceed?", type: "boolean" },
                     retries: { title: "Retries", type: "integer" },
                     target: { enum: ["staging", "prod"], title: "Target", type: "string" },
@@ -1474,11 +1513,18 @@ describe("Claude harness T3 parity overhaul", () => {
 
       const { adapter, session } = await openHarness(sdk);
       const openedIds: string[] = [];
+      const optional: string[] = [];
       const observing = (async () => {
         for await (const event of session.events) {
           if (event.type !== "request.opened") continue;
           const req = event.data.request;
           openedIds.push(req.callId);
+          if (req.presentation.kind === "form")
+            optional.push(
+              ...req.presentation.fields.flatMap((field) =>
+                field.required === false ? [field.id] : [],
+              ),
+            );
           if (req.callId === "user-dialog:dlg-1") {
             await session.resolveRequest(req.id, {
               answers: { question_1: ["Compact and continue"] },
@@ -1486,7 +1532,7 @@ describe("Claude harness T3 parity overhaul", () => {
             });
           } else if (req.callId === "mcp-elicitation:elicit-form") {
             await session.resolveRequest(req.id, {
-              answers: { field_1: ["true"], field_2: ["3"], field_3: ["staging"] },
+              answers: { confirm: ["true"], retries: ["3"], target: ["staging"] },
               kind: "form",
             });
           } else if (req.callId === "mcp-elicitation:elicit-choice-1") {
@@ -1505,6 +1551,8 @@ describe("Claude harness T3 parity overhaul", () => {
 
       expect(unknownDialogResult).toEqual({ behavior: "cancelled" });
       expect(dialogResult).toEqual({ behavior: "completed", result: "compact" });
+      // Left empty, an optional answer is left out, so the server uses its own default.
+      expect(optional).toEqual(["note", "weight"]);
       expect(formResult).toEqual({
         action: "accept",
         content: { confirm: true, retries: 3, target: "staging" },

@@ -311,7 +311,6 @@ export class TriggerToolHandlers implements AgentAutomationExecutor {
           : {
               operation: "list",
               limit: input.limit,
-              ...(input.systemRole ? { systemRole: input.systemRole } : {}),
             },
         caller.kind === "connection" ? null : callerThread(caller).id,
         lineage?.grant.scope === "selected"

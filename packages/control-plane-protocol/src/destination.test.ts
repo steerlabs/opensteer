@@ -7,6 +7,7 @@ import {
   openableOpensteers,
   opensteerDestination,
   opensteerKind,
+  runsOnName,
   type AccountDeploymentDirectoryEntry,
   type CloudComputerView,
   type Opensteer,
@@ -90,6 +91,23 @@ describe("the Opensteers an app can open", () => {
       ["cloud", { cant: "not-responding" }],
       ["cloud", { cant: "not-responding" }],
     ]);
+  });
+
+  it("tells the computer it runs on from the Opensteer's own name, which stays after a move", () => {
+    const moved = computer("ready", { kind: "cloud-computer" });
+    const [one] = openableOpensteers([moved], null, now);
+    expect(one).toMatchObject({ computer: "Cloud Computer", kind: "cloud" });
+    expect(one!.computer).not.toBe(one!.entry.name);
+    // From before any computer told the Account: nothing is made up.
+    expect(
+      openableOpensteers([{ ...moved, mainComputer: null }], null, now)[0]?.computer,
+    ).toBeNull();
+    expect(runsOnName("cloud", "Cloud Computer").within).toBe("your Cloud Computer");
+    expect(runsOnName("computer", "Mac mini").start).toBe("Mac mini");
+    expect(runsOnName("computer", null)).toEqual({
+      start: "Your computer",
+      within: "your computer",
+    });
   });
 
   it("names what a record runs on for an app that couldn't reach it", () => {

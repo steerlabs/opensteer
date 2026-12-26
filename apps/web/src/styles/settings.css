@@ -1024,7 +1024,7 @@
     box-shadow: var(--edge-attention);
   }
 
-  .card__row:has(.settings-item__rename) .card__row-glyph {
+  .card__row:has(.settings-item__rename) .card__row-glyph:not(.browser-profile-settings__avatar) {
     display: none;
   }
 }
@@ -1059,8 +1059,40 @@
   white-space: nowrap;
 }
 
+.browser-profile-settings__create {
+  align-items: flex-end;
+  justify-content: flex-end;
+}
+
+.browser-profile-settings__avatar + .settings-item__rename .text-input {
+  flex-basis: 7rem;
+}
+
+.browser-profile-settings__name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-10);
+  width: 100%;
+}
+
+.browser-profile-account {
+  overflow-wrap: anywhere;
+  text-transform: none;
+}
+
+.popover--profiles .browser-profile-settings__create {
+  padding: var(--space-10);
+}
+
+.browser-profile-settings__create > .card__row-detail,
+.browser-profile-settings__create > [role="alert"],
+.browser-profile-settings__create .browser-profile-settings__copy-field {
+  flex-basis: 100%;
+}
+
 .browser-profile-settings__copy {
   display: flex;
+  overflow-wrap: anywhere;
   flex-wrap: wrap;
   align-items: flex-end;
   justify-content: space-between;
@@ -1073,12 +1105,12 @@
   animation: rise-in var(--duration-fast) var(--ease-out);
 }
 
-.browser-profile-settings__copy-fields {
-  display: flex;
-  flex: 1 1 18rem;
-  flex-wrap: wrap;
-  gap: var(--space-10);
-  min-width: 0;
+form.browser-profile-settings__copy {
+  justify-content: flex-end;
+}
+
+.browser-profile-settings__replace {
+  overflow-wrap: anywhere;
 }
 
 .browser-profile-settings__copy-field {
@@ -1123,6 +1155,11 @@
   max-width: min(360px, calc(100vw - 20px));
 }
 
+.popover--copy-select .browser-profile-settings__chrome {
+  width: 18px;
+  height: 18px;
+}
+
 .browser-profile-settings__copy-status {
   flex: 1 0 100%;
   display: flex;
@@ -1140,7 +1177,6 @@
     margin-left: var(--space-16);
   }
 
-  .browser-profile-settings__copy-fields,
   .browser-profile-settings__copy-field {
     flex-basis: 100%;
   }
@@ -2193,6 +2229,13 @@ a.connected-agents__row:focus-visible {
 }
 .messaging-me > .card__row-body {
   flex: 1 1 18rem;
+}
+.messaging-chats__list {
+  display: grid;
+  gap: var(--space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
 /* Leave room for the Linux status and key fingerprints. Move wide actions

@@ -1027,6 +1027,7 @@ type OpensteerRootParamList = {
     readonly compose?: boolean | undefined;
     readonly folder?: string | undefined;
     readonly groupId?: string | undefined;
+    readonly manager?: boolean | undefined;
   };
   readonly Deployment: { readonly deploymentId: string };
   readonly NotificationsIntro: undefined;
@@ -1037,6 +1038,8 @@ type OpensteerRootParamList = {
     readonly conversation?: boolean;
     readonly deploymentId: string;
     readonly environmentId?: string;
+    /** It is picked for the manager being set up, not the new task. */
+    readonly manager?: boolean;
     /** The first-message Send that opened this picker, if any. */
     readonly pickerAttemptId?: string;
   };

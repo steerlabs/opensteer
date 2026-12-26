@@ -335,14 +335,13 @@ export function engineGroups(
 
 /**
  * Whether this person can change an engine's installation on this work
- * location: the Host takes updates, the computer is online, and the person
- * manages its engines. Anything less shows the state with no control.
+ * location: the computer is online, and the person manages its engines. Anything less shows the
+ * state with no control.
  */
 export function engineUpdatesAllowed(
   environment: Pick<EnvironmentSummary, "connected" | "harnessAuthenticationAllowed">,
-  hostTakesUpdates: boolean,
 ): boolean {
-  return hostTakesUpdates && environment.connected && environment.harnessAuthenticationAllowed;
+  return environment.connected && environment.harnessAuthenticationAllowed;
 }
 
 /**
@@ -431,12 +430,10 @@ const runInTerminal = "Run this in Terminal";
 export function engineStatus({
   engine,
   environment,
-  hostTakesUpdates,
   pending = null,
 }: {
   readonly engine: EngineGroup;
   readonly environment: Pick<EnvironmentSummary, "connected" | "harnessAuthenticationAllowed">;
-  readonly hostTakesUpdates: boolean;
   readonly pending?: "install" | "update" | null;
 }): EngineStatus {
   const name = engine.engineName;
@@ -444,7 +441,7 @@ export function engineStatus({
   const managed = engine.managedRuntime;
   if (installation) {
     const { latestVersion, update, version } = installation;
-    const allowed = engineUpdatesAllowed(environment, hostTakesUpdates);
+    const allowed = engineUpdatesAllowed(environment);
     const current = shortEngineVersion(version);
     const newer =
       latestVersion !== null && compareEngineRevisions(latestVersion, version) > 0
@@ -872,7 +869,7 @@ function aiEngineStatus(
 }
 
 export interface AiEngineAccountRow {
-  /** Whose account it was before a move, while that address is not signed in. In `line` too. */
+  /** Whose account it was before a move, until somebody is signed in. In `line` too. */
   readonly before: string | null;
   readonly connection: HarnessObservedConnection | null;
   readonly line: string | null;
@@ -941,7 +938,7 @@ export function aiEngineAccountRow({
   // The Sign in button says all there is to say about an account that has one.
   const signInOffered =
     needsSignIn(profile, catalog) && catalog !== undefined && catalog.setupMethods.length > 0;
-  const before = addressBefore(profile, connection);
+  const before = connection ? null : addressBefore(profile);
   const line = [ready ? accountLine : signInOffered ? null : status.detail, before];
   return {
     before,

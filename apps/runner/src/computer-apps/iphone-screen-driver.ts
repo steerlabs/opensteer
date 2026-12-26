@@ -32,6 +32,7 @@ import {
   type PhoneDisplayInstalledAppsParams,
 } from "@opensteer/protocol";
 import {
+  iphonePasscodeRefused,
   iphoneScreenshotHiddenReason,
   iphoneRunnerResults,
   iphoneNativeActionSchema,
@@ -210,11 +211,7 @@ function errorBody(error: unknown) {
 }
 function nativeError(code: string, effect: string) {
   if (code === "passcode-rejected") {
-    return {
-      code: "permission-required" as const,
-      message:
-        "The iPhone passcode was rejected. Do not guess or retry; ask the person for the correct passcode.",
-    };
+    return { code: "permission-required" as const, message: iphonePasscodeRefused };
   }
   const parsed = ComputerUseErrorCodeSchema.safeParse(code);
   return {
@@ -678,11 +675,7 @@ class IphoneScreenConnection implements PhoneScreenDriverConnection {
         const params = IphoneScreenDispatchActParamsSchema.parse(input);
         if (context.access !== "read-write")
           failure("permission-required", "This iPhone session permits observation only.");
-        const unlockAction =
-          params.actions.length === 1 && params.actions[0]?.type === "unlock"
-            ? params.actions[0]
-            : null;
-        if (unlockAction) {
+        if (params.actions.length === 1 && params.actions[0]?.type === "unlock") {
           if (this.#now() + 2000 >= context.deadline)
             failure("failed", "There is not enough time to unlock and observe this iPhone.");
           const session = await this.#open(phone, work, check);
@@ -704,11 +697,7 @@ class IphoneScreenConnection implements PhoneScreenDriverConnection {
             );
             const result = await this.#bridge.iphoneRequest(
               "iphone.unlock",
-              {
-                ...sessionParams(session),
-                nativeEpoch: session.epoch,
-                passcode: unlockAction.passcode,
-              },
+              { ...sessionParams(session), nativeEpoch: session.epoch },
               { deadline: unlockDeadline, signal: work.abort.signal },
             );
             if ("error" in result) {
@@ -730,6 +719,8 @@ class IphoneScreenConnection implements PhoneScreenDriverConnection {
           try {
             check();
             const result = await this.#observe(phone, work, check, params.includeScreenshot);
+            // Unlocked is what was asked for, whoever did it.
+            if (result.observation?.locked === false) error = null;
             return { performed, error, ...result };
           } catch (caught) {
             this.#cancelSession(phone);

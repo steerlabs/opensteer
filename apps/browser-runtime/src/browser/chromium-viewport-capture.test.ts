@@ -3,7 +3,12 @@ import { withTimeout } from "@opensteer/shared/withTimeout";
 import { readImageDimensions } from "@opensteer/browser-runtime-core";
 import { chromium } from "playwright-core";
 import { waitForBrowserState } from "./browser-test-lifecycle.js";
-import { asRecord, evaluationValue, startFollowSession } from "./chromium.test-support.js";
+import {
+  asRecord,
+  evaluationValue,
+  sendAsAgent,
+  startFollowSession,
+} from "./chromium.test-support.js";
 import { PlaywrightChromiumLauncher } from "./playwright-launcher.js";
 
 const pngSize = (data: string) => readImageDimensions(Buffer.from(data, "base64"), "png");
@@ -226,6 +231,23 @@ describe("passive Chromium viewport capture", () => {
           (picture) => picture.deviceWidth === size.width && picture.deviceHeight === size.height,
         ),
     ).toBe(true);
+  });
+
+  it("tells a test why Chromium refused, though another command is refused right after", async () => {
+    const f = await fixture();
+    const refusal = sendAsAgent(
+      async (message) => {
+        await f.controller.handle(message);
+        await f.agent("DOM.describeNode", { backendNodeId: 999_999 }).catch(() => undefined);
+      },
+      f.sink.messages,
+      "Runtime.evaluate",
+      { contextId: 999_999, expression: "1" },
+      f.id,
+    );
+    await expect(refusal).rejects.toMatchObject({
+      cause: { message: expect.stringContaining("Protocol error (Runtime.evaluate)") },
+    });
   });
 
   it("settles concurrent captures, navigation and closing in flight", async () => {

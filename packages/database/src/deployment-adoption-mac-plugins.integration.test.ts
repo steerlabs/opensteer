@@ -1,3 +1,4 @@
+import { rebindPersonalAgentHome } from "./personal-settings-store.js";
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import {
   allTools,
@@ -683,6 +684,39 @@ describeStore("Mac plugins across main computer adoption", (test) => {
 
     const backOnMac = await snapshot();
     expect(backOnMac).toEqual(before);
+  });
+
+  test("opens no files on a Mac the owner had left at Ask first when Opensteer moves to it", async ({
+    storeFixture: f,
+  }) => {
+    const { userId: owner } = await seedMacMain(f);
+    await f.enablePersonalRemoteAccess();
+    const { deviceId, runnerId, environmentId } = await enrollRunner(f, {
+      createdBy: owner,
+      name: "Secondary Mac",
+      runnerKind: "local",
+      platform: "macos",
+    });
+    await saveAccess(f, owner, { kind: "device", deviceId, access: "ask" });
+    const policy = async () =>
+      (
+        await f.database
+          .selectFrom("devices")
+          .select("accessPolicy")
+          .where("id", "=", deviceId)
+          .executeTakeFirstOrThrow()
+      ).accessPolicy;
+    expect(await policy()).toMatchObject({ use: true, reach: "nobody" });
+
+    await adopt(f, { promote: { runnerId, environmentId } });
+    expect(
+      await f.database
+        .transaction()
+        .execute((tx) =>
+          rebindPersonalAgentHome(tx, { computerId: runnerId, path: "/Users/me/Opensteer" }),
+        ),
+    ).toBe(true);
+    expect(await policy()).toMatchObject({ reach: "nobody", rules: { files: "ask" } });
   });
 
   test("asks first for what was on a 'No access' Mac once it is the main computer", async ({

@@ -1,6 +1,7 @@
 import {
   tabGroupOf,
   tabLayoutIds,
+  tabReopenedSince,
   withTab,
   withoutTabs,
   withTabAfter,
@@ -136,8 +137,15 @@ export class TabStore implements TabsReadModel {
   #authoritativeRows: ReadonlyMap<TabId, Tab> = new Map();
   readonly #localTabs = new Map<TabId, LocalTabEntry>();
   readonly #localPatches = new Map<TabId, LocalTabPatch>();
-  /** A missing row only confirms a local close after the layout advances or the RPC acknowledges it. */
-  readonly #localClosed = new Map<TabId, number>();
+  /**
+   * Tabs closed here, by the layout revision and the generation each was closed at. A missing row
+   * only confirms the close after the layout advances or the RPC acknowledges it. A row of the tab
+   * opened again since is another page, which this close says nothing about.
+   */
+  readonly #localClosed = new Map<
+    TabId,
+    { readonly revision: number; readonly generation: number }
+  >();
   readonly #replacements = new Map<TabId, TabId>();
   /** A descriptor can change without a new layout. Keep it until that row's next stream update. */
   readonly #syncedRows = new Map<TabId, { base: Tab | undefined; tab: Tab }>();
@@ -212,6 +220,17 @@ export class TabStore implements TabsReadModel {
   }
   get(tabId: string): Tab | undefined {
     return this.#rows.get(tabId as TabId);
+  }
+  /**
+   * The latest generation of a tab held here: listed by the Home, opened here, or closed here.
+   * `tabReopenedSince` says whether what is told of an earlier one is still about it.
+   */
+  generationOf(tabId: TabId): number {
+    return Math.max(
+      this.#rows.get(tabId)?.generation ?? 1,
+      this.#authoritativeRows.get(tabId)?.generation ?? 1,
+      this.#localClosed.get(tabId)?.generation ?? 1,
+    );
   }
   isLocalProvisional(tabId: string): boolean {
     const id = tabId as TabId;
@@ -392,7 +411,8 @@ export class TabStore implements TabsReadModel {
     const hadLocal = this.#localTabs.delete(tabId);
     const hadPatch = this.#localPatches.delete(tabId);
     if (this.#localClosed.has(tabId) && !hadLocal && !hadPatch) return false;
-    this.#localClosed.set(tabId, this.#layout.revision);
+    const { revision } = this.#layout;
+    this.#localClosed.set(tabId, { revision, generation: this.generationOf(tabId) });
     return true;
   }
 
@@ -400,6 +420,8 @@ export class TabStore implements TabsReadModel {
   applyLocalSync(
     effect: TabCommandEffect & { closeTabIds: readonly TabId[] },
     acknowledged: readonly TabId[] = [],
+    /** The generation each tab had when the Home was told of it: its refusal is of that one. */
+    told: ReadonlyMap<TabId, number> = new Map(),
   ): void {
     const current = effect.layout.revision >= this.#layout.revision;
     const members = new Set(tabLayoutIds(effect.layout));
@@ -420,7 +442,10 @@ export class TabStore implements TabsReadModel {
         else this.#syncedRows.set(tab.tabId, { base, tab });
       }
     }
+    const { revision } = effect.layout;
     for (const id of effect.closeTabIds) {
+      const generation = this.generationOf(id);
+      if (tabReopenedSince(generation, told.get(id) ?? generation)) continue;
       // Even a late rejection ends a provisional page. A newer authoritative
       // row, however, may be a saved page that has since been reopened.
       if (!current && this.#authoritativeRows.has(id)) continue;
@@ -428,11 +453,11 @@ export class TabStore implements TabsReadModel {
       this.#localPatches.delete(id);
       this.#syncedRows.delete(id);
       if (this.#authoritativeRows.has(id) && members.has(id))
-        this.#localClosed.set(id, effect.layout.revision);
+        this.#localClosed.set(id, { revision, generation });
       else this.#localClosed.delete(id);
     }
     for (const id of acknowledged) {
-      const barrier = this.#localClosed.get(id);
+      const barrier = this.#localClosed.get(id)?.revision;
       if (barrier !== undefined && barrier <= effect.layout.revision && !members.has(id))
         this.#localClosed.delete(id);
     }
@@ -605,10 +630,17 @@ export class TabStore implements TabsReadModel {
       )
         this.#localTabs.delete(tabId);
     }
+    for (const [tabId, { generation }] of this.#localClosed)
+      if (tabReopenedSince(authoritativeRows.get(tabId)?.generation ?? 1, generation))
+        this.#localClosed.delete(tabId);
     if (this.#complete && this.#localClosed.size) {
       const members = new Set(tabLayoutIds(authoritativeLayout));
-      for (const [tabId, barrier] of this.#localClosed) {
-        if (streamLayout.revision > barrier && !members.has(tabId) && !authoritativeRows.has(tabId))
+      for (const [tabId, { revision }] of this.#localClosed) {
+        if (
+          streamLayout.revision > revision &&
+          !members.has(tabId) &&
+          !authoritativeRows.has(tabId)
+        )
           this.#localClosed.delete(tabId);
       }
     }
@@ -616,6 +648,12 @@ export class TabStore implements TabsReadModel {
       const authRow = authoritativeRows.get(tabId);
       if (!authRow) {
         if (!this.#localTabs.has(tabId)) this.#localPatches.delete(tabId);
+        continue;
+      }
+      // Opened again since, it is another page than the one these are of.
+      const drawn = this.#rows.get(tabId);
+      if (drawn && tabReopenedSince(authRow.generation ?? 1, drawn.generation ?? 1)) {
+        this.#localPatches.delete(tabId);
         continue;
       }
       const remaining: Record<string, unknown> = {};

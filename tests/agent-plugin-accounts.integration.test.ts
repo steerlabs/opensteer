@@ -172,6 +172,14 @@ type Access = "read" | "read-write";
       ).toMatchObject({ structuredContent: { status: "completed" } });
     });
 
+    it("reads the answer of a call for one of several accounts again", async () => {
+      const { agent, call, personal } = await agentWith(both);
+      const reply = await soon(() => call("named.write", named(personal)));
+      expect(reply).toMatchObject(answers(personal));
+      const { executionId } = reply.structuredContent as { executionId: string };
+      expect(await agent.call("plugin_resume", { executionId })).toMatchObject(answers(personal));
+    });
+
     it("names the one it was given, uses it unnamed, and finds no other", async () => {
       const { call, personal, requests, work } = await agentWith([["work", "read-write"]]);
       expect(await call("named.read", named(work))).toMatchObject(answers(work));

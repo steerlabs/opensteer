@@ -15,6 +15,8 @@ interface TaskPlaceProps {
   readonly folder: string | null;
   readonly group: TaskGroupView | null;
   readonly groups: readonly TaskGroupView[] | null | undefined;
+  /** Where it goes is no choice, so the line is not there. */
+  readonly hidden?: boolean;
   readonly hostClient: HostClient;
   readonly onClearFolder: () => void;
   readonly onGroup: (groupId: string | null) => void;
@@ -27,8 +29,10 @@ interface TaskPlaceProps {
  * element, so a line that arrives late never takes the words or the caret from under the person.
  */
 export function TaskPlace(props: TaskPlaceProps) {
-  const { children, computer, folder, group, groups } = props;
-  const parts = newTaskPlace({ computers: computer.computers, folder, group, groups });
+  const { children, computer, folder, group, groups, hidden } = props;
+  const parts = hidden
+    ? []
+    : newTaskPlace({ computers: computer.computers, folder, group, groups });
   return (
     <div className="task-place">
       {children}

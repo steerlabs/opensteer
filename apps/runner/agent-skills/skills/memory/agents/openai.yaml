@@ -1,7 +1,7 @@
 interface:
   display_name: "Opensteer Memory"
-  short_description: "Know the person and track what needs them"
-  default_prompt: "Use $opensteer:memory to remember, correct or forget something about the person, or to run a background memory pass."
+  short_description: "Know the person"
+  default_prompt: "Use $opensteer:memory to remember, correct or forget something about the person."
 dependencies:
   tools:
     - type: "mcp"

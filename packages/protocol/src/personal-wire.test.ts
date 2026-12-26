@@ -288,6 +288,18 @@ describe("personal wire compatibility", () => {
             "output command browser.session.start/properties/session/properties/closeUnconfirmed was removed",
           );
       }
+      // Which memory pass an automation was: every app since API 81 reads it as optional and asks
+      // for none by it (Stable 0.2.20, Beta 0.2.121, Insider 0.2.179), and no Home has passes now.
+      if ("systemRole" in (previous.input["rpc triggers.list"]!.properties as object))
+        retired.push(
+          "input rpc triggers.list/properties/systemRole was removed",
+          "output rpc triggers.get/properties/trigger/properties/systemRole was removed",
+          "output rpc triggers.list/properties/triggers/items/properties/systemRole was removed",
+          ...["create", "reschedule", "status.set", "update"].map(
+            (change) =>
+              `output command trigger.${change}/properties/trigger/properties/systemRole was removed`,
+          ),
+        );
       // The App Store app 0.2.20 opens a task with it. No app of this tree sends it, so nothing asks
       // for a capability.
       if (!previous.input["command thread.create"])

@@ -520,6 +520,7 @@ button.running-now__open:hover .agent-step__l2 {
   min-width: 0;
   min-height: 0;
   background: var(--ground);
+  --solid: var(--ground);
 }
 
 .subagent-pane--push {
@@ -557,7 +558,9 @@ button.running-now__open:hover .agent-step__l2 {
 
 .workspace__beside > .subagent-pane {
   flex: 1;
+  /* The page's own light shows through. */
   background: transparent;
+  --solid: initial;
   animation: subagent-push var(--duration-med) var(--ease-out);
 }
 

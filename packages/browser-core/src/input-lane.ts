@@ -107,7 +107,12 @@ export class BrowserInputLane {
               message.type === "input.key" &&
               entry.message.code === message.code)),
       );
-      if (waiting) return waiting.done;
+      if (waiting) {
+        // One that lost focus and then left has left.
+        if (waiting.message.type === "input.cancel" && message.type === "input.cancel")
+          waiting.message = { ...waiting.message, ...message };
+        return waiting.done;
+      }
     }
     const previous = this.#pending.at(-1);
     if (previous && previous.wheelGesture === wheelGesture && merge(previous, message)) {

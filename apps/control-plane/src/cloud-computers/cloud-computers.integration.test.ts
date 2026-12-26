@@ -59,6 +59,7 @@ import { PersonalAccountLinkOperationCipher } from "../account/personal-account-
 import { PersonalRemoteAccountService } from "../account/personal-remote-account.js";
 import { createId, DeploymentIdSchema, HostKeyFingerprintSchema } from "@opensteer/core";
 import { createControlPlaneAuth } from "../auth/auth.js";
+import { statementsSent } from "../database/statements.test-support.js";
 import {
   billingLapseKeptMilliseconds,
   CloudComputerStore,
@@ -72,6 +73,7 @@ import {
   sourceArchive,
   testHost,
 } from "../main-computer/main-computer.test-support.js";
+import * as homeReleases from "./home-releases.js";
 import { billingErrorDetails } from "./billing-error.js";
 import { cloudComputerBillingSettledMigration } from "./migration.js";
 import { cloudComputerOperatorUsage, runCloudComputerOperator } from "./operator.js";
@@ -697,6 +699,80 @@ integration("Cloud Computer Account service", () => {
     expect((await read()).statusCode).toBe(401);
     expect((await read(credentials("ocs_" + "A".repeat(43)))).statusCode).toBe(401);
     expect((await read(`Bearer ${computer.bootstrapToken}`)).statusCode).toBe(401);
+  });
+
+  it("answers unchanged only for the booted Home and never uses that answer for a full check", async () => {
+    const { id } = await buy();
+    const computer = (await getDesired(id))!;
+    const { clientId, clientSecret } = (await bootable(computer)).managedHome!.oidc;
+    const authorization = `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString("base64")}`;
+    expect((await complete(computer)).statusCode).toBe(200);
+    const read = (tag?: string, credential = authorization) =>
+      http({
+        method: "GET",
+        url: cloudComputerReleaseFeedPath(id),
+        headers: { authorization: credential, ...(tag && { "if-none-match": tag }) },
+      });
+    const opens = vi.spyOn(cipher, "open");
+    const first = await read();
+    expect(opens).toHaveBeenCalledOnce();
+    const tag = first.headers.etag!;
+    expect(tag).toMatch(/^"[a-f0-9]{64}"$/u);
+    expect(await read(tag, "Basic invalid")).toMatchObject({ statusCode: 401 });
+    expect(await read('"different"')).toMatchObject({ statusCode: 200, body: first.body });
+    expect(await read(tag)).toMatchObject({ statusCode: 304, body: "", headers: { etag: tag } });
+    await cloud.holdHomeRelease(config.release.version, "stop");
+    expect((await read()).statusCode).toBe(503);
+    fixture.now = new Date(fixture.now.getTime() + 1_001);
+    expect((await read(tag)).statusCode).toBe(503);
+  });
+
+  it("immediately retries a failed shared decision on the next conditional check", async () => {
+    const { id } = await buy();
+    const computer = (await getDesired(id))!;
+    const { clientId, clientSecret } = (await bootable(computer)).managedHome!.oidc;
+    const authorization = `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString("base64")}`;
+    expect((await complete(computer)).statusCode).toBe(200);
+    const store = new CloudComputerStore(database, fixture.cloudOptions);
+    const look = vi
+      .spyOn(homeReleases, "findHomeRelease")
+      .mockRejectedValueOnce(new Error("offline"));
+    await expect(store.releaseFeedUnchanged(id, authorization, '"old"')).rejects.toThrow("offline");
+    expect(await store.releaseFeedUnchanged(id, authorization, '"old"')).toBe(false);
+    expect(await store.releaseFeedUnchanged(id, authorization, '"old"')).toBe(false);
+    expect(look).toHaveBeenCalledTimes(2);
+  });
+
+  it("counts authenticated feed checks separately from failed attempts at the same address", async () => {
+    const { id } = await buy();
+    const computer = (await getDesired(id))!;
+    const { clientId, clientSecret } = (await bootable(computer)).managedHome!.oidc;
+    const authorization = `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString("base64")}`;
+    expect((await complete(computer)).statusCode).toBe(200);
+    const read = (credential: string) =>
+      http({
+        method: "GET",
+        url: cloudComputerReleaseFeedPath(id),
+        headers: { authorization: credential },
+      });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      for (let attempt = 0; attempt < 20; attempt++)
+        expect((await read("Basic invalid")).statusCode).toBe(401);
+      for (let attempt = 0; attempt < 20; attempt++)
+        expect((await read(authorization)).statusCode).toBe(200);
+      const opens = vi.spyOn(cipher, "open");
+      expect((await read(authorization)).statusCode).toBe(429);
+      expect(opens).not.toHaveBeenCalled();
+      vi.setSystemTime(Date.now() + 60_000);
+      // A Home still spends its own quota when all releases are held.
+      await cloud.holdHomeRelease(config.release.version, "stop");
+      for (let attempt = 0; attempt < 20; attempt++)
+        expect((await read(authorization)).statusCode).toBe(503);
+      expect((await read(authorization)).statusCode).toBe(429);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("sends an explicit null appHostSuffix on boot/release-feed when no apps domain is configured, and emits <cc-label>.<appsDomain> when configured (M1, S5)", async () => {
@@ -1790,6 +1866,37 @@ integration("Cloud Computer Account service", () => {
     ).toBeNull();
   });
 
+  it("sells again on a replica that is always second to the billing pass", async () => {
+    const second = createBillingStore();
+    stripe.validateOffer.mockRejectedValueOnce(new Error("Stripe unavailable"));
+    await expect(second.checkOffer()).rejects.toThrow("Stripe unavailable");
+    const inPass = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    await cloud.checkOffer();
+    const pass = database.connection().execute(async (db) => {
+      await sql`select pg_advisory_lock(hashtextextended('cloud-computer-billing-reconcile',0))`.execute(
+        db,
+      );
+      inPass.resolve();
+      await release.promise;
+      await sql`select pg_advisory_unlock(hashtextextended('cloud-computer-billing-reconcile',0))`.execute(
+        db,
+      );
+    });
+    await inPass.promise;
+    try {
+      const failed = vi.fn();
+      expect(await second.reconcileBilling(failed)).toBe(false);
+      expect(failed).not.toHaveBeenCalled();
+      const customer = await createAccount();
+      const order = purchase(customer.id);
+      await expect(second.checkout(customer.id, order.requestId)).resolves.toBeDefined();
+    } finally {
+      release.resolve();
+      await pass;
+    }
+  });
+
   it("blocks sales on an invalid Stripe offer and recovers missed completion, paused collection and payment", async () => {
     const customer = await createAccount();
     const order = purchase(customer.id);
@@ -2289,6 +2396,19 @@ integration("Cloud Computer Account service", () => {
           mainComputerSeenAt: fixture.now,
         })
         .execute();
+      // As every Deployment has from the moment it is made.
+      await database
+        .insertInto("deploymentConnect")
+        .values({
+          accessRoute: null,
+          deploymentId: id,
+          generation: 0,
+          observedAt: null,
+          origin: null,
+          state: "disabled",
+          updatedAt: fixture.now,
+        })
+        .execute();
       return id;
     };
     const slots = (accountId: ControlPlaneAccountId) =>
@@ -2598,6 +2718,15 @@ integration("Cloud Computer Account service", () => {
         epoch: number;
       };
       expect(completed.epoch).toBe(2);
+      // After the flip this computer may still ask who won, but cannot claim again.
+      // Each poll only needs one read of the computer.
+      const reads = await statementsSent(async () => {
+        expect((await cloud.transferHome(bought.id, oidcAuth, "claim")).deploymentId).toBeNull();
+        expect((await cloud.transferHome(bought.id, oidcAuth, "status")).deploymentId).toBe(
+          macHost.deploymentId,
+        );
+      });
+      expect(reads).toHaveLength(2);
       // The flip cut the Mac's connector off (its tunnel deleted after commit), the Mac's old
       // credential fetches nothing, and the Cloud Computer's Host gets the very same address.
       await expect(connectResource()).resolves.toMatchObject({
@@ -3986,22 +4115,28 @@ integration("Cloud Computer Account service", () => {
   it("rate limits boot attempts and admits only signed Stripe webhooks", async () => {
     const id = CloudComputerIdSchema.parse(`cc_${randomUUID()}`);
     const path = cloudComputerBootPath(id);
-    for (let attempt = 0; attempt < 20; attempt++) {
-      const response = await http({
+    // The limit counts by the minute, and this server's minute began in an earlier test: stand still.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      for (let attempt = 0; attempt < 20; attempt++) {
+        const response = await http({
+          method: "POST",
+          url: path,
+          payload: { hostname: "unknown.example.test", bootstrapToken: "guessed" },
+        });
+        expect(response.statusCode).toBe(401);
+        expect(response.body).not.toContain("guessed");
+      }
+      const limited = await http({
         method: "POST",
         url: path,
         payload: { hostname: "unknown.example.test", bootstrapToken: "guessed" },
       });
-      expect(response.statusCode).toBe(401);
-      expect(response.body).not.toContain("guessed");
+      expect(limited.statusCode).toBe(429);
+      expect(limited.headers["retry-after"]).toBe("60");
+    } finally {
+      vi.useRealTimers();
     }
-    const limited = await http({
-      method: "POST",
-      url: path,
-      payload: { hostname: "unknown.example.test", bootstrapToken: "guessed" },
-    });
-    expect(limited.statusCode).toBe(429);
-    expect(limited.headers["retry-after"]).toBe("60");
     expect(logs.join("")).not.toContain("guessed");
     const forged = await http({
       method: "POST",

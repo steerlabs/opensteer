@@ -5,7 +5,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 (an Auto answer that differs is shown beside it), (c) a connected agent with `everything`,
 (d) a connected agent with a selected grant. `nf`: not found.
 
-## Tasks, inputs, Requests (39)
+## Tasks, inputs, Requests (40)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -14,6 +14,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `thread.rename` | task ← `threadId` | preference | now | now | now | now | agent path `tsvc:470` (`write`); D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `thread.continueOnMainComputer` | task ← `threadId` | person-view | nf | nf | nf | nf | person only: a task leaves the computer its files are on, or a Run there nobody saw stop |
 | `thread.icon.set` | task ← `threadId` | preference | now | now | now | now | `commands.setThreadIcon` takes no authority (`server.ts:1893`) |
+| `thread.chat.set` | task ← `threadId` | preference | now | now | now | now | `commands.setThreadChat` takes no authority; a top-level task only (`thread-store.ts`); it quiets what the task does on its own, less than `thread.done.set` may |
 | `thread.sendMessage` | task ← `threadId` | widen-self | now | now | now | now | `connection` with selected grant: own lineage only |
 | `thread.inputQueue.resume` | task queue ← `threadId` (+ who paused it, stored) | widen-self | now | now | now | now | X11: the inputs it releases run in the task's lineage, so a connection asks unless that lineage is its own; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `thread.limitRecovery.set` | task usage-limit recovery ← `threadId` | widen-self | now | now | now | now | X11: lets a stopped task go on, now or at its reset, in that task's lineage |
@@ -196,7 +197,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `channel.chat.create` | a new chat connection (an AgentConnection) on a chat account ← `accountId`, `conversation` (null = its direct messages), `senders` (fixed for life), `accessMode`, `grant` | widen-other | ask | ask | nf | nf | branch `host-api.ts:1026-1044`, `channel-handlers.ts:66-77`; "anyone" senders only for a named channel, holding tasks and plugins only; X13: a chat account and its chats are other connections, so not found for every connected agent |
 | `channel.me.link` | the person's own identity on a chat account ← `accountId`; returns a code the person sends from that account | identity | ask | ask | nf | nf | branch `host-api.ts:1046-1054`, `channel-handlers.ts:80-83`; the code is never returned to an agent; X13: a chat account and its chats are other connections, so not found for every connected agent |
 
-## Browser (16)
+## Browser (17)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -213,6 +214,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `browser.source.revoke` | same | narrow | now | ask | now | now |  |
 | `browser.session.sign-in` | copy a site's Chrome sign-in into a session ← `sessionId`,`sourceId`,`url` | approve | ask | ask | ask | ask | today's `chrome_cookies_request` |
 | `browser.sign-in.copy` | copy sign-ins from a profile or paired Chrome into a profile ← `from`,`to`,`sites` | widen-self / approve | now/ask | now/ask | now/ask | now/ask | same rule as direct browser work: now in Full access and Auto when holding both profiles, ask below; paired Chrome asks once for the whole copy |
+| `browser.sign-in.copy.dismiss` | dismisses one settled copy notice ← `attemptId` | person-view | nf | nf | nf | nf | person-only receipt dismissal (`server.ts`) |
 | `browser.sign-in.respond` | a sign-in Request ← `requestId`; allow approve / decline narrow | approve / narrow | ask | ask | ask | ask | allow face points at the same Request |
 | `browser.password-sign-in.respond` | decline a saved-password sign-in ← `requestId` | approve / narrow | ask | ask | ask | ask | needs `context.session` (`bsr:150-154`); review G2: approve and approve-card release a saved login or a card (`apps/host/src/browser/password-sign-in-service.ts:815-927`); the allow face points at the same Request |
 | `browser.exit.set` | Cloud Browser exit | identity | ask | ask | ask | nf | The person approves the exit change |

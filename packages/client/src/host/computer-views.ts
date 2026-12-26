@@ -14,7 +14,6 @@ export function computerViewMethods(
   accept: (view: ComputerView) => void,
   authority: () => number,
   currentView: (viewId: string) => ComputerView | undefined,
-  windowsSupported: () => boolean = () => true,
   left: (viewId: string, generation: number) => void = () => undefined,
 ): Pick<
   HostClient,
@@ -42,15 +41,6 @@ export function computerViewMethods(
     const view = ComputerViewSchema.parse(result.view);
     accept(view);
     return view;
-  };
-  const requireWindows = () => {
-    if (!windowsSupported())
-      throw new HostClientRequestError({
-        code: "conflict",
-        status: 409,
-        reason: "computer-view-unsupported",
-        message: "Update this Host to choose app windows.",
-      });
   };
   const requireLive = (viewId: string, generation: number) => {
     const view = currentView(viewId);
@@ -92,7 +82,6 @@ export function computerViewMethods(
     renewComputerView: (viewId, generation, options = {}) =>
       renew(viewId, generation, options.idempotencyKey ?? `view-renew:${crypto.randomUUID()}`),
     listComputerAppWindows: async (machineId, app) => {
-      requireWindows();
       const started = authority();
       const result = unwrapRpcResult(await rpc["computer.app.windows"]({ machineId, app }));
       requireAuthority(started);

@@ -1,9 +1,10 @@
+import { generateKeyPairSync } from "node:crypto";
 import { EventEmitter } from "node:events";
 import type { WebSocket } from "ws";
 import type { OpensteerStore } from "@opensteer/database";
 import { createId } from "@opensteer/core";
 import { afterEach, expect, it, vi } from "vitest";
-import type { RunnerAuthenticator } from "../agents/runner-authenticator.js";
+import { RunnerAuthenticator } from "../agents/runner-authenticator.js";
 import { AgentPhoneUpdateHub } from "./update-hub.js";
 import type { AgentPhoneUpdateRelease } from "./update-release.js";
 
@@ -94,36 +95,27 @@ it.each(["awaiting-user", "closed-awaiting-user", "reconnected", "installing"] a
   },
 );
 
-it("omits mcpClosedConfirmed from the challenge sent on the phone update path", () => {
-  const authenticator = {
-    issueChallenge: () => ({
-      type: "host.challenge",
-      challengeId: "rch_11111111-1111-4111-8111-111111111111",
-      expiresAt: "2026-10-11T12:00:15.000Z",
-      hostSessionId: "A".repeat(32),
-      nonce: "B".repeat(43),
-      runEventsVersion: 2,
-      proofFormatVersion: 2,
-      usageWindowProviderIds: true,
-      mcpClosedConfirmed: true,
-    }),
-    authenticateUpdateRefusal: vi.fn(),
-  } as unknown as RunnerAuthenticator;
-  const store = {
-    runnerForAuthentication: vi.fn(),
-  } as unknown as Pick<OpensteerStore, "runnerForAuthentication">;
+it("sends only the fields a released phone can read even without a user agent", () => {
   const hub = new AgentPhoneUpdateHub({
-    authenticator,
-    store,
+    authenticator: new RunnerAuthenticator({
+      issuancePrivateKey: generateKeyPairSync("ed25519").privateKey,
+      store: {} as never,
+    }),
+    store: {} as never,
     release: () => null,
     changed: vi.fn(),
   });
   const socket = new UpdateSocket();
   try {
     hub.attach(socket as unknown as WebSocket, vi.fn());
-    const sent = JSON.parse(socket.sent[0] ?? "{}") as Record<string, unknown>;
-    expect(sent).not.toHaveProperty("mcpClosedConfirmed");
-    expect(sent.challengeId).toBe("rch_11111111-1111-4111-8111-111111111111");
+    expect(Object.keys(JSON.parse(socket.sent[0]!)).sort()).toEqual([
+      "challengeId",
+      "expiresAt",
+      "hostSessionId",
+      "nonce",
+      "proofFormatVersion",
+      "type",
+    ]);
   } finally {
     hub.close();
   }

@@ -24,6 +24,7 @@ import {
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, writeFile } from "node:fs/promises";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
@@ -31,6 +32,7 @@ import { WebSocket } from "ws";
 import { pageViewport, type EngineClipboardItem, type PageGeometry } from "./browser/backend.js";
 import { gate } from "@opensteer/shared/test-support/observation";
 import { withTimeout } from "@opensteer/shared/withTimeout";
+import { BrowserRuntimeError } from "./errors.js";
 import { BrowserRuntime } from "./runtime.js";
 import { BrowserRuntimeServer, standardCdpPath } from "./server.js";
 import {
@@ -513,6 +515,70 @@ describe("BrowserRuntimeServer", () => {
     await once(websocket, "close");
     await server.close();
   });
+
+  it("keeps serving after a client breaks the protocol", async () => {
+    const claims = validClaims();
+    const runtime = new BrowserRuntime({
+      launcher: new FakeLauncher(new FakeLaunchedBrowser(new FakeContext([new FakePage()]))),
+      runtimeId: "runtime_test",
+      sessionFilesRoot: testSessionFilesRoot(),
+      ticketVerifier: {
+        verify: async (token) => {
+          if (token === "valid-ticket") return claims;
+          throw new BrowserRuntimeError("forbidden", "Invalid attach ticket.");
+        },
+      },
+    });
+    const server = new BrowserRuntimeServer({ port: 0, runtime });
+    let healthyClient: WebSocket | undefined;
+    try {
+      const address = await server.start();
+      const oversizedFrame = Buffer.alloc(14);
+      oversizedFrame[0] = 0x81;
+      oversizedFrame[1] = 0xff;
+      oversizedFrame.writeBigUInt64BE(BigInt(1_100_001), 2);
+      const invalidOpcodeFrame = Buffer.from([0x83, 0x80, 0x00, 0x00, 0x00, 0x00]);
+      const invalidUtf8Frame = Buffer.from([0x81, 0x82, 0x00, 0x00, 0x00, 0x00, 0xff, 0xfe]);
+
+      for (const [frame, expectedCode] of [
+        [oversizedFrame, 1009],
+        [invalidOpcodeFrame, 1002],
+        [invalidUtf8Frame, 1007],
+      ] as const) {
+        const result = await sendProtocolFrame(
+          address.port,
+          "/v1/browser",
+          { authorization: "Bearer wrong-ticket" },
+          frame,
+        );
+        expect(result.statusLine).toBe("HTTP/1.1 101 Switching Protocols");
+        expect(result.closeCode).toBe(expectedCode);
+      }
+
+      const health = await fetch(`http://${address.host}:${address.port}/health`);
+      expect(health.status).toBe(200);
+
+      healthyClient = new WebSocket(`ws://${address.host}:${address.port}/v1/browser`, {
+        headers: { authorization: "Bearer valid-ticket" },
+      });
+      const snapshot = await withTimeout(
+        new Promise<unknown>((resolve, reject) => {
+          healthyClient!.once("error", reject);
+          healthyClient!.on("message", (raw, binary) => {
+            if (binary) return;
+            const message = BrowserRuntimeServerMessageSchema.parse(JSON.parse(String(raw)));
+            if (message.type === "browser.snapshot") resolve(message);
+          });
+        }),
+        2_000,
+        { timeoutError: () => new Error("Second client did not receive a snapshot.") },
+      );
+      expect(snapshot).toMatchObject({ type: "browser.snapshot" });
+    } finally {
+      healthyClient?.terminate();
+      await server.close();
+    }
+  });
 });
 
 /*
@@ -893,6 +959,72 @@ describe("BrowserRuntimeServer shutdown", () => {
     expect(listenerRefused).toBe(true);
   }, 30_000);
 });
+
+async function sendProtocolFrame(
+  port: number,
+  path: string,
+  headers: Readonly<Record<string, string>>,
+  frame: Buffer,
+): Promise<{ readonly statusLine: string; readonly closeCode: number | null }> {
+  const socket = connect({ host: "127.0.0.1", port });
+  let buffer = Buffer.alloc(0);
+  let headerEnd = -1;
+  let closeCode: number | null = null;
+  try {
+    await withTimeout(once(socket, "connect"), 2_000, {
+      timeoutError: () => new Error("Raw client failed to connect."),
+    });
+    const upgrade = Buffer.from(webSocketUpgradeRequest(port, path, headers), "utf8");
+    const done = Promise.withResolvers<void>();
+    socket.once("error", () => done.resolve());
+    socket.once("close", () => done.resolve());
+    socket.on("data", (chunk: Buffer) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      if (headerEnd === -1) headerEnd = buffer.indexOf("\r\n\r\n");
+      if (headerEnd === -1) return;
+      closeCode = parseCloseFrameCode(buffer.subarray(headerEnd + 4));
+      if (closeCode !== null) {
+        socket.end();
+        done.resolve();
+      }
+    });
+    socket.write(Buffer.concat([upgrade, frame]));
+    await withTimeout(done.promise, 2_000, {
+      timeoutError: () => new Error("Server did not close the socket after a bad frame."),
+    });
+    const statusLine =
+      headerEnd === -1
+        ? ""
+        : (buffer.subarray(0, headerEnd).toString("utf8").split("\r\n")[0] ?? "");
+    return { statusLine, closeCode };
+  } finally {
+    socket.destroy();
+  }
+}
+
+function parseCloseFrameCode(data: Buffer): number | null {
+  let offset = 0;
+  while (offset + 2 <= data.length) {
+    const opcode = data[offset]! & 0x0f;
+    let length = data[offset + 1]! & 0x7f;
+    let headerBytes = 2;
+    if (length === 126) {
+      if (offset + 4 > data.length) return null;
+      length = data.readUInt16BE(offset + 2);
+      headerBytes = 4;
+    } else if (length === 127) {
+      if (offset + 10 > data.length) return null;
+      length = Number(data.readBigUInt64BE(offset + 2));
+      headerBytes = 10;
+    }
+    const payloadStart = offset + headerBytes;
+    const frameEnd = payloadStart + length;
+    if (frameEnd > data.length) return null;
+    if (opcode === 8) return length >= 2 ? data.readUInt16BE(payloadStart) : null;
+    offset = frameEnd;
+  }
+  return null;
+}
 
 async function rejectedUpgrade(
   url: string,

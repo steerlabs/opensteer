@@ -14,6 +14,7 @@ export function DeviceRemovedScreen({
   name,
   onConnectAgain,
   unconfirmed,
+  passwordsKept = false,
   detail,
   onChoose,
 }: {
@@ -24,15 +25,17 @@ export function DeviceRemovedScreen({
   readonly onConnectAgain: () => void | Promise<void>;
   /** The signed leave hasn't reached the Host yet. */
   readonly unconfirmed: boolean;
-  readonly detail?: string;
+  /** `detail` says which passwords stay on this computer, and where to delete them. */
+  readonly passwordsKept?: boolean;
+  readonly detail?: string | undefined;
   readonly onChoose?: () => void;
 }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const run = (operation: () => void | Promise<void>) => {
+  const run = (words: Parameters<typeof act>[1], operation: () => void | Promise<void>) => {
     setPending(true);
     setError(null);
-    void act(null, { label: "do this", done: "done" }, async () => operation())
+    void act(null, words, async () => operation())
       .catch((reason: unknown) => setError(failureWords(reason)))
       .finally(() => setPending(false));
   };
@@ -41,14 +44,17 @@ export function DeviceRemovedScreen({
       description={
         unconfirmed
           ? (detail ?? `Signed out here. Removal from ${name} is unconfirmed.`)
-          : "Agents can no longer use it. Your files stay on this computer."
+          : ((passwordsKept ? detail : undefined) ??
+            "Agents can no longer use it. Your files stay on this computer.")
       }
       footer={
         <>
           <button
             className="btn btn--ghost"
             disabled={pending}
-            onClick={() => (onChoose ? onChoose() : run(() => bridge.cancel()))}
+            onClick={() =>
+              onChoose ? onChoose() : run({ label: "do this", done: "done" }, () => bridge.cancel())
+            }
             type="button"
           >
             Not now
@@ -57,14 +63,13 @@ export function DeviceRemovedScreen({
             className="btn btn--primary"
             disabled={pending}
             onClick={() =>
-              run(async () => {
-                await act(
-                  null,
-                  { label: "sign in", done: "signed in", happened: "you were signed in" },
-                  () => resumeDeviceSignIn(bridge, deploymentId),
-                );
-                await onConnectAgain();
-              })
+              run(
+                { label: "connect again", done: "connected", happened: "this connected again" },
+                async () => {
+                  await resumeDeviceSignIn(bridge, deploymentId);
+                  await onConnectAgain();
+                },
+              )
             }
             type="button"
           >
@@ -129,7 +134,9 @@ export function DeviceSignInScreen({
   const signIn = () => {
     setPending(true);
     setError(null);
-    void resumeDeviceSignIn(bridge, deploymentId)
+    void act(null, { label: "sign in", done: "signed in", happened: "you were signed in" }, () =>
+      resumeDeviceSignIn(bridge, deploymentId),
+    )
       .catch((reason: unknown) => setError(failureWords(reason)))
       .finally(() => setPending(false));
   };
@@ -137,7 +144,7 @@ export function DeviceSignInScreen({
     <SetupFrame
       description={
         confirming
-          ? `Waiting for ${name} to confirm this computer is still a device.`
+          ? `Waiting for ${name} to confirm this computer is still a device. Leaving deletes Opensteer’s browser profiles here, and any passwords, cards and iPhone passcodes saved in it.`
           : "Sign in again to keep using this computer with Opensteer."
       }
       footer={

@@ -14,7 +14,7 @@ import {
   applyTaskApprovalReceipts,
 } from "./personal-state-schema.js";
 import { readTranscriptOverlays } from "./personal-overlay-store.js";
-import { RequestSchema, createId, type Request } from "@opensteer/core";
+import { RequestSchema, createId, createToolOutput, type Request } from "@opensteer/core";
 import { sql } from "kysely";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { expect, test } from "vitest";
@@ -365,6 +365,85 @@ test("commits provisional and final tool statements once while retaining one car
     expect(starts).toBe(1);
   } finally {
     releaseHooks();
+    await fixture.close();
+  }
+});
+
+test("an abandoned MCP wait leaves live activity immediately and a racing result refines only that call", async () => {
+  const fixture = await createPersonalStateFixture("mcp-wait");
+  const { database, run, attemptId } = fixture;
+  const key = {
+    runId: run.runId,
+    threadId: run.threadId,
+    attemptId,
+    bindingGeneration: run.bindingGeneration,
+    origin: "runner" as const,
+    nodeId: null,
+  };
+  const read = {
+    viewerId: run.userId,
+    scope: { kind: "thread" as const, threadId: run.threadId },
+    kind: "tools" as const,
+  };
+  const finish = (callId: string, cancelled: boolean) =>
+    commitPersonalMutation(database, (tx, mutation) =>
+      completePersonalToolCall(tx, mutation, {
+        ...key,
+        callId,
+        isError: cancelled,
+        ...(cancelled ? { outcome: "cancelled" as const } : {}),
+        output: createToolOutput(cancelled ? "Outcome unknown" : "A real reply"),
+      }),
+    );
+  try {
+    const calls = await commitPersonalMutation(database, async (tx, mutation) => {
+      const ids = new Map<string, string>();
+      for (let i = 0; i < 24; i++) {
+        const callId = "read-" + i;
+        const { call } = await startPersonalToolCall(tx, mutation, {
+          ...key,
+          callId,
+          tool: { namespace: "opensteer", name: "opensteer_task_read" },
+          arguments: { taskId: run.threadId },
+        });
+        ids.set("tool:" + call.id, callId);
+      }
+      return ids;
+    });
+    const first = await readTranscriptOverlays(database, read);
+    if (first.kind !== "overlay" || !first.next)
+      throw new Error("Expected a paged set of live tools");
+    const stopped = first.entries[0]!.id;
+    const callId = calls.get(stopped)!;
+    expect((await finish(callId, true)).call.status).toBe("interrupted");
+    expect((await finish(callId, true)).completed).toBe(false);
+    const live = new Set(first.entries.map((e) => e.id));
+    live.delete(stopped);
+    let cursor: string | null = first.next;
+    while (cursor) {
+      const page = await readTranscriptOverlays(database, { ...read, cursor });
+      if (page.kind !== "overlay") throw new Error("A tool finishing invalidated the live page");
+      for (const entry of page.entries) live.add(entry.id);
+      cursor = page.next;
+    }
+    expect(live.size).toBe(23);
+    expect(live.has(stopped)).toBe(false);
+    const result = await finish(callId, false);
+    expect(result).toMatchObject({
+      completed: true,
+      call: { status: "completed", id: stopped.slice(5) },
+    });
+    expect((await finish(callId, true)).completed).toBe(false);
+    expect((await finish(callId, false)).completed).toBe(false);
+    const rows = await database
+      .selectFrom("toolCalls")
+      .select(["id", "status"])
+      .where("runId", "=", run.runId)
+      .execute();
+    expect(rows.filter((r) => r.status !== "open")).toEqual([
+      { id: result.call.id, status: "completed" },
+    ]);
+  } finally {
     await fixture.close();
   }
 });

@@ -2,7 +2,12 @@ import { readTranscriptPage } from "./personal-sync-store.js";
 
 import { pauseAfterLock } from "./lock-race.test-support.js";
 import { lockCommandIdempotency } from "./store-primitives.js";
-import { HarnessIdSchema, ModelSelectionSchema, createId } from "@opensteer/core";
+import {
+  HarnessIdSchema,
+  ModelSelectionSchema,
+  createId,
+  type HarnessInstanceId,
+} from "@opensteer/core";
 import { type PendingAgentEvent, HarnessInstanceCatalogSchema } from "@opensteer/protocol";
 import { sql } from "kysely";
 import { expect } from "vitest";
@@ -992,6 +997,114 @@ describeStore("PostgreSQL store", (it) => {
     expect(started.providerSessionId).not.toBe(firstSessionId);
     const after = await store.getThreadForOwner(fixture.thread.id, fixture.userId);
     expect(after?.providerSessionId).toBe(started.providerSessionId);
+  });
+  it("starts a Run no computer has had on the account its task goes to, whatever it was claimed for", async ({
+    storeFixture,
+  }) => {
+    const { createRunFixture, enqueueHumanTrigger, store, database } = storeFixture;
+    const fixture = await createRunFixture("claimed-then-moved");
+    const { command, run } = await enqueueHumanTrigger({
+      content: [{ text: "Go on", type: "text" }],
+      idempotencyKey: "claimed-then-moved",
+      requestedBy: fixture.userId,
+      threadId: fixture.thread.id,
+    });
+    const other = await store.createHarnessInstance({
+      config: { model: "sonnet", modelProviderId: "anthropic" },
+      driverKind: HarnessIdSchema.parse("claude"),
+      environmentId: fixture.environmentId,
+      name: "Other Claude",
+      stateKind: "isolated",
+    });
+    const choose = (harnessInstanceId: HarnessInstanceId, key: string) =>
+      store.updateThreadExecutionSelection({
+        continuationIdentity:
+          harnessInstanceId === other.id
+            ? {
+                continuationKey: "runner:v1:XBFO4gDBdSg2fXioCLyTd-RGpc_Zcz838BvyfVUY5d0",
+                driverKind: HarnessIdSchema.parse("claude"),
+              }
+            : testContinuationIdentity,
+        harnessInstanceId,
+        idempotencyKey: key,
+        modelSelection: testModelSelection,
+        requestedBy: fixture.userId,
+        threadId: fixture.thread.id,
+      });
+    // Claimed, and only then found to need a sign-in: it goes back unsent.
+    const heldBack = async () => {
+      expect((await store.claimCommand(command.id, "claimed-then-moved"))?.command.id).toBe(
+        command.id,
+      );
+      const { inputs, run: claimed } = await store.loadRunDispatchContext(command.id);
+      await store.retryCommand(command.id, new Error("Sign in"), { provenNotStarted: true });
+      return { account: claimed.harnessInstanceId, said: inputs.map(({ content }) => content) };
+    };
+    const send = (text: string, policy: "queue" | "steer") =>
+      store.enqueueThreadInput({
+        content: [{ text, type: "text" }],
+        idempotencyKey: `claimed-then-moved-${text}`,
+        policy,
+        requestedBy: fixture.userId,
+        source: { kind: "human" },
+        threadId: fixture.thread.id,
+      });
+    const offeredFor = async () =>
+      (await store.listPendingCommands()).find(({ id }) => id === command.id)?.runHarnessInstanceId;
+    const said = [[{ text: "Go on", type: "text" }]];
+    const first = fixture.harnessInstance.id;
+    // One written into the turn before it was claimed goes with it, one written after is parked.
+    expect((await send("before", "steer")).command).not.toBeNull();
+    const both = [...said, [{ text: "before", type: "text" }]];
+    expect(await heldBack()).toEqual({ account: first, said: both });
+    expect((await send("after", "steer")).command).not.toBeNull();
+    await send("behind", "queue");
+    expect(await heldBack()).toEqual({ account: first, said: both });
+    expect(await offeredFor()).toBe(first);
+    await choose(other.id, "to-the-other");
+    expect(await offeredFor()).toBe(other.id);
+    expect(await heldBack()).toEqual({ account: other.id, said: both });
+    // Back again, and it is still one turn in one Run.
+    await choose(first, "and-back");
+    expect(await offeredFor()).toBe(first);
+    expect(await heldBack()).toEqual({ account: first, said: both });
+    expect(await heldBack()).toEqual({ account: first, said: both });
+    // What was parked for the first account's engine waits as an ordinary message, in its order.
+    const inputs = await database
+      .selectFrom("threadInputs")
+      .innerJoin("messages", "messages.id", "threadInputs.messageId")
+      .select(["messages.content", "policy", "state", "steerCommandId", "threadInputs.runId"])
+      .where("threadInputs.threadId", "=", fixture.thread.id)
+      .orderBy("queueRank")
+      .execute();
+    const taken = { state: "claimed", runId: run.id };
+    const waiting = { policy: "queue", state: "pending", steerCommandId: null, runId: null };
+    expect(inputs).toEqual([
+      expect.objectContaining({ ...taken, content: both[0] }),
+      expect.objectContaining({ ...taken, content: both[1] }),
+      { ...waiting, content: [{ text: "after", type: "text" }] },
+      { ...waiting, content: [{ text: "behind", type: "text" }] },
+    ]);
+    expect((await store.listPendingCommands()).map(({ id }) => id)).toEqual([command.id]);
+    expect(
+      await database
+        .selectFrom("commands")
+        .select("type")
+        .where("runId", "=", run.id)
+        .where("status", "=", "pending")
+        .where(sql<boolean>`payload->'batchedInExecute' is null`)
+        .execute(),
+    ).toEqual([{ type: "run.execute" }]);
+    // The task goes to the other while the Run is being started on the first, which it still needs.
+    const inUse = () =>
+      Promise.all(
+        [first, other.id].map((id) => store.hasActiveRunForHarness(fixture.environmentId, id)),
+      );
+    await store.claimCommand(command.id, "claimed-then-moved");
+    await choose(other.id, "while-it-starts");
+    expect(await inUse()).toEqual([true, false]);
+    await store.retryCommand(command.id, new Error("Sign in"), { provenNotStarted: true });
+    expect(await inUse()).toEqual([false, true]);
   });
   it("refuses idempotent Thread and execution-selection replays after the personal owner is disabled", async ({
     storeFixture,

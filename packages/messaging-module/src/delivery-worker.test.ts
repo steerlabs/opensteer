@@ -18,7 +18,7 @@ describe("ChannelDeliveryWorker", () => {
     worker.wake();
     expect(claimDelivery).not.toHaveBeenCalled();
 
-    worker.resume();
+    worker.resume({ hostWakes: false });
     await vi.waitFor(() => expect(claimDelivery).toHaveBeenCalledOnce());
     await worker.pause();
     worker.wake();
@@ -82,7 +82,7 @@ describe("ChannelDeliveryWorker", () => {
         active: false,
       });
       worker.start();
-      worker.resume();
+      worker.resume({ hostWakes: false });
       await vi.advanceTimersByTimeAsync(2_000);
       expect(claimDelivery).not.toHaveBeenCalled();
 
@@ -101,6 +101,84 @@ describe("ChannelDeliveryWorker", () => {
     }
   });
 
+  describe("when the Host says there is work", () => {
+    beforeEach(() => void vi.useFakeTimers());
+    afterEach(() => void vi.useRealTimers());
+
+    function wakeable(claimDelivery: ChannelHostClient["claimDelivery"]) {
+      const client = host({ claimDelivery });
+      const outbound = adapter();
+      const worker = new ChannelDeliveryWorker(client, registry(outbound));
+      worker.start();
+      worker.resume({ hostWakes: true });
+      return { client, outbound, worker };
+    }
+
+    it("asks as it connects, then once a minute instead of twice a second", async () => {
+      const claimDelivery = vi.fn(async () => null);
+      const { worker } = wakeable(claimDelivery);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(claimDelivery).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(claimDelivery).toHaveBeenCalledTimes(1 + 60);
+      await worker.close();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("sends what a wake announces at once, and what a lost one did within a minute", async () => {
+      const waiting: ClaimedChannelDelivery[] = [];
+      const { outbound, worker } = wakeable(async () => waiting.shift() ?? null);
+      await vi.advanceTimersByTimeAsync(0);
+      waiting.push(claimed());
+      worker.wake();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(outbound.outbound.send).toHaveBeenCalledOnce();
+      waiting.push(claimed());
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(outbound.outbound.send).toHaveBeenCalledTimes(2);
+      await worker.close();
+    });
+
+    it("asks again for a delivery committed while the Host answered that there was none", async () => {
+      const answer = Promise.withResolvers<null>();
+      const claimDelivery = vi
+        .fn<ChannelHostClient["claimDelivery"]>()
+        .mockReturnValueOnce(answer.promise)
+        .mockResolvedValueOnce(claimed())
+        .mockResolvedValue(null);
+      const { outbound, worker } = wakeable(claimDelivery);
+      worker.wake();
+      answer.resolve(null);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(outbound.outbound.send).toHaveBeenCalledOnce();
+      await worker.close();
+    });
+
+    it("asks again soon after a claim that failed, until the Host answers one", async () => {
+      const claimDelivery = vi
+        .fn<ChannelHostClient["claimDelivery"]>()
+        .mockRejectedValueOnce(new Error("The Host did not answer"))
+        .mockRejectedValueOnce(new Error("The Host did not answer"))
+        .mockResolvedValue(null);
+      const { worker } = wakeable(claimDelivery);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(claimDelivery).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(claimDelivery).toHaveBeenCalledTimes(3);
+      await worker.close();
+    });
+
+    it("sends everything one wake announces, in the order it is claimed", async () => {
+      const waiting = Array.from({ length: 250 }, () => claimed());
+      const order = waiting.map(({ delivery }) => delivery.id);
+      const { client, worker } = wakeable(async () => waiting.shift() ?? null);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.waitFor(() => expect(client.finishDelivery).toHaveBeenCalledTimes(250));
+      expect(vi.mocked(client.startDelivery).mock.calls.map(([id]) => id)).toEqual(order);
+      await worker.close();
+    });
+  });
+
   describe("when its last connection goes", () => {
     beforeEach(() => void vi.useFakeTimers());
     afterEach(() => void vi.useRealTimers());
@@ -112,7 +190,7 @@ describe("ChannelDeliveryWorker", () => {
       const client = host({ claimDelivery });
       const worker = new ChannelDeliveryWorker(client, registry(adapter({ send })));
       worker.start();
-      worker.resume();
+      worker.resume({ hostWakes: false });
       await vi.advanceTimersByTimeAsync(0);
       expect(send).toHaveBeenCalledOnce();
       // Another pass waits behind the running one; more deliveries are pending for both.
@@ -134,7 +212,7 @@ describe("ChannelDeliveryWorker", () => {
       const outbound = adapter();
       const worker = new ChannelDeliveryWorker(client, registry(outbound));
       worker.start();
-      worker.resume();
+      worker.resume({ hostWakes: false });
       await vi.advanceTimersByTimeAsync(0);
       expect(claimDelivery).toHaveBeenCalledOnce();
       worker.setActive(false);
@@ -158,7 +236,7 @@ describe("ChannelDeliveryWorker", () => {
 
 async function run(client: ChannelHostClient, installed: ChannelAdapter): Promise<void> {
   const worker = new ChannelDeliveryWorker(client, registry(installed));
-  worker.resume();
+  worker.resume({ hostWakes: false });
   worker.wake();
   await vi.waitFor(() => expect(client.finishDelivery).toHaveBeenCalled());
   await worker.close();

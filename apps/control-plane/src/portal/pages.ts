@@ -24,6 +24,7 @@ import {
 } from "@opensteer/core";
 import {
   cantOpenText,
+  runsOnName,
   cloudWords,
   companySignInHint,
   type CantOpenCase,
@@ -694,22 +695,24 @@ export function openingBody(input: {
 export function cantOpenBody(input: {
   readonly account: SignedInAccount;
   readonly accountHref: string;
-  /** The Cloud Computer page, when this service offers Cloud Computers. */
+  /** The Cloud Computer page, when this service has Cloud Computers. */
   readonly cloudHref: string | null;
+  /** Whether this person can buy one now. Nobody else is told of them. */
+  readonly cloudOffered: boolean;
   /** What it runs on, so the words fit it. */
   readonly kind: Opensteer["kind"];
-  /** The computer Opensteer runs on. */
-  readonly name: string;
+  /** The computer Opensteer runs on, when the Account knows it. */
+  readonly computer: string | null;
   readonly reason: CantOpenReason;
   /** What a stopped Cloud Computer's own page says of it. */
   readonly cloudReason?: string;
 }): string {
   const words = cantOpenText(input.reason, input.kind, {
     cloudReason: input.cloudReason,
-    name: { start: input.name, within: input.name },
+    name: runsOnName(input.kind, input.computer),
   });
   const more =
-    words.case === "asleep" && input.cloudHref
+    words.case === "asleep" && input.cloudHref && input.cloudOffered
       ? `<p class="tips__more">Want agents that are always on? <a href="${escapeHtml(input.cloudHref)}">See Cloud Computer</a></p>`
       : "";
   const move =
@@ -864,7 +867,7 @@ export function accountBody(input: {
       className: "btn btn--primary",
       label: "Open Opensteer",
     });
-    place = `<div class="row"><span class="row__icon">${icon(opensteerIcons[opensteer.kind])}</span><span class="row__text"><span class="row__detail">Your agents run on</span><span class="row__title">${escapeHtml(opensteer.entry.name)}<span class="row__status"><span class="dot dot--${status.tone}" aria-hidden="true"></span>${escapeHtml(status.label)}</span></span></span>${open ? `<span class="row__trailing">${open}</span>` : `<span class="row__trailing"><a class="btn" href="/">Why?</a></span>`}</div>`;
+    place = `<div class="row"><span class="row__icon">${icon(opensteerIcons[opensteer.kind])}</span><span class="row__text"><span class="row__detail">Your agents run on</span><span class="row__title">${escapeHtml(runsOnName(opensteer.kind, opensteer.computer).start)}<span class="row__status"><span class="dot dot--${status.tone}" aria-hidden="true"></span>${escapeHtml(status.label)}</span></span></span>${open ? `<span class="row__trailing">${open}</span>` : `<span class="row__trailing"><a class="btn" href="/">Why?</a></span>`}</div>`;
   }
   const cloud = input.cloud
     ? `<div class="row"><span class="row__icon">${icon("cloud")}</span><span class="row__text"><span class="row__detail">Plan</span><span class="row__title">${escapeHtml(input.cloud.plan)}${input.cloud.renews ? ` · ${escapeHtml(input.cloud.renews)}` : ""}</span><a class="row__detail" href="${escapeHtml(input.cloud.pageHref)}">Cloud Computer settings</a></span><span class="row__trailing"><a class="btn" href="${escapeHtml(input.cloud.billingHref)}">Manage billing</a></span></div>`

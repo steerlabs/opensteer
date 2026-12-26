@@ -26,6 +26,8 @@ export interface HomeRead {
     "agent"
   >)[];
   readonly runningTasks: readonly string[];
+  /** Whether this Mac's own Home is on its way to another computer. */
+  readonly moving: boolean;
 }
 
 export function readHomeMachines(host: HomeHost) {
@@ -68,14 +70,17 @@ export async function readHome(
     machine: runnerId ? (machines.machines.find((row) => isThisMac(row, runnerId)) ?? null) : null,
     tasks,
     runningTasks: tasks.map((task) => task.title.trim() || "Untitled task"),
+    moving: Boolean(shell?.mainComputer?.change),
   };
 }
 
+/** This Mac's own row. It also drives the screen of an iPhone, which is a device of its own. */
 export function isThisMac(machine: MachineSummary, runnerId: string): boolean {
   return (
     machine.id === runnerId ||
     machine.selfRunnerId === runnerId ||
-    machine.drivers?.some((driver) => driver.runnerId === runnerId) === true
+    machine.drivers?.some((driver) => driver.role === "self" && driver.runnerId === runnerId) ===
+      true
   );
 }
 
@@ -115,6 +120,8 @@ export interface DesktopActivityOptions {
     readonly runs?: number;
     /** True while this Mac is carrying Cloud Browser traffic as an exit. */
     readonly browserExitCarrying?: boolean;
+    /** Opensteer is on its way to this Mac, and doesn't wait for an update here. */
+    readonly movingHere?: boolean;
   };
 }
 
@@ -159,6 +166,7 @@ export class DesktopActivity {
     ];
     const machines = new Map<string, MenuBarMachine>();
     const runningTasks: string[] = [];
+    let moving = false;
     const reads = await Promise.allSettled(
       targets.map((target) => readHome(this.#options.host(target.deploymentId), target)),
     );
@@ -172,6 +180,7 @@ export class DesktopActivity {
       if (!target.runnerId || !read.value.machine) known = false;
       machines.set(target.deploymentId, { machine: read.value.machine });
       runningTasks.push(...read.value.runningTasks);
+      moving ||= read.value.moving;
     }
     let local: ReturnType<DesktopActivityOptions["local"]>;
     try {
@@ -188,6 +197,9 @@ export class DesktopActivity {
           : `Devices on this Mac are running ${local.runs} tasks`,
       );
     if (local.browserExitCarrying) lines.push("This Mac is carrying Cloud Browser traffic");
+    // A new version in the middle could be one the other computer cannot take over.
+    if (moving) lines.push("Opensteer is moving to another computer");
+    if (local.movingHere) lines.push("Opensteer is moving to this Mac");
     return {
       known,
       hostsHome: hosted !== null,

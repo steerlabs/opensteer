@@ -30,7 +30,10 @@ describe("Runner Agent Skills", () => {
     const names = ["opensteer:automations", "opensteer:browser", "opensteer:home-setup"];
     expect(skillNames(bundle, names)).toEqual(names);
     expect(skillNames(bundle, [])).toEqual([]);
-    expect(() => planAgentSkills(bundle, ["opensteer:missing"])).toThrow();
+    // A newer Home's skill, which this Runner doesn't have, costs the Run nothing else.
+    expect(skillNames(bundle, ["opensteer:browser", "opensteer:not-here-yet"])).toEqual([
+      "opensteer:browser",
+    ]);
     const plan = planAgentSkills(bundle, names);
     const catalog = await renderHarnessSkillCatalog({ skills: plan });
     for (const skill of plan) {
@@ -133,7 +136,7 @@ describe("Runner Agent Skills", () => {
       expect(skill).toContain(term);
   });
 
-  it("teaches automations to queue reminders for a task to deliver", async () => {
+  it("teaches a reminder to tell the person itself", async () => {
     const bundle = await loadAgentSkillBundle(bundleDirectory);
     const automations = await readFile(
       join(bundle.paths["opensteer:automations"], "references", "reminders.md"),
@@ -141,10 +144,9 @@ describe("Runner Agent Skills", () => {
     );
 
     expect(automations).toContain("# Reminders and updates for the person");
-    // A reminder wakes its automation's actual task, whose reply is the notification.
-    expect(automations).toContain(
-      `opensteer tool opensteer_task_send '{"delivery":"queue","message":"Reminder:`,
-    );
+    // No model runs, so a Stop, a busy task or a usage limit cannot hold a reminder up, and a chat
+    // shows it: there, the reply of a turn nobody wrote in reaches nobody.
+    expect(automations).toContain(`opensteer tool send_to_person <<'JSON'\n{"message":"Reminder:`);
     expect(automations).not.toContain("toolContractVersion");
     expect(automations).not.toContain("opensteer.callTool");
   });
@@ -218,8 +220,15 @@ describe("Runner Agent Skills", () => {
     );
     expect(skill).toContain("When the note lists no computers, it says why in one sentence.");
     expect(skill).not.toContain("Codex may offer to escalate");
-    // scp -O runs a remote command, so it is bounded by commands, not shares.
-    expect(skill).toContain("`scp -O` is the exception");
+    // "All files and commands": a copy reaches what a command does, short of what the Windows
+    // helper never opens. "Specific folders": the folders bound every copy, and what runs a
+    // remote command, scp -O among it, is refused with the commands.
+    expect(skill).toContain(
+      "Where commands are allowed, `sftp` and `scp` reach every file that account can, except, on Windows, links and network drives that hold no saved folder",
+    );
+    expect(skill).toContain(
+      "Where commands are off, `sftp` and plain `scp` work only inside the shared folders, and `scp -O`, `rsync` and `git` are refused",
+    );
     expect(skill).toContain("`~user` paths are refused");
   });
 
@@ -294,18 +303,3 @@ describe("Runner Agent Skills", () => {
 function skillNames(...input: Parameters<typeof planAgentSkills>): readonly string[] | undefined {
   return planAgentSkills(...input).map(({ fullName }) => fullName);
 }
-
-it("ships role-based memory controls without an agent setup recipe", async () => {
-  const memory = await readFile(join(bundleDirectory, "skills/memory/SKILL.md"), "utf8");
-  const controls = await readFile(
-    join(bundleDirectory, "skills/memory/references/controls.md"),
-    "utf8",
-  );
-  expect(memory).toContain("references/controls.md");
-  expect(memory).not.toContain("references/setup.md");
-  for (const field of ["systemRole", "memory-light", "memory-nightly", "taskId"])
-    expect(controls).toContain(`\`${field}\``);
-  await expect(
-    readFile(join(bundleDirectory, "skills/memory/references/setup.md"), "utf8"),
-  ).rejects.toMatchObject({ code: "ENOENT" });
-});

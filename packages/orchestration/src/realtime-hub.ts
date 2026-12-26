@@ -1,4 +1,4 @@
-import type { AuthSessionId, ThreadId, UserId } from "@opensteer/core";
+import type { AuthSessionId, RunId, ThreadId, UserId } from "@opensteer/core";
 import type {
   HostToClientMessage,
   Screen,
@@ -50,6 +50,12 @@ export interface OpenScreen extends Partial<Omit<Screen, "focused">> {
   /** The person is in a call with Opensteer there. */
   readonly call: boolean;
 }
+
+/**
+ * Tells of the end of one Run's rights, where `authority` tells of any. Whoever waits for one Run
+ * hears its own alone: with hundreds at work, another ends all the time.
+ */
+export const runAuthorityScope = (runId: RunId): string => `authority:${runId}`;
 
 export class RealtimeHub {
   readonly #connections = new Set<Connection>();

@@ -549,7 +549,7 @@ async function setup(
     const { view } = answer.viewer;
     return (
       <ComputerOwnerView
-        active={active}
+        presence={{ interactive: active, shown: active }}
         hostClient={client}
         appKey="com.apple.notes"
         machineId={machineId}
@@ -563,7 +563,7 @@ async function setup(
       />
     );
   }
-  const render = async (active = true) =>
+  const render = async (active = true, underSheet = false) =>
     act(async () =>
       root!.render(
         screen === "live" ? (
@@ -607,7 +607,7 @@ async function setup(
             verticalBar={state.metrics !== null}
           >
             <ComputerOwnerView
-              active={active}
+              presence={{ interactive: active && !underSheet, shown: active }}
               hostClient={client}
               viewId="owner-view"
               generation={1}
@@ -1357,6 +1357,33 @@ it("holds every delta after a frame it had no room for until a key arrives", asy
   await act(async () => send(8, true));
   expect(state.decoded.at(-1)?.bytes).toEqual([8]);
 });
+
+it.each(["phone", "window"] as const)(
+  "keeps a person's own view of a %s streaming under a sheet, and takes no input there",
+  async (kind) => {
+    const { connect, render, setDisplay } = await setup(
+      kind === "phone",
+      "ios",
+      true,
+      true,
+      "owner",
+    );
+    await act(async () => setDisplay({ input: "available" }));
+    const connections = connect.mock.calls.length;
+    const epoch = state.epoch;
+    const resets = () => socket.sent.filter((message) => message.type === "display.input-reset");
+    const before = resets().length;
+    expect(state.touch?.pointerEvents).toBe("auto");
+    await render(true, true);
+    expect(socket.readyState).toBe(1);
+    expect(state.epoch).toBe(epoch);
+    expect(state.touch?.pointerEvents).toBe("none");
+    expect(resets().length).toBeGreaterThan(before);
+    await render();
+    expect(connect).toHaveBeenCalledTimes(connections);
+    expect(state.touch?.pointerEvents).toBe("auto");
+  },
+);
 
 it("keeps native submissions bounded with a larger viewer window and fences pending work on hide", async () => {
   const { render } = await setup();

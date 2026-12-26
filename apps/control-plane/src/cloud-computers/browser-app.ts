@@ -15,6 +15,7 @@ import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import { deletePendingNativeAuthorizations } from "../database/store.js";
 import { ControlPlaneError } from "../server/errors.js";
 import {
+  eraseBrowserInput,
   makeBrowserInput,
   nameBrowserInput,
   type CloudBrowsers,
@@ -222,7 +223,7 @@ const nothing = z.strictObject({});
 const browserId = z.string().min(1).max(255);
 const oneOf = z.strictObject({ browserId: browserId.optional() });
 
-/** What such an app asks: which browsers there are, to make and to name one, whether one can be
+/** What such an app asks: which browsers there are, to make, name and erase one, whether one can be
  * opened, how it goes out, to open it, to sign out. Without an ID it means the main one. */
 export function registerBrowserAppRoutes(
   app: FastifyInstance,
@@ -287,23 +288,35 @@ export function registerBrowserAppRoutes(
         : undefined;
 
   type Computer = NonNullable<Awaited<ReturnType<CloudBrowsers["ofAccount"]>>>;
-  const shown = ({ erased, ...browser }: ListedBrowser, usable: boolean) => ({
-    ...browser,
+  const shown = ({ browserId, main, name, colour, erased }: ListedBrowser, usable: boolean) => ({
+    browserId,
+    main,
+    ...(name === undefined ? {} : { name }),
+    colour,
     state: erased ? "erased" : usable ? "ready" : "unavailable",
   });
+  /** One browser, as the list says it. */
+  const answered = async (deploymentId: string, browserId: string, usable: boolean) => {
+    const browser = (await browsers.list(deploymentId)).find((one) => one.browserId === browserId);
+    return browser ? { browser: shown(browser, usable) } : ({ closed: true } as const);
+  };
   /** Changes a list: refused as opening is, and answered as the list says it. */
   const change = async (
     computer: Computer | undefined,
     reply: FastifyReply,
     act: (
       deploymentId: string,
-    ) => Promise<{ browser: ListedBrowser } | { closed: true } | { noRoom: true; limit: number }>,
+    ) => Promise<
+      { browser: { browserId: string } } | { closed: true } | { noRoom: true; limit: number }
+    >,
   ) => {
     if (!computer) return reply.callNotFound();
     const refused = refusal(computer);
     if (refused) return refused;
     const answer = await act(computer.deploymentId!);
-    return "browser" in answer ? { browser: shown(answer.browser, true) } : answer;
+    return "browser" in answer
+      ? answered(computer.deploymentId!, answer.browser.browserId, true)
+      : answer;
   };
   route("GET", "browsers", nothing, async ({ accountId }, reply) => {
     const computer = await browsers.ofAccount(accountId);
@@ -313,7 +326,12 @@ export function registerBrowserAppRoutes(
       browsers.list(computer.deploymentId),
       browsers.room(computer.deploymentId),
     ]);
-    return { browsers: list.map((browser) => shown(browser, computer.usable)), ...room };
+    // An app shows the way to erase one only where it is: an earlier Account has none.
+    return {
+      browsers: list.map((browser) => shown(browser, computer.usable)),
+      canErase: true,
+      ...room,
+    };
   });
   route("POST", "browsers", makeBrowserInput, async ({ accountId }, reply, input) =>
     change(await browsers.ofAccount(accountId), reply, (id) => browsers.make(id, input)),
@@ -323,6 +341,18 @@ export function registerBrowserAppRoutes(
       browsers.rename(id, input),
     ),
   );
+  // Never the main one. Asked of the computer and not of the browser, so that a second time is
+  // answered as the first; and also while nothing can be opened, for what is in it stays theirs.
+  route("POST", "browsers/erase", eraseBrowserInput, async ({ accountId }, reply, input) => {
+    const computer = await browsers.ofAccount(accountId);
+    if (!computer) return reply.callNotFound();
+    const { current, deploymentId } = computer;
+    if (!current || !deploymentId) return { closed: true };
+    const answer = await browsers.erase(deploymentId, input.browserId);
+    if ("closed" in answer) return answer;
+    // It is erased for good from here on, whether or not its disk is empty yet.
+    return answered(deploymentId, input.browserId, computer.usable);
+  });
   route("GET", "status", oneOf, async ({ accountId }, reply, { browserId }) => {
     const computer = await browsers.ofAccount(accountId, browserId);
     if (!computer) return reply.callNotFound();

@@ -246,7 +246,10 @@ export class MockTabCatalog {
   syncLocal(input: TabSyncLocalInput, source: HostSnapshot): TabLocalSyncResult {
     const closeTabIds: TabId[] = [];
     const synced = new Map<TabId, Tab>();
-    const closedSet = new Set(input.closedTabIds ?? []);
+    const closedSet = new Set([
+      ...(input.closedTabIds ?? []),
+      ...(input.closedTabs ?? []).map(({ tabId }) => tabId),
+    ]);
     if (closedSet.size) this.close([...closedSet]);
     const now = new Date().toISOString();
     const machine =

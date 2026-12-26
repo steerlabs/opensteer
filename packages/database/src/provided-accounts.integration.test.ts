@@ -9,11 +9,10 @@ import {
 import { HarnessInstanceCatalogSchema, type HarnessInstanceCatalog } from "@opensteer/protocol";
 import { expect, vi } from "vitest";
 import { ofNoCompany, putCompanyInForce } from "./company.test-support.js";
-import { readHarnessCatalogModelPage } from "./harness-store.js";
+import { hasWorkUnderWay, readHarnessCatalogModelPage } from "./harness-store.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { readPersonalSettings } from "./personal-settings-store.js";
 import {
-  hasWorkUnderWay,
   listProvidedAccounts,
   removeProvidedAccount,
   setProvidedState,
@@ -94,7 +93,10 @@ describeStore("The AI accounts of a company", (it) => {
         transformQuery: ({ node }) => (count++, node),
         transformResult: async ({ result }) => result,
       });
-      const page = await readHarnessCatalogModelPage(counting, userId, { limit: 50 });
+      const page = await readHarnessCatalogModelPage(counting, userId, {
+        accounts: 100,
+        limit: 50,
+      });
       return { count, page };
     };
     putCompanyInForce(database, rules, { secrets });
@@ -156,7 +158,10 @@ describeStore("The AI accounts of a company", (it) => {
     const reads = async (id: HarnessInstanceId) => {
       const one = await store.getHarnessCatalog(environmentId, id);
       const list = await store.listHarnessCatalogs([environmentId]);
-      const page = await readHarnessCatalogModelPage(database, userId, { limit: 50 });
+      const page = await readHarnessCatalogModelPage(database, userId, {
+        accounts: 100,
+        limit: 50,
+      });
       const answers = [
         runs(one?.models),
         runs(list.find((row) => row.harnessInstanceId === id)?.catalog.models),
@@ -175,6 +180,7 @@ describeStore("The AI accounts of a company", (it) => {
     // A page that starts in the middle of the catalog knows the same start.
     const [first] = await readHarnessCatalogModelPage(database, userId, {
       after: [environmentId, given.id, 2],
+      accounts: 100,
       limit: 1,
     });
     expect(first?.catalog.models).toMatchObject([{ modelId: "acme-large", isDefault: true }]);
@@ -381,6 +387,32 @@ describeStore("The AI accounts of a company", (it) => {
     expect(await keys()).toEqual([[true, "d1"]]);
     await setProvidedState(database, given.id, { providedDigest: null });
     expect(await keys()).toEqual([]);
+  });
+
+  it("is never waited for as an account the person signs in to is", async ({ storeFixture }) => {
+    const { given, harnessInstance, threadId, userId } = await twoAccounts(
+      storeFixture,
+      "nobody-signs-in",
+    );
+    const { database, enqueueHumanTrigger, store } = storeFixture;
+    const { command } = await enqueueHumanTrigger({
+      content: [{ type: "text", text: "Go on" }],
+      idempotencyKey: "nobody-signs-in",
+      requestedBy: userId,
+      threadId,
+    });
+    const cannotWait = async (harnessInstanceId: HarnessInstanceId) => {
+      await database
+        .updateTable("threads")
+        .set({ harnessInstanceId })
+        .where("id", "=", threadId)
+        .execute();
+      const listed = await store.listPendingCommands();
+      return listed.find(({ id }) => id === command.id)?.runCannotWait;
+    };
+    putCompanyInForce(database, rules, { secrets });
+    expect(await cannotWait(given.id)).toBe(true);
+    expect(await cannotWait(harnessInstance.id)).toBe(false);
   });
 
   it("ends its work as failed, with the reason to read", async ({ storeFixture }) => {

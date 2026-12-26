@@ -211,6 +211,27 @@ describeStore("A Home, its company, and what may go wrong", (it) => {
     }
   });
 
+  it("goes on with what waited when its last answer ran out while the computer slept", async ({
+    storeFixture,
+  }) => {
+    const { company, home, held, close } = await scene(storeFixture, "company-asleep");
+    try {
+      await home.join(company);
+      const before = home.told.workMayStart;
+      home.clock.pass(25 * hour);
+      // Awake: whoever looks before the first check-in finds that new work waits, and looks no more.
+      expect(await held()).not.toBeNull();
+      await home.command("company.check");
+      await home.settled();
+      expect(await held()).toBeNull();
+      expect(home.told.workMayStart).toBe(before + 1);
+      await home.wait(minute);
+      expect(home.told.workMayStart).toBe(before + 1);
+    } finally {
+      await close();
+    }
+  });
+
   it("follows the company's own time limit, and none when it sets none", async ({
     storeFixture,
   }) => {
@@ -483,7 +504,7 @@ describeStore("A Home, its company, and what may go wrong", (it) => {
       expect(home.joining()).toMatchObject({ state: "failed" });
       // Leaving is for a company alone. The person puts it away with the command that is for it.
       await expect(home.command("company.leave")).rejects.toMatchObject({ code: "conflict" });
-      await home.command("company.cancel");
+      await home.command("company.cancel", { onlyFailed: true });
       expect(home.joining()).toBeNull();
 
       // It ends well: there is a company, and since when.
@@ -570,6 +591,9 @@ describeStore("A Home, its company, and what may go wrong", (it) => {
       const again = await home.launch(company.url);
       expect(home.joining()).toMatchObject({ state: "waiting" });
       const late = await company.visit(again.authorizationUrl, ann);
+      // An old screen puts away the failed one it showed: this one goes on.
+      await home.command("company.cancel", { onlyFailed: true });
+      expect(home.joining()).toMatchObject({ state: "waiting" });
       await home.command("company.cancel");
       expect(await home.back(again, late)).toMatchObject(over);
       expect(home.joining()).toBeNull();

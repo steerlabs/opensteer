@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BoundedCache } from "@opensteer/shared/boundedCache";
 import { windowPlan, type WindowItem } from "./workspace/windowed-rows.js";
 
@@ -103,14 +103,14 @@ export function useVirtualTranscript({
   // The width rows are laid out at is known once one is drawn; until then, the last list's.
   const [view, setView] = useState(() => ({ gap: 4, version: 0, width: lastWidth }));
 
+  // A measurement can change the scroll geometry without changing the mounted rows.
+  // Invalidate the memo on the next parent render even when no render is needed now.
+  const measured = useRef(0);
+  const revision = measured.current;
   const sizes = useMemo(
     () =>
-      keys.map((key, index) => {
-        const height = rowHeights.peek(view.width, key) ?? estimate(index);
-        return height + view.gap;
-      }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [estimate, keys, view.gap, view.version, view.width],
+      keys.map((key, index) => (rowHeights.peek(view.width, key) ?? estimate(index)) + view.gap),
+    [estimate, keys, view.gap, view.version, view.width, revision],
   );
 
   // While following the tail (or before the first real scroll measurement on initial tail open),
@@ -132,28 +132,32 @@ export function useVirtualTranscript({
 
   const tailRows = tail?.rows ?? 0;
   const tailPx = tail?.px ?? 0;
-  const pinnedIndices = useMemo(() => {
-    if (!enabled) return [] as number[];
-    const out = new Set<number>();
-    let height = 0;
-    for (
-      let index = keys.length - 1;
-      index >= Math.max(0, keys.length - tailRows) && height < tailPx;
-      index--
-    ) {
-      out.add(index);
-      height += sizes[index]! - view.gap;
-    }
-    if (pinnedKeys.length > 0) {
-      const byKey = new Map<string, number>();
-      for (let index = 0; index < keys.length; index++) byKey.set(keys[index]!, index);
-      for (const key of pinnedKeys) {
-        const index = byKey.get(key);
-        if (index !== undefined) out.add(index);
+  const pins = useCallback(
+    (sizes: readonly number[]) => {
+      if (!enabled) return [] as number[];
+      const out = new Set<number>();
+      let height = 0;
+      for (
+        let index = keys.length - 1;
+        index >= Math.max(0, keys.length - tailRows) && height < tailPx;
+        index--
+      ) {
+        out.add(index);
+        height += sizes[index]! - view.gap;
       }
-    }
-    return [...out];
-  }, [enabled, keys, pinnedKeys, sizes, tailPx, tailRows, view.gap]);
+      if (pinnedKeys.length > 0) {
+        const byKey = new Map<string, number>();
+        for (let index = 0; index < keys.length; index++) byKey.set(keys[index]!, index);
+        for (const key of pinnedKeys) {
+          const index = byKey.get(key);
+          if (index !== undefined) out.add(index);
+        }
+      }
+      return [...out];
+    },
+    [enabled, keys, pinnedKeys, tailPx, tailRows, view.gap],
+  );
+  const pinnedIndices = useMemo(() => pins(sizes), [pins, sizes]);
 
   const items: readonly WindowItem[] = useMemo(() => {
     if (!enabled) return keys.map((_, index) => ({ index }));
@@ -173,6 +177,8 @@ export function useVirtualTranscript({
     gap: view.gap,
     items,
     pinnedIndices,
+    pins,
+    keys,
     scroller,
     sizes,
     width: view.width,
@@ -183,6 +189,8 @@ export function useVirtualTranscript({
     gap: view.gap,
     items,
     pinnedIndices,
+    pins,
+    keys,
     scroller,
     sizes,
     width: view.width,
@@ -244,7 +252,7 @@ export function useVirtualTranscript({
   });
 
   /** Measures mounted rows, compensates any height drift above the viewport, and schedules updates. */
-  const commitMeasurements = useRef(() => {
+  const commitMeasurements = useRef((entries?: readonly ResizeObserverEntry[]) => {
     const {
       enabled: isEnabled,
       followTail: isFollowingTail,
@@ -293,7 +301,14 @@ export function useVirtualTranscript({
       }
     }
 
+    const { keys, sizes, items, pins } = latest.current;
     let changed = false;
+    // At the tail no visual anchor needs capturing. ResizeObserver already tells
+    // us which rows wrapped, so leave the other rows alone.
+    const resized =
+      isFollowingTail && !tailBroken.current && entries?.length
+        ? new Set(entries.map((entry) => entry.target))
+        : null;
     let measuredWidth: number | null = null;
     const captureNextAnchor =
       scrollerEl !== null && !(isFollowingTail && !tailBroken.current) && scrollerEl.scrollTop > 0;
@@ -301,7 +316,7 @@ export function useVirtualTranscript({
     const scrollerTop = captureNextAnchor ? scrollerEl.scrollTop : 0;
     let bestAnchor: { key: string; offset: number } | null = null;
     for (const [key, element] of elements.current) {
-      if (!element.isConnected) continue;
+      if (!element.isConnected || (resized && !resized.has(element))) continue;
       const box = element.getBoundingClientRect();
       if (box.height > 0) {
         // Every row fills the list's width, so any drawn row says what width the list lays out at.
@@ -334,6 +349,42 @@ export function useVirtualTranscript({
       anchorRef.current = bestAnchor ? { ...bestAnchor, scrollTop: scrollerTop } : null;
     }
 
+    if (changed && !widthChanged && Math.abs(nextGap - gap) <= 0.5 && initialized.current) {
+      const nextSizes = sizes.slice();
+      for (const item of items) {
+        if ("spacer" in item) continue;
+        const height = rowHeights.peek(width, keys[item.index]!);
+        if (height !== undefined) nextSizes[item.index] = height + gap;
+      }
+      const height = scroll.current.height || window.innerHeight;
+      const top =
+        isFollowingTail && !tailBroken.current
+          ? Math.max(0, nextSizes.reduce((sum, size) => sum + size, 0) - height)
+          : scroll.current.top;
+      const pinned = pins(nextSizes);
+      const next = windowPlan({
+        sizes: nextSizes,
+        gap,
+        top,
+        height,
+        overscan: transcriptOverscanPx,
+        pinned,
+      });
+      if (
+        next.length === items.length &&
+        next.every((item, index) => {
+          const drawn = items[index]!;
+          return "index" in item
+            ? "index" in drawn && drawn.index === item.index
+            : "spacer" in drawn && drawn.spacer === item.spacer;
+        })
+      ) {
+        measured.current++;
+        latest.current.sizes = nextSizes;
+        latest.current.pinnedIndices = pinned;
+        return;
+      }
+    }
     if (changed || widthChanged || Math.abs(nextGap - gap) > 0.5) {
       setView((current) => ({
         gap: nextGap,
@@ -380,8 +431,8 @@ export function useVirtualTranscript({
   // Shared ResizeObserver catches async Markdown/image/collapsible height changes.
   useEffect(() => {
     if (!enabled || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
-      commitMeasurements.current();
+    const observer = new ResizeObserver((entries) => {
+      commitMeasurements.current(entries);
     });
     resizeObserver.current = observer;
     for (const element of elements.current.values()) observer.observe(element);

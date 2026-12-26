@@ -1,5 +1,5 @@
-import { constants } from "node:fs";
-import { cp, lstat, mkdir, readdir, readFile, rename, rm, rmdir, stat } from "node:fs/promises";
+import { copyStoppedDirectory } from "./copy-stopped-directory.js";
+import { lstat, mkdir, readdir, readFile, rename, rm, rmdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { agentHomePlace } from "@opensteer/deployment-archive";
 import {
@@ -149,7 +149,6 @@ export class PersonalHomeShelf {
     const root = this.#root(home.deploymentId);
     const label = `.moved-${home.hostInstanceId}`;
     const copying = `${root}.copying-${hostInstanceId}`;
-    await rm(copying, { force: true, recursive: true });
     // The copy is another Host instance, which its first program writes down. What the Account gave
     // the instance before, to be reached from outside or linked, is that one's alone: it was
     // withdrawn when Opensteer moved away, and this one asks for its own.
@@ -162,18 +161,7 @@ export class PersonalHomeShelf {
         paths.runtimeDirectory,
       ].map((file) => path.join(`${root}${label}`, path.relative(root, file))),
     );
-    await cp(`${root}${label}`, copying, {
-      filter: async (source) => {
-        if (stays.has(source)) return false;
-        const entry = await lstat(source);
-        return !entry.isSocket() && !entry.isFIFO();
-      },
-      mode: constants.COPYFILE_FICLONE,
-      preserveTimestamps: true,
-      recursive: true,
-      verbatimSymlinks: true,
-    });
-    await rename(copying, root);
+    await copyStoppedDirectory(`${root}${label}`, root, copying, stays);
     const record = JSON.parse(await readFile(`${this.manifestPath}${label}`, "utf8")) as object;
     await replacePrivateFileAtomically(
       this.manifestPath,

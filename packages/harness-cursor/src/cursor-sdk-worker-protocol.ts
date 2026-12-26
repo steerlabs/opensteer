@@ -171,11 +171,6 @@ export type CursorWorkerMessage =
       readonly update: InteractionUpdate;
     }
   | {
-      readonly phase: string;
-      readonly sendId: string;
-      readonly type: "startupPhase";
-    }
-  | {
       readonly event: CursorBackgroundShellEvent;
       readonly sessionId: string;
       readonly type: "backgroundShell";

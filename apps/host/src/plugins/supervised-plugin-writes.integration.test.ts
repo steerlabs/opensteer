@@ -30,7 +30,7 @@ import {
 } from "../runtime/private-machine-host.test-support.js";
 import { testRpcData } from "../server/test-host-api-request.js";
 import { writeStamp } from "../ui/ui-builds.test-support.js";
-import { publishSandbox } from "./plugin-publish.test-support.js";
+import { publishSandbox, runScheduleNow } from "./plugin-publish.test-support.js";
 import {
   createInProcessHomeFilesTransport,
   testNativeFsHelperBinary,
@@ -937,10 +937,7 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
       admittedGrantRevision: null,
       modeCeiling: "full-access",
     });
-    const due = await sql`update plugin_engine.plugin_engine_schedules
-      set next_at = (now() at time zone 'UTC') - interval '1 second'
-      where app = ${pluginId} and name = 'personal'`.execute(database);
-    expect(due.numAffectedRows).toBe(1n);
+    await runScheduleNow(host.runtime.plugins, pluginId, "personal");
     await vi.waitFor(
       async () => {
         const attempts = await database
@@ -1046,9 +1043,7 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
       modeCeiling: "approval-required",
       admittedGrantRevision: expect.any(Number),
     });
-    await sql`update plugin_engine.plugin_engine_schedules
-      set next_at = (now() at time zone 'UTC') - interval '1 second'
-      where app = ${pluginId} and name = 'supervised'`.execute(database);
+    await runScheduleNow(host.runtime.plugins, pluginId, "supervised");
     const firing = () =>
       database
         .selectFrom("pluginExecutions")
@@ -1113,9 +1108,7 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
       },
     });
     expect(configured.structuredContent).toMatchObject({ status: "done" });
-    await sql`update plugin_engine.plugin_engine_schedules
-      set next_at = (now() at time zone 'UTC') - interval '1 second'
-      where app = ${pluginId} and name = 'disconnect'`.execute(database);
+    await runScheduleNow(host.runtime.plugins, pluginId, "disconnect");
     const firing = () =>
       database
         .selectFrom("pluginExecutions")
@@ -1258,10 +1251,7 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
           owner,
         ),
       ).toMatchObject({ outcome: { status: "done" } });
-      const due = await sql`update plugin_engine.plugin_engine_schedules
-      set next_at = (now() at time zone 'UTC') - interval '1 second'
-      where app = ${pluginId} and name = ${schedule}`.execute(database);
-      expect(due.numAffectedRows).toBe(1n);
+      await runScheduleNow(host.runtime.plugins, pluginId, schedule);
       const firing = () =>
         database
           .selectFrom("pluginExecutions")

@@ -218,7 +218,7 @@ it("says that the computer of a task wakes only while it sleeps", () => {
   const can = { executeTasks: true, wakeWorkspace: true };
   expect(named({ can })).toBe("Waking Ubuntu.");
   expect(named({ can, startsAnew: true })).toBe(
-    "There was no room to wake Ubuntu, so it starts anew. Your files are there, programs that were open are not.",
+    "Ubuntu starts anew this time. Your files are there, programs that were open are not.",
   );
   expect(named({ can, connected: true })).toBeNull();
   expect(named({ can: { executeTasks: true } })).toBeNull();
@@ -382,4 +382,22 @@ it("distinguishes an older hosting Device when opening, saving, or downloading a
   await expect(controller.download(null, opened.resource)).resolves.toEqual({
     status: "update-required",
   });
+});
+
+it("shows only this task's earlier text while reopening, and forgets a missing file", async () => {
+  const { controller, openFile } = setup();
+  const task = createId("thread");
+  await controller.open(task, source);
+  const reply = Promise.withResolvers<TranscriptFileOpen>();
+  openFile.mockReturnValueOnce(reply.promise);
+  const reopened = controller.open(task, source);
+  expect(controller.cachedText(task, source)).toBe("Report");
+  expect(controller.cachedText(null, source)).toBeUndefined();
+  expect(controller.cachedText(createId("thread"), source)).toBeUndefined();
+  reply.resolve({ status: "unavailable" });
+  await reopened;
+  expect(controller.cachedText(task, source)).toBeUndefined();
+  await controller.open(task, source);
+  controller.reset();
+  expect(controller.cachedText(task, source)).toBeUndefined();
 });

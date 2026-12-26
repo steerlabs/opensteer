@@ -686,45 +686,7 @@ internal class NativeMediaLinkClient(
     val client = httpClient ?: return
     if (endpointUrl.isEmpty()) return
     rotatingAuthHeader = nextHeader
-    rotatingSocket = client.newWebSocket(
-      buildRequest(nextHeader),
-      object : WebSocketListener() {
-        override fun onOpen(webSocket: WebSocket, response: Response) {
-          scheduler.post(Runnable { promoteRotatingSocketLocked(webSocket) })
-        }
-
-        override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-          val raw = bytes.toByteArray()
-          scheduler.post(Runnable {
-            if (socket !== webSocket) return@Runnable
-            handleRecordLocked(raw)
-          })
-        }
-
-        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-          scheduler.post(Runnable {
-            if (rotatingSocket === webSocket) {
-              handleRotatingCloseLocked(webSocket, code, authRejected = code == 1008)
-            } else {
-              handleCloseLocked(webSocket, code, authRejected = code == 1008)
-            }
-          })
-        }
-
-        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-          val httpCode = response?.code
-          val authRejected = httpCode == 401 || httpCode == 403
-          val code = if (authRejected) 1008 else 1006
-          scheduler.post(Runnable {
-            if (rotatingSocket === webSocket) {
-              handleRotatingCloseLocked(webSocket, code, authRejected)
-            } else {
-              handleCloseLocked(webSocket, code, authRejected)
-            }
-          })
-        }
-      },
-    )
+    rotatingSocket = client.newWebSocket(buildRequest(nextHeader), listener)
   }
 
   private fun cancelRotationRetryLocked() {
@@ -831,13 +793,13 @@ internal class NativeMediaLinkClient(
     oldSocket?.close(1000, "Auth rotated")
   }
 
-  internal fun failAuthRotationLocked(failedAuth: String, code: Int, authRejected: Boolean) {
+  internal fun failAuthRotationLocked(failedAuth: String, code: Int) {
     if (code == MediaWireConstants.UPDATE_REQUIRED_CLOSE_CODE) {
       closeSocketLocked(MediaWireConstants.UPDATE_REQUIRED_CLOSE_CODE, "Update required")
       requireUpdateLocked()
       return
     }
-    val isAuthExpired = authRejected || code == 1008
+    val isAuthExpired = code == 1008
     if (isAuthExpired) {
       val hasNewerToken = authHeader.isNotEmpty() && authHeader != failedAuth
       closeSocketLocked(1008, "Auth rejected")
@@ -869,12 +831,12 @@ internal class NativeMediaLinkClient(
     }
   }
 
-  private fun handleRotatingCloseLocked(ws: WebSocket, code: Int, authRejected: Boolean) {
+  private fun handleRotatingCloseLocked(ws: WebSocket, code: Int) {
     if (rotatingSocket !== ws) return
     val failedAuth = rotatingAuthHeader
     rotatingSocket = null
     rotatingAuthHeader = ""
-    failAuthRotationLocked(failedAuth, code, authRejected)
+    failAuthRotationLocked(failedAuth, code)
   }
 
   fun subscribeLocked(
@@ -1144,51 +1106,56 @@ internal class NativeMediaLinkClient(
     reconnectRunnable = null
 
     openedAuthHeader = authHeader
-    lateinit var ws: WebSocket
-    ws = client.newWebSocket(
-      buildRequest(authHeader),
-      object : WebSocketListener() {
-        override fun onOpen(webSocket: WebSocket, response: Response) {
-          scheduler.post(Runnable {
-            if (socket !== webSocket) return@Runnable
-            socketOpen = true
-            reconnectAttempts = 0
-            for (channel in channelsByTarget.values) {
-              if (!channel.closed) {
-                channel.resubscribeRunnable?.let { scheduler.removeCallbacks(it) }
-                channel.resubscribeRunnable = null
-                sendSubscribeLocked(channel)
-              }
-            }
-          })
-        }
-
-        override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-          val raw = bytes.toByteArray()
-          scheduler.post(Runnable {
-            if (socket !== webSocket) return@Runnable
-            handleRecordLocked(raw)
-          })
-        }
-
-        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-          scheduler.post(Runnable { handleCloseLocked(webSocket, code, authRejected = code == 1008) })
-        }
-
-        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-          val httpCode = response?.code
-          val authRejected = httpCode == 401 || httpCode == 403
-          scheduler.post(Runnable {
-            handleCloseLocked(webSocket, if (authRejected) 1008 else 1006, authRejected)
-          })
-        }
-      },
-    )
-    socket = ws
+    socket = client.newWebSocket(buildRequest(authHeader), listener)
     socketOpen = false
   }
 
-  private fun handleCloseLocked(ws: WebSocket, code: Int, authRejected: Boolean) {
+  // A successor becomes the live socket on open. Resolve its role when each event runs.
+  private val listener = object : WebSocketListener() {
+    override fun onOpen(webSocket: WebSocket, response: Response) {
+      scheduler.post(Runnable {
+        if (rotatingSocket === webSocket) return@Runnable promoteRotatingSocketLocked(webSocket)
+        if (socket !== webSocket) return@Runnable
+        socketOpen = true
+        reconnectAttempts = 0
+        for (channel in channelsByTarget.values) {
+          if (channel.closed) continue
+          channel.resubscribeRunnable?.let { scheduler.removeCallbacks(it) }
+          channel.resubscribeRunnable = null
+          sendSubscribeLocked(channel)
+        }
+      })
+    }
+
+    override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+      val raw = bytes.toByteArray()
+      scheduler.post(Runnable {
+        if (socket === webSocket) handleRecordLocked(raw)
+      })
+    }
+
+    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+      // The peer has finished sending. Don't wait for the close handshake to report its code.
+      // 1005 represents a frame without a code and cannot itself be sent.
+      webSocket.close(if (code == 1005) 1000 else code, null)
+      closed(webSocket, code)
+    }
+
+    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = closed(webSocket, code)
+
+    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+      closed(webSocket, if (response?.code == 401 || response?.code == 403) 1008 else 1006)
+    }
+
+    private fun closed(webSocket: WebSocket, code: Int) {
+      scheduler.post(Runnable {
+        if (rotatingSocket === webSocket) handleRotatingCloseLocked(webSocket, code)
+        else handleCloseLocked(webSocket, code)
+      })
+    }
+  }
+
+  private fun handleCloseLocked(ws: WebSocket, code: Int) {
     if (socket !== ws) return
     cancelRotationRetryLocked()
     socket = null
@@ -1208,7 +1175,7 @@ internal class NativeMediaLinkClient(
     }
 
     val rotationInFlight = rotatingSocket != null && rotatingAuthHeader == authHeader
-    val isAuthExpired = authRejected || code == 1008
+    val isAuthExpired = code == 1008
     val hasFreshToken = isAuthExpired && authHeader.isNotEmpty() && authHeader != openedAuthHeader
     for (channel in channelsByTarget.values) {
       if (channel.closed) continue

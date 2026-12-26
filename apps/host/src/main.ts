@@ -7,8 +7,10 @@ import {
 import { parseHostConfig } from "@opensteer/config";
 import { hostStopper } from "./runtime/host-stop.js";
 import { createHostRuntime } from "./runtime/runtime.js";
+import { startFailure } from "./runtime/start-failure.js";
 import { defaultPlugins } from "@opensteer/plugin-engine-catalog/defaults";
 import { shutdownSignals, startedDirectly } from "@opensteer/shared/processControl";
+import { outliveUnheardFailures } from "@opensteer/shared/unheardFailures";
 
 export async function main(environment: NodeJS.ProcessEnv = process.env): Promise<void> {
   let config: ReturnType<typeof parseHostConfig>;
@@ -17,6 +19,8 @@ export async function main(environment: NodeJS.ProcessEnv = process.env): Promis
   } finally {
     delete environment.OPENSTEER_AUTH_SECRET;
     delete environment.OPENSTEER_AUTH_SECRET_FILE;
+    delete environment.OPENSTEER_DATABASE_URL;
+    delete environment.OPENSTEER_DATABASE_URL_FILE;
     delete environment.OPENSTEER_INITIAL_OWNER_ENROLLMENT_TOKEN;
     delete environment.OPENSTEER_INITIAL_OWNER_ENROLLMENT_TOKEN_FILE;
     delete environment.OPENSTEER_INITIAL_OWNER_ENROLLMENT_TOKEN_DIGEST;
@@ -25,6 +29,10 @@ export async function main(environment: NodeJS.ProcessEnv = process.env): Promis
     delete environment.OPENSTEER_NATIVE_MODEL_API_KEY_FILE;
     delete environment.OPENSTEER_INITIAL_MAIN_RUNNER_ENROLLMENT_TOKEN;
     delete environment.OPENSTEER_INITIAL_MAIN_RUNNER_ENROLLMENT_TOKEN_FILE;
+    delete environment.OPENSTEER_INITIAL_MESSAGING_RUNNER_ENROLLMENT_TOKEN;
+    delete environment.OPENSTEER_INITIAL_MESSAGING_RUNNER_ENROLLMENT_TOKEN_FILE;
+    delete environment.OPENSTEER_LOCAL_OWNER_CLAIM_TOKEN;
+    delete environment.OPENSTEER_MESSAGING_DEMAND_TOKEN;
     delete environment.OPENSTEER_MANAGED_HOME_OIDC_CLIENT_SECRET;
     delete environment.OPENSTEER_MANAGED_HOME_OIDC_CLIENT_SECRET_FILE;
     delete environment.OPENSTEER_PROBLEM_REPORTS_TOKEN;
@@ -74,6 +82,9 @@ export async function main(environment: NodeJS.ProcessEnv = process.env): Promis
   const address = await runtime.listen();
   runtime.app.log.info({ address }, "Opensteer Host listening");
 
+  outliveUnheardFailures((failure) =>
+    runtime.app.log.error({ failure }, "A failure nobody waited for"),
+  );
   const stopper = hostStopper(runtime);
   for (const signal of shutdownSignals) process.once(signal, () => stopper.signal(signal));
   // Only a Host that fences its database with the lifetime lock can lose it.
@@ -93,9 +104,7 @@ function safeRequestLog(request: { readonly method?: unknown; readonly url?: unk
 
 if (startedDirectly(import.meta.url)) {
   main().catch((error: unknown) => {
-    process.stderr.write(
-      `${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`,
-    );
+    process.stderr.write(`${startFailure(error)}\n`);
     process.exitCode = 1;
   });
 }

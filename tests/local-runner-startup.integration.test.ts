@@ -15,6 +15,7 @@ import {
   LocalRunnerService,
   type UtilityProcessLike,
 } from "../apps/desktop/src/supervisor/local-runner-service.js";
+import { sendUtilityProcessMessage } from "./runner-utility-process-ipc.test-support.js";
 import {
   createMachineAccessDatabase,
   enrollmentToken,
@@ -115,6 +116,10 @@ integration("local Runner startup with a real credentialed worker", () => {
             load: async () => {
               if (fault === "catalog" && inject && workers.length > 0) {
                 await credentials.promise;
+                // Crash with the lease published, including on a slow machine.
+                const { dataDirectory } = config.localExecution;
+                const slot = path.join(dataDirectory, "deployments", catalog.selectedDeploymentId!);
+                await vi.waitFor(() => access(path.join(slot, ".runner.lock")), 10_000);
                 events.push("catalog-failed-after-credentials");
                 throw failure;
               }
@@ -203,7 +208,7 @@ integration("local Runner startup with a real credentialed worker", () => {
                 return utility;
               },
               postMessage: (value) => {
-                child.send(value as Serializable);
+                sendUtilityProcessMessage(child, value as Serializable);
                 if (inject && fault === "credentials") throw failure;
               },
             };
@@ -252,7 +257,9 @@ integration("local Runner startup with a real credentialed worker", () => {
         expect(diagnostics).toHaveLength(1);
         expect(events.indexOf("worker-exited")).toBeLessThan(events.indexOf("start-rejected"));
         inject = false;
-        const retry = await withTimeout(service.start(input), 15_000, {
+        // The first may have been killed while it held its data directory. That is waited out for
+        // 15 seconds before the start itself.
+        const retry = await withTimeout(service.start(input), 30_000, {
           timeoutError: () => new Error("The replacement Runner never connected."),
         });
         expect(retry.runner.state).toBe("running");

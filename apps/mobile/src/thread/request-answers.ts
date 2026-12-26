@@ -157,6 +157,7 @@ export function questionHeading(
 const reasonEngines: ReadonlySet<string> = new Set([
   "claude",
   "codex",
+  "copilot",
   "cursor",
   "muse",
   "opencode",

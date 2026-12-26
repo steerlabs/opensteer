@@ -233,6 +233,50 @@ async function passReset(task: Awaited<ReturnType<typeof stoppedTask>>) {
 }
 
 describeStore("a Run that fails on a usage limit", (it) => {
+  it.for([
+    "agent",
+    "standing agent",
+    "person",
+    "Stop",
+    "future reset",
+    "opted out",
+    "report",
+  ] as const)(
+    "takes a fresh message after a limit only when free to go on (%s)",
+    async (state, { storeFixture: f }) => {
+      const task = await stoppedTask(
+        f,
+        Date.now() + (state === "future reset" || state === "opted out" ? hour : -2 * hour),
+        {
+          held: ["Then test it"],
+          ownTask: state === "standing agent",
+        },
+      );
+      if (state === "Stop") await stop(task);
+      if (state === "opted out") {
+        await task.set(false, "decline");
+        await passReset(task);
+      }
+      const peer = await f.startRunFixture("team");
+      const send = () =>
+        f.store.enqueueThreadInput({
+          threadId: task.thread.id,
+          requestedBy: task.userId,
+          source: state === "person" ? { kind: "human" } : { kind: "agent", runId: peer.run.id },
+          policy: state === "report" ? "report" : "queue",
+          content: [{ type: "text", text: "Here are the results" }],
+          idempotencyKey: "new-results",
+        });
+      await send();
+      await send();
+      const wakes = state === "agent" || state === "standing agent" || state === "person";
+      expect(await task.runs()).toMatchObject([
+        { status: "failed", id: task.run.id },
+        ...(wakes ? [{ status: "queued", seedInputId: task.held[0] }] : []),
+      ]);
+    },
+  );
+
   it("keeps the reset and the provider's code, and holds what waits behind it", async ({
     storeFixture,
   }) => {
@@ -556,6 +600,10 @@ describeStore("a wake that fails in an automation's own task", (it) => {
     expect(await wake()).toEqual([]);
     expect(await wake({ usageLimitResetAt: iso(Date.now() + hour) })).toEqual([]);
     expect(await wake(crash)).toHaveLength(1);
+    expect(await wake()).toEqual([]);
+    // A weekly limit ends by itself too, but only after days without the work.
+    expect(await wake({ usageLimitResetAt: iso(Date.now() + 102 * hour) })).toHaveLength(1);
+    expect(await wake({ usageLimitResetAt: iso(Date.now() + 101 * hour) })).toEqual([]);
     expect(await wake()).toEqual([]);
     // The person is asked to sign in, and the task above may be on the same account.
     expect(await wake({ code: "harness_error", message: "Account is not logged in" })).toEqual([]);

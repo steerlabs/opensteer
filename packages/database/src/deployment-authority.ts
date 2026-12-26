@@ -9,6 +9,8 @@ export interface DeploymentAuthorityLease {
    * longer fences its Deployment database and must stop.
    */
   readonly lost: Promise<Error>;
+  /** Calls `notify` for each notification on `channel` from now on, as long as the lock is held. */
+  listen(channel: string, notify: () => void): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -43,6 +45,7 @@ export async function acquireDeploymentAuthorityLease(
   const release = (error?: Error) => {
     session.off("error", end);
     session.off("end", ended);
+    session.removeAllListeners("notification");
     session.release(error);
   };
 
@@ -68,6 +71,12 @@ export async function acquireDeploymentAuthorityLease(
   let closing: Promise<void> | undefined;
   return {
     lost,
+    async listen(channel, notify) {
+      session.on("notification", (message) => {
+        if (message.channel === channel) notify();
+      });
+      await session.query(`listen ${channel}`);
+    },
     close: () =>
       (closing ??= (async () => {
         if (state === "lost") {

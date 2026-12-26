@@ -1,4 +1,5 @@
 import { releaseWorkspaceBrowsers } from "./browser-controller.js";
+import { listAutomations } from "./list-automations.js";
 import { unwrapRpcResult, rpcErrorStatus, mutationIdempotencyKey } from "./rpc-result.js";
 import { getAccess, setAccess } from "../access/client.js";
 import { presenceSubject, sendWithPresence, type PresenceProver } from "./presence.js";
@@ -47,9 +48,9 @@ import { ScopedThreadReader, TranscriptBodies, transcriptBodyKey } from "./scope
 import { nodeTranscriptCard, transcriptCard } from "./transcript-item-view.js";
 import { displayedItemIds } from "./thread-transcript-store.js";
 import {
-  scopedPersonalApiVersion,
   personalDetailFrameMaxBytes,
   personalShellSettledTasks,
+  readScopedHostMessage,
 } from "@opensteer/protocol/personal-sync";
 import { pluginCategoryResources, type PersonalResourceKind } from "@opensteer/protocol/resources";
 import type { PersonalShellStore } from "./personal-shell-store.js";
@@ -67,6 +68,7 @@ import { createIphoneSetupPort, type IphoneSetupPort } from "./iphone-setup.js";
 import { clearRunPageViews } from "./run-page-memory.js";
 import { clearRunPlacePictures } from "./run-place-picture.js";
 import { ReferenceStore } from "../references/store.js";
+import { rejectedFrame } from "./rejected-frame.js";
 import { sleepingFileComputer, TranscriptFileController } from "./transcript-files.js";
 import { AssetUrlStore, type AssetRoute } from "./asset-urls.js";
 import {
@@ -185,7 +187,6 @@ import { browserProfileHomeCommand } from "./browser-access.js";
 import type { ExecutionChoice, ExecutionSelection } from "./execution-preferences.js";
 import { createHttpHostApiClient, hostRpcGetRequest } from "./host-api-client.js";
 import { threadInDirectory } from "./host-snapshot-selectors.js";
-import { writePagesOut } from "./older-home.js";
 import { RunPlaceStore, type RunPlace } from "./run-place.js";
 import { heldThread, taskList, taskPlacementNow } from "./task-list.js";
 import {
@@ -314,6 +315,8 @@ export interface HttpHostClientOptions {
   readonly reportRealtimeFrame?: (record: RealtimeFrameDiagnostic) => void;
 
   readonly prepareSocket?: () => Promise<unknown>;
+  /** Same-origin discovery may overlap the transport handshake, never client.attach. */
+  readonly beforeAttach?: Promise<unknown> | undefined;
   readonly webSocketFactory?: (url: string) => WebSocketClient;
 }
 
@@ -370,6 +373,7 @@ export class HttpHostClient {
   readonly #stream: ScopedPersonalStream;
   readonly initialSavedState?: Promise<void>;
   readonly #prepareSocket: HttpHostClientOptions["prepareSocket"];
+  readonly #beforeAttach: HttpHostClientOptions["beforeAttach"];
   readonly #currentApiVersion: HttpHostClientOptions["currentApiVersion"];
   #probe: { nonce: string; finish(): void; abort(): void } | undefined;
   #handshakeDiagnostic:
@@ -478,13 +482,6 @@ export class HttpHostClient {
    * changes none of it, so it is not walked again for each word.
    */
   readonly #browserUsageRunSources = new Map<string, readonly unknown[]>();
-  /**
-   * When each Mac session last had its presence patched, against a
-   * counter a bootstrap notes before it reads: a bootstrap answer older than a
-   * patch keeps the patch rather than putting the older page back.
-   */
-  readonly #presenceMarks = new Map<string, number>();
-  #presenceCounter = 0;
   readonly #savedTabsOption: HttpHostClientOptions["savedTabs"];
   readonly #tabs = new TabStore();
   /** The page session each tab's viewer is bound to (from activation or open tab resource). */
@@ -574,7 +571,7 @@ export class HttpHostClient {
       if (code === 4002 && this.#resourceBoundPages.get(surfaceId) === sessionId)
         this.invalidatePageBinding(surfaceId, sessionId);
     },
-    () => this.#capabilities?.includes("browser-control-retarget-v1") === true,
+    () => true,
   );
   readonly #targetedWatch = new BrowserWatchStore(
     (sessionId, surfaceId) => this.#targetedBrowserSocket(sessionId, surfaceId, "watch"),
@@ -1010,6 +1007,7 @@ export class HttpHostClient {
     this.#authorizationHeader = options.authorizationHeader;
     this.#refreshAuthorizationHeader = options.refreshAuthorizationHeader;
     this.#prepareSocket = options.prepareSocket;
+    this.#beforeAttach = options.beforeAttach;
     this.#currentApiVersion = options.currentApiVersion;
     this.#realtimeLiveness = options.realtimeLiveness;
     this.#reportRealtimeFrame = options.reportRealtimeFrame;
@@ -1060,7 +1058,6 @@ export class HttpHostClient {
       this.#resources,
       options.cacheDeploymentId,
       () => this.#sweepSoon(),
-      () => this.#capabilities?.includes("transcript-deferred-work-v1") === true,
       undefined,
       options.savedStart,
       options.savedTabs && {
@@ -1288,7 +1285,6 @@ export class HttpHostClient {
         this.#snapshot.machines
           .flatMap((machine) => machine.computerUse?.ownerViews ?? [])
           .find((view) => view.viewId === viewId),
-      () => this.#capabilities?.includes("ownerViewWindows") === true,
       (viewId, generation) =>
         sharedDisplayStreams(this).cancelAutoWake({ kind: "owner-view", viewId, generation }),
     );
@@ -1447,7 +1443,7 @@ export class HttpHostClient {
     // home; it waits a bounded time for them. Every other command goes straight out.
     if (createsBrowserProfile(command))
       await this.#resources.current("browser-home", commandResourceBoundMs);
-    const baseCommand = this.#withoutUnsupportedFields(
+    const baseCommand = this.#withoutPickedForNobody(
       browserProfileHomeCommand(command, this.#snapshot.browserProfileHomes),
     );
     const parsedCommand = clientCommandSchema.parse(
@@ -1475,18 +1471,7 @@ export class HttpHostClient {
     if (login) assertMessageLogin(login, expectedSessionId ? currentScope : null);
     try {
       if (parsedCommand.type === "thread.icon.set") {
-        if (!this.#snapshot.taskMarksAvailable)
-          throw new Error("This Host does not support task marks.");
         return await this.#setThreadIcon(parsedCommand, expectedSessionId);
-      }
-      if (sendsMessages.has(parsedCommand.type)) {
-        // What a message is sent as depends on the Home, so an unread answer is waited for.
-        if (this.#capabilities === null) await this.#refreshCapabilities();
-        const message =
-          "content" in parsedCommand && this.#capabilities?.includes("page-by-tab-v1") === false
-            ? writePagesOut(parsedCommand)
-            : parsedCommand;
-        return await this.#dispatchCommand(message, expectedSessionId);
       }
       return await this.#dispatchCommand(parsedCommand, expectedSessionId);
     } catch (error) {
@@ -1504,7 +1489,7 @@ export class HttpHostClient {
 
   /** The zone is read at send time: a phone that crossed zones says so on its next message. */
   messageOrigin(): MessageOrigin | undefined {
-    if (!this.#origin || !this.#capabilities?.includes("message-origin-v1")) return undefined;
+    if (!this.#origin) return undefined;
     const timeZone = TimeZoneSchema.safeParse(deviceTimeZone());
     return { ...this.#origin, ...(timeZone.success ? { timeZone: timeZone.data } : {}) };
   }
@@ -1519,21 +1504,11 @@ export class HttpHostClient {
     return origin ? { ...command, origin } : command;
   }
 
-  #withoutUnsupportedFields(command: HostApiCommandInput): HostApiCommandInput {
-    const { companyAvailable, taskGroupsAvailable } = this.#flags.snapshot;
-    if (command.type === "thread.start") {
-      const { groupId, picked, ...rest } = command;
-      return {
-        ...rest,
-        ...(groupId !== undefined && taskGroupsAvailable ? { groupId } : {}),
-        ...(picked !== undefined && companyAvailable ? { picked } : {}),
-      };
-    }
-    if (command.type === "thread.place" && command.groupId !== undefined && !taskGroupsAvailable) {
-      const { groupId: _groupId, ...rest } = command;
-      return rest;
-    }
-    return command;
+  /** Only a Home with a company asks who picked the AI, and an older one refuses a task that says. */
+  #withoutPickedForNobody(command: HostApiCommandInput): HostApiCommandInput {
+    if (command.type !== "thread.start" || this.#snapshot.company) return command;
+    const { picked: _picked, ...rest } = command;
+    return rest;
   }
 
   #dispatchCommand(command: HostApiCommand, expectedSessionId?: AuthSessionId) {
@@ -1809,15 +1784,24 @@ export class HttpHostClient {
     }
   }
 
-  async loadMoreOverlays(threadId: string, kind: "requests" | "tools" | "nodes") {
+  async loadMoreOverlays(threadId: string, kind: "requests" | "nodes") {
     await this.#reader(threadId)?.loadMoreOverlays(kind);
   }
 
   loadEarlierTranscript(
     threadId: string,
-    options?: { readonly throughItemId?: string | undefined },
+    options?: { readonly throughItemId?: string | undefined; readonly chat?: boolean },
   ): Promise<boolean> {
-    return this.#reader(threadId)?.loadEarlier(options) ?? Promise.resolve(false);
+    return (
+      this.#reader(threadId)?.loadEarlier({
+        ...options,
+        chat: options?.chat === true && this.#snapshot.chatTasksAvailable === true,
+      }) ?? Promise.resolve(false)
+    );
+  }
+
+  showWholeTranscript(threadId: string): void {
+    this.#reader(threadId)?.showWhole();
   }
 
   loadDeferredWork(threadId: string, workAnchorId: string): Promise<boolean> {
@@ -1988,6 +1972,8 @@ export class HttpHostClient {
             taskList: row.taskList ?? null,
             context: row.context ?? null,
             nextExecution: row.nextExecution ?? null,
+            personWaiting: row.personWaiting,
+            latestRunStatus: row.latestRunStatus,
             ...(row.originConnectionId ? { originConnectionId: row.originConnectionId } : {}),
             ...(row.retry === undefined ? {} : { retry: row.retry }),
           },
@@ -2447,12 +2433,14 @@ export class HttpHostClient {
           // What this client knew of the task's Done membership before the push, if anything.
           const prior = old?.tasks.get(row.id);
           const listed = this.#donePages?.entries.some(({ thread }) => thread.id === row.id);
+          // The answer to a Done or Reopen reaches the held copy before its push, so a copy that says
+          // Done, of a task Done does not list, says nothing of where it was.
           const was = listed
             ? true
-            : held
-              ? isDoneTask(held)
-              : prior
-                ? isDoneTask(prior)
+            : prior
+              ? isDoneTask(prior)
+              : held && !isDoneTask(held)
+                ? false
                 : undefined;
           doneMoves.push({ row, was, now: !("removed" in row) && isDoneTask(row) });
         }
@@ -2474,6 +2462,7 @@ export class HttpHostClient {
               ...(row.pinned === undefined ? {} : { pinned: row.pinned }),
               ...(row.orderKey === undefined ? {} : { orderKey: row.orderKey }),
               ...(row.groupId === undefined ? {} : { groupId: row.groupId }),
+              ...(row.chat === undefined ? {} : { chat: row.chat }),
               status: row.status,
               work: row.work ?? idleTaskWork,
               doneAt: row.doneAt,
@@ -2486,6 +2475,8 @@ export class HttpHostClient {
                 : { latestDirectMessageAt: row.latestDirectMessageAt }),
               inputQueuePaused: row.inputQueuePaused ?? held.inputQueuePaused,
               runQueued: row.runQueued,
+              personWaiting: row.personWaiting,
+              latestRunStatus: row.latestRunStatus,
               runStartHoldReason: row.runStartHoldReason ?? null,
               failureCode: row.failureCode ?? null,
               failureProviderCode: row.failureProviderCode ?? null,
@@ -3067,6 +3058,7 @@ export class HttpHostClient {
         const engineProfiles: BrowserProfileSummary[] = [];
         for (const profile of data.profiles) {
           const summary: BrowserProfileSummary = {
+            ...(profile.colour === undefined ? {} : { colour: profile.colour }),
             id: profile.id,
             name: profile.name,
             homeRunnerId: profile.homeRunnerId,
@@ -3085,6 +3077,11 @@ export class HttpHostClient {
             append ? (snapshot.engineSignInProfiles ?? []) : [],
             engineProfiles,
             (row) => row.id,
+          ),
+          browserSignInCopies: mergeResourceRows(
+            append ? (snapshot.browserSignInCopies ?? []) : [],
+            data.signInCopies ?? [],
+            (copy) => copy.to,
           ),
           browserProfileDeletions: mergeResourceRows(
             append ? (snapshot.browserProfileDeletions ?? []) : [],
@@ -3210,8 +3207,7 @@ export class HttpHostClient {
   }
 
   #ensureAutomations(threadId: string): void {
-    if (this.#disposed || this.#snapshot.session !== "authenticated" || !this.#flags.taskFamily)
-      return;
+    if (this.#disposed || this.#snapshot.session !== "authenticated") return;
     const signal = this.#detailReadSignal(threadId);
     if (!signal) return;
     const pending = this.#automationReads.get(threadId);
@@ -3238,14 +3234,12 @@ export class HttpHostClient {
     const generation = this.#viewerGeneration;
     const userId = this.#snapshot.user?.id;
     try {
-      const response = unwrapRpcResult(
-        await this.#readDetailSideChannel(signal, () =>
-          this.rpc["triggers.list"]({ anchorThreadId: threadId }, { signal }),
-        ),
+      const response = await this.#readDetailSideChannel(signal, () =>
+        listAutomations(this, threadId, signal),
       );
       if (signal.aborted || !this.#viewerStillCurrent(generation, userId)) return;
       if (this.#automationReads.get(threadId) !== read) return;
-      const automations = familyAutomations(response.triggers, threadId);
+      const automations = familyAutomations(response, threadId);
       // None is an answer too: until it is held, nobody knows whether the task has one.
       const held = this.#snapshot.threadAutomations[threadId];
       if (held && JSON.stringify(held) === JSON.stringify(automations)) return;
@@ -3270,7 +3264,7 @@ export class HttpHostClient {
   /**
    * The newest page, which is all the history a family shows, and, when that page is not the
    * whole family, every open Assignment however far back it was handed out, so work under way is
-   * never missing. A Host without `task-family-v1` gives the newest page alone.
+   * never missing.
    */
   /**
    * Reads a task's assignments: its newest page and, when that left some out, every open one. The
@@ -3308,7 +3302,7 @@ export class HttpHostClient {
     const newest = await list(false, null);
     const found = [...newest.assignments];
     let complete = !newest.window.hasMore;
-    if (newest.window.hasMore && this.#flags.taskFamily) {
+    if (newest.window.hasMore) {
       let before: string | null = null;
       do {
         const page = await list(true, before);
@@ -3640,7 +3634,10 @@ export class HttpHostClient {
     });
   }
 
-  /** Which apps an agent is acting in on the reader's Macs; patched in place. */
+  /**
+   * Which apps an agent is acting in on the reader's Macs; patched in place. A list of the machines
+   * that is still on its way may say what was before.
+   */
   #applyComputerPresence(
     sessions: readonly {
       readonly actingAppKeys: readonly string[];
@@ -3649,8 +3646,7 @@ export class HttpHostClient {
     }[],
   ): void {
     const byId = new Map(sessions.map((session) => [session.sessionId, session]));
-    for (const sessionId of byId.keys())
-      this.#presenceMarks.set(sessionId, ++this.#presenceCounter);
+    this.#resources.overtaken("machine");
     let changed = false;
     const machines = this.#snapshot.machines.map((machine) => {
       const computerUse = machine.computerUse;
@@ -3820,10 +3816,6 @@ export class HttpHostClient {
       if (callId === undefined || asked === callId) read.abort();
   }
 
-  get workspaceAvailable() {
-    return this.#capabilities?.includes("workspace-v1") === true;
-  }
-
   /**
    * This socket's Home reads screens. Remembered capabilities may be another version's, and a Home
    * that was rolled back refuses the field and the socket with it, so it says so itself first.
@@ -3847,7 +3839,7 @@ export class HttpHostClient {
   #publishScreen(changed: "window" | "call") {
     this.#confirmScreens();
     const screens = this.#homeReadsScreens;
-    if (!screens && (changed === "window" || !this.workspaceAvailable)) return;
+    if (!screens && changed === "window") return;
     const { app, device } = this.#origin ?? {};
     const foreground = this.#visibility === "foreground";
     try {
@@ -3960,14 +3952,9 @@ export class HttpHostClient {
   #capabilityReadGeneration = 0;
   readonly getAccess = getAccess.bind(this);
   readonly setAccess = setAccess.bind(this);
-  readonly modelAccessAvailable = () => this.#capabilities?.includes("model-access-v1") === true;
   #verifiedForAttach = false;
   /** The capabilities are what this socket's Home says, not what an earlier one was known by. */
   #capabilitiesCurrent = false;
-  readonly automaticModelsAvailable = () =>
-    this.#capabilities?.includes("automatic-models-v1") === true;
-  readonly browserTargetControlAvailable = (): Promise<boolean | null> =>
-    Promise.resolve(this.#capabilities?.includes("browser-target-control-v1") ?? null);
 
   readonly retainBrowserViewer = (
     sessionId: string,
@@ -3990,17 +3977,6 @@ export class HttpHostClient {
         ?.navigationVersion !== 1
     )
       throw new Error("This browser does not support reloading without cache.");
-    if (
-      command.type === "stream.subscribe" &&
-      !this.#capabilities?.includes("browser-control-retarget-v1")
-    ) {
-      const {
-        subscriptionRevision: _subscriptionRevision,
-        selected: _selected,
-        ...legacy
-      } = command;
-      command = legacy;
-    }
     if (
       "surfaceId" in command &&
       command.surfaceId &&
@@ -4058,8 +4034,6 @@ export class HttpHostClient {
   }
 
   async renameThread(threadId: string, title: string): Promise<ThreadSummary> {
-    if (!this.#snapshot.threadRenameAvailable)
-      throw new Error("This Host does not support task renaming.");
     const trimmed = ThreadTitleSchema.parse(title);
     const thread = threadInDirectory(threadId, this.#snapshot);
     if (thread) this.#threadState.reconcile(thread, zeroSequence);
@@ -4412,8 +4386,6 @@ export class HttpHostClient {
 
   async searchFiles(place: FileSearchPlace, query: string, signal: AbortSignal) {
     const input = FileSearchInputSchema.parse({ place, query: query.slice(0, fileSearchQueryMax) });
-    if (!this.#flags.snapshot.messageExecutionAvailable)
-      return { status: "update-required" as const };
     return unwrapRpcResult(await this.rpc["file.search"](input, { signal }));
   }
 
@@ -4656,6 +4628,9 @@ export class HttpHostClient {
   /** Opens Done: a person opening it sees it read again from its first page. */
   loadDoneTasks(): Promise<void> {
     this.#doneDepth = Math.max(this.#doneDepth, taskPageSize);
+    // Its first page on the way answers every screen that asks: asked again, it would be discarded.
+    const first = this.#donePages?.stamp !== this.#doneStamp() && this.#taskReads.join("done");
+    if (first) return first;
     this.#doneOpens++;
     return this.#requestDone();
   }
@@ -4683,7 +4658,8 @@ export class HttpHostClient {
           personalSettings: { ...personalSettings, aiSetup: "done" },
         });
     }
-    await this.#sendAiSetupFinished(key);
+    // Told before the Home is here, it would be told again as that comes: `#publishShell` sends it.
+    if (key === null || this.#stream.ready) await this.#sendAiSetupFinished(key);
   }
 
   /** Sends an answer this person's Home does not have yet, if there is one. */
@@ -4694,10 +4670,6 @@ export class HttpHostClient {
   }
 
   async #sendAiSetupFinished(key: string | null): Promise<void> {
-    // Kept until the Home is known to store it. What it can do is read again as it attaches, and
-    // may arrive after that: `#refreshCapabilities` sends what waited.
-    const known = this.#capabilities;
-    if (known ? !known.includes("ai-setup-v1") : this.#readCapabilities) return;
     await this.#dispatch(
       {
         type: "settings.aiSetup.finish",
@@ -5038,13 +5010,15 @@ export class HttpHostClient {
           ...task,
           thread: this.#reconcilePageThread(
             // The queued-account reason and active retry ride beside the Thread on the page, as on the shell row.
-            entry.runQueued === undefined && entry.retry === undefined
-              ? thread
-              : {
-                  ...thread,
-                  ...(entry.runQueued === undefined ? {} : { runQueued: entry.runQueued }),
-                  ...(entry.retry === undefined ? {} : { retry: entry.retry }),
-                },
+            {
+              ...thread,
+              ...(entry.runQueued === undefined ? {} : { runQueued: entry.runQueued }),
+              ...(entry.personWaiting === undefined ? {} : { personWaiting: entry.personWaiting }),
+              ...(entry.latestRunStatus === undefined
+                ? {}
+                : { latestRunStatus: entry.latestRunStatus }),
+              ...(entry.retry === undefined ? {} : { retry: entry.retry }),
+            },
             page.asOfSequence,
             undefined,
             page.asOfSequence,
@@ -5248,12 +5222,11 @@ export class HttpHostClient {
         current.id === thread.id ? thread : current,
       ),
     });
-    if (this.#snapshot.doneTasks[mainDoneTasks]) await this.loadDoneTasks();
+    // The task is Done as of the Home's answer: whoever waits on this need not wait for the list.
+    if (this.#snapshot.doneTasks[mainDoneTasks]) void this.loadDoneTasks().catch(() => undefined);
   }
 
   async placeTask(threadId: string, placement: TaskPlacement): Promise<void> {
-    if (!this.#snapshot.taskArrangementAvailable)
-      throw new Error("This Home does not support arranging tasks.");
     // Shown where the person put it at once, and kept there until the Home's keys arrive.
     const answer = this.#showPlacements([[threadId, placement]]);
     this.#update(this.#snapshot);
@@ -5343,14 +5316,11 @@ export class HttpHostClient {
 
   async moveTaskGroup(groupId: string, place: TaskGroupPlacement): Promise<void> {
     const { pinned, after } = place;
-    const pinsAvailable = this.#snapshot.taskGroupPinsAvailable === true;
-    if (pinned && !pinsAvailable)
-      throw new Error("This Home does not support pinning groups of tasks.");
     await this.#changeTaskGroups(
       {
         type: "task.group.move",
         groupId: TaskGroupIdSchema.parse(groupId),
-        ...(pinsAvailable ? { pinned } : {}),
+        pinned,
         after: after === null ? null : listRowId(after),
         idempotencyKey: mutationIdempotencyKey(`task-group:${groupId}`),
       },
@@ -5397,8 +5367,6 @@ export class HttpHostClient {
       readonly until?: () => boolean;
     },
   ): Promise<HostApiCommandOutput> {
-    if (!this.#snapshot.taskGroupsAvailable)
-      throw new Error("This Home does not support groups of tasks.");
     const generation = this.#viewerGeneration;
     const answer = this.#showPlacements(placed, until);
     // The task a group is made from, and what was shown of where it stands until then.
@@ -5520,9 +5488,6 @@ export class HttpHostClient {
     if (changed || confirmed) this.#publishScreen(this.#call ? "call" : "window");
     if (!changed) return;
     this.#update(this.#snapshot);
-    this.#targetedControl.capabilitiesChanged();
-    this.#targetedWatch.capabilitiesChanged();
-    this.#resendAiSetupFinished();
   }
 
   #connectionChanged(state: ClientConnectionState, old: ClientConnectionState) {
@@ -5964,30 +5929,36 @@ export class HttpHostClient {
         waited = setTimeout(resolve, savedStartWaitMs);
         void restored.then(resolve);
       });
-      void ready.then(() => {
-        clearTimeout(waited);
-        if (this.#socket !== socket || handshakeFailed) return;
-        try {
-          // Where agents work is told again on this socket as it attaches: nothing older is kept.
-          this.#dropLiveWork();
-          this.#verifiedForAttach = verifiedRetry;
-          this.#capabilitiesCurrent = verifiedRetry || !this.#readCapabilities;
-          this.#stream.attach(
-            (message) => socket.send(JSON.stringify(message)),
-            this.#currentApiVersion?.(),
-          );
-          this.#publishScreen(this.#call ? "call" : "window");
-        } catch {
-          failed();
-        }
-      });
+      const admitted = this.#beforeAttach ? Promise.all([ready, this.#beforeAttach]) : ready;
+      void admitted.then(
+        () => {
+          clearTimeout(waited);
+          if (this.#socket !== socket || handshakeFailed) return;
+          try {
+            // Where agents work is told again on this socket as it attaches: nothing older is kept.
+            this.#dropLiveWork();
+            this.#verifiedForAttach = verifiedRetry;
+            this.#capabilitiesCurrent = verifiedRetry || !this.#readCapabilities;
+            this.#stream.attach(
+              (message) => socket.send(JSON.stringify(message)),
+              this.#currentApiVersion?.(),
+            );
+            this.#publishScreen(this.#call ? "call" : "window");
+          } catch {
+            failed();
+          }
+        },
+        () => {
+          if (this.#socket === socket) failed();
+        },
+      );
     });
     socket.addEventListener("message", ({ data }) => {
       if (this.#socket !== socket || handshakeFailed || typeof data !== "string") return;
       if (this.#realtimeLiveness) this.#lastRealtimeFrameAt = Date.now();
       const wireBytes = utf8ByteLength(data);
       if (wireBytes > personalDetailFrameMaxBytes) {
-        this.#frameRejected("frame", wireBytes);
+        this.#reportRealtimeFrame?.(rejectedFrame({ bytes: wireBytes }, "frame"));
         this.#socketFailed(
           new HostTransportError("unreachable", {
             reason: "unreadable-frame",
@@ -5998,10 +5969,9 @@ export class HttpHostClient {
         );
         return;
       }
-      let parsed = false;
+      let message: unknown;
       try {
-        const message: unknown = JSON.parse(data);
-        parsed = true;
+        message = JSON.parse(data);
         if (this.#stream.receive(message, wireBytes)) {
           if (!this.#stream.ready && this.#attachDeadline !== undefined) armAttachDeadline();
           return;
@@ -6013,14 +5983,16 @@ export class HttpHostClient {
           typeof message.type === "string" &&
           scopedRealtimeTypes.has(message.type)
         )
-          throw new Error("Invalid personal scope frame.");
+          throw readScopedHostMessage(message).error;
         const notice = HostToClientMessageSchema.safeParse(message);
         if (notice.success) {
           if (!this.#stream.ready && this.#attachDeadline !== undefined) armAttachDeadline();
           this.#applyNotice(notice.data);
         }
-      } catch {
-        this.#frameRejected(parsed ? "schema" : "json", wireBytes);
+      } catch (error) {
+        this.#reportRealtimeFrame?.(
+          rejectedFrame({ bytes: wireBytes, message }, message === undefined ? "json" : { error }),
+        );
         this.#socketFailed(
           new HostTransportError("unreachable", {
             reason: "unreadable-frame",
@@ -6064,17 +6036,6 @@ export class HttpHostClient {
     socket.addEventListener("error", () => {
       if (this.#socket !== socket) return;
       failed();
-    });
-  }
-
-  #frameRejected(category: RealtimeFrameDiagnostic["category"], bytes: number) {
-    this.#reportRealtimeFrame?.({
-      apiEpoch: scopedPersonalApiVersion,
-      bytes,
-      category,
-      envelopeType: "personal",
-      event: "host.realtime.frame-rejected",
-      issuePaths: [],
     });
   }
 
@@ -6371,8 +6332,6 @@ export class HttpHostClient {
       } else if (key && finishedAiSetup.has(key))
         snapshot = { ...snapshot, personalSettings: { ...personalSettings, aiSetup: "done" } };
     }
-    if (!this.#flags.taskFamily && Object.keys(snapshot.threadAutomations).length > 0)
-      snapshot = { ...snapshot, threadAutomations: {} };
     const tabRows = this.#tabs.rows;
     const tabsChanged = tabRows !== this.#tabRows;
     const inventoryCompleted = this.#tabs.complete && !this.#tabInventoryComplete;
@@ -6550,41 +6509,16 @@ export class HttpHostClient {
   }
 }
 
-/** Sent in other words to an older Home. */
-const sendsMessages: ReadonlySet<HostApiCommand["type"]> = new Set([
-  "thread.start",
-  "thread.sendMessage",
-  "thread.inputQueue.resume",
-]);
-
 function capabilityFlags(capabilities: readonly HostCapability[] | null) {
   const available = new Set(capabilities);
   return {
-    taskFamily: available.has("task-family-v1"),
     snapshot: {
-      threadRenameAvailable: available.has("thread-titles-v1"),
-      workFollowsMainComputerAvailable: available.has("work-follows-main-computer-v1"),
-      taskMarksAvailable: available.has("task-marks-v1"),
-      messageExecutionAvailable: available.has("message-execution-v1"),
-      integrationAppFinishAvailable: available.has("integration-app-finish-v1"),
-      integrationAppReturnPortAvailable: available.has("integration-app-return-port-v1"),
-
-      quietTasksAvailable: available.has("quiet-tasks-v1"),
-      taskArrangementAvailable: available.has("task-arrangement-v1"),
-      taskGroupsAvailable: available.has("task-group-order-v1"),
-      taskGroupPinsAvailable: available.has("task-group-pins-v1"),
-      harnessUpdateAvailable: available.has("harness-update-v1"),
+      chatTasksAvailable: available.has("chat-tasks-v1"),
+      taskIdAvailable: available.has("task-id-v1"),
       agentImagesAvailable: capabilities ? available.has("agent-images-v1") : undefined,
       transcriptMediaAvailable: available.has("transcript-media-v1"),
-      tabReopenAvailable: available.has("tab-reopen-v1"),
-      tabPinsAvailable: available.has("tab-pins-v1"),
-      tabCloseGenerationAvailable: available.has("tab-close-generation-v1"),
-      browserProfileManageAvailable: available.has("browser-profile-manage-v1"),
       browserSignInCopyAvailable: available.has("browser-sign-in-copy-v1"),
-      searchSuggestionsAvailable: available.has("browser-search-suggestions-v1"),
-      voiceAvailable: available.has("voice-run-v1"),
       companyAvailable: available.has(companyCapability),
-      ownerViewWindowsAvailable: available.has("ownerViewWindows"),
     },
   };
 }
@@ -6644,15 +6578,8 @@ function emptySnapshot(tabs: TabStore): HostSnapshot {
     pluginDataVersions: {},
     personalSettings: null,
     can: null,
-    threadRenameAvailable: false,
-    taskMarksAvailable: false,
-    messageExecutionAvailable: false,
+    chatTasksAvailable: false,
 
-    quietTasksAvailable: false,
-    taskArrangementAvailable: false,
-    taskGroupsAvailable: false,
-    taskGroupPinsAvailable: false,
-    harnessUpdateAvailable: false,
     agentImagesAvailable: undefined,
     assignments: {},
     threadAutomations: {},
@@ -6775,6 +6702,8 @@ function compactThread(
     environmentId: row.environmentId,
     harnessInstanceId: row.harnessInstanceId,
     runQueued: row.runQueued,
+    ...(row.personWaiting === undefined ? {} : { personWaiting: row.personWaiting }),
+    ...(row.latestRunStatus === undefined ? {} : { latestRunStatus: row.latestRunStatus }),
     runStartHoldReason: row.runStartHoldReason ?? null,
     failureCode: row.failureCode ?? null,
     failureProviderCode: row.failureProviderCode ?? null,
@@ -6792,6 +6721,7 @@ function compactThread(
     ...(row.pinned === undefined ? {} : { pinned: row.pinned }),
     ...(row.orderKey === undefined ? {} : { orderKey: row.orderKey }),
     ...(row.groupId === undefined ? {} : { groupId: row.groupId }),
+    ...(row.chat === undefined ? {} : { chat: row.chat }),
     ...(row.folder ? { folder: row.folder } : {}),
   };
 }
@@ -6853,6 +6783,7 @@ function toThreadSummary(
     ...(thread.pinned === undefined ? {} : { pinned: thread.pinned }),
     ...(thread.orderKey === undefined ? {} : { orderKey: thread.orderKey }),
     ...(thread.groupId === undefined ? {} : { groupId: thread.groupId }),
+    ...(thread.chat === undefined ? {} : { chat: thread.chat }),
     ...(thread.folder ? { folder: thread.folder } : {}),
     unread: false,
     updatedAt: thread.updatedAt,

@@ -1,6 +1,7 @@
 #if canImport(UIKit)
 import XCTest
 import UIKit
+import UniformTypeIdentifiers
 @testable import RemoteTextInputCore
 
 @MainActor final class RemoteTextInputTests: XCTestCase {
@@ -457,6 +458,21 @@ import UIKit
     view.pasteboardHasContent = { true }
     let menu = view.pasteMenu(suggested: [])
     XCTAssertEqual(menu.children.count, 1)
+  }
+
+  func testAPictureTooLargeToPasteLeavesTheTextCopiedWithIt() {
+    let view = RemoteInputTextView()
+    var events: [[String: Any]] = []
+    view.deliver = { events.append($0) }
+    view.pasteboardItems = {
+      [[UTType.utf8PlainText.identifier: "hello", UTType.png.identifier: Data(count: 16 * 1024 * 1024)],
+        [UTType.utf8PlainText.identifier: "after"]]
+    }
+    view.paste(nil)
+    let pasted = events.compactMap { $0["event"] as? [String: Any] }.first { $0["type"] as? String == "paste" }
+    let items = pasted?["items"] as? [[String: Any]] ?? []
+    XCTAssertEqual(items.map { $0["type"] as? String }, ["text/plain", "text/plain"])
+    XCTAssertEqual(items.first?["data"] as? String, Data("hello".utf8).base64EncodedString())
   }
 
   // CR7: nothing to paste offers no Paste (tapping it reset the mirror for nothing), from the menu

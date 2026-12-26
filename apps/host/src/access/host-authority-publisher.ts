@@ -78,6 +78,7 @@ export class HostAuthorityPublisher {
       this.#retry.succeeded();
       this.#resolveReady();
     } catch (error) {
+      if (this.#stopped) return;
       const { waitMs, report } = this.#retry.failed(error);
       if (report) this.#report(error);
       this.#schedule(waitMs);

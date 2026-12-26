@@ -224,7 +224,7 @@ export function createAcpClientTerminals(options: {
           executable,
         };
         const wrappedLaunch = options.wrapProcessLaunch
-          ? options.wrapProcessLaunch(rawLaunch)
+          ? options.wrapProcessLaunch(rawLaunch, "command")
           : rawLaunch;
         child = spawn({
           ...wrappedLaunch,

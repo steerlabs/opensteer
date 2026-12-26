@@ -56,15 +56,7 @@ const TriggerSourceViewSchema = z.discriminatedUnion("kind", [
 ]);
 export type TriggerSource = z.infer<typeof TriggerSourceSchema>;
 
-export const TriggerSystemRoleSchema = z.enum(["memory-light", "memory-nightly"]);
-export type TriggerSystemRole = z.infer<typeof TriggerSystemRoleSchema>;
-
-export const MANAGED_MEMORY_REFUSAL =
-  "Opensteer manages this memory pass. Pause it instead; to stop remembering, ask your agent.";
-export const MANAGED_MEMORY_WAKE_SKIPPED = "Opensteer skipped this memory pass wake.";
-
 export const TriggerSchema = z.strictObject({
-  systemRole: TriggerSystemRoleSchema.nullable().optional(),
   anchorThreadId: ThreadIdSchema,
   createdAt: IsoDateTimeSchema,
   createdBy: UserIdSchema,
@@ -75,7 +67,7 @@ export const TriggerSchema = z.strictObject({
   name: z.string().trim().min(1).max(160),
   nextFireAt: IsoDateTimeSchema.nullable(),
   pauseReason: z.string().min(1).nullable(),
-  /** A managed memory pass that is active but has no usable model; it is not paused. */
+  /** Why one that is active does not run now; it is not paused. */
   waitingReason: z.string().min(1).nullable().optional(),
   status: TriggerStatusSchema,
   updatedAt: IsoDateTimeSchema,
@@ -260,6 +252,7 @@ export const TriggerSummarySchema = z.strictObject({
       completedAt: IsoDateTimeSchema.nullable(),
       contactLostAt: IsoDateTimeSchema.nullable().optional(),
       createdAt: IsoDateTimeSchema,
+      environmentId: EnvironmentIdSchema.optional(),
       error: z.string().nullable(),
       exitCode: z.number().int().nullable().optional(),
       id: TriggerOccurrenceIdSchema,
@@ -285,6 +278,12 @@ export const TriggerSummaryViewSchema = z.object({
   watch: z.object(TriggerSummarySchema.shape.watch.unwrap().shape).nullable(),
   webhook: TriggerWebhookAddressViewSchema.nullable().optional(),
 });
+export const TriggerListCursorSchema = z.object({
+  archived: z.boolean(),
+  updatedAt: IsoDateTimeSchema,
+  id: TriggerIdSchema,
+});
+export type TriggerListCursor = z.infer<typeof TriggerListCursorSchema>;
 export type TriggerSummary = z.infer<typeof TriggerSummarySchema>;
 
 /** What an Occurrence's stored error says, whichever path recorded it. */
@@ -344,7 +343,6 @@ export const TriggerControlInputSchema = z.discriminatedUnion("operation", [
   z.strictObject({
     limit: z.number().int().min(1).max(100).default(50),
     operation: z.literal("list"),
-    systemRole: TriggerSystemRoleSchema.optional(),
   }),
   z.strictObject({
     occurrenceLimit: z.number().int().min(1).max(100).default(25),

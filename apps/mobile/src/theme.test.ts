@@ -19,7 +19,6 @@ describe.each([
       material.control,
       material.selected,
       material.accent,
-      material.destructive,
       material.attention,
       material.float,
     ]) {

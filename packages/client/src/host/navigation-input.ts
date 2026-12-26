@@ -6,6 +6,9 @@ export type NavigationInput =
   | { readonly kind: "url"; readonly url: string }
   | { readonly kind: "search"; readonly query: string };
 
+const addressScheme =
+  /^(?:about|blob|data|file|https?|javascript|mailto|sms|tel|[a-z][a-z0-9+.-]*(?=:\/\/)):/iu;
+
 export function parseNavigationInput(value: string): NavigationInput {
   const trimmed = value.trim();
   if (!trimmed) return { kind: "empty" };
@@ -18,8 +21,11 @@ export function parseNavigationInput(value: string): NavigationInput {
   const explicitPort = portMatch !== null;
   const isHttpsPort = portMatch?.[1] === "443";
   const hasScheme = /^[a-z][a-z0-9+.-]*:/iu.test(trimmed) && !explicitPort;
-  if (hasScheme) return navigationUrl(trimmed);
-  if (/\s/u.test(trimmed)) return { kind: "search", query: trimmed };
+  // "define: ennui" is a search. What names an address stays one, a space in it or not: a search is
+  // also sent out for suggestions as it is typed.
+  const spaced = /\s/u.test(trimmed);
+  if (hasScheme && (!spaced || addressScheme.test(trimmed))) return navigationUrl(trimmed);
+  if (spaced) return { kind: "search", query: trimmed };
   let url: URL;
   try {
     url = new URL(`https://${trimmed}`);

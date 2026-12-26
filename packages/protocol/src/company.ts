@@ -192,9 +192,14 @@ export const CompanyCommandSchema = z.discriminatedUnion("type", [
   }),
   /**
    * Ends the attempt to join that is under way, or puts away the one that failed. It never leaves a
-   * company: when the joining ended well a moment before, nothing changes.
+   * company: when the joining ended well a moment before, nothing changes. `onlyFailed`: one that
+   * is under way goes on.
    */
-  z.strictObject({ idempotencyKey, type: z.literal("company.cancel") }),
+  z.strictObject({
+    idempotencyKey,
+    type: z.literal("company.cancel"),
+    onlyFailed: z.literal(true).optional(),
+  }),
   /** Leaves the company, or puts away the notice that it ended. */
   z.strictObject({ idempotencyKey, type: z.literal("company.leave") }),
   /** Asks the company's server now instead of at the next check-in. */

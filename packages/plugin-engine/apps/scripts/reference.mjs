@@ -1,7 +1,7 @@
 /** Generate searchable author contracts from the same TypeScript graph as declarations. */
 import ts from "typescript-5";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { resolve, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { out } from "./runtime.mjs";
@@ -380,11 +380,8 @@ export async function generateFrameworkReference() {
 }
 
 export async function writeFrameworkReference() {
-  await mkdir(out, { recursive: true });
   await writeFile(
     resolve(out, "framework-reference.json"),
     JSON.stringify(await generateFrameworkReference()),
   );
 }
-
-if (import.meta.main) await writeFrameworkReference();

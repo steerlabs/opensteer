@@ -30,8 +30,10 @@ it("clips to the actual drawn pixels and rounds inward on both axes", () => {
 
 it("does not expose a connected task, helper or completed task as a personal destination", () => {
   const task = { canBeDone: true, threadId: "my-task", done: false } as TaskRow;
+  const chat = { ...task, threadId: "ada" };
   expect(
     pointTasks({
+      chats: [chat, { ...chat, originConnectionId: "agent" }],
       open: [
         { ...task, originConnectionId: "agent" },
         task,
@@ -39,7 +41,7 @@ it("does not expose a connected task, helper or completed task as a personal des
         { ...task, done: true },
       ],
     }),
-  ).toEqual([task]);
+  ).toEqual([chat, task]);
 });
 
 it("turns a display label into a bounded, single-line attachment name", () => {

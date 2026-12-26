@@ -109,9 +109,11 @@ public enum AtomicFile {
     }
   }
 
+  /// Whether something is there, or may be: a place that can't be looked at is
+  /// not an empty one.
   public static func exists(_ url: URL) -> Bool {
     var info = stat()
-    return lstat(url.path, &info) == 0
+    return lstat(url.path, &info) == 0 || errno != ENOENT
   }
 
   static func syncDirectory(_ url: URL) throws {

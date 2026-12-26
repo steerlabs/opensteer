@@ -20,10 +20,18 @@ it("builds each signed helper before packaging a prebuilt Personal runtime", asy
     const keychain = path.join(root, "test.keychain-db");
     await writeFile(keychain, "");
     const identity = "Developer ID Application: Test (ABCDEFGHIJ)";
-    vi.stubEnv("OPENSTEER_DESKTOP_SIGNING_FILE", "");
-    vi.stubEnv("OPENSTEER_RELEASE_SIGNING_IDENTITY", identity);
-    vi.stubEnv("OPENSTEER_APPLE_TEAM_ID", "ABCDEFGHIJ");
-    vi.stubEnv("CSC_KEYCHAIN", keychain);
+    // The file a release signs with also names its notarization profile, which this build needs none of.
+    const signingFile = path.join(root, "signing.json");
+    await writeFile(
+      signingFile,
+      JSON.stringify({
+        teamId: "ABCDEFGHIJ",
+        identity,
+        keychain,
+        notarizationProfile: "release-profile",
+      }),
+    );
+    vi.stubEnv("OPENSTEER_DESKTOP_SIGNING_FILE", signingFile);
     const commands: {
       executable: string;
       args: readonly string[];

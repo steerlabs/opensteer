@@ -1,12 +1,7 @@
 import { idleTaskWork } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
 import type { EnvironmentSummary, RunQueueEntry, TranscriptEntry } from "./client.js";
-import {
-  threadActivity,
-  threadStartHold,
-  threadStartWait,
-  threadStartsRunForMessage,
-} from "./thread-activity.js";
+import { threadActivity, threadStartWait, threadStartsRunForMessage } from "./thread-activity.js";
 
 const thread = { id: "thr_1", inputQueuePaused: false, status: "idle" as const };
 const run = (status: RunQueueEntry["status"]): RunQueueEntry => ({
@@ -70,7 +65,7 @@ describe("threadStartsRunForMessage", () => {
   });
 });
 
-describe("threadStartHold", () => {
+describe("threadStartWait while agents are stopped", () => {
   it("says a queued task waits because agents are stopped on its computer, until they resume", () => {
     const environment = {
       capabilities: [],
@@ -97,11 +92,11 @@ describe("threadStartHold", () => {
         harnessLabel: "Codex",
       },
     };
-    expect(threadStartHold(input)).toBe(
+    expect(threadStartWait(input)?.label).toBe(
       "Waiting: agents are stopped on Studio Mac. This starts when they’re resumed there.",
     );
     expect(
-      threadStartHold({ ...input, environments: [{ ...environment, agentsStoppedSince: null }] }),
+      threadStartWait({ ...input, environments: [{ ...environment, agentsStoppedSince: null }] }),
     ).toBeNull();
   });
 });
@@ -115,13 +110,14 @@ describe("threadStartWait", () => {
     filesArriving?: true;
     executeTasks?: boolean;
     harnessDrivers?: readonly { readiness: string }[];
+    account?: "authentication-required" | "preparing" | "ready";
   }
   const environment = (state: State) =>
     ({
       capabilities: [],
       connected: state.connected ?? true,
       harnessAuthenticationAllowed: true,
-      harnessCatalogs: [],
+      harnessCatalogs: state.account ? [{ harnessInstanceId: "hin_1", status: state.account }] : [],
       harnessDrivers: state.harnessDrivers ?? [],
       id: "env_cc",
       kind: "personal",
@@ -150,7 +146,7 @@ describe("threadStartWait", () => {
     }) ?? null;
   it("says where tasks turned off on a connected computer are turned on again", () => {
     expect(
-      threadStartHold({
+      threadStartWait({
         environments: [environment({ executeTasks: false })],
         runQueue: [run("queued")],
         thread: {
@@ -160,7 +156,7 @@ describe("threadStartWait", () => {
           harnessInstanceId: "hin_1",
           harnessLabel: "OpenCode",
         },
-      }),
+      })?.label,
     ).toBe("Waiting: tasks are turned off on Cloud Computer. Turn them on for it in Devices.");
   });
   it.each([
@@ -175,6 +171,10 @@ describe("threadStartWait", () => {
     [null, { executeTasks: false }, "tasks-off"],
     [null, { executeTasks: false, harnessDrivers: [{ readiness: "ready" }] }, "tasks-off"],
     [null, { executeTasks: false, harnessDrivers: [{ readiness: "unavailable" }] }, null],
+    [null, { account: "preparing" }, "account-preparing"],
+    [null, { account: "authentication-required" }, "account-signed-out"],
+    [null, { account: "authentication-required", connected: false }, "computer-offline"],
+    [null, { account: "ready" }, null],
     [null, {}, null],
   ] as const)("a Run held %s on a computer %j reads as %s", (reason, state, kind) => {
     expect(wait(reason, state)?.kind ?? null).toBe(kind);
@@ -182,6 +182,11 @@ describe("threadStartWait", () => {
   it("says that a computer Opensteer just moved to still takes over the files", () => {
     expect(wait(null, { filesArriving: true })?.label).toBe(
       "Waiting: Cloud Computer is still taking over your agents’ files. This starts by itself. If it takes more than a few minutes, shut the computer down and start it again in Settings.",
+    );
+  });
+  it("says which sign-in queued work waits for, and that it needs nothing after that", () => {
+    expect(wait(null, { account: "authentication-required" })?.label).toBe(
+      "Waiting: sign in to OpenCode. This starts by itself after that.",
     );
   });
   it("says that queued work wakes a sleeping Cloud Computer", () => {

@@ -156,7 +156,7 @@ export interface EnvironmentSummary {
   runnerId: string | null;
   status: EnvironmentStatus;
   managedWorkspace?: true | undefined;
-  /** Asleep, and there was no room to wake it: it comes back without what was open. */
+  /** Asleep, and its memory cannot be woken: it comes back without what was open. */
   startsAnew?: true | undefined;
 
   can: {
@@ -266,18 +266,20 @@ export interface ThreadSummary {
   latestDirectMessageAt?: string | null | undefined;
   /** When a person last asked for work. */
   askedAt: string;
-  /** In the person's Pinned list. Absent from a Home without `task-arrangement-v1`. */
+  /** In the person's Pinned list. */
   pinned?: boolean | undefined;
-  /**
-   * Where it stands in its list (`taskPlaceOf`). Absent from a Home without
-   * `task-arrangement-v1`, whose lists stand newest asked first.
-   */
+  /** Where it stands in its list (`taskPlaceOf`). */
   orderKey?: string | undefined;
   /**
    * The person's group it is in, or null for none. Read it against `HostSnapshot.taskGroups`: one
-   * that no longer lists it was deleted. Absent from a Home without `task-groups-v1`.
+   * that no longer lists it was deleted.
    */
   groupId?: string | null | undefined;
+  /**
+   * The person talks with it as with someone they text (`Thread.chat`). Absent from a Home without
+   * `chat-tasks-v1`.
+   */
+  chat?: boolean | undefined;
   doneAt: string | null;
   /** "quiet" when the Host moved it to Done because nothing touched it. */
   doneReason: ThreadDoneReason | null;
@@ -295,6 +297,14 @@ export interface ThreadSummary {
   harnessLabel: string;
   /** A Run waits to start and none is executing, as the shell's task row says. */
   runQueued?: boolean;
+  /**
+   * The person waits for the Run under way: they wrote in it, or answered it. False while the task
+   * works on its own or on what a reply left running, and once it stopped. Absent from a Home
+   * without `chat-tasks-v1`.
+   */
+  personWaiting?: boolean | undefined;
+  /** Newest non-maintenance Run after rewind. Older Homes omit it. */
+  latestRunStatus?: Run["status"] | null | undefined;
   /** Why a queued Run is being held back from starting on its device. */
   runStartHoldReason?: import("@opensteer/core").RunStartHoldReason | null;
   /** Machine failure code when the task's latest Run failed. */
@@ -419,7 +429,10 @@ export interface MessageEntry {
     readonly issue?: import("../feedback/client-issue.js").ClientIssue;
   };
   readonly clientSendKey?: string;
-  /** Explicitly addressed to the person (`send_to_person`); never folded into a Run's steps. */
+  /**
+   * A message to the person: one sent with `send_to_person`, or a chat's reply whose Run went on in
+   * the background. Never folded into a Run's steps.
+   */
   readonly direct?: true;
   /** Semantic phase reported or promoted for an assistant reply. */
   readonly phase?: import("@opensteer/core").MessagePhase;
@@ -587,6 +600,8 @@ export interface RequestReceiptEntry {
   createdAt: string;
   /** It was declined, so nothing it asked for was given. */
   declined?: true;
+  /** The request ended without a decision. */
+  unanswered?: true;
   id: string;
   kind: "request";
   outcome: string;
@@ -650,6 +665,8 @@ export interface RunEntry {
     ownerMessage?: string | undefined;
     providerCode?: string | null | undefined;
     usageLimitResetAt?: string | null | undefined;
+    /** Nobody waited for it, and the Run before it failed too (`RunFailure.repeated`). */
+    repeated?: true | undefined;
     retryable: boolean;
   } | null;
   /** The account that ran this turn, even after the thread switches accounts. */
@@ -797,6 +814,7 @@ export interface BrowserProfileDeletionSummary {
 }
 
 export interface BrowserProfileSummary {
+  colour?: number | undefined;
   /** The computer it lives on; null for an old profile not opened yet, or from an older Host. */
   homeRunnerId: string | null;
   id: string;
@@ -1028,6 +1046,8 @@ export interface HostSnapshot {
   runQueue: RunQueueEntry[];
   browserAvailable: boolean;
   browserPlacements: BrowserPlacementSummary[];
+  /** Personal status stays separate from the profile catalog shared with other surfaces. */
+  browserSignInCopies?: readonly import("@opensteer/protocol/browser-sources").SignInCopyStatus[];
   browserProfiles: BrowserProfileSummary[];
   /** Private AI engine sign-in storage, partitioned out of `browserProfiles` on install. */
   engineSignInProfiles?: BrowserProfileSummary[] | undefined;
@@ -1113,36 +1133,10 @@ export interface HostSnapshot {
   triggerRevision: number;
   /** Resolution state for Threads referenced (e.g. by URL) but not yet loaded. */
   threadLookups: Record<string, ThreadLookupState>;
-  /**
-   * The Host serves `thread-titles-v1`: a person can rename a Thread, and a new
-   * Thread started from a message is named by background work.
-   */
-  threadRenameAvailable: boolean;
-  /**
-   * The Host serves `work-follows-main-computer-v1`: it counts what moves along with the main
-   * computer, and a task that stayed can go on there.
-   */
-  workFollowsMainComputerAvailable?: boolean;
-  /** The Host serves `task-marks-v1`: task icons and colours can be chosen. */
-  taskMarksAvailable: boolean;
-  /**
-   * The Home serves `message-execution-v1`: a message carries the AI picked for it, and a task can
-   * be forked, edited from an earlier message, marked unread, put off and searched.
-   */
-  messageExecutionAvailable: boolean;
-  integrationAppFinishAvailable?: boolean;
-  /** The Host accepts a desktop app's return port on integration sign-in. */
-  integrationAppReturnPortAvailable?: boolean;
-  /**
-   * The Host serves `quiet-tasks-v1`: it moves quiet tasks to Done, lists Done
-   * newest Done first, and reopens a Done task when its writer may reopen it.
-   */
-  quietTasksAvailable?: boolean;
-  /**
-   * The Home serves `task-arrangement-v1`: a person pins tasks and puts them where they like in
-   * their list (`placeTask`), and nothing else moves them.
-   */
-  taskArrangementAvailable?: boolean;
+  /** The Home serves `chat-tasks-v1`: a task can be a chat, a personal manager for one. */
+  chatTasksAvailable?: boolean;
+  /** The Home serves `task-id-v1`: this app names the task it starts, and opens it at once. */
+  taskIdAvailable?: boolean;
   /**
    * Where the person has just put tasks and groups, by ID and in the order they did, until the
    * Home answers each (`placeTask`, `moveTaskGroup`): the task list shows each directly below its
@@ -1150,32 +1144,12 @@ export interface HostSnapshot {
    * placement leaves, and what it moved goes back.
    */
   taskPlacements?: ReadonlyMap<string, TaskPlacement> | undefined;
-  /**
-   * The Home serves `task-group-order-v1`: a person sorts their open tasks into named groups,
-   * which stand in their list among the tasks. A Home that kept groups last (`task-groups-v1`
-   * alone) reads as one without them until it updates, its tasks in one list.
-   */
-  taskGroupsAvailable?: boolean;
-  /** The Home serves `task-group-pins-v1`: a group can stand in Pinned, as a task can. */
-  taskGroupPinsAvailable?: boolean;
-  /** The Host accepts installed-engine update commands. */
-  harnessUpdateAvailable?: boolean;
   /** The Host serves `agent-images-v1`: transcript images load from the hosting computer. */
   /** Undefined until the Host has said what it can do. */
   agentImagesAvailable?: boolean | undefined;
   transcriptMediaAvailable?: boolean;
-  tabReopenAvailable?: boolean;
-  /** This Host keeps pinned tabs. An older one lists tabs without pins, so apps offer none. */
-  tabPinsAvailable?: boolean;
-  tabCloseGenerationAvailable?: boolean;
-  /** The Host serves `browser-profile-manage-v1`: a person can rename and delete profiles. */
-  browserProfileManageAvailable?: boolean;
   /** The Host serves `browser-sign-in-copy-v1`: a person can copy sign-ins between browsers. */
   browserSignInCopyAvailable?: boolean;
-  searchSuggestionsAvailable?: boolean;
-  ownerViewWindowsAvailable?: boolean;
-  /** The Host advertises voice-run-v1: a call's agent runs as a Run with Opensteer's tools. */
-  voiceAvailable?: boolean;
   threads: ThreadSummary[];
   user: AuthenticatedUser | null;
   /** The signed-in person's relation to this Home, as the Home says it. Absent from older Homes. */
@@ -1439,10 +1413,7 @@ export interface HostClient extends TabsClient {
   /** Starts a local checkpoint read for a likely navigation without observing the Thread. */
   warmThreadCheckpoint?(threadId: string): void;
   watchNode(threadId: string, nodeId: string): import("./node-detail.js").NodeDetailSubscription;
-  /**
-   * Names a Thread for good; its engine never renames it afterwards. Only
-   * while `threadRenameAvailable`.
-   */
+  /** Names a Thread for good; its engine never renames it afterwards. */
   renameThread(threadId: string, title: string): Promise<ThreadSummary>;
   /** Has a task that waits for another computer go on at the main one. */
   continueOnMainComputer(threadId: string): Promise<void>;
@@ -1470,7 +1441,6 @@ export interface HostClient extends TabsClient {
   /** Told when this person approves or revokes a connected agent on any device. */
   subscribeConnectionsChanged(listener: () => void): () => void;
   /** The Home reads this app's window live, so a call's agent can see and change what is on it. */
-  readonly workspaceAvailable?: boolean;
   /** Answers agents for what is on this window until released (`AppScreen`). One at a time. */
   bindScreen?(
     answer: (
@@ -1497,7 +1467,7 @@ export interface HostClient extends TabsClient {
   renameTaskGroup(groupId: string, name: string): Promise<void>;
   /**
    * Puts a group and its tasks into Pinned or out of it, directly below `after` in that section, or
-   * at its top when `after` is null. Into Pinned only while `taskGroupPinsAvailable`.
+   * at its top when `after` is null.
    */
   moveTaskGroup(groupId: string, place: TaskGroupPlacement): Promise<void>;
   /**
@@ -1559,14 +1529,17 @@ export interface HostClient extends TabsClient {
   /**
    * Extends the transcript backward while staying attached to the live tail. With `throughItemId`,
    * extends backward until that item (or message id) is loaded, rejecting as not found when gone.
+   * With `chat`, passes over what a chat's own Runs did, until `showWholeTranscript`.
    */
   loadEarlierTranscript(
     threadId: string,
-    options?: { readonly throughItemId?: string | undefined },
+    options?: { readonly throughItemId?: string | undefined; readonly chat?: boolean },
   ): Promise<boolean>;
+  /** Lets go of history read with `chat`, so what is loaded leaves nothing out. */
+  showWholeTranscript(threadId: string): void;
   /** Hydrates completed work items folded into `workAnchorId`. */
   loadDeferredWork(threadId: string, workAnchorId: string): Promise<boolean>;
-  loadMoreOverlays(threadId: string, kind: "requests" | "tools" | "nodes"): Promise<void>;
+  loadMoreOverlays(threadId: string, kind: "requests" | "nodes"): Promise<void>;
   /**
    * Takes back one of the reader's own queued messages before any Run picks
    * it up. The snapshot's queue drops it at once; a lost answer is retried
@@ -1623,15 +1596,11 @@ export interface HostClient extends TabsClient {
       readonly connect?: boolean;
     },
   ) => () => void;
-  readonly automaticModelsAvailable?: () => boolean;
   getAccess(signal?: AbortSignal): Promise<import("@opensteer/protocol").AccessView>;
   setAccess(
     change: import("@opensteer/protocol").AccessChange,
     expectedRevision?: string,
   ): Promise<import("../access/client.js").AccessSaveResult>;
-  readonly modelAccessAvailable?: () => boolean;
-  /** Reads the verified Host descriptor's optional target-control capability. */
-  readonly browserTargetControlAvailable?: () => Promise<boolean | null>;
   readonly retainBrowserWatch: (sessionId: string, surfaceId: string) => () => void;
   /** Authenticated WebSocket URL for the dedicated binary `/v1/media` plane. */
   readonly mediaWebSocketUrl?: () => string;
@@ -1863,6 +1832,7 @@ export const resourceBackedFields = {
   machineRevision: ["machine"],
   harnesses: ["harness"],
   tabs: ["tab", "tab-layout"],
+  browserSignInCopies: ["browser-profile"],
   browserProfiles: ["browser-profile"],
   engineSignInProfiles: ["browser-profile"],
   browserProfileDeletions: ["browser-profile"],

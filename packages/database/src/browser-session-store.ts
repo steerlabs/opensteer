@@ -516,8 +516,8 @@ export async function putAwayEmptyHostedBrowserProfile(
   input: {
     readonly browserId: string;
     readonly ownerId: UserId;
-    /** The name a profile gets when nobody names it. */
-    readonly givenName: string;
+    /** The names a profile gets when nobody names it: here, and from the Account. */
+    readonly givenNames: readonly string[];
   },
 ): Promise<boolean> {
   return commitPersonalMutation(database, async (transaction, mutation) => {
@@ -526,7 +526,7 @@ export async function putAwayEmptyHostedBrowserProfile(
       .set({ archivedAt: new Date(), updatedAt: new Date() })
       .where("hostedBrowserId", "=", input.browserId)
       .where("ownerId", "=", input.ownerId)
-      .where("name", "=", input.givenName)
+      .where("name", "in", input.givenNames)
       .where("archivedAt", "is", null)
       // Every page it ever had leaves a row here, closed ones too.
       .where(

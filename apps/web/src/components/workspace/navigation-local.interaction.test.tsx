@@ -228,7 +228,7 @@ it.each(["profile", "guest"])(
     expect(sync).toHaveBeenCalledWith({
       runnerId: profile.homeRunnerId,
       tabs: [],
-      closedTabIds: [tabId],
+      closedTabs: [{ tabId, generation: 1 }],
     });
   },
 );
@@ -735,7 +735,7 @@ it("focuses New Tab on a connected desktop offline, then opens Guest locally and
   get.mockRestore();
 });
 
-it("never resurrects Guest when Leave wins a race with the Host registration reply", async () => {
+it("never resurrects Guest when Leave wins a race with a registration", async () => {
   localStorage.setItem("opensteer.sidebar-collapsed", "true");
   await mount((source) => `/${tabSearch(pageTab(source))}`);
   const { bridge, sessionId } = nativeBridge();
@@ -763,6 +763,7 @@ it("never resurrects Guest when Leave wins a race with the Host registration rep
   expect(pending).toHaveBeenCalledOnce();
   expect(sync).not.toHaveBeenCalled();
   const row = element(`.tab-strip__tab[data-place-key="${id}"]`);
+  const closedTab = snapshot.tabs.get(id)!;
   bridge.update.mockResolvedValueOnce({ revision: 0, closed: true });
   await act(async () => {
     row.dispatchEvent(new MouseEvent("auxclick", { bubbles: true, button: 1 }));
@@ -772,14 +773,20 @@ it("never resurrects Guest when Leave wins a race with the Host registration rep
   });
   expect(snapshot.tabs.get(id)).toBeUndefined();
   expect(sync).not.toHaveBeenCalled();
+  // Opened again on another device before the close is sent.
+  const get = snapshot.tabs.get.bind(snapshot.tabs);
+  const reopened = vi
+    .spyOn(snapshot.tabs, "get")
+    .mockImplementation((tabId) => (tabId === id ? { ...closedTab, generation: 3 } : get(tabId)));
   await act(async () => respond.resolve());
   await until("Missing ordered Guest close", () =>
     expect(sync).toHaveBeenCalledExactlyOnceWith({
       runnerId: machine.selfRunnerId,
       tabs: [],
-      closedTabIds: [id],
+      closedTabs: [{ tabId: id, generation: 1 }],
     }),
   );
+  reopened.mockRestore();
   expect(snapshot.tabs.get(id)).toBeUndefined();
 });
 
@@ -866,7 +873,9 @@ it("bounds reconnect batches with 550 open pages and 20 offline closes", async (
     for (const [notify] of subscribe.mock.calls.slice()) notify();
     await vi.advanceTimersByTimeAsync(100);
     const batches = sync.mock.calls.map(([input]) => TabSyncLocalInputSchema.parse(input));
-    expect(batches.flatMap((batch) => batch.closedTabIds ?? [])).toEqual(closed);
+    expect(batches.flatMap((batch) => batch.closedTabs ?? [])).toEqual(
+      closed.map((tabId) => ({ tabId, generation: 1 })),
+    );
     expect(batches.filter((batch) => batch.tabs.length).map((batch) => batch.tabs.length)).toEqual([
       500, 50,
     ]);

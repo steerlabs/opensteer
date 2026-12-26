@@ -1728,6 +1728,8 @@ describe("HostCommandDispatcher run planning", () => {
       { catalog: missing, disposition: "failed" },
       // The person's own account: they are told at once, and can do something about it.
       { catalog: silent, providedBy: null, disposition: "failed" },
+      // They can sign in to their own, so the Run waits for that.
+      { catalog: signedOut, providedBy: null, disposition: "held" },
     ]) {
       const dispatcher = new HostCommandDispatcher({
         companyAccountSettled: () => settled,

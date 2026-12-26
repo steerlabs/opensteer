@@ -16,7 +16,7 @@ export function useNewTaskExecution(
   shell: ShellContext,
   draftPick: DraftPickStore,
   agentHome: ComputerFolder | null = null,
-  draft?: { scope: string | null; target: WorkspaceDraftTarget | undefined },
+  draft?: { scope: string | null; target: WorkspaceDraftTarget | undefined; main?: boolean },
 ) {
   const { executionPreferences, localRunner = null, placements, snapshot } = shell;
   const { environments, harnesses, machines } = snapshot;
@@ -33,6 +33,7 @@ export function useNewTaskExecution(
       }),
       [environments, executionPreferences, harnesses, localRunner, machines, placements],
     ),
+    main: draft?.main,
     saved: draft?.target,
     scope: draft?.scope ?? null,
   });

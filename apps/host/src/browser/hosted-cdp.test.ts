@@ -305,3 +305,60 @@ it("never takes a tab for closed that is only missing from the list, or has a ne
     cdp.close();
   }
 });
+
+/** An attachment whose browser is still being opened: its address has not come yet. */
+function opening() {
+  const address = Promise.withResolvers<string>();
+  const asked: (AbortSignal | undefined)[] = [];
+  const socket = Object.assign(new EventEmitter(), {
+    readyState: WebSocket.OPEN,
+    bufferedAmount: 0,
+    terminate: () => {},
+    send(frame: string) {
+      const { id, method } = JSON.parse(frame);
+      const result = method === "Opensteer.tabs" ? { tabs: [] } : { product: "Chrome" };
+      socket.emit("message", JSON.stringify({ id, result }));
+    },
+  });
+  const cdp = new HostedCdp({
+    standard: true,
+    grant: (signal) => {
+      asked.push(signal);
+      signal?.addEventListener("abort", () => address.reject(signal.reason), { once: true });
+      return address.promise;
+    },
+    authorize: async () => {},
+    connect: () => socket as unknown as WebSocket,
+    onEvent: () => {},
+    targets: async () => {},
+  });
+  return { cdp, asked, open: () => address.resolve("ws://example.test") };
+}
+
+it("ends a stopped command's wait for the browser, and opens it for the next command", async () => {
+  const { cdp, asked, open } = opening();
+  try {
+    const stop = new AbortController();
+    const stopped = cdp.request({ method: "Browser.getVersion" }, stop.signal);
+    const next = cdp.request({ method: "Browser.getVersion" });
+    await vi.waitFor(() => expect(asked).toHaveLength(1));
+    stop.abort(new Error("stopped by the person"));
+    await expect(stopped).rejects.toThrow("stopped by the person");
+    expect(asked[0]?.aborted).toBe(false);
+    open();
+    await expect(next).resolves.toBeDefined();
+    expect(asked).toHaveLength(1);
+  } finally {
+    cdp.close();
+  }
+});
+
+it("asks no longer for a browser's address once its attachment is closed", async () => {
+  const { cdp, asked } = opening();
+  const waiting = cdp.request({ method: "Browser.getVersion" });
+  const refused = expect(waiting).rejects.toThrow();
+  await vi.waitFor(() => expect(asked).toHaveLength(1));
+  cdp.close();
+  expect(asked[0]?.aborted).toBe(true);
+  await refused;
+});
