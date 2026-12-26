@@ -213,10 +213,33 @@ integration("Cloud browser lifetime", () => {
       expect((await post("open", { ...input, [forbidden]: "other" })).statusCode).toBe(400);
     expect(writes()).toEqual([]);
     await addExit();
-    const opened = await post("open", input);
+    const parent = "https://" + computer.hostname;
+    for (const other of [
+      parent + "/",
+      parent + ".elsewhere.test",
+      "app://home-ui-00000000-0000-4000-8000-000000000999",
+      "https://*.example",
+      "null",
+    ]) {
+      expect((await post("open", { ...input, parent: other })).statusCode).toBe(400);
+    }
+    expect(writes()).toEqual([]);
+    const opened = await post("open", { ...input, parent });
     expect(opened.statusCode, opened.body).toBe(200);
     expect(opened.headers["cache-control"]).toContain("no-store");
     expect(opened.json()).toEqual({ url: expect.stringMatching(/^https:/) });
+    expect(writes().find((call) => call.path === "/first")?.body).toMatchObject({ parent });
+    for (const parent of [
+      "app://opensteer",
+      "app://home-ui-" + deploymentId.slice(4).toLowerCase(),
+      f.portalOrigin.origin,
+    ]) {
+      for (const view of [{}, { watch: true, tab: "t1" }]) {
+        const reply = await post("open", { ...input, ...view, parent });
+        expect(reply.statusCode, reply.body).toBe(200);
+        expect(bodyOf("/open", writes().at(-1))).toMatchObject({ parent, ...view });
+      }
+    }
     expect(JSON.stringify(f.logs)).not.toContain("door=example");
     expect((await post("end", { deviceSessionId: input.deviceSessionId })).json()).toEqual({
       queued: true,
