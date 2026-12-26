@@ -1,5 +1,7 @@
-import type { MainComputerHoldView } from "@opensteer/client/computers";
+import { mainComputerNotice } from "@opensteer/client/computers";
 import { feedbackActions } from "@opensteer/client/feedback";
+import type { HostClient } from "@opensteer/client/host";
+import { useHostSelector } from "@opensteer/client/react";
 import type { ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import Animated from "react-native-reanimated";
@@ -9,19 +11,14 @@ import { enter, exit } from "../ui/motion.js";
 import { AppText, Notice } from "../ui/primitives.js";
 import { Symbol, type SymbolName } from "../ui/symbol.js";
 
-/** The same warning above the first message and every reply. */
-export function MainComputerHoldNotice({
-  hold,
-}: {
-  readonly hold: MainComputerHoldView;
-}): ReactNode {
-  return (
-    <Notice
-      title={hold.title}
-      detail={hold.kind === "moving" ? `${hold.step} · ${hold.held}` : hold.detail}
-      tone="neutral"
-    />
-  );
+type Line = ReturnType<typeof mainComputerNotice>;
+const sameLine = (left: Line, right: Line) =>
+  left?.title === right?.title && left?.detail === right?.detail;
+
+/** The same line above the first message and every reply while agents can't work; else null. */
+export function useMainComputerNotice(host: HostClient): ReactNode {
+  const line = useHostSelector(host, mainComputerNotice, sameLine);
+  return line ? <Notice detail={line.detail} title={line.title} tone="neutral" /> : null;
 }
 
 /**

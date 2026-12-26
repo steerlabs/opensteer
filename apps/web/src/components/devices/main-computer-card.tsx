@@ -1,23 +1,19 @@
 import {
-  cloudComputerStarting,
   computerGlyph,
   hostsDeployment,
   mainComputerChangeCommand,
   mainComputerChangeConsequences,
   mainComputerChoiceName,
   mainComputerChoices,
-  mainComputerHold,
-  mainComputerMovedLine,
+  mainComputerNotice,
   mainComputerStayedLine,
+  mainComputerStopCommand,
+  mainComputerSwitch,
   mainComputerWords,
-  waitingCloudComputer,
-  waitingCloudComputerView,
-  waitingCloudComputerCommand,
-  type WaitingCloudAction,
   type DeviceScreenRow,
   type HomeKindFact,
   type MainComputerChoice,
-  type MainComputerHoldView,
+  type MainComputerPausedView,
   type MainComputerView,
 } from "@opensteer/client/computers";
 import { mutationIdempotencyKey } from "@opensteer/client/host";
@@ -33,8 +29,7 @@ import { OptionRow } from "../option-row.js";
 import { cloudComputerPath, useCloudComputerAccount } from "../settings/sections/cloud-computer.js";
 import { act, failureWords } from "../use-action.js";
 import { deviceRoute } from "./device-routes.js";
-import { InlineFailure, Notice } from "../notice.js";
-import { feedbackActions } from "@opensteer/client/feedback";
+import { InlineFailure } from "../notice.js";
 import { ComposerNotice } from "../composer-notices.js";
 
 /** The own name of the computer the agents run on, as its row under Computers says it. */
@@ -45,12 +40,6 @@ export function useMainComputerName(): string {
     snapshot.identityConfig?.deployment.name ??
     "the computer your agents run on"
   );
-}
-
-/** Opensteer moving or paused, from the Home's own word; null while it runs as usual. */
-export function useMainComputerHold(): MainComputerHoldView | null {
-  const { snapshot } = useShell();
-  return mainComputerHold(snapshot.mainComputer);
 }
 
 /** One main computer row, even when the host has no corresponding device yet. */
@@ -67,8 +56,10 @@ export function MainComputerCard({
   const [changing, setChanging] = useState(false);
   // Only a main computer the Opensteer account manages can be changed: the Home says so by
   // publishing its status.
-  const changeable = snapshot.mainComputer !== undefined;
-  const stayed = mainComputerStayedLine(snapshot.mainComputer);
+  const status = snapshot.mainComputer;
+  const changeable = status?.state === "ok" && status.change === null;
+  // A Cloud Computer that waits says it on its own row.
+  const stayed = status?.waitingCloudComputer ? null : mainComputerStayedLine(status, main.name);
   const body = <DeviceRowContents row={row} main={main} />;
   return (
     <section aria-labelledby="devices-main-lead devices-main-title" className="devices-main">
@@ -90,7 +81,6 @@ export function MainComputerCard({
           </button>
         ) : null}
       </div>
-      <CloudComputerReadyStatus />
       {stayed ? (
         <p className="settings-footnote" role="status">
           {stayed}
@@ -108,70 +98,84 @@ export function MainComputerCard({
   );
 }
 
-/** Stopping a move that can still be stopped, after the person says so in a dialog. */
-function useStopMove() {
-  const { hostClient } = useShell();
-  const name = useMainComputerName();
-  const [confirming, setConfirming] = useState(false);
+/** Under the main computer: the one Opensteer can switch to, or is switching to. */
+export function MainComputerSwitchRow() {
+  const { hostClient, snapshot } = useShell();
+  const computer = useMainComputerName();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const titleId = useId();
-  const stop = () => {
-    if (pending) return;
+  const view = mainComputerSwitch(snapshot.mainComputer, computer);
+  if (!view) return null;
+  const { cloud, line, name, now, stops, target } = view;
+  const press = (
+    words: { readonly label: string; readonly done: string; readonly happened: string },
+    command: Parameters<typeof hostClient.dispatch>[0],
+  ) => {
     setPending(true);
     setError(null);
-    void act(
-      hostClient,
-      { label: "stop moving Opensteer", done: "stopped", happened: "the move stopped" },
-      () =>
-        hostClient.dispatch({
-          idempotencyKey: mutationIdempotencyKey("main-computer-change-cancel"),
-          type: "mainComputer.change.cancel",
-        }),
-    )
-      .then(() => setConfirming(false))
+    void act(hostClient, words, () => hostClient.dispatch(command))
       .catch((reason: unknown) => setError(failureWords(reason)))
       .finally(() => setPending(false));
   };
-  return {
-    ask: () => setConfirming(true),
-    dialog: confirming ? (
-      <Dialog
-        labelledBy={titleId}
-        narrow
-        onClose={() => {
-          if (!pending) setConfirming(false);
-        }}
-        title={<span id={titleId}>{mainComputerWords("move.stopTitle")}</span>}
-        footer={
-          <>
+  return (
+    <li className="devices-list__item">
+      <div className="card__row devices-row">
+        <span aria-hidden className="devices-row__glyph">
+          <Icon name={cloud ? "cloud" : "laptop"} />
+        </span>
+        <span className="card__row-body">
+          <span className="card__row-title devices-row__name">{name}</span>
+          {line ? (
+            <span className="card__row-detail devices-row__status" role="status">
+              {now ? <span aria-hidden className="spinner spinner--tiny" /> : null}
+              {line}
+            </span>
+          ) : null}
+          <InlineFailure>{error}</InlineFailure>
+        </span>
+        <span className="card__row-actions">
+          {stops ? (
             <button
-              className="btn btn--ghost"
+              aria-label={mainComputerWords("switch.stopHere", { computer })}
+              className={target ? "btn btn--small btn--ghost" : "btn btn--small"}
               disabled={pending}
-              onClick={() => setConfirming(false)}
+              onClick={() =>
+                press(
+                  { label: "stop", done: "stopped", happened: "it stopped" },
+                  mainComputerStopCommand(stops),
+                )
+              }
               type="button"
             >
-              Cancel
+              {mainComputerWords("switch.stop")}
             </button>
-            <button className="btn btn--danger" disabled={pending} onClick={stop} type="button">
-              {pending ? mainComputerWords("move.stopping") : mainComputerWords("move.stop")}
+          ) : null}
+          {target ? (
+            <button
+              className="btn btn--small"
+              disabled={pending}
+              onClick={() =>
+                press(
+                  { label: "switch", done: "switched", happened: "Opensteer started switching" },
+                  mainComputerChangeCommand(target),
+                )
+              }
+              type="button"
+            >
+              {mainComputerWords("switch.action")}
             </button>
-          </>
-        }
-      >
-        <p>{mainComputerWords("move.stopDetail", { name })}</p>
-        <InlineFailure>{error}</InlineFailure>
-      </Dialog>
-    ) : null,
-  };
+          ) : null}
+        </span>
+      </div>
+    </li>
+  );
 }
 
 /** Resuming a Home restored from a backup, which stays paused until its owner says so. */
-function useResumeRestore(hold: MainComputerHoldView | null) {
+function useResumeRestore(restoreId: string | undefined) {
   const { hostClient } = useShell();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const restoreId = hold?.kind === "paused" ? hold.restoreId : undefined;
   if (restoreId === undefined) return null;
   const run = () => {
     if (pending) return;
@@ -193,19 +197,17 @@ function useResumeRestore(hold: MainComputerHoldView | null) {
   return { error, pending, run };
 }
 
-/** Moving or paused, where the main computer's card was: the honest step, and Stop while it can. */
-export function MainComputerHoldStatus({ hold }: { readonly hold: MainComputerHoldView }) {
-  const stopMove = useStopMove();
-  const resume = useResumeRestore(hold);
-  const moving = hold.kind === "moving";
+/** Opensteer paused, where the main computer's card was. */
+export function MainComputerPausedStatus({ paused }: { readonly paused: MainComputerPausedView }) {
+  const resume = useResumeRestore(paused.restoreId);
   return (
-    <div className="main-hold" data-hold={hold.kind} role="status">
+    <div className="main-hold" role="status">
       <span aria-hidden className="main-hold__glyph">
-        {moving ? <span className="spinner" /> : <Icon name="pause" />}
+        <Icon name="pause" />
       </span>
       <span className="main-hold__text">
-        <span className="main-hold__title">{hold.title}</span>
-        <span className="main-hold__detail">{moving ? hold.step : hold.detail}</span>
+        <span className="main-hold__title">{paused.title}</span>
+        <span className="main-hold__detail">{paused.detail}</span>
         <InlineFailure>{resume?.error}</InlineFailure>
       </span>
       {resume ? (
@@ -218,146 +220,31 @@ export function MainComputerHoldStatus({ hold }: { readonly hold: MainComputerHo
           Resume
         </button>
       ) : null}
-      {moving && hold.canStop ? (
-        <button className="btn main-hold__stop" onClick={stopMove.ask} type="button">
-          {mainComputerWords("move.stop")}
-        </button>
-      ) : null}
-      {stopMove.dialog}
     </div>
   );
 }
 
-/**
- * Above a message box while Opensteer moves or is paused: what is sent waits, and says so. Else,
- * until the person answered, that their Cloud Computer is ready.
- */
+/** Above a message box while agents can't work, and for no other time. */
 export function MainComputerHeldNotice() {
   const { snapshot } = useShell();
-  const hold = useMainComputerHold();
-  if (hold?.held) return <HeldNotice hold={hold} />;
-  if (cloudComputerStarting(snapshot))
-    return (
-      <ComposerNotice
-        about="computer"
-        detail={mainComputerWords("starting.detail")}
-        icon={<span className="spinner" />}
-        title={mainComputerWords("starting.title")}
-        tone="waiting"
-      />
-    );
-  return <CloudComputerReadyNotice />;
-}
-
-function HeldNotice({ hold }: { readonly hold: MainComputerHoldView }) {
-  const stopMove = useStopMove();
-  const resume = useResumeRestore(hold);
-  const moving = hold.kind === "moving";
-  return (
-    <>
-      <ComposerNotice
-        about="computer"
-        action={
-          moving && hold.canStop
-            ? { label: mainComputerWords("move.stop"), run: stopMove.ask }
-            : resume
-              ? { label: "Resume", run: resume.run }
-              : null
-        }
-        detail={moving ? `${hold.step} · ${hold.held}` : (resume?.error ?? hold.detail)}
-        icon={moving ? <span className="spinner" /> : "pause"}
-        title={hold.title}
-        tone="waiting"
-      />
-      {stopMove.dialog}
-    </>
-  );
-}
-
-/** Only show a choice here. Progress and Stop live in Devices. */
-function CloudComputerReadyNotice() {
-  const { snapshot } = useShell();
-  const notNow = useNotNow();
-  const choose = useCloudChoice();
-  const waiting = waitingCloudComputer(snapshot.mainComputer);
-  if (!waiting || waiting.notNow) return null;
-  const { action, title, detail } = waitingCloudComputerView(waiting);
-  return action ? (
+  const notice = mainComputerNotice(snapshot);
+  const resume = useResumeRestore(notice?.restoreId);
+  return notice ? (
     <ComposerNotice
       about="computer"
-      action={{
-        label: mainComputerWords(`ready.${action}`),
-        run: () => choose(action, waiting.computerId),
-      }}
-      detail={detail}
-      icon="cloud"
-      onClose={() => void notNow(waiting.computerId).catch(() => undefined)}
-      title={title}
+      action={resume ? { label: "Resume", run: resume.run } : null}
+      detail={resume?.error ?? notice.detail}
+      icon={
+        snapshot.mainComputer?.state === "waiting-to-confirm" ? (
+          "pause"
+        ) : (
+          <span className="spinner" />
+        )
+      }
+      title={notice.title}
+      tone="waiting"
     />
   ) : null;
-}
-
-function CloudComputerReadyStatus() {
-  const { snapshot } = useShell();
-  const choose = useCloudChoice();
-  const waiting = waitingCloudComputer(snapshot.mainComputer);
-  if (!waiting) return null;
-  const { action, canStop, title, detail } = waitingCloudComputerView(waiting);
-  return (
-    <div className="main-hold" role="status">
-      <span aria-hidden className="main-hold__glyph">
-        <Icon name="cloud" />
-      </span>
-      <span className="main-hold__text">
-        <span className="main-hold__title">{title}</span>
-        <span className="main-hold__detail">{detail}</span>
-      </span>
-      <span className="main-hold__actions">
-        {action ? (
-          <button className="btn" onClick={() => choose(action, waiting.computerId)} type="button">
-            {mainComputerWords(`ready.${action}`)}
-          </button>
-        ) : null}
-        {canStop ? (
-          <button
-            className="btn btn--ghost"
-            onClick={() => choose("stop", waiting.computerId)}
-            type="button"
-          >
-            {mainComputerWords("move.stop")}
-          </button>
-        ) : null}
-      </span>
-    </div>
-  );
-}
-
-/** "Not now" to the Cloud Computer that is ready, kept by the Home for every app. */
-function useNotNow() {
-  const { hostClient } = useShell();
-  return (computerId: string) =>
-    act(hostClient, { label: "put this off", done: "put off" }, () =>
-      hostClient.dispatch({
-        idempotencyKey: mutationIdempotencyKey("main-computer-not-now"),
-        computerId,
-        type: "mainComputer.change.notNow",
-      }),
-    );
-}
-
-function useCloudChoice() {
-  const { hostClient } = useShell();
-  return (action: WaitingCloudAction, computerId: string) => {
-    const words =
-      action === "prepare"
-        ? { label: "start copying files", done: "started" }
-        : action === "stop"
-          ? { label: "stop copying files", done: "stopped" }
-          : { label: "move Opensteer", done: "moved", happened: "Opensteer started moving" };
-    void act(hostClient, words, () =>
-      hostClient.dispatch(waitingCloudComputerCommand(action, computerId)),
-    ).catch(() => undefined);
-  };
 }
 
 /**
@@ -390,7 +277,7 @@ export function ChangeMainComputerDialog({
     onCloudComputer,
     cloudComputers: cloud.views?.computers ?? null,
     deploymentId: snapshot.deploymentId,
-    waitingCloudComputerId: waitingCloudComputer(snapshot.mainComputer)?.computerId ?? null,
+    waitingCloudComputerId: snapshot.mainComputer?.waitingCloudComputer?.computerId ?? null,
   });
   const choice = choices.find((candidate) => candidate.key === chosen && candidate.available);
   // A Mac that falls asleep while chosen can't be moved to any more.
@@ -517,41 +404,5 @@ export function ChangeMainComputerDialog({
         {error ? <InlineFailure>{error}</InlineFailure> : null}
       </div>
     </Dialog>
-  );
-}
-
-const movedSeenKey = "opensteer.main-computer-moved.v1";
-
-/**
- * Said once on the Mac Opensteer moved away from: where it runs now, and that this Mac is a
- * device. Gone for good once closed.
- */
-export function MainComputerMovedNotice({ home }: { readonly home: HomeKindFact }) {
-  const { snapshot } = useShell();
-  const line = home.kind === "this-mac" ? mainComputerMovedLine(snapshot.mainComputer) : null;
-  const key = `${movedSeenKey}:${snapshot.deploymentId ?? ""}`;
-  const [seen, setSeen] = useState(() => {
-    try {
-      return window.localStorage.getItem(key) === "seen";
-    } catch {
-      return false;
-    }
-  });
-  if (!line || seen) return null;
-  const dismiss = () => {
-    setSeen(true);
-    try {
-      window.localStorage.setItem(key, "seen");
-    } catch {
-      // Not remembered: it says so once more next time, nothing else.
-    }
-  };
-  return (
-    <Notice live>
-      <div>{line}</div>
-      <button className="btn btn--ghost" onClick={dismiss} type="button">
-        {feedbackActions.close}
-      </button>
-    </Notice>
   );
 }
