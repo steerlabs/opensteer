@@ -223,18 +223,8 @@ export async function writeExecutionItem(
         .where("id", "=", item.id)
         .executeTakeFirst()));
   let position = fresh?.position ?? old?.position ?? null;
-  if (item.visible && position === null) {
-    const thread = await tx
-      .updateTable("threads")
-      .set({
-        nextTranscriptPosition: sql<string>`next_transcript_position + 1`,
-        revision: mutation.sequence,
-      })
-      .where("id", "=", item.threadId)
-      .returning("nextTranscriptPosition")
-      .executeTakeFirstOrThrow();
-    position = thread.nextTranscriptPosition;
-  }
+  if (item.visible && position === null)
+    position = await mutation.allocateTranscriptPosition(tx, item.threadId);
   const { body, refs, ...fields } = item;
   const ownedRefs =
     refs === undefined
