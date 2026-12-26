@@ -110,7 +110,7 @@ import { RunJournal, RunJournalError } from "./run-journal.js";
 import {
   ExecutionContainment,
   executionScopeVariable,
-  startFirstToGoUnderMemoryPressure,
+  withMemoryPressureScore,
 } from "./execution-containment.js";
 import {
   maxRunningRuns,
@@ -876,8 +876,7 @@ describe("RunnerRuntime", () => {
         executable: "/opt/codex",
       });
       // The engine carries this Run's scope, by which the Runner finds and ends
-      // whatever it starts; on Linux it also starts first to go under memory
-      // pressure, and nothing else wraps it.
+      // whatever it starts. On Linux it also gets the engine's memory pressure score.
       const marked = {
         args: ["app-server"],
         cwd: "/runner/runs/control/workspace",
@@ -890,7 +889,7 @@ describe("RunnerRuntime", () => {
       };
       expect(wrapped).toEqual(
         process.platform === "linux" && existsSync("/bin/sh")
-          ? startFirstToGoUnderMemoryPressure(marked)
+          ? withMemoryPressureScore(marked, 500)
           : marked,
       );
       // The account's Runs may share one engine process.
