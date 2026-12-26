@@ -1244,7 +1244,7 @@ async function bindingFacts(
   const task = ["threads.createdBy", "threads.accessMode as taskMode"] as const;
   if (bindingId.startsWith("run:")) {
     const runId = RunIdSchema.parse(bindingId.slice(4));
-    const row = await database
+    const query = database
       .selectFrom("runs")
       .innerJoin("threads", "threads.id", "runs.threadId")
       .select([
@@ -1296,8 +1296,10 @@ async function bindingFacts(
           )
         )`.as("live"),
       ])
-      .where("runs.id", "=", runId)
-      .executeTakeFirst();
+      .where("runs.id", "=", runId);
+    const {
+      rows: [row],
+    } = await executePrepared(database, query);
     return row
       ? {
           threadId: row.threadId,

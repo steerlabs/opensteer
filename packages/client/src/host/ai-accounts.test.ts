@@ -547,7 +547,7 @@ describe("an AI engine row's actions", () => {
     ).toBeNull();
   });
 
-  it("says whose account it was before a move, until that address is signed in", () => {
+  it("says whose account it was before a move, until somebody is signed in", () => {
     const line = (accountLabel: string | null, connected = accountLabel !== null) => {
       const { name, line } = aiEngineAccountRow({
         catalog: {
@@ -568,9 +568,7 @@ describe("an AI engine row's actions", () => {
       return line;
     };
     expect(line(null)).toBe("Before the move: me@example.test");
-    expect(line("other@example.test")).toBe(
-      "other@example.test · Before the move: me@example.test",
-    );
+    expect(line("other@example.test")).toBe("other@example.test");
     expect(line("me@example.test")).toBe("me@example.test");
     expect(line(null, true)).toBeNull();
   });

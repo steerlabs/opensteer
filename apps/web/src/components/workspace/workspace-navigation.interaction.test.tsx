@@ -757,6 +757,15 @@ describe("sidebar Tasks until Done", () => {
     expectView("Active");
   });
 
+  it("says to ask for an automation before opening the ordinary task composer", async () => {
+    await mount("/automations");
+    await choose("Scheduled");
+    const ask = element<HTMLButtonElement>(".side-link button");
+    expect(ask.textContent).toBe("Ask for an automation");
+    await click(ask);
+    expect(history.at(-1)!.path).toBe("/");
+  });
+
   it("lists automations under Scheduled and opens one beside the tab, keeping the tab", async () => {
     let tab = "";
     const read = vi.fn();

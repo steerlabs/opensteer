@@ -86,6 +86,36 @@ import { composerText, rewrite } from "../composer-editor.test-support.js";
 // These tests check what a Send carries, never the agent's reply to it.
 const sentOnly = { mock: { replies: "brief" } } as const;
 
+it.each(["", "Shared notes"])(
+  "warns before one window overwrites another window’s reply based on %j",
+  async (initial) => {
+    await mount("/", sentOnly);
+    const threadId = firstTaskId();
+    const { deploymentId, user } = client.getSnapshot();
+    const key = composerDraftKey(
+      { deploymentId: deploymentId!, userId: user!.id },
+      { kind: "thread", threadId },
+    );
+    if (initial) {
+      await act(async () => {
+        await composerDrafts.update(key, { text: initial });
+      });
+    }
+    await click(element(`.side-task[data-thread-id="${threadId}"] .side-task__main`));
+    const field = element<HTMLElement>("[data-composer-input]");
+    expect(composerText(field)).toBe(initial);
+    await act(async () => {
+      await composerDrafts.update(key, { text: "Monday in Tokyo" });
+    });
+    await write(field, "Tuesday");
+    await write(field, "Tuesday in Delhi");
+    await microtasksDrained();
+    expect(composerDrafts.read(key)?.text).toBe("Monday in Tokyo");
+    expect(composerText(field)).toBe("Tuesday in Delhi");
+    expect(document.body.textContent).toContain("Copy your edits before leaving");
+  },
+);
+
 it("starts the words that were sent, and keeps a revision from another window as the next draft", async () => {
   await mount(() => "/", sentOnly);
   const { deploymentId, user } = client.getSnapshot();

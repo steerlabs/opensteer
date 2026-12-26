@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { HostClient, TranscriptFixtureSnapshot } from "./client.js";
 import { sameStableHostSnapshot } from "./host-snapshot-selectors.js";
-import { MockHostClient } from "../mock/mock-host-client.js";
+import { MockHostClient, mockMainComputerStatus } from "../mock/mock-host-client.js";
 import {
   createHostSelection,
   hostSnapshotStore,
@@ -9,6 +9,22 @@ import {
 } from "./host-snapshot-store.js";
 
 describe("Host snapshot selectors", () => {
+  it("keeps the move visible as copying gives way to a pause and then ends", () => {
+    const harness = clientHarness();
+    const store = hostSnapshotStore(harness.client);
+    const selection = createHostSelection(store, (snapshot) => snapshot, sameStableHostSnapshot);
+    const observer = observeSelection(selection);
+    try {
+      for (const step of ["moving-copying", "moving-packing", "moving-waiting", "ok"] as const) {
+        const mainComputer = mockMainComputerStatus(step);
+        harness.publish({ ...harness.snapshot(), mainComputer });
+        expect(observer.value().mainComputer).toEqual(mainComputer);
+      }
+    } finally {
+      observer.unsubscribe();
+    }
+  });
+
   it("publishes platform reachability changes even when Host connection state is unchanged", () => {
     const harness = clientHarness();
     const store = hostSnapshotStore(harness.client);

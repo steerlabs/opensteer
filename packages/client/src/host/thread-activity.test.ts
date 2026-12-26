@@ -1,12 +1,7 @@
 import { idleTaskWork } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
 import type { EnvironmentSummary, RunQueueEntry, TranscriptEntry } from "./client.js";
-import {
-  threadActivity,
-  threadStartHold,
-  threadStartWait,
-  threadStartsRunForMessage,
-} from "./thread-activity.js";
+import { threadActivity, threadStartWait, threadStartsRunForMessage } from "./thread-activity.js";
 
 const thread = { id: "thr_1", inputQueuePaused: false, status: "idle" as const };
 const run = (status: RunQueueEntry["status"]): RunQueueEntry => ({
@@ -70,7 +65,7 @@ describe("threadStartsRunForMessage", () => {
   });
 });
 
-describe("threadStartHold", () => {
+describe("threadStartWait while agents are stopped", () => {
   it("says a queued task waits because agents are stopped on its computer, until they resume", () => {
     const environment = {
       capabilities: [],
@@ -97,11 +92,11 @@ describe("threadStartHold", () => {
         harnessLabel: "Codex",
       },
     };
-    expect(threadStartHold(input)).toBe(
+    expect(threadStartWait(input)?.label).toBe(
       "Waiting: agents are stopped on Studio Mac. This starts when they’re resumed there.",
     );
     expect(
-      threadStartHold({ ...input, environments: [{ ...environment, agentsStoppedSince: null }] }),
+      threadStartWait({ ...input, environments: [{ ...environment, agentsStoppedSince: null }] }),
     ).toBeNull();
   });
 });
@@ -151,7 +146,7 @@ describe("threadStartWait", () => {
     }) ?? null;
   it("says where tasks turned off on a connected computer are turned on again", () => {
     expect(
-      threadStartHold({
+      threadStartWait({
         environments: [environment({ executeTasks: false })],
         runQueue: [run("queued")],
         thread: {
@@ -161,7 +156,7 @@ describe("threadStartWait", () => {
           harnessInstanceId: "hin_1",
           harnessLabel: "OpenCode",
         },
-      }),
+      })?.label,
     ).toBe("Waiting: tasks are turned off on Cloud Computer. Turn them on for it in Devices.");
   });
   it.each([

@@ -149,7 +149,7 @@ export interface Turn {
    */
   readonly since?: string;
   readonly inputQueuePaused?: boolean;
-  /** Why the Thread's queued work has not started, as `threadStartHold` words it. */
+  /** Why the Thread's queued work has not started, as `threadStartWait` words it. */
   readonly startHold?: string | null;
   /** The Run, on its latest stretch only: it is what says the turn is live and how it ended. */
   readonly run: RunEntry | null;

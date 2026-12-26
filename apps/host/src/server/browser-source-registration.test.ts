@@ -14,11 +14,17 @@ import { handleBrowserSourceCommand } from "./browser-source-registration.js";
  */
 describe("what the Host signs for a Chrome connection", () => {
   it.each([
-    ["a Mac, its loopback address first", "http://127.0.0.1:4310", false],
-    ["a Cloud Computer, its Opensteer's stable address first", "https://computer-1.test", true],
+    ["a Mac, its loopback address first", "http://127.0.0.1:4310", true, true],
+    [
+      "a Cloud Computer, only its Opensteer's stable address",
+      "https://computer-1.test",
+      true,
+      false,
+    ],
+    ["a server of one’s own", "https://server.test", false, false],
   ])(
     "parses and verifies under the frozen copies a wire-4 extension uses: %s",
-    async (_name, canonicalOrigin, routeFirst) => {
+    async (_name, canonicalOrigin, personal, loopback) => {
       const keys = generateKeyPairSync("ed25519");
       const authorityDocument = {
         canonicalOrigin,
@@ -47,7 +53,7 @@ describe("what the Host signs for a Chrome connection", () => {
           currentRoute: async () => route,
           deploymentName: async () => "Tim's Mac",
           passwords: {} as never,
-          personal: true,
+          personal,
           revalidateSession: async () => {},
           service: { createPairing } as Pick<
             BrowserSourceService,
@@ -70,7 +76,7 @@ describe("what the Host signs for a Chrome connection", () => {
       // never from a field the caller chose: the command has no device to name. Only a Mac's own
       // loopback address is "this Mac".
       expect(createPairing).toHaveBeenCalledWith(
-        expect.objectContaining({ caller: { sessionId, onThisMac: !routeFirst } }),
+        expect.objectContaining({ caller: { sessionId, onThisMac: loopback } }),
       );
       expect(
         hostApi["commands.dispatch"].payload.safeParse({
@@ -83,15 +89,10 @@ describe("what the Host signs for a Chrome connection", () => {
       expect(frozen.verifyPersonalHostAccessRouteEnvelope(route)).toEqual(route);
       expect(frozen.decodeBrowserSourceInvitation(output.pairing.invitation)).toMatchObject({
         authority,
-        destinations: routeFirst
-          ? [
-              { origin: route.document.route.origin, route },
-              { origin: canonicalOrigin, route: null },
-            ]
-          : [
-              { origin: canonicalOrigin, route: null },
-              { origin: route.document.route.origin, route },
-            ],
+        destinations: [
+          ...(!personal || loopback ? [{ origin: canonicalOrigin, route: null }] : []),
+          ...(personal ? [{ origin: route.document.route.origin, route }] : []),
+        ],
         version: 2,
       });
     },
