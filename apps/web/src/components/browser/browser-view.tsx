@@ -50,17 +50,16 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { useNavigate } from "react-router";
 import type { ChromeConnectEnvironment } from "../chrome/chrome-environment.js";
 
 import { Icon } from "../icon.js";
 import { LastPictureChip } from "../last-picture-chip.js";
-import { SurfaceMenu, type SurfaceMenuItem } from "../surface-menu.js";
+import type { SurfaceMenuItem } from "../surface-menu.js";
 import { usePopUps } from "../pop-up.js";
 import { AgentCursors } from "../workspace/agent-cursors.js";
 import { PlaceMark } from "../workspace/place-mark.js";
 import { ViewerPoint } from "../point/viewer-point.js";
-import { useTabCloser, useTabCloseGuard, useTabKeyCloser } from "../workspace/tab-closer.js";
+import { useTabCloseGuard, useTabKeyCloser } from "../workspace/tab-closer.js";
 import { useOptionalWorkspace } from "../workspace/workspace-context.js";
 import { BrowserToolbar } from "./browser-chrome.js";
 import { useBrowserCommandKeys } from "./browser-command-keys.js";
@@ -190,11 +189,9 @@ export function PlaceBrowserView({
   const whole = useHostSelector(hostClient, (snapshot) => snapshot.tabs.complete);
   const { controller, surface: viewed } = useBrowserController(hostClient, sessionId, tabId);
   const popUps = usePopUps();
-  const navigate = useNavigate();
   const workspace = useOptionalWorkspace();
   const [signInOpen, setSignInOpen] = useState(false);
   const [menuButton, setMenuButton] = useState<HTMLButtonElement | null>(null);
-  const closeTab = useTabCloser();
   const closeTabByKey = useTabKeyCloser();
   const [keyboardOffered, setKeyboardOffered] = useState(false);
   const [fitAvailable, setFitAvailable] = useState(false);
@@ -773,7 +770,6 @@ export function PlaceBrowserView({
         : browserTargetViewport(rect ?? null, compact);
     if (size) send({ ...size, surfaceId: tabId, type: "viewport.set" });
   };
-  const manageProfiles = () => void navigate("/settings/sign-ins/browsers");
   const targetForLink = (url: string) => {
     const live = hostClient.getSnapshot();
     return tabLinkTarget(
@@ -817,9 +813,6 @@ export function PlaceBrowserView({
     localReady ? nativePresentation.command : null,
     localSessionId ? undefined : sessionId,
   );
-  const requestClose = useCallback(() => {
-    if (place) closeTab(place);
-  }, [place, closeTab]);
   useEffect(
     () =>
       nativePresentation.bridge?.onEvent((event) => {
@@ -836,75 +829,17 @@ export function PlaceBrowserView({
     [nativePresentation.bridge, nativeTarget, closeTabByKey, place, tabId],
   );
   const hasBrowser = session !== null || dormant || localReady;
-  const menu: SurfaceMenuItem[] = hasBrowser
-    ? [
-        ...(compact
-          ? [
-              {
-                disabled: !pageReachable || canGoBack === false,
-                icon: "arrow-left" as const,
-                label: "Back",
-                onSelect: () => send({ surfaceId: tabId, type: "navigation.back" }),
-              },
-              {
-                disabled: !pageReachable || canGoForward === false,
-                icon: "arrow-right" as const,
-                label: "Forward",
-                onSelect: () => send({ surfaceId: tabId, type: "navigation.forward" }),
-              },
-              loading
-                ? {
-                    disabled: !pageReachable,
-                    icon: "close" as const,
-                    label: "Stop",
-                    onSelect: stop,
-                  }
-                : {
-                    disabled: !pageReachable,
-                    icon: "reload" as const,
-                    label: "Reload",
-                    onSelect: () => send({ surfaceId: tabId, type: "navigation.reload" }),
-                  },
-              // A phone never resizes the page by itself, so a page an agent
-              // sized wider than the screen is fitted from here.
-              ...(!parked && fitAvailable
-                ? [
-                    {
-                      disabled: !live,
-                      icon: "fit" as const,
-                      label: "Fit page to view",
-                      onSelect: fit,
-                    },
-                  ]
-                : []),
-            ]
-          : []),
-        ...(chromeSignIn
-          ? [
-              {
-                detail: site ? browserSiteLabel(site) : "Open a website first",
-                disabled: !live || !chromeSignIn.online || dialog !== null || site === null,
-                icon: "unlock" as const,
-                label: browserSignInLabel,
-                onSelect: () => setSignInOpen(true),
-              },
-            ]
-          : []),
-        {
-          icon: "shield",
-          label: "Profiles and agent access…",
-          onSelect: manageProfiles,
-        },
-
-        {
-          danger: true,
-          disabled: !place,
-          icon: "close",
-          label: "Close tab",
-          onSelect: requestClose,
-        },
-      ]
-    : [];
+  const menu: SurfaceMenuItem[] = [];
+  if (compact && !parked && fitAvailable)
+    menu.push({ disabled: !live, icon: "fit", label: "Fit page to view", onSelect: fit });
+  if (chromeSignIn)
+    menu.push({
+      detail: site ? browserSiteLabel(site) : "Open a website first",
+      disabled: !live || !chromeSignIn.online || dialog !== null || site === null,
+      icon: "unlock",
+      label: browserSignInLabel,
+      onSelect: () => setSignInOpen(true),
+    });
 
   // A Home that speaks another media wire is told to update; Retry would not help.
   const mediaUpdateRequiredError =
@@ -1084,7 +1019,13 @@ export function PlaceBrowserView({
           onNavigated={focusPage}
           onReload={reload}
           onStop={stop}
-          trailing={
+          trailing={trailing}
+          options={
+            hasBrowser
+              ? { buttonRef: setMenuButton, items: menu, onOpen: () => setSignInOpen(false) }
+              : undefined
+          }
+          actions={
             <>
               {marks}
               {place && streamed && live && picture && !stale && !blocked && !dialog ? (
@@ -1130,15 +1071,6 @@ export function PlaceBrowserView({
                 />
               ) : null}
               <BrowserDownloads />
-              {menu.length > 0 ? (
-                <SurfaceMenu
-                  buttonRef={setMenuButton}
-                  items={menu}
-                  label="Browser options"
-                  onOpen={() => setSignInOpen(false)}
-                />
-              ) : null}
-              {trailing}
             </>
           }
         />

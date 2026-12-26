@@ -15,7 +15,7 @@ import {
   useHostedWatch,
   hostedIcon,
 } from "@opensteer/client/react";
-import { TabIdSchema } from "@opensteer/core";
+import { deriveBrowserSecurityState, TabIdSchema } from "@opensteer/core";
 import { useWorkspace } from "../workspace/workspace-context.js";
 import { BrowserToolbar } from "./browser-chrome.js";
 import { useBrowserCommandKeys } from "./browser-command-keys.js";
@@ -280,6 +280,8 @@ export function HostedBrowserView({
               choice: { kind: "profile", profileId: browser.placement.profileId },
             }}
             loading={!!tab?.loading}
+            security={tab?.loadError ? "error" : url ? deriveBrowserSecurityState(url) : undefined}
+            options={place ? {} : undefined}
             canGoBack={tab?.canGoBack}
             canGoForward={tab?.canGoForward}
             mark={icon ? <img width={16} height={16} src={icon} alt="" /> : null}
@@ -319,12 +321,8 @@ export function HostedBrowserView({
                   }
                 : null
             }
-            trailing={
-              <>
-                {tab?.audible ? <span aria-label="Playing audio">♪</span> : null}
-                {trailing}
-              </>
-            }
+            actions={tab?.audible ? <span aria-label="Playing audio">♪</span> : null}
+            trailing={trailing}
           />
         ) : null}
         {selected && exit?.notice ? (

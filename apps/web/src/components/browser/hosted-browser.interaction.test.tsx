@@ -9,6 +9,7 @@ import {
   click,
   goTo,
   root,
+  resize,
   typeInto,
   pressEnter,
   element,
@@ -233,6 +234,32 @@ it("names the cloud profile and computer even when signed out", async () => {
   expect(menu.textContent).toContain("Cloud Computer");
   expect(menu.textContent).toContain("Manage profiles…");
   expect(menu.querySelector("[data-submenu]")).toBeNull();
+});
+
+it("warns about an insecure address on a cloud page", async () => {
+  const { browser, page } = await hostedWorkspace();
+  const tab = browser.getSnapshot().tabs[0]!;
+  await act(async () =>
+    receive({ t: "tabs", active: "one", tabs: [{ ...tab, url: "http://example.org/read" }] }),
+  );
+  expect(page.querySelector('[aria-label="Not secure"]')).not.toBeNull();
+});
+
+it("keeps cloud navigation in Browser options at phone width", async () => {
+  const { page } = await hostedWorkspace();
+  await resize(390);
+  await click(element('[aria-label="Browser options"]', page));
+  const rows = [...element('[role=menu][aria-label="Browser options"]').querySelectorAll("button")];
+  expect(rows.map((row) => row.textContent)).toEqual([
+    "Back",
+    "Forward",
+    "Reload",
+    "Profiles and agent access…",
+    "Close tab",
+  ]);
+  expect(rows[1]?.disabled).toBe(true);
+  await click(rows[0]!);
+  expect(wire.post).toHaveBeenCalledWith({ t: "back", tabId: "one" });
 });
 
 it("opens Find from the page's own shortcut, also outside the desktop app", async () => {
