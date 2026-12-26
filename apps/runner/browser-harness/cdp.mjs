@@ -946,14 +946,17 @@ export function createBrowserHarness(client, initialTargetId) {
         () => reject(new Error("Timed out waiting for a download on this page.")),
         timeout,
       );
+    const run = () => {
+      check().catch((error) => reject(error));
+    };
     const check = async () => {
       const seen = await before;
       if (stopped) return;
       const next = (await shelf()).findLast((file) => !seen.has(file.id));
       if (next) resolve(download(next));
-      else if (!stopped) poll = setTimeout(() => check().catch(reject), 250);
+      else if (!stopped) poll = setTimeout(run, 250);
     };
-    check().catch(reject);
+    run();
     return promise;
   };
 
