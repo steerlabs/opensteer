@@ -23,6 +23,18 @@ describe("MutationQueue", () => {
     expect(events).toEqual(["a:start", "a:end", "b:start", "b:end", "c:start", "c:end"]);
   });
 
+  it("starts the next operation once one gives its turn up, and still answers for both", async () => {
+    const queue = new MutationQueue();
+    const slow = Promise.withResolvers<string>();
+    const first = queue.run(async (release) => {
+      release();
+      return slow.promise;
+    });
+    await expect(queue.run(async () => "next")).resolves.toBe("next");
+    slow.resolve("slow");
+    await expect(first).resolves.toBe("slow");
+  });
+
   it("keeps running after a rejected operation", async () => {
     const queue = new MutationQueue();
     const order: string[] = [];
