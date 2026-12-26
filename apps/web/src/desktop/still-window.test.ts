@@ -1,8 +1,10 @@
 // @vitest-environment happy-dom
 import type { HostSnapshot } from "@opensteer/client/host";
 import { mockMainComputerStatus } from "@opensteer/client/mock";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { keepWindowStill } from "./still-window.js";
+import { keepWindowStill, showWindow, StillWindow } from "./still-window.js";
 
 const at = {
   works: { mainComputer: mockMainComputerStatus("ok") },
@@ -16,8 +18,10 @@ function computer() {
   let snapshot = {
     connection: "connected",
     session: "authenticated",
+    loadedResources: ["machine", "environment", "harness", "harness-catalog"],
+    machines: [{ kind: "home", status: "online" }],
     ...at.works,
-  } as HostSnapshot;
+  } as unknown as HostSnapshot;
   const heard = new Set<() => void>();
   return {
     client: {
@@ -64,10 +68,45 @@ it("keeps the last picture of the window from one computer to the next", async (
   leaveOld();
   const leaveNext = keepWindowStill(next.client);
   expect(still()).not.toBeNull();
-  next.says({ connection: "connected" });
+  // It answers, and its first page would still be empty.
+  const { loadedResources } = next.client.getSnapshot();
+  next.says({ connection: "connected", loadedResources: ["machine"] });
+  await vi.advanceTimersByTimeAsync(100);
+  expect(still()).not.toBeNull();
+  // Its Home is up before the computer itself is, which would read as asleep.
+  const { machines } = next.client.getSnapshot();
+  next.says({ loadedResources, machines: [{ ...machines[0]!, status: "offline" }] });
+  await vi.advanceTimersByTimeAsync(100);
+  expect(still()).not.toBeNull();
+  next.says({ machines });
   await vi.advanceTimersByTimeAsync(100);
   expect(still()).toBeNull();
   leaveNext();
+});
+
+it("takes its picture before the app leaves the screen, whatever takes it away", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const one = computer();
+  const window = createRoot(root());
+  const shows = (view: unknown) => act(async () => window.render(view as never));
+  const app = createElement(StillWindow, {
+    client: one.client as never,
+    children: createElement("p", null, "My task"),
+  });
+  await shows(app);
+  // The computer it leaves may still answer when the window goes on to the next one.
+  one.says(at.rests);
+  await shows(createElement("p", null, "Opening Opensteer…"));
+  expect(root().textContent).toBe("Opening Opensteer…");
+  expect(still()?.textContent).toContain("My task");
+  showWindow();
+  expect(still()).toBeNull();
+  await shows(app);
+  one.says(at.works);
+  await shows(null);
+  expect(still()).toBeNull();
+  await act(async () => window.unmount());
+  vi.unstubAllGlobals();
 });
 
 it("shows what is there after a while, and at once where the same computer answers again", async () => {

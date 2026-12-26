@@ -1,9 +1,27 @@
+import { hostsDeployment } from "@opensteer/client/computers";
 import type { HostClient, HostSnapshot } from "@opensteer/client/host";
+import { useLayoutEffect, type ReactNode } from "react";
 
 /** After this the window says what is so. */
 const longestMs = 60_000;
 
 let letGo: (() => void) | null = null;
+
+/** What is under the last picture, at once: the person did something else meanwhile. */
+export const showWindow = () => letGo?.();
+
+/** The app, which keeps the window still if a switch takes it off the screen. */
+export function StillWindow({
+  children,
+  client,
+}: {
+  readonly children: ReactNode;
+  readonly client: HostClient;
+}) {
+  // A layout effect ends while the app is still on the screen.
+  useLayoutEffect(() => keepWindowStill(client), [client]);
+  return children;
+}
 
 /**
  * When Opensteer switches computers, a few seconds pass between the one that has gone and the next
@@ -24,11 +42,21 @@ export function keepWindowStill(client: Pick<HostClient, "getSnapshot" | "subscr
     }
   };
   look();
-  return client.subscribe(look);
+  const leave = client.subscribe(look);
+  return () => {
+    leave();
+    if (rested) hold();
+  };
 }
 
-const answers = ({ connection, session }: HostSnapshot) =>
-  connection === "connected" && session === "authenticated";
+/** What the app's pages are drawn from: without it they would be empty, or say what isn't so. */
+const drawnFrom = ["machine", "environment", "harness", "harness-catalog"] as const;
+const answers = ({ connection, loadedResources, machines, session }: HostSnapshot) =>
+  connection === "connected" &&
+  session === "authenticated" &&
+  drawnFrom.every((kind) => loadedResources.includes(kind)) &&
+  // Its Home answers before the main computer itself is there, which would read as asleep.
+  machines.every((machine) => !hostsDeployment(machine) || machine.status === "online");
 
 function hold(): void {
   if (letGo) return;

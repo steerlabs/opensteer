@@ -39,7 +39,7 @@ import { observeLocalExecutionStatus } from "./local-execution-status.js";
 import { DesktopPlacesProvider, type DesktopPlaces } from "./places-context.js";
 import { ComputerFactsStore, readComputerFacts } from "./computer-facts.js";
 import { placeCount, thisComputerLabel } from "./places.js";
-import { keepWindowStill } from "./still-window.js";
+import { showWindow, StillWindow } from "./still-window.js";
 import { followSwitchToAMac } from "./switch-to-a-mac.js";
 import { pendingSetupStep } from "../components/first-run/setup-memory.js";
 import {
@@ -556,7 +556,10 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       hostClient ? followSwitchToAMac(hostClient, () => bridge.refreshDirectory()) : undefined,
     [bridge, hostClient],
   );
-  useEffect(() => (opened ? keepWindowStill(opened.client) : undefined), [opened]);
+  const signedIn = snapshot?.account.status === "signed-in";
+  useEffect(() => {
+    if (!signedIn) showWindow();
+  }, [signedIn]);
   // Every place this window has been in, so the chooser never reopens one by itself.
   const visited = useRef(new Set<string>());
   const selectedId = snapshot?.selectedDeploymentId ?? null;
@@ -1106,35 +1109,37 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     if (!opened) return <DesktopLoadingScreen />;
     return (
       <Suspense fallback={settingUpHere ? <SetupOpening /> : <DesktopLoadingScreen />}>
-        <SignedInApp
-          mcpAuthorizationRequestId={
-            mcpAuthorization?.deploymentId === selected.id ? mcpAuthorization.requestId : null
-          }
-          onMcpAuthorizationClosed={() => {
-            const requestId = mcpAuthorization?.requestId;
-            setMcpAuthorization((current) => (current?.requestId === requestId ? null : current));
-            if (requestId) void bridge.dismissMcpAuthorization?.(requestId).catch(() => undefined);
-          }}
-          deploymentAccess={snapshot}
-          desktopBridge={bridge}
-          desktopDeployment={selected}
-          hostClient={opened.client}
-          key={opened.key}
-          onNotificationTargetOpened={() => setNotificationTarget(null)}
-          // Handed over only for the Deployment it names, so no foreign id ever
-          // reaches a Host that did not issue it.
-          notificationTarget={
-            notificationTarget?.deploymentId === selected.id ? notificationTarget : null
-          }
-          onSetupOpened={() => setSettingUpHere(false)}
-          // Right after this computer is set up, and on every later launch
-          // until the person finishes the setup they started.
-          openSetup={
-            (settingUpHere || pendingSetupStep(selected.id) !== null) &&
-            selected.kind === "personal" &&
-            selected.onThisComputer
-          }
-        />
+        <StillWindow client={opened.client} key={opened.key}>
+          <SignedInApp
+            mcpAuthorizationRequestId={
+              mcpAuthorization?.deploymentId === selected.id ? mcpAuthorization.requestId : null
+            }
+            onMcpAuthorizationClosed={() => {
+              const requestId = mcpAuthorization?.requestId;
+              setMcpAuthorization((current) => (current?.requestId === requestId ? null : current));
+              if (requestId)
+                void bridge.dismissMcpAuthorization?.(requestId).catch(() => undefined);
+            }}
+            deploymentAccess={snapshot}
+            desktopBridge={bridge}
+            desktopDeployment={selected}
+            hostClient={opened.client}
+            onNotificationTargetOpened={() => setNotificationTarget(null)}
+            // Handed over only for the Deployment it names, so no foreign id ever
+            // reaches a Host that did not issue it.
+            notificationTarget={
+              notificationTarget?.deploymentId === selected.id ? notificationTarget : null
+            }
+            onSetupOpened={() => setSettingUpHere(false)}
+            // Right after this computer is set up, and on every later launch
+            // until the person finishes the setup they started.
+            openSetup={
+              (settingUpHere || pendingSetupStep(selected.id) !== null) &&
+              selected.kind === "personal" &&
+              selected.onThisComputer
+            }
+          />
+        </StillWindow>
       </Suspense>
     );
   }
