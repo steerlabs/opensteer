@@ -6202,13 +6202,14 @@ export async function createHostRuntime(
           app.log.warn({ err: error }, "Watch reconciliation failed during seal");
         });
       },
-      stopRun: async (run, idempotencyKey) => {
+      stopRun: async (run, transferId) => {
         try {
           await commands.sendControl({
             type: "run.interrupt",
-            idempotencyKey,
+            idempotencyKey: `seal:${transferId}:${run.runId}`,
             keepQueueRunning: true,
-            forMove: true,
+            // An older Opensteer cannot go on with a Run that was cut off: there it ends here.
+            ...(moveCopies.continuesRuns(transferId) ? { forMove: true as const } : {}),
             requestedBy: run.requestedBy,
             runId: run.runId,
             threadId: run.threadId,

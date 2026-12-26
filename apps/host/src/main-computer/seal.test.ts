@@ -43,8 +43,8 @@ function harness(input: {
     stopWork: () => {
       steps.push("stop-work");
     },
-    stopRun: async (target, key) => {
-      steps.push(`stop:${target.runId}:${key}`);
+    stopRun: async (target, transferId) => {
+      steps.push(`stop:${target.runId}:${transferId}`);
       if (input.endsOnStop) running = false;
     },
     settle: async () => {
@@ -77,19 +77,13 @@ describe("MainComputerSeal", () => {
   it("stops a Run that outlives the grace as the person's Stop does", async () => {
     const { seal, steps } = harness({ endsOnStop: true });
     await seal.seal("trf_1");
-    expect(steps).toEqual(["mark", "stop-work", "stop:run_1:seal:trf_1:run_1", "end-apps"]);
+    expect(steps).toEqual(["mark", "stop-work", "stop:run_1:trf_1", "end-apps"]);
   });
 
   it("settles what cannot be proven stopped as unknown, then confirms nothing is in flight", async () => {
     const { seal, steps } = harness({ endsOnSettle: true });
     await seal.seal("trf_1");
-    expect(steps).toEqual([
-      "mark",
-      "stop-work",
-      "stop:run_1:seal:trf_1:run_1",
-      "settle",
-      "end-apps",
-    ]);
+    expect(steps).toEqual(["mark", "stop-work", "stop:run_1:trf_1", "settle", "end-apps"]);
   });
 
   it("stays sealed and says so when something is still in flight", async () => {

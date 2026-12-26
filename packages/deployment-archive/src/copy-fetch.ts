@@ -15,6 +15,11 @@ export const copyAnswerHeader = "x-opensteer-copy";
  * a target without it says nothing, and the archive is refused at the end instead.
  */
 export const copyMigrationHeader = "x-opensteer-latest-migration";
+/**
+ * Said with each request by a target that goes on with the Runs a source cut off to switch. For one
+ * that says nothing they end at the source, as a Stop ends them: it could not go on with them.
+ */
+export const copyContinuesRunsHeader = "x-opensteer-continues-runs";
 
 /** The query that asks for the part after `position`. */
 export const copyQuery = (position: CopyPosition) =>
@@ -136,6 +141,7 @@ async function fetchPart(
       headers: {
         authorization: `Bearer ${downloadToken}`,
         "accept-encoding": "identity",
+        [copyContinuesRunsHeader]: "1",
         ...(latestMigration ? { [copyMigrationHeader]: latestMigration } : {}),
         // Only of the very file it began with: a part sealed again comes whole.
         ...(begun ? { range: `bytes=${begun.bytes}-`, "if-range": `"${begun.digest}"` } : {}),

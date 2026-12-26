@@ -12,11 +12,8 @@ export interface MainComputerSealPorts {
    * that asks `SealedHome` sees the seal before the drain counts what got in before it.
    */
   readonly fence?: (sealed: boolean) => void;
-  /** Stops one Run the way the person's Stop of a task's current run does. */
-  readonly stopRun: (
-    run: HomeWorkInFlight["runs"][number],
-    idempotencyKey: string,
-  ) => Promise<void>;
+  /** Stops one Run for this move; asked again for the same one, it stays one stop. */
+  readonly stopRun: (run: HomeWorkInFlight["runs"][number], transferId: string) => Promise<void>;
   /** Settles what cannot be proven stopped as unknown (the adopt step's settlement). */
   readonly settle: () => Promise<void>;
   /** Stops work-starting loops (such as active watches) right after the seal mark commits. */
@@ -65,10 +62,10 @@ function named(work: HomeWorkInFlight, changes: readonly string[]): readonly str
 /**
  * The cooperative pause before a move. Each step is durable before the next: the seal mark closes
  * admission (every work starter reads it, so the loops start nothing more); running Runs get a
- * short bounded time to end on their own, then are stopped as the person's Stop does; what still
- * cannot be proven stopped settles as unknown; the Home confirms nothing is in flight; and the
- * plugin apps still open are closed. Sealing again for the same transfer resumes the same steps.
- * Unsealing reverses only the mark.
+ * short bounded time to end on their own, then are stopped; what still cannot be proven stopped
+ * settles as unknown; the Home confirms nothing is in flight; and the plugin apps still open are
+ * closed. Sealing again for the same transfer resumes the same steps. Unsealing reverses only the
+ * mark.
  */
 export class MainComputerSeal {
   readonly #ports: MainComputerSealPorts;
@@ -91,7 +88,7 @@ export class MainComputerSeal {
       const { runs } = await this.#ports.inFlight();
       for (const run of runs) {
         signal?.throwIfAborted();
-        await this.#ports.stopRun(run, `seal:${transferId}:${run.runId}`);
+        await this.#ports.stopRun(run, transferId);
       }
       if (!(await this.#settledWithin(this.#ports.stopGraceMs ?? 30_000, signal))) {
         signal?.throwIfAborted();
