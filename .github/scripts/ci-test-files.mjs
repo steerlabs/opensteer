@@ -42,6 +42,7 @@ export const realBrowserTests = [
   "apps/host/src/visuals/runtime.chromium.test.ts",
   "apps/web/src/components/apps/app-isolation.test.ts",
   "apps/web/src/components/browser/hosted-frame-host.chromium.test.ts",
+  "apps/web/src/start-watch.chromium.test.ts",
   "apps/web/src/ui/address-text.chromium.test.tsx",
   "apps/web/src/components/workspace/workspace-tabs-chromium.interaction.test.tsx",
   "tests/browser-page-permissions.test.ts",
