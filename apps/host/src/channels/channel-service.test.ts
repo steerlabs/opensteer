@@ -1,4 +1,4 @@
-import { createId } from "@opensteer/core";
+import { createId, OpensteerError } from "@opensteer/core";
 import type { ChannelStore } from "@opensteer/database";
 import { createIntegrationId } from "@opensteer/integration-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -184,9 +184,20 @@ describe("ChannelService", () => {
 
   it("tells a computer its chat accounts again when it did not hear, on the same connection", async () => {
     vi.useFakeTimers();
-    const runnerId = createId("runner");
-    const failure = new Error("Messaging service did not answer in time");
-    const request = vi.fn(async () => ({})).mockRejectedValueOnce(failure);
+    const [slow, healthy] = [createId("runner"), createId("runner")];
+    const failure = new OpensteerError({
+      code: "timeout",
+      message: "Messaging service did not answer in time",
+      retryable: true,
+    });
+    const refusal = new OpensteerError({ code: "bad_request", message: "It refused" });
+    const answers = [failure, refusal];
+    const request = vi.fn(async (runnerId: string) => {
+      const error = runnerId === slow ? answers.shift() : undefined;
+      if (error) throw error;
+      return {};
+    });
+    const told = (runnerId: string) => request.mock.calls.filter(([id]) => id === runnerId).length;
     const onError = vi.fn();
     const service = new ChannelService({
       bridgeTools: () => ({ callTool: async () => ({}) }),
@@ -197,9 +208,9 @@ describe("ChannelService", () => {
       credentials: {} as never,
       onError,
       relay: {
-        assignableRunnerIds: () => [runnerId],
+        assignableRunnerIds: () => [slow, healthy],
         capabilities: () => [],
-        connectedRunnerIds: () => [runnerId],
+        connectedRunnerIds: () => [slow, healthy],
         request,
       } as never,
       store: {} as never,
@@ -208,10 +219,10 @@ describe("ChannelService", () => {
       await service.syncRuntimes();
       expect(onError).toHaveBeenCalledExactlyOnceWith(failure);
       await vi.advanceTimersByTimeAsync(5_000);
-      expect(request).toHaveBeenCalledTimes(2);
-      // It heard, so it is left alone.
+      // One that heard is left alone, also when it refused.
+      expect([told(slow), told(healthy)]).toEqual([2, 1]);
       await vi.advanceTimersByTimeAsync(600_000);
-      expect(request).toHaveBeenCalledTimes(2);
+      expect([told(slow), told(healthy)]).toEqual([2, 1]);
     } finally {
       await service.close();
       vi.useRealTimers();

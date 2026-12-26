@@ -97,6 +97,7 @@ async function fixture(test: TestContext) {
     bootId: ReturnType<typeof RunnerBootIdSchema.parse>;
     connectionId: ReturnType<typeof RunnerConnectionIdSchema.parse>;
     signal: AbortSignal;
+    withoutApps?: true;
     withoutPluginServers?: string;
   } = {
     bootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
@@ -116,6 +117,7 @@ async function fixture(test: TestContext) {
   let loseStop = false;
   let failStarts = false;
   let failSyncs = 0;
+  let syncs = 0;
   let failRemoval = false;
   let dataOnline = false;
   const removals: string[] = [];
@@ -124,6 +126,7 @@ async function fixture(test: TestContext) {
     // A copy, as the registry gives one: a reconnect is a new connection.
     appConnection: () => (connection.signal.aborted ? undefined : { ...connection }),
     syncApps: async (_runnerId, _connectionId, request) => {
+      syncs += 1;
       if (failSyncs > 0) {
         failSyncs -= 1;
         throw new Error("The computer did not answer in time");
@@ -339,6 +342,7 @@ async function fixture(test: TestContext) {
     failNextSync: () => {
       failSyncs = 1;
     },
+    syncs: () => syncs,
   };
 }
 
@@ -844,6 +848,14 @@ it("starts a server on the connection it has, though the first word to the compu
   expect(starts()).toBe(before);
   vi.advanceTimersByTime(5_000);
   await vi.waitFor(() => expect(starts()).toBe(before + 1));
+
+  // A computer that can run none, as a phone, is not asked at all.
+  const asked = f.syncs();
+  f.reconnectRunner();
+  f.connection.withoutApps = true;
+  await f.part.connected(f.home.runnerId);
+  await vi.advanceTimersByTimeAsync(600_000);
+  expect(f.syncs()).toBe(asked);
 });
 
 it("records why reconcile cannot run a server on a 0.1.808 Runner, writing and sending nothing, and runs it once the computer updates (kept for 0.1.808)", async (test) => {

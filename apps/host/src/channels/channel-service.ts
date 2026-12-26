@@ -101,6 +101,8 @@ export class ChannelService {
   readonly #deliveries: DeadlineDrain;
   /** Tells each connected computer which chat accounts it carries, until it has heard. */
   readonly #telling: DeadlineDrain;
+  /** The computers that have yet to hear. */
+  readonly #untold = new Set<RunnerId>();
   #nextPruneAt = 0;
 
   constructor(options: ChannelServiceOptions) {
@@ -327,16 +329,7 @@ export class ChannelService {
       createdBy: input.createdBy,
       credential,
     });
-    await this.#syncRuntime(runnerId).catch(async (error: unknown) => {
-      await this.#channels.setRuntimeConnectionHealth({
-        connectionId: created.connection.id,
-        detail: safeMessage(error, safeMessageOptions),
-        reason: "transport",
-        runnerId,
-        status: "needs-attention",
-      });
-      this.#telling.wake();
-    });
+    await this.syncRuntimes();
     return created;
   }
 
@@ -429,16 +422,7 @@ export class ChannelService {
       createdBy: input.createdBy,
       credential: null,
     });
-    await this.#syncRuntime(runnerId).catch(async (error: unknown) => {
-      await this.#channels.setRuntimeConnectionHealth({
-        connectionId: created.connection.id,
-        detail: safeMessage(error, safeMessageOptions),
-        reason: "transport",
-        runnerId,
-        status: "needs-attention",
-      });
-      this.#telling.wake();
-    });
+    await this.syncRuntimes();
     return created;
   }
 
@@ -603,29 +587,38 @@ export class ChannelService {
    * transaction, and this is how the computer carrying them hears. One that did not is told again.
    */
   async syncRuntimes(): Promise<void> {
+    for (const runnerId of this.#relay.connectedRunnerIds()) this.#untold.add(runnerId);
     this.#telling.wake();
     await this.#telling.settled();
   }
 
   async #tellRuntimes(): Promise<typeof retryWithBackoff | null> {
-    const told = await Promise.allSettled(
-      this.#relay.connectedRunnerIds().map(async (runnerId) => {
-        // Assignment follows what may hold an account, not what is reachable this
-        // instant: a computer whose stream blinked keeps its accounts rather than
-        // handing them to another machine and back.
-        await this.#channels.reassignDisconnectedRuntimeConnections({
-          capabilities: this.#relay.capabilities(runnerId),
-          connectedRunnerIds: this.#relay.assignableRunnerIds(),
-          runnerId,
-        });
-        await this.#syncRuntime(runnerId);
+    const connected = new Set(this.#relay.connectedRunnerIds());
+    await Promise.all(
+      [...this.#untold].map(async (runnerId) => {
+        this.#untold.delete(runnerId);
+        // One that went away is told as it connects again.
+        if (!connected.has(runnerId)) return;
+        try {
+          // Assignment follows what may hold an account, not what is reachable this
+          // instant: a computer whose stream blinked keeps its accounts rather than
+          // handing them to another machine and back.
+          await this.#channels.reassignDisconnectedRuntimeConnections({
+            capabilities: this.#relay.capabilities(runnerId),
+            connectedRunnerIds: this.#relay.assignableRunnerIds(),
+            runnerId,
+          });
+          await this.#syncRuntime(runnerId);
+        } catch (error) {
+          this.#onError?.(error);
+          // One that answered has heard, though it refused.
+          if (!(error instanceof OpensteerError) || error.retryable) this.#untold.add(runnerId);
+        }
       }),
     );
     // What waits to go out may be another computer's now.
     this.wakeDeliveries();
-    const failed = told.filter((one) => one.status === "rejected");
-    for (const { reason } of failed) this.#onError?.(reason);
-    return failed.length ? retryWithBackoff : null;
+    return this.#untold.size ? retryWithBackoff : null;
   }
 
   /**

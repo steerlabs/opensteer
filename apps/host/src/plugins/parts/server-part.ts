@@ -56,7 +56,7 @@ import {
 } from "@opensteer/protocol";
 import type { Command } from "@opensteer/protocol/command-table";
 import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
-import { DeadlineDrain, retryWithBackoff } from "../../runtime/deadline-drain.js";
+import { DeadlineDrain, retryWithBackoff } from "@opensteer/shared/deadlineDrain";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import type { Kysely, Transaction } from "kysely";
 import { OperationOutcomeUnknown } from "../../agent-work/agent-work-service.js";
@@ -979,6 +979,7 @@ export class ServerPart {
    * Resolves once the passes under way have ended.
    */
   async connected(runnerId: RunnerId): Promise<void> {
+    if (this.#closed) return;
     let keeper = this.#keepers.get(runnerId);
     if (!keeper) {
       keeper = new DeadlineDrain({
@@ -1301,7 +1302,8 @@ export class ServerPart {
 
   async close(): Promise<void> {
     this.#closed = true;
-    await Promise.all([...this.#keepers.values()].map((keeper) => keeper.close()));
+    // A pass under way ends with its computer's connection, which this Home closes next.
+    for (const keeper of this.#keepers.values()) void keeper.close();
     await this.mcp.close();
     await Promise.all([...this.#attending.values()].map(({ done }) => done));
   }
@@ -1839,7 +1841,7 @@ export class ServerPart {
 
   async #sync(runnerId: RunnerId, connection: PluginRunnerConnection): Promise<boolean> {
     const { store, tunnels } = this.#options;
-    if (!connection.bootId) return false;
+    if (!connection.bootId || connection.withoutApps) return false;
     const rows = await store.list(runnerId);
     const starts = rows.filter(
       (row) => row.computerId === runnerId && row.descriptor?.kind === "start" && !row.retired,

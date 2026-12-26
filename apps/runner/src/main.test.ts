@@ -143,7 +143,7 @@ it("writes down a failure nobody waited for and goes on with its work", async ()
     process.listeners("unhandledRejection").filter((listener) => !before.includes(listener));
   vi.spyOn(ReconnectingHostConnection.prototype, "run").mockImplementationOnce(async () => {
     const [heard] = added();
-    heard?.(new Error("Nobody waited for this"), Promise.resolve());
+    heard?.(new TypeError("os_secret_in_its_words"), Promise.resolve());
   });
   await runRunnerDaemon({
     ...configEnvironment(),
@@ -153,7 +153,10 @@ it("writes down a failure nobody waited for and goes on with its work", async ()
     OPENSTEER_RUNNER_ENROLLMENT_TOKEN: "s".repeat(32),
     OPENSTEER_RUNNER_MODULES: "agents",
   });
-  expect(written.mock.calls.join("\n")).toContain("Nobody waited for this");
+  const log = written.mock.calls.join("\n");
+  expect(log).toContain("A failure nobody waited for");
+  expect(log).toMatch(/TypeError.*main\.test\.ts/u);
+  expect(log).not.toContain("in_its_words");
   expect(added()).toEqual([]);
 });
 

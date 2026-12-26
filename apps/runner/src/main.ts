@@ -73,6 +73,7 @@ import {
 } from "./computer-apps/prepare.js";
 import { prepareMessagingModule, type PreparedMessagingModule } from "./messaging/prepare.js";
 import { shutdownSignals } from "@opensteer/shared/processControl";
+import { outliveUnheardFailures } from "@opensteer/shared/unheardFailures";
 import {
   protocolLogDirectory,
   pruneProtocolLogs,
@@ -216,13 +217,6 @@ export async function runRunnerDaemon(
   // else, including the wait for its lease to go stale.
   await readiness?.initialize();
   const logger = new JsonRunnerLogger();
-  // Every agent on this computer depends on this process: a failure nobody waited for is written
-  // down and ends nothing else.
-  const onUnheard = (error: unknown) =>
-    logger.error("A failure nobody waited for", {
-      reason: error instanceof Error ? (error.stack ?? error.message) : String(error),
-    });
-  process.on("unhandledRejection", onUnheard);
   const lock = await RunnerDataDirectoryLock.acquire(config.dataDirectory);
   const shutdown = new AbortController();
   let started: StartedRunner | undefined;
@@ -308,6 +302,9 @@ export async function runRunnerDaemon(
   });
   let startupCache: RunnerStartupCache | undefined;
   const failures: unknown[] = [];
+  const endWithUnheardFailures = outliveUnheardFailures(({ at, ...failure }) =>
+    logger.error("A failure nobody waited for", { ...failure, at: at?.join("\n") }),
+  );
   try {
     const identityStore = new FileRunnerIdentityStore({
       dataDirectory: config.dataDirectory,
@@ -497,7 +494,7 @@ export async function runRunnerDaemon(
         await cleanup(() => readiness?.settle());
       } finally {
         await cleanup(() => lock.release());
-        process.off("unhandledRejection", onUnheard);
+        endWithUnheardFailures();
       }
     }
   }

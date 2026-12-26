@@ -74,6 +74,7 @@
     "./validationIssues": "./src/validationIssues.ts",
     "./webSocketFrame": "./src/webSocketFrame.ts",
     "./windowsSystem": "./src/windowsSystem.ts",
+    "./unheardFailures": "./src/unheardFailures.ts",
     "./withTimeout": "./src/withTimeout.ts",
     "./test-support/httpServer": "./src/httpServer.test-support.ts",
     "./processControl": "./src/processControl.ts",

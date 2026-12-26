@@ -6578,8 +6578,9 @@ export async function createHostRuntime(
         await step("automation failures", () => automationFailures.close());
         await step("host authority publisher", () => hostAuthorityPublisher?.close());
         await step("notifications", () => notificationsClosed);
-        await step("channels", () => channels.close());
+        // First the relay: what the channels still wait for from a computer ends with it.
         messagingRelay.close();
+        await step("channels", () => channels.close());
         // Before the hub, so every live session is told to end rather than
         // finding its stream gone and being dropped in silence.
         computerViews?.shutdown();
