@@ -36,7 +36,7 @@ export function useTaskMenu(
       const room = thread && conversationRoom(thread, placements);
       return {
         compacts: room?.compacts === true,
-        done: thread && taskCanBeDone(snapshot, thread) ? thread.doneAt !== null : null,
+        done: thread && taskCanBeDone(thread) ? thread.doneAt !== null : null,
         fullness: room?.fullness ?? null,
         rename: snapshot.threadRenameAvailable && !voice,
       };

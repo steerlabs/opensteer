@@ -1138,11 +1138,6 @@ export interface HostSnapshot {
   /** The Home serves `task-id-v1`: this app names the task it starts, and opens it at once. */
   taskIdAvailable?: boolean;
   /**
-   * The Host serves `quiet-tasks-v1`: it moves quiet tasks to Done, lists Done
-   * newest Done first, and reopens a Done task when its writer may reopen it.
-   */
-  quietTasksAvailable?: boolean;
-  /**
    * The Home serves `task-arrangement-v1`: a person pins tasks and puts them where they like in
    * their list (`placeTask`), and nothing else moves them.
    */

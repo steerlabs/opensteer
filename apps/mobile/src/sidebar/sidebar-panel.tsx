@@ -15,7 +15,7 @@ import { arrival, lift, stretch } from "./sidebar-motion.js";
 import { StayInView, StayingContext, useStayInView } from "./stay-in-view.js";
 import { move } from "../ui/motion.js";
 import { sidebarLines, usePhoneInterface, useSurfaceTree } from "../layout/phone-interface.js";
-import { useDoneRead, useUnsentReplies } from "../threads/task-list-reads.js";
+import { useUnsentReplies } from "../threads/task-list-reads.js";
 import { TreeActionsHost, type PhoneTreeScope } from "./phone-actions.js";
 import {
   excludedTasks,
@@ -47,6 +47,7 @@ import {
   type TaskRow,
 } from "@opensteer/client/host";
 import {
+  useDoneTasks,
   useAgentSignIns,
   useConnectedAgentsNow,
   useHostSelector,
@@ -502,7 +503,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     client.quietSeen.getSnapshot,
     client.quietSeen.getSnapshot,
   );
-  useDoneRead(hostClient);
+  useDoneTasks(hostClient);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [earlierFailed, setEarlierFailed] = useState(false);
   const heading = useRef<TextInstance>(null);

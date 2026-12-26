@@ -16,9 +16,9 @@ import {
   type TaskRow,
 } from "@opensteer/client/host";
 import {
+  useDoneTasks,
   useTaskSearch,
   type TaskMessageMatch,
-  useClientConnection,
   useHostSnapshot,
   useVoiceOn,
 } from "@opensteer/client/react";
@@ -138,27 +138,14 @@ export function TasksPane(props: {
     (threadId: string) => hostClient.warmThreadCheckpoint?.(threadId),
     [hostClient],
   );
-  const { readyRevision } = useClientConnection(hostClient.connection);
   const [refreshing, setRefreshing] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   // Show more answers beside itself when the earlier page didn't come.
   const [earlierFailed, setEarlierFailed] = useState(false);
   const loadingEarlierRef = useRef(false);
 
-  // A Host that keeps Done newest Done first lists it apart; an older one
-  // leaves it in the asked-ordered list.
-  const keepsDone = snapshot.quietTasksAvailable === true && doneOnly;
-  const doneList = useMemo(
-    () => (keepsDone ? doneTaskList(snapshot) : null),
-    [keepsDone, snapshot],
-  );
-  const doneLoaded = doneList !== null;
-
-  // Asked again each time the connection is ready, until the list has come.
-  useEffect(() => {
-    if (!keepsDone || doneLoaded || readyRevision === 0) return;
-    void hostClient.loadDoneTasks().catch(() => undefined);
-  }, [doneLoaded, hostClient, keepsDone, readyRevision]);
+  const doneList = useMemo(() => (doneOnly ? doneTaskList(snapshot) : null), [doneOnly, snapshot]);
+  useDoneTasks(doneOnly ? hostClient : null);
 
   const now = Date.now();
   const read = snapshot.tasks;
@@ -172,10 +159,9 @@ export function TasksPane(props: {
     move: moveGroup,
     sheet,
   } = useTaskGroups(hostClient, list, props.onNewTask);
-  const doneAlone = doneOnly && keepsDone;
-  const loaded = doneAlone ? doneList !== null : read !== null;
-  const doneRows = keepsDone ? (doneList?.rows ?? []) : list.done;
-  const moreAsked = !doneAlone && list.hasMore;
+  const loaded = doneOnly ? doneList !== null : read !== null;
+  const doneRows = doneList?.rows ?? [];
+  const moreAsked = !doneOnly && list.hasMore;
   const moreDone = doneList?.hasMore === true;
   // The shared matcher decides what a query finds; the list decides the order.
   const matches = searching

@@ -31,7 +31,7 @@ export function useSettingsHost(hostClient: HostClient | null): SettingsHost | n
       identityConfig: snapshot.identityConfig,
       machineRevision: snapshot.machineRevision,
       machines: snapshot.machines,
-      quietTaskDays: snapshot.quietTasksAvailable === true ? snapshot.quietTaskDays : null,
+      quietTaskDays: snapshot.quietTaskDays,
       searchSuggestionsAvailable: snapshot.searchSuggestionsAvailable === true,
     };
     if (

@@ -6529,7 +6529,6 @@ function capabilityFlags(capabilities: readonly HostCapability[] | null) {
       chatTasksAvailable: available.has("chat-tasks-v1"),
       messageExecutionAvailable: available.has("message-execution-v1"),
       taskIdAvailable: available.has("task-id-v1"),
-      quietTasksAvailable: available.has("quiet-tasks-v1"),
       taskArrangementAvailable: available.has("task-arrangement-v1"),
       taskGroupPinsAvailable: available.has("task-group-pins-v1"),
       harnessUpdateAvailable: available.has("harness-update-v1"),
@@ -6606,7 +6605,6 @@ function emptySnapshot(tabs: TabStore): HostSnapshot {
     chatTasksAvailable: false,
     messageExecutionAvailable: false,
 
-    quietTasksAvailable: false,
     taskArrangementAvailable: false,
     taskGroupPinsAvailable: false,
     harnessUpdateAvailable: false,

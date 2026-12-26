@@ -4118,7 +4118,7 @@ describe("task lists from the shell and its pages", () => {
     const client = new HttpHostClient({
       baseUrl: "http://scoped-host",
       webSocketFactory: host.connect,
-      capabilities: ["quiet-tasks-v1"],
+      capabilities: [],
       fetch: async (input) => {
         const url = new URL(String(input));
         if (!url.pathname.endsWith("/tasks.page")) return new Response(null, { status: 404 });
@@ -4737,7 +4737,7 @@ describe("task lists from the shell and its pages", () => {
       };
       /** How often each of the five is in the open list and in Done. */
       const listed = () => {
-        const snapshot = { ...client.getSnapshot(), quietTasksAvailable: true };
+        const snapshot = client.getSnapshot();
         const open = snapshot.tasks!.entries.filter(({ thread }) => !thread.doneAt);
         const done = doneTaskList(snapshot)!.rows;
         return {

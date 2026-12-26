@@ -73,6 +73,7 @@ import {
   type TaskSection,
 } from "@opensteer/client/host";
 import {
+  useDoneTasks,
   useConnectedAgents,
   selectMessageExecution,
   useHostSelector,
@@ -387,10 +388,7 @@ export function Sidebar({
   const [scheduledShown, setScheduledShown] = useState(view === "scheduled");
   if (view === "scheduled" && !scheduledShown) setScheduledShown(true);
   const automations = useAutomations(hostClient, scheduledShown);
-  const quietTasks = directory.snapshot.quietTasksAvailable === true;
-  useEffect(() => {
-    if (quietTasks) void hostClient.loadDoneTasks().catch(() => undefined);
-  }, [hostClient, quietTasks, userId]);
+  useDoneTasks(hostClient);
   const doneList = useMemo(() => doneTaskList(directory.snapshot), [directory.snapshot]);
   const doneRows = doneList?.rows ?? list.done;
   const doneCount = doneList ? doneList.total : doneRows.length;
@@ -723,7 +721,7 @@ export function Sidebar({
   const loadEarlier = () => {
     if (loadingEarlier) return;
     setLoadingEarlier(true);
-    void (doneView && quietTasks ? hostClient.loadEarlierDoneTasks() : onLoadEarlierTasks())
+    void (doneView ? hostClient.loadEarlierDoneTasks() : onLoadEarlierTasks())
       .catch(() => undefined)
       .finally(() => setLoadingEarlier(false));
   };

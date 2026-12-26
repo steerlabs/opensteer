@@ -834,7 +834,6 @@ describe("doneTaskList", () => {
     const held = snapshot(entries, { unread: [3] });
     const state: HostSnapshot = {
       ...held,
-      quietTasksAvailable: true,
       tasks: { entries: [], window: base.tasks!.window },
       doneTasks: { [mainDoneTasks]: { entries: held.tasks!.entries, window: base.tasks!.window } },
     };
