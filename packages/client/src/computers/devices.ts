@@ -136,7 +136,9 @@ export function devicesView(input: {
   readonly sessions: readonly AuthSessionSummary[];
   readonly hereId: string | null;
 }): DevicesView {
-  const machines = input.machines.filter((machine) => !isServiceMachine(machine));
+  const machines = input.machines.filter(
+    (machine) => !isServiceMachine(machine) && !machine.leftBehind,
+  );
   const ids = new Set(machines.map((machine) => machine.id));
   const rank = (machine: MachineSummary) =>
     machine.id === input.hereId ? 0 : isHomeDevice(machine) ? 1 : 2;
