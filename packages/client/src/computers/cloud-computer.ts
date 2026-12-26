@@ -534,6 +534,14 @@ export class CloudComputerClient {
   };
 
   #pollDelay(): number | null {
+    // One lost status read must not end the checkout watch. Only re-read the Account,
+    // within the same watch and only on a connection failure. Never repeat checkout.
+    if (
+      this.#read.kind === "failed" &&
+      this.#read.failure.kind === "unreachable" &&
+      this.#following()
+    )
+      return cloudComputerPollMs;
     if (this.#read.kind !== "ready") return null;
     const current = currentCloudComputer(this.#read.data.computers);
     // The owner may start the move from another device, or leave it waiting indefinitely.

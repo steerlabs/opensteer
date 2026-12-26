@@ -1011,6 +1011,25 @@ describe("the front door", () => {
       await app.close();
     }
   });
+
+  it("keeps the checkout wait on screen when the Account stops answering", async () => {
+    const app = await door({ account: checkoutOwner("acct_a") });
+    try {
+      await app.checkout();
+      app.bridge.cloudComputerRead.mockResolvedValueOnce(
+        await new MockCloudComputerAccount("unreachable").read(),
+      );
+      await act(async () => window.dispatchEvent(new Event("focus")));
+      expect(app.container.textContent).not.toContain("Where should your agents run?");
+      expect(app.container.textContent).toContain("We couldn’t reach Opensteer");
+      expect(app.bridge.openExternalUrl).toHaveBeenCalledOnce();
+      await act(async () => app.button("Try again").click());
+      expect(app.container.textContent).toContain("Finish checkout in your browser");
+      expect(app.bridge.openExternalUrl).toHaveBeenCalledOnce();
+    } finally {
+      await app.close();
+    }
+  });
 });
 
 it("opens this computer's Host only once main has attached it", async () => {
