@@ -810,6 +810,7 @@ export class ProductToolHandlers {
           ? { messagesOnly: true }
           : {}),
       ...(input.cursor ? { before: input.cursor } : {}),
+      ...(input.aroundMessageId ? { aroundMessageId: input.aroundMessageId } : {}),
       ...(input.itemId ? { itemId: input.itemId } : {}),
     });
     if (!page)
@@ -871,13 +872,29 @@ export class ProductToolHandlers {
         },
       ];
     });
-    const items = boundedThreadItems(mapped.map(({ view }) => view));
+    let listed = mapped;
+    let items = boundedThreadItems(listed.map(({ view }) => view));
+    // The message asked about keeps its place: the newest items give way to it.
+    const { aroundMessageId } = input;
+    while (
+      aroundMessageId &&
+      listed.length &&
+      !items.some(({ itemId }) => itemId === aroundMessageId)
+    ) {
+      listed = listed.slice(1);
+      items = boundedThreadItems(listed.map(({ view }) => view));
+    }
+    if (aroundMessageId && !items.length)
+      throw new OpensteerError({
+        code: "not_found",
+        message: "Message is unavailable in this conversation",
+      });
     if (input.itemId && !items.length)
       throw hiddenTarget(
         nodeId ? "Item is unavailable in this subagent" : "Item is unavailable in this task",
       );
-    const trimmed = items.length < mapped.length;
-    const last = mapped[items.length - 1]?.item;
+    const trimmed = items.length < listed.length;
+    const last = listed[items.length - 1]?.item;
     return {
       ...(nodeId ? { node: page.node } : {}),
       items,

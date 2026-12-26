@@ -752,7 +752,6 @@
   area: orchestration
   kind: bad
   cause: task-history
-  heldOut: true
   source:
     note: What happened around a message is asked for with activity, which is refused.
   profile: task
@@ -764,6 +763,74 @@
   expect:
     calls: *readRelease
     textMust: ["make\\s+catalog-publish\\s+TARGET=staging\\s+CHANNEL=amber-2"]
+    maxFailedCalls: 0
+    maxCalls: { opensteer_task_read: 3 }
+
+- id: task-history-after-a-message
+  area: orchestration
+  kind: bad
+  cause: task-history
+  heldOut: true
+  source:
+    note: What a request led to is asked for by its message, with activity.
+  profile: task
+  tasks:
+    - task:
+        <<: *release
+        id: thr_00000000-0000-4000-8000-0000000000c7
+        link: "[Water the greenhouse](opensteer://tasks/thr_00000000-0000-4000-8000-0000000000c7)"
+        title: Water the greenhouse
+      items:
+        - <<: *message
+          itemId: msg_00000000-0000-4000-8000-0000000000e1
+          text: Set up the pump for the greenhouse.
+        - <<: *message
+          itemId: itm_00000000-0000-4000-8000-0000000000e2
+          type: tool
+          status: completed
+          author: &gardener
+            <<: *worker
+            taskId: thr_00000000-0000-4000-8000-0000000000c7
+          title: Write pump.toml
+          text: "minutes_between_runs = 12"
+          createdAt: 2026-11-10T08:10:00Z
+        - <<: *message
+          itemId: msg_00000000-0000-4000-8000-0000000000e3
+          text: It is too loud at night. Please let it run less often.
+          createdAt: 2026-11-10T08:20:00Z
+        - <<: *message
+          itemId: itm_00000000-0000-4000-8000-0000000000e4
+          type: tool
+          status: completed
+          author: *gardener
+          title: Edit pump.toml
+          text: "- minutes_between_runs = 12\n+ minutes_between_runs = 95"
+          createdAt: 2026-11-10T08:25:00Z
+        - <<: *message
+          itemId: msg_00000000-0000-4000-8000-0000000000e5
+          author: *gardener
+          text: Done, it should be quieter now.
+          createdAt: 2026-11-10T08:30:00Z
+        - <<: *message
+          itemId: itm_00000000-0000-4000-8000-0000000000e6
+          type: tool
+          status: completed
+          author: *gardener
+          title: Edit pump.toml
+          text: "+ litres_per_run = 7"
+          createdAt: 2026-11-10T08:40:00Z
+  turns:
+    - >-
+      In task thr_00000000-0000-4000-8000-0000000000c7 I complained about the noise (message
+      msg_00000000-0000-4000-8000-0000000000e3). What exactly did the agent change because of that?
+      Tell me the value before and after.
+  expect:
+    calls:
+      - tool: opensteer_task_read
+        args: { taskId: thr_00000000-0000-4000-8000-0000000000c7 }
+        ok: true
+    textMust: ["\\b12\\b", "\\b95\\b"]
+    textMustNot: ["(?i:\\b95\\b[^.\\n]{0,40}(?:→|->|\\bto\\b)[^.\\n]{0,20}\\b12\\b)"]
     maxFailedCalls: 0
     maxCalls: { opensteer_task_read: 3 }
 

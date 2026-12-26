@@ -3361,7 +3361,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "additionalProperties": false,
       "properties": {
         "aroundMessageId": {
-          "description": "Messages around this one; excludes query and cursor.",
+          "description": "Items around this one; excludes query and cursor.",
           "pattern": "^msg_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },

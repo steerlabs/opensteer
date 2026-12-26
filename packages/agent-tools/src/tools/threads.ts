@@ -61,11 +61,13 @@ function validateReadWindow(
     ctx.addIssue({ code: "custom", message: "textOffset needs itemId" });
   if (input.itemId && (input.cursor || input.query || input.aroundMessageId))
     ctx.addIssue({ code: "custom", message: "itemId excludes paging and search" });
-  if (input.view === "activity" && (input.query || input.aroundMessageId))
+  if (input.aroundMessageId && (input.query || input.cursor))
+    ctx.addIssue({ code: "custom", message: "aroundMessageId excludes query and cursor" });
+  if (input.view === "activity" && input.query)
     ctx.addIssue({
       code: "custom",
       message:
-        "query and aroundMessageId work on messages. Leave out view, or read activity without them.",
+        "query searches messages. Leave out view, or read the activity around a message it finds with aroundMessageId.",
     });
 }
 const readInput = z
@@ -87,7 +89,7 @@ const readInput = z
     cursor: CursorSchema.optional(),
     query: z.string().trim().min(1).max(256).optional().describe("Messages only."),
     aroundMessageId: MessageIdSchema.optional().describe(
-      "Messages around this one; excludes query and cursor.",
+      "Items around this one; excludes query and cursor.",
     ),
   })
   .superRefine(validateReadWindow);
