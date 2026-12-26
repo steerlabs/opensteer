@@ -874,7 +874,7 @@ describe("LocalRunnerService", () => {
     );
   });
 
-  it("proves the sign-in that took the place of the one it had just read", async () => {
+  it("proves the sign-in that took the place of the one it had just read, once and no more", async () => {
     const directory = await temporaryDirectory();
     const targets = mutableTargetAuthority();
     const target = targets.add("https://replaced-sign-in.opensteer.test");
@@ -887,11 +887,12 @@ describe("LocalRunnerService", () => {
     const [before, after] = [signIn(), signIn()];
     let reads = 0;
     let refused = 0;
+    let alwaysAnother = false;
     const running = fixture(await configuration(directory), targets, undefined, undefined, {
       // Read once, then replaced before the proof arrives.
-      currentSession: async () => (++reads === 1 ? before : after),
+      currentSession: async () => (alwaysAnother ? signIn() : ++reads === 1 ? before : after),
       bindReply: async () => {
-        if (++refused > 1) return;
+        if (!alwaysAnother && ++refused > 1) return;
         return { code: "forbidden", message: "Device session binding refused", retryable: false };
       },
     });
@@ -905,6 +906,13 @@ describe("LocalRunnerService", () => {
     );
     expect(after.deviceId).toBe(running.host.binds.at(-1)!.machineId);
     expect(running.host.binds).toHaveLength(2);
+
+    // A new sign-in every time, and each refused: it is told, not tried without end.
+    alwaysAnother = true;
+    await expect(running.service.bindDeviceSession(target.deploymentId)).rejects.toMatchObject({
+      code: "forbidden",
+    });
+    expect(running.host.binds).toHaveLength(4);
   });
 
   it("retires only the setup token handed to main before clearing its session, even while the worker connects", async () => {
