@@ -2117,3 +2117,46 @@ it.each([
   expect(steps.match(/pg_dump/gu)).toHaveLength(1);
   expect(existsSync(join(home, "current", "database.dump"))).toBe(false);
 });
+
+it("checks the room left for a stopped copy after pulling the images", () => {
+  pinned(release("B", { duringPrepare: `echo 128 > "${work}/free"` }));
+  const result = update(newer);
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("128 MiB free");
+  expect(said()).toContain("release B release-prepare");
+  untouched();
+});
+
+it.each(["failed", "interrupted", "interrupted online"])(
+  "frees a partial database copy before restarting the Home (%s)",
+  (outcome) => {
+    pinned(release("B"));
+    const partial = `compgen -G "$home_dir/releases/*/database.dump.new" >/dev/null || test -e "$home_dir/releases/database.dump.new"`;
+    const start = `start_pod() { if ${partial}; then return 1; fi; echo restarted >> "${log}"; }`;
+    const result = update(
+      newer,
+      "scheduled-update",
+      undefined,
+      `${start}
+       same_migrations() { return ${outcome === "interrupted online" ? 0 : 1}; }
+       eval "stub_$(declare -f compose)"
+       compose() {
+         if [[ $* == *"pg_dump --format=custom"* ]]; then
+           echo partial
+           echo 'No space left on device' >&2
+           ${outcome === "failed" ? "return 1" : 'kill -KILL "$BASHPID"'}
+         fi
+         stub_compose "$@"
+       }`,
+    );
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("No space left on device");
+    if (outcome !== "failed") {
+      const next = nextStart(`sync() { :; }; ${start}`);
+      expect(next.status, next.stderr).toBe(0);
+    }
+    expect(current()).toBe(`releases/${running}`);
+    expect(said()).toContain("restarted");
+    expect(said()).not.toContain("release B release-gate");
+  },
+);

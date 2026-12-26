@@ -198,6 +198,11 @@ update_home() (
       ' "$manifest.check" >/dev/null ||
       fail 'The Opensteer account did not confirm this release. Nothing was stopped.'
   fi
+  # Pulling the images and ongoing work can spend the space we measured earlier.
+  # An online dump is already in place. Check again before stopping for one.
+  if ((offline)); then
+    room_for_release || fail 'There is not enough room for the database copy. Nothing was stopped.'
+  fi
   prepared=true
   # A Home a person stopped is switched and left stopped; one whose start failed is started through
   # its main unit afterwards.

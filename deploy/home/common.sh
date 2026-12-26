@@ -1316,10 +1316,15 @@ same_migrations() {
 }
 
 snapshot_for_update() {
+  # Only the updater holding the Home lock writes here. A restart can discard a
+  # partial copy even if power failed during an online dump, before update.pending.
+  local partial="$home_dir/releases/database.dump.new"
   # The pinned PostgreSQL image reads and writes zstd archives. Default gzip keeps
   # writers offline for most of an update with migrations.
-  postgres_tool pg_dump --format=custom --compress=zstd:1 > "$1/database.dump.new" &&
-    [[ -s "$1/database.dump.new" ]] && publish_file "$1/database.dump.new" "$1/database.dump"
+  postgres_tool pg_dump --format=custom --compress=zstd:1 > "$partial" &&
+    [[ -s "$partial" ]] && publish_file "$partial" "$1/database.dump" && return 0
+  rm -f -- "$partial"
+  return 1
 }
 
 # A migration runs with no network and no Host. The marker means a migration could have
@@ -1490,6 +1495,8 @@ finish_switch() {
 # recover_switch: a switch a stop left halfway, decided by `current` alone: FROM goes back, TO finishes.
 recover_switch() {
   local pending="$home_dir/update.pending" from to current direction
+  # Only a published database.dump can be needed to undo a migration.
+  [[ ! -e "$home_dir/releases/database.dump.new" ]] || rm -f -- "$home_dir/releases/database.dump.new" || return
   [[ -e $pending || -L $pending ]] || return 0
   current=$(current_release) || return
   direction=$(sed -n '2p' "$pending") || return
