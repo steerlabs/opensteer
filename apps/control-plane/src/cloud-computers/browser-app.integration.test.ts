@@ -540,10 +540,12 @@ integration("The service owner's native browser apps", () => {
     // A lost answer: the same key again.
     expect(await make(asking)).toEqual([200, { browser }]);
     const rename = (body: object) => ask("POST", "browsers/name", app, body);
-    // No two are called the same: the main one waits with its name while another has it.
+    // No two are called the same, and the main one never goes without: its Home would keep the name.
     await rename({ browserId, name: "personal" });
-    const { name: _, ...unnamed } = mail;
-    expect((await list()).browsers).toEqual([unnamed, { ...browser, name: "personal" }]);
+    expect((await list()).browsers).toEqual([
+      { ...mail, name: "Personal 2" },
+      { ...browser, name: "personal" },
+    ]);
     const office = { ...browser, name: "Office" };
     expect(await rename({ browserId, name: "Office" })).toEqual([200, { browser: office }]);
     expect(await rename({ browserId: mail.browserId, name: "Mail" })).toEqual([

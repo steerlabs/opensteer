@@ -426,8 +426,9 @@ export class CloudBrowsers {
   }
   /** Every browser of the Home, the main one first, then as they were made. The further ones stay
    * on it when they are erased: that they are is the Account's word, and nobody else has it. A main
-   * one that nobody has named has a name here, too, so that every app calls it the same, unless
-   * the person gave that name to another. */
+   * one that nobody has named has a name here, too, so that every app calls it the same: "Personal",
+   * or "Personal 2" while the person calls another so. It is always said: a Home takes no name for
+   * no change and would go on with the first. */
   async list(deploymentId: string): Promise<ListedBrowser[]> {
     if (!this.options.controller) return [];
     const rows = await this.#kept(this.db, deploymentId)
@@ -442,13 +443,15 @@ export class CloudBrowsers {
       .orderBy("b.createdAt")
       .orderBy("b.browser")
       .execute();
-    const taken = rows.some(
-      (row) =>
-        (row.state === "first" || row.state === "open") &&
-        row.name?.trim().toLowerCase() === mainBrowserName.toLowerCase(),
+    const taken = new Set(
+      rows
+        .filter(({ state }) => state === "first" || state === "open")
+        .map(({ name }) => name?.trim().toLowerCase()),
     );
+    let given = mainBrowserName;
+    for (let next = 2; taken.has(given.toLowerCase()); next++) given = `${mainBrowserName} ${next}`;
     const browsers = rows.map(({ kept, ...row }) => ({
-      ...listed({ ...row, name: row.name ?? (row.main && !taken ? mainBrowserName : null) }),
+      ...listed({ ...row, name: row.name ?? (row.main ? given : null) }),
       kept,
     }));
     const colours = browserColours(browsers);

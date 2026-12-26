@@ -1,7 +1,10 @@
 import { visualTools } from "../visuals/tools.js";
 import { classifyHomeAuthFailure, ToolBlockedError } from "@opensteer/core";
 import { AccessAsk } from "../access/access-ask.js";
-import { mainBrowserName } from "@opensteer/control-plane-protocol/browser-exit";
+import {
+  furtherBrowserMark,
+  mainBrowserName,
+} from "@opensteer/control-plane-protocol/browser-exit";
 import { BrowserExits } from "../browser/browser-exit.js";
 import {
   HostedAccount,
@@ -3147,7 +3150,10 @@ export async function createHostRuntime(
       const answered = ready.some(({ main }) => main);
       const empty: string[] = [];
       for (const browserId of unnamed) {
-        const givenNames = [hostedProfileName, mainBrowserName];
+        // Only a main one is "Personal" without anybody's word.
+        const givenNames = browserId.startsWith(furtherBrowserMark)
+          ? [hostedProfileName]
+          : [hostedProfileName, mainBrowserName];
         if (
           answered &&
           (await store.putAwayEmptyHostedBrowserProfile({ browserId, ownerId, givenNames }))
