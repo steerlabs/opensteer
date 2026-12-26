@@ -1571,6 +1571,11 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
       path: ["to"],
     }),
   z.strictObject({
+    type: z.literal("browser.sign-in.copy.dismiss"),
+    idempotencyKey: idempotencyKeySchema,
+    attemptId: z.string().min(1).max(100),
+  }),
+  z.strictObject({
     decision: BrowserSignInDecisionSchema,
     idempotencyKey: idempotencyKeySchema,
     requestId: RequestIdSchema,
@@ -2028,6 +2033,7 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("browser.source.pair"), pairing: BrowserSourcePairingSchema }),
   z.object({ type: z.literal("browser.source.rename") }),
   z.object({ type: z.literal("browser.source.revoke") }),
+  z.object({ type: z.literal("browser.sign-in.copy.dismiss") }),
   z.object({ type: z.literal("browser.site.remove") }),
   z.object({ type: z.literal("browser.session.sign-in"), outcome: BrowserSignInOutcomeSchema }),
   BrowserSignInCopyResultSchema,
@@ -2907,6 +2913,7 @@ export const hostFeatureCapabilities: Readonly<
 > = {
   "rpc automaticModels.get": "automatic-models-v1",
   "rpc browser.searchSuggestions.get": "browser-search-suggestions-v1",
+  "command browser.sign-in.copy.dismiss": "browser-sign-in-copy-status-v1",
   "command browser.sign-in.copy": "browser-sign-in-copy-v1",
   "command device.exit.enable": "hosted-browser-exit-v1",
   "command device.exit.disable": "hosted-browser-exit-v1",

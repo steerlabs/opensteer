@@ -3847,6 +3847,29 @@
       }
     },
     {
+      "type": "browser.sign-in.copy.dismiss",
+      "family": "browser",
+      "governs": "dismisses one settled copy notice ← `attemptId`",
+      "faces": [
+        {
+          "when": null,
+          "class": "person-view",
+          "answers": {
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "person-only receipt dismissal (`server.ts`)",
+      "effect": {
+        "where": "database",
+        "why": "server.ts:3466: one store write marking a receipt dismissed",
+        "ongoing": false
+      }
+    },
+    {
       "type": "browser.sign-in.respond",
       "family": "browser",
       "governs": "a sign-in Request ← `requestId`; allow approve / decline narrow",
