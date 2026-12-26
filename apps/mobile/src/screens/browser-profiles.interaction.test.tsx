@@ -614,7 +614,7 @@ describe("mobile browser profiles", () => {
       copy,
       copy,
     ]);
-    expect(text()).toContain("Skipped shop.test.");
+    expect(text()).toContain("Skipped shop.test (not allowed).");
     await press("New profile");
     expect(document.querySelector('[aria-label="With sign-ins from None"]')).not.toBeNull();
   });

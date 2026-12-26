@@ -1,3 +1,4 @@
+import type { BrowserSignInProblem } from "@opensteer/protocol";
 import { orderedBrowserProfiles } from "./browser-choice.js";
 import { machineSelfRunnerId } from "./device-projection.js";
 import {
@@ -128,6 +129,23 @@ function formatSiteList(sites: readonly string[]): {
   };
 }
 
+const skipWords: Readonly<Record<BrowserSignInProblem, string>> = {
+  "no-state": "no sign-in found",
+  stopped: "sharing stopped",
+  "chrome-blocked": "blocked by Chrome",
+  limit: "sharing limit reached",
+  unsupported: "unsupported site data",
+  "too-large": "too much site data",
+  "no-chrome": "Chrome unavailable",
+  "chrome-offline": "Chrome offline",
+  "choose-source": "source unclear",
+  "session-closed": "browser closed",
+  "runtime-outdated": "browser update needed",
+  "unsupported-operation": "unsupported site data",
+  "not-allowed": "not allowed",
+  "site-removed": "sharing removed",
+};
+
 /** Plain summary for a completed `browser.sign-in.copy` command. */
 export function browserSignInCopyResultWords(
   result: {
@@ -159,7 +177,6 @@ export function browserSignInCopyResultWords(
     storage.filter((item) => item.reason === "may-ask-again").map((item) => item.site),
   );
   const limited = formatSiteList(limitedAccess);
-  const skippedNames = formatSiteList(skipped.map((item) => item.site));
 
   const notes: string[] = [];
   if (unknown.count > 0) {
@@ -170,27 +187,32 @@ export function browserSignInCopyResultWords(
   }
   if (open.count > 0) {
     const target = targetProfileName?.trim();
-    const prefix = target
-      ? `Already open in ${target}: ${open.text}.`
-      : `Already open: ${open.text}.`;
     notes.push(
-      open.count === 1
-        ? `${prefix} If it asks you to sign in, close its tab and copy again.`
-        : `${prefix} If they ask you to sign in, close their tabs and copy again.`,
+      `${open.text} ${open.count === 1 ? "is" : "are"} already open${target ? " in " + target : ""}. Save your work before reloading.`,
     );
   }
   if (mayAskAgain.count > 0) {
     notes.push(`${mayAskAgain.text} may ask you to sign in again.`);
   }
   if (limited.count > 0) {
-    notes.push(
-      `Chrome’s “On specific sites” access may have hidden some cookies for ${limited.text}. Switch it to “On all sites” in Chrome and copy again if ${limited.count === 1 ? "it asks" : "they ask"} you to sign in.`,
-    );
+    notes.push(`Chrome has limited access to ${limited.text}. Sign in there if asked.`);
   }
-  if (skippedNames.count > 0) {
-    notes.push(`Skipped ${skippedNames.text}.`);
+  if (skipped.length > 0) {
+    const groups = new Map<string, string[]>();
+    for (const { site, reason } of skipped) {
+      const words = Object.hasOwn(skipWords, reason)
+        ? skipWords[reason as BrowserSignInProblem]
+        : "unavailable";
+      const sites = groups.get(words);
+      if (sites) sites.push(site);
+      else groups.set(words, [site]);
+    }
+    for (const [words, sites] of groups) {
+      notes.push(`Skipped ${formatSiteList(sites).text} (${words}).`);
+    }
+    notes.push("Sign in on skipped sites if needed.");
   }
-  if (copied > 0 && mayAskAgain.count === 0 && limited.count === 0) {
+  if (copied > 0 && !notes.length) {
     notes.push("Some sites may ask you to sign in again.");
   }
   return { summary, note: notes.length > 0 ? notes.join(" ") : null };

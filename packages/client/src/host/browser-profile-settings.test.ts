@@ -308,7 +308,46 @@ describe("browser profile settings", () => {
     }
   });
 
-  it("explains Chrome On specific sites hidden cookies in browserSignInCopyResultWords", () => {
+  it.each([
+    ["no-state", "no sign-in found"],
+    ["stopped", "sharing stopped"],
+    ["chrome-blocked", "blocked by Chrome"],
+    ["limit", "sharing limit reached"],
+    ["unsupported", "unsupported site data"],
+    ["too-large", "too much site data"],
+    ["no-chrome", "Chrome unavailable"],
+    ["chrome-offline", "Chrome offline"],
+    ["choose-source", "source unclear"],
+    ["session-closed", "browser closed"],
+    ["runtime-outdated", "browser update needed"],
+    ["unsupported-operation", "unsupported site data"],
+    ["not-allowed", "not allowed"],
+    ["site-removed", "sharing removed"],
+    ["untrusted detail", "unavailable"],
+  ])("explains a skipped site without showing raw reasons (%s)", (reason, words) => {
+    expect(
+      browserSignInCopyResultWords({
+        copied: 0,
+        skipped: [{ site: "https://example.test", reason }],
+      }),
+    ).toEqual({
+      summary: "No sign-ins were copied (1 skipped).",
+      note: `Skipped example.test (${words}). Sign in on skipped sites if needed.`,
+    });
+  });
+
+  it("groups sites by refusal and keeps each list short", () => {
+    const skipped = ["one", "two", "three", "four"].map((site) => ({
+      site: `https://${site}.test`,
+      reason: "stopped",
+    }));
+    skipped.push({ site: "https://other.test", reason: "too-large" });
+    expect(browserSignInCopyResultWords({ copied: 1, skipped }).note).toBe(
+      "Skipped one.test, two.test, three.test and 1 more (sharing stopped). Skipped other.test (too much site data). Sign in on skipped sites if needed.",
+    );
+  });
+
+  it("respects limited Chrome permissions without asking for access to all sites", () => {
     expect(
       browserSignInCopyResultWords({
         copied: 1,
@@ -317,7 +356,7 @@ describe("browser profile settings", () => {
       }),
     ).toEqual({
       summary: "Copied sign-ins for 1 site.",
-      note: "Chrome’s “On specific sites” access may have hidden some cookies for site27.test. Switch it to “On all sites” in Chrome and copy again if it asks you to sign in.",
+      note: "Chrome has limited access to site27.test. Sign in there if asked.",
     });
 
     expect(
@@ -328,7 +367,7 @@ describe("browser profile settings", () => {
       }),
     ).toEqual({
       summary: "Copied sign-ins for 2 sites.",
-      note: "Chrome’s “On specific sites” access may have hidden some cookies for alpha.test and beta.test. Switch it to “On all sites” in Chrome and copy again if they ask you to sign in.",
+      note: "Chrome has limited access to alpha.test and beta.test. Sign in there if asked.",
     });
   });
 });

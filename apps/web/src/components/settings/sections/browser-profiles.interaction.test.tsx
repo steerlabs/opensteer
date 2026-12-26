@@ -368,7 +368,7 @@ describe("Settings → Browser profiles", () => {
     await setProfiles([profile]);
     const row = button(page, "Manage Cloud").closest<HTMLElement>(".settings-item")!;
     expect(row.querySelector('[role="alert"]')?.textContent).toBe(
-      "This cloud browser needs an update before it can copy sign-ins.",
+      "This cloud browser needs an update. For now, sign in on the site.",
     );
     expect(row.textContent).not.toContain("private");
     dispatch.mockResolvedValueOnce({
@@ -460,8 +460,8 @@ describe("Settings → Browser profiles", () => {
     expect(page.textContent).toContain("Copied sign-ins for 4 sites (1 skipped).");
     expect(page.querySelector('form[aria-label="Copy sign-ins"]')).toBeNull();
     expect(button(page, "Done")).toBeDefined();
-    expect(page.textContent).toContain("Skipped 127.0.0.1.");
-    expect(page.textContent).toContain("Some sites may ask you to sign in again.");
+    expect(page.textContent).toContain("Skipped 127.0.0.1 (not allowed).");
+    expect(page.textContent).toContain("Sign in on skipped sites if needed.");
   });
 
   it("shows storage details (unknown, open in target, may-ask-again, and copied=0 with storage), renames Cancel to Close while copying, refuses missing receipts, and never silently redirects selections", async () => {
@@ -541,7 +541,7 @@ describe("Settings → Browser profiles", () => {
       "We can’t tell whether everything came over for x.com. Check it before you copy it again.",
     );
     expect(page.textContent).toContain(
-      "Already open in Cloud: mail.google.com. If it asks you to sign in, close its tab and copy again.",
+      "mail.google.com is already open in Cloud. Save your work before reloading.",
     );
     expect(page.textContent).toContain(
       "a.com, b.com, c.com and 1 more may ask you to sign in again.",
@@ -576,9 +576,9 @@ describe("Settings → Browser profiles", () => {
     await start();
     expect(page.textContent).toContain("Some site data may not have come over (1 skipped).");
     expect(page.textContent).toContain(
-      "Already open in Cloud: one.test and two.test. If they ask you to sign in, close their tabs and copy again.",
+      "one.test and two.test are already open in Cloud. Save your work before reloading.",
     );
-    expect(page.textContent).toContain("Skipped 127.0.0.1.");
+    expect(page.textContent).toContain("Skipped 127.0.0.1 (not allowed).");
 
     // Absent/mismatched command receipt surfaces an error instead of a fake success message.
     dispatch.mockResolvedValueOnce(undefined as never);
@@ -646,7 +646,7 @@ describe("Settings → Browser profiles", () => {
     );
     expect(page.textContent).toContain("Copied sign-ins for 1 site.");
     expect(page.textContent).toContain(
-      "Chrome’s “On specific sites” access may have hidden some cookies for site27.test. Switch it to “On all sites” in Chrome and copy again if it asks you to sign in.",
+      "Chrome has limited access to site27.test. Sign in there if asked.",
     );
 
     const start = async () => {
@@ -682,7 +682,7 @@ describe("Settings → Browser profiles", () => {
     );
     await start();
     expect(page.textContent).toContain(
-      "This cloud browser needs an update before it can copy sign-ins.",
+      "This cloud browser needs an update. For now, sign in on the site.",
     );
     expect(page.textContent).not.toContain("RAW_CLOUD_TEXT_SHOULD_NOT_APPEAR");
 
