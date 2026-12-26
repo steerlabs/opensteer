@@ -12367,6 +12367,10 @@
     "type": {
      "type": "string",
      "const": "mainComputer.change.start"
+    },
+    "ifReady": {
+     "type": "boolean",
+     "const": true
     }
    },
    "required": [

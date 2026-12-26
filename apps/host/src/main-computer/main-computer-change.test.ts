@@ -305,7 +305,9 @@ describe("a move whose files travel first", () => {
       // What changed since goes first, while everybody still works.
       copies.caughtUp = false;
       const begun = vi.spyOn(copies, "begin");
-      expect((await change.start(cloud, "press")).change).toMatchObject({ whileWorking: true });
+      expect((await change.start(cloud, "press", true)).change).toMatchObject({
+        whileWorking: true,
+      });
       await vi.waitFor(() => expect(begun).toHaveBeenCalled());
       expect(account.copies.at(-1)!.resting).toBeUndefined();
       expect(offeredMoveCopies(state.row, "trf_1")).not.toBeNull();
@@ -315,6 +317,26 @@ describe("a move whose files travel first", () => {
       expect(steps.slice(-2)).toEqual(["seal:trf_1", "write what is left"]);
       expect(account.transfer?.state).toBe("ready");
       expect(account.transfers).toHaveLength(1);
+    });
+
+    it("a stale Switch after Stop cannot start a fresh upload", async () => {
+      const { change, state, account } = await copiedAhead();
+      await change.cancel("cc_1");
+      await change.idle();
+      await expect(change.start(cloud, "old-switch", true)).rejects.toMatchObject({
+        code: "conflict",
+      });
+      expect(state.row!.change).toBeNull();
+      expect(account.transfers).toHaveLength(1);
+    });
+
+    it("a stale Switch for another Cloud Computer leaves this copy in place", async () => {
+      const { change, state, account } = await copiedAhead();
+      await expect(
+        change.start({ ...cloud, computerId: "cc_other" }, "old-switch", true),
+      ).rejects.toMatchObject({ code: "conflict" });
+      expect(offered(state)).toMatchObject({ computerId: "cc_1", copied: 1 });
+      expect(account.calls).not.toContain("transfer.cancel");
     });
 
     it("becomes the move at once when the person doesn't wait for the copy", async () => {
