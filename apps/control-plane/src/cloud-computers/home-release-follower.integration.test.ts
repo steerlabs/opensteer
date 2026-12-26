@@ -15,9 +15,10 @@ integration("following the public list of releases", () => {
     `ghcr.io/steerlabs/opensteer-home-${name}:${version}@${digest(letter)}`;
   const listOf = (version: string) => ({
     channel: "beta",
+    tag: `home-v${version}`,
     version,
     sourceSha: "c".repeat(40),
-    assets: { "opensteer-home.sh": "d".repeat(64), "Opensteer-mac-arm64.zip": "f".repeat(64) },
+    assets: { "opensteer-home.sh": "d".repeat(64) },
     home: {
       guard: "passed",
       images: {
@@ -31,11 +32,11 @@ integration("following the public list of releases", () => {
   /** What the Internet answers. A missing entry is a 404. */
   let answers: Record<string, string>;
   const publish = (version: string, list: unknown = listOf(version)) => {
-    const files = `${releases}/download/v${version}-insider`;
+    const files = `${releases}/download/home-v${version}`;
     answers[`${files}/release.json`] = JSON.stringify(list);
     answers[`${files}/release.json.sigstore.json`] = "{}";
     answers[`${releases}.atom`] =
-      `<link href="${releases}/tag/v${version}-insider"/><link href="${releases}/tag/v9.9.9"/>` +
+      `<link href="${releases}/tag/home-v${version}"/><link href="${releases}/tag/v9.9.9-insider"/>` +
       (answers[`${releases}.atom`] ?? "");
   };
   const requireProof = vi.fn();
@@ -83,14 +84,20 @@ integration("following the public list of releases", () => {
     expect(JSON.parse(new TextDecoder().decode(list))).toEqual(listOf("1.2.10"));
     expect(await currentHomeRelease(database, following)).toEqual({
       version: "1.2.10",
-      installerUrl: `${releases}/download/v1.2.10-insider/opensteer-home.sh`,
+      installerUrl: `${releases}/download/home-v1.2.10/opensteer-home.sh`,
       installerSha256: "d".repeat(64),
       images: { ...config.release.images, ...listOf("1.2.10").home.images },
     });
     // Nothing new, nothing older, nothing asked twice.
-    answers[`${releases}.atom`] = `"${releases}/tag/v1.2.9-insider"`;
+    answers[`${releases}.atom`] = `"${releases}/tag/home-v1.2.9"`;
     expect(await look()).toBeUndefined();
     expect(requireProof).toHaveBeenCalledOnce();
+  });
+
+  it("rejects a signed desktop list with the same version", async () => {
+    publish("1.2.10", { ...listOf("1.2.10"), tag: "v1.2.10-insider" });
+    expect(await look()).toMatchObject({ state: "refused" });
+    expect(await given()).toBe("1.2.3");
   });
 
   it.each([
@@ -98,7 +105,7 @@ integration("following the public list of releases", () => {
       "without a proof",
       "no proof",
       (v: string) => {
-        delete answers[`${releases}/download/v${v}-insider/release.json.sigstore.json`];
+        delete answers[`${releases}/download/home-v${v}/release.json.sigstore.json`];
       },
     ],
     [
@@ -187,9 +194,9 @@ integration("following the public list of releases", () => {
   it("reads the feed's own links, not what release notes say", async () => {
     publish("1.2.9");
     answers[`${releases}.atom`] +=
-      `<content type="html"><link href="${releases}/tag/v8.0.0-insider"/>\n</content>` +
-      `<content type="html">&lt;a href=&quot;${releases}/tag/v8.0.1-insider&quot;&gt;</content>` +
-      `<title>${releases}/tag/v8.0.2-insider"</title>`;
+      `<content type="html"><link href="${releases}/tag/home-v8.0.0"/>\n</content>` +
+      `<content type="html">&lt;a href=&quot;${releases}/tag/home-v8.0.1&quot;&gt;</content>` +
+      `<title>${releases}/tag/home-v8.0.2"</title>`;
     expect(await look()).toMatchObject({ version: "1.2.9", state: "named" });
   });
 

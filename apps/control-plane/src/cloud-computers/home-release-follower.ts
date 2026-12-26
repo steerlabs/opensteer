@@ -15,9 +15,10 @@ import {
 const releases = "https://github.com/steerlabs/opensteer/releases";
 const digest = z.string().regex(/^[0-9a-f]{64}$/u);
 
-/** What the release's own list says of the Home. The other parts of it are the apps'. */
+/** The signed Home list. Its version can exist before either desktop app. */
 const releaseListSchema = z.object({
   channel: z.literal("beta"),
+  tag: z.string(),
   version: z.string(),
   sourceSha: z.string().regex(/^[0-9a-f]{40}$/u),
   assets: z.object({ "opensteer-home.sh": digest }),
@@ -57,7 +58,7 @@ export interface FollowerOptions {
 }
 
 /**
- * Looks for a newer Beta on the public list and, when everything about it holds, names it as the
+ * Looks for a newer Home on the public list and, when everything about it holds, names it as the
  * one every Cloud Computer is given. Returns what is news, or undefined.
  * A signed failed trial holds that version. Other refusals are checked again on the next look.
  */
@@ -114,10 +115,10 @@ export async function followHomeReleases(options: FollowerOptions) {
   return { version, state: outcome.state, why: outcome.why };
 }
 
-/** The Betas GitHub's feed links to. Release notes in it can name others. */
+/** Only the Home links. The same feed also carries desktop Betas and their notes. */
 function published(atom: Uint8Array): string[] {
   const link =
-    /<link\b[^>]*\bhref="https:\/\/github\.com\/steerlabs\/opensteer\/releases\/tag\/v(\d+\.\d+\.\d+)-insider"/gu;
+    /<link\b[^>]*\bhref="https:\/\/github\.com\/steerlabs\/opensteer\/releases\/tag\/home-v(\d+\.\d+\.\d+)"/gu;
   const feed = new TextDecoder()
     .decode(atom)
     .replaceAll(/<content\b[^>]*?(?:\/>|>.*?<\/content>)/gsu, "");
@@ -125,7 +126,8 @@ function published(atom: Uint8Array): string[] {
 }
 
 async function check(options: FollowerOptions, version: string) {
-  const files = `${releases}/download/v${version}-insider`;
+  const tag = `home-v${version}`;
+  const files = `${releases}/download/${tag}`;
   const list = await read(options, `${files}/release.json`, 100_000);
   const proof = await read(options, `${files}/release.json.sigstore.json`, 100_000).catch(() => {
     throw new Refusal("It carries no proof of where it was made.");
@@ -143,6 +145,7 @@ async function check(options: FollowerOptions, version: string) {
     JSON.parse(new TextDecoder().decode(list)),
   );
   if (named.version !== version) throw new Refusal("Its list names another version.");
+  if (named.tag !== tag) throw new Refusal("Its list names another release.");
   if (home.guard !== "passed") {
     const reason = trialFailure.safeParse(home.guard);
     throw new FailedTrial(
@@ -168,7 +171,7 @@ async function check(options: FollowerOptions, version: string) {
   };
 }
 
-/** The release is published before its images. Until they are there, nobody is given it. */
+/** Check public availability independently of the publisher. */
 async function requireImage(
   options: FollowerOptions,
   name: string,
