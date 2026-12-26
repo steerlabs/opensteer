@@ -285,6 +285,7 @@ import {
   ExecutionCoordinator,
   KeyedAdmissionQueue,
   RealtimeHub,
+  runAuthorityScope,
   RunnerRegistry,
   type RunnerIdentity,
   type RunnerStreamLossReason,
@@ -2794,7 +2795,10 @@ export async function createHostRuntime(
           break;
         case "grantsRevoked":
           endGrants(reaction.grants);
-          realtime.wake(syncHead, new Set(["authority"]));
+          realtime.wake(
+            syncHead,
+            new Set(["authority", ...reaction.grants.map(({ runId }) => runAuthorityScope(runId))]),
+          );
           break;
         case "requestChanged":
           taskQuestions?.requestChanged(reaction);
@@ -2854,7 +2858,7 @@ export async function createHostRuntime(
           wakeExecutionCoordinator();
           executionLeaseLoop?.wake();
           liveText.finish(reaction, syncHead);
-          realtime.wake(syncHead, new Set(["authority"]));
+          realtime.wake(syncHead, new Set(["authority", runAuthorityScope(reaction.runId)]));
           if (reaction.attemptOnly) break;
           if (personalTelemetry?.hasListeners()) {
             void emitRunFinishedTelemetry(

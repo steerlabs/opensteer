@@ -56,7 +56,8 @@ export function reachableDelegation(alias = "delegations"): RawBuilder<boolean> 
 export function assignmentsAbove(threadIds: readonly ThreadId[]): RawBuilder<AssignmentId> {
   return sql<AssignmentId>`(
     with recursive above(id, parent_assignment_id) as (
-      select id, parent_assignment_id from delegations where child_thread_id in (${sql.join(threadIds)})
+      select id, parent_assignment_id from delegations
+      where child_thread_id = any(${[...threadIds]}::text[])
       union
       select parent.id, parent.parent_assignment_id
       from delegations parent join above on parent.id = above.parent_assignment_id

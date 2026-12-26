@@ -13,7 +13,7 @@ import {
 } from "./request-result.js";
 import { OpensteerError, RequestIdSchema, type Request } from "@opensteer/core";
 import type { HeldRunStopReason, OpensteerStore } from "@opensteer/database";
-import type { RealtimeHub } from "@opensteer/orchestration";
+import { runAuthorityScope, type RealtimeHub } from "@opensteer/orchestration";
 import { PasswordSignInRequestResponseSchema } from "@opensteer/protocol";
 import { isRecord } from "@opensteer/shared/isRecord";
 import { withTimeout } from "@opensteer/shared/withTimeout";
@@ -94,12 +94,12 @@ export class RequestHold {
       }
     };
     // Every commit that can change what is read below publishes one of these: the Request's under
-    // `requests`, the Run's and its messages' under the task, an ended Run or grant `authority`.
+    // `requests`, the Run's and its messages' under the task, an ended Run or grant its own authority.
     // The wait never lasts long, which makes up for a signal that is lost.
     const changes = changeSignals(
       (wake) =>
         this.options.realtime.observeScopes(
-          ["requests", "authority", `thread:${claims.threadId}`],
+          ["requests", runAuthorityScope(claims.runId), `thread:${claims.threadId}`],
           wake,
         ),
       input.signal,
