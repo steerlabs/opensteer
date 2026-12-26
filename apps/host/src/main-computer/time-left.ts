@@ -13,8 +13,9 @@ function spoken(minutes: number): number {
 
 /**
  * How long a move's files still take, only from what the other computer confirmed to hold. Nothing
- * is said before there is enough to measure, while nothing arrives, once the first look is over and
- * nobody knows how much changed, or after this computer slept.
+ * is said before there is enough to measure, while nothing arrives, or after this computer slept.
+ * Once everything known is there nobody knows how much changed meanwhile, so the last word stays
+ * for a moment, and a last minute is said only once.
  */
 export class TimeLeft {
   /** Each time more was confirmed. */
@@ -22,6 +23,8 @@ export class TimeLeft {
   #held: number | null = null;
   #lookedAt = 0;
   #said: number | undefined;
+  /** The last minute was said: what still arrives are changes made meanwhile, soon over. */
+  #ending = false;
 
   /** The minutes to say now; undefined while there are none to say. */
   minutes(
@@ -31,8 +34,10 @@ export class TimeLeft {
     const gap = now - this.#lookedAt;
     this.#lookedAt = now;
     // Less than where the measuring began: it started over. A file that went away takes only its own.
-    if (!progress || gap < 0 || gap > asleepMs || progress.held < (this.#confirmed[0]?.held ?? 0))
+    if (!progress || gap < 0 || gap > asleepMs || progress.held < (this.#confirmed[0]?.held ?? 0)) {
       this.#confirmed = [];
+      this.#ending = false;
+    }
     if (progress && this.#held !== null && progress.held > this.#held)
       this.#confirmed.push({ at: now, held: progress.held });
     this.#held = progress?.held ?? null;
@@ -45,17 +50,18 @@ export class TimeLeft {
     // Far longer without a word than before: it stalls, and what comes after is measured anew.
     if (now - last.at > (gaps.length ? Math.max(measuredForMs, 2 * Math.max(...gaps)) : windowMs))
       this.#confirmed = [];
-    if (
-      this.#confirmed.length < 2 ||
-      last.at - first.at < measuredForMs ||
-      progress.held >= progress.total
-    )
+    if (this.#confirmed.length < 2 || last.at - first.at < measuredForMs)
       return (this.#said = undefined);
+    if (progress.held >= progress.total)
+      return now - last.at < measuredForMs ? this.#said : (this.#said = undefined);
     const perMs = (last.held - first.held) / (last.at - first.at);
     const left = Math.max(0, (progress.total - last.held) / perMs - (now - last.at)) / 60_000;
     // Said until it is clearly another one, or it would jump to and fro.
     if (this.#said !== undefined && left > this.#said * 0.8 && left < this.#said * 1.25)
       return this.#said;
-    return (this.#said = spoken(left));
+    const minutes = spoken(left);
+    if (minutes === 1 && this.#ending && this.#said === undefined) return undefined;
+    this.#ending = minutes === 1;
+    return (this.#said = minutes);
   }
 }
