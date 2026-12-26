@@ -2168,7 +2168,6 @@ async function runDesktop(
     if (mainComputerMove.active) return;
     await access.handoff(home.deploymentId, async () => {
       await personal.retireMoved(home);
-      mainComputerMove.movedAway(home.hostInstanceId);
       await finishHandoff();
     });
     // Not throttled: the list read before the move still names this Mac.
@@ -2252,7 +2251,7 @@ async function runDesktop(
         return notice
           ? {
               kind: notice.kind,
-              computerName: notice.kind === "moved-away" ? notice.computerName : null,
+              computerName: null,
               until: "until" in notice ? notice.until : null,
             }
           : null;

@@ -2354,52 +2354,32 @@ describe("the main computer's entry screens", () => {
     await mac.close();
   });
 
-  it("shows Opensteer moving here step by step, and what only the person can fix", async () => {
+  it("says only what a switch to this computer waits for when it is opened in the middle of it", async () => {
     let revision = 1;
-    const moving = (move: NonNullable<Standing["move"]>) =>
-      snapshot({ account: ada as never, mainComputer: standing({ move }), revision: revision++ });
-    const mac = await app(moving({ kind: "change", step: "adopting", until: null, problem: null }));
-    expect(mac.text()).toContain("Moving to this computer…");
-    // This computer copies Opensteer straight from the computer it is leaving, so both stay on.
-    expect(mac.text()).toContain(
-      "Keep both computers on while Opensteer copies. If one sleeps or Opensteer quits, this continues when it’s back.",
-    );
-    const now = mac.container.querySelector('[aria-current="step"]');
-    expect(now?.textContent).toBe("Setting it up here");
+    const moving = (problem: NonNullable<Standing["move"]>["problem"], more = {}) =>
+      snapshot({
+        account: ada as never,
+        mainComputer: standing({
+          move: { kind: "change", step: "fetching", until: null, problem, ...more },
+        }),
+        revision: revision++,
+      });
+    const mac = await app(moving(null));
+    expect(mac.text()).toContain("Switching to this computer…Your agents go on in a moment.");
+    expect(document.querySelector(".setup-frame__footer button.btn--primary")).toBeNull();
 
-    await mac.emit(moving({ kind: "change", step: "fetching", until: null, problem: "sign-in" }));
-    expect(mac.text()).toContain("Sign in again to keep going");
-    await act(async () => mac.button("Sign in again").click());
+    await mac.emit(moving("sign-in"));
+    expect(mac.text()).toContain("Sign in to switch to this computer");
+    await act(async () => mac.button("Sign in").click());
     expect(mac.bridge.reauthorize).toHaveBeenCalledTimes(1);
 
-    await mac.emit(moving({ kind: "change", step: "fetching", until: null, problem: "account" }));
-    expect(mac.text()).toContain(
-      "Can’t reach the computer Opensteer is moving from, or your account. Keep that computer on and awake. Opensteer keeps trying.",
-    );
-    await mac.emit(
-      moving({
-        kind: "change",
-        step: "adopting",
-        until: null,
-        problem: "space",
-        neededBytes: 2_400_000_000,
-      }),
-    );
+    await mac.emit(moving("space", { neededBytes: 2_400_000_000 }));
     expect(mac.text()).toContain("This computer needs at least 2.4 GB free to finish.");
-    await mac.emit(moving({ kind: "change", step: "starting", until: null, problem: "start" }));
-    expect(mac.text()).toContain(
-      "Opensteer can’t be set up on this computer yet, and keeps trying.",
-    );
-    await mac.emit(moving({ kind: "change", step: "fetching", until: null, problem: "download" }));
-    expect(mac.text()).toContain(
-      "Opensteer didn’t arrive intact, even after downloading it again.",
-    );
+    await mac.emit(moving("download"));
     await act(async () => mac.button("Try again").click());
     expect(mac.bridge.retryMoveHere).toHaveBeenCalledTimes(1);
-    await act(async () => mac.button("Cancel").click());
-    expect(mac.bridge.cancelMoveHere).toHaveBeenCalledTimes(1);
-    await mac.emit(moving({ kind: "change", step: "adopting", until: null, problem: "update" }));
-    expect(mac.text()).toContain("Update Opensteer on this computer to finish.");
+    // The whole window says it, so nothing says it a second time over it.
+    expect(document.querySelector(".pop-up")).toBeNull();
     await mac.close();
   });
 
@@ -2421,7 +2401,7 @@ describe("the main computer's entry screens", () => {
         move: { kind: "change", step: "adopting", until: null, problem: null },
       }),
     );
-    expect(mac.text()).toContain("Moving to this computer…");
+    expect(mac.text()).toContain("Switching to this computer…");
     expect(mac.bridge.select).not.toHaveBeenCalled();
     await mac.emit(seen({}));
     await vi.waitFor(() =>
@@ -2434,26 +2414,14 @@ describe("the main computer's entry screens", () => {
     const mac = await app(
       snapshot({
         account: ada as never,
-        mainComputer: standing({ notice: { kind: "moved-away", computerName: "Cloud Computer" } }),
+        mainComputer: standing({ notice: { kind: "move-stopped", computerName: null } }),
       }),
     );
-    expect(mac.text()).toContain(
-      "Opensteer now runs on Cloud Computer. This computer is one of your devices.",
-    );
+    expect(mac.text()).toContain("Opensteer stays where it was. Nothing on this computer changed.");
     await act(async () =>
       document.querySelector<HTMLElement>('.pop-up [aria-label="Close"]')!.click(),
     );
     expect(mac.bridge.dismissMainComputerNotice).toHaveBeenCalledTimes(1);
-    await mac.emit(
-      snapshot({
-        account: ada as never,
-        mainComputer: standing({ notice: { kind: "move-stopped", computerName: null } }),
-        revision: 9,
-      }),
-    );
-    expect(mac.text()).toContain(
-      "Opensteer didn’t move to this computer. Nothing on this computer changed.",
-    );
     await mac.emit(
       snapshot({
         account: ada as never,

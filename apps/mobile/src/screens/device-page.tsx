@@ -7,6 +7,9 @@ import {
   deviceBrowserDetail,
   deviceStoppedLabel,
   deviceWords,
+  mainComputerChangeCommand,
+  mainComputerWords,
+  runAgentsHere,
   serverHomeFacts,
   setKeepAwake,
 } from "@opensteer/client/computers";
@@ -73,7 +76,7 @@ import {
   useOpenAccess,
 } from "./access-settings.js";
 import { homeCloudComputerSection } from "./cloud-computer-entry.js";
-import { confirmDestructive } from "./confirm.js";
+import { confirm, confirmDestructive } from "./confirm.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 import { deviceSections } from "./device-access-sections.js";
 import {
@@ -87,6 +90,7 @@ import { confirmRemoveOtherDevice, isThisPhoneDevice } from "./device-removal.js
 import { HostSettingsPage } from "./host-settings-page.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
+import { runAgentsHereSection } from "./main-computer-model.js";
 import { useOpenTask } from "./open-task.js";
 import { screenControlView } from "./phone-screen-model.js";
 import {
@@ -137,6 +141,7 @@ function DevicePage(props: {
   });
   const homeKind = home.kind.kind;
   const machines = useHostSelector(props.hostClient, selectMachines);
+  useHostSelector(props.hostClient, selectMainComputer);
   const machinesLoaded = useHostSelector(props.hostClient, selectMachinesLoaded);
   const profiles = useHostSelector(props.hostClient, selectProfiles);
   const browserExit = useHostSelector(props.hostClient, selectBrowserExit);
@@ -663,6 +668,25 @@ function DevicePage(props: {
   }
 
   const flagged = attention();
+  const switching = runAgentsHere(props.hostClient.getSnapshot(), machine.id);
+  const agentsHere = runAgentsHereSection(switching, (target) => {
+    const start = () =>
+      run(() =>
+        props.hostClient
+          .dispatch(mainComputerChangeCommand(target))
+          // Its row in Devices goes on from here.
+          .then(() => navigation.goBack()),
+      );
+    const question = switching?.question;
+    if (!question) start();
+    else
+      confirm({
+        title: question.title,
+        message: question.detail,
+        confirm: mainComputerWords("switch.action"),
+        onConfirm: start,
+      });
+  });
   const outdated = thisDevice && phoneNeedsUpdate(iphone.snapshot);
   const screenCard = screenSection();
   const exits = waysOut();
@@ -736,6 +760,7 @@ function DevicePage(props: {
       ],
     },
     ...(flagged === null ? [] : [{ key: "status", title: "", rows: [flagged] }]),
+    ...(agentsHere === null ? [] : [agentsHere]),
     ...(outdated
       ? [
           {
@@ -877,6 +902,7 @@ interface DeviceChange {
 }
 
 const selectMachines = (snapshot: HostSnapshot) => snapshot.machines;
+const selectMainComputer = (snapshot: HostSnapshot) => snapshot.mainComputer;
 const selectProfiles = (snapshot: HostSnapshot) => snapshot.browserProfiles;
 
 /** The Account page, where this Opensteer's sign-in lives, by the name the app uses for it. */

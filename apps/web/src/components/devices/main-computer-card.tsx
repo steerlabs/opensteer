@@ -1,34 +1,26 @@
 import {
-  computerGlyph,
   hostsDeployment,
   mainComputerChangeCommand,
-  mainComputerChangeConsequences,
-  mainComputerChoiceName,
-  mainComputerChoices,
   mainComputerNotice,
   mainComputerStayedLine,
   mainComputerStopCommand,
   mainComputerSwitch,
   mainComputerWords,
+  runAgentsHere,
   type DeviceScreenRow,
-  type HomeKindFact,
-  type MainComputerChoice,
   type MainComputerPausedView,
   type MainComputerView,
 } from "@opensteer/client/computers";
 import { mutationIdempotencyKey } from "@opensteer/client/host";
-import { useCloudComputer, useFollowingWork } from "@opensteer/client/react";
-import { useEffect, useId, useState } from "react";
+import { useId, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { useShell } from "../app-shell.js";
-import { computerIcon } from "../computers/device-art.js";
 import { DeviceRowContents } from "./device-row-contents.js";
 import { Dialog } from "../dialog.js";
 import { Icon } from "../icon.js";
-import { OptionRow } from "../option-row.js";
-import { cloudComputerPath, useCloudComputerAccount } from "../settings/sections/cloud-computer.js";
+import { SettingsGroup, SettingsRow } from "../settings/primitives.js";
 import { act, failureWords } from "../use-action.js";
-import { deviceRoute } from "./device-routes.js";
+import { deviceRoute, devicesRoute } from "./device-routes.js";
 import { InlineFailure } from "../notice.js";
 import { ComposerNotice } from "../composer-notices.js";
 
@@ -45,19 +37,13 @@ export function useMainComputerName(): string {
 /** One main computer row, even when the host has no corresponding device yet. */
 export function MainComputerCard({
   row,
-  home,
   main,
 }: {
   readonly row: DeviceScreenRow | undefined;
-  readonly home: HomeKindFact;
   readonly main: MainComputerView;
 }) {
   const { snapshot } = useShell();
-  const [changing, setChanging] = useState(false);
-  // Only a main computer the Opensteer account manages can be changed: the Home says so by
-  // publishing its status.
   const status = snapshot.mainComputer;
-  const changeable = status?.state === "ok" && status.change === null;
   // A Cloud Computer that waits says it on its own row.
   const stayed = status?.waitingCloudComputer ? null : mainComputerStayedLine(status, main.name);
   const body = <DeviceRowContents row={row} main={main} />;
@@ -71,32 +57,21 @@ export function MainComputerCard({
         ) : (
           <div className="devices-main__open">{body}</div>
         )}
-        {changeable ? (
-          <button
-            className="btn btn--small devices-main__change"
-            onClick={() => setChanging(true)}
-            type="button"
-          >
-            {mainComputerWords("change")}
-          </button>
-        ) : null}
       </div>
       {stayed ? (
         <p className="settings-footnote" role="status">
           {stayed}
         </p>
       ) : null}
-      {changing ? (
-        <ChangeMainComputerDialog
-          from={main.name}
-          mainMachineId={main.machineId}
-          onCloudComputer={home.kind === "cloud"}
-          onClose={() => setChanging(false)}
-        />
-      ) : null}
     </section>
   );
 }
+
+const switchWords = {
+  label: "switch",
+  done: "switched",
+  happened: "Opensteer started switching",
+};
 
 /** Under the main computer: the one Opensteer can switch to, or is switching to. */
 export function MainComputerSwitchRow() {
@@ -154,12 +129,7 @@ export function MainComputerSwitchRow() {
             <button
               className="btn btn--small"
               disabled={pending}
-              onClick={() =>
-                press(
-                  { label: "switch", done: "switched", happened: "Opensteer started switching" },
-                  mainComputerChangeCommand(target),
-                )
-              }
+              onClick={() => press(switchWords, mainComputerChangeCommand(target))}
               type="button"
             >
               {mainComputerWords("switch.action")}
@@ -247,162 +217,75 @@ export function MainComputerHeldNotice() {
   ) : null;
 }
 
-/**
- * Change main computer: where Opensteer can live, what moving it does, and Move Opensteer, which
- * starts the move on the Home.
- */
-export function ChangeMainComputerDialog({
-  from,
-  mainMachineId,
-  onClose,
-  onCloudComputer,
-}: {
-  readonly from: string;
-  readonly mainMachineId: string | null;
-  readonly onClose: () => void;
-  readonly onCloudComputer: boolean;
-}) {
+/** On another computer's own page: the agents can run there, with a question only when leaving the cloud. */
+export function RunAgentsHere({ machineId }: { readonly machineId: string }) {
   const { hostClient, snapshot } = useShell();
-  const cloud = useCloudComputer(useCloudComputerAccount());
-  const work = useFollowingWork(hostClient);
   const navigate = useNavigate();
   const titleId = useId();
-  const [chosen, setChosen] = useState<string | null>(null);
+  const [asking, setAsking] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const choices = mainComputerChoices({
-    devices: work?.devices,
-    machines: snapshot.machines,
-    mainMachineId,
-    onCloudComputer,
-    cloudComputers: cloud.views?.computers ?? null,
-    deploymentId: snapshot.deploymentId,
-    waitingCloudComputerId: snapshot.mainComputer?.waitingCloudComputer?.computerId ?? null,
-  });
-  const choice = choices.find((candidate) => candidate.key === chosen && candidate.available);
-  // A Mac that falls asleep while chosen can't be moved to any more.
-  useEffect(() => {
-    if (chosen !== null && !choice) setChosen(null);
-  }, [chosen, choice]);
-  const move = (target: MainComputerChoice) => {
-    if (pending || !target.target) return;
-    const sent = target.target;
+  const view = runAgentsHere(snapshot, machineId);
+  if (!view) return null;
+  const { line, question, target } = view;
+  const start = () => {
     setPending(true);
     setError(null);
-    void act(
-      hostClient,
-      { label: "move Opensteer", done: "moved", happened: "Opensteer started moving" },
-      () => hostClient.dispatch(mainComputerChangeCommand(sent)),
-    )
-      .then(() => onClose())
-      .catch((reason: unknown) => setError(failureWords(reason)))
-      .finally(() => setPending(false));
+    void act(hostClient, switchWords, () => hostClient.dispatch(mainComputerChangeCommand(target)))
+      // Its row in Devices goes on from here.
+      .then(() => navigate(devicesRoute))
+      .catch((reason: unknown) => {
+        setAsking(false);
+        setError(failureWords(reason));
+        setPending(false);
+      });
   };
-  const hasMacs = choices.some((candidate) => candidate.kind === "mac");
   return (
-    <Dialog
-      footer={
-        <>
-          <button className="btn btn--ghost" disabled={pending} onClick={onClose} type="button">
-            Cancel
-          </button>
-          <button
-            className="btn btn--primary"
-            disabled={!choice || pending}
-            onClick={() => choice && move(choice)}
-            type="button"
-          >
-            {pending ? mainComputerWords("change.moving") : mainComputerWords("change.move")}
-          </button>
-        </>
-      }
-      labelledBy={titleId}
-      onClose={() => {
-        if (!pending) onClose();
-      }}
-      title={<span id={titleId}>{mainComputerWords("change.title")}</span>}
-    >
-      <div className="main-change">
-        <p className="main-change__lead">{mainComputerWords("change.lead")}</p>
-        <div className="main-change__choices" role="radiogroup" aria-labelledby={titleId}>
-          {choices.map((candidate) => {
-            const leading = (
-              <span className="option-row__glyph option-row__glyph--outline">
-                <Icon
-                  name={
-                    candidate.machine
-                      ? computerIcon(computerGlyph(candidate.machine))
-                      : ("cloud" as const)
-                  }
-                />
-              </span>
-            );
-            if (candidate.kind === "get-cloud-computer")
-              return (
-                <OptionRow
-                  as="button"
-                  detail={candidate.detail}
-                  framed
-                  key={candidate.key}
-                  leading={leading}
-                  onClick={() => {
-                    onClose();
-                    void navigate(cloudComputerPath);
-                  }}
-                  title={candidate.title}
-                  trailing={<Icon name="chevron-right" />}
-                />
-              );
-            if (!candidate.available)
-              return (
-                <OptionRow
-                  as="static"
-                  detail={candidate.detail}
-                  framed
-                  key={candidate.key}
-                  leading={leading}
-                  title={candidate.title}
-                />
-              );
-            return (
-              <OptionRow
-                as="radio"
-                checked={chosen === candidate.key}
-                detail={candidate.detail}
+    <>
+      <SettingsGroup heading={null} headingId="device-run-agents-here">
+        <SettingsRow
+          action={
+            line ? null : (
+              <button
+                className="btn btn--small"
                 disabled={pending}
-                framed
-                key={candidate.key}
-                leading={leading}
-                name="main-computer"
-                onSelect={() => setChosen(candidate.key)}
-                title={candidate.title}
-                value={candidate.key}
-              />
-            );
-          })}
-        </div>
-        {!hasMacs ? (
-          <p className="settings-footnote">{mainComputerWords("change.noMacs")}</p>
-        ) : null}
-        {choice ? (
-          <section aria-labelledby={`${titleId}-happens`} className="main-change__happens">
-            <h3 className="main-change__happens-title" id={`${titleId}-happens`}>
-              {mainComputerWords("change.whatHappens")}
-            </h3>
-            <ul>
-              {mainComputerChangeConsequences({
-                from,
-                fromCloudComputer: onCloudComputer,
-                to: mainComputerChoiceName(choice),
-                work,
-              }).map((line) => (
-                <li key={line}>{line}</li>
-              ))}
-            </ul>
-          </section>
-        ) : null}
-        {error ? <InlineFailure>{error}</InlineFailure> : null}
-      </div>
-    </Dialog>
+                onClick={() => (question ? setAsking(true) : start())}
+                type="button"
+              >
+                {mainComputerWords("switch.action")}
+              </button>
+            )
+          }
+          detail={error ? <InlineFailure>{error}</InlineFailure> : line}
+          title={mainComputerWords("switch.here")}
+        />
+      </SettingsGroup>
+      {asking && question ? (
+        <Dialog
+          footer={
+            <>
+              <button
+                className="btn btn--ghost"
+                disabled={pending}
+                onClick={() => setAsking(false)}
+                type="button"
+              >
+                Cancel
+              </button>
+              <button className="btn btn--primary" disabled={pending} onClick={start} type="button">
+                {mainComputerWords("switch.action")}
+              </button>
+            </>
+          }
+          labelledBy={titleId}
+          onClose={() => {
+            if (!pending) setAsking(false);
+          }}
+          title={<span id={titleId}>{question.title}</span>}
+        >
+          <p>{question.detail}</p>
+        </Dialog>
+      ) : null}
+    </>
   );
 }

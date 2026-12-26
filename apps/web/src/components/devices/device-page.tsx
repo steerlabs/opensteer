@@ -58,6 +58,7 @@ import { devicesRoute } from "./device-routes.js";
 import { useThisDevice } from "./this-device.js";
 import { HomeCloudComputerRow } from "../settings/sections/cloud-computer.js";
 import { HomeFacts, useHomeKind } from "./home-facts.js";
+import { RunAgentsHere } from "./main-computer-card.js";
 import { ThisMacAppsNote } from "../plugins/mac-apps-note.js";
 import { useIsHere } from "./device-permissions.js";
 import { useOpenPhoneScreen } from "./phone-screen-finish.js";
@@ -651,6 +652,7 @@ function DeviceDetail({
         {onThisMac && machine.device?.platform === "macos" ? (
           <ThisMacAppsNote deviceId={DeviceIdSchema.parse(machine.id)} />
         ) : null}
+        <RunAgentsHere machineId={machine.id} />
         <AccessEditor client={hostClient}>
           {(editor) => {
             const target = editor.view.devices.find((d) => d.deviceId === machine.id);

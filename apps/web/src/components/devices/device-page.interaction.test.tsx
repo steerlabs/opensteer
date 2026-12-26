@@ -2,6 +2,7 @@
 import { act } from "react";
 import { expect, it, vi } from "vitest";
 import { mutationIdempotencyKey, type HostClient } from "@opensteer/client/host";
+import type { MachineSummary } from "@opensteer/protocol";
 import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import {
   createMockIphoneSetupPort,
@@ -729,4 +730,60 @@ it("shows a Temporary badge in Devices and its one-sentence notice on the device
     },
     { timeout: 2_000 },
   );
+});
+
+/** Another computer's own page, with the row that runs the agents on it. */
+async function mountOther(patch: Partial<MachineSummary> = {}, homeKind = "mac") {
+  let id = "";
+  await mount((source: MockHostClient) => {
+    source.mockMainComputer("ok");
+    const base = source.getSnapshot();
+    const other = base.machines.find(({ name }) => name === "Alex's MacBook Pro")!;
+    id = other.id;
+    const snapshot = {
+      ...base,
+      identityConfig: { ...base.identityConfig!, homeKind } as typeof base.identityConfig,
+      machines: base.machines.map((one) => (one === other ? { ...one, ...patch } : one)),
+    };
+    vi.spyOn(source, "getSnapshot").mockReturnValue(snapshot);
+    return deviceRoute(id);
+  });
+  return id;
+}
+const runHere = () =>
+  [...document.querySelectorAll(".card__row")]
+    .map(({ textContent }) => textContent)
+    .find((words) => words?.startsWith("Run your agents here"));
+
+it("runs the agents on this computer on one press, and goes to its row in Devices", async () => {
+  const id = await mountOther();
+  expect(runHere()).toBe("Run your agents hereSwitch");
+  const dispatch = vi.spyOn(client, "dispatch");
+  await act(async () => button("Switch")!.click());
+  expect(document.querySelector(".dialog:not(.dialog--large)")).toBeNull();
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+    idempotencyKey: expect.any(String),
+    type: "mainComputer.change.start",
+    target: { kind: "device", deviceId: id },
+  });
+  await vi.waitFor(() => expect(document.querySelector(".devices-main")).not.toBeNull());
+});
+
+it("says what a computer needs first, with nothing to press", async () => {
+  await mountOther({ status: "offline", asleepSince: "2026-12-07T10:00:00.000Z" });
+  expect(runHere()).toBe("Run your agents hereWake it to switch");
+});
+
+it("asks once before it leaves a Cloud Computer, whose subscription ends", async () => {
+  await mountOther({}, "cloud-computer");
+  const dispatch = vi.spyOn(client, "dispatch");
+  await act(async () => button("Switch")!.click());
+  const asked = document.querySelector(".dialog:not(.dialog--large)")?.textContent;
+  expect(asked).toContain("Switch to Alex's MacBook Pro?");
+  expect(asked).toContain("its subscription ends");
+  await act(async () => dialogButton("Cancel")!.click());
+  expect(dispatch).not.toHaveBeenCalled();
+  await act(async () => button("Switch")!.click());
+  await confirm("Switch");
+  expect(dispatch).toHaveBeenCalledOnce();
 });

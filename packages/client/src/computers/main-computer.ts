@@ -2,17 +2,13 @@ import {
   cantOpenText,
   type CantOpenReason,
   type CantOpenText,
-  type CloudComputerView,
   type Opensteer,
 } from "@opensteer/control-plane-protocol";
-import type { MachineSummary } from "@opensteer/protocol";
-import type { FollowingWork, MainComputerStatus } from "@opensteer/protocol/personal-sync";
-import { accessList } from "../access/copy.js";
 import { clientDisplayName } from "../feedback/client-issue.js";
 import { DeviceIdSchema, resolveHostHomeKind } from "@opensteer/core";
 import type { HostSnapshot } from "../host/client.js";
 import { hostsDeployment } from "./computers.js";
-import { mainComputerDevices } from "@opensteer/protocol/personal-sync";
+import { mainComputerDevices, type MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import { mutationIdempotencyKey } from "../host/rpc-result.js";
 
 /**
@@ -21,40 +17,13 @@ import { mutationIdempotencyKey } from "../host/rpc-result.js";
  */
 export const mainComputerCopy = {
   label: "Your agents run on",
-  change: "Change…",
   "export.title": "Export",
   "export.detail": "Download everything in your Opensteer",
   "export.action": "Download",
   "export.running": "Preparing…",
   "export.phone": "Export from a computer",
   "deletion.exportFirst": "Download everything in your Opensteer first. Deleting can’t be undone.",
-  "change.title": "Change where your agents run",
-  "change.lead": "Where should your agents run?",
-  "change.macOnline": "Mac · Awake",
-  "change.windowsOnline": "Windows · Awake",
-  "change.linuxOnline": "Linux · Awake",
-  "change.macAsleep": "Asleep. Wake it to choose it.",
-  "change.macAway": "Asleep. Wake it and open Opensteer on it to choose it.",
-  "change.macUpdate": "Update Opensteer on it to choose it.",
-  "change.cloud": "Cloud Computer",
-  "change.cloudReady": "Ready for Opensteer",
-  "change.cloudPreparing": "Getting ready. You can choose it soon.",
-  "change.cloudGet": "Get a Cloud Computer",
-  "change.cloudGetDetail": "Always on, even when your computer sleeps",
-  "change.noMacs": "Add another computer to Devices to move Opensteer there.",
-  "change.whatHappens": "What happens",
-  "change.pause":
-    "Your files go first, while you work. Then agents pause until Opensteer has moved, and go on there. Keep both computers on until it’s done.",
-  "change.oldDevice":
-    "{old} becomes one of your devices and keeps its own saved passwords and cards.",
-  "change.oldCloud":
-    "Your Cloud Computer is turned off and its subscription ends. Its browser, its Linux workspace and its files are kept for 30 days, in case you move back. After that they’re deleted for good.",
-  "change.signIns":
-    "AI sign-ins stay on each computer, so you may be asked to sign in to Claude, ChatGPT or Gemini again on {new}.",
-  "change.work.some": "Moving along: {work}. Each task goes on with its messages so far.",
-  "change.work.any": "Your tasks and automations move along and go on with their messages so far.",
-  "change.stays": "Staying on {old}: {work}, for the files in {folders} there.",
-  "change.stays.any": "Those that work in a folder of their own on {old} stay there.",
+  "switch.cloud": "Cloud Computer",
   "switch.action": "Switch",
   "switch.stop": "Stop",
   "switch.stopHere": "Stop. Your agents stay on {computer}.",
@@ -70,6 +39,13 @@ export const mainComputerCopy = {
   "switch.failed": "Couldn’t switch. Try again.",
   "switch.resting": "Switching to {target}.",
   "switch.goesOn": "Your agents go on in a moment.",
+  "switch.here": "Run your agents here",
+  "switch.asleep": "Wake it to switch",
+  "switch.away": "Open Opensteer on it to switch",
+  "switch.update": "Update Opensteer on it to switch",
+  "switch.leavesCloud": "Switch to {computer}?",
+  "switch.leavesCloudDetail":
+    "Your Cloud Computer turns off and its subscription ends. Its browser and files are kept for 30 days, then deleted.",
   "starting.title": "Starting your Cloud Computer.",
   "continue.action": "Continue on {main}",
   "continue.detail": "It goes on there with its messages so far.",
@@ -79,11 +55,6 @@ export const mainComputerCopy = {
     "Its automation starts there too. If it is still running on {old}, it stops there once {old} is back, so until then it can run on both.",
   "continue.watchUnknown":
     "If it has an automation that runs all the time, that starts there too. It may still be running on {old}, and stops there once {old} is back, so until then it can run on both.",
-  "change.move": "Move Opensteer",
-  "change.moving": "Moving…",
-  "change.phone": "Change it from a computer",
-  "move.title": "Moving to {target}…",
-  "moved.title": "Opensteer now runs on {target}. This computer is one of your devices.",
   "paused.title": "Opensteer is paused",
   "paused.detail":
     "It can’t reach your account right now, so it isn’t starting tasks or automations. It continues by itself when it can.",
@@ -91,8 +62,7 @@ export const mainComputerCopy = {
     "Opensteer was started on a copy of this computer and runs there now, so it isn’t starting tasks or automations here. Restart Opensteer on this computer to use it here instead.",
   "paused.detailClock":
     "Check this computer’s date and time. Opensteer isn’t starting tasks or automations until they’re right, then it continues by itself.",
-  "moveHere.download":
-    "Opensteer didn’t arrive intact, even after downloading it again. Try again, or cancel and it stays where it is.",
+  "moveHere.download": "Your files didn’t arrive intact, even after copying them again.",
   "moveHere.space":
     "This computer needs at least {size} free to finish. Free up space and this continues by itself.",
   "moveHere.spaceUnknown":
@@ -100,19 +70,13 @@ export const mainComputerCopy = {
   "moveHere.start":
     "Opensteer can’t be set up on this computer yet, and keeps trying. If its folder is on another disk, connect that disk. If this doesn’t clear up, restart this computer.",
   "moveHere.account":
-    "Can’t reach the computer Opensteer is moving from, or your account. Keep that computer on and awake. Opensteer keeps trying.",
-  "moveHere.copying": "Copying Opensteer to this computer",
-  "moveHere.settingUp": "Setting it up here",
-  "moveHere.starting": "Starting it",
-  "moveHere.keepOn":
-    "Keep both computers on while Opensteer copies. If one sleeps or Opensteer quits, this continues when it’s back.",
-  "moveHere.signIn": "Sign in again to keep going",
+    "Can’t reach the computer Opensteer switches from, or your account. Keep that computer on and awake. Opensteer keeps trying.",
+  "moveHere.title": "Switching to this computer…",
+  "moveHere.signIn": "Sign in to switch to this computer",
   "moveHere.update": "Update Opensteer on this computer to finish. It continues after the update.",
   "moveHere.tryAgain": "Try again",
-  "moveHere.cancel": "Cancel",
-  "notice.moveStopped": "Opensteer didn’t move to this computer. Nothing on this computer changed.",
+  "notice.moveStopped": "Opensteer stays where it was. Nothing on this computer changed.",
   "target.cloud": "your Cloud Computer",
-  "target.thisComputer": "this computer",
   "target.unknown": "another computer",
   "target.other": "Another computer",
 } as const;
@@ -134,20 +98,19 @@ export function byteSize(bytes: number): string {
   return `${Math.max(1, Math.ceil(bytes / 1e6))} MB`;
 }
 
-/**
- * Why Opensteer moving onto this Mac is held, in one sentence with what to do next: downloads
- * that never arrived intact, a full disk (with how much it needs, when known), Opensteer not
- * starting here, or the computer it moves from or the account out of reach.
- */
-export function moveHereProblemLine(
-  problem: "download" | "space" | "start" | "account",
-  neededBytes: number | null = null,
-): string {
+/** What a switch to this computer waits for, in one sentence; null while it goes on. */
+export function moveHereProblemLine(move: {
+  readonly problem: "sign-in" | "update" | "download" | "space" | "start" | "account" | null;
+  /** For `space`: how much it needs, when known. */
+  readonly neededBytes?: number | null | undefined;
+}): string | null {
+  const { neededBytes, problem } = move;
+  if (!problem) return null;
   if (problem === "space")
     return neededBytes
       ? mainComputerWords("moveHere.space", { size: byteSize(neededBytes) })
       : mainComputerWords("moveHere.spaceUnknown");
-  return mainComputerWords(problem === "download" ? "moveHere.download" : `moveHere.${problem}`);
+  return mainComputerWords(`moveHere.${problem === "sign-in" ? "signIn" : problem}`);
 }
 
 /** Where Opensteer is moving or moved to, as a sentence names it. */
@@ -202,7 +165,7 @@ export interface MainComputerSwitchView {
   /** Agents rest: it happens now. */
   readonly now: boolean;
   /** What Switch switches to; null once it was pressed. */
-  readonly target: { readonly kind: "cloud-computer"; readonly computerId: string } | null;
+  readonly target: Extract<MainComputerTarget, { kind: "cloud-computer" }> | null;
   /** What Stop ends; null while nothing goes on, or it is stopping. */
   readonly stops: { readonly copyTo?: string } | null;
 }
@@ -230,7 +193,7 @@ export function mainComputerSwitch(
     const name =
       target?.kind === "mac"
         ? target.name
-        : mainComputerWords(target ? "change.cloud" : "target.other");
+        : mainComputerWords(target ? "switch.cloud" : "target.other");
     return {
       name,
       cloud: target?.kind === "cloud-computer",
@@ -252,7 +215,7 @@ export function mainComputerSwitch(
   const { computerId } = waiting;
   const copying = waiting.copied !== undefined && waiting.copied < 1;
   return {
-    name: mainComputerWords("change.cloud"),
+    name: mainComputerWords("switch.cloud"),
     cloud: true,
     line:
       mainComputerStayedLine(status, computer) ??
@@ -336,34 +299,11 @@ export function mainComputerStayedLine(
     : mainComputerWords("switch.failed");
 }
 
-/**
- * Where Opensteer could live instead: a choice in Change where your agents run. `mac` is any computer
- * the Opensteer app runs on, a Mac, a Windows PC or a Linux computer, as the Account says it.
- */
-export interface MainComputerChoice {
-  readonly key: string;
-  readonly kind: "mac" | "cloud-computer" | "get-cloud-computer";
-  readonly title: string;
-  readonly detail: string;
-  /** What `mainComputer.change.start` is sent with; null for Get a Cloud Computer. */
-  readonly target:
-    | { readonly kind: "device"; readonly deviceId: string }
-    | { readonly kind: "cloud-computer"; readonly computerId: string }
-    | null;
-  /** False while it can't be chosen: asleep, not connected, or still getting ready. */
-  readonly available: boolean;
-  /** The machine, for a Mac: the picture its row draws. */
-  readonly machine: MachineSummary | null;
-}
+type MainComputerTarget =
+  | { readonly kind: "device"; readonly deviceId: string }
+  | { readonly kind: "cloud-computer"; readonly computerId: string };
 
-/** What an online computer of each platform says, as a Mac always has. */
-const onlineWords = {
-  macos: "change.macOnline",
-  windows: "change.windowsOnline",
-  linux: "change.linuxOnline",
-} as const;
-
-export function mainComputerChangeCommand(target: NonNullable<MainComputerChoice["target"]>) {
+export function mainComputerChangeCommand(target: MainComputerTarget) {
   return {
     idempotencyKey: mutationIdempotencyKey("main-computer-change"),
     type: "mainComputer.change.start" as const,
@@ -374,151 +314,35 @@ export function mainComputerChangeCommand(target: NonNullable<MainComputerChoice
   };
 }
 
-type MoveDevice = NonNullable<FollowingWork["devices"]>[number];
+/** Run your agents here, on the own page of every computer Opensteer can switch to. */
+export interface RunAgentsHereView {
+  /** What has to happen on it first; null once Switch can be pressed. */
+  readonly line: string | null;
+  readonly target: Extract<MainComputerTarget, { kind: "device" }>;
+  /** Asked before the switch, for the only one that ends something. */
+  readonly question: { readonly title: string; readonly detail: string } | null;
+}
 
-function computerChoice(machine: MachineSummary, state: MoveDevice["state"]): MainComputerChoice {
-  const platform = machine.device?.platform;
-  const detail =
-    state === "update"
-      ? mainComputerWords("change.macUpdate")
-      : state === "asleep"
-        ? mainComputerWords("change.macAsleep")
-        : state === "ready"
-          ? mainComputerWords(
-              platform === "windows" || platform === "linux"
-                ? onlineWords[platform]
-                : onlineWords.macos,
-            )
-          : mainComputerWords("change.macAway");
+export function runAgentsHere(
+  snapshot: Pick<HostSnapshot, "identityConfig" | "machines" | "mainComputer">,
+  machineId: string,
+): RunAgentsHereView | null {
+  const status = snapshot.mainComputer;
+  if (status?.state !== "ok" || status.change) return null;
+  const machine = snapshot.machines.find(({ id }) => id === machineId);
+  const device = machine && mainComputerDevices([machine])[0];
+  if (!device) return null;
   return {
-    key: machine.id,
-    kind: "mac",
-    title: machine.name,
-    detail,
-    target: { kind: "device", deviceId: machine.id },
-    available: state === "ready",
-    machine,
+    line: device.state === "ready" ? null : mainComputerWords(`switch.${device.state}`),
+    target: { kind: "device", deviceId: device.deviceId },
+    question:
+      resolveHostHomeKind(snapshot.identityConfig) === "cloud-computer"
+        ? {
+            title: mainComputerWords("switch.leavesCloud", { computer: machine.name }),
+            detail: mainComputerWords("switch.leavesCloudDetail"),
+          }
+        : null,
   };
-}
-
-/**
- * Where Opensteer can live: each other computer of this Opensteer (one asleep or away can't be
- * chosen until it is back), then a Cloud Computer: the one bought for this Opensteer, else Get a Cloud
- * Computer. Phones are never listed; nor is a Cloud Computer while Opensteer already runs on one.
- */
-export function mainComputerChoices(input: {
-  readonly machines: readonly MachineSummary[];
-  readonly devices?: FollowingWork["devices"];
-  /** The main computer's own machine id, never a choice. */
-  readonly mainMachineId: string | null;
-  readonly onCloudComputer: boolean;
-  /** The Account's Cloud Computers; null when this app can't read them. */
-  readonly cloudComputers: readonly CloudComputerView[] | null;
-  readonly deploymentId: string | null;
-  /** The one the Home says is ready, for an app that can't read the Account's. */
-  readonly waitingCloudComputerId?: string | null;
-}): readonly MainComputerChoice[] {
-  const machines = new Map(input.machines.map((machine) => [machine.id, machine]));
-  const macs = (input.devices ?? mainComputerDevices(input.machines))
-    .flatMap(({ deviceId, state }) => {
-      const machine = machines.get(deviceId);
-      return machine && machine.id !== input.mainMachineId ? [computerChoice(machine, state)] : [];
-    })
-    .sort((a, b) => Number(b.available) - Number(a.available) || a.title.localeCompare(b.title));
-  if (input.onCloudComputer) return macs;
-  const bought = (input.cloudComputers ?? []).find(
-    (view) =>
-      (view.status === "waiting-for-opensteer" || view.status === "preparing") &&
-      view.adoptsDeploymentId !== undefined &&
-      view.adoptsDeploymentId === input.deploymentId,
-  );
-  const waiting = bought ? null : (input.waitingCloudComputerId ?? null);
-  const cloud: MainComputerChoice = waiting
-    ? {
-        key: waiting,
-        kind: "cloud-computer",
-        title: mainComputerWords("change.cloud"),
-        detail: mainComputerWords("change.cloudReady"),
-        target: { kind: "cloud-computer", computerId: waiting },
-        available: true,
-        machine: null,
-      }
-    : bought
-      ? {
-          key: bought.id,
-          kind: "cloud-computer",
-          title: mainComputerWords("change.cloud"),
-          detail:
-            bought.status === "waiting-for-opensteer"
-              ? mainComputerWords("change.cloudReady")
-              : mainComputerWords("change.cloudPreparing"),
-          target: { kind: "cloud-computer", computerId: bought.id },
-          available: bought.status === "waiting-for-opensteer",
-          machine: null,
-        }
-      : {
-          key: "get-cloud-computer",
-          kind: "get-cloud-computer",
-          title: mainComputerWords("change.cloudGet"),
-          detail: mainComputerWords("change.cloudGetDetail"),
-          target: null,
-          available: true,
-          machine: null,
-        };
-  return [...macs, cloud];
-}
-
-/**
- * What happens when Opensteer moves, in a few short lines. A Cloud Computer it moves away from is
- * deleted and its subscription cancelled once the move completes; a Mac stays a device.
- */
-export function mainComputerChangeConsequences(input: {
-  readonly from: string;
-  readonly fromCloudComputer: boolean;
-  readonly to: string;
-  /** What the Home counted; null until it did, or when it can't. */
-  readonly work: FollowingWork | null;
-}): readonly string[] {
-  return [
-    mainComputerWords("change.pause"),
-    ...followingWorkLines(input.from, input.work),
-    input.fromCloudComputer
-      ? mainComputerWords("change.oldCloud")
-      : mainComputerWords("change.oldDevice", { old: input.from }),
-    mainComputerWords("change.signIns", { new: input.to }),
-  ];
-}
-
-function followingWorkLines(old: string, work: FollowingWork | null): readonly string[] {
-  if (!work)
-    return [mainComputerWords("change.work.any"), mainComputerWords("change.stays.any", { old })];
-  const moving = countedWork(work);
-  const staying = countedWork(work.staying);
-  return [
-    ...(moving ? [mainComputerWords("change.work.some", { work: moving })] : []),
-    ...(staying
-      ? [
-          mainComputerWords("change.stays", {
-            work: staying,
-            old,
-            folders: accessList(work.staying.folders),
-          }),
-        ]
-      : []),
-  ];
-}
-
-/** "12 tasks and 1 automation"; null for none. */
-function countedWork(work: { readonly tasks: number; readonly automations: number }) {
-  const counted = (n: number, word: string) =>
-    n === 0 ? [] : [`${n} ${word}${n === 1 ? "" : "s"}`];
-  const parts = [...counted(work.tasks, "task"), ...counted(work.automations, "automation")];
-  return parts.length > 0 ? parts.join(" and ") : null;
-}
-
-/** The name a choice is moved to, as the consequences say it. */
-export function mainComputerChoiceName(choice: MainComputerChoice): string {
-  return choice.kind === "mac" ? choice.title : mainComputerWords("target.cloud");
 }
 
 /**

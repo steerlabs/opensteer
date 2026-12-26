@@ -703,7 +703,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
               ) : null}
             </SignOutRequestProvider>
           </SetupAccountProvider>
-          <MainComputerNotice places={places} />
+          <MainComputerNotice places={places} switching={everReady} />
         </CloudHomeSelectionProvider>
       </DesktopPlacesProvider>
     </CloudComputerSessionProvider>
@@ -760,10 +760,13 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     // The account decides first: sign in (required), or this computer added to the account's
     // Opensteer elsewhere.
     const gate = entryGate(snapshot);
-    if (gate?.kind === "sign-in") return <SignInGate gate={gate} places={places} />;
+    // An open app stays through a switch to this computer, the sign-in it asks for included: only
+    // one opened in the middle of it has nothing to show yet.
+    const staysOpen = everReady && Boolean(snapshot.mainComputer?.move);
+    if (gate?.kind === "sign-in" && !staysOpen) return <SignInGate gate={gate} places={places} />;
     if (gate?.kind === "add-this-mac")
       return <AddThisMacScreen places={places} replacing={gate.replacing} />;
-    if (gate?.kind === "moving") return <MovingHereScreen places={places} />;
+    if (gate?.kind === "moving" && !staysOpen) return <MovingHereScreen places={places} />;
     if (gate?.kind === "checking") return <CheckingAccount />;
     if (gate?.kind === "handoff")
       return (

@@ -274,7 +274,7 @@ export interface ComputerStatus {
 
 /**
  * How a device is, in the one set of words every app shows for it — Devices, the footer,
- * Change…, the chooser and the menu bar: a person's own computer or phone is Awake, or Asleep with
+ * the chooser and the menu bar: a person's own computer or phone is Awake, or Asleep with
  * when it was last seen; a Cloud Computer or a server never sleeps, so it is On or Not responding.
  */
 export function computerPresence(input: {

@@ -419,12 +419,12 @@ describe("Cloud Computer website pages", () => {
   it("shows an Account with Opensteer elsewhere why it cannot check out, in place", () => {
     const refusal = cloudComputerRefusal(
       "conflict",
-      "Opensteer already runs on another computer. To move it there, open Devices and choose Change… next to Your agents run on.",
+      "Opensteer already runs on another computer. To move it there, open Devices and press Switch.",
       "account-opensteer-exists",
     );
     expect(refusal).toEqual({
       sentence: "Opensteer already runs on another computer.",
-      next: "To move it there, open Devices and choose Change… next to Your agents run on.",
+      next: "To move it there, open Devices and press Switch.",
     });
     const body = cloudComputerCheckoutBody({
       account,

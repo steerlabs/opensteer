@@ -608,108 +608,68 @@ function GoOnHereDialog({
   );
 }
 
-const moveSteps = [
-  { step: "fetching", words: mainComputerWords("moveHere.copying") },
-  { step: "adopting", words: mainComputerWords("moveHere.settingUp") },
-  { step: "starting", words: mainComputerWords("moveHere.starting") },
-] as const;
-
-/**
- * Opensteer moving onto this computer, step by step. It goes on by itself, across a quit or sleep; the
- * screen only says where it is and, when it is stuck on something only the person can do, what.
- */
-export function MovingHereScreen({ places }: { readonly places: DesktopPlaces }) {
-  const { bridge, snapshot } = places;
+/** What this computer's switch waits for, with the one button that helps; null while it goes on. */
+function useMoveHere({ bridge, snapshot }: DesktopPlaces) {
   const move = snapshot.mainComputer?.move;
   const { error, pending, run } = useRun();
-  if (!move) return <CheckingAccount />;
+  const line = move ? moveHereProblemLine(move) : null;
+  if (!move || !line) return null;
+  const button = (label: string, press: () => Promise<unknown>) => ({
+    busy: pending,
+    label,
+    run: () => run(press),
+  });
+  if (snapshot.account.status === "authorizing")
+    return {
+      action: bridge.reopenSignIn ? button("Open again", () => bridge.reopenSignIn!()) : null,
+      detail: "Finish signing in there, then come back.",
+      line: "Continue in your browser",
+    };
+  return {
+    action:
+      move.problem === "sign-in"
+        ? button("Sign in", () => bridge.reauthorize())
+        : move.problem === "download" && bridge.retryMoveHere
+          ? button(mainComputerWords("moveHere.tryAgain"), () => bridge.retryMoveHere!())
+          : null,
+    detail: error,
+    line,
+  };
+}
 
-  const current = moveSteps.findIndex(({ step }) => step === move.step);
+/** A switch to this computer that Opensteer was opened in the middle of: no app to show yet. */
+export function MovingHereScreen({ places }: { readonly places: DesktopPlaces }) {
+  const waits = useMoveHere(places);
   return (
     <SetupFrame
-      description={mainComputerWords("moveHere.keepOn")}
+      art={waits ? undefined : <span aria-hidden className="setup-spinner" />}
+      description={waits?.detail ?? waits?.line ?? mainComputerWords("switch.goesOn")}
       footer={
-        move.problem === "sign-in" ? (
+        waits?.action ? (
           <button
             className="btn btn--primary"
-            disabled={pending}
-            onClick={() => run(() => bridge.reauthorize())}
+            disabled={waits.action.busy}
+            onClick={waits.action.run}
             type="button"
           >
-            Sign in again
+            {waits.action.label}
           </button>
-        ) : move.problem === "download" ? (
-          <>
-            <button
-              className="btn btn--ghost"
-              disabled={pending || !bridge.cancelMoveHere}
-              onClick={() => run(() => bridge.cancelMoveHere!())}
-              type="button"
-            >
-              {mainComputerWords("moveHere.cancel")}
-            </button>
-            <button
-              className="btn btn--primary"
-              disabled={pending || !bridge.retryMoveHere}
-              onClick={() => run(() => bridge.retryMoveHere!())}
-              type="button"
-            >
-              {mainComputerWords("moveHere.tryAgain")}
-            </button>
-          </>
         ) : null
       }
       stepKey="moving"
-      title={mainComputerWords("move.title", { target: mainComputerWords("target.thisComputer") })}
-    >
-      <ol className="moving-here__steps" role="list">
-        {moveSteps.map(({ step, words }, index) => (
-          <li
-            aria-current={index === current ? "step" : undefined}
-            className={
-              index < current
-                ? "moving-here__step moving-here__step--done"
-                : index === current
-                  ? "moving-here__step moving-here__step--now"
-                  : "moving-here__step"
-            }
-            key={step}
-          >
-            {words}
-          </li>
-        ))}
-      </ol>
-      {move.problem === "sign-in" ? (
-        <p className="setup-frame__note" role="status">
-          {mainComputerWords("moveHere.signIn")}
-        </p>
-      ) : move.problem === "update" ? (
-        <p className="setup-frame__note" role="status">
-          {mainComputerWords("moveHere.update")}
-        </p>
-      ) : move.problem === "download" ? (
-        <p className="setup-frame__note" role="status">
-          {moveHereProblemLine("download")}
-        </p>
-      ) : move.problem ? (
-        <p className="setup-frame__note" role="status">
-          {moveHereProblemLine(move.problem, move.neededBytes ?? null)}
-        </p>
-      ) : null}
-      <ErrorNotice message={error} />
-    </SetupFrame>
+      title={mainComputerWords("moveHere.title")}
+    />
   );
 }
 
 /** The one sentence about what happened to the main computer, said once until dismissed. */
 export function mainComputerNoticeWords(
   notice: NonNullable<DesktopMainComputerStanding["notice"]>,
-): string {
+): string | null {
   switch (notice.kind) {
+    // Its row in Devices says where Opensteer runs.
     case "moved-away":
-      return mainComputerWords("moved.title", {
-        target: notice.computerName ?? mainComputerWords("target.unknown"),
-      });
+      return null;
     // The `restore-*` kinds come only from an older app; nothing moved onto this computer.
     case "move-stopped":
     case "restore-stopped":
@@ -729,18 +689,35 @@ export function mainComputerNoticeWords(
   }
 }
 
-export function MainComputerNotice({ places }: { readonly places: DesktopPlaces }) {
+export function MainComputerNotice({
+  places,
+  switching,
+}: {
+  readonly places: DesktopPlaces;
+  /** The app is open under it; without one, what the switch waits for has the whole window. */
+  readonly switching: boolean;
+}) {
   const { bridge, snapshot } = places;
   const notice = snapshot.mainComputer?.notice;
+  const waits = useMoveHere(places);
+  const title = notice ? mainComputerNoticeWords(notice) : null;
   useStandingPopUp(
     "main-computer",
-    notice && bridge.dismissMainComputerNotice
+    switching && waits
       ? {
-          title: mainComputerNoticeWords(notice),
+          title: waits.line,
+          detail: waits.detail,
+          tone: "asking",
           icon: "laptop",
-          onClose: () => void bridge.dismissMainComputerNotice?.().catch(() => undefined),
+          action: waits.action,
         }
-      : null,
+      : title && bridge.dismissMainComputerNotice
+        ? {
+            title,
+            icon: "laptop",
+            onClose: () => void bridge.dismissMainComputerNotice?.().catch(() => undefined),
+          }
+        : null,
   );
   return null;
 }

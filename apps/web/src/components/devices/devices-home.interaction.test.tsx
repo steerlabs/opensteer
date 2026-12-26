@@ -264,74 +264,12 @@ describe("Devices: the main computer card", () => {
   const button = (label: string) =>
     [...document.querySelectorAll("button")].find((item) => item.textContent === label);
 
-  it("says where your agents run with Change…, and says nothing about backups", async () => {
+  it("says where your agents run, and says nothing about backups", async () => {
     const { container } = await render(<DevicesSection />, { main: "ok", onThisComputer: true });
     await vi.waitFor(() => expect(card(container)?.textContent).toContain("Your agents run on"));
     expect(card(container)?.textContent).not.toMatch(/back(ed|ing)? ?up/iu);
-    expect(button("Change…")).toBeDefined();
-  });
-
-  it("offers no Change… where the Home says nothing about its main computer", async () => {
-    const { container } = await render(<DevicesSection />, { onThisComputer: true });
-    await vi.waitFor(() => expect(card(container)).not.toBeNull());
-    expect(button("Change…")).toBeUndefined();
-  });
-
-  it("lists other Macs, an asleep one not choosable, no phone, and always a Cloud Computer; Move Opensteer sends the Mac chosen", async () => {
-    const since = new Date(Date.now() - 20 * 60_000).toISOString();
-    const mac = (machine: MachineSummary, id: string, name: string, patch = {}) =>
-      ({
-        ...machine,
-        id,
-        name,
-        kind: "computer",
-        phoneDisplay: undefined,
-        device: { ...machine.device, form: "laptop", platform: "macos" },
-        ...patch,
-      }) as MachineSummary;
-    const air = "dev_00000000-0000-4000-8000-0000000000a1";
-    await render(<DevicesSection />, {
-      main: "ok",
-      onThisComputer: true,
-      machines: (machines) => {
-        const first = machines.find((machine) => !hostsDeployment(machine))!;
-        return [
-          ...machines.filter((machine) => hostsDeployment(machine) || machine.phoneDisplay),
-          mac(first, air, "MacBook Air", { status: "online" }),
-          mac(first, "dev_00000000-0000-4000-8000-0000000000a2", "Mac mini", {
-            status: "offline",
-            asleepSince: since,
-          }),
-        ];
-      },
-    });
-    const dispatch = vi.spyOn(host!, "dispatch");
-    await act(async () => button("Change…")!.click());
-    const dialog = document.querySelector('[role="dialog"]')!;
-    expect(dialog.textContent).toContain("Change where your agents run");
-    expect(dialog.textContent).toContain("Where should your agents run?");
-    const radios = [...dialog.querySelectorAll('input[type="radio"]')] as HTMLInputElement[];
-    expect(radios.map((radio) => radio.closest("label")?.textContent)).toEqual([
-      expect.stringContaining("MacBook Air"),
-    ]);
-    expect(dialog.textContent).toContain("Mac mini");
-    expect(dialog.textContent).toContain("Asleep. Wake it to choose it.");
-    expect(dialog.textContent).toContain("Get a Cloud Computer");
-    expect(dialog.textContent).toContain("Always on, even when your computer sleeps");
-    expect(dialog.textContent).not.toMatch(/phone/iu);
-    expect(button("Move Opensteer")!.disabled).toBe(true);
-    await act(async () => radios[0]!.click());
-    expect(dialog.textContent).toContain(
-      "Your files go first, while you work. Then agents pause until Opensteer has moved, and go on there. Keep both computers on until it’s done.",
-    );
-    expect(dialog.querySelectorAll("li")).toHaveLength(4);
-    await act(async () => button("Move Opensteer")!.click());
-    expect(dispatch).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: "mainComputer.change.start",
-        target: { kind: "device", deviceId: air },
-      }),
-    );
+    // Another computer has Switch on its own page.
+    expect(button("Switch")).toBeUndefined();
   });
 
   /** The other computer's row, under the main one: its words and its buttons. */
@@ -393,7 +331,6 @@ describe("Devices: the main computer card", () => {
       await vi.waitFor(() =>
         expect(switchRow(container)?.textContent).toBe(`Alex's MacBook Pro${words}Stop`),
       );
-      expect(button("Change…")).toBeUndefined();
       // One computer, one row.
       expect(container.textContent!.split("Alex's MacBook Pro")).toHaveLength(rests ? 3 : 2);
       expect(container.querySelector(".composer-notice")?.textContent).toBe(

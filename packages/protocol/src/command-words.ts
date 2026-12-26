@@ -104,7 +104,7 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "personal.accountLink.complete": "Finish adding Opensteer to an Opensteer account",
   "personal.accountLink.resume": "Resume adding Opensteer to an Opensteer account",
   "personal.accountLink.unlink": "Remove Opensteer from its Opensteer account",
-  "mainComputer.change.start": "Move Opensteer to another main computer",
+  "mainComputer.change.start": "Run your agents on another computer",
   "mainComputer.restore.resume": "Resume after restoring a backup",
   "mainComputer.change.cancel": "Stop moving Opensteer",
   "mainComputer.change.notNow": "Put off moving Opensteer",

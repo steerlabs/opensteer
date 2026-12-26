@@ -542,14 +542,14 @@ describe("Cloud Computer Account client", () => {
           code: "conflict",
           status: 409,
           message:
-            "Opensteer already runs on another computer. To move it there, open Devices and choose Change… next to Your agents run on.",
+            "Opensteer already runs on another computer. To move it there, open Devices and press Switch.",
           reason: "account-opensteer-exists",
         }),
       ),
     ).toEqual({
       kind: "refused",
       message:
-        "Opensteer already runs on another computer. To move it there, open Devices and choose Change… next to Your agents run on.",
+        "Opensteer already runs on another computer. To move it there, open Devices and press Switch.",
     });
   });
 

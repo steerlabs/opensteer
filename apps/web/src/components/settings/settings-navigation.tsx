@@ -261,7 +261,7 @@ export function SettingsNavigation({
 
 /**
  * The foot of Settings: where the agents run and how that computer is.
- * It opens Settings › Devices, where Change… moves them; nothing here switches anything. With
+ * It opens Settings › Devices, where Switch moves them; nothing here switches anything. With
  * nobody signed in to the app's account it says nothing.
  */
 function AgentsRunOnLink() {

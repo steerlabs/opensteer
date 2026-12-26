@@ -159,11 +159,13 @@ describe("sending a command that needs the person present", () => {
       presenceReason({ type: "mainComputer.change.start", input: { target } }, (id) =>
         id === "dev_air" ? "MacBook Air" : null,
       );
-    expect(move({ kind: "device", deviceId: "dev_air" })).toBe("move Opensteer to MacBook Air");
+    expect(move({ kind: "device", deviceId: "dev_air" })).toBe("run your agents on MacBook Air");
     expect(move({ kind: "cloud-computer", computerId: "cc_1" })).toBe(
-      "move Opensteer to your Cloud Computer",
+      "run your agents on your Cloud Computer",
     );
-    expect(move({ kind: "device", deviceId: "dev_gone" })).toBe("move Opensteer");
+    expect(move({ kind: "device", deviceId: "dev_gone" })).toBe(
+      "run your agents on another computer",
+    );
   });
 });
 
