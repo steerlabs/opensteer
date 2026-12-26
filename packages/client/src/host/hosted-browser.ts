@@ -206,6 +206,7 @@ export class HostedBrowser {
         }
         this.patch({
           caps: {},
+          download: undefined,
           switching: undefined,
           history: undefined,
           find: undefined,

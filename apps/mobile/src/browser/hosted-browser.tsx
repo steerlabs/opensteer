@@ -14,7 +14,15 @@ import {
   useHostedRestore,
   useHostedWatch,
 } from "@opensteer/client/react";
-import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  type ComponentProps,
+} from "react";
 import type { NativeMenuOption } from "../thread/composer-menu.js";
 import { Button, Image, StyleSheet, View, TextInput } from "react-native";
 import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
@@ -25,6 +33,7 @@ import { AppText } from "../ui/primitives.js";
 import { color, space } from "../theme.js";
 import { usePageChrome } from "./floating-page.js";
 import { LaunchProfileMenu } from "./page-profile.js";
+import { HostedDownloads } from "./hosted-downloads.js";
 import { BrowserPage } from "./browser-page.js";
 import { Modal } from "../ui/modal.js";
 
@@ -73,7 +82,33 @@ export function NativeFrame({
   const active = useRef<Load | null>(null);
   const [version, setVersion] = useState(0);
   const foreground = useAppForeground();
-  const { phase } = useHostedState(browser);
+  const state = useHostedState(browser);
+  const { phase } = state;
+  const [, refresh] = useReducer((n) => n + 1, 0);
+  const downloads = useMemo(() => new HostedDownloads(refresh), [browser]);
+  const ready = downloads.ready;
+  const activeTab = browser.guest(tabId) ?? state.active;
+  const currentTab = useRef(activeTab);
+  const download =
+    state.caps.downloadChunks && state.download?.tabId === activeTab ? state.download : undefined;
+  const pending =
+    download?.state === "begun" || download?.state === "coming" ? download.id : undefined;
+  const status = useHostedDownloadNotice(
+    state,
+    download?.state !== "done" && download?.id !== downloads.stopped ? download?.tabId : undefined,
+  );
+  const notice = ready?.name ?? downloads.error ?? status;
+  useLayoutEffect(() => {
+    currentTab.current = activeTab;
+    return () => downloads.clear();
+  }, [downloads, activeTab]);
+  useLayoutEffect(() => {
+    if (phase === "signedOut" || phase === "closed" || phase === "ended") downloads.clear();
+    else if (!foreground || !shown || phase !== "live") downloads.interrupt(pending);
+  }, [downloads, foreground, shown, phase, pending]);
+  useLayoutEffect(() => {
+    if (download?.state === "failed") downloads.failed(download.id);
+  }, [downloads, download]);
   const retryMessage = hostedRetryMessage(phase);
   const mismatch = !browser.frame.watch && !!tabId && browser.inputTab() !== browser.guest(tabId);
   useLayoutEffect(() => {
@@ -81,6 +116,10 @@ export function NativeFrame({
       keys: [],
       frontTab,
       holdScreen,
+      downloadChunk(piece) {
+        if (piece.tabId !== currentTab.current || piece.tabId !== browser.inputTab()) return false;
+        return downloads.write(piece);
+      },
       load(uri, receive, _recovered, terminated) {
         active.current = { source: { uri }, origin: new URL(uri).origin, receive, terminated };
         setVersion((n) => n + 1);
@@ -91,12 +130,14 @@ export function NativeFrame({
         );
       },
       clear() {
+        // A replacement WebView on this page must keep its interrupted notice.
+        downloads.interrupt();
         active.current = null;
         setVersion((n) => n + 1);
       },
     };
     return browser.mount(host);
-  }, [browser, frontTab]);
+  }, [browser, frontTab, downloads]);
   useLayoutEffect(() => {
     browser.visibility(shown && foreground, focused && foreground, tabId);
     const id = browser.guest(tabId);
@@ -141,6 +182,17 @@ export function NativeFrame({
           renderError={() => <View />}
           style={surface}
         />
+      ) : null}
+      {!browser.frame.watch && !mismatch && foreground && shown && notice ? (
+        <View style={styles.search}>
+          <AppText style={styles.fillText} numberOfLines={3}>
+            {notice}
+          </AppText>
+          {ready ? <Button title="Share" onPress={() => void downloads.share(ready.id)} /> : null}
+          {ready || downloads.error ? (
+            <Button title="Dismiss" onPress={() => downloads.dismiss(ready?.id)} />
+          ) : null}
+        </View>
       ) : null}
       {!browser.frame.watch && (mismatch || retryMessage || !load) ? (
         <View style={styles.message}>
@@ -252,7 +304,12 @@ export function HostedMobilePage({
   const exit = useHostedExit(props.hostClient, browser);
   const missing = useHostedMissing(props.hostClient, browser);
   const waiting = exit?.notice ? exit.description : undefined;
-  const download = useHostedDownloadNotice(state, tab?.id);
+  const status = useHostedDownloadNotice(state, caps.downloadChunks ? undefined : tab?.id);
+  const download =
+    status && state.download?.state === "done"
+      ? (state.download.name || "The download") +
+        " finished in the cloud browser. This phone didn’t save a copy."
+      : status;
   const notice = state.error ?? tab?.loadError?.name ?? waiting;
   const notices =
     query !== null && caps.find ? (
@@ -285,7 +342,7 @@ export function HostedMobilePage({
     ) : notice ? (
       <AppText>{notice}</AppText>
     ) : download && !props.notices ? (
-      <AppText numberOfLines={1}>{download}</AppText>
+      <AppText numberOfLines={3}>{download}</AppText>
     ) : (
       props.notices
     );
@@ -411,6 +468,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: space[12],
   },
   watch: { flex: 1, backgroundColor: "transparent" },
+  fillText: { flex: 1, paddingHorizontal: space[12] },
   input: { flex: 1, color: color.text },
   search: { flexDirection: "row", alignItems: "center", backgroundColor: color.surface },
   message: {

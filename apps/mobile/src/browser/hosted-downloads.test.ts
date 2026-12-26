@@ -1,0 +1,131 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { HostedBrowserEventSchema } from "@opensteer/protocol/hosted-browser";
+import { HostedDownloads } from "./hosted-downloads.js";
+
+const disk = vi.hoisted(() => ({
+  share: vi.fn(async (_uri: string) => {}),
+  remove: vi.fn(),
+  full: false,
+  written: 0,
+  largest: 0,
+}));
+vi.mock("expo-sharing", () => ({ shareAsync: disk.share }));
+vi.mock("expo-crypto", () => ({ randomUUID: () => "random" }));
+vi.mock("expo-file-system", () => ({
+  Paths: { cache: "cache" },
+  Directory: class {
+    create() {}
+    delete = disk.remove;
+  },
+  File: class {
+    uri: string;
+    size = 0;
+    constructor(_dir: unknown, name: string) {
+      this.uri = "cache/random/" + name;
+    }
+    create() {}
+    writeSync(data: string, { encoding, append }: { encoding: "base64"; append: boolean }) {
+      if (disk.full) throw Error("full");
+      const length = Buffer.from(data, encoding).length;
+      disk.largest = Math.max(disk.largest, length);
+      disk.written += length;
+      this.size = (append ? this.size : 0) + length;
+    }
+  },
+}));
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.clearAllMocks();
+  disk.full = false;
+  disk.written = disk.largest = 0;
+});
+
+const start = {
+  t: "download-chunk",
+  tabId: "a",
+  id: "file",
+  i: 0,
+  name: "../folder\\file.pdf",
+  size: 6,
+  last: false,
+  data: "Ym9vaw==",
+} as const;
+const end = { ...start, i: 1, data: "ISE=", last: true, receipt: true } as const;
+
+it("checks a 300 MiB stream in 48 KiB writes, with no piece stored in the UI", async () => {
+  const changed = vi.fn();
+  const downloads = new HostedDownloads(changed);
+  const size = 300 * 1024 * 1024;
+  const data = Buffer.alloc(48 * 1024, 0xa7).toString("base64");
+  expect(HostedBrowserEventSchema.safeParse({ ...start, data: data + "AAAA" }).success).toBe(false);
+  const pieces = size / (48 * 1024);
+  for (let i = 0; i < pieces; i++) {
+    const piece = {
+      ...start,
+      size,
+      data,
+      i,
+      last: i === pieces - 1,
+      ...((i + 1) % 32 === 0 && { receipt: true as const }),
+    };
+    if (!downloads.write(piece)) throw Error("stopped at piece " + i);
+  }
+  expect(disk.largest).toBe(48 * 1024);
+  expect(disk.written).toBe(size);
+  expect(changed.mock.calls.length).toBeLessThanOrEqual(2);
+  expect(downloads.ready?.name).toBe("file.pdf");
+  downloads.dismiss(start.id);
+  expect(disk.remove).toHaveBeenCalledOnce();
+  expect(disk.share).not.toHaveBeenCalled();
+});
+
+it("keeps a share sheet’s file until it returns even if the page closes", async () => {
+  const downloads = new HostedDownloads(() => {});
+  const pending = Promise.withResolvers<void>();
+  disk.share.mockReturnValueOnce(pending.promise);
+  expect(downloads.write(start)).toBe(true);
+  expect(downloads.write(end)).toBe(true);
+  const sharing = downloads.share(start.id);
+  expect(disk.share).toHaveBeenCalledWith("cache/random/file.pdf");
+  downloads.clear();
+  expect(disk.remove).not.toHaveBeenCalled();
+  pending.resolve();
+  await sharing;
+  expect(disk.remove).toHaveBeenCalledOnce();
+});
+
+it.each([
+  { i: 2 },
+  { name: "another" },
+  { size: 9 },
+  { data: "IQ==" },
+  { data: "$%$=" },
+  { last: false },
+])("discards a corrupt transfer %j", (bad) => {
+  const downloads = new HostedDownloads(() => {});
+  downloads.write(start);
+  expect(downloads.write({ ...end, ...bad })).toBe(false);
+  expect(downloads.ready).toBeNull();
+  expect(downloads.error).toContain("interrupted");
+  expect(disk.remove).toHaveBeenCalledOnce();
+});
+
+it("rejects oversize files, storage failures and stalls, and accepts an empty file", () => {
+  vi.useFakeTimers();
+  const downloads = new HostedDownloads(() => {});
+  expect(downloads.write({ ...start, size: 513 * 1024 * 1024 })).toBe(false);
+  expect(disk.written).toBe(0);
+  disk.full = true;
+  expect(downloads.write(start)).toBe(false);
+  expect(downloads.error).toContain("storage");
+  disk.full = false;
+  downloads.write(start);
+  vi.advanceTimersByTime(30001);
+  expect(downloads.error).toContain("interrupted");
+  expect(downloads.write(end)).toBe(false);
+  expect(disk.remove).toHaveBeenCalledTimes(2);
+  expect(downloads.write({ ...start, size: 0, last: true, data: "" })).toBe(true);
+  downloads.clear();
+  expect(disk.remove).toHaveBeenCalledTimes(3);
+});

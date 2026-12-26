@@ -18,8 +18,33 @@ const native = vi.hoisted(() => ({
   injectJavaScript: vi.fn(),
   props: null as WebViewProps | null,
   foreground: true,
+  share: vi.fn(async (_uri: string) => {}),
+  write: vi.fn(),
+  remove: vi.fn(),
   activate: vi.fn(async (_tag: string) => {}),
   deactivate: vi.fn(async (_tag: string) => {}),
+}));
+vi.mock("expo-crypto", () => ({ randomUUID: () => "unique" }));
+vi.mock("expo-sharing", () => ({ shareAsync: native.share }));
+vi.mock("expo-file-system", () => ({
+  Paths: { cache: "file:///cache" },
+  Directory: class {
+    uri = "file:///cache/unique";
+    create() {}
+    delete = native.remove;
+  },
+  File: class {
+    uri: string;
+    size = 0;
+    constructor(dir: { uri: string }, name: string) {
+      this.uri = dir.uri + "/" + name;
+    }
+    create() {}
+    writeSync(data: string, options: unknown) {
+      native.write(data, options);
+      this.size += Buffer.byteLength(data, "base64");
+    }
+  },
 }));
 vi.mock("expo-keep-awake", () => ({
   activateKeepAwakeAsync: native.activate,
@@ -71,7 +96,8 @@ vi.mock("react-native-webview", () => ({
 
 it("uses the top-level native carrier once, checks the sender and hides a backgrounded page", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const root = createRoot(document.createElement("div"));
+  const container = document.createElement("div");
+  const root = createRoot(container);
   const client = new MockHostClient({ latencyMs: 0 });
   const open = vi.fn(async () => ({ url: "https://frame.example/source/slot-3/?door=once" }));
   const browser = new HostedBrowser(
@@ -106,10 +132,14 @@ it("uses the top-level native carrier once, checks the sender and hides a backgr
     message(current, ready);
     expect(native.injectJavaScript).toHaveBeenCalledWith(
       expect.stringContaining(
-        '__opensteerBrowser?.receive({"os":"browser","t":"connect","v":1,"caps":{"presence":false,"screenAwake":true}',
+        '__opensteerBrowser?.receive({"os":"browser","t":"connect","v":1,"caps":{"presence":false,"screenAwake":true,"downloadChunks":true}',
       ),
     );
-    message(current, { t: "connected", v: 1, caps: { screenAwake: true } });
+    message(current, {
+      t: "connected",
+      v: 1,
+      caps: { screenAwake: true, files: true, downloadChunks: true },
+    });
     message(current, {
       t: "tabs",
       active: "one",
@@ -134,6 +164,48 @@ it("uses the top-level native carrier once, checks the sender and hides a backgr
     expect(native.props?.pointerEvents).toBe("none");
     message(current, { t: "tabs", active: "one", tabs });
     expect(native.props?.pointerEvents).not.toBe("none");
+    const piece = {
+      t: "download-chunk",
+      tabId: "one",
+      id: "id1",
+      name: "guide.pdf",
+      size: 6,
+      i: 0,
+      data: "Ym9vaw==",
+      last: false,
+      receipt: true,
+    };
+    message("https://other.example/", piece);
+    message(current, { ...piece, tabId: "other" });
+    expect(native.write).not.toHaveBeenCalled();
+    message(current, piece);
+    expect(native.write).toHaveBeenCalledWith("Ym9vaw==", { encoding: "base64", append: true });
+    expect(native.injectJavaScript).toHaveBeenLastCalledWith(
+      expect.stringContaining('"t":"download-receipt","tabId":"one","id":"id1","i":0'),
+    );
+    expect(container.textContent).not.toContain("Share");
+    expect(JSON.stringify(browser.getSnapshot())).not.toContain(piece.data);
+    message(current, { ...piece, i: 1, data: "ISE=", last: true });
+    expect(container.textContent).toContain("guide.pdf");
+    expect(native.share).not.toHaveBeenCalled();
+    await act(async () => {
+      Array.from(container.querySelectorAll("button"))
+        .find((b) => b.textContent === "Share")!
+        .click();
+    });
+    expect(native.share).toHaveBeenCalledWith("file:///cache/unique/guide.pdf");
+    expect(native.remove).toHaveBeenCalledOnce();
+    message(current, {
+      t: "download",
+      tabId: "one",
+      id: "id2",
+      name: piece.name,
+      state: "coming",
+      received: 1,
+      total: 6,
+    });
+    expect(container.textContent).toContain("Downloading");
+    message(current, { ...piece, id: "id2" });
     const started = { t: "video-playing", tabId: "one", on: true };
     const pending = Promise.withResolvers<void>();
     native.activate.mockReturnValueOnce(pending.promise);
@@ -155,11 +227,23 @@ it("uses the top-level native carrier once, checks the sender and hides a backgr
     native.foreground = true;
     await draw();
     message(current, started);
+    expect(native.remove).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain("Download interrupted");
+    expect(container.textContent).not.toContain("Downloading");
+    message(current, { ...piece, id: "id2", i: 1, data: "ISE=", last: true });
+    expect(container.textContent).not.toContain("Share");
     const next = native.activate.mock.calls[1]![0];
     expect(next).not.toBe(tag);
     pending.resolve();
     await act(async () => {});
     expect(native.deactivate).toHaveBeenCalledExactlyOnceWith(tag);
+    // A WebView can also be retired by the OS while the app is hidden.
+    await act(async () => browser.frame.retry());
+    message(current, ready);
+    message(current, { t: "connected", v: 1, caps: { files: true, downloadChunks: true } });
+    message(current, { t: "tabs", active: "one", tabs });
+    expect(container.textContent).toContain("Download interrupted");
+    expect(browser.getSnapshot().download).toBeUndefined();
     await act(async () => browser.signOut());
     expect(native.deactivate).toHaveBeenLastCalledWith(next);
     expect(native.injectJavaScript).toHaveBeenLastCalledWith(
@@ -210,6 +294,9 @@ it("keeps the top-level Watch transparent while asleep and connects the same Web
       expect.not.stringContaining("screenAwake"),
     );
     expect(native.injectJavaScript).not.toHaveBeenCalledWith(expect.stringContaining("frontTab"));
+    expect(native.injectJavaScript).not.toHaveBeenCalledWith(
+      expect.stringContaining("downloadChunks"),
+    );
     expect(open).toHaveBeenCalledOnce();
   } finally {
     act(() => root.unmount());
