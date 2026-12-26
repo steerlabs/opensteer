@@ -6949,7 +6949,7 @@ it("says nothing of the main computer while it is there, and its offline status 
   expect(wake).toHaveBeenCalledTimes(2);
 });
 
-it("starts a computer that fell asleep under another screen as the person comes back", async () => {
+it("leaves a computer asleep when the app returns to a task", async () => {
   const initial = snapshotFor({ entries: [], run: null, threadId: workId });
   const environmentId = initial.threads.find(({ id }) => id === workId)!.environmentId;
   const host = fakeHost(initial);
@@ -6958,7 +6958,7 @@ it("starts a computer that fell asleep under another screen as the person comes 
     configurable: true,
     value: wake,
   });
-  const { root, pane } = await mount(host, workId);
+  const { root, pane, container } = await mount(host, workId);
   const show = async (focused: boolean) => {
     harness.focused = focused;
     await act(async () => root.render(pane(() => undefined)));
@@ -6984,13 +6984,15 @@ it("starts a computer that fell asleep under another screen as the person comes 
   await act(() => harness.appListeners.forEach((listener) => listener("active")));
   expect(wake).not.toHaveBeenCalled();
   await show(true);
-  expect(wake.mock.calls).toEqual([[{ environmentId }]]);
+  expect(wake).not.toHaveBeenCalled();
   // An app that only comes to the front again, as after a glance at the lock screen, asks nothing.
   const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
   onTestFinished(() => clock.mockRestore());
   await act(() => harness.appListeners.forEach((listener) => listener("background")));
   await act(() => harness.appListeners.forEach((listener) => listener("active")));
-  expect(wake).toHaveBeenCalledOnce();
+  expect(wake).not.toHaveBeenCalled();
+  await type(container, "Message", "A");
+  expect(wake.mock.calls).toEqual([[{ environmentId }]]);
 });
 
 it("offers references while an @ is open at the caret", async () => {

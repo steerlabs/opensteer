@@ -723,12 +723,12 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
         : null,
     [environment, snapshot.environments, snapshot.machines, snapshot.voiceHistory],
   );
-  const { wakeComputer, waking } = useWakeForPerson(
-    props.hostClient,
-    taskComputer,
-    // A task stays under the screens opened over it. Coming back to it opens it again.
-    onScreen && thread && thread.status !== "archived" ? thread.id : undefined,
+  // This pane is keyed by task. Revealing it again, for example when a sheet closes
+  // on reconnection, is not another tap on the task.
+  const [opened] = useState(() =>
+    showing && thread && thread.status !== "archived" ? thread.id : undefined,
   );
+  const { wakeComputer, waking } = useWakeForPerson(props.hostClient, taskComputer, opened);
   const computerName = useMemo(
     () =>
       taskComputer &&

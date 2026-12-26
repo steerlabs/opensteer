@@ -353,8 +353,9 @@ For a new task, pick your Cloud Computer. On mobile, open the picker in
   sleeps again after about two minutes. A task you send sooner waits in the
   queue and starts once the computer connects, so you can close the app.
 - An app or page that comes back by itself, after a restart or a reload, wakes
-  nothing. Clicking or tapping the message box wakes the computer, even in a
-  task left open. If you go straight to typing, your first letter wakes it.
+  nothing. Returning to a task on your phone also lets it sleep. Clicking or
+  tapping the message box wakes the computer, even in a task left open. If you
+  go straight to typing, your first letter wakes it.
 - Opening a file that is on the computer wakes it as well.
 - To start the computer without a task, choose **Wake computer**. For an
   optional Linux workspace, choose **Wake Linux**. If the computer is shown

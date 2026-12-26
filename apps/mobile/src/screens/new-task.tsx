@@ -625,12 +625,8 @@ function NewTask(
       hostClient={hostClient}
       inputRef={input}
       onChangeText={changeText}
-      onDictate={wakeComputer}
-      onEditorFocus={() => {
-        // This page is also the app's first. The person's tap into the box is what opens a new task.
-        wakeComputer();
-        props.onEditorFocus?.();
-      }}
+      onWrite={wakeComputer}
+      onEditorFocus={props.onEditorFocus}
       onChooseAI={(pickerAttemptId, conversation) =>
         navigation.navigate("NewThread", {
           ...(conversation ? { conversation: true } : {}),

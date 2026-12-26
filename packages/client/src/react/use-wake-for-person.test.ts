@@ -121,3 +121,12 @@ it("lets the person try again if a wake was accepted but the computer never came
   expect(waking).toBe(false);
   expect(wake).toHaveBeenCalledOnce();
 });
+
+it("leaves an offline ordinary computer alone on open and on input", async () => {
+  press(true);
+  const local = { ...asleep, canWakeWorkspace: undefined } as unknown as ExecutionComputer;
+  await show("thr_1", local);
+  await act(async () => write());
+  expect(wake).not.toHaveBeenCalled();
+  expect(waking).toBe(false);
+});
