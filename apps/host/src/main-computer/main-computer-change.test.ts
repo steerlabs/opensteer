@@ -549,6 +549,38 @@ describe("a move whose files travel first", () => {
       expect(account.transfer).toMatchObject({ transferId: "trf_2", state: "ready" });
     });
 
+    it("a late Stop answer from a copy never forgets the pause of a later switch", async () => {
+      const { change, state, account } = await copiedAhead();
+      const cancel = account.cancelTransfer.bind(account);
+      const first = Promise.withResolvers<void>();
+      const late = Promise.withResolvers<void>();
+      let answers = 0;
+      account.cancelTransfer = async (id) => {
+        await cancel(id);
+        if (id === "trf_1") await (++answers === 1 ? first : late).promise;
+      };
+      await change.cancel("cc_1");
+      await vi.waitFor(() => expect(answers).toBe(1));
+      const press = change.start(mac, "first");
+      await vi.waitFor(() => expect(answers).toBe(2));
+      first.resolve();
+      await change.idle();
+
+      // Another window starts a switch, then stops it while the Account is unreachable.
+      await change.start(mac, "second");
+      await change.idle();
+      expect(state.row!.sealedTransferId).toBe("trf_2");
+      account.reachable = false;
+      await change.cancel();
+      await change.idle({ attempts: 1 });
+      late.resolve();
+      await expect(press).rejects.toMatchObject({ code: "conflict" });
+      account.reachable = true;
+      await change.idle();
+      expect(state.row!.sealedTransferId).toBeNull();
+      expect(account.transfer).toMatchObject({ transferId: "trf_2", state: "cancelled" });
+    });
+
     it("ends a move nobody here knows, as after a restore, or it would keep every other out", async () => {
       const begin = async (made: Awaited<ReturnType<typeof harness>>) => {
         await made.account.beginTransfer({
