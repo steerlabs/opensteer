@@ -27,6 +27,7 @@ export * from "./use-app-icon.js";
 export * from "./use-task-menu.js";
 export * from "./use-following-work.js";
 export * from "./use-host-read.js";
+export * from "./use-problem-report.js";
 export * from "./use-remote-desktop-update.js";
 
 export * from "./use-personal-remote-access.js";

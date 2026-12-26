@@ -1,3 +1,4 @@
+import type { CloudComputerVersion } from "@opensteer/client/settings";
 import type { ReactElement } from "react";
 import type { NativeSettingsFooter } from "./native-settings-page.types.js";
 import type { AutomaticModelsView } from "@opensteer/protocol";
@@ -195,4 +196,5 @@ export interface SettingsFormProps extends SettingsFormActionHandlers {
   readonly signIns: SignInsSettingsActions | null;
   readonly storageError: string | null;
   readonly version: string;
+  readonly cloudVersion?: CloudComputerVersion | null;
 }
