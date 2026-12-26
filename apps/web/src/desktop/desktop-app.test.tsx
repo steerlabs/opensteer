@@ -703,7 +703,7 @@ describe("the front door", () => {
   });
 
   it.each([
-    ["waiting", "It’s ready, and nothing runs on it until you move Opensteer there."],
+    ["waiting", "It’s ready. Opensteer goes on running where it is until you switch, in Devices."],
     ["attention", "The computer didn’t start in time."],
     ["suspended", "Suspended by you."],
   ] as const)("explains a %s Cloud Computer on a new Mac", async (scene, reason) => {
