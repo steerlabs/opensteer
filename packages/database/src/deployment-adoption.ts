@@ -122,10 +122,10 @@ export async function beginDeploymentAdoption(
           code: "conflict",
           message: `A move of another archive (${unfinished ?? "unknown"}) to this computer did not finish. Adopt that archive again, or move this computer's database, Opensteer folders and credential key aside first.`,
         });
+      // It was empty before; what an extension brought stays.
       await discardAdoptedObjects(transaction);
       resumed = true;
-    }
-    if (!(await databaseIsEmpty(transaction)))
+    } else if (!(await databaseIsEmpty(transaction)))
       throw new OpensteerError({
         code: "conflict",
         message: "This computer's database is not empty; move its contents aside first",
