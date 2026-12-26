@@ -1,7 +1,8 @@
 import type { BrowserProfileId, BrowserSourceId } from "@opensteer/core";
+import type { BrowserSourceReconnectReason } from "@opensteer/protocol/browser-sources";
 import { useState } from "react";
 import { createClientAction } from "../actions/client-action.js";
-import { failureSentence, presentClientIssue } from "../feedback/client-issue.js";
+import { failureSentence, presentClientIssue, type ClientIssue } from "../feedback/client-issue.js";
 import {
   browserSignInCopyResultWords,
   type BrowserProfileSettingsRow,
@@ -27,6 +28,14 @@ function copyScope(source: ReturnType<typeof useSignInSources>["available"][numb
     : "Copies sign-ins and site data for all available sites.";
 }
 
+function chromeUnavailable(reason?: BrowserSourceReconnectReason | null) {
+  if (reason === "update-required")
+    return { label: "update required", notice: "Chrome’s Opensteer extension needs an update." };
+  if (reason === "route-changed")
+    return { label: "reconnect", notice: "Chrome needs to reconnect." };
+  return { label: "offline", notice: "Chrome is offline." };
+}
+
 export function useSignInSources(
   client: HostClient,
   rows: readonly BrowserProfileSettingsRow[],
@@ -47,11 +56,13 @@ export function useSignInSources(
   }));
   const options = [
     ...profiles,
-    ...chrome.map(({ connected, id, name }) => ({
+    ...chrome.map(({ connected, id, name, reconnectReason }) => ({
       chrome: true,
       disabled: !connected,
       id,
-      label: `${chromeLabel(name)}${connected ? "" : " (offline)"}`,
+      label: connected
+        ? chromeLabel(name)
+        : `${chromeLabel(name)} (${chromeUnavailable(reconnectReason).label})`,
     })),
   ];
   const available = options.filter((option) => !("disabled" in option && option.disabled));
@@ -62,12 +73,20 @@ export function useSignInSources(
       : read.loading
         ? "Checking Chrome…"
         : chrome.length && !chrome.some((source) => source.connected)
-          ? "Chrome is offline."
+          ? chromeUnavailable(chrome.length === 1 ? chrome[0]?.reconnectReason : null).notice
           : null;
   return { available, options, profiles, notice };
 }
 
 type Target = Pick<BrowserProfileSummary, "id" | "name">;
+
+function copyRefusal(issue: ClientIssue) {
+  if (issue.code === "action-failed" && issue.reason === "runner_offline")
+    return "Couldn’t reach a browser. Check that both browsers are online.";
+  if (issue.code === "rejected" && (issue.reason === "bad_request" || issue.reason === "conflict"))
+    return "Couldn’t copy sign-ins. Sign in on the site instead.";
+  return failureSentence(presentClientIssue(issue));
+}
 
 export function useBrowserSignInCopy(client: HostClient) {
   const [pendingTo, setPendingTo] = useState<string | null>(null);
@@ -101,8 +120,10 @@ export function useBrowserSignInCopy(client: HostClient) {
       } else {
         const error =
           answer.kind !== "confirmed" && answer.issue
-            ? failureSentence(presentClientIssue(answer.issue))
-            : "Couldn’t confirm the sign-ins were copied.";
+            ? copyRefusal(answer.issue)
+            : answer.kind === "not-sent"
+              ? "Copy cancelled."
+              : "Couldn’t confirm the sign-ins were copied.";
         const uncertain = answer.kind === "unconfirmed" || answer.kind === "confirmed";
         setResult({
           to,

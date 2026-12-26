@@ -416,6 +416,51 @@ describe("Settings → Browser profiles", () => {
     expect(row.textContent).toContain("Copied sign-ins for 1 site.");
   });
 
+  it.each([
+    ["runner_offline", "device-stopped", 503, "Agents are stopped on this device."],
+    ["forbidden", "device-access-off", 403, "Access is off on this device."],
+    ["runner_offline", "runner_offline", 503, "Check that both browsers are online."],
+    ["conflict", "conflict", 409, "Couldn’t copy sign-ins. Sign in on the site instead."],
+    ["bad_request", "bad_request", 400, "Couldn’t copy sign-ins. Sign in on the site instead."],
+    ["forbidden", "presence-cancelled", 403, "Copy cancelled."],
+    ["conflict", "outcome-unknown", 409, "Check the profile before copying again."],
+  ] as const)(
+    "does not expose private failures or invite a repeat (%s / %s)",
+    async (code, reason, status, words) => {
+      const { page, dispatch } = await mount();
+      dispatch.mockRejectedValueOnce(
+        new HostClientRequestError({ code, reason, status, message: "hidden host text" }),
+      );
+      await click(button(page, "Manage Work"));
+      await click(menuItem("Copy sign-ins here…"));
+      await click(button(page, "Copy sign-ins from"));
+      await click(radioMenuItem("Shopping"));
+      await click(button(page, "Copy"));
+      expect(page.textContent).toContain(words);
+      expect(page.textContent).not.toContain("hidden host text");
+      expect(page.textContent).not.toContain("Retry copy");
+      expect(dispatch).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    ["route-changed", "Chrome needs to reconnect."],
+    ["update-required", "Chrome’s Opensteer extension needs an update."],
+  ] as const)(
+    "says why Chrome is absent without offering Copy (%s)",
+    async (reconnectReason, words) => {
+      const { page } = await mount({
+        profiles: [{ homeRunnerId: null, id: "bpr_work", name: "Work" }],
+        chromeSources: [
+          { id: createId("browserSource"), name: "Mac", connected: false, reconnectReason },
+        ],
+      });
+      await click(button(page, "Manage Work"));
+      expect(menuItems()).toEqual(["Rename", "Delete…"]);
+      expect(document.querySelector('[role="menu"]')?.textContent).toContain(words);
+    },
+  );
+
   it("offers no copy with only the current profile and an offline Chrome", async () => {
     const { page } = await mount({
       profiles: [{ homeRunnerId: null, id: "bpr_work", name: "Work" }],
@@ -940,6 +985,7 @@ async function mount(
       readonly id: string;
       readonly name: string;
       readonly connected: boolean;
+      readonly reconnectReason?: "update-required" | "route-changed";
     }[];
     readonly unreadable?: boolean;
     /** Whether a complete inventory of the profiles was read before the failure. */
@@ -974,6 +1020,7 @@ async function mount(
               sites: [],
               sources: (input.chromeSources ?? []).map((source) => ({
                 connected: source.connected,
+                reconnectReason: source.reconnectReason,
                 createdAt: "2026-12-24T00:00:00.000Z",
                 id: source.id as never,
                 lastSeenAt: null,
