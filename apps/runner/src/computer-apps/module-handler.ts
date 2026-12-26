@@ -673,8 +673,12 @@ export class ComputerAppModuleHandler {
         break;
       case "act": {
         const params = IphoneScreenDispatchActParamsSchema.safeParse(message.params);
+        // The Home checks each action before it sends it, so it runs another version.
         if (!params.success)
-          throw new ComputerUseBridgeError("failed", "The phone action parameters are invalid.");
+          throw new ComputerUseBridgeError(
+            "unsupported",
+            "This needs the same version of Opensteer on the Mac that drives the iPhone and on the main computer. Ask the person to update both.",
+          );
         value = await connection.act(context, params.data);
         break;
       }

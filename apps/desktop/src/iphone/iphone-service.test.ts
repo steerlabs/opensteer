@@ -244,6 +244,138 @@ it("ends USB input on a Wi-Fi transport event and never accepts or replays its l
   await connection.close();
 });
 
+it("types the passcode saved for this iPhone, once, and never tells the Runner", async () => {
+  const saved = new Map<string, { value: string; saved: string; refused?: true }>();
+  let vaultWrites = true;
+  const f = await fixture({
+    passcodes: {
+      read: async (phone) => {
+        const entry = saved.get(phone);
+        if (!entry) return { released: false, reason: "not-saved" };
+        if (entry.refused) return { released: false, reason: "refused" };
+        return { released: true, value: entry.value, saved: entry.saved };
+      },
+      refused: async (phone, name) => {
+        if (!vaultWrites) throw new Error("The vault could not be written");
+        const entry = saved.get(phone);
+        if (entry?.saved === name) entry.refused = true;
+      },
+    },
+  });
+  cleanups.push(f.cleanup);
+  await f.bind();
+  const [phone] = await f.service.phones();
+  expect(phone).toEqual({ id: "synthetic-private-phone", name: expect.any(String) });
+  const connection = f.service.forSlot(ownerA).connect(() => undefined);
+  await connection.request(
+    "iphone.targets",
+    {
+      assignments: [
+        { deviceId: f.deviceId, generation: 1, role: "screen", definitionId: "iphone-screen" },
+      ],
+    },
+    f.options(),
+  );
+  const session = { deviceId: f.deviceId, driverGeneration: 1, sessionId: "session", runId: "run" };
+  const { nativeEpoch } = await connection.request(
+    "iphone.session.open",
+    { ...session, access: "control" },
+    f.options(),
+  );
+  const unlock = () =>
+    connection.request("iphone.unlock", { ...session, nativeEpoch }, f.options());
+  const typed = () =>
+    f.native.calls
+      .filter(({ method }) => method === "phone.unlock")
+      .map(({ params }) => (params as { passcode: string }).passcode);
+
+  await expect(unlock()).rejects.toMatchObject({
+    code: "passcode-not-saved",
+    effect: "not-started",
+  });
+  // One saved for another iPhone is never typed on this one.
+  saved.set("another-phone", { value: "111111", saved: "a.1" });
+  await expect(unlock()).rejects.toMatchObject({ code: "passcode-not-saved" });
+  expect(typed()).toEqual([]);
+
+  saved.set(phone!.id, { value: "222222", saved: "b.1" });
+  f.native.unlockResult = {
+    error: { code: "passcode-rejected", effect: "submitted", completedSteps: 0 },
+  };
+  // Refused once is refused, also while the vault can't write it down.
+  vaultWrites = false;
+  expect(JSON.stringify(await unlock())).not.toContain("222222");
+  await expect(unlock()).rejects.toMatchObject({ code: "passcode-refused" });
+  expect(saved.get(phone!.id)?.refused).toBeUndefined();
+  vaultWrites = true;
+  await expect(unlock()).rejects.toMatchObject({ code: "passcode-refused" });
+  expect(saved.get(phone!.id)?.refused).toBe(true);
+  expect(typed()).toEqual(["222222"]);
+
+  // Typed without a clear answer, it is held back before a wrong one could lock the iPhone.
+  saved.set(phone!.id, { value: "333333", saved: "b.2" });
+  const lost = { code: "native-service-failed", completedSteps: 0 };
+  f.native.unlockResult = { error: { ...lost, effect: "submitted" } };
+  await unlock();
+  // One that never reached the iPhone doesn't count.
+  f.native.unlockResult = { error: { ...lost, effect: "not-started" } };
+  await unlock();
+  f.native.unlockResult = undefined;
+  f.native.failures.set("phone.unlock", new IphoneServiceError("deadline-exceeded", "unknown"));
+  await expect(unlock()).rejects.toMatchObject({ code: "deadline-exceeded" });
+  await expect(unlock()).rejects.toMatchObject({ code: "deadline-exceeded" });
+  const before = typed().length;
+  await expect(unlock()).rejects.toMatchObject({ code: "passcode-unclear", effect: "not-started" });
+  expect(typed()).toHaveLength(before);
+
+  // Once the iPhone was seen unlocked, it may be typed again.
+  f.native.failures.clear();
+  await connection.request("iphone.observe", { ...session, includeScreenshot: false }, f.options());
+  expect(await unlock()).toEqual({
+    effect: "submitted",
+    completedSteps: 1,
+    observationRequired: true,
+  });
+  expect(new Set(typed().slice(1))).toEqual(new Set(["333333"]));
+});
+
+it("types no passcode once the session ended while it was looked up", async () => {
+  const held = Promise.withResolvers<void>();
+  const f = await fixture({
+    passcodes: {
+      read: async () => {
+        await held.promise;
+        return { released: true, value: "222222", saved: "b.1" };
+      },
+      refused: async () => undefined,
+    },
+  });
+  cleanups.push(f.cleanup);
+  await f.bind();
+  const connection = f.service.forSlot(ownerA).connect(() => undefined);
+  await connection.request(
+    "iphone.targets",
+    {
+      assignments: [
+        { deviceId: f.deviceId, generation: 1, role: "screen", definitionId: "iphone-screen" },
+      ],
+    },
+    f.options(),
+  );
+  const session = { deviceId: f.deviceId, driverGeneration: 1, sessionId: "session", runId: "run" };
+  const { nativeEpoch } = await connection.request(
+    "iphone.session.open",
+    { ...session, access: "control" },
+    f.options(),
+  );
+  const unlocking = connection.request("iphone.unlock", { ...session, nativeEpoch }, f.options());
+  const refused = expect(unlocking).rejects.toMatchObject({ code: "no-session" });
+  await connection.request("iphone.session.close", session, f.options());
+  held.resolve();
+  await refused;
+  expect(f.native.calls.some(({ method }) => method === "phone.unlock")).toBe(false);
+});
+
 it("reserves one physical phone across Deployments and restarts, without exposing its identity", async () => {
   const f = await fixture();
   cleanups.push(f.cleanup);

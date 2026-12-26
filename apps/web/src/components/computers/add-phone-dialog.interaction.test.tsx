@@ -489,7 +489,7 @@ describe("AddPhoneDialog setup lifecycle", () => {
     await vi.waitFor(() =>
       expect(finished(page.container)).toBe("Android phone’s screen is set up"),
     );
-    expect(status(page.container)).toContain("after a restart, unlock it once yourself");
+    expect(status(page.container)).toContain("Unlock the phone yourself when agents need it.");
   });
 
   it("asks before erasing or unpairing, keeps by default, and Stop answers no", async () => {

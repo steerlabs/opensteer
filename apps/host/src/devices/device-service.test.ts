@@ -834,6 +834,22 @@ describe("DeviceService computer operations", () => {
     }
   });
 
+  it("unlocks a phone for the person's own agents, not for work a connected agent started", async () => {
+    const unlock = { actions: [{ type: "unlock" }], observationId: null };
+    const own = guiFixture({ phone: true, operation: "act" });
+    await operate(own, unlock, runCaller(context));
+    expect(own.computerUse.sendAct).toHaveBeenCalledOnce();
+
+    const connected = guiFixture({ phone: true, operation: "act" });
+    await expect(
+      operate(connected, unlock, { ...runCaller(context), connectionWork: true }),
+    ).rejects.toMatchObject({
+      code: "forbidden",
+      message: "Only the person's own agents can unlock this iPhone. Ask the person to unlock it.",
+    });
+    expect(connected.computerUse.sendAct).not.toHaveBeenCalled();
+  });
+
   it("refuses act where the person allows reading only", async () => {
     const fixture = guiFixture({ phone: true, access: "read", operation: "act" });
     await expect(

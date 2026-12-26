@@ -185,7 +185,7 @@ export function phoneScreenStatus(machine: MachineSummary): PhoneScreenStatus | 
     case "locked":
       return {
         label: "Locked",
-        fix: "Unlock the iPhone, or provide its passcode when you want an agent to unlock it.",
+        fix: `Unlock the iPhone. To let agents unlock it, open Passwords in Opensteer on ${mac.name} and save its passcode.`,
         tone: "waiting",
         needsSetup: false,
       };
@@ -296,7 +296,7 @@ function androidScreenStatus(machine: MachineSummary): PhoneScreenStatus {
     case "paused":
       return status("Paused", "waiting", `Screen control was paused on ${name}.`);
     case "locked":
-      return status("Locked", "waiting", "Unlock the phone, or give agents its PIN to unlock it.");
+      return status("Locked", "waiting", "Unlock the phone.");
     case "driver-update-required":
       return status("Needs an update", "waiting", machine.detail);
     case "permission-required":

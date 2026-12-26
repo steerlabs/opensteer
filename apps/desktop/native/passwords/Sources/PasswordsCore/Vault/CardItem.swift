@@ -106,7 +106,12 @@ public struct CardItem: Sendable {
 enum VaultItem {
   case login(Item)
   case card(CardItem)
+  case phone(PhoneItem)
   var id: String {
-    switch self { case .login(let item): return item.id; case .card(let item): return item.id }
+    switch self {
+    case .login(let item): return item.id
+    case .card(let item): return item.id
+    case .phone(let item): return item.id
+    }
   }
 }

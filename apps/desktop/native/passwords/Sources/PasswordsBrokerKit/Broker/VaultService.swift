@@ -129,6 +129,23 @@ public struct LoginSummary: Equatable, Sendable, Identifiable {
   }
 }
 
+/// An iPhone as the window lists it: whether its passcode is saved, never the passcode.
+public struct PhoneRow: Equatable, Sendable, Identifiable {
+  public enum Passcode: Equatable, Sendable { case missing, saved, refused }
+  public let id: String
+  public let name: String
+  public let passcode: Passcode
+  /// The saved entry, once there is one.
+  let itemID: String?
+
+  init(_ phone: Wire.Phone, saved: PhoneItem?) {
+    id = phone.id
+    name = Display.name(phone.name, unnamed: "iPhone", limit: 60)
+    passcode = saved.map { $0.refused ? .refused : .saved } ?? .missing
+    itemID = saved?.id
+  }
+}
+
 /// What an import would do, counted for the preview. No passwords.
 public struct ImportPreview: Equatable, Sendable {
   public let new: Int
@@ -624,6 +641,48 @@ public final class VaultService: @unchecked Sendable {
       let unlocked = try self.unlockNow()
       defer { unlocked.close() }
       return try unlocked.card(id: id)
+    }
+  }
+
+  // MARK: iPhone passcodes
+
+  /// The passcode saved for `phone`, for the desktop app to type on it. It
+  /// follows the switch that lets agents use what is saved here.
+  func passcode(for phone: String) async throws -> Wire.PhonePasscode {
+    try await run {
+      guard self.agentSignInsNow() else { return .kept(.passwordsOff) }
+      let unlocked = try self.unlockNow()
+      defer { unlocked.close() }
+      guard let saved = try unlocked.phones().first(where: { $0.draft.phone == phone }) else {
+        return .kept(.notSaved)
+      }
+      return saved.refused ? .kept(.refused) : .released(saved.draft.passcode, saved: saved.saved)
+    }
+  }
+
+  /// The iPhone refused the passcode that was `saved`; one saved since stays usable.
+  func passcodeRefused(for phone: String, saved: String) async throws {
+    try await run {
+      let unlocked = try self.unlockNow()
+      defer { unlocked.close() }
+      guard let item = try unlocked.phones().first(where: { $0.draft.phone == phone && $0.saved == saved })
+      else { return }
+      _ = try unlocked.commit(VaultChanges(refusePhone: item.id))
+    }
+  }
+
+  /// `phones`, and any other with a saved passcode, as the window lists them.
+  func phoneRows(_ phones: [Wire.Phone]) async throws -> [PhoneRow] {
+    try await run {
+      let unlocked = try self.unlockNow()
+      defer { unlocked.close() }
+      let saved = try unlocked.phones()
+      let driven = phones.map { phone in
+        PhoneRow(phone, saved: saved.first { $0.draft.phone == phone.id })
+      }
+      let others = saved.filter { item in !phones.contains { $0.id == item.draft.phone } }
+        .map { PhoneRow(Wire.Phone(id: $0.draft.phone, name: $0.draft.name), saved: $0) }
+      return (driven + others).sorted { ($0.name, $0.id) < ($1.name, $1.id) }
     }
   }
 
