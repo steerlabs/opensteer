@@ -1910,6 +1910,48 @@ export async function admitExecutionComputer(
   return rows[0]?.admitted === true;
 }
 
+/**
+ * A signed-in person opening a link in their own task. The task, never a supplied computer,
+ * determines where localhost lives. Recheck the task binding (including any delegating grant)
+ * after a turn finishes too. This grants no file access or ability to start a server.
+ */
+export async function taskPreviewComputer(
+  database: Kysely<DatabaseSchema>,
+  ownerUserId: UserId,
+  threadId: ThreadId,
+): Promise<RunnerId | null> {
+  const task = await database
+    .selectFrom("threads")
+    .innerJoin("executionEnvironments as environment", "environment.id", "threads.environmentId")
+    .innerJoin("deviceDrivers as driver", "driver.runnerId", "environment.runnerId")
+    .innerJoin("devices", "devices.id", "driver.deviceId")
+    .select(["environment.runnerId", "threads.environmentId", "devices.accessPolicy"])
+    .where("threads.id", "=", threadId)
+    .where("threads.createdBy", "=", ownerUserId)
+    .where("threads.status", "!=", "archived")
+    .where("threads.doneAt", "is", null)
+    .where("threads.removedAt", "is", null)
+    .where("threads.followsMainComputer", "=", false)
+    .where("driver.role", "=", "self")
+    .where("driver.detachedAt", "is", null)
+    .where("devices.removedAt", "is", null)
+    .where(threadExecutionAdmitted(ownerUserId))
+    .executeTakeFirst();
+  if (!task || !deviceSwitchAdmits(task.accessPolicy, "agents")) return null;
+  try {
+    await admitExecution(database, {
+      ownerUserId,
+      subject: { kind: "binding", bindingId: `thread:${threadId}` },
+      computer: { environmentId: task.environmentId },
+      threadId,
+    });
+  } catch (error) {
+    if (error instanceof OpensteerError) return null;
+    throw error;
+  }
+  return task.runnerId;
+}
+
 export type ServerComputerActivity = { readonly stopped?: boolean; readonly asleep?: boolean };
 
 /** Server code and its source reads both need reach to the computer. Only code needs Apps and Agents. */
