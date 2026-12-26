@@ -40,6 +40,7 @@ export function BrowserProfilesSection() {
   const profilesRead = useUnreadableResources(hostClient, profileKinds);
   const hereId = useHereId();
   const rows = browserProfileSettingsRows(snapshot, hereId);
+  const copyRows = rows.filter((row) => !row.missing);
   const engineRows = engineSignInSettingsRows(snapshot, hereId);
   const deletions = browserProfileDeletionRows({
     browserProfileDeletions: snapshot.browserProfileDeletions,
@@ -71,12 +72,17 @@ export function BrowserProfilesSection() {
               </div>
             ) : (
               rows.map((row) => (
-                <BrowserProfileRow allRows={rows} hereId={hereId} key={row.profile.id} row={row} />
+                <BrowserProfileRow
+                  allRows={copyRows}
+                  hereId={hereId}
+                  key={row.profile.id}
+                  row={row}
+                />
               ))
             )}
             {engineRows.map((row) => (
               <BrowserProfileRow
-                allRows={rows}
+                allRows={copyRows}
                 engineSignIn
                 hereId={hereId}
                 key={row.profile.id}
@@ -237,7 +243,7 @@ function BrowserProfileRow({
   const removal = engineSignIn ? "Erase sign-in" : "Delete profile";
   // An older Host can list, create and share profiles but not rename or delete them.
   const manageable = snapshot.browserProfileManageAvailable === true;
-  const canCopy = !engineSignIn && snapshot.browserSignInCopyAvailable === true;
+  const canCopy = !engineSignIn && !row.missing && snapshot.browserSignInCopyAvailable === true;
   const showActions = engineSignIn ? manageable : manageable || canCopy;
   const [mode, setMode] = useState<"view" | "rename" | "delete" | "copy">("view");
   const [menuOpen, setMenuOpen] = useState(false);
@@ -431,7 +437,7 @@ function BrowserProfileRow({
           ) : null}
         </Popover>
       ) : null}
-      {mode === "copy" ? (
+      {mode === "copy" && canCopy ? (
         <CopySignInsForm
           allRows={allRows}
           hereId={hereId}

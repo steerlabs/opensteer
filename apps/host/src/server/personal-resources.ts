@@ -197,7 +197,9 @@ export class PersonalResources {
         if (kind === "browser-home")
           return page(rows, (selected) => ({
             kind,
-            homes: selected.map(({ id }) => id),
+            homes: selected
+              .filter((home) => !this.#dependencies.browser.profileHomeRefusal(home))
+              .map(({ id }) => id),
           }));
         const ids = rows.slice(0, resourcePageMaxRows).map(({ id }) => id);
         const placements = this.#dependencies.browser.resourcePlacements(ids);

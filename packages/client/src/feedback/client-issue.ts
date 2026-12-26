@@ -130,8 +130,10 @@ export function clientIssueFromFailure(
 }
 
 /** A page asked of a Cloud Computer that has no cloud browser. */
-export const cloudBrowserMissingWords =
-  "This Cloud Computer has no browser yet. Pages open in a browser on one of your Macs.";
+export const cloudBrowserMissingWords = "This Cloud Computer has no browser yet.";
+
+export const unassignedCloudProfileWords =
+  "This profile has no cloud browser. Delete it and create a new profile.";
 
 const rejectionReasons: Readonly<Record<string, string>> = {
   "presence-required": "Sign in again to continue.",
@@ -148,6 +150,7 @@ const rejectionReasons: Readonly<Record<string, string>> = {
   "browser-tab-closed": "This tab is closed.",
   "browser-tab-open-failed": "Couldn’t open this page. Try again.",
   "cloud-browser-missing": cloudBrowserMissingWords,
+  "cloud-profile-unassigned": unassignedCloudProfileWords,
   // Only a page that took no input at all for minutes fills its lane: the rest is delivered.
   "browser-input-overload": "The page isn't responding.",
   "browser-capture-limit": "Too many pages are being watched.",

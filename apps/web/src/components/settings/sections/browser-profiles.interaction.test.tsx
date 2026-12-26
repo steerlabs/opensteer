@@ -164,6 +164,42 @@ describe("Settings → Browser profiles", () => {
     expect(page.querySelector('input[aria-label="New profile name"]')).not.toBeNull();
   });
 
+  it("keeps an unassigned cloud profile deletable, out of Create and both sides of Copy", async () => {
+    const mac = RunnerIdSchema.parse("rnr_88888888-8888-4888-8888-888888888888");
+    const cloud = RunnerIdSchema.parse("rnr_99999999-9999-4999-8999-999999999999");
+    const { page } = await mount({
+      cloud: true,
+      homes: [cloud, mac],
+      placements: [],
+      profiles: [
+        { homeRunnerId: cloud, id: "bpr_old", name: "Earlier" },
+        { homeRunnerId: mac, id: "bpr_mac", name: "Work" },
+        { homeRunnerId: mac, id: "bpr_other", name: "Shop" },
+      ],
+    });
+    const old = button(page, "Manage Earlier");
+    expect(old.closest(".settings-item")?.textContent).toContain(
+      "This Cloud Computer has no browser yet.",
+    );
+    await click(old);
+    expect(menuItems()).toEqual(["Rename", "Delete profile"]);
+    await click(old);
+    await click(button(page, "Manage Work"));
+    await click(menuItem("Copy sign-ins…"));
+    for (const side of ["from", "to"]) {
+      await click(button(page, "Copy sign-ins " + side));
+      expect(document.querySelector('[role="menu"]')?.textContent).not.toContain("Earlier");
+      await click(button(page, "Copy sign-ins " + side));
+    }
+    await click(button(page, "New profile"));
+    expect(page.querySelector(".profile-name-field")?.textContent).toBe("Studio Mac");
+    const { page: alone } = await mount({ cloud: true, homes: [], placements: [] });
+    await click(button(alone, "New profile"));
+    await type(alone.querySelector("input")!, "Cloud");
+    expect(button(alone, "Create profile").disabled).toBe(true);
+    expect(alone.textContent).toContain("This Cloud Computer has no browser yet.");
+  });
+
   it("pre-fills Mac → Cloud when there is one local and one cloud profile, copies with one button, and shows the honest note", async () => {
     const cloudRunnerId = RunnerIdSchema.parse("rnr_77777777-7777-4777-8777-777777777777");
     const macRunnerId = RunnerIdSchema.parse("rnr_99999999-9999-4999-8999-999999999999");
@@ -644,6 +680,7 @@ it("distinguishes the next selection from the current route during hand-back", a
 
 async function mount(
   input: {
+    readonly cloud?: boolean;
     readonly manageable?: boolean;
     readonly canCopy?: boolean;
     readonly path?: string;
@@ -706,6 +743,9 @@ async function mount(
   const base = hostClient.getSnapshot();
   const snapshot = {
     ...base,
+    identityConfig: input.cloud
+      ? { ...base.identityConfig!, homeKind: "cloud-computer" as const }
+      : base.identityConfig,
     browserProfileManageAvailable: input.manageable ?? true,
     browserSignInCopyAvailable: input.canCopy ?? input.manageable ?? true,
     browserProfileDeletions: input.deletions,
@@ -719,13 +759,15 @@ async function mount(
         id: "computer-delete",
         selfRunnerId: RunnerIdSchema.parse("rnr_88888888-8888-4888-8888-888888888888"),
         name: "Studio Mac",
+        kind: "computer",
         status: "offline",
       },
       {
         ...base.machines[0]!,
         id: "restart-device",
         selfRunnerId: RunnerIdSchema.parse("rnr_99999999-9999-4999-8999-999999999999"),
-        name: "Desk Mac",
+        name: input.cloud ? "Cloud Computer" : "Desk Mac",
+        kind: input.cloud ? "home" : "computer",
         status: "online",
       },
     ],
