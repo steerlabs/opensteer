@@ -77,13 +77,15 @@ trial_host() {
       exec "$@"
     ' trial "$identity" "${command[@]}" >/dev/null 2>&1 9>&- &
   pid=$!
-  until=$((SECONDS + 120))
+  until=$((SECONDS + 240))
   while ((SECONDS < until)); do
     if ! kill -0 "$pid" 2>/dev/null; then
       wait "$pid" || status=$?
-      # A create failure, kill or OOM is local.
-      ((status < 125)) || return 1
-      break
+      # Only a Host that exited by itself on a healthy machine is evidence
+      # against the release. A slow trial, failed create, kill or OOM is local.
+      ((status < 125)) && docker exec "$db" pg_isready -U opensteer >/dev/null &&
+        update_machine_healthy && pod_healthy "$(pod_snapshot)" || return 1
+      return 78
     fi
     if timeout 5 docker exec "$host" bash -c '
       exec 3<>/dev/tcp/127.0.0.1/4310 && printf "GET /healthz HTTP/1.0\r\nHost: 127.0.0.1:4310\r\nConnection: close\r\n\r\n" >&3 &&
@@ -91,9 +93,7 @@ trial_host() {
     ' >/dev/null 2>&1; then return 0; fi
     sleep 1
   done
-  docker exec "$db" pg_isready -U opensteer >/dev/null && update_machine_healthy &&
-    pod_healthy "$(pod_snapshot)" || return 1
-  return 78
+  return 1
 }
 
 run_update_trial() {

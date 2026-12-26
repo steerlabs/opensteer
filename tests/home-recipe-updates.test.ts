@@ -2253,6 +2253,40 @@ it("removes only the journalled trial on recovery, before starting the Home", ()
   expect(existsSync(join(home, "update.trial"))).toBe(false);
 });
 
+it("does not blame a release when its limited trial ran out of time", () => {
+  const check = spawnSync(
+    "bash",
+    [
+      "-c",
+      `
+    source "$1/common.sh"
+    source "$1/update-trial.sh"
+    db=copy host=trial image=fixture trial=test flags=(--network none)
+    docker() {
+      case "$1" in
+        image) echo '[{"Config":{"Entrypoint":[],"Cmd":["node","test"]}}]' ;;
+        exec) echo fixture ;;
+        run) cat >/dev/null ;;
+      esac
+    }
+    compose() { :; }
+    kill() { :; } # The Docker client is still waiting for the trial Host.
+    timeout() { return 1; }
+    sleep() { SECONDS=$((SECONDS + 250)); }
+    cat() { if [[ $* == /proc/sys/kernel/random/uuid ]]; then echo fixture; else command cat "$@"; fi; }
+    update_machine_healthy() { :; }
+    pod_snapshot() { :; }
+    pod_healthy() { :; }
+    trial_host
+  `,
+      "trial",
+      source,
+    ],
+    { encoding: "utf8" },
+  );
+  expect(check.status, check.stderr).toBe(1);
+});
+
 it.each([
   ["exited", 6, "unconfirmed"],
   ["could not be created", 1, "local"],
