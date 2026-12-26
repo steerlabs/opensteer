@@ -814,7 +814,7 @@ const migrationProvider = {
         },
       },
       // Only adds. An Account of before goes on giving out the release in its settings.
-      "0084_home_releases": {
+      "0082_home_releases": {
         up: async (db) => {
           await sql`
             create table home_releases (
