@@ -278,6 +278,7 @@ export interface LocalRunnerServiceDependencies {
   readonly userEnvironment?: PersonalUserEnvironmentPort;
   /** The menu bar's Stop: closed, no Runner launches here, whoever asks. */
   readonly agentsStoppedSince?: () => string | null;
+  readonly assertStartAllowed?: (deploymentId: DeploymentId) => void;
   readonly confirmShutdown?: typeof confirmRunnerShutdown;
   readonly onUncontainedBoot?: (mode: string) => void;
   readonly browserExit?: BrowserExitService;
@@ -416,6 +417,7 @@ export class LocalRunnerService {
   #shuttingDown = false;
   readonly #agentsStoppedSince: (() => string | null) | undefined;
   readonly #confirmShutdown: typeof confirmRunnerShutdown;
+  readonly #assertStartAllowed: LocalRunnerServiceDependencies["assertStartAllowed"];
   readonly #onUncontainedBoot: LocalRunnerServiceDependencies["onUncontainedBoot"];
   readonly #onFinishingSignIn: LocalRunnerServiceDependencies["onFinishingSignIn"];
   readonly #browserExit: BrowserExitService | undefined;
@@ -474,6 +476,7 @@ export class LocalRunnerService {
     this.#userEnvironment = dependencies.userEnvironment ?? new NativePersonalUserEnvironment();
     this.#agentsStoppedSince = dependencies.agentsStoppedSince;
     this.#confirmShutdown = dependencies.confirmShutdown ?? confirmRunnerShutdown;
+    this.#assertStartAllowed = dependencies.assertStartAllowed;
     this.#onUncontainedBoot = dependencies.onUncontainedBoot;
     this.#onFinishingSignIn = dependencies.onFinishingSignIn;
     this.#browserExit = dependencies.browserExit;
@@ -2009,6 +2012,8 @@ export class LocalRunnerService {
         const intentGeneration = this.#enableIntent(slot);
         let target: DesktopLocalRunnerTarget;
         try {
+          // A restart of the worker cannot clear a hold that lasts until this app quits.
+          this.#assertStartAllowed?.(deploymentId);
           target = await this.#targets.resolve(deploymentId);
         } catch (error) {
           await this.#stop(slot);
@@ -2094,6 +2099,7 @@ export class LocalRunnerService {
     enrollmentToken: string | undefined,
     intentGeneration: number,
   ): Promise<DesktopLocalExecutionStatus> {
+    this.#assertStartAllowed?.(target.deploymentId);
     const slot = this.#slot(target.deploymentId);
     this.#assertCurrentIntent(slot, intentGeneration);
     if (slot.startPromise) {
@@ -2281,6 +2287,7 @@ export class LocalRunnerService {
     });
     this.#assertCurrentIntent(slot, intentGeneration);
     const stoppedSince = this.#agentsStoppedSince?.();
+    this.#assertStartAllowed?.(target.deploymentId);
     const child = this.#fork(this.#config.localExecution.runnerWorkerPath, [], {
       cwd: runnerDataDirectory,
       env: environment,

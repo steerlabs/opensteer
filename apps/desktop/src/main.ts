@@ -1575,6 +1575,7 @@ async function runDesktop(
         },
       }),
     computerUse: computerUseForSlots,
+    assertStartAllowed: (deploymentId) => personal.assertLocalStartAllowed(deploymentId),
     fork: (module, args, options) =>
       electronUtilityProcessFork(utilityProcess.fork)(module, args, {
         ...options,
@@ -2121,6 +2122,7 @@ async function runDesktop(
    * Home's record went, so a quit anywhere in it is finished at the next launch.
    */
   const finishHandoff = async () => {
+    // Preserve this device's enrollment even while its Runner must wait for a restart.
     if (!personalShelf) return;
     await finishFormerMainHandoff({
       shelf: personalShelf,

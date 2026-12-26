@@ -1550,6 +1550,57 @@ describe("LocalRunnerService", () => {
     },
   );
 
+  it("keeps the moved device enrolled while local work waits for a restart", async () => {
+    const directory = await temporaryDirectory();
+    const config = await configuration(directory);
+    const targets = mutableTargetAuthority();
+    const target = targets.add("https://moved.opensteer.test");
+    const movedRunner = path.join(directory, "moved", "runner");
+    await mkdir(movedRunner, { recursive: true });
+    writeTestIdentity(movedRunner, true);
+    const browser = vi.fn<NonNullable<LocalRunnerServiceDependencies["browser"]>>(async () => {
+      throw new Error("Unexpected browser launch");
+    });
+    const restartDelay = vi.fn(() => 60_000);
+    const clearDeploymentSession = vi.fn(async () => undefined);
+    const running = fixture(config, targets, restartDelay, browser, {
+      clearDeploymentSession,
+      assertStartAllowed: () => {
+        throw new Error("Restart Opensteer to run tasks here.");
+      },
+    });
+    try {
+      await running.service.continueAsDevice({
+        deploymentId: target.deploymentId,
+        identityDirectory: movedRunner,
+        runnerName: "Studio Mac",
+      });
+      // Only the stale session may go. Repeating the handoff after the cloud opens must
+      // keep the new session, since it owns the unsent copy of a message from the pause.
+      expect(clearDeploymentSession).toHaveBeenCalledExactlyOnceWith(target.deploymentId);
+      await running.service.continueAsDevice({
+        deploymentId: target.deploymentId,
+        identityDirectory: movedRunner,
+        runnerName: "Studio Mac",
+      });
+      expect(clearDeploymentSession).toHaveBeenCalledOnce();
+      await running.service.reconcile();
+      const status = await running.service.status(target.deploymentId);
+      expect(status.membership).toMatchObject({
+        state: "active",
+        runnerId: readTestIdentity(movedRunner)!.runnerId,
+      });
+      expect(status.runner.enrolled).toBe(true);
+      expect(browser).not.toHaveBeenCalled();
+      expect(running.children).toHaveLength(0);
+      expect(status.runner.detail).toBe("Restart Opensteer to run tasks here.");
+      expect(restartDelay).not.toHaveBeenCalled();
+    } finally {
+      await running.service.shutdown();
+      running.service.dispose();
+    }
+  });
+
   it("carries on as the same device of an Opensteer that moved away from this Mac", async () => {
     const directory = await temporaryDirectory();
     const config = await configuration(directory);
@@ -4533,6 +4584,7 @@ function fixture(
   browser?: LocalRunnerServiceDependencies["browser"],
   options: {
     readonly inspectIdentity?: LocalRunnerServiceDependencies["inspectIdentity"];
+    readonly assertStartAllowed?: LocalRunnerServiceDependencies["assertStartAllowed"];
     readonly assertAccountSource?: LocalRunnerServiceDependencies["assertAccountSource"];
     readonly revokeLegacyRunner?: FakeHostHandlers["revokeLegacyRunner"];
     readonly retireEnrollment?: FakeHostHandlers["retireEnrollment"];
@@ -4581,6 +4633,7 @@ function fixture(
     ...(options.bindReply ? { bindReply: options.bindReply } : {}),
   });
   const service = new LocalRunnerService(config, {
+    ...(options.assertStartAllowed ? { assertStartAllowed: options.assertStartAllowed } : {}),
     ...(options.assertAccountSource ? { assertAccountSource: options.assertAccountSource } : {}),
     ...(options.onFinishingSignIn ? { onFinishingSignIn: options.onFinishingSignIn } : {}),
     hostApi: host.api,

@@ -5809,6 +5809,65 @@ describe("this Mac's own Opensteer moving", () => {
     await fixture.supervisor.stop();
   });
 
+  it("opens the cloud route after a move even when the old Runner never confirms shutdown", async () => {
+    const existing = deploymentManifest();
+    const home = {
+      deploymentId: existing.deploymentId,
+      hostInstanceId: existing.hostInstanceId,
+    };
+    const shelf = fakeShelf(home);
+    const fixture = supervisorFixture(existing, undefined, undefined, undefined, {
+      shelf: shelf as never,
+      agentsStoppedSince: () => null,
+    });
+    const directory = await mkdtemp(path.join(tmpdir(), "moved-runner-"));
+    Object.assign(fixture.files.paths, { runnerDataDirectory: directory });
+    const spawn = fixture.processes.spawn.bind(fixture.processes);
+    vi.spyOn(fixture.processes, "spawn").mockImplementation((spec) => {
+      const child = spawn(spec);
+      const receipt = spec.environment.OPENSTEER_RUNNER_SHUTDOWN_RECEIPT;
+      if (receipt && spec.component === "runner") {
+        mkdirSync(path.dirname(receipt), { recursive: true });
+        writeFileSync(
+          receipt,
+          JSON.stringify({ port: 43210, token: crypto.randomUUID(), earlierBootsContained: true }),
+        );
+      }
+      return child;
+    });
+    try {
+      await fixture.supervisor.start();
+      // An ordinary stop has its own recovery path. It must not create a pending move.
+      await expect(fixture.supervisor.park()).rejects.toThrow("did not stop cleanly");
+      await fixture.supervisor.start();
+      expect(fixture.supervisor.status.state).toBe("ready");
+
+      const database = fixture.processes.children.findLast(
+        (child) => child.component === "postgresql",
+      )!;
+      const stop = vi.spyOn(database, "terminate").mockRejectedValue(new Error("still running"));
+      await expect(fixture.supervisor.retireMoved(home)).rejects.toThrow("did not stop cleanly");
+      expect(fixture.catalog.remove).not.toHaveBeenCalled();
+      expect(shelf.setAsideMoved).not.toHaveBeenCalled();
+      stop.mockRestore();
+
+      await fixture.supervisor.retireMoved(home);
+      expect(fixture.catalog.entries).toEqual([]);
+      expect(shelf.setAsideMoved).toHaveBeenCalledWith(home);
+      expect(fixture.supervisor.status.deploymentId).toBeNull();
+      expect(() => fixture.supervisor.assertLocalStartAllowed(home.deploymentId)).toThrow(
+        "Couldn't confirm",
+      );
+      expect(() => fixture.supervisor.assertLocalStartAllowed("another")).not.toThrow();
+      await expect(fixture.supervisor.start()).rejects.toThrow("Couldn't confirm");
+      expect(fixture.supervisor.status.issue?.repairAction).toBe("restart-opensteer");
+      expect(specsOf(fixture, "runner")).toHaveLength(2);
+      await expect(fixture.supervisor.stop()).rejects.toThrow("did not stop cleanly");
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it("hears the running Host say Opensteer moved, then stops it and sets it aside", async () => {
     const existing = deploymentManifest();
     const shelf = fakeShelf({
