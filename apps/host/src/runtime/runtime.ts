@@ -6332,8 +6332,8 @@ export async function createHostRuntime(
           },
           onTransfer: (transfer, sentAt) => mainComputerChange?.onTransfer(transfer, sentAt),
           onWaitingCloudComputer: (computer) => {
-            void mainComputerState
-              .recordWaitingCloudComputer(computer?.computerId ?? null)
+            void mainComputerChange
+              ?.offer(computer)
               .catch(reportMainComputerError("Recording the waiting Cloud Computer failed"));
           },
           onError: (error) => app.log.warn({ err: error }, "Main computer lease renewal failed"),
