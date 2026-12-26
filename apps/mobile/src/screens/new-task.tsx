@@ -47,7 +47,6 @@ import {
   mainComputerWords,
   waitingCloudComputer,
 } from "@opensteer/client/computers";
-import { MainComputerHoldNotice } from "./change-main-computer.js";
 import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import type { MobileClientState } from "../client/mobile-client.js";
@@ -98,8 +97,12 @@ import { newTaskDraftId } from "../home/home-draft.js";
 import { HomeContextLine, homeComputerStatus } from "../home/home-context-line.js";
 import { delay } from "@opensteer/shared/delay";
 import { AnswerPill } from "../thread/answer-pill.js";
-import { ComposerOutcome, ComposerNotice } from "../thread/composer-notice.js";
-import { AppText } from "../ui/primitives.js";
+import {
+  ComposerOutcome,
+  ComposerNotice,
+  MainComputerHoldNotice,
+} from "../thread/composer-notice.js";
+import { AppText, Notice } from "../ui/primitives.js";
 
 const homeQuestion = "What do you want to get done?";
 
@@ -654,12 +657,10 @@ function NewTask(
       resourcesUnreadable={snapshot.executionResourcesUnreadable}
       pinned={
         sent === null && hold?.held ? (
-          <MainComputerHoldNotice
-            detail={hold.kind === "moving" ? `${hold.step} · ${hold.held}` : hold.detail}
-            title={hold.title}
-          />
+          <MainComputerHoldNotice hold={hold} />
         ) : sent === null && snapshot.cloudStarting ? (
-          <MainComputerHoldNotice
+          <Notice
+            tone="neutral"
             detail={mainComputerWords("starting.detail")}
             title={mainComputerWords("starting.title")}
           />

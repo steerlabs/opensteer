@@ -2,7 +2,7 @@ import type { NativeMediaStatePayload } from "../computers/phone-display-native.
 import type { MediaSubscribeTarget } from "@opensteer/media";
 import type { FixtureInputQueue, HostSnapshot, NamedPlace } from "@opensteer/client/host";
 import { placeWords } from "./place-row.js";
-import { mockInputQueue, withToolStep } from "@opensteer/client/mock";
+import { mockInputQueue, mockMainComputerStatus, withToolStep } from "@opensteer/client/mock";
 import { DeviceIdSchema, messageTextPartMaxLength } from "@opensteer/core";
 // @vitest-environment happy-dom
 
@@ -1997,6 +1997,18 @@ describe("a conversation with a page", () => {
         type: "PUSH",
       }),
     );
+  });
+
+  it("warns in an open task only while a move holds messages", async () => {
+    const task = snapshotFor({ entries: [], run: null, threadId: workId });
+    const host = fakeHost({ ...task, mainComputer: mockMainComputerStatus("moving-copying") });
+    const { container } = await mount(host, workId);
+    const warning = "You may need to send again after the move.";
+    expect(text(container)).not.toContain(warning);
+    host.move({ ...task, mainComputer: mockMainComputerStatus("moving-packing") });
+    expect(text(container)).toContain(warning);
+    host.move({ ...task, mainComputer: mockMainComputerStatus("ok") });
+    expect(text(container)).not.toContain(warning);
   });
 
   it("answers a question, live or durable, in the bar, and leaves a draft its bar until asked", async () => {
