@@ -3,6 +3,7 @@ import { lockDeviceAccess } from "./device-access-lock.js";
 import { accessDeviceId, agentsReached } from "./access-target.js";
 import {
   OpensteerError,
+  raisedBeforeEffect,
   accessRuleWidens,
   deviceFeatures,
   deviceReachRule,
@@ -138,7 +139,7 @@ function thingWidens(
   );
 }
 function invalid(message: string): never {
-  throw new OpensteerError({ code: "bad_request", message });
+  throw raisedBeforeEffect(new OpensteerError({ code: "bad_request", message }));
 }
 
 type DeviceChange = Exclude<AccessChange, { kind: "plugin" }>;
