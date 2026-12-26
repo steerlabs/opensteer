@@ -1,0 +1,24 @@
+name: Cloud Home release
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+permissions: {}
+jobs:
+  home:
+    # Reuse the same preflight, Account rollout and isolated signer on main. Each job in
+    # release.yml narrows these permissions. No release or Account secrets are forwarded.
+    if: >-
+      github.repository == 'steerlabs/opensteer' && github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    uses: ./.github/workflows/release.yml
+    permissions:
+      actions: read
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    with:
+      home: true

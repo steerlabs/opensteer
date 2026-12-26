@@ -100,7 +100,11 @@ function concurrency() {
 test("only green main push CI and explicit dispatch can release", () => {
   assert.deepEqual(doc.errors, []);
   assert.deepEqual(doc.warnings, []);
-  assert.deepEqual(Object.keys(workflow.on).sort(), ["workflow_dispatch", "workflow_run"]);
+  assert.deepEqual(Object.keys(workflow.on).sort(), [
+    "workflow_call",
+    "workflow_dispatch",
+    "workflow_run",
+  ]);
   assert.deepEqual(workflow.on.workflow_run, {
     workflows: ["CI"],
     types: ["completed"],
@@ -299,15 +303,17 @@ test("read-only preflight, secret-free discovery and only stable publication app
       }[name] ?? "ubuntu-latest",
     );
     const permissions = {
-      contents: ["discover", "draft", "publish-insider", "publish-stable"].includes(name)
+      contents: ["discover", "draft", "publish-insider", "publish-stable", "home-publish"].includes(
+        name,
+      )
         ? "write"
         : "read",
-      ...(["preflight", "home-publish"].includes(name) ? { actions: "read" } : {}),
+      ...(name === "preflight" ? { actions: "read" } : {}),
       // Account and Windows signing federate the run's identity; neither holds a secret.
       ...(["account", "account-image", "build-windows"].includes(name)
         ? { "id-token": "write" }
         : {}),
-      ...(name === "home-publish" ? { packages: "write" } : {}),
+      ...(name === "home-images" ? { packages: "write" } : {}),
     };
     assert.deepEqual(
       job.permissions ?? workflow.permissions,
@@ -1189,43 +1195,44 @@ test("insiders auto-publish from green main CI, dispatch stops at draft unless p
   assert.equal(workflow.jobs["publish-stable"].environment, "publish");
 });
 
-test("the job whose signature Cloud Computers trust runs nothing of ours and stops no release", () => {
-  const { sign, "publish-insider": publish, draft } = workflow.jobs;
-  const enabled = ({ channel = "beta", event = "workflow_run", list = "a".repeat(64) } = {}) =>
-    Boolean(
-      runInNewContext(sign.if.replace(/^\$\{\{\s*|\s*\}\}$/g, ""), {
-        needs: { preflight: { outputs: { channel } }, draft: { outputs: { list } } },
-        github: { event_name: event },
-        inputs: { publish: false },
-        cancelled: () => false,
-      }),
-    );
-  assert.equal(enabled(), true);
-  // Nobody drafted here: the draft failed, was skipped, or is a preview.
-  assert.equal(enabled({ list: "" }), false);
-  assert.equal(enabled({ channel: "stable" }), false);
-  assert.equal(enabled({ event: "workflow_dispatch" }), false);
-  assert.match(
-    draft.steps.find(({ id }) => id === "list").if,
-    /^needs\.preflight\.outputs\.preview != 'true'$/,
-  );
-  // The Account knows it from the other jobs with an identity by having no environment.
+test("the Home signer only signs this build, and publication needs a working Account and proof", () => {
+  const { sign, "home-publish": publish, "home-images": build } = workflow.jobs;
+  assert.deepEqual(sign.needs, ["preflight", "home-images"]);
   assert.equal(sign.environment, undefined);
   assert.deepEqual(
     sign.steps.map(({ uses }) => uses?.split("@")[0]),
     ["actions/attest", undefined, "actions/upload-artifact"],
   );
   assert.doesNotMatch(JSON.stringify(sign), /checkout|ci-setup|npm|secrets\./);
-  assert.equal(sign["continue-on-error"], true);
-  assert.ok(publish.needs.includes("sign"));
-  assert.doesNotMatch(publish.if, /needs\.sign/);
+  assert.equal(
+    sign.steps[0].with["subject-digest"],
+    "sha256:${{ needs.home-images.outputs.list }}",
+  );
+  assert.match(build.steps.find(({ id }) => id === "list").run, /home\/release.json/);
+  assert.deepEqual(publish.needs, ["preflight", "home-images", "sign", "account"]);
+  assert.equal(sign.if, undefined);
+  for (const job of [sign, publish, workflow.jobs.account])
+    assert.equal(job["continue-on-error"], undefined);
+  const release = (change = {}, cancelled = false) =>
+    runInNewContext(unwrap(publish.if), {
+      cancelled: () => cancelled,
+      needs: {
+        preflight: { outputs: { home: "true" } },
+        "home-images": { result: "success" },
+        sign: { result: "success" },
+        account: { result: "success" },
+        ...change,
+      },
+    });
+  assert.equal(release(), true);
+  assert.equal(release({}, true), false);
+  for (const job of ["account", "home-images", "sign"])
+    for (const result of ["skipped", "failure", "cancelled"])
+      assert.equal(release({ [job]: { result } }), false, job + " " + result);
+  assert.equal(release({ preflight: { outputs: {} } }), false);
   assert.equal(publish.permissions["id-token"], undefined);
-  const about = publish.steps.filter((step) => JSON.stringify(step).includes("proof"));
-  assert.equal(about.length, 2);
-  for (const step of about) {
-    assert.equal(step["continue-on-error"], true);
-    assert.ok(step["timeout-minutes"] <= 5);
-  }
+  assert.match(publish.steps.at(-1).run, /publish-home.sh/);
+  assert.ok(!workflow.jobs["publish-insider"].needs.includes("sign"));
 });
 
 test("publication needs no certificate and verifies the resolved source", () => {
@@ -2051,7 +2058,7 @@ test("the live Account moves only once its Beta is drafted, onto an image built 
 });
 test("the draft holds both platforms, or the Mac alone for a Mac-only Stable", () => {
   const draft = workflow.jobs.draft;
-  assert.deepEqual(draft.needs, ["preflight", "build", "build-windows", "home-images"]);
+  assert.deepEqual(draft.needs, ["preflight", "build", "build-windows"]);
   const enabled = (windows, build, buildWindows, homeImages = "success") =>
     Boolean(
       runInNewContext(unwrap(draft.if), {
@@ -2118,67 +2125,40 @@ test("the draft holds both platforms, or the Mac alone for a Mac-only Stable", (
     rmSync(dir, { recursive: true, force: true });
   }
 });
-test("the Home's images are built without a right, named in the draft, and pushed only after publication", () => {
-  const { "home-images": build, draft, "home-publish": push } = workflow.jobs;
-  const enabled = (job, context) =>
-    Boolean(runInNewContext(unwrap(job.if), { cancelled: () => false, ...context }));
-  const discovered = (outputs, preview = "", event = "workflow_run", publish = false) => ({
-    needs: { preflight: { outputs: { preview } }, discover: { outputs } },
-    github: { event_name: event },
-    inputs: { publish },
-  });
-  assert.equal(enabled(build, discovered({ skip: "false", reuse: "false" })), true);
-  for (const context of [
-    discovered({ skip: "true", reuse: "false" }),
-    discovered({ skip: "false", reuse: "true" }),
-    discovered({ skip: "false", reuse: "false" }, "true"),
-    // A run that stops at the draft would leave one naming images nobody pushed.
-    discovered({ skip: "false", reuse: "false" }, "", "workflow_dispatch"),
-  ])
-    assert.equal(enabled(build, context), false);
+test("green main builds Homes in parallel with desktop and serializes retries of the same source", () => {
+  const wrapper = parseDocument(
+    readFileSync(new URL("../workflows/home-release.yml", import.meta.url), "utf8"),
+  ).toJS();
+  assert.deepEqual(wrapper.on, { workflow_run: workflow.on.workflow_run });
+  assert.equal(wrapper.jobs.home.uses, "./.github/workflows/release.yml");
+  assert.deepEqual(wrapper.jobs.home.with, { home: true });
+  const context = (id, sha) => ({ ...auto(id, { head_sha: sha }), inputs: { home: true } });
+  const group = (id, sha) => render(workflow.concurrency.group, context(id, sha));
+  assert.notEqual(group(1, "a"), group(2, "b"));
+  assert.equal(group(1, "a"), group(2, "a"));
+  assert.notEqual(group(1, "a"), render(workflow.concurrency.group, auto(1)));
+  const { "home-images": build, draft } = workflow.jobs;
+  assert.deepEqual(build.needs, ["preflight", "discover"]);
+  const enabled = (home) =>
+    runInNewContext(unwrap(build.if), { needs: { preflight: { outputs: { home } } } });
+  assert.equal(enabled("true"), true);
+  assert.equal(enabled(""), false);
+  assert.deepEqual(discover({ windows: "true", home: "true" }), { skip: true, reuse: false });
+  assert.equal(build.steps[0].with.ref, "${{ needs.preflight.outputs.sha }}");
   assert.equal(
-    enabled(build, discovered({ skip: "false", reuse: "false" }, "", "workflow_dispatch", true)),
-    true,
+    build.steps.find((step) => step.run?.includes("home-images.sh stage")).env.GH_TOKEN,
+    "${{ github.token }}",
   );
-  assert.ok(build["timeout-minutes"] <= 25);
-  // The build holds no token: only a Stable reads its insider's public release with one.
   for (const step of build.steps)
-    assert.equal(
-      JSON.stringify(step).includes("github.token"),
-      step.env?.INSIDER_TAG !== undefined,
-    );
-  assert.doesNotMatch(JSON.stringify(build.steps), /login|publish/u);
-
-  // Also when it publishes the draft an earlier run left: that one's archives are still there.
-  const pushing = (published) =>
-    enabled(push, { needs: { "publish-insider": { result: published } } });
-  assert.equal(pushing("success"), true);
-  for (const result of ["failure", "skipped", "cancelled"])
-    assert.equal(pushing(result), false, result);
-  const archives = build.steps.find((step) => step.with?.["retention-days"]);
-  assert.equal(archives.with.name, "home-images-${{ needs.preflight.outputs.version }}");
-  // An Insider is built and drafted from its own source; pushing and promoting take main's tooling.
-  const ref = (job) => job.steps[0].with.ref;
-  const outputs = { sha: "source", tooling_sha: "tooling" };
-  for (const [channel, expected] of [
-    ["beta", "source"],
-    ["stable", "tooling"],
-  ])
-    for (const job of [build, draft])
-      assert.equal(
-        render(ref(job), { needs: { preflight: { outputs: { ...outputs, channel } } } }),
-        expected,
-      );
-  assert.equal(ref(push), "${{ needs.preflight.outputs.tooling_sha }}");
-  // Nobody waits for the push.
-  for (const job of Object.values(workflow.jobs))
-    assert.ok(![job.needs ?? []].flat().includes("home-publish"));
-
+    if (!step.run?.includes("home-images.sh stage"))
+      assert.doesNotMatch(JSON.stringify(step), /github.token/);
+  assert.doesNotMatch(JSON.stringify(build), /home-images-\$|home-images\/images\//);
+  assert.equal(draft.needs.includes("home-images"), false);
   const name = draft.steps.find((step) => step.name === "Name the Home's images in the release");
   const download = draft.steps[draft.steps.indexOf(name) - 1];
   assert.equal(download["continue-on-error"], true);
-  for (const step of [download, name])
-    assert.equal(step.if, "needs.home-images.outputs.built == 'true'");
+  assert.match(download.run, /home-images.sh promote/);
+  assert.equal(name.if, "steps.home.outcome == 'success' && steps.home.outputs.built == 'true'");
   for (const works of [true, false]) {
     const dir = mkdtempSync(path.join(tmpdir(), "opensteer-home-step-"));
     try {

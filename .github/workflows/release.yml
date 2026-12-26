@@ -6,6 +6,11 @@ on:
     workflows: [CI]
     types: [completed]
     branches: [main]
+  workflow_call:
+    inputs:
+      home:
+        type: boolean
+        required: true
   workflow_dispatch:
     inputs:
       channel:
@@ -23,6 +28,7 @@ on:
         default: false
 permissions:
   contents: read
+# Home builds can overlap. Only retries of the same source share a queue.
 # One insider run at a time, automatic or dispatched, and never cancelled once started. GitHub
 # keeps only the newest run waiting behind it, which batches the merges that land meanwhile;
 # preflight then releases main's newest green commit. Stable dispatches have their own queue.
@@ -30,7 +36,8 @@ permissions:
 # so it never replaces a waiting release; preflight's condition below skips it.
 concurrency:
   group: >-
-    release-desktop-${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.channel ||
+    release-desktop-${{ inputs.home && format('home-{0}', github.event.workflow_run.head_sha) ||
+    github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.channel ||
     github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' &&
     github.event.workflow_run.head_branch == 'main' &&
     github.event.workflow_run.head_repository.full_name == github.repository && 'insider' ||
@@ -59,6 +66,7 @@ jobs:
       version: ${{ steps.resolve.outputs.version }}
       tag: ${{ steps.resolve.outputs.tag }}
       superseded: ${{ steps.resolve.outputs.superseded }}
+      home: ${{ steps.resolve.outputs.home }}
       windows: ${{ steps.resolve.outputs.windows }}
       preview: ${{ steps.resolve.outputs.preview }}
     steps:
@@ -73,6 +81,7 @@ jobs:
       - id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
+          HOME_RELEASE: ${{ inputs.home }}
           CHANNEL: ${{ inputs.channel }}
           INSIDER_TAG: ${{ inputs.insider_tag }}
           EVENT: ${{ github.event_name }}
@@ -108,6 +117,7 @@ jobs:
           VERSION: ${{ needs.preflight.outputs.version }}
           TAG: ${{ needs.preflight.outputs.tag }}
           WINDOWS: ${{ needs.preflight.outputs.windows }}
+          HOME_RELEASE: ${{ needs.preflight.outputs.home }}
           PREVIEW: ${{ needs.preflight.outputs.preview }}
         run: node .github/scripts/release-plan.mjs discover
   build:
@@ -877,70 +887,53 @@ jobs:
         env:
           ACCOUNT_EXTENSION_CONFIG: ${{ secrets.ACCOUNT_EXTENSION_CONFIG }}
         run: bash .github/scripts/deploy-account.sh --release "$SHA"
-  # What a Cloud Computer's Home runs, built beside the apps and holding none of them back: without
-  # it a release goes out all the same, and is not offered to Cloud Computers. It pushes nothing. A
-  # run that stops at the draft builds none, so that no draft lies about with images nobody pushed.
+  # The only job that can push packages. No image archive travels between jobs.
   home-images:
     needs: [preflight, discover]
-    if: needs.discover.outputs.skip == 'false' && needs.discover.outputs.reuse == 'false' && needs.preflight.outputs.preview != 'true' && (github.event_name == 'workflow_run' || inputs.publish)
+    if: needs.preflight.outputs.home == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
       contents: read
+      packages: write
     env:
       SHA: ${{ needs.preflight.outputs.sha }}
       VERSION: ${{ needs.preflight.outputs.version }}
+      TAG: ${{ needs.preflight.outputs.tag }}
     outputs:
-      built: ${{ steps.part.outputs.built }}
+      list: ${{ steps.list.outputs.sha256 }}
     steps:
-      # An Insider is built from its source. A Stable only takes over, with main's tooling, which an
-      # older insider's source may lack.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ needs.preflight.outputs.channel == 'beta' && needs.preflight.outputs.sha || needs.preflight.outputs.tooling_sha }}
+          ref: ${{ needs.preflight.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: "24.24.0"
-      # Images and installer record their release identity, which requires the derived version stamp.
-      - if: needs.preflight.outputs.channel == 'beta'
-        run: node -e 'require("./scripts/release-version.cjs").stampReleaseVersion(process.cwd(), process.env.SHA, process.env.VERSION)'
-      - name: Build the images and the installer
-        if: needs.preflight.outputs.channel == 'beta'
-        run: bash .github/scripts/home-images.sh build "$RUNNER_TEMP/home-images"
-      # A Stable has its insider's version number, so it takes the very images of that insider.
-      - name: Take the images of the insider this Stable was
-        if: needs.preflight.outputs.channel == 'stable'
-        env:
+      - run: node -e 'require("./scripts/release-version.cjs").stampReleaseVersion(process.cwd(), process.env.SHA, process.env.VERSION)'
+      - run: bash .github/scripts/home-images.sh build "$RUNNER_TEMP/home-images"
+      - env:
           GH_TOKEN: ${{ github.token }}
-          INSIDER_TAG: ${{ inputs.insider_tag }}
-        run: bash .github/scripts/home-images.sh promote "$RUNNER_TEMP/home-images"
-      - if: needs.preflight.outputs.channel == 'beta'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: home-images-${{ needs.preflight.outputs.version }}
-          path: ${{ runner.temp }}/home-images/images/
-          if-no-files-found: error
-          retention-days: 14
-          compression-level: 0
+        run: bash .github/scripts/home-images.sh stage "$RUNNER_TEMP/home-images"
+      - id: list
+        run: echo "sha256=$(shasum -a 256 "$RUNNER_TEMP/home-images/home/release.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: home-part
           path: ${{ runner.temp }}/home-images/home/
-          if-no-files-found: ignore
-      - id: part
-        run: if [[ -f "$RUNNER_TEMP/home-images/home/home.json" ]]; then echo built=true >> "$GITHUB_OUTPUT"; fi
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+          overwrite: true
   draft:
-    needs: [preflight, build, build-windows, home-images]
+    needs: [preflight, build, build-windows]
     # Every release preflight says ships Windows needs its Windows part; a Mac-only one never has one.
     if: ${{ !cancelled() && needs.build.result == 'success' && ((needs.preflight.outputs.windows == 'true' && needs['build-windows'].result == 'success') || (needs.preflight.outputs.windows != 'true' && needs['build-windows'].result == 'skipped')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: write
-    outputs:
-      list: ${{ steps.list.outputs.sha256 }}
     steps:
       # An Insider is drafted by the commit that built and recorded it. A Stable's commit may be
       # weeks old, and its stricter manifest schema must not refuse fields newer checks record.
@@ -968,15 +961,24 @@ jobs:
           mv "$RUNNER_TEMP/prepared" "$RUNNER_TEMP/prepared-mac"
           pnpm desktop:public-release merge --mac-dir "$RUNNER_TEMP/prepared-mac" \
             --windows-dir "$RUNNER_TEMP/prepared-windows" --out "$RUNNER_TEMP/prepared"
-      - if: needs.home-images.outputs.built == 'true'
+      # Take a matching published Home if available. A Stable always follows its own Insider.
+      - id: home
+        if: needs.preflight.outputs.preview != 'true' && (github.event_name == 'workflow_run' || inputs.publish)
         continue-on-error: true
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: home-part
-          path: ${{ runner.temp }}/home-part
-      # The apps go out as they are when this fails.
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INSIDER_TAG: ${{ needs.preflight.outputs.channel == 'stable' && inputs.insider_tag || format('home-v{0}', needs.preflight.outputs.version) }}
+          SHA: ${{ needs.preflight.outputs.sha }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          bash .github/scripts/home-images.sh promote "$RUNNER_TEMP/part"
+          if [[ -f "$RUNNER_TEMP/part/home/home.json" ]]; then
+            mv "$RUNNER_TEMP/part/home" "$RUNNER_TEMP/home-part"
+            echo built=true >> "$GITHUB_OUTPUT"
+          fi
       - name: Name the Home's images in the release
-        if: needs.home-images.outputs.built == 'true'
+        if: steps.home.outcome == 'success' && steps.home.outputs.built == 'true'
         run: |
           if pnpm desktop:public-release add-home --dir "$RUNNER_TEMP/prepared" \
             --home-dir "$RUNNER_TEMP/home-part" --out "$RUNNER_TEMP/prepared-home"; then
@@ -989,37 +991,27 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: pnpm desktop:public-release draft --dir "$RUNNER_TEMP/prepared" --repo steerlabs/opensteer
-      # What `sign` signs.
-      - id: list
-        if: needs.preflight.outputs.preview != 'true'
-        run: echo "sha256=$(shasum -a 256 "$RUNNER_TEMP/prepared/release.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Draft preview release
         if: needs.preflight.outputs.preview == 'true'
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PREVIEW_ID: ${{ github.run_id }}-${{ github.run_attempt }}
         run: pnpm desktop:public-release draft --dir "$RUNNER_TEMP/prepared" --repo steerlabs/opensteer --preview "$PREVIEW_ID"
-  # The Account gives Cloud Computers a Beta only with GitHub's signature that this workflow, on main,
-  # drafted its list. A job of its own that checks out and installs nothing: whatever runs beside
-  # `id-token: write` could sign for this workflow. It must never get an `environment:`. The Account
-  # tells it by that from the other jobs that may ask for an identity. It holds no Beta back.
+  # Account trusts release.yml on main with the branch subject. No checkout, installation or
+  # environment here. Only sign the digest this run built, never bytes from an editable draft.
   sign:
-    needs: [preflight, draft]
-    if: ${{ !cancelled() && needs.draft.outputs.list != '' && needs.preflight.outputs.channel == 'beta' && (github.event_name == 'workflow_run' || inputs.publish) }}
+    needs: [preflight, home-images]
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    continue-on-error: true
     permissions:
       id-token: write
       attestations: write
     steps:
-      # The list this run drafted, not what lies in the draft now: anybody who may write here can edit
-      # that. The signature then does not fit it, and the Account refuses it.
       - id: proof
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
         with:
           subject-name: release.json
-          subject-digest: sha256:${{ needs.draft.outputs.list }}
+          subject-digest: sha256:${{ needs.home-images.outputs.list }}
           create-storage-record: false
       - env:
           BUNDLE: ${{ steps.proof.outputs.bundle-path }}
@@ -1027,10 +1019,11 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: release-proof
+          overwrite: true
           path: ${{ runner.temp }}/proof/
           if-no-files-found: error
   publish-insider:
-    needs: [preflight, discover, draft, sign, account]
+    needs: [preflight, discover, draft, account]
     if: ${{ !cancelled() && needs.discover.result == 'success' && needs.account.result == 'success' && needs.preflight.outputs.channel == 'beta' && needs.preflight.outputs.preview != 'true' && (github.event_name == 'workflow_run' || inputs.publish) && needs.discover.outputs.skip == 'false' && (needs.draft.result == 'success' || needs.discover.outputs.reuse == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -1048,37 +1041,6 @@ jobs:
       - uses: ./.github/actions/ci-setup
         with:
           go: "false"
-      # Neither of these two may hold a Beta: not by failing, and not by a connection that hangs.
-      - if: needs.sign.result == 'success'
-        continue-on-error: true
-        timeout-minutes: 2
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: release-proof
-          path: ${{ runner.temp }}/proof
-      # A published release can't be changed any more, so this is the last moment for its signature. A
-      # draft an earlier run made keeps the one that run gave it.
-      - name: Put the signature beside the list
-        continue-on-error: true
-        timeout-minutes: 5
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: steerlabs/opensteer
-          TAG: ${{ needs.preflight.outputs.tag }}
-        run: |
-          name=release.json.sigstore.json
-          if [[ -s "$RUNNER_TEMP/proof/$name" ]]; then
-            gh release upload "$TAG" "$RUNNER_TEMP/proof/$name" --clobber ||
-              gh release delete-asset "$TAG" "$name" --yes || true
-          fi
-          # With the Account's own rule, on what lies in the draft now.
-          mkdir "$RUNNER_TEMP/signed" && cd "$RUNNER_TEMP/signed"
-          if ! gh release download "$TAG" --pattern release.json --pattern "$name" || [[ ! -s $name ]]; then
-            echo "::warning::$TAG goes out unsigned. Cloud Computers wait for the next Beta."
-          elif ! why=$(cd "$GITHUB_WORKSPACE" && pnpm exec tsx scripts/check-release-proof.ts \
-            "$RUNNER_TEMP/signed/release.json" "$RUNNER_TEMP/signed/$name" 2>&1); then
-            echo "::warning::Cloud Computers refuse $TAG and wait for the next Beta: $why"
-          fi
       - env:
           GITHUB_TOKEN: ${{ github.token }}
           TAG: ${{ needs.preflight.outputs.tag }}
@@ -1109,25 +1071,35 @@ jobs:
           TAG: ${{ needs.preflight.outputs.tag }}
           SOURCE_SHA: ${{ needs.preflight.outputs.sha }}
         run: pnpm desktop:public-release publish --repo steerlabs/opensteer --tag "$TAG" --source-sha "$SOURCE_SHA"
-  # The only job that may write packages, and only after people have the release that names them.
-  # The packages take the public repository's visibility from the token that first pushes them.
   home-publish:
-    needs: [preflight, publish-insider]
-    if: ${{ !cancelled() && needs['publish-insider'].result == 'success' }}
+    needs: [preflight, home-images, sign, account]
+    # The desktop draft is skipped on this path. Check every direct dependency explicitly.
+    if: ${{ !cancelled() && needs.preflight.outputs.home == 'true' && needs['home-images'].result == 'success' && needs.sign.result == 'success' && needs.account.result == 'success' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     permissions:
-      contents: read
-      actions: read
-      packages: write
+      contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ needs.preflight.outputs.tooling_sha }}
           persist-credentials: false
+      - uses: ./.github/actions/ci-setup
+        with:
+          go: "false"
+          filters: ". @opensteer/control-plane..."
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: home-part
+          path: ${{ runner.temp }}/home
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: release-proof
+          path: ${{ runner.temp }}/home
       - env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.preflight.outputs.tag }}
           SHA: ${{ needs.preflight.outputs.sha }}
           VERSION: ${{ needs.preflight.outputs.version }}
-        run: bash .github/scripts/home-images.sh publish "$RUNNER_TEMP/home-images"
+          LIST: ${{ needs.home-images.outputs.list }}
+        run: bash .github/scripts/publish-home.sh "$RUNNER_TEMP/home"

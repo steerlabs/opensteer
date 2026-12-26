@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
-usage="Usage: home-images.sh build|promote|publish /abs/directory
+usage="Usage: home-images.sh build|stage|promote /abs/directory
 The container images a Cloud Computer's Home runs, and its installer, for one release.
   build OUT     from this checkout: OUT/images/NAME.tar, OUT/home/{home.json,opensteer-home.sh}
   promote OUT   for a Stable: OUT/home as its insider (INSIDER_TAG) has it, if it has one
-  publish DIR   pushes the images the published release TAG names, from the archives a run built"
+  stage OUT     push these local images and prepare OUT/home/release.json for signing"
 case ${1:-} in -h | --help) printf '%s\n' "$usage"; exit 0 ;; esac
 repo=steerlabs/opensteer
 registry=ghcr.io/steerlabs
@@ -70,6 +70,13 @@ build() {
 promote() {
   local out=$1 name digest
   gh release download "$INSIDER_TAG" --repo "$repo" --pattern release.json --dir "$work"
+  if [[ $INSIDER_TAG == home-v* ]]; then
+    gh release download "$INSIDER_TAG" --repo "$repo" --pattern release.json.sigstore.json --dir "$work"
+    pnpm exec tsx scripts/check-release-proof.ts "$work/release.json" "$work/release.json.sigstore.json"
+    jq -e --arg tag "$INSIDER_TAG" '.tag == $tag and .channel == "beta" and
+      (.home.guard == null or .home.guard == "passed")' "$work/release.json" > /dev/null ||
+      fail "Home list is for another release or failed its checks."
+  fi
   if ! jq -e .home "$work/release.json" > /dev/null; then
     echo "::notice::$INSIDER_TAG has no Home images, so neither has this Stable."
     return
@@ -84,54 +91,46 @@ promote() {
   mkdir -p "$out/home"
   gh release download "$INSIDER_TAG" --repo "$repo" --pattern opensteer-home.sh --dir "$out/home"
   (cd "$out/home" && jq -r '.assets["opensteer-home.sh"] + "  opensteer-home.sh"' "$work/release.json" | shasum -a 256 --check --strict)
-  write_home "$(jq -c .home "$work/release.json")" "$out/home"
+  write_home "$(jq -c '.home | del(.guard)' "$work/release.json")" "$out/home"
 }
 
-# The archives may come from an earlier run: when the Account failed after the draft, a later run
-# publishes that same draft. Whatever is found here still has to have the digests the release names.
-archives() { # DIR
-  local id
-  id=$(gh api --paginate "repos/$repo/actions/artifacts?name=home-images-$VERSION&per_page=100" --jq '.artifacts[]
-    | select((.expired | not) and .workflow_run.head_branch == "main" and .workflow_run.head_repository_id == .workflow_run.repository_id)
-    | [.created_at, .id] | @tsv' | sort | tail -n 1 | cut -f2)
-  [[ $id =~ ^[0-9]+$ ]] || fail "No run left the images of $VERSION."
-  gh api "repos/$repo/actions/artifacts/$id/zip" > "$work/images.zip"
-  mkdir -p "$1"
-  unzip -q "$work/images.zip" -d "$1"
-  rm -f -- "$work/images.zip"
-}
-
-publish() {
-  local dir=$1 name image digest
-  curl -fsSL --retry 3 -o "$work/release.json" "https://github.com/$repo/releases/download/$TAG/release.json"
-  jq -e --arg tag "$TAG" --arg sha "$SHA" --arg version "$VERSION" \
-    '.tag == $tag and .sourceSha == $sha and .version == $version' "$work/release.json" > /dev/null ||
-    fail "$TAG is not the release this run published."
-  if ! jq -e .home "$work/release.json" > /dev/null; then
-    echo "::notice::$TAG went out without Home images."
-    return
-  fi
-  archives "$dir"
+# No cross-run artifact lookup. Sign exactly the digests we just checked on this builder.
+stage() {
+  local dir=$1/images home=$1/home name digest image pid pids=()
+  [[ $TAG == "home-v$VERSION" ]] || fail "Expected a Home tag."
+  jq -e --arg sha "$SHA" --arg version "$VERSION" \
+    --arg installer "$(shasum -a 256 "$home/opensteer-home.sh" | cut -d' ' -f1)" \
+    '.sourceSha == $sha and .version == $version and .installerSha256 == $installer and .restore != null' \
+    "$home/home.json" > /dev/null || fail "This is not the Home we built."
   for name in "${names[@]}"; do
-    image=$(jq -er --arg name "$name" '.home.images[$name]' "$work/release.json")
-    [[ $image == "$registry/opensteer-home-$name:$VERSION@$(digest_of "$dir/$name.tar")" ]] ||
-      fail "$TAG names another $name image."
+    image=$(jq -er --arg name "$name" '.images[$name]' "$home/home.json")
+    digest=$(digest_of "$dir/$name.tar")
+    [[ $image == "$registry/opensteer-home-$name:$VERSION@$digest" ]] || fail "Another $name image."
   done
   skopeo login --authfile "$work/auth.json" --username "$GITHUB_ACTOR" --password-stdin "${registry%%/*}" <<< "$GH_TOKEN"
   for name in "${names[@]}"; do
     skopeo copy --authfile "$work/auth.json" --preserve-digests "oci-archive:$dir/$name.tar" \
-      "docker://$registry/opensteer-home-$name:$VERSION"
+      "docker://$registry/opensteer-home-$name:$VERSION" &
+    pids+=("$!")
   done
+  local failed=false
+  for pid in "${pids[@]}"; do wait "$pid" || failed=true; done
   rm -f -- "$work/auth.json"
+  [[ $failed == false ]] || fail "A Home image push failed."
   for name in "${names[@]}"; do
-    digest=$(jq -er --arg name "$name" '.home.images[$name] | split("@")[1]' "$work/release.json")
-    public "$name" "$digest" ||
-      fail "Nobody can fetch opensteer-home-$name without a login. An organization owner sets its visibility under Packages."
+    digest=$(jq -er --arg name "$name" '.images[$name] | split("@")[1]' "$home/home.json")
+    public "$name" "$digest" || fail "Nobody can fetch opensteer-home-$name without a login."
   done
+  jq --arg tag "$TAG" '{
+    channel:"beta", $tag, version, sourceSha,
+    assets: ({"opensteer-home.sh":.installerSha256} +
+      if .runner then {"opensteer-runner-linux-amd64.tar.gz":.runner.sha256} else {} end),
+    home: del(.version,.sourceSha,.installerSha256)
+  }' "$home/home.json" > "$home/release.json"
 }
 
 case ${1:-} in
-  build | promote | publish)
+  build | stage | promote)
     [[ $# == 2 && $2 == /* ]] || fail "$usage"
     "$1" "$2"
     ;;
