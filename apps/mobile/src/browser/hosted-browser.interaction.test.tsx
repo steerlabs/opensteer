@@ -21,6 +21,7 @@ const native = vi.hoisted(() => ({
   share: vi.fn(async (_uri: string) => {}),
   write: vi.fn(),
   remove: vi.fn(),
+  drawn: true,
   activate: vi.fn(async (_tag: string) => {}),
   deactivate: vi.fn(async (_tag: string) => {}),
 }));
@@ -65,6 +66,7 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({}) }));
 vi.mock("../ui/foreground.js", () => ({ useAppForeground: () => native.foreground }));
+vi.mock("../ui/page-presence.js", () => ({ useScreenDrawn: () => native.drawn }));
 vi.mock("../ui/primitives.js", () => ({ AppText: "span" }));
 vi.mock("../theme.js", () => ({ color: {}, space: {} }));
 vi.mock("./floating-page.js", () => ({ usePageChrome: () => null }));
@@ -590,6 +592,84 @@ it("offers a sleeping pin its saved page without opening a WebView over the wron
   } finally {
     act(() => root.unmount());
     client.dispose();
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each([60_000, 3_600_000])("keeps the cloud page through %i ms away from the app", async (ms) => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers();
+  const root = createRoot(document.createElement("div"));
+  const client = new MockHostClient({ latencyMs: 0 });
+  const open = vi.fn(async () => ({ url: "https://frame.example/run/" }));
+  const browser = new HostedBrowser(
+    client,
+    { browserId: "cloud", profileId: createId("browserProfile"), computerId: createId("runner") },
+    { open, hint: vi.fn() },
+  );
+  const { front, initial } = frontTabCases[0]!;
+  const history = vi.spyOn(browser, "history").mockReturnValue(true);
+  const draw = (shown: boolean) =>
+    act(async () => {
+      root.render(
+        <HostedMobilePage
+          deploymentId="test"
+          browser={browser}
+          hostClient={client}
+          tabId={browser.id(front)}
+          connected
+          presence={{ shown, held: shown, interactive: shown && native.foreground }}
+          goTo={undefined}
+          onSearch={vi.fn()}
+          onWent={vi.fn()}
+          onOpenTab={vi.fn()}
+          onSwitchTab={vi.fn()}
+          onTyping={vi.fn()}
+          onViewing={vi.fn()}
+        />,
+      );
+    });
+  const message = (data: unknown) =>
+    act(() =>
+      native.props!.onMessage!({
+        nativeEvent: { url: "https://frame.example/run/", data: JSON.stringify(data) },
+      } as WebViewMessageEvent),
+    );
+  try {
+    await draw(true);
+    message({ os: "browser", t: "ready", speaks: [1] });
+    message({ t: "connected", v: 1, caps: { history: true } });
+    message(initial);
+    const source = native.props!.source;
+    expect(history).toHaveBeenCalledWith(front);
+    history.mockClear();
+    native.foreground = false;
+    await draw(true); // Interrupted but the screen is still drawn.
+    message({
+      ...initial,
+      tabs: initial.tabs.map((tab) => ({ ...tab, url: "https://example.org/changed" })),
+    });
+    expect.soft(history).not.toHaveBeenCalled();
+    await draw(false); // Background.
+    expect.soft(browser.frame.mounted).toBe(true);
+    expect(browser.frame.visible).toBe(false);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+    native.foreground = true;
+    await draw(true);
+    expect(open).toHaveBeenCalledOnce();
+    expect(native.props!.source).toBe(source);
+    expect(browser.frame.visible).toBe(true);
+    expect(history).toHaveBeenCalledExactlyOnceWith(front);
+    native.drawn = false;
+    await draw(false); // Another screen covers the route.
+    expect(browser.frame.mounted).toBe(false);
+  } finally {
+    native.drawn = native.foreground = true;
+    act(() => root.unmount());
+    client.dispose();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   }
 });

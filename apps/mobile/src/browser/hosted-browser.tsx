@@ -28,6 +28,7 @@ import { Button, Image, StyleSheet, View, TextInput } from "react-native";
 import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
 import { WebView } from "react-native-webview";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useScreenDrawn } from "../ui/page-presence.js";
 import { useAppForeground } from "../ui/foreground.js";
 import { AppText } from "../ui/primitives.js";
 import { color, space } from "../theme.js";
@@ -226,14 +227,17 @@ function PageContent({
   focused: boolean;
   missing: string | null;
 }) {
+  // Leaving the app hides the current WebView. Only leaving the route
+  // should give up its live document and require another browser open.
+  const drawn = useScreenDrawn();
   const insets = usePageChrome()?.barInsets;
   return (
     <View style={[styles.fill, { paddingTop: insets?.top, paddingBottom: insets?.bottom }]}>
-      {shown ? (
+      {drawn ? (
         <NativeFrame
           browser={browser}
           tabId={tabId}
-          shown
+          shown={shown}
           focused={focused}
           frontTab
           missing={missing}
@@ -250,6 +254,7 @@ export function HostedMobilePage({
 }: Omit<ComponentProps<typeof BrowserPage>, "session" | "sessionId"> & { browser: HostedBrowser }) {
   const state = useHostedState(browser);
   const { tabId, presence, onSwitchTab } = props;
+  const visible = useAppForeground() && presence.shown;
   const { asleep, restore, opening } = useHostedRestore(
     props.hostClient,
     tabId,
@@ -259,8 +264,8 @@ export function HostedMobilePage({
   const id = browser.guest(tabId);
   const tab = asleep ? undefined : state.tabs.find((t) => t.id === id);
   useEffect(() => {
-    if (presence.shown && state.phase === "live" && state.caps.history && id) browser.history(id);
-  }, [browser, id, presence.shown, state.phase, state.caps.history, tab?.url, tab?.documentId]);
+    if (visible && state.phase === "live" && state.caps.history && id) browser.history(id);
+  }, [browser, id, visible, state.phase, state.caps.history, tab?.url, tab?.documentId]);
   useEffect(
     () => browser.onTabSwitch(presence.shown ? id : undefined, onSwitchTab),
     [browser, id, presence.shown, onSwitchTab],
