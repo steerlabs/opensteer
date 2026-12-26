@@ -16,6 +16,7 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1022,7 +1023,7 @@ it("hands the Home to the release it switched to: after an update only the new r
   expect(steps.filter((step) => step.startsWith("creates the Host"))).toHaveLength(1);
 });
 
-it("hands the Home to the release it went back to: after a rollback only that release's own code starts it", () => {
+function rollBackToA(fault = "") {
   // A Cloud Computer that runs B (this checkout's code, B's split) goes back to A (A's split).
   const a = join(home, "releases", running);
   oldSplitIn(a);
@@ -1030,7 +1031,8 @@ it("hands the Home to the release it went back to: after a rollback only that re
   mkdirSync(join(home, "releases", b));
   for (const file of releaseFiles) cpSync(join(source, file), join(home, "releases", b, file));
   writeFileSync(join(home, "releases", b, "images.env"), selection("1.2.4", "b"));
-  rmSync(join(home, "current"));
+  writeFileSync(join(home, "releases", b, "recipe.sha256"), pinned(release("B")).sha256 + "\n");
+  unlinkSync(join(home, "current"));
   symlinkSync(`releases/${b}`, join(home, "current"));
   symlinkSync(`releases/${running}`, join(home, "previous"));
   const composed = join(work, "composed");
@@ -1040,6 +1042,7 @@ it("hands the Home to the release it went back to: after a rollback only that re
     [
       "-c",
       `source "$1/common.sh"; source "$1/update.sh"; source "$2"
+       ${fault}
        rollback_home`,
       "rollback",
       join(home, "current"),
@@ -1055,6 +1058,30 @@ it("hands the Home to the release it went back to: after a rollback only that re
       },
     },
   );
+  return { back, b, composed };
+}
+
+it.each([
+  ["an ordinary rollback", ""],
+  ["a stop just after the rollback committed", "finish_switch() { kill -KILL $BASHPID; }"],
+  ["a pending rollback finished on restart", "finish_switch() { return 1; }"],
+])("leaves the release a person went back from alone after %s", (_what, fault) => {
+  const { back } = rollBackToA(fault);
+  expect(current(), back.stderr).toBe(`releases/${running}`);
+  if (fault) {
+    expect(back.status).not.toBe(0);
+    const next = nextStart();
+    expect(next.status, next.stderr).toBe(0);
+  } else expect(back.status, back.stderr).toBe(0);
+  const again = update(newer);
+  expect(again.status, again.stderr).toBe(0);
+  expect(again.stdout).toContain("You went back from 1.2.4");
+  expect(current()).toBe(`releases/${running}`);
+  expect(said()).not.toContain("release B release-gate");
+});
+
+it("hands the Home to the release it went back to: after a rollback only that release's own code starts it", () => {
+  const { back, b, composed } = rollBackToA();
   expect(back.status, back.stderr).toBe(0);
   expect(back.stdout).toContain("Back on the previous release (1.2.3).");
   const steps = readFileSync(composed, "utf8").trim().split("\n");

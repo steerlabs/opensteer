@@ -25,7 +25,10 @@ release_waiting() {
 # release_identity SELECTOR RECIPE_SHA: a release named by its images and its installer.
 release_identity() { { cat "$1"; printf '%s\n' "$2"; } | digest; }
 
-# remember_failed RELEASE [went-back]: a release that failed its gate here, or that the operator
+# failed_line RELEASE IDENTITY [went-back]: the line the next update reads.
+failed_line() { printf '%s %s %s%s\n' "${1##*/}" "$2" "$(date -u +'%Y-%m-%dT%H:%M:00Z')" "${3:+ $3}"; }
+
+# remember_failed RELEASE: a release that failed its gate here, or that the operator
 # rolled back from (went-back), is not tried again by itself, until another release commits. One
 # line each ("ID IDENTITY SINCE [went-back]"): the directory of its first failure stays, with the
 # dump taken before it.
@@ -33,7 +36,7 @@ remember_failed() {
   local memory="$home_dir/update.failed" identity
   identity=$(release_identity "$(release_named "$1")" "$(cat "$1/recipe.sha256" 2>/dev/null)")
   [[ -z $(failed_release "$identity") ]] || return 0
-  { cat "$memory" 2>/dev/null; printf '%s %s %s%s\n' "${1##*/}" "$identity" "$(date -u +'%Y-%m-%dT%H:%M:00Z')" "${2:+ $2}"; } > "$memory.new" &&
+  { cat "$memory" 2>/dev/null; failed_line "$1" "$identity"; } > "$memory.new" &&
     publish_file "$memory.new" "$memory" ||
     echo 'The failed release could not be remembered: the next check tries it again.' >&2
 }
@@ -234,7 +237,7 @@ update_home() (
 # Never automatic: the database is as the bad release migrated it, and going back is a person's
 # decision.
 rollback_home() (
-  local back from unit status=0
+  local back from unit identity status=0
   [[ ! -e "$home_dir/update.pending" ]] || fail 'The last switch of releases is not finished yet; the next start finishes it.'
   back=$(readlink -- "$home_dir/previous") && [[ $back =~ ^releases/[a-zA-Z0-9._-]+$ && -d "$home_dir/$back" ]] ||
     fail 'This Home has no previous release to go back to.'
@@ -242,11 +245,12 @@ rollback_home() (
     fail "The previous release's images are not all on this machine. Nothing was changed."
   from=$(current_release) || exit
   unit=$(main_state)
-  cutover "$from" "$home_dir/$back" || status=$?
+  # A restart can finish the switch without ever returning here. Give it the same record.
+  identity=$(release_identity "$(release_named "$from")" "$(cat "$from/recipe.sha256" 2>/dev/null)") || exit
+  cutover "$from" "$home_dir/$back" "$(failed_line "$from" "$identity" went-back)" || status=$?
   case $status in
     0 | 4)
       echo "Back on the previous release ($(sed -n 's/^OPENSTEER_HOME_VERSION=//p' "$home_dir/$back/images.env"))."
-      remember_failed "$from" went-back
       own_home "$unit" || echo 'The previous release is current but did not start: the next start starts it.' >&2
       ((status == 0)) || fail 'What follows the switch could not be finished; the next start finishes it.'
       refresh_units || echo "This Home's units could not be refreshed; the next start tries again." >&2

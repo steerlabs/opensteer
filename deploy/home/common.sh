@@ -1301,7 +1301,7 @@ gate_release() {
   pod_healthy "$(pod_snapshot)" || fail "The new release's services are not all healthy."
 }
 
-# cutover FROM TO: the switch from the running release FROM to the prepared TO: update.pending is
+# cutover FROM TO [ROLLBACK_RECORD]: the switch from the running release FROM to the prepared TO: update.pending is
 # written, FROM stops with its own files, TO starts with its own code and passes its gate, and
 # `current` is renamed to TO: the commit. Returns 0 when TO is current; 1 when TO's own gate
 # rejected it and FROM is current, TO stopped (the caller starts FROM); 5 when the switch itself
@@ -1312,6 +1312,7 @@ cutover() {
   local from=$1 to=$2 pending="$home_dir/update.pending"
   # What a record or the link names is on disk before it is named.
   if ! { sync -f -- "$to" && printf '%s %s\n' "${from##*/}" "${to##*/}" > "$pending.new" &&
+    { [[ -z ${3:-} ]] || printf '%s\n' "$3" >> "$pending.new"; } &&
     publish_file "$pending.new" "$pending"; }; then
     rm -f -- "$pending.new" "$pending"
     [[ -e $pending ]] && return 3
@@ -1341,7 +1342,15 @@ finish_switch() {
   [[ -f $pending ]] || return 0
   read -r from to < "$pending" && [[ -d "$home_dir/releases/$from" ]] &&
     switch_link "releases/$from" "$home_dir/previous" || return
-  rm -f -- "$home_dir/update.failed"
+  # A rollback carries the release to leave alone on the second line. Publish it before
+  # clearing the journal, even if the switch finished on a later start.
+  local failed="$home_dir/update.failed" rollback
+  rollback=$(sed -n '2p' "$pending") || return
+  if [[ -n $rollback ]]; then
+    printf '%s\n' "$rollback" > "$failed.new" && publish_file "$failed.new" "$failed" || return
+  else
+    rm -f -- "$failed" || return
+  fi
   prune_releases
   rm -f -- "$pending" && sync "$home_dir"
 }
@@ -1371,7 +1380,7 @@ prune_releases() {
   done
   # A switch not finished keeps both its releases; releases that failed their gate keep their
   # directories, with their dumps, until another release commits.
-  if [[ -f "$home_dir/update.pending" ]]; then keep+="$(sed -E 's,([^ ]+),releases/\1,g' "$home_dir/update.pending") "; fi
+  if [[ -f "$home_dir/update.pending" ]]; then keep+="$(sed -En '1s,([^ ]+),releases/\1,gp' "$home_dir/update.pending") "; fi
   if [[ -f "$home_dir/update.failed" ]]; then keep+="$(awk '{ printf "releases/%s ", $1 }' "$home_dir/update.failed") "; fi
   # What the kept releases name, by id and by name: never removed.
   for dir in $keep; do
