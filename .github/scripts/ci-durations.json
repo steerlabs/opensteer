@@ -1621,7 +1621,6 @@
     "packages/client/src/react/use-agent-view.test.ts": 1935,
     "packages/client/src/react/use-browser-choice.test.ts": 1526,
     "packages/client/src/react/use-connected-agent-roster.test.ts": 1888,
-    "packages/client/src/react/use-following-work.test.ts": 1512,
     "packages/client/src/react/use-home-suggestions.test.ts": 3281,
     "packages/client/src/react/use-model-name.test.ts": 1510,
     "packages/client/src/react/use-plugin.test.ts": 1752,

@@ -291,8 +291,7 @@ export const cloudComputerCopy = {
     "Your Cloud Computer can’t be reached right now. It may be restarting.",
   "cloud.reason.bootstrap-expired": "Setup took too long to finish. Try again or contact support.",
   "cloud.next.already-exists": "You already have one. Manage it below.",
-  "cloud.next.account-opensteer-exists":
-    "To move it there, open Devices and choose Change… next to Your agents run on.",
+  "cloud.next.account-opensteer-exists": "To move it there, open Devices and press Switch.",
   "cloud.next.no-capacity": "Try again later.",
   "cloud.next.sales-not-open": "Try again later.",
   "cloud.next.checkout-expired": "Start again to get a fresh checkout.",

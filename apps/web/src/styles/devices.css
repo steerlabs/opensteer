@@ -5,7 +5,7 @@
 
 /* ---- Settings › Devices ---- */
 
-/* The main computer shares the device list. Change… stays outside the link. */
+/* The main computer shares the device list. */
 .devices-main__open {
   display: flex;
   flex: 1;
@@ -23,10 +23,6 @@
 a.devices-main__open:focus-visible {
   outline: 2px solid var(--ember);
   outline-offset: 2px;
-}
-
-.devices-main__change {
-  flex: none;
 }
 
 /* Moving or paused: where the main computer was, and above the composer. */
@@ -79,46 +75,6 @@ a.devices-main__open:focus-visible {
 .main-hold__stop {
   flex: none;
   align-self: center;
-}
-
-.main-change {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-12);
-}
-
-.main-change__lead {
-  margin: 0;
-  color: var(--text-soft);
-}
-
-.main-change__choices {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-8);
-}
-
-.main-change__happens {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-6);
-}
-
-.main-change__happens-title {
-  margin: 0;
-  color: var(--text);
-  font-size: var(--text-lg);
-  font-weight: var(--weight-strong);
-}
-
-.main-change__happens ul {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-  margin: 0;
-  padding-left: var(--space-16);
-  color: var(--text-soft);
-  font-size: var(--text-lg);
 }
 
 .devices-list,
@@ -221,9 +177,6 @@ a.devices-row:focus-visible {
   }
   .devices-main__open {
     flex-basis: 100%;
-  }
-  .devices-main__change {
-    margin-inline-start: calc(18px + var(--space-12));
   }
   .settings-layout :is(.devices-row--machine, .devices-main__open) {
     display: grid;
@@ -925,46 +878,4 @@ a.devices-row:focus-visible {
   display: flex;
   justify-content: flex-end;
   gap: var(--space-8);
-}
-
-/* Opensteer moving onto this Mac: the steps in order, the one under way marked. */
-.moving-here__steps {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-8);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  color: var(--muted);
-  font-size: var(--text-md);
-}
-
-.moving-here__step {
-  display: flex;
-  align-items: center;
-  gap: var(--space-10);
-}
-
-.moving-here__step::before {
-  width: 8px;
-  height: 8px;
-  flex: none;
-  border: 1px solid var(--rim-control);
-  border-radius: 50%;
-  content: "";
-}
-
-.moving-here__step--done::before {
-  border-color: var(--muted);
-  background: var(--muted);
-}
-
-.moving-here__step--now {
-  color: var(--text);
-  font-weight: var(--weight-medium);
-}
-
-.moving-here__step--now::before {
-  border-color: var(--ember);
-  background: var(--ember);
 }

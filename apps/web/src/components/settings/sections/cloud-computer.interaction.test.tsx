@@ -297,7 +297,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
       accountDeployments: [{ id: "dep_mac", source: "account" }],
     });
     expect(page.textContent).toContain(
-      "Opensteer already runs on another computer. To move it there, open Devices and choose Change… next to Your agents run on.",
+      "Opensteer already runs on another computer. To move it there, open Devices and press Switch.",
     );
     expect(
       [...document.querySelectorAll("button")].some(
@@ -306,7 +306,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
     ).toBe(false);
   });
 
-  it("sends a second computer to the one Opensteer runs on, and sells and moves it there", async () => {
+  it("sends a second computer to the one Opensteer runs on, sells it there and says where to switch", async () => {
     const offered = () =>
       [...document.querySelectorAll("button")].some(
         ({ textContent }) => textContent === "Continue to checkout",
@@ -319,7 +319,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
     expect(second.textContent).toContain(
       "Opensteer already runs on another computer. To get a Cloud Computer, open Opensteer on that computer and go to Account in Settings.",
     );
-    expect(second.textContent).not.toContain("choose Change…");
+    expect(second.textContent).not.toContain("press Switch");
     expect(offered()).toBe(false);
     act(() => root!.unmount());
     second.remove();
@@ -332,7 +332,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
     await act(async () => button(there, "Continue to checkout").click());
     vi.spyOn(account, "read").mockResolvedValue(await scene("waiting").read());
     await act(async () => window.dispatchEvent(new Event("focus")));
-    await vi.waitFor(() => expect(button(there, "Move Opensteer…").disabled).toBe(false));
+    await vi.waitFor(() => expect(there.textContent).toContain("until you switch, in Devices."));
   });
 
   it("opens checkout on the Opensteer website and watches for the computer it creates", async () => {

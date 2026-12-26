@@ -1,6 +1,6 @@
 import { mockMainComputerStatus } from "@opensteer/client/mock";
 import { describe, expect, it, vi } from "vitest";
-import { exportSection, mainComputerRows } from "./main-computer-model.js";
+import { exportSection, mainComputerRows, runAgentsHereSection } from "./main-computer-model.js";
 import type { NativeSettingsRow } from "./native-settings-page.types.js";
 
 const status = (scene: Parameters<typeof mockMainComputerStatus>[0]) =>
@@ -10,7 +10,7 @@ const rows = (scene?: Parameters<typeof mockMainComputerStatus>[0]) =>
   mainComputerRows({
     status: scene ? status(scene) : undefined,
     computer,
-    onChange: vi.fn(),
+    live: true,
     onSwitch: vi.fn(),
     onStop: vi.fn(),
   });
@@ -18,8 +18,8 @@ const words = (list: readonly NativeSettingsRow[]) =>
   list.map((row) => ("detail" in row && row.detail ? `${row.label} · ${row.detail}` : row.label));
 
 describe("the phone's main computer rows", () => {
-  it("shows the computer with Change…, which only an account-managed main computer has", () => {
-    expect(words(rows("ok"))).toEqual(["Studio Mac", "Change…"]);
+  it("shows the computer, and offers nothing while the Home can’t be reached", () => {
+    expect(words(rows("ok"))).toEqual(["Studio Mac"]);
     expect(words(rows())).toEqual(["Studio Mac"]);
     // The Home would have to answer it, so it waits until it can be reached.
     expect(
@@ -27,7 +27,7 @@ describe("the phone's main computer rows", () => {
         mainComputerRows({
           status: status("cloud-copying"),
           computer,
-          onChange: null,
+          live: false,
           onSwitch: vi.fn(),
           onStop: vi.fn(),
         }),
@@ -41,14 +41,8 @@ describe("the phone's main computer rows", () => {
       "Cloud Computer · Copying your files",
       "Switch",
       "Stop",
-      "Change…",
     ]);
-    expect(words(rows("cloud-ready"))).toEqual([
-      "Studio Mac",
-      "Cloud Computer",
-      "Switch",
-      "Change…",
-    ]);
+    expect(words(rows("cloud-ready"))).toEqual(["Studio Mac", "Cloud Computer", "Switch"]);
     expect(words(rows("cloud-stayed"))[1]).toBe(
       "Cloud Computer · Couldn’t switch. Studio Mac is out of space.",
     );
@@ -70,11 +64,11 @@ describe("the phone's main computer rows", () => {
     for (const row of mainComputerRows({
       status: status("cloud-copying"),
       computer,
-      onChange: vi.fn(),
+      live: true,
       onSwitch,
       onStop,
     }))
-      if (row.kind === "button" && row.key !== "main-change") row.onPress();
+      if (row.kind === "button") row.onPress();
     expect(onSwitch).toHaveBeenCalledExactlyOnceWith({
       kind: "cloud-computer",
       computerId: "cc_mock_ready",
@@ -89,12 +83,12 @@ describe("the phone's main computer rows", () => {
         mainComputerRows({
           status: { ...status("ok"), stayed },
           computer,
-          onChange: vi.fn(),
+          live: true,
           onSwitch: vi.fn(),
           onStop: vi.fn(),
         }),
       ),
-    ).toEqual(["Studio Mac", "Couldn’t switch. Try again.", "Change…"]);
+    ).toEqual(["Studio Mac", "Couldn’t switch. Try again."]);
   });
 
   it("offers Resume for the restore the person sees", () => {
@@ -103,7 +97,7 @@ describe("the phone's main computer rows", () => {
     const list = mainComputerRows({
       status: { ...status("paused"), restoreId },
       computer,
-      onChange: vi.fn(),
+      live: true,
       onSwitch: vi.fn(),
       onStop: vi.fn(),
       onResume,
@@ -118,6 +112,23 @@ describe("the phone's main computer rows", () => {
     expect(words(rows("paused"))).toEqual([
       "Opensteer is paused · It can’t reach your account right now, so it isn’t starting tasks or automations. It continues by itself when it can.",
     ]);
+  });
+});
+
+describe("Run your agents here, on a computer's own page", () => {
+  it("is one row to press, or the reason why not yet", () => {
+    const target = { kind: "device", deviceId: "dev_air" } as const;
+    const onSwitch = vi.fn();
+    const rows = (line: string | null) =>
+      runAgentsHereSection({ line, question: null, target }, onSwitch)!.rows;
+    const [ready] = rows(null);
+    expect(ready?.label).toBe("Run your agents here");
+    if (ready?.kind === "button") ready.onPress();
+    expect(onSwitch).toHaveBeenCalledExactlyOnceWith(target);
+    expect(rows("Wake it to switch")).toEqual([
+      expect.objectContaining({ kind: "text", detail: "Wake it to switch" }),
+    ]);
+    expect(runAgentsHereSection(null, onSwitch)).toBeNull();
   });
 });
 

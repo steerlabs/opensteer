@@ -78,7 +78,6 @@ vi.mock("../iphone-apps/context.js", () => ({
 vi.mock("../phone-setup/phone-membership.js", () => ({ phoneMembership: () => state.membership }));
 vi.mock("../phone-setup/move-phone-here.js", () => ({ movePhoneHere: async () => undefined }));
 vi.mock("../ui/sheet.js", () => ({ Sheet: () => null }));
-vi.mock("./change-main-computer.js", () => ({ ChangeMainComputer: () => null }));
 // The sheet draws nothing here, so neither does what it holds.
 vi.mock("./add-device-guide.js", () => ({
   AddDeviceGuide: () => null,

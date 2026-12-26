@@ -4,19 +4,20 @@ import {
   mainComputerSwitch,
   mainComputerWords,
   type MainComputerSwitchView,
+  type RunAgentsHereView,
 } from "@opensteer/client/computers";
 import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
 
 /**
- * The phone's Main computer rows on Devices: the computer, the one Opensteer can switch to or is
- * switching to with its Switch and Stop, and Change…; or, while Opensteer is paused, that.
+ * The phone's Main computer rows on Devices: the computer, and the one Opensteer can switch to or
+ * is switching to with its Switch and Stop; or, while Opensteer is paused, that.
  */
 export function mainComputerRows(input: {
   readonly status: MainComputerStatus | undefined;
   readonly computer: NativeSettingsRow;
-  /** Null while the Home can't be reached, which would have to answer it. */
-  readonly onChange: (() => void) | null;
+  /** False while the Home can't be reached, which would have to answer Switch and Stop. */
+  readonly live: boolean;
   readonly onSwitch: (target: NonNullable<MainComputerSwitchView["target"]>) => void;
   readonly onStop: (stops: NonNullable<MainComputerSwitchView["stops"]>) => void;
   readonly onResume?: (id: string) => void;
@@ -47,7 +48,7 @@ export function mainComputerRows(input: {
   // A Cloud Computer that waits says it on its own row.
   const stayed = view ? null : mainComputerStayedLine(input.status, input.computer.label);
   const { stops, target } = view ?? {};
-  const live = input.onChange !== null;
+  const { live } = input;
   return [
     input.computer,
     ...(stayed
@@ -84,19 +85,26 @@ export function mainComputerRows(input: {
           },
         ]
       : []),
-    // Only a main computer the Opensteer account manages can change: the Home says so by
-    // publishing its status.
-    ...(input.status?.state === "ok" && !input.status.change && input.onChange
-      ? [
-          {
-            key: "main-change",
-            kind: "button" as const,
-            label: mainComputerWords("change"),
-            onPress: input.onChange,
-          },
-        ]
-      : []),
   ];
+}
+
+/** On another computer's own page: the agents can run there. Null for the one they run on. */
+export function runAgentsHereSection(
+  view: RunAgentsHereView | null,
+  onSwitch: (target: RunAgentsHereView["target"]) => void,
+): NativeSettingsSection | null {
+  if (!view) return null;
+  const { line, target } = view;
+  const label = mainComputerWords("switch.here");
+  return {
+    key: "run-agents-here",
+    title: "",
+    rows: [
+      line
+        ? { key: "run-agents-here", kind: "text", label, detail: line }
+        : { key: "run-agents-here", kind: "button", label, onPress: () => onSwitch(target) },
+    ],
+  };
 }
 
 /** Export on the phone's Account: it needs a computer, so the phone says where to do it. */

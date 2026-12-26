@@ -218,7 +218,7 @@ function deviceRowStatus(
   // A Stop on the Device itself says more than its connection; its words are the Mac's.
   const stopped = deviceStoppedLabel(machine, now);
   if (stopped) return { status: stopped, tone: "waiting" };
-  // "Awake", or "On" for a server, as the footer and Change… say it.
+  // "Awake", or "On" for a server, as the footer says it.
   const status = computerStatus(machine, now);
   // A phone of only its screen is as its screen is; one with the app is as the phone is.
   if (isScreenOnly(machine)) {

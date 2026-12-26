@@ -156,7 +156,7 @@ export function DevicesSection() {
             <section className="settings-group">
               <ul className="card devices-list">
                 <li className="devices-list__item">
-                  <MainComputerCard row={mainRow} home={home} main={view.main} />
+                  <MainComputerCard row={mainRow} main={view.main} />
                 </li>
                 <MainComputerSwitchRow />
               </ul>
