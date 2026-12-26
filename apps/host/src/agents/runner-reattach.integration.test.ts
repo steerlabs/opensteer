@@ -1892,9 +1892,11 @@ await import(${JSON.stringify(fakeCodexAppServer)});`,
         ? ask("answer", () => enqueue(input))
         : enqueue(input),
     );
-    const commit = active.host.store.commitRunnerEvent.bind(active.host.store);
-    vi.spyOn(active.host.store, "commitRunnerEvent").mockImplementation((input) =>
-      input.event.runId === streamingRun ? ask("sibling", () => commit(input)) : commit(input),
+    const commit = active.host.store.commitRunnerEvents.bind(active.host.store);
+    vi.spyOn(active.host.store, "commitRunnerEvents").mockImplementation((inputs) =>
+      inputs.some(({ event }) => event.runId === streamingRun)
+        ? ask("sibling", () => commit(inputs))
+        : commit(inputs),
     );
     const locked = Promise.withResolvers<number>();
     const unlock = Promise.withResolvers<void>();
