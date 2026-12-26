@@ -1363,6 +1363,199 @@ describe("LocalRunnerService", () => {
     }
   });
 
+  describe("when Opensteer switches to another computer", () => {
+    /** A Mac that is a device of an Opensteer of the account, signed in and bound there. */
+    async function device() {
+      const directory = await temporaryDirectory();
+      const targets = mutableTargetAuthority();
+      const account = {
+        kind: "account",
+        issuer: "https://accounts.opensteer.test",
+        subject: ControlPlaneAccountIdSchema.parse(`acct_${crypto.randomUUID()}`),
+      } as const satisfies DeploymentConnectionSource;
+      const target = targets.add("https://switching.opensteer.test");
+      targets.source(target.deploymentId, account);
+      const fresh = (): FakeSession => ({
+        id: createId("authSession"),
+        deviceId: null,
+        expiresAt: "2099-01-01T00:00:00.000Z",
+        absoluteExpiresAt: "2099-01-01T00:00:00.000Z",
+      });
+      let session = fresh();
+      const running = fixture(await configuration(directory), targets, undefined, undefined, {
+        clearDeploymentSession: async () => {
+          cleared += 1;
+          session = fresh();
+        },
+        currentSession: async () => session,
+      });
+      let cleared = 0;
+      const start = running.service.start(startInput(target.deploymentId));
+      await eventually(() => running.children.length === 1);
+      const child = childAt(running.children, 0);
+      connect(child);
+      await start;
+      await running.service.bindDeviceSession(target.deploymentId);
+      expect(running.host.binds).toHaveLength(1);
+      const state = async () =>
+        (await running.service.status(target.deploymentId)).membership?.sessionState;
+      return {
+        child,
+        cleared: () => cleared,
+        /** The Runner that came back is connected, and what follows from that was decided. */
+        connected: () =>
+          eventually(
+            async () =>
+              (await running.service.status(target.deploymentId)).runner.state === "running",
+          ),
+        deploymentId: target.deploymentId,
+        running,
+        state,
+        lose: async (from: typeof child) => {
+          const ending = running.service.sessionLost(target.deploymentId);
+          await eventually(() => hasStopMessage(from));
+          from.emit("exit", 0);
+          await ending;
+        },
+        /** The account names the computer Opensteer runs on now, which has a key of its own. */
+        switched: () => {
+          const document = {
+            ...target.authority.document,
+            hostInstanceId: createId("hostInstance"),
+          };
+          targets.restore({
+            ...target,
+            source: account,
+            authority: signTestDiscoveryEnvelope(document, testHostAuthorityKeys()),
+            key: `${target.deploymentId}:2`,
+          });
+        },
+        close: async () => {
+          const stopped = running.service.shutdown();
+          running.children.forEach((one) => one.kill());
+          await stopped;
+          running.service.dispose();
+        },
+      };
+    }
+
+    it.each(["refuses this Mac's session first", "hears from this Mac's Runner first"])(
+      "signs in there by itself, where the new computer %s",
+      async (order) => {
+        const { child, close, lose, running, state, switched } = await device();
+        try {
+          if (order.startsWith("refuses")) await lose(child);
+          switched();
+          if (!order.startsWith("refuses")) {
+            await eventually(() => hasStopMessage(child));
+            child.emit("exit", 0);
+          }
+          await eventually(() => running.children.length === 2);
+          connect(childAt(running.children, 1));
+          await eventually(() => running.host.binds.length === 2);
+          expect(running.host.binds[1]!.sessionId).not.toBe(running.host.binds[0]!.sessionId);
+          await eventually(async () => (await state()) === "ready");
+        } finally {
+          await close();
+        }
+      },
+    );
+
+    it("loses nothing where another computer refuses it before the account names that one", async () => {
+      const { child, close, deploymentId, running, state, switched } = await device();
+      try {
+        // As it is for real: the answer comes from the new computer, and this Mac knows only the old.
+        await running.service.sessionLost(deploymentId, undefined, async () => true);
+        expect(hasStopMessage(child)).toBe(false);
+        expect(await state()).toBe("ready");
+        switched();
+        await eventually(() => hasStopMessage(child));
+        child.emit("exit", 0);
+        await eventually(() => running.children.length === 2);
+        connect(childAt(running.children, 1));
+        await eventually(() => running.host.binds.length === 2);
+        await eventually(async () => (await state()) === "ready");
+      } finally {
+        await close();
+      }
+    });
+
+    it("leaves a session alone that the same computer had ended, though nobody has asked yet", async () => {
+      const { child, close, connected, deploymentId, lose, running, state, switched } =
+        await device();
+      try {
+        await lose(child);
+        await eventually(() => running.children.length === 2);
+        const confirming = childAt(running.children, 1);
+        connect(confirming);
+        await connected();
+        switched();
+        await eventually(() => hasStopMessage(confirming));
+        confirming.emit("exit", 0);
+        await eventually(() => running.children.length === 3);
+        connect(childAt(running.children, 2));
+        await connected();
+        await running.service.sessionLost(deploymentId);
+        expect(await state()).toBe("sign-in-again");
+        expect(running.host.binds).toHaveLength(1);
+      } finally {
+        await close();
+      }
+    });
+
+    it("forgets the switch with the membership: a Mac removed there and added again keeps its session", async () => {
+      const { child, cleared, close, deploymentId, running, switched } = await device();
+      try {
+        switched();
+        await eventually(() => hasStopMessage(child));
+        child.emit("exit", 0);
+        await eventually(() => running.children.length === 2);
+        const refused = childAt(running.children, 1);
+        refused.emit("message", { type: "runner.worker.revoked" });
+        await eventually(() => hasStopMessage(refused));
+        refused.emit("exit", 0);
+        await eventually(
+          async () => (await running.service.status(deploymentId)).membership?.state === "removed",
+        );
+        await running.service.setUpDevice({ deploymentId, runnerName: "Prepared Mac" });
+        const again = running.service.start(startInput(deploymentId));
+        await eventually(() => running.children.length === 3);
+        const before = cleared();
+        connect(childAt(running.children, 2));
+        await again;
+        await running.service.bindDeviceSession(deploymentId);
+        expect(cleared()).toBe(before);
+      } finally {
+        await close();
+      }
+    });
+
+    it("asks as before where the same computer ended the session, also once it switches later", async () => {
+      const { child, close, connected, deploymentId, lose, running, state, switched } =
+        await device();
+      try {
+        await lose(child);
+        await eventually(() => running.children.length === 2);
+        const confirming = childAt(running.children, 1);
+        connect(confirming);
+        await connected();
+        expect(await state()).toBe("ready");
+        await running.service.sessionLost(deploymentId);
+        expect(await state()).toBe("sign-in-again");
+        switched();
+        await eventually(() => hasStopMessage(confirming));
+        confirming.emit("exit", 0);
+        await eventually(() => running.children.length === 3);
+        connect(childAt(running.children, 2));
+        await connected();
+        expect(await state()).toBe("sign-in-again");
+        expect(running.host.binds).toHaveLength(1);
+      } finally {
+        await close();
+      }
+    });
+  });
+
   it("does not turn a delayed restore reply into a sign-in prompt after shutdown", async () => {
     const directory = await temporaryDirectory();
     const targets = mutableTargetAuthority();

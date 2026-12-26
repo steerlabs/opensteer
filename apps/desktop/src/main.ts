@@ -1348,11 +1348,23 @@ async function runDesktop(
     supervisedDeploymentId: async () => (await personalFiles.load())?.deploymentId ?? null,
   });
   const sessionLost = async ({
+    connection,
     resolved: { access, deploymentId, origin },
   }: import("@opensteer/client/auth").SelectedAttachment) => {
     if (access !== "owner")
-      await deviceLifecycle?.sessionLost(deploymentId, () =>
-        hostNetwork.hasDeploymentCookies(deploymentId, origin),
+      await deviceLifecycle?.sessionLost(
+        deploymentId,
+        () => hostNetwork.hasDeploymentCookies(deploymentId, origin),
+        async () => {
+          if (
+            connection.source.kind !== "account" ||
+            (await deploymentProbe.reverifyHome(deploymentId)) !== "identity-mismatch"
+          )
+            return false;
+          // Only the account says which computer that is.
+          await accountDirectoryRefresh.refreshNow("host-moved").catch(() => undefined);
+          return true;
+        },
       );
   };
   const deviceSessionOptions = {

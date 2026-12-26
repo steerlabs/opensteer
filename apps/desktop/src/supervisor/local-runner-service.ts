@@ -376,6 +376,11 @@ export class LocalRunnerService {
    * reopened forever.
    */
   readonly #awaitingSession = new Set<DeploymentId>();
+  /**
+   * Whose Opensteer runs on another computer now, until that one has confirmed this Mac: under the
+   * intent it was seen with, so that a removal or a new setup forgets it.
+   */
+  readonly #switched = new Map<DeploymentId, number>();
   /** The person pressed Sign in there, and no session has been made since. */
   readonly #signingIn = new Set<DeploymentId>();
   /** Signing in again after a restore: the Host refusing the old session is expected meanwhile. */
@@ -1537,11 +1542,14 @@ export class LocalRunnerService {
   /**
    * That Opensteer refused this Mac for want of a session. `holdsSession` says whether this Mac has
    * one there. Where it has none, and none was ever bound or the person is signing in now, none was
-   * lost: the request only went out before the new one was made.
+   * lost: the request only went out before the new one was made. `runsElsewhere` asks whether
+   * another computer refused it: the address stays when Opensteer switches, and one that never gave
+   * a session ends none. This Mac then follows the account there (`#switched`).
    */
   sessionLost(
     deploymentIdInput: string,
     holdsSession: () => Promise<boolean> = () => Promise.resolve(true),
+    runsElsewhere: () => Promise<boolean> = () => Promise.resolve(false),
   ): Promise<void> {
     const deploymentId = DeploymentIdSchema.parse(deploymentIdInput);
     // Main hears one loss from every HostSession and from both the ended and
@@ -1549,7 +1557,7 @@ export class LocalRunnerService {
     // first half-applied and start a confirmation of its own.
     const pending = this.#sessionLosses.get(deploymentId);
     if (pending) return pending;
-    const loss = this.#sessionLostNow(deploymentId, holdsSession).finally(() => {
+    const loss = this.#sessionLostNow(deploymentId, holdsSession, runsElsewhere).finally(() => {
       if (this.#sessionLosses.get(deploymentId) === loss) this.#sessionLosses.delete(deploymentId);
     });
     this.#sessionLosses.set(deploymentId, loss);
@@ -1559,6 +1567,7 @@ export class LocalRunnerService {
   async #sessionLostNow(
     deploymentId: DeploymentId,
     holdsSession: () => Promise<boolean>,
+    runsElsewhere: () => Promise<boolean>,
   ): Promise<void> {
     // The Host already said it keeps this device and wants a new sign-in, which is under way.
     if (this.#signingInAgain.has(deploymentId)) return;
@@ -1567,6 +1576,7 @@ export class LocalRunnerService {
     // Already fenced and waiting for sign-in: there is nothing to confirm.
     if (row.needsSignIn) return;
     if ((!row.boundSession || this.#signingIn.has(deploymentId)) && !(await holdsSession())) return;
+    if (await runsElsewhere()) return;
     this.#clearBindState(deploymentId);
     if (this.#awaitingSession.has(deploymentId)) {
       await this.#requireSignIn(deploymentId, row.generation);
@@ -1623,8 +1633,9 @@ export class LocalRunnerService {
   }
 
   /**
-   * The Host keeps this device but wants its owner signed in on it again (Opensteer was restored
-   * from a backup, which can't know what was removed after it). That answer is the Host's own word
+   * The Host keeps this device but wants its owner signed in on it again: Opensteer was restored
+   * from a backup, which can't know what was removed after it, or it switched to another computer,
+   * which can't read the session the one before gave. That answer is the Host's own word
    * that this device was not removed, so a confirmation under way is settled by it. With the
    * account still signed in here, a new session at that Opensteer is bound with this device's key
    * and the Runner carries on; the person sees nothing. Without one, this Mac asks them to sign in
@@ -2032,6 +2043,13 @@ export class LocalRunnerService {
           const row = current.runners[deploymentId];
           if (row?.state !== "active" || !this.#intentIsCurrent(slot, intentGeneration))
             return current;
+          if (
+            row.hostAuthority &&
+            !isSameHost(row.hostAuthority, target.authority) &&
+            // The computer before had ended the session itself: that stands.
+            !this.#awaitingSession.has(deploymentId)
+          )
+            this.#switched.set(deploymentId, intentGeneration);
           return {
             ...current,
             runners: {
@@ -2467,14 +2485,19 @@ export class LocalRunnerService {
                       },
                     };
                   });
+                  const switched = this.#switched.get(target.deploymentId) === intentGeneration;
+                  this.#switched.delete(target.deploymentId);
                   if (
                     !(await readMemberships(this.#preferencePath)).runners[target.deploymentId]
                       ?.needsSignIn
                   ) {
-                    // Reopened on the membership alone: until a session works
-                    // again, the next session loss asks for sign-in.
-                    if (confirmedNow) this.#awaitingSession.add(target.deploymentId);
-                    await this.#allowDeployment(target.deploymentId);
+                    if (switched) void this.#signInAgain(target.deploymentId);
+                    else {
+                      // Reopened on the membership alone: until a session works
+                      // again, the next session loss asks for sign-in.
+                      if (confirmedNow) this.#awaitingSession.add(target.deploymentId);
+                      await this.#allowDeployment(target.deploymentId);
+                    }
                   }
                   if (!this.#intentIsCurrent(slot, intentGeneration)) {
                     cancel();
@@ -2500,7 +2523,9 @@ export class LocalRunnerService {
                   const status = await this.status(target.deploymentId);
                   if (messageGeneration !== statusGeneration || slot.child !== child) return;
                   if (settleStartup()) resolvePromise(status);
+                  // After a switch it comes back with everything once the session is there.
                   if (
+                    !switched &&
                     membership?.confirmingSession &&
                     status.membership?.sessionState === "ready" &&
                     (this.#browser || this.#computerUse)
