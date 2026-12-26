@@ -239,7 +239,7 @@ export class PluginOAuthService {
     if (!account)
       return {
         clients: [],
-        clientsUnavailable: true,
+        ...(linked ? { clientsUnavailable: true as const } : {}),
         metadataUrl: new URL("/v1/plugin-oauth/client-metadata.json", this.options.origin).href,
         metadataRedirectUri: this.#callback(),
       };

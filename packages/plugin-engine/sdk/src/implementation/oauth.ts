@@ -688,7 +688,7 @@ export const makeOAuth = (
     broker?: BrokeredOAuthAttempt,
   ) => {
     const client = firstPartyClients().get(id);
-    if (client === undefined) return "scope_exceeded" as const;
+    if (client === undefined) return "client_unavailable" as const;
     const allowed = allowedScopes(client);
     const granted = grantedScopes(client, scope) ?? [];
     if (granted.some((value) => !allowed.includes(value))) return "scope_exceeded" as const;
@@ -2554,6 +2554,7 @@ export const makeOAuth = (
       const refusal = isFirstPartyAttempt(attempt)
         ? grantRefusal(attempt.firstParty, tokens.scope, attempt.broker)
         : undefined;
+      if (refusal === "client_unavailable") return yield* failed(refusal);
       if (isFirstPartyAttempt(attempt) && refusal !== undefined) {
         yield* revokeRefused(
           attempt.firstParty,
@@ -2908,6 +2909,16 @@ export const makeOAuth = (
           > = renewal.request;
           const result = yield* request.pipe(
             Effect.annotateSpans("oauth.provider.id", account.provider),
+            Effect.flatMap((tokens) => {
+              const reason = isFirstPartyGrant(grant)
+                ? grantRefusal(grant.firstParty, tokens.scope, grant.broker)
+                : undefined;
+              // Missing configuration cannot establish that the provider exceeded its scopes.
+              // Release the claim without erasing or using credentials, as for a changed link.
+              return reason === "client_unavailable"
+                ? Effect.fail(new OAuthBrokerFailed({ reason: "binding_changed" }))
+                : Effect.succeed({ tokens, reason });
+            }),
             Effect.mapError((failure) => {
               // A different or unavailable Account link says nothing about the provider grant.
               // Keep the grant but do not use even an unexpired token across a changed binding.
@@ -2923,10 +2934,7 @@ export const makeOAuth = (
                 refusedGrant: undefined,
               };
             }),
-            Effect.flatMap((tokens) => {
-              const reason = isFirstPartyGrant(grant)
-                ? grantRefusal(grant.firstParty, tokens.scope, grant.broker)
-                : undefined;
+            Effect.flatMap(({ tokens, reason }) => {
               if (reason === undefined) return Effect.succeed(tokens);
               return Effect.fail({
                 outcome: "reconnect" as const,
