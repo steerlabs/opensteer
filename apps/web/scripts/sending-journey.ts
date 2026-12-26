@@ -205,7 +205,7 @@ try {
       return {};
     });
 
-    await check(`${label}: offline, a new task opens and waits with its pick`, async () => {
+    await check(`${label}: offline, a new task waits on Home with its pick`, async () => {
       await page.goto(web.origin);
       await field(page).waitFor();
       await page.evaluate(() =>
@@ -213,16 +213,12 @@ try {
       );
       await field(page).fill("Water the plants on Friday");
       await page.getByRole("button", { name: "Start task", exact: true }).click();
-      await page.waitForURL(/\/tasks\//);
-      await page.getByRole("log").getByText("Water the plants on Friday").waitFor();
-      await shoot("start-waiting-offline");
-      // New task still shows it, until the Home has it.
-      await page.goBack();
       await page.locator(".tasks-home__starts").getByText("Water the plants on Friday").waitFor();
-      await shoot("start-waiting-on-new-task");
+      await shoot("start-waiting-offline");
       await page.evaluate(() =>
         (Reflect.get(window, "opensteerMock") as MockHostClient).connection.start(),
       );
+      await page.waitForURL(/\/tasks\//).catch(() => undefined);
       await page.locator(".tasks-home__starts").waitFor({ state: "detached" });
       return {};
     });

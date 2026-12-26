@@ -4,7 +4,6 @@ import { normalizeThreadFolder, type TaskGroupView } from "@opensteer/core";
 import {
   assertMessageLogin,
   blockedChoiceReason,
-  draftSendKey,
   enqueueDraft,
   localRow,
   managerStart,
@@ -356,13 +355,13 @@ function NewTaskComposer({
     };
   }, [draftKey, suggestion]);
 
-  // A Home without `task-id-v1` names the task itself: it opens once the Home has made it and the
-  // words have left the draft, unless the person is writing another by then.
-  const [sentKey, setSentKey] = useState<string | null>(null);
-  const startedId = sentKey === null || leaving ? undefined : starts.started.get(sentKey)?.threadId;
   // A manager is set up once: Back goes past where it was, not to another.
   const openTask = (threadId: string) =>
     nav.openConversation(nav.threadPath(threadId), manager ? { replace: true } : undefined);
+  // A task that had to wait, or whose id its Home picks (one without `task-id-v1`), opens once the
+  // Home has made it, unless the person is writing another.
+  const [sentKey, setSentKey] = useState<string | null>(null);
+  const startedId = sentKey === null ? undefined : starts.started.get(sentKey)?.threadId;
   const openStarted = useEffectEvent((threadId: string) => {
     setSentKey(null);
     const written = draftKey ? composerDrafts.read(draftKey) : null;
@@ -372,7 +371,7 @@ function NewTaskComposer({
     if (startedId !== undefined) openStarted(startedId);
   }, [startedId]);
 
-  // Someone who went elsewhere while it was saved stays there.
+  // Someone who went elsewhere while it was being saved stays there.
   const here = useRef(true);
   useEffect(() => {
     here.current = true;
@@ -397,9 +396,7 @@ function NewTaskComposer({
     if (!outbox || !draftKey || !draftRevision || !submittingScope) throw storageUnavailable();
     const assertLogin = () =>
       assertMessageLogin(submittingScope, hostClient.connection.getSnapshot().scope);
-    const key = draftSendKey(submittingScope, draftKey, draftRevision);
-    setSentKey(key);
-    await enqueueDraft(
+    const key = await enqueueDraft(
       outbox,
       submittingScope,
       startTaskCommand(
@@ -422,31 +419,32 @@ function NewTaskComposer({
         },
       },
     );
-    // Saved here, the task opens at once: its view draws it until the Home has made it.
-    const threadId = outbox.getSnapshot().messages.find(({ localId }) => localId === key)
-      ?.command.threadId;
+    // On its way, its task opens at once: the view draws it until the Home has made it.
+    const start = outbox.getSnapshot().messages.find(({ localId }) => localId === key);
+    const threadId =
+      start && startUnderWay(start, hostClient.connection.getSnapshot().phase)
+        ? start.command.threadId
+        : undefined;
     if (threadId && here.current) openTask(threadId);
     rememberFreePick(hostClient, startingSelection);
     const cleared = await composerDrafts.consume(draftKey, draftRevision, assertLogin, sentPick);
     if (cleared) {
+      if (!threadId) setSentKey(key);
       releaseWorkspace();
       void outbox.forgetHandoff(submittingScope, key).catch(() => {});
     }
     return cleared;
   };
-  // One just sent is drawn in the task it opens; here stand those that wait or were refused.
+  // One on its way is drawn in the task it opened. The page that sets a manager up shows its own.
+  const elsewhere = !manager || leaving;
   const startEntries = useMemo(
     () =>
       userId
         ? starts.rows
-            .filter(
-              (row) =>
-                !row.command.threadId ||
-                (row.localId !== sentKey && (manager || !startUnderWay(row, phase))),
-            )
+            .filter((row) => !(elsewhere && row.command.threadId && startUnderWay(row, phase)))
             .map((row) => localRow(row, userId))
         : [],
-    [manager, phase, sentKey, starts.rows, userId],
+    [elsewhere, phase, starts.rows, userId],
   );
   return (
     <>

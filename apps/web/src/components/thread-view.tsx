@@ -18,12 +18,14 @@ import {
 } from "@opensteer/client/react";
 import { ContinueOnMainNotice } from "./continue-on-main-notice.js";
 import { MainComputerHeldNotice } from "./devices/main-computer-card.js";
-import { useOutboxTranscript, useStartingThread } from "@opensteer/client/react";
+import { useClientConnection, useOutboxTranscript, useTaskStart } from "@opensteer/client/react";
 import {
   chatRecipient,
   hostMessageOutbox,
   managerWords,
   splitLocalMessages,
+  startHeldBack,
+  startingThread,
 } from "@opensteer/client/host";
 import { useThreadStartHold, useThreadVisits, useWakeForPerson } from "@opensteer/client/react";
 import type { PasswordsSetupOffer } from "@opensteer/client/host";
@@ -118,6 +120,7 @@ import type { ComposerQuote } from "./composer.js";
 import {
   composerDraftKeyFor,
   composerDrafts,
+  homeDraftId,
   managerDraftId,
   useDraftPick,
 } from "./composer-drafts.js";
@@ -184,25 +187,17 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
     startingEnvironmentIds,
   } = useShell();
   const { nav } = useWorkspace();
+  const { environments, harnesses, machines } = snapshot;
   const navigate = useNavigate();
   const transcript = useThreadTranscript(hostClient, threadId);
   const row = useThreadRow(hostClient, threadId);
-  // A task sent from here is open before the Home has made it.
-  const outbox = hostMessageOutbox(hostClient);
-  const starting = useStartingThread(outbox, threadId, row, snapshot);
-  const thread = row ?? starting.thread;
-  // Its start taken back, it is New task again, set to where it was to start.
-  const backToNewTask = useEffectEvent(() => {
-    if (thread?.chat) return nav.openConversation("/", { draftId: managerDraftId, replace: true });
-    const place = new URLSearchParams({
-      ...(thread?.folder ? { folder: thread.folder } : {}),
-      ...(thread?.groupId ? { group: thread.groupId } : {}),
-    });
-    nav.openConversation(`/?${place}`, { replace: true });
-  });
-  useEffect(() => {
-    if (starting.takenBack) backToNewTask();
-  }, [starting.takenBack]);
+  // A task sent from here is open before the Home has made it, drawn from what this device holds.
+  const start = useTaskStart(hostMessageOutbox(hostClient), row ? null : threadId);
+  const { phase } = useClientConnection(hostClient.connection);
+  const thread = useMemo(
+    () => row ?? (start && startingThread(start, { environments, harnesses })),
+    [environments, harnesses, row, start],
+  );
   const selectLookup = useCallback(
     (snapshot: HostSnapshot) => (threadId === null ? undefined : snapshot.threadLookups[threadId]),
     [threadId],
@@ -240,7 +235,6 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
         ? { resource: "this task", onRetry: () => hostClient.activateThread(threadId) }
         : null,
   });
-  const { environments, harnesses, machines } = snapshot;
   const environmentId = thread?.environmentId ?? null;
   const environmentStatus =
     environments.find((item) => item.id === environmentId)?.status ?? "disconnected";
@@ -299,6 +293,7 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
   const gateView = thread ? null : (
     <div className="thread">{missing ? <Unavailable onBack={back} /> : gate}</div>
   );
+  if (thread && start && startHeldBack(start, phase)) return <BackToNewTask task={thread} />;
   return (
     <Gated gate={gateView}>
       {thread ? (
@@ -331,6 +326,37 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
     </Gated>
   );
 }
+
+/**
+ * A start that was refused, or can't go out, stands on New task, where it is edited or deleted.
+ * What was written in its task meanwhile goes along.
+ */
+function BackToNewTask({ task }: { readonly task: ThreadSummary }) {
+  const { snapshot } = useShell();
+  const { nav } = useWorkspace();
+  const go = useEffectEvent(async () => {
+    const draftId = task.chat ? managerDraftId : homeDraftId;
+    const [from, to] = (
+      [
+        { kind: "thread", threadId: task.id },
+        { kind: "task", draftId },
+      ] as const
+    ).map((place) => composerDraftKeyFor(snapshot.deploymentId, snapshot.user?.id ?? null, place));
+    // First, so the composer there opens with all of it.
+    if (from && to) await composerDrafts.move(from, to, joinWords).catch(() => undefined);
+    const place = new URLSearchParams({
+      ...(task.chat ? { draft: draftId } : {}),
+      ...(!task.chat && task.folder ? { folder: task.folder } : {}),
+      ...(task.groupId ? { group: task.groupId } : {}),
+    });
+    nav.openConversation(`/?${place}`, { replace: true });
+  });
+  useEffect(() => void go(), []);
+  return null;
+}
+
+const joinWords = (held: string, written: string) =>
+  [held, written].filter((words) => words.trim()).join("\n\n");
 
 const noRuns: readonly import("@opensteer/client/host").RunQueueEntry[] = [];
 

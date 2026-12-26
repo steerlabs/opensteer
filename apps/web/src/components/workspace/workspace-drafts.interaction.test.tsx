@@ -424,7 +424,7 @@ describe("the draft's places", () => {
           () => expect(sendEnabled(), "The explicit place read never released Send").toBe(true),
           { timeout: 1000 },
         );
-        // Refused, the task says so, and Edit hands the draft back with both places.
+        // Refused, the task stands on Home, and Edit hands the draft back with both places.
         const refused = vi
           .spyOn(client, "dispatch")
           .mockRejectedValueOnce(
@@ -443,7 +443,7 @@ describe("the draft's places", () => {
           await expect(refused.mock.results[0]!.value).rejects.toMatchObject({ code: "forbidden" });
         });
         const edit = await until("The refused task never offered Edit", () =>
-          element("button", element(".delivery [role=status]")),
+          element("button", element(".tasks-home__starts [role=status]")),
         );
         await click(edit);
         await until("Edit never brought both places back", () =>

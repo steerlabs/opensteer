@@ -11,6 +11,7 @@ import {
   deferred,
   element,
   firstTaskId,
+  forgetMessageRecords,
   goTo,
   history,
   mount,
@@ -221,68 +222,74 @@ describe("what a person has written and not sent", () => {
     await until("The task never opened", () => expect(place().path).toMatch(/^\/tasks\//u));
   });
 
-  it("keeps a refused new task open with its reason, and Edit brings all of it back", async () => {
+  it("brings what was written in a new task back with it when it is refused", async () => {
     await mounted("/?folder=/Users/person/Clients/acme");
-    const create = watchStarts(async () => {
-      throw new HostClientRequestError({
-        code: "forbidden",
-        message: "This folder is on another computer.",
-        status: 403,
-      });
-    });
-    await write(field(), "Start over there");
-    await click(element(".composer__send"));
-
-    const refused = () =>
-      until("The refused task never said so", () => {
-        const log = element('[role="log"]');
-        expect(log.textContent).toContain("Start over there");
-        expect(log.textContent).toContain("You don't have access.");
-        return log;
-      });
-    await refused();
-    // The composer is free for the next one, and nothing asks twice.
-    expect(place().path).toMatch(/^\/tasks\//u);
-    expect(composerText(field())).toBe("");
-    expect(create).toHaveBeenCalledOnce();
-    // A reload finds it at the same address.
-    await remount(place().path, true);
-    const held = await refused();
-
-    // What was written in it meanwhile comes along.
-    const task = place().path;
-    await write(field(), "And tell Ada");
-    await click([...held.querySelectorAll("button")].find((b) => b.textContent === "Edit")!);
-    await until("Edit never brought the words back", () => {
-      expect(place().path).toBe("/");
-      expect(composerText(field())).toBe("Start over there\n\nAnd tell Ada");
-      expect(savedDrafts().join()).not.toContain(task.slice("/tasks/".length));
-      // The row goes once the draft that took its words is saved.
-      expect(document.querySelector(".tasks-home__starts")).toBeNull();
-    });
-    expect(place().search).toContain(encodeURIComponent("/Users/person/Clients/acme"));
-  });
-
-  it("goes back to New task when its start is taken back in another window", async () => {
-    await mounted("/");
-    const create = watchStarts(async () => {
+    const refused = deferred<void>();
+    watchStarts(async () => {
+      await refused.promise;
       throw new HostClientRequestError({ code: "forbidden", message: "No.", status: 403 });
     });
     await write(field(), "Do the thing");
     await click(element(".composer__send"));
-    await until("The refusal was never said", () =>
-      expect(element('[role="log"]').textContent).toMatch(/Do the thing.*access/u),
-    );
-    await write(field(), "And tell Ada");
-    await saved("And tell Ada");
-    const outbox = hostMessageOutbox(client)!;
-    await act(async () => outbox.discard(outbox.getSnapshot().messages[0]!.localId));
-    await until("The task never went", () => {
-      expect(place().path).toBe("/");
-      expect(composerText(field())).toBe("And tell Ada");
+    const { path } = await until("The task never opened", () => {
+      expect(place().path).toMatch(/^\/tasks\//u);
+      return place();
     });
+    await write(field(), "And tell Ada");
+    // One file is there by then, the other is still on its way.
+    await attach("notes.txt");
+    await until("The file was never uploaded", () =>
+      expect(document.querySelector(".composer__send")?.hasAttribute("disabled")).toBe(false),
+    );
+    vi.spyOn(client, "uploadAttachment").mockReturnValue(new Promise(() => undefined));
+    await attach("budget.csv");
+    await until("The files were never saved with the words", () =>
+      expect(
+        savedDrafts().flatMap((key) => composerDrafts.read(key)?.files.map(({ name }) => name)),
+      ).toEqual(["notes.txt", "budget.csv"]),
+    );
+    await act(async () => refused.resolve());
+    const held = await until("The refused task never stood on Home", () => {
+      expect(place().path).toBe("/");
+      const starts = element(".tasks-home__starts");
+      expect(starts.textContent).toMatch(/Do the thing.*access/u);
+      return starts;
+    });
+    expect(place().search).toContain(encodeURIComponent("/Users/person/Clients/acme"));
+    await until("The words never came along", () => {
+      expect(composerText(field())).toBe("And tell Ada");
+      expect(savedDrafts().join()).not.toContain(path.slice("/tasks/".length));
+    });
+    const files = savedDrafts().flatMap((key) => composerDrafts.read(key)?.files ?? []);
+    expect(files.map(({ name, part }) => [name, part !== null])).toEqual([
+      ["notes.txt", true],
+      ["budget.csv", false],
+    ]);
+    expect(document.body.textContent).toContain("notes.txt");
+    expect(document.body.textContent).toContain("budget.csv");
+    expect(document.body.textContent).toContain("This file has to be added again.");
+    await click([...held.querySelectorAll("button")].find((b) => b.textContent === "Edit")!);
+    await until("Edit never brought the first words back", () =>
+      expect(composerText(field())).toBe("Do the thing\n\nAnd tell Ada"),
+    );
+  });
+
+  it("asks the Home for a task whose start this window lost sight of, and never replies to none", async () => {
+    await mounted("/");
+    const create = watchStarts(() => new Promise<never>(() => undefined));
+    await write(field(), "Do the thing");
+    await click(element(".composer__send"));
+    await until("The task never opened", () => expect(place().path).toMatch(/^\/tasks\//u));
+    const { path } = place();
+    // Another window settled it while this one was asleep: made or not, only the Home knows now.
+    const outbox = hostMessageOutbox(client)!;
+    const { localId } = outbox.getSnapshot().messages[0]!;
+    forgetMessageRecords();
+    await act(async () => void (await outbox.retry(localId)));
+    expect(outbox.getSnapshot().messages).toEqual([]);
+    expect(document.querySelector("[data-composer-input]")).toBeNull();
+    expect(place().path).toBe(path);
     expect(create).toHaveBeenCalledOnce();
-    expect(document.body.textContent).not.toContain("Do the thing");
   });
 
   it("stays where the person went while a new task was still being saved", async () => {
@@ -317,7 +324,7 @@ describe("what a person has written and not sent", () => {
     await write(field(), "Start this one");
     await click(element(".composer__send"));
     const edit = await until("It was never refused", () =>
-      element("button", element('[role="log"] .delivery [role=status]')),
+      element("button", element(".tasks-home__starts [role=status]")),
     );
     const snapshot = client.getSnapshot.bind(client);
     vi.spyOn(client, "getSnapshot").mockImplementation(() =>
@@ -334,6 +341,37 @@ describe("what a person has written and not sent", () => {
       command.type === "thread.start" ? [Boolean(command.threadId)] : [],
     );
     expect(sent).toEqual([true, false]);
+  });
+
+  it("keeps a refused new task on Home with its reason, and Edit brings all of it back", async () => {
+    await mounted("/?folder=/Users/person/Clients/acme");
+    const create = watchStarts(async () => {
+      throw new HostClientRequestError({
+        code: "forbidden",
+        message: "This folder is on another computer.",
+        status: 403,
+      });
+    });
+    await write(field(), "Start over there");
+    await click(element(".composer__send"));
+
+    const held = await until("The refused task never stood on Home", () => {
+      const starts = element(".tasks-home__starts");
+      expect(starts.textContent).toContain("Start over there");
+      expect(starts.textContent).toContain("You don't have access.");
+      return starts;
+    });
+    // The composer is free for the next one, and nothing asks twice.
+    expect(composerText(field())).toBe("");
+    expect(create).toHaveBeenCalledOnce();
+
+    await click([...held.querySelectorAll("button")].find((b) => b.textContent === "Edit")!);
+    await until("Edit never brought the words back", () => {
+      expect(composerText(field())).toBe("Start over there");
+      // The row goes once the draft that took its words is saved.
+      expect(document.querySelector(".tasks-home__starts")).toBeNull();
+    });
+    expect(place().search).toContain(encodeURIComponent("/Users/person/Clients/acme"));
   });
 
   it("removes the draft once it starts a task", async () => {

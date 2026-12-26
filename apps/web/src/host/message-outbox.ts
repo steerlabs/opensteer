@@ -65,33 +65,8 @@ export function initializeBrowserMessageOutbox(
               )
             : "occupied",
         ),
-      leaveTask: async (scope, start) => {
-        const { threadId } = start.command;
-        // Unconfirmed, it can have arrived after all: then the task is there, and so are its words.
-        if (!threadId || heldThread(client.getSnapshot(), threadId)) return;
-        await composerDrafts.move(
-          composerDraftKey(draftOwner(scope), { kind: "thread", threadId }),
-          writtenAt(scope, start.command),
-          (held, written) => [held, written].filter((words) => words.trim()).join("\n\n"),
-        );
-      },
     },
   });
-}
-
-const draftOwner = ({ deploymentId, viewerId }: ClientScope) => ({
-  deploymentId,
-  userId: viewerId,
-});
-
-/** The draft a message was written in. */
-function writtenAt(scope: ClientScope, command: StoredMessage["command"]): string {
-  return composerDraftKey(
-    draftOwner(scope),
-    command.type === "thread.start"
-      ? { kind: "task", draftId: command.chat ? managerDraftId : homeDraftId }
-      : { kind: "thread", threadId: command.threadId },
-  );
 }
 
 function browserLegacyMessages(scope: ClientScope) {
@@ -141,7 +116,12 @@ export function restoreComposerDraft(
   const { command } = entry;
   const start = command.type === "thread.start";
   const quotedMessageId = start ? undefined : command.quotedMessageId;
-  const key = writtenAt(scope, command);
+  const key = composerDraftKey(
+    { deploymentId: scope.deploymentId, userId: scope.viewerId },
+    start
+      ? { kind: "task", draftId: command.chat ? managerDraftId : homeDraftId }
+      : { kind: "thread", threadId: command.threadId },
+  );
   const held = drafts.read(key);
   if (held?.recoveredSendKeys?.includes(entry.localId)) return "restored";
   const sameReply =
