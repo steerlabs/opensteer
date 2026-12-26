@@ -1598,6 +1598,9 @@ it(
             epoch: 1,
             leaseSeconds: 3600,
             leaseGeneration: 1,
+            ...(!begun
+              ? { waitingCloudComputer: { computerId: "cc_1", name: "Cloud Computer" } }
+              : {}),
             transfer: begun
               ? {
                   transferId,
@@ -1643,6 +1646,11 @@ it(
           userId: owner.id,
           path: agentHome,
         });
+        const prepare = {
+          type: "mainComputer.change.prepare",
+          idempotencyKey: "prepare-cloud",
+          computerId: "cc_1",
+        };
         const move = {
           type: "mainComputer.change.start",
           idempotencyKey: "move-to-cloud",
@@ -1664,7 +1672,7 @@ it(
         expect(created.statusCode).toBe(200);
         expect(created.json().data.type).toBe("connection.token.create");
         const { cookie, origin, ...version } = ownerHeaders;
-        for (const payload of [undefined, move, token]) {
+        for (const payload of [undefined, prepare, move, token]) {
           for (const headers of [
             { ...version, origin },
             { ...version, origin, authorization: `Bearer ${created.json().data.token}` },
@@ -1711,6 +1719,25 @@ it(
         // sealed archive here, with the same key, and serves it to the one that takes the Home:
         // only with the download token it told the Account.
         await runtime.app.listen({ host: "127.0.0.1", port });
+        // A waiting computer and even a full owner export are not consent to upload anything.
+        expect(begun).toBeNull();
+        expect((await readMainComputer(runtime.store.database))?.waitingCloudComputerId).toBe(
+          "cc_1",
+        );
+        const preparing = await runtime.app.inject({
+          method: "POST",
+          url: "/v1/rpc/commands.dispatch",
+          headers: ownerHeaders,
+          payload: prepare,
+        });
+        expect(preparing.statusCode, preparing.body).toBe(200);
+        expect(preparing.json().data.mainComputer).toMatchObject({
+          state: "ok",
+          change: null,
+          waitingCloudComputer: { computerId: "cc_1", copied: 0 },
+        });
+        await vi.waitFor(() => expect(offered).not.toBeNull(), { timeout: 10_000 });
+        expect((await readMainComputer(runtime.store.database))?.sealedAt).toBeNull();
         const started = await runtime.app.inject({
           method: "POST",
           url: "/v1/rpc/commands.dispatch",

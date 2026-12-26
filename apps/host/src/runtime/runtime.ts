@@ -402,7 +402,7 @@ import {
   requireReadyMoveDevice,
 } from "../main-computer/main-computer-change.js";
 import { MoveCopies, localCopy } from "../main-computer/move-copies.js";
-import { onNetworkToSpare } from "../main-computer/spare-network.js";
+import { copyPauseMonitor } from "../main-computer/spare-network.js";
 import { agentHomeCopy } from "../transfer/agent-home-copy.js";
 import {
   removeTransferArchive,
@@ -5758,8 +5758,9 @@ export async function createHostRuntime(
       runnerRegistry
         ?.identityForRunner(id as RunnerId)
         ?.capabilities.includes(agentHomeCopyCapability) === true;
+    const copyPause = copyPauseMonitor();
     const moveCopies = new MoveCopies({
-      spareNetwork: onNetworkToSpare,
+      spareNetwork: async () => (await copyPause()) !== null,
       open: async (offer, name) =>
         name === "agent-home" && agentHomeApart
           ? agentHomeCopy({
@@ -6257,6 +6258,7 @@ export async function createHostRuntime(
             },
           },
           copies: moveCopies,
+          copyPause,
           deploymentId: deployment.id,
           hostInstanceId: deployment.activeHostInstanceId,
           resolveTarget: async (target) => {

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { interfaceToSpare } from "./spare-network.js";
+import { interfaceToSpare, macCopyPause } from "./spare-network.js";
 
 /** As `ifconfig -v` describes a Mac's Wi-Fi, with what it adds to its flags. */
 const wifi = (
@@ -20,4 +20,16 @@ it("spares a phone's hotspot and Low Data Mode, by the flags of the interface al
   expect(interfaceToSpare(wifi("", "ULTRA_CONSTRAINED"))).toBe(true);
   expect(interfaceToSpare(wifi("INEXPENSIVE,"))).toBe(false);
   expect(interfaceToSpare("")).toBe(false);
+});
+
+it("checks power and the current route before a background copy", async () => {
+  const read = (power: string, flags: string) => async (program: string) => {
+    if (program.endsWith("pmset")) return `Now drawing from '${power} Power'\n`;
+    if (program.endsWith("route")) return "  interface: en0\n";
+    return wifi(flags);
+  };
+  expect(await macCopyPause(read("Battery", ""))).toBe("battery");
+  expect(await macCopyPause(read("AC", "EXPENSIVE,"))).toBe("network");
+  expect(await macCopyPause(read("AC", ""))).toBeNull();
+  expect(await macCopyPause(async () => "")).toBe("network");
 });

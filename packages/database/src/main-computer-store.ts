@@ -65,6 +65,8 @@ export function mainComputerStatus(
     fraction?: number;
     target?: { kind?: string; name?: string; computerId?: string };
     ahead?: "beginning" | "copying" | "copied";
+    waitingFor?: "battery" | "network" | null;
+    dismissed?: true;
   } | null;
   // Files that go ahead are no move: every app offers the Cloud Computer they go to, as before.
   const ahead = recorded?.ahead ? recorded : null;
@@ -112,9 +114,12 @@ export function mainComputerStatus(
       ? {
           waitingCloudComputer: {
             computerId: waiting,
-            notNow: row.declinedCloudComputerIds.includes(waiting),
+            notNow: ahead ? !!ahead.dismissed : row.declinedCloudComputerIds.includes(waiting),
             ...(ahead && ahead.step !== "cancelling"
-              ? { copied: Math.min(Math.max(ahead.fraction ?? 0, 0), 1) }
+              ? {
+                  copied: Math.min(Math.max(ahead.fraction ?? 0, 0), 1),
+                  ...(ahead.waitingFor ? { waitingFor: ahead.waitingFor } : {}),
+                }
               : { preparation: ahead ? ("stopping" as const) : ("available" as const) }),
           },
         }

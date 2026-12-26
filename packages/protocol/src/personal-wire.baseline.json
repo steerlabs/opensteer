@@ -58161,6 +58161,13 @@
           "available",
           "stopping"
          ]
+        },
+        "waitingFor": {
+         "type": "string",
+         "enum": [
+          "battery",
+          "network"
+         ]
         }
        },
        "required": [
@@ -131765,6 +131772,13 @@
           "available",
           "stopping"
          ]
+        },
+        "waitingFor": {
+         "type": "string",
+         "enum": [
+          "battery",
+          "network"
+         ]
         }
        },
        "required": [
@@ -131989,6 +132003,13 @@
          "enum": [
           "available",
           "stopping"
+         ]
+        },
+        "waitingFor": {
+         "type": "string",
+         "enum": [
+          "battery",
+          "network"
          ]
         }
        },
@@ -132215,6 +132236,13 @@
           "available",
           "stopping"
          ]
+        },
+        "waitingFor": {
+         "type": "string",
+         "enum": [
+          "battery",
+          "network"
+         ]
         }
        },
        "required": [
@@ -132439,6 +132467,13 @@
          "enum": [
           "available",
           "stopping"
+         ]
+        },
+        "waitingFor": {
+         "type": "string",
+         "enum": [
+          "battery",
+          "network"
          ]
         }
        },
@@ -143071,6 +143106,13 @@
              "enum": [
               "available",
               "stopping"
+             ]
+            },
+            "waitingFor": {
+             "type": "string",
+             "enum": [
+              "battery",
+              "network"
              ]
             }
            },
@@ -159027,6 +159069,13 @@
               "enum": [
                "available",
                "stopping"
+              ]
+             },
+             "waitingFor": {
+              "type": "string",
+              "enum": [
+               "battery",
+               "network"
               ]
              }
             },

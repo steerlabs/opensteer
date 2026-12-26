@@ -64,7 +64,7 @@ export const mainComputerCopy = {
   "ready.stop": "Stop",
   "ready.offer": "Get your Cloud Computer ready?",
   "ready.explain":
-    "Copy Opensteer’s files to your Cloud Computer while you work. Switch within 7 days. Stop in Devices ends the transfer but keeps files already copied and doesn’t cancel your subscription.",
+    "Copy Opensteer’s files to your Cloud Computer while you work. Switch within 7 days. You can stop in Devices. That keeps files already copied and doesn’t cancel your subscription.",
   "ready.later": "Not now",
   "ready.copyingTitle": "Getting your Cloud Computer ready",
   "ready.copying": "Copying your files there while you work · {percent}%",
@@ -300,6 +300,7 @@ export function waitingCloudComputerCommand(action: WaitingCloudAction, computer
 export function waitingCloudComputerView({
   copied,
   preparation,
+  waitingFor,
 }: NonNullable<MainComputerStatus["waitingCloudComputer"]>): {
   readonly action: Exclude<WaitingCloudAction, "stop"> | null;
   readonly canStop: boolean;
@@ -312,6 +313,16 @@ export function waitingCloudComputerView({
       canStop: false,
       title: mainComputerWords("ready.offer"),
       detail: mainComputerWords("ready.explain"),
+    };
+  if (waitingFor)
+    return {
+      action: null,
+      canStop: true,
+      title: "Copy paused",
+      detail:
+        waitingFor === "battery"
+          ? "Copying continues when you plug your Mac into power."
+          : "Copying continues when your Mac has a network without a data limit.",
     };
   if (preparation === "stopping")
     return {
