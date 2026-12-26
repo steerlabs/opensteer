@@ -1,3 +1,4 @@
+import { createHook } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -529,6 +530,30 @@ describe("work Claude leaves running", () => {
     f.engine.emit(...finished("t1"), f.engine.init(), result("Built."));
     await running;
     expect(f.replies()).toEqual(["Building.", "Built."]);
+  });
+
+  it("releases the wait timer as soon as a tool has a Run", async () => {
+    const f = await harness();
+    const running = f.run(input("Build"));
+    await f.sent(1);
+    const timers = new Set<number>();
+    const hook = createHook({
+      init(id, type) {
+        if (type === "Timeout") timers.add(id);
+      },
+      destroy(id) {
+        timers.delete(id);
+      },
+    }).enable();
+    try {
+      await f.engine.hook("PreToolUse");
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    } finally {
+      hook.disable();
+    }
+    f.engine.emit(...f.engine.reads(), f.engine.init(), result("Built.", [f.engine.sent[0]!]));
+    await running;
+    expect(timers.size).toBe(0);
   });
 
   it("lets a tool of a turn Claude started run only once a Run holds the session", async () => {

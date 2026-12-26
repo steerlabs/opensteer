@@ -4057,10 +4057,14 @@ class ClaudeHarnessSession implements HarnessSession {
             hooks: [
               async () => {
                 // Claude lets a tool go once its hook runs out of time, so this answers first.
+                let timer: NodeJS.Timeout | undefined;
                 const run = await Promise.race([
                   this.#awaitRun(),
-                  delay((claudeRunWaitSeconds - 60) * 1_000, undefined, { ref: false }),
-                ]);
+                  new Promise<undefined>((resolve) => {
+                    timer = setTimeout(resolve, (claudeRunWaitSeconds - 60) * 1_000, undefined);
+                    timer.unref();
+                  }),
+                ]).finally(() => clearTimeout(timer));
                 if (
                   run &&
                   !run.maintenance &&
