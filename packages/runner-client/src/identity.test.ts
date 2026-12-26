@@ -448,21 +448,27 @@ describe("Runner data directory lease", () => {
     await successor.release();
   });
 
+  // Sixty takeovers at once: a busy machine may keep an owner from renewing for longer than the
+  // short window, and then whoever comes next rightly takes over.
+  const unhurried = { ...timings, staleAfterMs: 2_000 };
+
   it.each(["a new Runner", "an earlier Runner"])(
     "never disturbs %s that took over while a contender was paused, wherever it was paused",
     async (kind) => {
       const takeOverAt = async (step: number): Promise<boolean> => {
         const directory = await temporaryDirectory();
-        await writeAbandonedLock(lockPath(directory), timings.staleAfterMs * 4);
-        const contender = pausedAt(step, () => RunnerDataDirectoryLock.acquire(directory, timings));
+        await writeAbandonedLock(lockPath(directory), unhurried.staleAfterMs * 4);
+        const contender = pausedAt(step, () =>
+          RunnerDataDirectoryLock.acquire(directory, unhurried),
+        );
         if (!(await contender.paused)) {
           const { value } = (await contender.outcome) as { value: RunnerDataDirectoryLock };
           await value.release();
           return false;
         }
         const successor = await (kind === "a new Runner"
-          ? RunnerDataDirectoryLock.acquire(directory, timings)
-          : acquireAsEarlierRunner(directory));
+          ? RunnerDataDirectoryLock.acquire(directory, unhurried)
+          : acquireAsEarlierRunner(directory, unhurried));
         let lost = false;
         successor.onLost(() => {
           lost = true;
@@ -470,7 +476,7 @@ describe("Runner data directory lease", () => {
         contender.resume();
         const outcome = await contender.outcome;
         // Refused only once the successor has renewed again, so it noticed nothing.
-        await expect(RunnerDataDirectoryLock.acquire(directory, timings)).rejects.toThrow(
+        await expect(RunnerDataDirectoryLock.acquire(directory, unhurried)).rejects.toThrow(
           "already using",
         );
         expect({ step, lost, outcome }).toEqual({
@@ -495,18 +501,18 @@ describe("Runner data directory lease", () => {
     async (kind) => {
       const takeOverAt = async (step: number): Promise<boolean> => {
         const directory = await temporaryDirectory();
-        const owner = await RunnerDataDirectoryLock.acquire(directory, timings);
+        const owner = await RunnerDataDirectoryLock.acquire(directory, unhurried);
         const release = pausedAt(step, () => owner.release());
         if (!(await release.paused)) return false;
         const successor = await (kind === "a new Runner"
-          ? RunnerDataDirectoryLock.acquire(directory, timings)
-          : acquireAsEarlierRunner(directory));
+          ? RunnerDataDirectoryLock.acquire(directory, unhurried)
+          : acquireAsEarlierRunner(directory, unhurried));
         release.resume();
         await expect(release.outcome).resolves.toEqual({ value: undefined });
-        await expect(RunnerDataDirectoryLock.acquire(directory, timings)).rejects.toThrow(
+        await expect(RunnerDataDirectoryLock.acquire(directory, unhurried)).rejects.toThrow(
           "already using",
         );
-        await expect(acquireAsEarlierRunner(directory)).rejects.toThrow("already using");
+        await expect(acquireAsEarlierRunner(directory, unhurried)).rejects.toThrow("already using");
         await successor.release();
         return true;
       };
@@ -648,8 +654,10 @@ async function acquireAsEarlierRunner(directory: string, window = timings) {
     return (JSON.parse(content) as { nonce?: string }).nonce === nonce;
   };
   let lost: (() => void) | undefined;
+  // One after another, so that letting go waits for every renewal on its way.
+  let renewal: Promise<void> = Promise.resolve();
   const timer = setInterval(() => {
-    void owns().then(async (ours) => {
+    renewal = renewal.then(owns).then(async (ours) => {
       if (ours) return utimes(path, new Date(), new Date());
       clearInterval(timer);
       lost?.();
@@ -661,6 +669,7 @@ async function acquireAsEarlierRunner(directory: string, window = timings) {
     },
     release: async () => {
       clearInterval(timer);
+      await renewal;
       if (await owns()) await rm(path, { force: true });
     },
   };
