@@ -489,6 +489,8 @@ export const MainComputerStatusSchema = z.object({
         fraction: z.number().min(0).max(1),
         /** The files travel first while agents go on working; absent once they pause. */
         whileWorking: z.literal(true).optional(),
+        /** About how many minutes the files still take; only while that is measured. */
+        minutesLeft: z.int().positive().optional(),
       }),
       z.object({ step: z.literal("waiting-for-other-computer") }),
       /** Stopped by the person; it stays here once the Account confirms. */

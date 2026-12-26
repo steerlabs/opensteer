@@ -63,6 +63,7 @@ export function mainComputerStatus(
   const recorded = row.change as {
     step?: MainComputerChangeStep;
     fraction?: number;
+    minutesLeft?: number;
     target?: { kind?: string; name?: string; computerId?: string };
     ahead?: "beginning" | "copying" | "copied";
     waitingFor?: "battery" | "network" | null;
@@ -105,7 +106,12 @@ export function mainComputerStatus(
                 step: "backing-up",
                 fraction:
                   change.step === "attaching" ? 1 : Math.min(Math.max(change.fraction ?? 0, 0), 1),
-                ...(change.step === "copying" ? { whileWorking: true as const } : {}),
+                ...(change.step === "copying"
+                  ? {
+                      whileWorking: true as const,
+                      ...(change.minutesLeft ? { minutesLeft: change.minutesLeft } : {}),
+                    }
+                  : {}),
               }
             : { step: "preparing" },
     target: change?.step ? target : null,

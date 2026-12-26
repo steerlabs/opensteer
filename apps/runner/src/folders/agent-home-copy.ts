@@ -35,8 +35,11 @@ export class AgentHomeCopy {
   ): Promise<Extract<RunnerHomeFileData, { readonly kind: "copy" }>> {
     const copy = await this.#copy(agentHome, request);
     signal.throwIfAborted();
-    const answered = (next: Extract<RunnerHomeFileData, { kind: "copy" }>["next"]) =>
-      ({ kind: "copy", next, progress: copy.progress }) as const;
+    const answered = (next: Extract<RunnerHomeFileData, { kind: "copy" }>["next"]) => {
+      // A Home of an earlier release refuses an answer with anything more in it.
+      const { heldBytes: _held, ...progress } = copy.progress;
+      return { kind: "copy", next, progress } as const;
+    };
     const next = await copy.next(request.position, request).catch((error: unknown) => {
       if (error instanceof CopyLostError) return "lost" as const;
       throw error;
