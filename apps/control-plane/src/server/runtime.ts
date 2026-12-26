@@ -447,15 +447,11 @@ export async function startControlPlane(
 
     // The Home's updates come from the public list; see home-release-follower.ts.
     let releasePass: Promise<void> | undefined;
-    let noted = false;
+    const started = new Date();
     const runReleasePass = () => {
       if (!cloud?.restoreRead || releasePass) return;
       const { release: configured, restoreRead } = cloud;
-      const note = async () => {
-        if (!noted) await noteConfiguredRelease(database, configured, new Date());
-        noted = true;
-      };
-      releasePass = note()
+      releasePass = noteConfiguredRelease(database, configured, started)
         .then(() => followHomeReleases({ database, configured, restoreRead }))
         .then((news) => {
           if (!news) return;

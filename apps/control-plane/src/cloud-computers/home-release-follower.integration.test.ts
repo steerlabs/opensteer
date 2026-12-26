@@ -5,6 +5,8 @@ import {
   currentHomeRelease,
   endHomeReleaseHold,
   holdHomeRelease,
+  listHomeReleases,
+  noteConfiguredRelease,
   releasedRunner,
 } from "./home-releases.js";
 
@@ -381,6 +383,42 @@ integration("following the public list of releases", () => {
       return new Response("none", { status: 504 });
     });
     expect(news).toBeUndefined();
+    expect(await given()).toBe("1.2.9");
+  });
+
+  it("keeps what another replica's settings name while this one's list refuses it", async () => {
+    const theirs = { ...config.release, version: "1.2.9" };
+    const since = f.now;
+    const later = () => (f.now = new Date(+f.now + 60_000));
+    const row = async () => (await listHomeReleases(database))[0];
+    await noteConfiguredRelease(database, theirs, since);
+    later();
+    publish("1.2.9", { ...listOf("1.2.9"), home: undefined });
+    expect(await look()).toBeUndefined();
+    expect(await row()).toMatchObject({ state: "in-settings", namedAt: since });
+
+    // An Account from before this rule does overwrite it. The next pass puts it right.
+    const lost = { release: null, namedAt: null, why: "It could not be read." };
+    await database.updateTable("homeReleases").set(lost).execute();
+    await noteConfiguredRelease(database, theirs, since);
+    expect(await row()).toMatchObject({ state: "in-settings", namedAt: since });
+
+    // Another build of it in the settings of a third replica: the one that started last stays.
+    const newer = { ...theirs, installerSha256: "9".repeat(64) };
+    const started = later();
+    for (let pass = 0; pass < 2; pass++) {
+      await noteConfiguredRelease(database, newer, started);
+      await noteConfiguredRelease(database, theirs, since);
+      expect(await row()).toMatchObject({ state: "in-settings", namedAt: started });
+    }
+
+    // Once the list holds good, it is given out from there, and both replicas leave it so.
+    later();
+    publish("1.2.9");
+    expect(await look()).toMatchObject({ version: "1.2.9", state: "named" });
+    await noteConfiguredRelease(database, newer, started);
+    await noteConfiguredRelease(database, theirs, since);
+    expect(await row()).toMatchObject({ state: "named", namedAt: f.now });
     expect(await given()).toBe("1.2.9");
   });
 });

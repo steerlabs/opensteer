@@ -246,18 +246,20 @@ const ownRow = (configured: HomeRelease, now: Date) => ({
 });
 
 /**
- * Writes down the release an Account's settings name, once when it starts with them. So a Home's
- * failure holds it like one from the list, and one from before it was named does not. Another build
- * of the same number is another release and ends a hold of the last one. A release held before
- * anybody had seen it stays held.
+ * Writes down the release an Account's settings name, given out `since` this copy of it started.
+ * So a Home's failure holds it like one from the list, and one from before it was named does not.
+ * Another build of the same number is another release and ends a hold of the last one. A release
+ * held before anybody had seen it stays held.
+ * Said again at every look, it changes nothing, unless the row was lost to an earlier Account that
+ * knew no such rows. Of two copies with other settings, the one that started last stays.
  */
 export async function noteConfiguredRelease(
   db: Kysely<ControlPlaneDatabaseSchema>,
   configured: HomeRelease,
-  now: Date,
+  since: Date,
 ) {
   const { version } = configured;
-  const own = ownRow(configured, now);
+  const own = ownRow(configured, since);
   await db.transaction().execute(async (tx) => {
     await tx
       .insertInto("homeReleases")
@@ -271,9 +273,11 @@ export async function noteConfiguredRelease(
       .forNoKeyUpdate()
       .executeTakeFirstOrThrow();
     const known = buildSchema.safeParse(row.release).data;
-    // Looked at on the list and refused, and now named by hand all the same.
+    // Looked at on the list and refused, and named by hand all the same.
     const onlyRefused = row.state === "refused" && !row.namedAt;
-    if (!onlyRefused && (!known || buildOf(known) === buildOf(configured))) return;
+    const buildBefore =
+      known && buildOf(known) !== buildOf(configured) && row.namedAt && row.namedAt < since;
+    if (!onlyRefused && !buildBefore) return;
     await tx.updateTable("homeReleases").set(own).where("version", "=", version).execute();
   });
 }

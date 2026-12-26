@@ -107,13 +107,15 @@ export async function followHomeReleases(options: FollowerOptions) {
   const { numInsertedOrUpdatedRows } = await database
     .insertInto("homeReleases")
     .values({ version, lookedAt: now, ...outcome })
-    // Meanwhile an operator may have held it, or another replica named it. Both stay.
-    .onConflict((conflict) =>
-      conflict
+    // Meanwhile an operator may have held it, or another replica named it. Both stay. So does one
+    // that another replica gives out by its settings, when this look only refuses it.
+    .onConflict((conflict) => {
+      const update = conflict
         .column("version")
         .doUpdateSet({ lookedAt: now, ...outcome })
-        .where("homeReleases.state", "=", "refused"),
-    )
+        .where("homeReleases.state", "=", "refused");
+      return outcome.namedAt ? update : update.where("homeReleases.namedAt", "is", null);
+    })
     .executeTakeFirstOrThrow();
   if (!numInsertedOrUpdatedRows) return undefined;
   if (before?.state === "refused" && before.why === outcome.why) return undefined;
