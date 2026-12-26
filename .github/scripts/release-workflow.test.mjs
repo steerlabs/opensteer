@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import { parseDocument } from "yaml";
 import {
@@ -2195,6 +2196,19 @@ test("preview dispatch is draft-only, skips account and publication, uses its ow
   );
   assert.equal(normalDraft?.if, "needs.preflight.outputs.preview != 'true'");
   assert.equal(previewDraft?.if, "needs.preflight.outputs.preview == 'true'");
+});
+
+test("every workflow runs the Node the apps ship", () => {
+  // `engines` would take the newest one GitHub has, which nothing here is tested with.
+  const [, shipped] = /const nodeVersion = "([\d.]+)"/.exec(
+    readFileSync(new URL("../../scripts/build-desktop-installer.ts", import.meta.url), "utf8"),
+  );
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const files = readdirSync(root, { recursive: true }).filter((file) => /\.ya?ml$/.test(file));
+  for (const file of files) {
+    const named = readFileSync(path.join(root, file), "utf8").matchAll(/node-version(.*)/g);
+    for (const [, value] of named) assert.equal(value, `: "${shipped}"`, file);
+  }
 });
 
 test("the release workflow names no unreviewed signing tool", async () => {

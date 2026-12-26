@@ -19,5 +19,5 @@ jobs:
         run: git fetch --no-tags --no-prune origin '+refs/mobile-releases/mobile-*:refs/tags/mobile-*'
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
-          node-version-file: package.json
+          node-version: "24.24.0"
       - run: node .github/scripts/ci-released-api.mjs --live
