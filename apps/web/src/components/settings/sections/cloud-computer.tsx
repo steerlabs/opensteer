@@ -520,6 +520,9 @@ function ComputerStatus({
           ) : null}
         </div>
       )}
+      {computer.silent && computer.personalLinux && !computer.workspace && (
+        <SettingsRow title="Your agents’ computer" />
+      )}
       {here ? <CloudProfiles /> : details}
     </SettingsGroup>
   );
@@ -607,7 +610,9 @@ function ComputerStatus({
           <SettingsRow
             title={cloudWords("cloud.suspend")}
             detail={cloudWords(
-              computer.personalLinux ? "cloud.personal.suspend" : "cloud.suspend.detail",
+              computer.personalLinux && workspace
+                ? "cloud.personal.suspend"
+                : "cloud.suspend.detail",
             )}
             action={
               <button

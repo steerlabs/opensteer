@@ -441,6 +441,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
     const result = await account.read();
     if (!result.ok) throw new Error("Expected ready computer");
     const computer = result.data.computers[0]!;
+    let reported = true;
     const workspace: LinuxWorkspace = {
       revision: 1,
       state: "running",
@@ -448,6 +449,11 @@ describe("Opensteer Cloud Computer on desktop", () => {
       alwaysOn: false,
       keys: [],
       activeWorkers: 3,
+      workers: ["a", "b", "c"].map((id) => ({
+        id,
+        state: "running",
+        startedAt: "2026-12-22T10:00:00Z",
+      })),
       workerAccess: { limit: 4, revision: 1 },
       workerLimit: 4,
       workersTodayUsd: 0.418,
@@ -461,7 +467,10 @@ describe("Opensteer Cloud Computer on desktop", () => {
             ...computer,
             ...(options.given && { given: true as const }),
             ...(options.silent && { silent: true as const }),
-            ...(!options.noUbuntu && { personalLinux: true as const, workspace }),
+            ...(!options.noUbuntu && {
+              personalLinux: true as const,
+              workspace: reported ? workspace : undefined,
+            }),
           },
         ],
       },
@@ -495,8 +504,9 @@ describe("Opensteer Cloud Computer on desktop", () => {
       cloud,
       deploymentId: options.other ? "elsewhere" : cloudDeployment,
     });
-    const update = async (patch: Partial<LinuxWorkspace>) => {
-      Object.assign(workspace, patch);
+    const update = async (patch: Partial<LinuxWorkspace> | null) => {
+      reported = patch !== null;
+      if (patch) Object.assign(workspace, patch);
       await act(async () => {
         window.dispatchEvent(new Event("focus"));
       });
@@ -560,9 +570,29 @@ describe("Opensteer Cloud Computer on desktop", () => {
   });
 
   it("keeps a silent Home distinct from its running Ubuntu", async () => {
-    const { page } = await currentCloud({ silent: true });
+    const { page, update } = await currentCloud({ silent: true });
     expect(page.textContent).toContain("Not responding");
     expect(button(page, "Check status")).toBeDefined();
+    expect(page.textContent).toContain("Running");
+    expect(page.textContent).toContain("3 at work now · $0.42 today");
+    await update({
+      workers: (["running", "starting", "unavailable"] as const).map((state) => ({
+        id: state,
+        state,
+        startedAt: "2026-12-22T10:00:00Z",
+      })),
+    });
+    expect(page.textContent).toContain("1 at work now · 1 starting · 1 unavailable · $0.42 today");
+    await update({ workers: undefined });
+    expect(page.textContent).toContain("3 assigned");
+    expect(page.textContent).not.toContain("at work now");
+    await update(null);
+    expect(page.textContent).toContain("Your agents’ computer");
+    expect(page.textContent).not.toMatch(/Running|Shut down|at work now|assigned ·|0\.42/);
+    expect(page.querySelector('[role="switch"]')).toBeNull();
+    await update({ state: "stopped", device: "offline", activeWorkers: 0, autoWake: true });
+    expect(page.textContent).toContain("Sleeping");
+    expect(button(page, "Wake computer").disabled).toBe(false);
   });
 
   it("does not invent a sleeping computer when Ubuntu is absent", async () => {
