@@ -835,7 +835,7 @@ describe("DeploymentAccessService", () => {
       await settle();
       const before = fixture.establish.mock.calls.length;
 
-      service.movedHere(here.id);
+      service.openMoved(here.id);
       await settle();
       expect(fixture.establish).toHaveBeenCalledTimes(before + (choosesOther ? 0 : 1));
       expect(status()).toBe(choosesOther ? "idle" : "connected");
@@ -4037,6 +4037,45 @@ describe("the main computer", () => {
     expect(mac.service.snapshot().mainComputer?.joined).toBe(true);
     expect(seen).not.toContain(false);
     mac.service.dispose();
+  });
+
+  it("opens the window again on the computer Opensteer moved away from", async () => {
+    const elsewhere = deployment({ source: "account" });
+    const here = {
+      ...deployment({ id: elsewhere.id, onThisComputer: true, source: "this-device" }),
+      key: "owner:here",
+    };
+    const other = deployment({ source: "account" });
+    const ready = { ...readyPersonalStatus, deploymentId: here.id };
+    for (const meanwhile of ["nothing", "chose another", "kept apart"] as const) {
+      const mac = mainComputer({
+        deployments: [here, other],
+        personal: ready,
+      });
+      await mac.start();
+      await mac.service.select(here.id);
+      await settle();
+      const status = () =>
+        mac.service.snapshot().deployments.find(({ id }) => id === here.id)?.status;
+      expect(status()).toBe("connected");
+      await mac.service.handoff(here.id, async () => {
+        // Its Host stops, and only then the account lists the place where it runs now.
+        for (const place of [{ ...here, access: null, key: null }, elsewhere]) {
+          mac.fixture.replaceCatalog({
+            deployments: [place, other],
+            selectedDeploymentId: here.id,
+          });
+          mac.fixture.emitPersonal({ ...ready, canStart: true, state: "stopped", step: null });
+          await settle();
+        }
+        expect(status()).toBe("idle");
+        if (meanwhile === "chose another") await mac.service.select(other.id);
+        if (meanwhile !== "kept apart") mac.fixture.emitJoined([here.id]);
+      });
+      await settle();
+      expect(status()).toBe(meanwhile === "nothing" ? "connected" : "idle");
+      mac.service.dispose();
+    }
   });
 
   it("keeps Add away when a newer membership read overtakes the handoff", async () => {

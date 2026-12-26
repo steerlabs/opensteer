@@ -233,6 +233,8 @@ interface PersonalMutationHooks {
 const writesAtTheRow = 2;
 interface WriteLine {
   atTheRow: number;
+  /** Writes a person waits for, in the line or at the row. */
+  peopleWaiting: number;
   reportsTurn: boolean;
   readonly persons: PromiseWithResolvers<void>[];
   readonly reports: PromiseWithResolvers<void>[];
@@ -240,18 +242,42 @@ interface WriteLine {
 }
 const lines = new WeakMap<TargetDb, WriteLine>();
 
+function lineOf(database: TargetDb): WriteLine {
+  let line = lines.get(database);
+  if (!line) {
+    line = {
+      atTheRow: 0,
+      peopleWaiting: 0,
+      reportsTurn: false,
+      persons: [],
+      reports: [],
+      others: [],
+    };
+    lines.set(database, line);
+  }
+  return line;
+}
+
 async function inLine<Result>(
   database: TargetDb,
   report: boolean,
   write: () => Promise<Result>,
 ): Promise<Result> {
-  let line = lines.get(database);
-  if (!line)
-    lines.set(
-      database,
-      (line = { atTheRow: 0, reportsTurn: false, persons: [], reports: [], others: [] }),
-    );
-  const waiting = report ? line.reports : aPersonWaits() ? line.persons : line.others;
+  const line = lineOf(database);
+  if (report || !aPersonWaits()) return inTurn(line, report ? line.reports : line.others, write);
+  line.peopleWaiting += 1;
+  try {
+    return await inTurn(line, line.persons, write);
+  } finally {
+    line.peopleWaiting -= 1;
+  }
+}
+
+async function inTurn<Result>(
+  line: WriteLine,
+  waiting: PromiseWithResolvers<void>[],
+  write: () => Promise<Result>,
+): Promise<Result> {
   if (line.atTheRow < writesAtTheRow) line.atTheRow += 1;
   else {
     const turn = Promise.withResolvers<void>();
@@ -988,6 +1014,44 @@ export async function commitPersonalMutation<Result>(
     if (!mutation) throw new Error("Personal mutation was called outside its deployment fence");
     return action(tx, mutation);
   }
+  return publishCommitted(
+    database,
+    await inLine(database, mode === "run-report", () =>
+      commitAtTheRow(database, action, retryDiscovery, mode),
+    ),
+  );
+}
+
+/**
+ * A turn at the row for reports. Whoever has one writes what waits beside it as well, so a turn can
+ * come when nothing is left to write: `written` says so, and then no transaction opens. With the
+ * row taken `action` learns whether a person waits behind it.
+ */
+export async function commitReportsInTurn<Result>(
+  database: TargetDb,
+  written: () => boolean,
+  action: (
+    tx: PersonalMutationTransaction,
+    mutation: PersonalMutation,
+    aPersonIsWaiting: boolean,
+  ) => Promise<Result>,
+): Promise<Result | undefined> {
+  const committed = await inLine(database, true, async () =>
+    written()
+      ? undefined
+      : commitAtTheRow(database, (tx, mutation) =>
+          action(tx, mutation, lineOf(database).peopleWaiting > 0),
+        ),
+  );
+  return committed && publishCommitted(database, committed);
+}
+
+function commitAtTheRow<Result>(
+  database: TargetDb,
+  action: (tx: PersonalMutationTransaction, mutation: PersonalMutation) => Promise<Result>,
+  retryDiscovery?: (error: unknown) => boolean,
+  mode?: "non-retrying" | "run-report",
+) {
   const actionUnderFence = async (tx: PersonalMutationTransaction) => {
     inheritExecutionClock(database, tx);
     const state = await lockMutationState(tx);
@@ -996,11 +1060,15 @@ export async function commitPersonalMutation<Result>(
     // A kept plan can turn out outdated, which only running the write again cures.
     return mode === "non-retrying" ? write() : namingFrequentStatements(write);
   };
-  const committed = await inLine(database, mode === "run-report", () =>
-    mode === "non-retrying"
-      ? database.transaction().execute(actionUnderFence)
-      : withDatabaseTransaction(database, actionUnderFence, undefined, retryDiscovery),
-  );
+  return mode === "non-retrying"
+    ? database.transaction().execute(actionUnderFence)
+    : withDatabaseTransaction(database, actionUnderFence, undefined, retryDiscovery);
+}
+
+function publishCommitted<Result>(
+  database: TargetDb,
+  committed: { result: Result; notice: CommitNotice; mutation: Mutation },
+): Result {
   // What a commit sets off is no longer what the person waits for.
   personFirst(false, () => committed.mutation.publish(hooks.get(database), committed.notice));
   return committed.result;

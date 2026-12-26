@@ -262,7 +262,7 @@ export const opensteer_task_interrupt = defineAgentTool({
   targetFields: ["taskId"],
   title: "Interrupt a task",
   description:
-    "Stop a task's current Run and outstanding delegated work, and hold its queue until the person writes to it. A stopped child reports back to its parent. An explicit Voice conversation ID stops only its current Run. opensteer_task_resume releases the hold.",
+    "Stop a task's current Run and outstanding delegated work. A chat can start again on its next wake. Other tasks hold their queue until the person writes or opensteer_task_resume releases it. A stopped child reports back to its parent. An explicit Voice conversation ID stops only its current Run.",
   input: z.strictObject({ taskId: TargetTaskIdSchema }),
   output: ThreadInterruptOutputSchema.or(TaskDecisionSchema),
   access: "write",

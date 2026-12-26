@@ -298,6 +298,7 @@ import {
   agentHomeFilesCapability,
   agentHomeTransferCapability,
   personalWebBuildId,
+  reportsWithOthers,
   type HarnessInstanceCatalog,
   type RunnerAuxiliaryModule,
   type ShellSessionId,
@@ -3598,14 +3599,18 @@ export async function createHostRuntime(
         },
         authorize: async (identity) => authorizeRunnerRegistration(store, identity),
         onEvent: async (identity, event) => {
-          const commit = () =>
-            store.commitRunnerEvent({
-              environmentId: event.environmentId,
-              event,
-              verifiedContainment: identity.capabilities.includes(attemptStopStateCapability),
-              runnerBootId: identity.bootId,
-              runnerId: identity.runnerId,
-            });
+          const input = {
+            environmentId: event.environmentId,
+            event,
+            verifiedContainment: identity.capabilities.includes(attemptStopStateCapability),
+            runnerBootId: identity.bootId,
+            runnerId: identity.runnerId,
+          };
+          // A report shares its commit with those of other Runs that wait beside it.
+          const commit = async () =>
+            reportsWithOthers(event.type)
+              ? (await store.commitRunnerEvents([input]))[0]!
+              : store.commitRunnerEvent(input);
           const committed =
             event.type === "run.completed" ||
             event.type === "run.failed" ||

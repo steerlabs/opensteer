@@ -4149,7 +4149,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Stop a task's current Run and outstanding delegated work, and hold its queue until the person writes to it. A stopped child reports back to its parent. An explicit Voice conversation ID stops only its current Run. opensteer_task_resume releases the hold.",
+    "description": "Stop a task's current Run and outstanding delegated work. A chat can start again on its next wake. Other tasks hold their queue until the person writes or opensteer_task_resume releases it. A stopped child reports back to its parent. An explicit Voice conversation ID stops only its current Run.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -4554,7 +4554,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Register a script you wrote and tested in your shell, with when it runs (schedule, reminder, cron, webhook or watch). Requires full access and a task. Callers outside a task must name taskId, including with ownTask. Omit interpreter for Node, or pass argv such as ["python3"]. ownTask: true runs it in a new task linked under that task and kept off the task list: it keeps running after that task is Done, its failures and Requests reach that task, and nothing returns automatically.",
+    "description": "Register a script you wrote and tested in your shell, with when it runs (schedule, reminder, cron, webhook or watch). Requires full access and a task. Callers outside a task must name taskId, including with ownTask. Omit interpreter for Node, or pass argv such as ["python3"]. ownTask: true runs it in a new task linked under that task and kept off the task list: its failures and Requests reach that task, and nothing returns automatically. Marking an ordinary task Done leaves these automations running. Turning off a chat pauses them too.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,

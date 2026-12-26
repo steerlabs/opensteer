@@ -1709,6 +1709,7 @@ export class DeploymentAccessService {
           this.#handoffs.set(deploymentId, "failed");
         else this.#handoffs.delete(deploymentId);
         this.#publish();
+        if (!failed && this.#joined.has(deploymentId)) this.openMoved(deploymentId);
       }
     });
     this.#handoffs.set(deploymentId, done);
@@ -1717,10 +1718,10 @@ export class DeploymentAccessService {
   }
 
   /**
-   * A move onto this computer went through: the window opens the place it brought, whatever became
-   * of its connection on the way there. Another place the person chose meanwhile stays.
+   * A move here or away went through: the window opens that place again, whatever became of its
+   * connection on the way there. Another place the person chose meanwhile stays.
    */
-  movedHere(deploymentId: string): void {
+  openMoved(deploymentId: string): void {
     if (this.#disposed || this.#selecting || this.#attachment?.attached) return;
     if (deploymentId !== this.#catalog.selectedDeploymentId) return;
     this.#pendingAttachmentDeploymentId = deploymentId;
