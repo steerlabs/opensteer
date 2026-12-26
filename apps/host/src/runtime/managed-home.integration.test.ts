@@ -1900,12 +1900,14 @@ it("makes, names and erases cloud browsers with its Account, whatever answer is 
       .poll(async () => (await shown()).profiles, { timeout: 4_000 })
       .toEqual(["Again", "Personal"]);
     account.get("main")!.name = "Mail";
-    // An empty further browser called Personal was named by the person, even if now unlisted.
+    // An empty further browser has an explicit name, even if it matches a default for the main one.
+    account.set("x-5", { name: "Cloud Computer" });
     account.get("x-3")!.name = "Personal";
     await host.browser.hosted!.refresh!();
     account.delete("x-3");
+    account.delete("x-5");
     await host.browser.hosted!.refresh!();
-    expect((await shown()).profiles).toEqual(["Mail", "Personal"]);
+    expect((await shown()).profiles).toEqual(["Cloud Computer", "Mail", "Personal"]);
     expect(host.browser.hosted!.ofBrowser("x-3")!.missing).toBe("unlisted");
   } finally {
     main?.socket.close();

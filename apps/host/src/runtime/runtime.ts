@@ -3175,13 +3175,15 @@ export async function createHostRuntime(
       const answered = ready.some(({ main }) => main);
       const empty: string[] = [];
       for (const browserId of unnamed) {
-        // Only a main one is "Personal" without anybody's word.
-        const givenNames = browserId.startsWith(furtherBrowserMark)
-          ? [hostedProfileName]
-          : [hostedProfileName, mainBrowserName];
+        // Every further browser was explicitly named, even when its name matches a default.
         if (
           answered &&
-          (await store.putAwayEmptyHostedBrowserProfile({ browserId, ownerId, givenNames }))
+          !browserId.startsWith(furtherBrowserMark) &&
+          (await store.putAwayEmptyHostedBrowserProfile({
+            browserId,
+            ownerId,
+            givenNames: [hostedProfileName, mainBrowserName],
+          }))
         ) {
           await store.failActiveBrowserSessions("hosted:" + browserId);
           empty.push(browserId);
