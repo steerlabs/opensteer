@@ -283,10 +283,10 @@ describe("Devices: the main computer card", () => {
   );
 
   it.each([
-    ["cloud-copying", "Cloud ComputerCopying your filesStopSwitch"],
+    ["cloud-copying", "Cloud ComputerCopying your filesStop copyingSwitch"],
     // The mock's tasks use it, and a sign-in stays where it was made.
-    ["cloud-ready", "Cloud ComputerAfter the switch, sign in to Codex againSwitch"],
-    ["cloud-stayed", /^Cloud ComputerCouldn’t switch\. .+ is out of space\.Switch$/u],
+    ["cloud-ready", "Cloud ComputerSign in to Codex after switchingSwitch"],
+    ["cloud-stayed", /^Cloud ComputerCouldn’t switch\. Free up space on .+\.Switch$/u],
   ] as const)("%s: one row, and nothing above the message box", async (main, words) => {
     const { container } = await render(both, { main, onThisComputer: true });
     await vi.waitFor(() => expect(switchRow(container)?.textContent).toMatch(words));
@@ -311,34 +311,36 @@ describe("Devices: the main computer card", () => {
 
   it("stops files that go ahead without a question", async () => {
     await render(both, { main: "cloud-copying", onThisComputer: true });
-    await vi.waitFor(() => expect(button("Stop")).toBeDefined());
-    expect(button("Stop")!.getAttribute("aria-label")).toMatch(/^Stop\. Your agents stay on /u);
+    await vi.waitFor(() => expect(button("Stop copying")).toBeDefined());
+    expect(button("Stop copying")!.getAttribute("aria-label")).toMatch(
+      /^Stop copying\. Your agents stay on /u,
+    );
     const dispatch = vi.spyOn(host!, "dispatch");
-    await act(async () => button("Stop")!.click());
+    await act(async () => button("Stop copying")!.click());
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ type: "mainComputer.change.cancel", copyTo: "cc_mock_ready" }),
     );
   });
 
   it.each([
-    ["moving", "Switches when your files are there", false],
+    ["moving", "Copying files · You can keep working", false],
     ["moving-copying", "Switches in about 20 minutes", false],
-    ["moving-packing", "Switching now", true],
-    ["moving-waiting", "Switching now", true],
+    ["moving-packing", "Switching · Agents paused", true],
+    ["moving-waiting", "Switching · Agents paused", true],
   ] as const)(
     "%s: the row says when, the message box only that agents rest, and Stop stops at once",
     async (main, words, rests) => {
       const { container } = await render(both, { main, onThisComputer: true });
       await vi.waitFor(() =>
-        expect(switchRow(container)?.textContent).toBe(`Alex's MacBook Pro${words}Stop`),
+        expect(switchRow(container)?.textContent).toBe(`Alex's MacBook Pro${words}Stop switch`),
       );
       // One computer, one row.
       expect(container.textContent!.split("Alex's MacBook Pro")).toHaveLength(rests ? 3 : 2);
       expect(container.querySelector(".composer-notice")?.textContent).toBe(
-        rests ? "Switching to Alex's MacBook Pro.Your agents go on in a moment." : undefined,
+        rests ? "Switching to Alex's MacBook Pro.Agents are paused." : undefined,
       );
       const dispatch = vi.spyOn(host!, "dispatch");
-      await act(async () => button("Stop")!.click());
+      await act(async () => button("Stop switch")!.click());
       expect(document.querySelector('[role="dialog"]')).toBeNull();
       expect(dispatch).toHaveBeenCalledExactlyOnceWith({
         idempotencyKey: expect.any(String),
@@ -353,7 +355,7 @@ describe("Devices: the main computer card", () => {
       onThisComputer: true,
     });
     await vi.waitFor(() => expect(container.textContent).toContain("Stopping…"));
-    expect(button("Stop")).toBeUndefined();
+    expect(button("Stop switch")).toBeUndefined();
   });
 
   it("says Opensteer is paused in the exact words, with no button", async () => {

@@ -5,7 +5,7 @@ import { machineSelfRunnerId } from "./device-projection.js";
 import { threadPlacementOptions } from "./thread-placement.js";
 
 /**
- * "After the switch, sign in to Claude Code again": the AI that tasks use where the agents run now,
+ * "Sign in to Claude Code after switching": the AI that tasks use where the agents run now,
  * and that the other computer isn't signed in to, for a sign-in stays where it was made. `machineId`
  * is null for a Cloud Computer that waits. Said only where it is certain, and null otherwise: with
  * tasks off a computer doesn't say what it is signed in to, and a Cloud Computer that Opensteer

@@ -1,6 +1,7 @@
 import {
   mainComputerPaused,
   mainComputerStayedLine,
+  mainComputerStopLabel,
   mainComputerSwitch,
   mainComputerWords,
   type MainComputerSwitchView,
@@ -83,7 +84,7 @@ export function mainComputerRows(input: {
           {
             key: "main-switch-stop",
             kind: "button" as const,
-            label: mainComputerWords("switch.stop"),
+            label: mainComputerStopLabel(stops),
             onPress: () => input.onStop(stops),
           },
         ]

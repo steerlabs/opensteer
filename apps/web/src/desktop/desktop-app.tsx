@@ -703,7 +703,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
               ) : null}
             </SignOutRequestProvider>
           </SetupAccountProvider>
-          <MainComputerNotice places={places} switching={everReady} />
+          <MainComputerNotice places={places} />
         </CloudHomeSelectionProvider>
       </DesktopPlacesProvider>
     </CloudComputerSessionProvider>

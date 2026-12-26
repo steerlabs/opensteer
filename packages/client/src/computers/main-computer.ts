@@ -25,31 +25,32 @@ export const mainComputerCopy = {
   "deletion.exportFirst": "Download everything in your Opensteer first. Deleting can’t be undone.",
   "switch.cloud": "Cloud Computer",
   "switch.action": "Switch",
-  "switch.stop": "Stop",
-  "switch.stopHere": "Stop. Your agents stay on {computer}.",
+  "switch.stop": "Stop switch",
+  "switch.stopCopying": "Stop copying",
+  "switch.stopHere": "{stop}. Your agents stay on {computer}.",
   "switch.copying": "Copying your files",
   "switch.battery": "Paused on battery",
   "switch.network": "Paused on this network",
-  "switch.unmeasured": "Switches when your files are there",
+  "switch.unmeasured": "Copying files · You can keep working",
   "switch.measured": "Switches in about {time}",
-  "switch.signIn": "Sign in on {computer} to go on",
-  "switch.thenSignIn": "After the switch, sign in to {engines} again",
-  "switch.now": "Switching now",
+  "switch.signIn": "Check Opensteer on {computer}",
+  "switch.thenSignIn": "Sign in to {engines} after switching",
+  "switch.now": "Switching · Agents paused",
   "switch.stopping": "Stopping…",
-  "switch.full": "Couldn’t switch. {computer} is out of space.",
+  "switch.full": "Couldn’t switch. Free up space on {computer}.",
   "switch.failed": "Couldn’t switch. Everything is still on {computer}.",
   "switch.resting": "Switching to {target}.",
-  "switch.goesOn": "Your agents go on in a moment.",
+  "switch.paused": "Agents are paused.",
   "switch.done": "Your agents run on {computer} now.",
   "switch.here": "Run your agents here",
   "switch.asleep": "Wake it to switch",
-  "switch.away": "Wake it and open Opensteer on it to switch",
+  "switch.away": "Wake it and open Opensteer to switch",
   "switch.update": "Update Opensteer on it to switch",
   "switch.leavesCloud": "Switch to {computer}?",
   "switch.leavesCloudDetail":
-    "Your Cloud Computer turns off and your subscription ends. This month isn’t refunded. Its browser and files are kept for 30 days, then deleted.",
+    "Your task history moves to {computer}. Your Cloud Computer turns off and its subscription ends. Unused time isn’t refunded. After 30 days, its browser and any files left there are deleted.",
   "switch.leavesGivenCloudDetail":
-    "Your Cloud Computer turns off. Its browser and files are kept for 30 days, then deleted.",
+    "Your task history moves to {computer}. Your Cloud Computer turns off. After 30 days, its browser and any files left there are deleted.",
   "starting.title": "Starting your Cloud Computer.",
   "continue.action": "Continue on {main}",
   "continue.detail": "It goes on there with its messages so far.",
@@ -76,7 +77,10 @@ export const mainComputerCopy = {
   "moveHere.account":
     "Can’t reach the computer Opensteer switches from, or your account. Keep that computer on and awake. Opensteer keeps trying.",
   "moveHere.title": "Switching to this computer…",
-  "moveHere.signIn": "Sign in to switch to this computer",
+  "moveHere.signIn": "Sign in to Opensteer to finish switching",
+  "moveHere.signInAction": "Sign in",
+  "moveHere.inBrowser": "Finish signing in to Opensteer in your browser",
+  "moveHere.openAgain": "Open again",
   "moveHere.update": "Update Opensteer on this computer to finish. It continues after the update.",
   "moveHere.tryAgain": "Try again",
   "notice.moveStopped": "Opensteer stays where it was. Nothing on this computer changed.",
@@ -245,6 +249,10 @@ export function besideSwitch<Row>(
   return named.length === 1 ? rows.filter((row) => row !== named[0]) : rows;
 }
 
+/** The words on Stop: of a switch that was pressed, or of files that only go ahead. */
+export const mainComputerStopLabel = (stops: NonNullable<MainComputerSwitchView["stops"]>) =>
+  mainComputerWords(stops.copyTo ? "switch.stopCopying" : "switch.stop");
+
 /** Stop, of a switch that was pressed or of files that only go ahead. */
 export function mainComputerStopCommand(stops: NonNullable<MainComputerSwitchView["stops"]>) {
   return {
@@ -265,7 +273,7 @@ export function mainComputerNotice(
   if (status?.state === "moving")
     return {
       title: mainComputerWords("switch.resting", { target: mainComputerTargetName(status.target) }),
-      detail: mainComputerWords("switch.goesOn"),
+      detail: mainComputerWords("switch.paused"),
     };
   const paused = mainComputerPaused(status);
   if (paused) return paused;
@@ -273,7 +281,7 @@ export function mainComputerNotice(
     ({ filesArriving, managedWorkspace }) => filesArriving && managedWorkspace,
   );
   return cloudComputerStarting(snapshot) || arriving
-    ? { title: mainComputerWords("starting.title"), detail: mainComputerWords("switch.goesOn") }
+    ? { title: mainComputerWords("starting.title"), detail: mainComputerWords("switch.paused") }
     : null;
 }
 
@@ -348,6 +356,7 @@ export function runAgentsHere(
             title: mainComputerWords("switch.leavesCloud", { computer: machine.name }),
             detail: mainComputerWords(
               given ? "switch.leavesGivenCloudDetail" : "switch.leavesCloudDetail",
+              { computer: machine.name },
             ),
           }
         : null,

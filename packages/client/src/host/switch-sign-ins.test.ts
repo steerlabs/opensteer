@@ -73,12 +73,12 @@ const said = (
 it("names the AI that tasks use and the other computer is not signed in to", () => {
   expect(
     said(computer("new", "local", { claude: "authentication-required", codex: "ready" })),
-  ).toBe("After the switch, sign in to Claude Code again");
+  ).toBe("Sign in to Claude Code after switching");
   // It has no account of either yet.
   expect(said(computer("new", "local", {}))).toBe(
-    "After the switch, sign in to Codex and Claude Code again",
+    "Sign in to Codex and Claude Code after switching",
   );
-  expect(said(null, ["old:codex"])).toBe("After the switch, sign in to Codex again");
+  expect(said(null, ["old:codex"])).toBe("Sign in to Codex after switching");
 });
 
 it("says nothing where nothing is missing, and nothing it doesn't know", () => {

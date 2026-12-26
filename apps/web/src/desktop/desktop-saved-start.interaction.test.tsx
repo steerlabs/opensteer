@@ -930,7 +930,7 @@ it("keeps the starting screen for a Mac with nothing saved", async () => {
   expect(mac.early).toEqual([]);
 });
 
-it("stays open through a switch to this computer, with the sign-in it asks for over it", async () => {
+it("stays open through a switch to this computer, with the sign-in it asks for above the message box", async () => {
   const mac = desktop();
   const opened = await mac.open(mac.at("connected"));
   await opened.shows(mac.title);
@@ -951,22 +951,24 @@ it("stays open through a switch to this computer, with the sign-in it asks for o
     expect(opened.container.textContent).toContain(mac.title);
   };
   const says = async (words: string) =>
-    vi.waitFor(() => expect(document.querySelector(".pop-up")?.textContent).toBe(words));
+    vi.waitFor(() => expect(document.querySelector(".composer-notice")?.textContent).toBe(words));
   const press = (label: string) =>
-    [...document.querySelectorAll<HTMLButtonElement>(".pop-up button")]
+    [...document.querySelectorAll<HTMLButtonElement>(".composer-notice button")]
       .find(({ textContent }) => textContent === label)!
       .click();
 
   switches("sign-in");
-  await says("Sign in to switch to this computerSign in");
+  await says("Sign in to Opensteer to finish switchingSign in");
+  // The one way on can't be closed.
+  expect(document.querySelectorAll(".composer-notice button")).toHaveLength(1);
   press("Sign in");
   await vi.waitFor(() => expect(opened.bridge.reauthorize).toHaveBeenCalledOnce());
   switches("sign-in", "authorizing");
-  await says("Continue in your browserFinish signing in there, then come back.Open again");
+  await says("Finish signing in to Opensteer in your browserOpen again");
   press("Open again");
   await vi.waitFor(() => expect(opened.bridge.reopenSignIn).toHaveBeenCalledOnce());
   switches(null);
-  await vi.waitFor(() => expect(document.querySelector(".pop-up")).toBeNull());
+  await vi.waitFor(() => expect(document.querySelector(".composer-notice")).toBeNull());
 });
 
 /** The frames that showed `title` before main attached the Host: only saved state could. */

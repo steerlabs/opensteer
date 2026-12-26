@@ -2364,21 +2364,22 @@ describe("the main computer's entry screens", () => {
         }),
         revision: revision++,
       });
+    const heading = () => document.querySelector("h1")?.textContent;
     const mac = await app(moving(null));
-    expect(mac.text()).toContain("Switching to this computer…Your agents go on in a moment.");
-    expect(document.querySelector(".setup-frame__footer button.btn--primary")).toBeNull();
+    expect(heading()).toBe("Switching to this computer…");
 
+    // While it waits for the person nothing says that it switches, and the button is beside it.
     await mac.emit(moving("sign-in"));
-    expect(mac.text()).toContain("Sign in to switch to this computer");
+    expect(heading()).toBe("Sign in to Opensteer to finish switching");
+    expect(mac.text()).not.toContain("Switching to this computer");
     await act(async () => mac.button("Sign in").click());
     expect(mac.bridge.reauthorize).toHaveBeenCalledTimes(1);
 
     await mac.emit(moving("space", { neededBytes: 2_400_000_000 }));
-    expect(mac.text()).toContain("This computer needs at least 2.4 GB free to finish.");
+    expect(heading()).toContain("This computer needs at least 2.4 GB free to finish.");
     await mac.emit(moving("download"));
     await act(async () => mac.button("Try again").click());
     expect(mac.bridge.retryMoveHere).toHaveBeenCalledTimes(1);
-    // The whole window says it, so nothing says it a second time over it.
     expect(document.querySelector(".pop-up")).toBeNull();
     await mac.close();
   });
