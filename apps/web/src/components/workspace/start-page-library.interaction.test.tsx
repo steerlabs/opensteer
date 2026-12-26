@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { HostTransportError } from "@opensteer/client/connections";
 import { deviceThingId } from "@opensteer/core";
 import { describe, expect, it, vi } from "vitest";
 import { act } from "react";
@@ -80,20 +81,110 @@ describe("New tab's library", () => {
     expect(element<HTMLElement>(".popover--profiles[role=dialog]").style.left).toBe("230px");
   });
 
+  async function startProfile() {
+    const add = [
+      ...document.querySelectorAll<HTMLElement>(".popover--profiles [role=menuitem]"),
+    ].find((item) => item.textContent === "New profile");
+    expect(add).toBeDefined();
+    await click(add!);
+    return element<HTMLInputElement>('.popover--profiles input[aria-label="New profile name"]');
+  }
+
+  async function slowCreation() {
+    await openStartPage();
+    await click(element(".start-page__pill"));
+    const field = await startProfile();
+    await typeInto(field, "Studio");
+    const reply = Promise.withResolvers<void>();
+    const dispatch = client.dispatch.bind(client);
+    const sent = vi.spyOn(client, "dispatch").mockImplementationOnce((async (
+      ...args: Parameters<typeof client.dispatch>
+    ) => {
+      await reply.promise;
+      return dispatch(...args);
+    }) as typeof client.dispatch);
+    await click(element(".popover--profiles button[type=submit]"));
+    expect(sent).toHaveBeenCalledWith(expect.objectContaining({ type: "browser.profile.create" }));
+    return { reply, sent };
+  }
+
+  async function dismissProfile() {
+    await act(async () => {
+      document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    });
+    expect(document.querySelector(".popover--profiles")).toBeNull();
+  }
+
+  it("selects a profile created after an outside click and forgets the submitted draft", async () => {
+    const { reply } = await slowCreation();
+    await dismissProfile();
+    await act(async () => reply.resolve());
+    expect(element(".start-page__pill-name").textContent).toBe("Studio");
+    await click(element(".start-page__pill"));
+    expect((await startProfile()).value).toBe("");
+  });
+
+  it("keeps a later choice when the earlier creation finishes", async () => {
+    const { reply } = await slowCreation();
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    await click(
+      [...document.querySelectorAll<HTMLElement>(".popover--profiles [role=menuitemradio]")].find(
+        (item) => item.querySelector(".picker__label")?.textContent === "Work",
+      )!,
+    );
+    await act(async () => reply.resolve());
+    expect(element(".start-page__pill-name").textContent).toBe("Work");
+    await click(element(".start-page__pill"));
+    expect((await startProfile()).value).toBe("");
+  });
+
+  it("reopens the same creation after Escape and reports a lost reply in the picker", async () => {
+    const { reply, sent } = await slowCreation();
+    const escape = () =>
+      act(async () => {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+    await escape();
+    const field = await startProfile();
+    expect(field.value).toBe("Studio");
+    expect(field.disabled).toBe(true);
+    const submit = element<HTMLButtonElement>(".popover--profiles button[type=submit]");
+    expect(submit.disabled).toBe(true);
+    await escape();
+    await act(async () =>
+      reply.reject(new HostTransportError("unreachable", { outcomeUnknown: true })),
+    );
+    expect(element(".popover--profiles [role=alert]").textContent).toContain(
+      "Couldn't confirm this profile was created",
+    );
+    expect(sent).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports a lost reply outside the form and on reopening without sending again", async () => {
+    const { reply, sent } = await slowCreation();
+    await dismissProfile();
+    await act(async () =>
+      reply.reject(new HostTransportError("unreachable", { outcomeUnknown: true })),
+    );
+    expect(document.querySelector(".start-page [role=alert]")?.textContent).toContain(
+      "Couldn't confirm this profile was created",
+    );
+    await click(element(".start-page__pill"));
+    expect((await startProfile()).value).toBe("Studio");
+    expect(element(".popover--profiles [role=alert]").textContent).toContain(
+      "Couldn't confirm this profile was created",
+    );
+    expect(sent).toHaveBeenCalledTimes(1);
+  });
+
   it("creates and chooses a profile in Browse with without losing the search", async () => {
     await openStartPage();
     const query = element<HTMLInputElement>(".start-page__input");
     await typeInto(query, "maps");
-    const start = async () => {
-      const add = [
-        ...document.querySelectorAll<HTMLElement>(".popover--profiles [role=menuitem]"),
-      ].find((item) => item.textContent === "New profile");
-      expect(add).toBeDefined();
-      await click(add!);
-      return element<HTMLInputElement>('.popover--profiles input[aria-label="New profile name"]');
-    };
     await click(element(".start-page__pill"));
-    const first = await start();
+    const first = await startProfile();
     expect(document.activeElement).toBe(first);
     await typeInto(first, "👩‍💻 Studio");
     expect(element(".popover--profiles .pavatar").textContent).toBe("👩‍💻");
@@ -102,7 +193,7 @@ describe("New tab's library", () => {
         new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
       );
     });
-    const field = await start();
+    const field = await startProfile();
     expect(field.value).toBe("");
     await typeInto(field, "Studio");
     await click(element(".popover--profiles button[type=submit]"));
