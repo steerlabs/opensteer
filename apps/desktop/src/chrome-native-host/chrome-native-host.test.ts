@@ -4,7 +4,7 @@ import { connect } from "node:net";
 import { arch, platform } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { DeploymentIdSchema } from "@opensteer/core";
+import { BrowserSourceIdSchema, DeploymentIdSchema } from "@opensteer/core";
 import {
   ChromeNativeRequestSchema,
   opensteerChromeExtensionOrigin,
@@ -156,6 +156,7 @@ describe("createChromeNativeConnectHandler", () => {
   it("refuses when signed out or not connected to Opensteer", async () => {
     const pair = vi.fn();
     const signedOut = createChromeNativeConnectHandler({
+      sources: vi.fn(),
       bindDeviceSession,
       computerName: async () => "Test Mac",
       isSignedIn: async () => false,
@@ -166,6 +167,7 @@ describe("createChromeNativeConnectHandler", () => {
     expect(pair).not.toHaveBeenCalled();
 
     const disconnected = createChromeNativeConnectHandler({
+      sources: vi.fn(),
       bindDeviceSession,
       computerName: async () => "Test Mac",
       isSignedIn: async () => true,
@@ -179,6 +181,7 @@ describe("createChromeNativeConnectHandler", () => {
   it("binds a device Mac's sign-in, then dispatches browser.source.pair naming no device", async () => {
     const pair = vi.fn(async () => ({ invitation: "opensteer-browser-source:signed-inv" }));
     const handler = createChromeNativeConnectHandler({
+      sources: vi.fn(),
       bindDeviceSession,
       computerName: async () => "Tim's MacBook Pro",
       isSignedIn: async () => true,
@@ -203,6 +206,7 @@ describe("createChromeNativeConnectHandler", () => {
   it("targets only an existing profile on this signed-in desktop's Opensteer after a move", async () => {
     const pair = vi.fn(async () => ({ invitation: "replacement" }));
     const handler = createChromeNativeConnectHandler({
+      sources: vi.fn(),
       bindDeviceSession,
       computerName: async () => "Mac",
       isSignedIn: async () => true,
@@ -232,8 +236,52 @@ describe("createChromeNativeConnectHandler", () => {
     );
   });
 
+  it("uses only the source created by the lost pairing or its still-live target on retry", async () => {
+    const sourceId = BrowserSourceIdSchema.parse("bsr_11111111-1111-4111-8111-111111111111");
+    const replacement = BrowserSourceIdSchema.parse("bsr_22222222-2222-4222-8222-222222222222");
+    const pair = vi.fn(async () => ({ invitation: "recovery", pairingId: "next" }));
+    const sources = vi.fn(async () => [{ id: replacement, pairingId: "first" }]);
+    const handler = createChromeNativeConnectHandler({
+      bindDeviceSession,
+      computerName: async () => "Mac",
+      isSignedIn: async () => true,
+      pair,
+      sources,
+      resolveLocalTarget: async () => ({ deploymentId, place: "device" }),
+    });
+    const pending = { targetId: sourceId, pairingId: "first" };
+    const request = ChromeNativeRequestSchema.parse({
+      type: "connect",
+      version: 1,
+      profiles: [{ deploymentId, sourceId, pending }],
+    });
+    await expect(handler(request)).resolves.toMatchObject({
+      ok: true,
+      replaces: sourceId,
+      pending: { targetId: replacement, pairingId: "next" },
+    });
+    expect(pair).toHaveBeenLastCalledWith(
+      expect.objectContaining({ replaceSourceId: replacement }),
+    );
+    sources.mockResolvedValueOnce([{ id: sourceId, pairingId: "older" }]);
+    await expect(handler(request)).resolves.toMatchObject({
+      ok: true,
+      pending: { targetId: sourceId },
+    });
+    expect(pair).toHaveBeenLastCalledWith(expect.objectContaining({ replaceSourceId: sourceId }));
+    sources.mockResolvedValueOnce([{ id: replacement, pairingId: "unrelated" }]);
+    await expect(handler(request)).resolves.toEqual({ ok: false, reason: "not-connected" });
+    sources.mockResolvedValueOnce([
+      { id: sourceId, pairingId: "older" },
+      { id: replacement, pairingId: "first" },
+    ]);
+    await expect(handler(request)).resolves.toEqual({ ok: false, reason: "not-connected" });
+    expect(pair).toHaveBeenCalledTimes(2);
+  });
+
   it("never falls back to a fresh invitation when the Home refuses a replacement", async () => {
     const handler = createChromeNativeConnectHandler({
+      sources: vi.fn(),
       bindDeviceSession,
       computerName: async () => "Mac",
       isSignedIn: async () => true,
@@ -254,6 +302,7 @@ describe("createChromeNativeConnectHandler", () => {
     const bind = vi.fn(async () => {});
     const pair = vi.fn(async () => ({ invitation: "opensteer-browser-source:main" }));
     const handler = createChromeNativeConnectHandler({
+      sources: vi.fn(),
       bindDeviceSession: bind,
       computerName: async () => "Mac",
       isSignedIn: async () => true,
@@ -266,6 +315,7 @@ describe("createChromeNativeConnectHandler", () => {
 
   it("maps unauthorized errors to not-signed-in and other errors to unavailable", async () => {
     const unauthorized = createChromeNativeConnectHandler({
+      sources: vi.fn(),
       bindDeviceSession,
       computerName: async () => "Mac",
       isSignedIn: async () => true,
@@ -281,6 +331,7 @@ describe("createChromeNativeConnectHandler", () => {
     expect(await unauthorized()).toEqual({ ok: false, reason: "not-signed-in" });
 
     const offline = createChromeNativeConnectHandler({
+      sources: vi.fn(),
       bindDeviceSession,
       computerName: async () => "Mac",
       isSignedIn: async () => true,

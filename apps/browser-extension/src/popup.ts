@@ -25,6 +25,7 @@ let lastRendered = "";
 
 const stateLabels: Record<ConnectionState, { label: string; tone: string }> = {
   "different-opensteer": { label: "Connect again", tone: "warn" },
+  "pairing-incomplete": { label: "Reconnection interrupted", tone: "warn" },
   "move-unconfirmed": { label: "Move not confirmed", tone: "warn" },
   connected: { label: "Connected", tone: "ok" },
   connecting: { label: "Connecting…", tone: "wait" },
@@ -183,6 +184,7 @@ function fix(connection: ConnectionView): HTMLElement | null {
           ),
         ),
       );
+    case "pairing-incomplete":
     case "move-unconfirmed":
     case "different-opensteer":
       return h(
@@ -194,9 +196,11 @@ function fix(connection: ConnectionView): HTMLElement | null {
           h(
             "p",
             {},
-            connection.state === "move-unconfirmed"
-              ? `Update Opensteer on ${thisComputerLabel()}, sign in, then choose Try again.`
-              : `A different Opensteer answered at this address. Open Opensteer on ${thisComputerLabel()} and sign in to reconnect.`,
+            connection.state === "pairing-incomplete"
+              ? `Open Opensteer on ${thisComputerLabel()} and choose Try again to finish reconnecting.`
+              : connection.state === "move-unconfirmed"
+                ? `Update Opensteer on ${thisComputerLabel()}, sign in, then choose Try again.`
+                : `A different Opensteer answered at this address. Open Opensteer on ${thisComputerLabel()} and sign in to reconnect.`,
           ),
           h(
             "div.notice__actions",

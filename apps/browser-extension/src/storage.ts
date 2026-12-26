@@ -1,3 +1,4 @@
+import { ChromeNativePendingPairingSchema } from "@opensteer/browser-source-wire/native";
 import { BrowserSiteSchema } from "@opensteer/browser-source-wire/site";
 import {
   BrowserSourceIdSchema,
@@ -42,6 +43,7 @@ const ConnectionSchema = z.object({
   origin: BrowserSourceOriginSchema,
   sharedSites: z.record(BrowserSiteSchema, SiteShareSchema),
   sourceId: BrowserSourceIdSchema,
+  pending: ChromeNativePendingPairingSchema.optional(),
   stoppedSites: z.array(BrowserSiteSchema),
   token: z.string().min(32).max(256),
 });
@@ -296,11 +298,9 @@ export async function forgetDisconnects(): Promise<void> {
 }
 
 /**
- * Whether Chrome may ask the Opensteer app on this Mac for a connection by itself. Not after the
- * person disconnected an Opensteer here (an unreadable record counts as one), and not while a
- * connection the Home ended waits for the person: Disconnect in Opensteer, or its Mac removed.
- * The app's Opensteer is known only once it answers, and asking creates a connection link, so
- * either withholds every automatic ask until the person chooses Connect.
+ * Asking the desktop creates a link before Chrome knows which Home will answer.
+ * After a Disconnect, a removal by the Home, or an interrupted replacement,
+ * wait for the person to choose Connect. An unreadable disconnect also counts.
  */
 export async function mayConnectByItself(): Promise<boolean> {
   return await serialize(async () => {
@@ -309,7 +309,7 @@ export async function mayConnectByItself(): Promise<boolean> {
     if (!disconnected.success || disconnected.data.length > 0) return false;
     const { connections } = await readState();
     return !connections.some(
-      (item) => item.held?.state === "ended" && item.held.endReason !== "upgrade",
+      (item) => item.pending || (item.held?.state === "ended" && item.held.endReason !== "upgrade"),
     );
   });
 }

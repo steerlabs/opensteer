@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { BrowserSourceId, DeploymentId } from "@opensteer/core";
 import type {
+  BrowserSourceSummary,
   ChromeNativeRequest,
   ChromeNativeResponse,
 } from "@opensteer/protocol/browser-sources";
@@ -27,7 +28,10 @@ export interface ChromeNativeConnectPorts {
     readonly deploymentId: DeploymentId;
     readonly idempotencyKey: string;
     readonly replaceSourceId?: BrowserSourceId;
-  }) => Promise<{ readonly invitation: string }>;
+  }) => Promise<{ readonly invitation: string; readonly pairingId?: string | undefined }>;
+  readonly sources: (
+    deploymentId: DeploymentId,
+  ) => Promise<readonly Pick<BrowserSourceSummary, "id" | "pairingId">[]>;
   readonly resolveLocalTarget: () => Promise<ChromeNativeLocalTarget | null>;
 }
 
@@ -55,21 +59,34 @@ export function createChromeNativeConnectHandler(
     if (!target) {
       return { ok: false, reason: "not-connected" };
     }
-    const replaces = request?.profiles?.find(
+    const profile = request?.profiles?.find(
       (profile) => profile.deploymentId === target.deploymentId,
-    )?.sourceId;
+    );
+    const replaces = profile?.sourceId;
     try {
       if (target.place === "device") await ports.bindDeviceSession(target.deploymentId);
-      const [{ invitation }, name] = await Promise.all([
+      let targetId = replaces;
+      if (profile?.pending) {
+        // A lost reply can leave the old source retired. Only the Home can tell
+        // us whether the previous link was consumed or its target is still live.
+        const { pairingId, targetId: previous } = profile.pending;
+        const matches = (await ports.sources(target.deploymentId)).filter(
+          (source) => source.pairingId === pairingId || source.id === previous,
+        );
+        if (matches.length !== 1) return { ok: false, reason: "not-connected" };
+        targetId = matches[0]!.id;
+      }
+      const [{ invitation, pairingId }, name] = await Promise.all([
         ports.pair({
           deploymentId: target.deploymentId,
-          ...(replaces ? { replaceSourceId: replaces } : {}),
+          ...(targetId ? { replaceSourceId: targetId } : {}),
           idempotencyKey: `chrome-native:${randomUUID()}`,
         }),
         ports.computerName().catch(() => ""),
       ]);
       return {
         ...(replaces ? { replaces } : {}),
+        ...(targetId && pairingId ? { pending: { targetId, pairingId } } : {}),
         defaultName: defaultChromeName(name),
         invitation,
         ok: true,
