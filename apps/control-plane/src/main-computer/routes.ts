@@ -7,6 +7,7 @@ import {
   HostTransferCopyResponseSchema,
   hostLeasePath,
   hostOffersCloudComputerHeader,
+  hostCopiesAheadHeader,
   hostTransfersPath,
 } from "@opensteer/control-plane-protocol/main-computer";
 import {
@@ -67,7 +68,10 @@ export function registerMainComputerRoutes(
     const response = await dependencies.lease.renew(
       firstHeader(request.headers.authorization),
       HostLeaseRequestSchema.parse(request.body),
-      { offersCloudComputer: request.headers[hostOffersCloudComputerHeader] === "1" },
+      {
+        offersCloudComputer: request.headers[hostOffersCloudComputerHeader] === "1",
+        copiesAhead: request.headers[hostCopiesAheadHeader] === "1",
+      },
     );
     void reply.header("cache-control", "no-store");
     return HostLeaseResponseSchema.parse(response);

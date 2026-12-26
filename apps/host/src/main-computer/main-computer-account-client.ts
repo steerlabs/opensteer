@@ -10,6 +10,7 @@ import {
   HostTransferBeginResponseSchema,
   hostLeasePath,
   hostOffersCloudComputerHeader,
+  hostCopiesAheadHeader,
   hostTransferArchivePath,
   hostTransferCopyPath,
   hostTransferPath,
@@ -97,7 +98,7 @@ export class MainComputerAccountClient implements MainComputerAccount {
         "Lease",
         false,
         requestTimeoutMs,
-        { [hostOffersCloudComputerHeader]: "1" },
+        { [hostOffersCloudComputerHeader]: "1", [hostCopiesAheadHeader]: "1" },
       ),
     );
   }

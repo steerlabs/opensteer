@@ -248,6 +248,27 @@ describe("a move whose files travel first", () => {
   describe("files that go ahead", () => {
     const offered = (state: MemoryMainComputerState) =>
       mainComputerStatus(state.row)!.waitingCloudComputer;
+    it("only prepares on the Account's purchase signal and remembers Stop through a restart", async () => {
+      const copies = fakeCopies();
+      const { change, state, steps, account, ports } = await harness({ copies });
+      const waiting = { computerId: "cc_1", name: "Cloud Computer" };
+      await change.offer(waiting);
+      await change.idle();
+      expect(account.calls).toEqual([]);
+      const purchase = { ...waiting, copyAhead: true as const };
+      await change.offer(purchase);
+      await vi.waitFor(() => expect(recorded(state)).toMatchObject({ ahead: "copying" }));
+      await change.offer(purchase);
+      await change.cancel(waiting.computerId);
+      await change.idle();
+      const restarted = new MainComputerChange(ports);
+      await restarted.offer(purchase);
+      await restarted.idle();
+      expect(state.row!.change).toBeNull();
+      expect(account.transfers).toHaveLength(1);
+      expect(steps).not.toContain("seal:trf_1");
+    });
+
     it("a waiting computer is an invitation, never permission to send files", async () => {
       const { change, state, account } = await harness({ copies: fakeCopies() });
       await change.resume();
