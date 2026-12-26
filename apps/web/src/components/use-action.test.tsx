@@ -132,8 +132,8 @@ describe("what a screen starts", () => {
     expect(page.textContent).toBe("");
   });
 
-  it.each(["works", "is refused", "never answers"])(
-    "ends with signing out, also when the work %s after it",
+  it.each(["works after", "is refused after", "never answers", "was refused before"])(
+    "ends with signing out, also when the work %s it",
     async (end) => {
       let state = localSession.connection.getSnapshot();
       const listeners = new Set<() => void>();
@@ -148,13 +148,17 @@ describe("what a screen starts", () => {
         },
       });
       const work = await start();
+      if (end === "was refused before") {
+        await work.no("Not now.");
+        expect(page.textContent).toBe("Not now.");
+      }
       await act(async () => {
         state = { ...state, scope: null };
         for (const listener of listeners) listener();
       });
       expect(page.textContent).toBe("");
-      if (end === "works") await work.ok();
-      if (end === "is refused") await work.no("Not yours any more.");
+      if (end === "works after") await work.ok();
+      if (end === "is refused after") await work.no("Not yours any more.");
       expect(page.textContent).toBe("");
       if (end !== "never answers") expect(await work.answer).toBe(false);
     },

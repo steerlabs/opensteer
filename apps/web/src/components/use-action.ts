@@ -5,6 +5,7 @@ import {
 } from "@opensteer/client/actions";
 import {
   clientLoginId,
+  clientScopeKey,
   type ClientConnectionState,
   type ClientSession,
 } from "@opensteer/client/connections";
@@ -19,7 +20,7 @@ import {
 } from "@opensteer/client/feedback";
 import { useClientAction } from "@opensteer/client/react";
 import { desktopRefusalWords } from "@opensteer/protocol/desktop";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 /**
  * Work that never leaves this device or the Desktop app beside it (a local
@@ -327,14 +328,19 @@ export async function act<O>(
  * Another session ends it all, and so does signing out, whatever the work still does.
  */
 export function useAct(session: ClientSession | null) {
-  const nothing = { session, last: null, pending: false, error: null };
+  const { connection } = session ?? localSession;
+  const scope = useSyncExternalStore(connection.subscribe, () =>
+    clientScopeKey(connection.getSnapshot().scope),
+  );
+  const nothing = { connection, scope, last: null, pending: false, error: null };
   const [held, setHeld] = useState<{
-    readonly session: ClientSession | null;
+    readonly connection: ClientSession["connection"];
+    readonly scope: string | null;
     readonly last: object | null;
     readonly pending: boolean;
     readonly error: string | null;
   }>(nothing);
-  if (held.session !== session) setHeld(nothing);
+  if (held.connection !== connection || held.scope !== scope) setHeld(nothing);
   return {
     /** Never rejects: true once `work` was confirmed, false also for someone signed out since. */
     run: async (
@@ -342,29 +348,23 @@ export function useAct(session: ClientSession | null) {
       work: (signal: AbortSignal) => Promise<unknown>,
     ): Promise<boolean> => {
       const start = {};
-      let ended = false;
-      const end = (error: string | null) => {
-        ended = true;
-        setHeld((held) =>
-          held.last === start ? { ...held, last: null, pending: false, error } : held,
-        );
-      };
+      let signedOut = false;
       setHeld((held) => ({ ...held, last: start, pending: true, error: null }));
       const outcome = await runAction(session, {
         ...words,
         execute: async (signal) => {
-          const signedOut = () => end(null);
-          signal.addEventListener("abort", signedOut);
           try {
             return await work(signal);
           } finally {
-            signal.removeEventListener("abort", signedOut);
+            signedOut = signal.aborted;
           }
         },
       });
-      if (ended) return false;
-      end(outcomeWords(outcome));
-      return outcome.kind === "confirmed";
+      const error = signedOut ? null : outcomeWords(outcome);
+      setHeld((held) =>
+        held.last === start ? { ...held, last: null, pending: false, error } : held,
+      );
+      return !signedOut && outcome.kind === "confirmed";
     },
     /** The screen's own words in that line, or none. What still runs is no longer waited for. */
     say: (error: string | null) => setHeld({ ...nothing, error }),
