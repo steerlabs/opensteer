@@ -121,6 +121,25 @@ export const installedEngineUpdateFacts: Record<
     packageName: "@openai/codex",
     version: codexCliVersion,
   },
+  copilot: {
+    executableName: "GitHub Copilot CLI",
+    homebrew: { cask: "copilot-cli" },
+    native: {
+      realPathEndsWith: "/.local/bin/copilot",
+      release: {
+        url: "https://registry.npmjs.org/@github%2fcopilot/latest",
+        versionField: "version",
+      },
+      // Copilot can have downloaded a newer version beside the binary. Without the flag that one
+      // runs, finds nothing to update, and leaves the binary Opensteer starts as it is.
+      updateArgs: ["--no-auto-update", "update"],
+    },
+    packageName: "@github/copilot",
+    version: {
+      args: ["--no-auto-update", "--version"],
+      pattern: /GitHub Copilot CLI (\d+\.\d+\.\d+)/m,
+    },
+  },
   grok: {
     executableName: "Grok",
     homebrew: { cask: "grok-build" },
@@ -216,6 +235,13 @@ const officialNativeInstallers: Partial<
       url: "https://chatgpt.com/codex/install.sh",
     },
     win32: { command: "irm https://chatgpt.com/codex/install.ps1 | iex" },
+  },
+  copilot: {
+    posix: {
+      manualCommand: "curl -fsSL https://gh.io/copilot-install | bash",
+      shell: "/bin/bash",
+      url: "https://gh.io/copilot-install",
+    },
   },
 };
 

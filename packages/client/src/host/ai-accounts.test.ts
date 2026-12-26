@@ -107,23 +107,32 @@ describe("engineGroups", () => {
           },
         ],
       },
-      ...["grok", "antigravity", "muse", "opencode", "pi", "cursor", "kiro", "fx", "acp"].map(
-        (driverKind): HarnessDriverSummary => ({
-          accessModes: ["approval-required", "auto-accept-edits", "full-access"],
-          driverKind,
-          readiness: "runtime-check",
-          sources: [
-            {
-              fields: [],
-              kind: "gateway",
-              label: driverKind,
-              quota: "none",
-              sourceId: driverKind,
-              stateKinds: ["isolated"],
-            },
-          ],
-        }),
-      ),
+      ...[
+        "grok",
+        "antigravity",
+        "muse",
+        "opencode",
+        "pi",
+        "cursor",
+        "copilot",
+        "kiro",
+        "fx",
+        "acp",
+      ].map((driverKind): HarnessDriverSummary => ({
+        accessModes: ["approval-required", "auto-accept-edits", "full-access"],
+        driverKind,
+        readiness: "runtime-check",
+        sources: [
+          {
+            fields: [],
+            kind: "gateway",
+            label: driverKind,
+            quota: "none",
+            sourceId: driverKind,
+            stateKinds: ["isolated"],
+          },
+        ],
+      })),
       // A driver kind the product no longer ships, still reported by the Runner.
       { driverKind: "legacy-engine", readiness: "unavailable", reason: "Not installed" },
     ],
@@ -150,6 +159,7 @@ describe("engineGroups", () => {
     const refused: Record<string, string> = {
       fx: "Install fx",
       kiro: "Install Kiro CLI",
+      copilot: "Install GitHub Copilot CLI",
       claude: `Install Claude Code from https://code.claude.com/docs/en/setup. ${finds}`,
       cursor: `Cursor's CLI is not installed on this computer. Install it from https://cursor.com/install. ${finds}`,
       grok: `Grok's CLI is not installed on this computer. Install it from https://x.ai/cli. ${finds}`,

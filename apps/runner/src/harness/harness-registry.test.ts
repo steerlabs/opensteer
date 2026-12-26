@@ -94,6 +94,10 @@ describe("Runner harness registry", () => {
       antigravity: expect.objectContaining({ status: "runtime-check" }),
       claude: { reason: claudeInstallGuidance, status: "unavailable" },
       codex: expect.objectContaining({ status: "runtime-check" }),
+      copilot: {
+        reason: `GitHub Copilot's CLI is not installed on this computer. Install it from https://docs.github.com/copilot/how-tos/copilot-cli. ${finds}`,
+        status: "unavailable",
+      },
       cursor: expect.objectContaining({ status: "runtime-check" }),
       grok: {
         reason: `Grok's CLI is not installed on this computer. Install it from https://x.ai/cli. ${finds}`,

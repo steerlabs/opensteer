@@ -41,7 +41,7 @@ const errorEventPattern = /error|fail/iu;
 const sensitiveKeyPattern =
   /(?:api[_-]?key|auth(?:orization)?|bearer|cookie|credential|password|passwd|private[_-]?key|refresh[_-]?token|secret|session[_-]?token|token)/iu;
 const secretValuePattern =
-  /\b(?:sk-(?:ant|proj|live|test)-[A-Za-z0-9_-]{12,}|xai-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}|Bearer\s+[A-Za-z0-9._~+/=-]{12,}|eyJ[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{8,})\b/gu;
+  /\b(?:sk-(?:ant|proj|live|test)-[A-Za-z0-9_-]{12,}|xai-[A-Za-z0-9_-]{16,}|(?:gh[pousr]|github_pat)_[A-Za-z0-9_]{20,}|Bearer\s+[A-Za-z0-9._~+/=-]{12,}|eyJ[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{8,})\b/gu;
 
 export const noopProtocolLogger: ProviderProtocolLogger = {
   filePath: null,

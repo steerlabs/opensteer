@@ -1,0 +1,52 @@
+diff --git a/dist/client.js b/dist/client.js
+index cf42853..58e2265 100644
+--- a/dist/client.js
++++ b/dist/client.js
+@@ -3856,14 +3856,14 @@ stderr: ${stderrOutput}` : "")
+       const stdioConfig = this.connectionConfig.kind === "spawned-stdio" ? ["pipe", "pipe", "pipe"] : ["ignore", "pipe", "pipe"];
+       const isJsFile = this.resolvedCliPath.endsWith(".js");
+       if (isJsFile) {
+-        this.cliProcess = spawn(getNodeExecPath(), [this.resolvedCliPath, ...args], {
++        this.cliProcess = (this.connectionConfig.spawn ?? spawn)(getNodeExecPath(), [this.resolvedCliPath, ...args], {
+           stdio: stdioConfig,
+           cwd: this.options.workingDirectory,
+           env: envWithoutNodeDebug,
+           windowsHide: true
+         });
+       } else {
+-        this.cliProcess = spawn(this.resolvedCliPath, args, {
++        this.cliProcess = (this.connectionConfig.spawn ?? spawn)(this.resolvedCliPath, args, {
+           stdio: stdioConfig,
+           cwd: this.options.workingDirectory,
+           env: envWithoutNodeDebug,
+diff --git a/dist/types.d.ts b/dist/types.d.ts
+index d992156..dc22d28 100644
+--- a/dist/types.d.ts
++++ b/dist/types.d.ts
+@@ -191,7 +191,13 @@ export declare const RuntimeConnection: {
+     /**
+      * Spawn a runtime child process and communicate over its stdin/stdout.
+      */
+-    readonly forSpawnedStdio: (opts?: ChildProcessRuntimeConnection) => SpawnedStdioRuntimeConnection;
++    readonly forSpawnedStdio: (opts?: ChildProcessRuntimeConnection & {
++        /** Starts the runtime in place of `child_process.spawn`, so the caller owns the process. */
++        readonly spawn?: (command: string, args: readonly string[], options: {
++            readonly cwd?: string;
++            readonly env?: Readonly<Record<string, string | undefined>>;
++        }) => Pick<import("node:child_process").ChildProcess, "stdin" | "stdout" | "stderr" | "exitCode" | "signalCode" | "kill"> & Pick<import("node:events").EventEmitter, "on" | "once">;
++    }) => SpawnedStdioRuntimeConnection;
+     /**
+      * Spawn a runtime child process that listens on a TCP socket and connect to it.
+      */
+diff --git a/dist/types.js b/dist/types.js
+index 244421a..f7ec270 100644
+--- a/dist/types.js
++++ b/dist/types.js
+@@ -14,6 +14,7 @@ const RuntimeConnection = {
+   forSpawnedStdio(opts = {}) {
+     return {
+       kind: "spawned-stdio",
++      spawn: opts.spawn,
+       path: opts.path,
+       args: opts.args,
+       env: opts.env,

@@ -8,6 +8,7 @@ import {
   inspectClaudeExecutable,
 } from "@opensteer/harness-claude";
 import { CodexHarnessDriver, packagedCodexExecutable } from "@opensteer/harness-codex";
+import { CopilotHarnessDriver } from "@opensteer/harness-copilot";
 import { CursorHarnessDriver } from "@opensteer/harness-cursor";
 import { GrokHarnessDriver, installedGrokExecutable } from "@opensteer/harness-grok";
 import { MuseHarnessDriver, installedMuseExecutable } from "@opensteer/harness-muse";
@@ -103,6 +104,10 @@ export const harnessDriverFactories: Record<HarnessKind, HarnessDriverFactory> =
     create: (executable, _runtime, versions) =>
       new CodexHarnessDriver({ launch: { arguments: [], executable, versions } }),
     defaultExecutable: packagedCodexExecutable,
+  },
+  copilot: {
+    create: (executable) => new CopilotHarnessDriver({ executable }),
+    defaultExecutable: () => "copilot",
   },
   cursor: {
     // Cursor runs via `@cursor/sdk` inside an isolated Node worker subprocess.

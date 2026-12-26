@@ -12,6 +12,7 @@ function placement(overrides: Partial<ThreadPlacementOption>): ThreadPlacementOp
     environmentKind: "main",
     harnessAuthenticationAllowed: true,
     harnessInstanceId: "hin_claude",
+    observedConnections: [{ connectionSlot: "primary", label: "Claude", status: "connected" }],
     setupAvailable: true,
     setupMethods: [],
     source: null,
@@ -153,6 +154,56 @@ describe("setup AI rows", () => {
     expect(
       more.map((row) => (row.kind === "plan" ? `${row.plan.id}:${row.action.kind}` : row.kind)),
     ).toEqual(["cursor:add", "copilot:add", "meta:get", "kimi:add"]);
+  });
+
+  it("offers Copilot through its own CLI where that is installed, and through Pi elsewhere", () => {
+    const signedOut = placement({
+      available: false,
+      availability: "authentication-required",
+      driverKind: "copilot",
+      setupMethods: [{ kind: "device-code", methodId: "github-device" }] as never,
+      sourceId: "github-copilot",
+    });
+    // Pi asks for an Enterprise domain, which most people leave empty.
+    const domain = { id: "enterpriseDomain", kind: "text", label: "Domain", required: false };
+    const pi = { ...available("pi"), sources: [source("github-copilot", [domain])] };
+    const signedOutPi = { ...signedOut, driverKind: "pi" };
+    const offered = (
+      placements: Parameters<typeof setupAiRows>[0],
+      drivers: Parameters<typeof environment>[0],
+    ) =>
+      setupAiRows(placements, [environment(drivers)]).more.map((row) =>
+        row.kind === "plan" ? `${row.plan.driverKind}:${row.action.kind}` : row.kind,
+      );
+    expect(offered([signedOut], [available("copilot", "github-copilot"), pi])).toEqual([
+      "copilot:sign-in",
+    ]);
+    expect(offered([signedOutPi, signedOut], [available("copilot", "github-copilot"), pi])).toEqual(
+      ["copilot:sign-in"],
+    );
+    expect(offered([], [missing("copilot"), pi])).toEqual(["pi:add"]);
+    // A computer that has not updated names no Copilot engine.
+    expect(offered([], [pi])).toEqual(["pi:add"]);
+    // Either way of running the plan is the plan.
+    expect(
+      setupAiRows(
+        [placement({ driverKind: "pi", sourceId: "github-copilot" })],
+        [environment([available("copilot", "github-copilot"), pi])],
+      ),
+    ).toMatchObject({ more: [], rows: [{ kind: "ready", name: "GitHub Copilot" }] });
+    // Models of the person's own run with nobody signed in.
+    expect(
+      setupAiRows(
+        [
+          placement({
+            driverKind: "copilot",
+            observedConnections: [{ status: "authentication-required" }] as never,
+            sourceId: "github-copilot",
+          }),
+        ],
+        [environment([available("copilot", "github-copilot")])],
+      ).rows,
+    ).toMatchObject([{ detail: "Ready", kind: "ready" }]);
   });
 
   it("offers nothing new while this computer is away", () => {
