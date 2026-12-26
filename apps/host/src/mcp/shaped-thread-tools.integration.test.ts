@@ -23,6 +23,7 @@ import { startPersonalQueuedRunFixture } from "@opensteer/database/test-support/
 import {
   createId,
   formatReferenceLink,
+  harnessUsageLimitFailureCode,
   MessageIdSchema,
   BrowserSurfaceIdSchema,
   type RunId,
@@ -2708,6 +2709,65 @@ describeStore("shaped agent task tools", (it) => {
       await mcp.close();
     }
     await expect(s.read({}, connection)).rejects.toThrow("must name taskId");
+  });
+
+  it("tells a teammate when its message released a queue after a usage limit", async ({
+    storeFixture,
+  }) => {
+    const s = setup(storeFixture, await storeFixture.startRunFixture("sender"));
+    const f = await storeFixture.startRunFixture("worker");
+    const send = (message: string, operationKey = randomUUID()) =>
+      s.product.opensteer_task_send({
+        caller: s.caller,
+        input: opensteer_task_send.input.parse({ taskId: f.thread.id, delivery: "queue", message }),
+        operationKey,
+      });
+    const fail = (runId: RunId, bindingGeneration: number) =>
+      storeFixture.store.commitRunnerEvent({
+        environmentId: f.environmentId,
+        runnerId: f.runnerId,
+        runnerBootId: f.runnerBootId,
+        event: pendingEvent({
+          bindingGeneration,
+          environmentId: f.environmentId,
+          runId,
+          threadId: f.thread.id,
+          ordinal: 1,
+          type: "run.failed",
+          data: {
+            status: "failed",
+            code: harnessUsageLimitFailureCode,
+            message: "Usage limit reached",
+            retryable: false,
+          },
+        }),
+      });
+    const held = async () =>
+      (await storeFixture.store.readTask(f.thread.id, f.userId))?.inputQueuePaused;
+    await send("Finish the report");
+    await fail(f.run.id, f.bindingGeneration);
+    expect(await held()).toBe(true);
+    const reply = await send("Check today's figures too");
+    expect(await held()).toBe(false);
+    expect(reply).toMatchObject({ disposition: "pending", paused: false });
+
+    // Still dry. Neither a restart nor a lost receipt is another wake.
+    const queued = await storeFixture.database
+      .selectFrom("runs")
+      .select("id")
+      .where("threadId", "=", f.thread.id)
+      .where("status", "=", "queued")
+      .executeTakeFirstOrThrow();
+    const next = await startPersonalQueuedRunFixture(storeFixture.store, queued.id, f.runnerBootId);
+    const key = randomUUID();
+    const followUp = () => send("One more review", key);
+    await followUp();
+    await fail(next.runId, next.bindingGeneration);
+    await storeFixture.store.recoverThreadWorkQueues();
+    expect(await followUp()).toMatchObject({ disposition: "pending", paused: true });
+    expect(await held()).toBe(true);
+    await send("New figures have arrived");
+    expect(await held()).toBe(false);
   });
 
   it("keeps sent and queued message links through output validation and strips previews before clipping", async ({

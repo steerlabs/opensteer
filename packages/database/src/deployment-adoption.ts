@@ -1,6 +1,7 @@
 import { lockDeviceAccess, lockDevices } from "./device-access-lock.js";
 import {
   ExecutionPreferencesSchema,
+  harnessUsageLimitFailureCode,
   OpensteerError,
   runTerminationUnprovenCode,
   type DeploymentId,
@@ -28,6 +29,7 @@ import { markSteerUnknown } from "./command-store.js";
 import { withDatabaseTransaction } from "./connection.js";
 import { classifySelfDevice } from "./device-inventory-store.js";
 import { endAllOpenShellSessions, personalDeploymentOwner } from "./machine-store.js";
+import { queuesPausedByRetiredEngine } from "./waiting-inputs.js";
 import { markFollowingTasks } from "./following-work.js";
 import { ensureQueuedRun, enqueueThreadInputInTransaction, reportsForRun } from "./thread-inbox.js";
 import { commitPersonalMutation, repairPersonalStateInMigration } from "./personal-mutation.js";
@@ -598,6 +600,15 @@ export async function settleRestoredWork(
     { links: threadPathLinks, message, liveOperationIds: new Set(), restored },
     now,
   );
+  // Repair the archive's old engine holds here, before choosing which
+  // waiting tasks need a warning. A normal startup would be too late.
+  await step((tx) =>
+    tx
+      .updateTable("threads")
+      .set({ inputQueuePaused: false })
+      .where("id", "in", queuesPausedByRetiredEngine(tx))
+      .execute(),
+  );
   await warnWaitingTasks(database, step, restored);
   await step(async (tx) => {
     // A Runner that stayed up remembers which attempts it ended, by their number, and refuses one
@@ -649,7 +660,15 @@ async function warnWaitingTasks(
     .where("threads.removedAt", "is", null)
     .where("threads.doneAt", "is", null)
     .where("threads.status", "!=", "archived")
-    .where("threads.inputQueuePaused", "=", false)
+    .where((eb) =>
+      eb.or([
+        eb("threads.inputQueuePaused", "=", false),
+        eb.and([
+          eb("threads.inputQueuePausedBy", "is", null),
+          eb("threads.failureCode", "=", harnessUsageLimitFailureCode),
+        ]),
+      ]),
+    )
     .orderBy("threadWorkInputs.threadId")
     .execute();
   // A Run that was only waiting to go on, after a crash say, has read its reports, and its note
@@ -686,8 +705,8 @@ async function warnWaitingTasks(
       throw error;
     });
     if (!warned)
-      await step((tx) =>
-        tx
+      await step(async (tx) => {
+        const held = await tx
           .updateTable("threads")
           .set({ inputQueuePaused: true, inputQueuePausedBy: null })
           .where("id", "=", threadId)
@@ -700,8 +719,13 @@ async function warnWaitingTasks(
                 .where("threadWorkInputs.state", "=", "pending"),
             ),
           )
-          .execute(),
-      );
+          .returningAll()
+          .executeTakeFirst();
+        // If a warning would not reach it, reserve the next Run behind
+        // the restore hold. No limit reset or new wake can release that Run.
+        if (held?.failureCode === harnessUsageLimitFailureCode)
+          await ensureQueuedRun(tx, { ...held, inputQueuePaused: false });
+      });
   }
 }
 
@@ -719,6 +743,32 @@ async function warnNextRun(
       .selectAll()
       .where("id", "=", threadId)
       .executeTakeFirstOrThrow();
+    if (thread.inputQueuePaused && thread.failureCode === harnessUsageLimitFailureCode) {
+      // There is no next Run until the account recovers. Send the note
+      // through the limited Run and check it against the waiting message.
+      const first = await tx
+        .selectFrom("threadWorkInputs")
+        .select(["requestedBy", "replyTarget", "connectionId", "threadId"])
+        .where("threadId", "=", threadId)
+        .where("state", "=", "pending")
+        .orderBy("queueRank")
+        .limit(1)
+        .executeTakeFirstOrThrow();
+      const last = await tx
+        .selectFrom("runs")
+        .select("id")
+        .where("threadId", "=", threadId)
+        .orderBy("runOrdinal", "desc")
+        .limit(1)
+        .executeTakeFirstOrThrow();
+      return {
+        run: {
+          ...first,
+          id: last.id,
+          connectionId: thread.originConnectionId ?? first.connectionId,
+        },
+      };
+    }
     return ensureQueuedRun(tx, thread);
   });
   if (!run) return false;

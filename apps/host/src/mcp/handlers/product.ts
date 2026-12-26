@@ -2091,7 +2091,9 @@ export class ProductToolHandlers {
         ),
     );
     return {
-      ...(delivered.disposition === "pending" ? { paused: thread.inputQueuePaused } : {}),
+      ...(delivered.disposition === "pending"
+        ? { paused: delivered.inputQueuePaused ?? thread.inputQueuePaused }
+        : {}),
       assignmentId: delivered.input.assignmentId,
       link: formatReferenceLink(delivered.message.id, `Message · ${thread.title}`),
       disposition: delivered.disposition,
