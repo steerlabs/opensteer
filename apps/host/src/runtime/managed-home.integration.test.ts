@@ -1829,6 +1829,15 @@ it("makes, names and erases cloud browsers with its Account, whatever answer is 
     account.get("main")!.name = "Personal";
     await host.browser.hosted!.refresh!();
     expect((await shown()).profiles).toEqual(["Personal", "Shop", "Studio"]);
+    // Another app takes that name, then gives it back. The main profile follows the list.
+    account.get("main")!.name = "Personal 2";
+    account.get("x-2")!.name = "Personal";
+    await host.browser.hosted!.refresh!();
+    expect((await shown()).profiles).toEqual(["Personal", "Personal 2", "Studio"]);
+    account.get("main")!.name = "Personal";
+    account.get("x-2")!.name = "Shop";
+    await host.browser.hosted!.refresh!();
+    expect((await shown()).profiles).toEqual(["Personal", "Shop", "Studio"]);
     account.get("main")!.name = "Mail";
     await host.browser.hosted!.refresh!();
     expect((await shown()).profiles).toEqual(["Mail", "Shop", "Studio"]);
@@ -1876,6 +1885,13 @@ it("makes, names and erases cloud browsers with its Account, whatever answer is 
       .poll(shown, { timeout: 10_000 })
       .toEqual({ profiles: ["Again", "Mail"], room: 1, erasing: 0 });
     expect(host.browser.hosted!.ofBrowser("x-2")).toBeUndefined();
+    // An empty further browser called Personal was named by the person, even if now unlisted.
+    account.get("x-3")!.name = "Personal";
+    await host.browser.hosted!.refresh!();
+    account.delete("x-3");
+    await host.browser.hosted!.refresh!();
+    expect((await shown()).profiles).toEqual(["Mail", "Personal"]);
+    expect(host.browser.hosted!.ofBrowser("x-3")!.missing).toBe("unlisted");
   } finally {
     main?.socket.close();
     if (main) await closed(main.socket);

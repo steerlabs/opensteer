@@ -615,6 +615,41 @@ integration("The service owner's native browser apps", () => {
     expect(await make({ key: randomUUID(), name: "Late" })).toEqual([200, { notEntitled: true }]);
   });
 
+  it("keeps names distinct without changing the names people gave their browsers", async () => {
+    const { id, account } = await owner();
+    await cloud.browsers.setLimit(id, 4);
+    const app = bearer((await signIn(account)).access_token);
+    const make = async (name: string) =>
+      (await ask("POST", "browsers", app, { key: randomUUID(), name }))[1].browser;
+    const list = () => cloud.browsers.list(deploymentId);
+    const [main] = await list();
+    const first = await make("Personal");
+    const second = await make("personal");
+    const third = await make("Personal  2");
+    expect(await list()).toMatchObject([
+      { browserId: main!.browserId, name: "Personal 3" },
+      { browserId: first.browserId, name: "Personal" },
+      { browserId: second.browserId, name: "personal 4" },
+      { browserId: third.browserId, name: "Personal 2" },
+    ]);
+    // Erased names are free. The second browser still has its original spelling.
+    await cloud.browsers.erase(deploymentId, first.browserId);
+    expect(await list()).toMatchObject([
+      { name: "Personal 3" },
+      { erased: true },
+      { browserId: second.browserId, name: "personal" },
+      { name: "Personal 2" },
+    ]);
+    const name = "😀".repeat(60);
+    await cloud.browsers.rename(deploymentId, { browserId: main!.browserId, name });
+    expect(
+      await ask("POST", "browsers/name", app, { browserId: second.browserId, name }),
+    ).toMatchObject([
+      200,
+      { browser: { browserId: second.browserId, name: "😀".repeat(59) + " 2" } },
+    ]);
+  });
+
   it("erases a further browser of the person’s own at their word, and nothing else", async () => {
     const { id, account } = await owner();
     await cloud.browsers.setLimit(id, 3);
