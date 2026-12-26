@@ -12,12 +12,13 @@ import {
   hostedBrowserIdSchema,
   type HostedOpen,
 } from "@opensteer/protocol";
+import { systemClock, type Clock } from "@opensteer/shared/clock";
+import { DeadlineDrain } from "@opensteer/shared/deadlineDrain";
 import { outsideName } from "@opensteer/shared/outsideName";
 import { sql } from "kysely";
 import { z } from "zod";
-import type { OpensteerStore } from "@opensteer/database";
+import type { OpensteerStore, TabRecord, TabWrite } from "@opensteer/database";
 import { homeKeepsBrowsersHeader } from "@opensteer/control-plane-protocol/browser-exit";
-import type { TabRecord, TabWrite } from "@opensteer/database";
 import type { BrowserPlacement } from "@opensteer/protocol";
 import { confirmedCommandFailure } from "../commands/command-effect.js";
 import { browserNotOpened } from "./browser-not-opened.js";
@@ -319,15 +320,34 @@ export class HostedHome {
   refreshSoon?: () => void;
   readonly #account: HostedAccount;
   readonly #browsers = new Map<string, HostedBrowser>();
+  readonly #clock: Clock;
+  readonly #drain: DeadlineDrain;
   #main: HostedBrowser;
-  #timer?: ReturnType<typeof setTimeout>;
-  #next = Infinity;
-  readonly #sending = new Set<string>();
+  #batchFull = false;
+  /** The end now on its way for each session, by the time written with it. */
+  readonly #sending = new Map<AuthSessionId | "agent", { at: number; sent: Promise<void> }>();
+  #lastDeliveries: readonly Promise<void>[] = [];
   readonly #ending = new AbortController();
-  constructor(main: HostedCatalog, account: HostedAccount) {
+  constructor(
+    main: HostedCatalog,
+    account: HostedAccount,
+    clock: Clock = { ...systemClock, now: Date.now },
+  ) {
     this.#account = account;
     this.#main = this.keep(main);
-    this.wake();
+    this.#clock = clock;
+    this.#drain = new DeadlineDrain({
+      clock,
+      drain: () =>
+        this.#drainPass().catch((error: unknown) => {
+          // Whoever waits for an end hears of it. It cannot show that nothing waits, so look again.
+          const failed = Promise.reject(error);
+          failed.catch(() => undefined);
+          this.#lastDeliveries = [failed];
+          return new Date(this.#clock.now() + 1_000);
+        }),
+    });
+    this.#drain.start();
   }
   /** The one meant where nothing names a profile. */
   get main() {
@@ -465,27 +485,19 @@ export class HostedHome {
     if (z.object({ closed: z.literal(true) }).safeParse(answer).success) this.onRefused?.(person);
     return answer;
   }
-  // The deletion trigger also runs for removals outside IdentityService.
-  // Keep the one-second bound while any session exists. An empty Home
-  // only needs a slow recovery scan. An open or sign-out interrupts it.
+  /** Something may have ended or been opened. The database says so of every end, whoever wrote it. */
   wake() {
-    this.#schedule(1000);
+    if (this.#ending.signal.aborted) return;
+    this.#drain.wake();
   }
-  #schedule(delayMs: number) {
-    const due = Date.now() + delayMs;
-    if (this.#ending.signal.aborted || this.#next <= due) return;
-    clearTimeout(this.#timer);
-    this.#next = due;
-    this.#timer = setTimeout(() => {
-      this.#next = Infinity;
-      void this.#drain().catch(() => this.wake());
-    }, delayMs);
-    this.#timer.unref();
+  settled() {
+    return this.#drain.settled();
   }
   close() {
     this.exits?.close();
-    clearTimeout(this.#timer);
     this.#ending.abort();
+    this.#lastDeliveries = [];
+    void this.#drain.close();
     for (const browser of this.#browsers.values()) browser.close();
   }
   check(ownerId: UserId, browserId: string) {
@@ -515,8 +527,8 @@ export class HostedHome {
         ])
         .where("authSessions.id", "=", sessionId)
         .where("authSessions.userId", "=", ownerId)
-        .where("authSessions.expiresAt", ">", new Date())
-        .where("authSessions.absoluteExpiresAt", ">", new Date())
+        .where("authSessions.expiresAt", ">", new Date(this.#clock.now()))
+        .where("authSessions.absoluteExpiresAt", ">", new Date(this.#clock.now()))
         .forShare("authSessions")
         .executeTakeFirst();
       if (!current) return;
@@ -559,7 +571,7 @@ export class HostedHome {
       .select("sessionId")
       .where("sessionId", "=", sessionId)
       .where("ended", "=", false)
-      .where("expiresAt", ">", new Date())
+      .where("expiresAt", ">", new Date(this.#clock.now()))
       .executeTakeFirst();
     if (!current) return { signedOut: true } as const;
     const result = HostedOpenResultSchema.safeParse(reply);
@@ -574,7 +586,7 @@ export class HostedHome {
   async endAgents() {
     await this.#main.catalog.store.database
       .insertInto("hostedBrowserSessions")
-      .values({ sessionId: "agent", expiresAt: new Date(), ended: true })
+      .values({ sessionId: "agent", expiresAt: new Date(this.#clock.now()), ended: true })
       // A second end can arrive before the first acknowledgement. Give it
       // a distinct delivery stamp even if both were queued in one millisecond.
       .onConflict((o) =>
@@ -585,7 +597,8 @@ export class HostedHome {
       )
       .execute();
     this.wake();
-    await this.#drain();
+    await this.#drain.settled();
+    await Promise.all(this.#lastDeliveries);
   }
   async #expire(sessionId: AuthSessionId, expiresAt: Date) {
     // An ordinary Home request can extend the sign-in without opening
@@ -600,7 +613,7 @@ export class HostedHome {
         .executeTakeFirst();
       const until =
         signedIn && new Date(Math.min(+signedIn.expiresAt, +signedIn.absoluteExpiresAt));
-      const live = until !== undefined && until > new Date();
+      const live = until !== undefined && +until > this.#clock.now();
       const row = await tx
         .updateTable("hostedBrowserSessions")
         .set(live ? { expiresAt: until } : { ended: true })
@@ -612,9 +625,12 @@ export class HostedHome {
       return row?.ended;
     });
   }
-  async #drain() {
+  async #drainPass(): Promise<Date | null> {
+    if (this.#ending.signal.aborted) return null;
     const db = this.#main.catalog.store.database;
-    const now = new Date();
+    const now = this.#clock.now();
+    // A send that ends during the read may have settled a row the read still returns.
+    const before = new Map(this.#sending);
     const rows = await db
       .selectFrom("hostedBrowserSessions")
       .select(["sessionId", "expiresAt", "ended"])
@@ -622,32 +638,56 @@ export class HostedHome {
       .orderBy("expiresAt")
       .limit(32)
       .execute();
-    // Re-arm before delivery. A slow Account reply must not hold up a
-    // different sign-out or start a second send for the same session.
-    this.#schedule(rows.length ? 1000 : 30_000);
-    await Promise.all(
-      rows.map(async ({ sessionId, expiresAt, ended }) => {
-        if ((!ended && expiresAt > now) || this.#sending.has(sessionId)) return;
-        this.#sending.add(sessionId);
-        try {
-          if (!ended && (sessionId === "agent" || !(await this.#expire(sessionId, expiresAt))))
-            return;
-          const answer = await this.#account.call(
-            "end",
-            { deviceSessionId: sessionId === "agent" ? null : sessionId },
-            this.#ending.signal,
-          );
-          if (z.object({ queued: z.literal(true) }).safeParse(answer).success)
-            await db
-              .deleteFrom("hostedBrowserSessions")
-              .where("sessionId", "=", sessionId)
-              .where("ended", "=", true)
-              .where("expiresAt", "=", expiresAt)
-              .execute();
-        } finally {
-          this.#sending.delete(sessionId);
-        }
-      }),
+    this.#batchFull = rows.length === 32;
+    // The database's word of an end can be lost with a connection that died silently.
+    let nextWake = now + 30_000;
+    const deliveries: Promise<void>[] = [];
+    for (const { sessionId, expiresAt, ended } of rows) {
+      if (!ended && +expiresAt > now) {
+        nextWake = Math.min(nextWake, +expiresAt);
+        continue;
+      }
+      // An undelivered sign-out is tried again every second.
+      nextWake = Math.min(nextWake, now + 1_000);
+      const under = this.#sending.get(sessionId);
+      const last = under ?? before.get(sessionId);
+      // One at a time, and never the same end twice. A later one goes as soon as it is read.
+      if (last && (under || last.at === +expiresAt)) {
+        deliveries.push(last.sent);
+        continue;
+      }
+      // Deliver asynchronously so a slow Account reply cannot delay another sign-out.
+      const sent = this.#deliver(sessionId, expiresAt, ended).finally(() =>
+        this.#sending.delete(sessionId),
+      );
+      void sent.catch(() => undefined);
+      this.#sending.set(sessionId, { at: +expiresAt, sent });
+      deliveries.push(sent);
+    }
+    this.#lastDeliveries = deliveries;
+    return new Date(nextWake);
+  }
+  async #deliver(sessionId: AuthSessionId | "agent", expiresAt: Date, ended: boolean) {
+    if (this.#ending.signal.aborted) return;
+    const db = this.#main.catalog.store.database;
+    if (!ended) {
+      // Extended meanwhile. The pass that found it due has armed the next look.
+      if (sessionId === "agent" || !(await this.#expire(sessionId, expiresAt))) return;
+    }
+    const answer = await this.#account.call(
+      "end",
+      { deviceSessionId: sessionId === "agent" ? null : sessionId },
+      this.#ending.signal,
     );
+    if (z.object({ queued: z.literal(true) }).safeParse(answer).success) {
+      const deleted = await db
+        .deleteFrom("hostedBrowserSessions")
+        .where("sessionId", "=", sessionId)
+        .where("ended", "=", true)
+        .where("expiresAt", "=", expiresAt)
+        .returning("sessionId")
+        .executeTakeFirst();
+      if (deleted && this.#batchFull) this.wake();
+    }
   }
 }

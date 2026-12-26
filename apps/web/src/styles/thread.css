@@ -40,6 +40,34 @@
     var(--mask-ink) calc(var(--composer-overlap) + var(--space-24))
   );
 
+  /* The same fade for less: on solid ground, that ground laid over the foot of whatever scrolls. */
+  @media screen {
+    @container style(--solid) and style(--solid-holds) {
+      mask-image: none;
+      isolation: isolate;
+
+      &::after {
+        --fade: calc(var(--composer-overlap) + var(--space-24));
+        content: "";
+        position: sticky;
+        bottom: 0;
+        z-index: var(--layer-sticky);
+        flex: none;
+        height: var(--fade);
+        margin-top: calc(-1 * var(--fade));
+        background: linear-gradient(
+          to top,
+          var(--solid),
+          color-mix(in srgb, var(--solid) 82%, transparent) var(--composer-overlap),
+          color-mix(in srgb, var(--solid) 6%, transparent)
+            calc(var(--composer-overlap) + var(--space-16)),
+          transparent
+        );
+        pointer-events: none;
+      }
+    }
+  }
+
   & .transcript {
     padding-bottom: calc(var(--composer-overlap) + var(--space-24));
   }
@@ -67,6 +95,20 @@
   overflow: hidden;
   text-overflow: ellipsis;
   min-width: 0;
+}
+
+/* What stands in a conversation on a ground of its own, declared where each is
+   drawn, is not on the conversation's (`--solid`). */
+.app-card,
+.composer,
+.composer-notice,
+.input-card,
+.md-block,
+.msg--user,
+.reply__bubble,
+.request-card,
+.request-row {
+  --solid: initial;
 }
 
 /* ---- Transcript ---- */

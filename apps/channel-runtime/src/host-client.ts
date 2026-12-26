@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import type { ChannelRuntimeCapability } from "@opensteer/channel-core";
 import type { MessagingModule } from "@opensteer/messaging-module";
 import { RunnerBootIdSchema, type RunnerDescriptor } from "@opensteer/protocol";
 import {
@@ -32,14 +31,13 @@ export class RunnerMessagingConnection {
     readonly runtimeVersion: string;
   }) {
     this.#module = options.module;
-    const capabilities: readonly ChannelRuntimeCapability[] = options.module.capabilities();
     const bootId = RunnerBootIdSchema.parse(`rbt_${randomUUID()}`);
     this.#connection = new RunnerModuleConnection({
       bootId,
       descriptor: (identity): RunnerDescriptor => ({
         bootId,
         capabilities: [],
-        modules: { messaging: { capabilities: [...capabilities] } },
+        modules: { messaging: options.module.descriptor() },
         name: options.config.name,
         runnerId: identity.runnerId,
         runnerKind: "managed",

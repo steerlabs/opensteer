@@ -1,0 +1,122 @@
+[
+  {
+    "name": "plain",
+    "root": "/Users/a/Opensteer",
+    "identity": {
+      "fileId": "40812371",
+      "kind": "posix",
+      "volumeId": "16777234"
+    },
+    "scope": "NRPWxvmLYT1arIXRMVjohv2bIw7P4Kk6oRkNSGzWVFE"
+  },
+  {
+    "name": "quotes",
+    "root": "/tmp/\"double\" and 'single'",
+    "identity": {
+      "fileId": "40812371",
+      "kind": "posix",
+      "volumeId": "16777234"
+    },
+    "scope": "8fo7sFIzsY-ZWgeCpSWEN4IrGjbaanEvSe7iIBmtXmE"
+  },
+  {
+    "name": "backslashes",
+    "root": "/tmp/back\\slash\\\\two",
+    "identity": {
+      "fileId": "40812371",
+      "kind": "posix",
+      "volumeId": "16777234"
+    },
+    "scope": "HMAlNgICXJOnzSgW5hgqrQWdoPygiTRI0GmqGr-C-_Y"
+  },
+  {
+    "name": "a backslash before an escape that is not one",
+    "root": "/tmp/\\u2028\\\\u2029",
+    "identity": {
+      "fileId": "40812371",
+      "kind": "posix",
+      "volumeId": "16777234"
+    },
+    "scope": "U3yuwISDW7mR3d9dan6_uz1JNdaXOrcWnfue5gcft-g"
+  },
+  {
+    "name": "control characters",
+    "root": "/tmp/\u0001\b\t\n\u000b\f\r\u001b\u001f\u007f\u0080",
+    "identity": {
+      "fileId": "40812371",
+      "kind": "posix",
+      "volumeId": "16777234"
+    },
+    "scope": "Gu9tDRx9Nfv8BK05K_t40WC2IQsxNlO5udR3n4UrNuU"
+  },
+  {
+    "name": "HTML",
+    "root": "/tmp/<a href=x>&amp;</a>",
+    "identity": {
+      "fileId": "40812371",
+      "kind": "posix",
+      "volumeId": "16777234"
+    },
+    "scope": "QENHwuu_fk_5EikKWr00o1GtQL4iAwSIf6ZgvX7zQkA"
+  },
+  {
+    "name": "line separators",
+    "root": "/tmp/a\u2028b\u2029\u2028c",
+    "identity": {
+      "fileId": "40812371",
+      "kind": "posix",
+      "volumeId": "16777234"
+    },
+    "scope": "Y67XyLYDdoN8RJv1yJIHoWrh7lOjV-FJvzTgX69BLmY"
+  },
+  {
+    "name": "emoji",
+    "root": "/tmp/\ud83d\ude80\ud83d\udc69\u200d\ud83d\udcbb",
+    "identity": {
+      "fileId": "40812371",
+      "kind": "posix",
+      "volumeId": "16777234"
+    },
+    "scope": "u1PO84NMsN09bPkYjoXctVRSWd0wV8DbWQAJl2Z1-Gg"
+  },
+  {
+    "name": "composed",
+    "root": "/tmp/Schl\u00fcssel/\u65e5\u672c\u8a9e",
+    "identity": {
+      "fileId": "40812371",
+      "kind": "posix",
+      "volumeId": "16777234"
+    },
+    "scope": "5YJKDPE5DuuNxdc5plsYUkqh6Q3xLMQETpKhaS6r8Q0"
+  },
+  {
+    "name": "decomposed",
+    "root": "/tmp/Schlu\u0308ssel",
+    "identity": {
+      "fileId": "40812371",
+      "kind": "posix",
+      "volumeId": "16777234"
+    },
+    "scope": "gNqLfgqKGruCzH_8Bp7-qN_iSystc962iepe25jfYUg"
+  },
+  {
+    "name": "replacement character",
+    "root": "/tmp/raw-\ufffd",
+    "identity": {
+      "fileId": "40812371",
+      "kind": "posix",
+      "volumeId": "16777234"
+    },
+    "scope": "ccNVoCZnk-aEoMT92-rngqLnhkv-ztt_kPVWt_35uLs"
+  },
+  {
+    "name": "Windows",
+    "root": "C:\\Users\\J\u00f6rg & Co\\Opensteer",
+    "identity": {
+      "fileId": "0123456789abcdef0123456789abcdef",
+      "kind": "windows",
+      "volumeId": "3405691582"
+    },
+    "scope": "QY7JV15GOUHNFBxhQF9fM4-Y8osogNeksBPobpMUjkc"
+  }
+]

@@ -27,7 +27,7 @@ import {
 import type { PersonalCommitReaction } from "@opensteer/database/personal-mutation";
 import type { HarnessObservedConnection } from "@opensteer/protocol";
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
-import { DeadlineDrain, retryWithBackoff } from "../runtime/deadline-drain.js";
+import { DeadlineDrain, retryWithBackoff } from "@opensteer/shared/deadlineDrain";
 
 interface FollowingWorkOptions {
   readonly store: OpensteerStore;

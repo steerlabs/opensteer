@@ -17,6 +17,7 @@ import {
 import {
   useClientConnection,
   useHomeSuggestions,
+  useHostSelector,
   useManagerSetUp,
   useTaskStarts,
   useWorkspaceWake,
@@ -74,7 +75,10 @@ export function HomeRoute() {
   const initialFolder = rawFolderParam ? normalizeThreadFolder(rawFolderParam) : null;
   const groupId = params.get("group");
   // A group deleted since the address was made is no group.
-  const group = snapshot.taskGroups?.find(({ id }) => id === groupId) ?? null;
+  const group = useHostSelector(
+    hostClient,
+    (state) => state.taskGroups?.find(({ id }) => id === groupId) ?? null,
+  );
   const sheet = useHomeSheet();
   const place: HomeDraftProps["onPlace"] = (change) => {
     const next = new URLSearchParams(params);
@@ -170,10 +174,11 @@ function HomeDraft(props: HomeDraftProps) {
   });
   const { starters, dismiss } = useHomeSuggestions(hostClient);
   const asked = useHomeAsks(hostClient).length > 0;
-  const firstRun =
-    snapshot.tasks !== null &&
-    snapshot.tasks.entries.length === 0 &&
-    snapshot.activeTasks.length === 0;
+  const firstRun = useHostSelector(
+    hostClient,
+    (state) =>
+      state.tasks !== null && state.tasks.entries.length === 0 && state.activeTasks.length === 0,
+  );
   return (
     <TasksHome
       composer={
@@ -231,11 +236,17 @@ function HomeDraft(props: HomeDraftProps) {
 }
 
 /** `ready` once it can be sent, or why it can't. */
-function placeholderFor(execution: NewTaskExecution, canCreate: boolean, ready: string): string {
+function placeholderFor(
+  execution: NewTaskExecution,
+  canCreate: boolean,
+  ready: string,
+  /** The models here were read; until then, none being chosen says nothing about them. */
+  modelsRead: boolean,
+): string {
   if (!canCreate) return "This computer can’t start tasks right now.";
   return (
     blockedChoiceReason(execution) ??
-    (execution.selection ? ready : "Choose an available model to start.")
+    (execution.selection || !modelsRead ? ready : "Choose an available model to start.")
   );
 }
 
@@ -257,6 +268,7 @@ function NewTaskComposer({
   const { nav } = useWorkspace();
   const shell = useShell();
   const { hostClient, snapshot } = shell;
+  const groups = useHostSelector(hostClient, (state) => state.taskGroups);
   const { deploymentId } = snapshot;
   const userId = snapshot.user?.id ?? null;
   const { phase, scope } = useClientConnection(hostClient.connection);
@@ -490,7 +502,7 @@ function NewTaskComposer({
         computer={computer}
         folder={folder}
         group={group}
-        groups={snapshot.taskGroups}
+        groups={groups}
         hidden={manager}
         hostClient={hostClient}
         onClearFolder={() => {
@@ -535,6 +547,7 @@ function NewTaskComposer({
                   execution,
                   canCreate,
                   manager ? managerWords.placeholder : "Ask Opensteer to…",
+                  shell.executionResourcesLoaded !== false,
                 )
           }
           references={(query) => personalReferenceCandidates(hostClient, query)}

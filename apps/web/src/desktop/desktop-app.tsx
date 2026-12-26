@@ -68,6 +68,7 @@ import {
 } from "./desktop-deployment-selection.js";
 import { PopUpProvider } from "../components/pop-up.js";
 import { createBrowserHostClient } from "../host/browser-host-client.js";
+import { HostToComeContext } from "./host-to-come.js";
 import { openDesktopHostMediaPort } from "../media/media-viewer-client.js";
 import { disposeMessageOutbox } from "@opensteer/client/host";
 import { UnreachableHomeLine } from "../components/asleep-moment.js";
@@ -76,7 +77,11 @@ import { DesktopUpdateFeedback } from "../components/desktop-update-button.js";
 import { ConnectionGate } from "../components/connection-gate.js";
 import { ConnectionGateView } from "../components/connection-shell.js";
 import { PlaceUpdate } from "../components/places/place-update.js";
-import { clientDisplayName, isClientTooOldReason } from "@opensteer/client/feedback";
+import {
+  clientDisplayName,
+  isClientTooOldReason,
+  presentConnectionStarting,
+} from "@opensteer/client/feedback";
 import {
   CloudComputerSessionProvider,
   useClientConnectionEverReady,
@@ -159,6 +164,16 @@ export function desktopHostTransportIdentity(
   return deployment
     ? `${deployment.id}\u0000${deployment.canonicalOrigin}\u0000${deployment.activeOrigin}`
     : null;
+}
+
+/** How long the saved copy may stand in for a Host that is starting. */
+const ordinaryStartMs = 30_000;
+
+/** Which saved copy a window may show of this Mac's own Opensteer: this very Host's, for one account. */
+function savedCopyOf(open: DeploymentAccessDeployment | undefined): string | null | undefined {
+  return open?.heldAccount
+    ? JSON.stringify([open.id, open.authorityKey, open.heldAccount])
+    : open?.heldAccount;
 }
 
 export function DesktopApp({ bridge }: { readonly bridge: OpensteerDesktopBridge }) {
@@ -293,20 +308,46 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
   // a session; a window connecting first races that attach and the Host's start.
   // Admission holds while the identity does, so status changes keep the client,
   // and ends when it moves: a restarted Host can come back as the same identity.
-  const [admittedIdentity, setAdmittedIdentity] = useState<string | null>(null);
+  // Before the first, a client may open on the copy saved for the account signed in. It asks the
+  // Host nothing until main attaches it, goes on as the same client if main still names that copy
+  // then, and keeps it until main names another.
+  const savedCopy = savedCopyOf(selectedConnection);
+  const [slot, setSlot] = useState({
+    identity: null as string | null,
+    copy: null as string | null,
+    client: 0,
+  });
   const admits = !selected?.onThisComputer || selectedConnection?.status === "connected";
-  if (admittedIdentity !== hostTransportIdentity && (admits || admittedIdentity !== null))
-    setAdmittedIdentity(admits ? hostTransportIdentity : null);
-  const hostClient = useMemo(() => {
-    if (!selected || passkeyMode === null || admittedIdentity !== hostTransportIdentity)
-      return null;
-    const sameComputerOwner = selected.onThisComputer && selected.access === "owner";
-    const home = createDesktopHomeVersion(bridge, DeploymentIdSchema.parse(selected.id), {
-      capabilities: selectedConnection?.capabilities,
-      currentApiVersion: selectedConnection?.currentApiVersion,
+  const moves = slot.identity !== hostTransportIdentity && (admits || slot.identity !== null);
+  const copy = savedCopy ?? (moves ? null : slot.copy);
+  if (moves || copy !== slot.copy) {
+    const replaced = (moves && slot.identity) || (slot.copy && copy !== slot.copy);
+    setSlot({
+      identity: moves ? (admits ? hostTransportIdentity : null) : slot.identity,
+      copy,
+      client: slot.client + (replaced ? 1 : 0),
     });
-    return createBrowserHostClient({
+  }
+  const admitted = slot.identity === hostTransportIdentity;
+  const opens = admitted || (slot.identity === null && Boolean(savedCopy));
+  const opened = useMemo(() => {
+    if (!selected || passkeyMode === null || !opens) return null;
+    const arrival = admitted ? null : Promise.withResolvers<DeploymentAccessDeployment>();
+    const sameComputerOwner =
+      selected.onThisComputer && (selected.access === "owner" || arrival !== null);
+    const home = createDesktopHomeVersion(
+      bridge,
+      DeploymentIdSchema.parse(selected.id),
+      {
+        capabilities: selectedConnection?.capabilities,
+        currentApiVersion: selectedConnection?.currentApiVersion,
+      },
+      arrival?.promise,
+    );
+    const client = createBrowserHostClient({
       desktopMedia: true,
+      ...(savedCopy === undefined ? {} : { savedCopy }),
+      ...(arrival ? { arrival: arrival.promise } : {}),
       ...(selectedConnection?.authorityKey
         ? { authorityKey: selectedConnection.authorityKey }
         : {}),
@@ -358,10 +399,33 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
           }
         : {}),
     });
-  }, [admittedIdentity, bridge, hostTransportIdentity, passkeyMode]);
+    // The app stays mounted while its client does, whichever address the Host came up at.
+    return { arrival, client, key: `${selected.id}:${selected.activeOrigin}:${savedCopy ?? ""}` };
+  }, [slot.client, opens, selected?.id, bridge, passkeyMode]);
+  const hostClient = admitted ? (opened?.client ?? null) : null;
+  useEffect(() => {
+    if (admitted && selectedConnection) opened?.arrival?.resolve(selectedConnection);
+    // The first admission is the client's; what main learns later is another identity's.
+  }, [admitted, opened]);
 
   // Only whether this window's connection was ever ready; the surface never redraws per publish.
-  const everReady = useClientConnectionEverReady(hostClient?.connection ?? null);
+  const everReady = useClientConnectionEverReady(opened?.client.connection ?? null);
+  const hostToCome =
+    opened?.arrival && !everReady && selected ? presentConnectionStarting(selected.name) : null;
+  // A start that takes long is main's own screen to explain, from then until the Host answers. The
+  // reads held for it are given up with the app, well before their own time limit.
+  const [tookLong, setTookLong] = useState<typeof opened>(null);
+  if (snapshot?.personalSetup?.step === "upgrading-database" && tookLong !== opened)
+    setTookLong(opened);
+  useEffect(() => {
+    const timer = opened?.arrival && setTimeout(() => setTookLong(opened), ordinaryStartMs);
+    return () => clearTimeout(timer ?? undefined);
+  }, [opened]);
+  // One that can't be read never shows, and this Mac starts as it does with nothing saved.
+  const showsSavedCopy = useSyncExternalStore(
+    useCallback((listener) => opened?.client.subscribe(listener) ?? (() => undefined), [opened]),
+    () => opened?.client.getSnapshot().session === "authenticated",
+  );
   const selectedAsleep = selectedConnection?.mainComputerAsleep === true;
   const selectedSignedOut = selectedConnection?.mainComputerSignedOut === true;
   const appliedAsleepRef = useRef<{
@@ -392,11 +456,11 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
   }, [hostClient, selectedAsleep, selectedSignedOut]);
   useEffect(
     () => () => {
-      if (!hostClient) return;
-      disposeMessageOutbox(hostClient);
-      hostClient.dispose();
+      if (!opened) return;
+      disposeMessageOutbox(opened.client);
+      opened.client.dispose();
     },
-    [hostClient],
+    [opened],
   );
 
   const facts = useMemo(
@@ -568,7 +632,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
         <CloudHomeSelectionProvider value={selection}>
           <SetupAccountProvider value={setupAccount}>
             <SignOutRequestProvider value={canSignOut ? requestSignOut : null}>
-              {shown}
+              <HostToComeContext value={hostToCome}>{shown}</HostToComeContext>
               {signingOut && canSignOut ? (
                 <SignOutDialog
                   bridge={bridge}
@@ -690,6 +754,26 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
         />
       );
     }
+
+    // An ordinary start, with only the Host's answer missing: the app itself shows what was saved.
+    // Every other screen below has something to say or to ask, so it still comes first.
+    const setup = snapshot.personalSetup;
+    const starts =
+      presentation === "personal"
+        ? setup?.issue === null && (setup.state === "checking" || setup.state === "starting")
+        : presentation === "waiting";
+    if (
+      selected &&
+      !hostClient &&
+      showsSavedCopy &&
+      tookLong !== opened &&
+      starts &&
+      activeScreen === null &&
+      !operationError &&
+      !settingUpHere &&
+      pendingSetupStep(selected.id) === null
+    )
+      return signedInApp(selected);
 
     if (presentation === "personal") {
       // Before the list has this computer's Deployment, setting up again is
@@ -919,8 +1003,14 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       );
     }
 
+    return signedInApp(selected);
+  }
+
+  /** One place in the tree, so the app that opened on its saved copy is the one that goes live. */
+  function signedInApp(selected: DesktopDeploymentSummary) {
+    if (!opened) return <DesktopLoadingScreen />;
     return (
-      <Suspense fallback={opening ?? <DesktopLoadingScreen />}>
+      <Suspense fallback={settingUpHere ? <SetupOpening /> : <DesktopLoadingScreen />}>
         <SignedInApp
           mcpAuthorizationRequestId={
             mcpAuthorization?.deploymentId === selected.id ? mcpAuthorization.requestId : null
@@ -933,8 +1023,8 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
           deploymentAccess={snapshot}
           desktopBridge={bridge}
           desktopDeployment={selected}
-          hostClient={hostClient}
-          key={`${selected.id}:${selected.activeOrigin}`}
+          hostClient={opened.client}
+          key={opened.key}
           onNotificationTargetOpened={() => setNotificationTarget(null)}
           // Handed over only for the Deployment it names, so no foreign id ever
           // reaches a Host that did not issue it.

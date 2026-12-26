@@ -181,6 +181,9 @@ const harness = vi.hoisted(() => ({
 const selectionCalls = composerEditorFake.calls;
 composerEditorFake.blur = () => harness.blur();
 let dictation = new DictationController({ port: null, createId: () => crypto.randomUUID() });
+vi.mock("../ui/page-presence.js", () => ({
+  useScreenPresence: () => ({ shown: harness.focused }),
+}));
 vi.mock("./settings/engine-mark.js", () => ({ EngineMark: () => null }));
 vi.mock("../voice/pill-mic.js", () => ({ PillMic: () => null }));
 vi.mock("../ui/bar-new-task.js", () => ({ useBarNewTask: () => true }));
@@ -1609,11 +1612,10 @@ function fakeHost(initial: FixtureHostSnapshot) {
     subscribeLatestPlace: () => () => undefined,
     dispatch,
     getSnapshot: () => snapshot,
+    searchFiles: async () => ({ status: "ok", entries: [] }),
     load: vi.fn(async () => undefined),
     loadEarlierTranscript,
     loadDeferredWork,
-    // Asked 120 ms after an @ opens, which a test that ends sooner never sees.
-    searchFiles: vi.fn(async () => ({ status: "ok" as const, entries: [] })),
     showWholeTranscript,
     readAttachment: vi.fn(async () => new Blob()),
     discardAttachment: vi.fn(async () => undefined),

@@ -1,5 +1,5 @@
 import { sql } from "kysely";
-import { nextExecution } from "./thread-inbox.js";
+import { nextExecution, queuedExecutions } from "./thread-inbox.js";
 import type {
   IconName,
   MarkColor,
@@ -187,6 +187,7 @@ export async function detailThreadValue(
     .select(threadRunQueued.as("runQueued"))
     .select(threadPersonWaiting.as("personWaiting"))
     .select(threadProviderRetry.as("retry"))
+    .select(queuedExecutions.as("queuedExecutions"))
     .select((eb) =>
       eb
         .selectFrom("providerSessions")
@@ -204,7 +205,7 @@ export async function detailThreadValue(
     row && view ? await endedOriginForThread(tx, viewerId, row.originConnectionId) : null;
   if (!row || !view) return undefined;
   const currentWork = work ?? (await readTaskWork(tx, [threadId])).get(threadId);
-  const next = await nextExecution(tx, row);
+  const next = nextExecution(row, row.queuedExecutions);
   return {
     ...taskView(row, currentWork),
     thread: view,

@@ -224,6 +224,18 @@ export class MessagingRelayHub {
     return result;
   }
 
+  /**
+   * Tells a computer that a delivery it may claim is waiting. One that did not say it takes this
+   * keeps asking by itself, and one whose socket fails here claims as it connects again.
+   */
+  deliveriesAvailable(runnerId: RunnerId): void {
+    const entry = this.#attached.get(runnerId);
+    if (entry?.stream.identity.modules.messaging?.deliveryWake !== 1) return;
+    void entry.peer
+      .send({ ...entry.stream.fence, type: "host.deliveries.available" })
+      .catch(() => undefined);
+  }
+
   handleResponse(runnerId: RunnerId, input: unknown): void {
     const response: ChannelResponse = ChannelResponseSchema.parse(input);
     if (response.type !== "runtime.response") {

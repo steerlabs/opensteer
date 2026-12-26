@@ -189,12 +189,23 @@ export const ChannelResponseSchema = z.discriminatedUnion("ok", [
 ]);
 export type ChannelResponse = z.infer<typeof ChannelResponseSchema>;
 
+/**
+ * A delivery this computer holds the account for may be claimed now. It carries nothing to act
+ * on and needs no answer: the claim decides, so a repeated or late one changes nothing. Sent only
+ * on a stream whose welcome confirmed `deliveryWake`.
+ */
+export const DeliveriesAvailableSchema = z.strictObject({
+  ...messagingFrameBase,
+  type: z.literal("host.deliveries.available"),
+});
+
 export const HostToMessagingRelayMessageSchema = z.union([
   RunnerAuxiliaryChallengeSchema,
   RunnerAuxiliaryWelcomeSchema,
   RunnerAuxiliaryRejectedSchema,
   RunnerAuxiliaryLeaseRenewedSchema,
   HostChannelRequestSchema,
+  DeliveriesAvailableSchema,
   ChannelResponseSchema.refine((value) => value.type === "host.response"),
 ]);
 export type HostToMessagingRelayMessage = z.infer<typeof HostToMessagingRelayMessageSchema>;

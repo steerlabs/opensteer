@@ -95,10 +95,11 @@ export const recoverAppRepositories = (options: {
         ),
       { concurrency: 2, discard: true },
     );
+    return pending.length > 0;
   }).pipe(Effect.withSpan("apps.repository.recover"));
 
 /** Host-owned recovery effect; Cloud resolves request-scoped SQL inside the cron event. */
 export class AppRepositoryRecovery extends Context.Service<
   AppRepositoryRecovery,
-  Effect.Effect<void, StorageError>
+  Effect.Effect<boolean, StorageError>
 >()("pluginEngine/AppRepositoryRecovery") {}

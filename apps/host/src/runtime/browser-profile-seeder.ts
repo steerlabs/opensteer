@@ -1,5 +1,5 @@
 import { isHomeWorkWaiting } from "@opensteer/database";
-import { DeadlineDrain, retryWithBackoff } from "./deadline-drain.js";
+import { DeadlineDrain, retryWithBackoff } from "@opensteer/shared/deadlineDrain";
 
 type Outcome = "settled" | "waiting";
 

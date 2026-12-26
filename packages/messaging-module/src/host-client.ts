@@ -80,10 +80,17 @@ export class MessagingFrameRouter {
   readonly #requestTimeoutMs: number;
   #generation = 0;
   #handler: HostRequestHandler | undefined;
+  readonly #onDeliveriesAvailable: (() => void) | undefined;
   #requestTail = Promise.resolve();
   #stream: RunnerModuleStream | undefined;
 
-  constructor(options: { readonly requestTimeoutMs?: number } = {}) {
+  constructor(
+    options: {
+      readonly onDeliveriesAvailable?: () => void;
+      readonly requestTimeoutMs?: number;
+    } = {},
+  ) {
+    this.#onDeliveriesAvailable = options.onDeliveriesAvailable;
     this.#requestTimeoutMs = options.requestTimeoutMs ?? requestTimeoutMs;
   }
 
@@ -167,6 +174,10 @@ export class MessagingFrameRouter {
       this.#pending.delete(response.requestId);
       if (response.ok) pending.resolve(response.result);
       else pending.reject(new Error(response.error.message));
+      return;
+    }
+    if (message.type === "host.deliveries.available") {
+      this.#onDeliveriesAvailable?.();
       return;
     }
     if (message.type !== "host.request") return;

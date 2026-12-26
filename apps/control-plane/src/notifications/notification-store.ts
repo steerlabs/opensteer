@@ -18,7 +18,7 @@ import {
   type NotificationId,
   type ThreadId,
 } from "@opensteer/core";
-import { sql, type Kysely, type Transaction } from "kysely";
+import { sql, type Kysely, type RawBuilder, type Transaction } from "kysely";
 import { ControlPlaneError } from "../server/errors.js";
 import { assertFence, type HostAuthority } from "../database/store.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
@@ -373,6 +373,9 @@ export class ControlPlaneNotificationStore {
    * sends them one at a time, so the batch is kept well inside what one lease
    * can cover, and `renewDeliveryLease` re-asserts ownership per message for
    * the rest.
+   *
+   * It runs every two seconds in every replica, and mostly finds nothing: the
+   * statement that reads the clock says so, and nothing else is sent.
    */
   async claimDueDeliveries(
     input: { readonly limit?: number; readonly now?: Date } = {},
@@ -381,13 +384,26 @@ export class ControlPlaneNotificationStore {
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
       throw new TypeError("Notification delivery claim limit must be between 1 and 100");
     }
-    const now =
-      input.now ??
-      (
-        await this.#database
-          .selectNoFrom(sql<Date>`clock_timestamp()`.as("now"))
-          .executeTakeFirstOrThrow()
-      ).now;
+    // now() and not clock_timestamp(): only a time fixed for the statement can use an index.
+    const time = input.now ? sql<Date>`${input.now}::timestamptz` : sql<Date>`now()`;
+    const { now, owed } = await this.#database
+      .selectNoFrom((eb) => [
+        time.as("now"),
+        eb
+          .or([
+            eb.exists(this.#due(this.#database, time).select("notificationDeliveries.deviceId")),
+            eb.exists(
+              eb
+                .selectFrom("notificationDeliveries")
+                .select("deviceId")
+                .where("status", "=", "pending")
+                .where("expiresAt", "<=", time),
+            ),
+          ])
+          .as("owed"),
+      ])
+      .executeTakeFirstOrThrow();
+    if (!owed) return [];
     // One bounded statement per claim, in its own transaction: a backlog of
     // expired rows drains over successive claims without delaying fresh
     // deliveries, and neither transaction locks rows out of ascending order.
@@ -420,14 +436,7 @@ export class ControlPlaneNotificationStore {
       )
       .execute();
     return this.#database.transaction().execute(async (transaction) => {
-      const rows = await transaction
-        .selectFrom("notificationDeliveries")
-        .innerJoin(
-          "notificationDevices",
-          "notificationDevices.id",
-          "notificationDeliveries.deviceId",
-        )
-        .innerJoin("deployments", "deployments.id", "notificationDeliveries.deploymentId")
+      const rows = await this.#due(transaction, now)
         .select([
           "notificationDeliveries.preview as preview",
           "notificationDevices.installationId as installationId",
@@ -446,19 +455,6 @@ export class ControlPlaneNotificationStore {
           "notificationDevices.tokenCiphertext as tokenCiphertext",
           "notificationDevices.tokenHash as tokenHash",
         ])
-        .where("notificationDeliveries.status", "=", "pending")
-        .where("notificationDeliveries.expiresAt", ">", now)
-        .where("notificationDeliveries.nextAttemptAt", "<=", now)
-        .where("notificationDevices.disabledAt", "is", null)
-        .whereRef("notificationDevices.accountId", "=", "deployments.ownerAccountId")
-        // A delivery of a kind this release no longer sends (a team's) is left pending, unread.
-        .where("notificationDeliveries.kind", "in", AccountNotificationKindSchema.options)
-        .where((expression) =>
-          expression.or([
-            expression("notificationDeliveries.leaseToken", "is", null),
-            expression("notificationDeliveries.leaseExpiresAt", "<=", now),
-          ]),
-        )
         .orderBy("notificationDeliveries.nextAttemptAt", "asc")
         .orderBy("notificationDeliveries.createdAt", "asc")
         .limit(limit)
@@ -503,6 +499,33 @@ export class ControlPlaneNotificationStore {
       }
       return claimed;
     });
+  }
+
+  /** Deliveries a worker may claim at `now`. */
+  #due(database: Kysely<ControlPlaneDatabaseSchema>, now: Date | RawBuilder<Date>) {
+    return (
+      database
+        .selectFrom("notificationDeliveries")
+        .innerJoin(
+          "notificationDevices",
+          "notificationDevices.id",
+          "notificationDeliveries.deviceId",
+        )
+        .innerJoin("deployments", "deployments.id", "notificationDeliveries.deploymentId")
+        .where("notificationDeliveries.status", "=", "pending")
+        .where("notificationDeliveries.expiresAt", ">", now)
+        .where("notificationDeliveries.nextAttemptAt", "<=", now)
+        .where("notificationDevices.disabledAt", "is", null)
+        .whereRef("notificationDevices.accountId", "=", "deployments.ownerAccountId")
+        // A delivery of a kind this release no longer sends (a team's) is left pending, unread.
+        .where("notificationDeliveries.kind", "in", AccountNotificationKindSchema.options)
+        .where((expression) =>
+          expression.or([
+            expression("notificationDeliveries.leaseToken", "is", null),
+            expression("notificationDeliveries.leaseExpiresAt", "<=", now),
+          ]),
+        )
+    );
   }
 
   /**

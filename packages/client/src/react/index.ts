@@ -99,3 +99,4 @@ export * from "./use-task-search.js";
 export * from "./use-task-history.js";
 export * from "./use-thread-history.js";
 export * from "./use-model-name.js";
+export { ScreenVisibility } from "./screen-visible.js";

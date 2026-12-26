@@ -22,10 +22,8 @@ import { createServer } from "node:net";
 import { PassThrough } from "node:stream";
 import { delay } from "@opensteer/shared/delay";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  PersonalRuntimeReleaseError,
-  type VerifiedPersonalRuntimeRelease,
-} from "../releases/personal-runtime-release.js";
+import { type VerifiedPersonalRuntimeRelease } from "../releases/personal-runtime-release.js";
+import { PersonalRuntimeReleaseError } from "../releases/release-artifact.js";
 import type { PersonalDeploymentSecrets } from "../secrets/personal-deployment-credentials.js";
 import type {
   PersonalDeploymentFilesystemPort,

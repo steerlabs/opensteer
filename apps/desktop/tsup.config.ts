@@ -9,7 +9,7 @@ import { signingBuildPlugin } from "./scripts/signing-build-plugin.js";
 
 export default defineConfig([
   nodeApp({
-    entry: ["src/main.ts", "src/runner-worker.ts"],
+    entry: ["src/main.ts", "src/release-artifact-worker.ts", "src/runner-worker.ts"],
     esbuildPlugins: [signingBuildPlugin(), ...runnerBuildPlugins],
     metafile: true,
     external: [...runnerExternals],

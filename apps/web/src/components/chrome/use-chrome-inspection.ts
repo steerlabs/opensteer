@@ -1,3 +1,4 @@
+import { usePageVisible } from "../../ui-utils.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { unwrapRpcResult, type HostClient } from "@opensteer/client/host";
 import type { BrowserSourceInspection } from "@opensteer/protocol/browser-sources";
@@ -36,29 +37,15 @@ export function useChromeInspection(
     });
   }, [client, url]);
 
+  const visible = usePageVisible();
+  useEffect(() => setInspection(null), [refresh]);
   useEffect(() => {
-    setInspection(null);
+    if (!visible) return;
     refresh();
-  }, [refresh]);
-
-  useEffect(() => {
     if (!live || !url) return;
-    let timer: number | undefined;
-    const schedule = () => {
-      window.clearInterval(timer);
-      if (document.visibilityState === "visible") timer = window.setInterval(refresh, everyMs);
-    };
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") refresh();
-      schedule();
-    };
-    schedule();
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, [live, refresh, url]);
+    const timer = window.setInterval(refresh, everyMs);
+    return () => window.clearInterval(timer);
+  }, [visible, live, url, refresh]);
 
   return { error, inspection, refresh };
 }

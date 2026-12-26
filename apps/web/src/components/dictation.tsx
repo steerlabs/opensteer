@@ -1,3 +1,4 @@
+import { useSecondClock } from "../second-clock.js";
 import { useFocusRescue } from "./workspace/occupant-marks.js";
 import {
   createContext,
@@ -179,11 +180,7 @@ export function DictationLive({
   );
 }
 function Elapsed({ since }: { since: number }) {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
+  const now = useSecondClock();
   return (
     <span className="dictation-status__timer" aria-label="Dictation duration">
       {dictationElapsed(now - since)}

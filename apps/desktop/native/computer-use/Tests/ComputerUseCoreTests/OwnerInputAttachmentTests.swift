@@ -24,6 +24,93 @@ final class OwnerInputAttachmentTests: XCTestCase {
     XCTAssertEqual(checks.current, 0)
   }
 
+  private func map(
+    generation: Int = 1, crop: CGFloat = 100, windows: [CGWindowID] = [1], revision: Int = 1
+  ) -> MacOwnerInputMap {
+    .init(
+      generation: generation, crop: CGRect(x: 0, y: 0, width: crop, height: crop),
+      windows: windows.map { .init(windowID: $0, frame: CGRect(x: 0, y: 0, width: 100, height: 100)) },
+      revision: revision)
+  }
+
+  private func caret(_ x: Double) -> MacOwnerInput.Context {
+    .init(
+      contextId: "a", field: .init(kind: "text", multiline: false, sensitive: false),
+      caret: .init(x: x, y: 0, height: 0.1))
+  }
+
+  /// The caret each tick sends, and the ticks that had to ask the app where it is.
+  private func ownerTicks(
+    _ count: Int, pictures: (Int) -> UInt64, agentRevision: (Int) -> Int = { _ in 0 },
+    app: (Int) -> Double
+  ) -> (sent: [Double?], reads: [Int]) {
+    var memory = OwnerContextMemory()
+    var sent: [Double?] = []
+    var reads: [Int] = []
+    for tick in 0..<count {
+      let now = 1000 + Double(tick) / 10
+      if let again = memory.context(
+        for: map(), pictures: pictures(tick), agentRevision: agentRevision(tick), now: now)
+      {
+        sent.append(again.caret?.x)
+      } else {
+        let read = caret(app(tick))
+        memory.remember(read, map: map(), readAt: now)
+        reads.append(tick)
+        sent.append(read.caret?.x)
+      }
+    }
+    return (sent, reads)
+  }
+
+  func testAnIdleOwnerViewSendsOnEveryTickAndAsksTheAppTwiceASecond() {
+    let still = ownerTicks(600, pictures: { _ in 1 }, app: { _ in 0.5 })
+    XCTAssertEqual(still.sent, Array(repeating: 0.5, count: 600))
+    XCTAssertLessThanOrEqual(still.reads.count, 125, "Every tick asked before: 600")
+    let blinking = ownerTicks(600, pictures: { UInt64($0 / 5) }, app: { _ in 0.5 })
+    XCTAssertEqual(blinking.sent.count, 600)
+    XCTAssertLessThanOrEqual(blinking.reads.count, 360)
+  }
+
+  func testAMovedCaretIsSentOnTheTickItWasSentOnBefore() {
+    // The app's accessibility tree follows its picture, or an agent's action, up to two ticks later.
+    for lag in 0...2 {
+      for moved in [
+        ownerTicks(40, pictures: { $0 >= 17 ? 2 : 1 }, app: { $0 >= 17 + lag ? 0.6 : 0.5 }),
+        ownerTicks(
+          40, pictures: { _ in 1 }, agentRevision: { $0 >= 17 ? 1 : 0 },
+          app: { $0 >= 17 + lag ? 0.6 : 0.5 }),
+      ] {
+        XCTAssertEqual(moved.sent, (0..<40).map { $0 >= 17 + lag ? 0.6 : 0.5 })
+      }
+    }
+    // A move that no picture showed waits for the next regular read.
+    let unseen = ownerTicks(40, pictures: { _ in 1 }, app: { $0 >= 17 ? 0.6 : 0.5 })
+    XCTAssertEqual(unseen.sent[17 + 5], 0.6)
+  }
+
+  func testAContextIsNeverSentAgainForAnotherGenerationOrWindowOrAfterInput() {
+    var memory = OwnerContextMemory()
+    func again(_ next: MacOwnerInputMap, now: TimeInterval = 1000.4) -> Bool {
+      memory.context(for: next, pictures: 1, agentRevision: 0, now: now) != nil
+    }
+    _ = again(map(), now: 1000)
+    memory.remember(caret(0.5), map: map(), readAt: 1000)
+    XCTAssertTrue(again(map()))
+    XCTAssertFalse(again(map(generation: 2)))
+    XCTAssertFalse(again(map(crop: 90)))
+    XCTAssertFalse(again(map(windows: [1, 2])), "A menu or popup opened")
+    XCTAssertFalse(again(map(windows: [2])))
+    XCTAssertFalse(again(map(revision: 2)))
+    XCTAssertFalse(again(map(), now: 1000.5))
+    // The app gave no complete answer: ask again on the next tick, as before.
+    memory.remember(nil, map: map(), readAt: 1000)
+    XCTAssertFalse(again(map()))
+    memory.remember(caret(0.5), map: map(), readAt: 1000.39)
+    memory.inputEnded(now: 1000.05)
+    XCTAssertFalse(again(map()))
+  }
+
   private func readResponse(_ descriptor: Int32) throws -> [String: Any] {
     var timeout = timeval(tv_sec: 1, tv_usec: 0)
     XCTAssertEqual(
@@ -718,6 +805,82 @@ final class OwnerInputAttachmentTests: XCTestCase {
     try await test(runtime, connection, lease)
   }
 
+  @MainActor func testEveryIdleTickSendsAndAnOldContextNeverOutlivesItsChecksOrAttachment()
+    async throws
+  {
+    try await withOwnerViewRuntime { runtime, _, app in
+      let person = try peer(1, input: 2)
+      defer {
+        person.0.close()
+        Darwin.close(person.1)
+      }
+      let producer = Locked<OwnerViewTestProducer?>(nil)
+      runtime.videoProducerFactory = { id, binding, _, _ in
+        let created = OwnerViewTestProducer(id: id, binding: binding)
+        producer.withLock { $0 = created }
+        return created
+      }
+      let stream = "dsp_\(UUID().uuidString)"
+      let view = try await openView(runtime, peer: person, app: app)
+      _ = try await startViewStream(runtime, peer: person, source: view, stream: stream)
+      let picture = try XCTUnwrap(producer.current)
+      @MainActor func attach() throws -> MacOwnerAttachment {
+        try XCTUnwrap(
+          runtime.installOwnerAttachment(
+            streamID: stream,
+            source: MacVideoSource(
+              kind: "owner-view", sessionId: nil, appKey: nil, viewId: "view", generation: 1),
+            connection: person.0, binding: picture.binding, producer: picture,
+            path: "/Fixture.app"))
+      }
+      func sentContexts() throws -> [[String: Any]] {
+        var next: UInt8 = 0
+        var contexts: [[String: Any]] = []
+        while recv(person.1, &next, 1, MSG_PEEK | MSG_DONTWAIT) > 0 {
+          let event = try readResponse(person.1)
+          let message = (event["params"] as? [String: Any])?["message"] as? [String: Any]
+          if message?["type"] as? String == "display.editing" {
+            contexts.append(try XCTUnwrap(message?["context"] as? [String: Any]))
+          }
+        }
+        return contexts
+      }
+      @MainActor func tick(_ lease: MacOwnerAttachment) async throws {
+        runtime.tickOwnerInput(trusted: true, unlocked: true)
+        while lease.contextPending.current { try await Task.sleep(for: .milliseconds(1)) }
+      }
+      let first = try attach()
+      _ = try sentContexts()
+      for _ in 0..<5 { try await tick(first) }
+      XCTAssertEqual(try sentContexts().count, 5)
+
+      // A test process passes none of the live checks, as a window that went away passes none.
+      let map = try XCTUnwrap(picture.inputMap)
+      let known = caret(0.5)
+      await Task { @PersonInputActor in
+        let now = ProcessInfo.processInfo.systemUptime
+        first.worker.memory = OwnerContextMemory()
+        _ = first.worker.memory.context(for: map, pictures: 0, agentRevision: 0, now: now - 1)
+        first.worker.memory.remember(known, map: map, readAt: now)
+        XCTAssertNotNil(
+          first.worker.memory.context(for: map, pictures: 0, agentRevision: 0, now: now))
+      }.value
+      try await tick(first)
+      let after = try sentContexts()
+      XCTAssertEqual(after.count, 1)
+      XCTAssertNotEqual(after.first?["contextId"] as? String, known.contextId)
+      XCTAssertTrue(after.first?["field"] is NSNull)
+
+      picture.setGeneration(2)
+      runtime.tickOwnerInput(trusted: true, unlocked: true)
+      await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+        first.queue.enqueue { done.resume() }
+      }
+      let second = try attach()
+      XCTAssertFalse(second.worker === first.worker, "What was read belongs to its attachment")
+    }
+  }
+
   @MainActor func testExpiredReleaseBatchClearsHeldInputBeforeRefusing() async throws {
     try await withHeldAttachment { runtime, connection, lease in
       let frame = Data(
@@ -1018,7 +1181,7 @@ private final class OwnerFenceLockedUseRuntime: LockedUseRuntimeServing, @unchec
   func permits(sessionID: String, lease: LockedUseLease?) async -> Bool { true }
   func cleanupConfirmed(sessionID: String) async -> Bool { true }
   func end(sessionID: String, lease: LockedUseLease) async throws {}
-  func refresh() async {}
+  func refresh() async -> Bool { true }
 }
 
 /// No capture, focus or input posting. Start and attach still pass through the real video registry.

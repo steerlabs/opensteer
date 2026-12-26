@@ -391,3 +391,15 @@ export async function dropOtherCheckpointFormats(format: number, origin: string)
     ),
   );
 }
+
+/** Everything saved here, for every Host: the person signed out. It can be read again. */
+export async function forgetSavedState(): Promise<void> {
+  try {
+    for (const key of Object.keys(window.localStorage))
+      if (key.startsWith(sessionMarkerPrefix)) window.localStorage.removeItem(key);
+  } catch {
+    // A storage that refuses removal is one nothing can be read from either.
+  }
+  // No format is 0, so none is kept.
+  await dropOtherCheckpointFormats(0, "").catch(() => undefined);
+}

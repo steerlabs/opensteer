@@ -585,6 +585,7 @@ export class DeploymentAccessService {
           return {
             ...publicDeployment,
             attachmentKey: deployment.key,
+            heldAccount: this.#heldAccount(deployment),
             availableActions: this.#connectionActions(deployment.id, info),
             failure: connection.failure,
             status: connection.status,
@@ -1818,6 +1819,23 @@ export class DeploymentAccessService {
       this.#joined.has(deployment.id)
     );
   };
+
+  /**
+   * Whose saved copy of this Mac's own Opensteer a window may show before its Host answers: the
+   * account signed in here, by its stable id. Null while main can't say it is theirs, when nothing
+   * is shown. Undefined for any other Opensteer, and in a build without accounts.
+   */
+  #heldAccount(deployment: DeploymentAccessCatalogDeployment): string | null | undefined {
+    if (!deployment.onThisComputer || !this.#ports.account.available) return undefined;
+    const who = accountIdentity(this.#account);
+    const { here } = mainComputerStanding(this.#mainComputerFacts());
+    const theirs =
+      (here === "main" || here === "unlinked") &&
+      this.#operation?.kind !== "sign-out-of-app" &&
+      !this.#signOutInterrupted() &&
+      !this.#ports.moves?.move();
+    return who && theirs ? JSON.stringify([originOf(who.issuer), who.subject]) : null;
+  }
 
   /**
    * The one writer of this computer's memberships; the latest read wins. A

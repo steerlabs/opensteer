@@ -213,7 +213,7 @@ export const createPluginEngine = (
           ),
         );
     return {
-      [WebhookSourceHost]: { tick: webhookSources.tick },
+      [WebhookSourceHost]: { tick: webhookSources.tick, nextWake: webhookSources.nextWake },
       [WorkflowHost]: workflows.host,
       [RepositoryHost]: {
         request: (input, request) =>

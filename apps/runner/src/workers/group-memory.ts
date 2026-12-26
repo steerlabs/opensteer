@@ -1,5 +1,17 @@
 // memory.peak also charges clean executable pages and the NFS page cache.
 // Sample the non-reclaimable part instead. Keep both for comparison in logs.
+export const memoryStatKeys = [
+  "anon",
+  "shmem",
+  "kernel",
+  "slab_reclaimable",
+  "slab_unreclaimable",
+  "kernel_stack",
+  "pagetables",
+  "file",
+  "inactive_file",
+] as const;
+
 export function memoryStat(text: string) {
   const values = new Map(
     text

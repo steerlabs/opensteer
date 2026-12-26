@@ -1,3 +1,4 @@
+import { useExpiryClock } from "./use-expiry-clock.js";
 import { agentAskAnswers, requestDecision } from "@opensteer/client/host";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import type { Request } from "@opensteer/core";
@@ -33,7 +34,13 @@ export function CardUseRequestBody({
   const [chosenId, setChosenId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [now, setNow] = useState(() => new Date());
+  const now = useExpiryClock(
+    pending
+      ? request.payload.kind === "browser.password-sign-in"
+        ? request.payload.expiresAt
+        : undefined
+      : undefined,
+  );
   const declineKey = useRef<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const name = useId();
@@ -43,11 +50,6 @@ export function CardUseRequestBody({
       ? request.payload
       : { computerName: "", runnerId: "" },
   );
-  useEffect(() => {
-    if (!pending) return;
-    const timer = window.setInterval(() => setNow(new Date()), 5000);
-    return () => window.clearInterval(timer);
-  }, [pending]);
   useEffect(() => {
     if (stage !== "card-approval") return;
     const active = document.activeElement;

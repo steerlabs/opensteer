@@ -21,7 +21,7 @@ import {
   type PasswordSignInRequestResponse,
 } from "@opensteer/protocol";
 import { BrowserSignInRequestResponseSchema } from "@opensteer/protocol/browser-sources";
-import { DeadlineDrain, retryWithBackoff } from "../runtime/deadline-drain.js";
+import { DeadlineDrain, retryWithBackoff } from "@opensteer/shared/deadlineDrain";
 import type { PasswordSignInContinuationState } from "../browser/password-sign-in-service.js";
 const retryMs = 5_000;
 const cancelledContinuationReason = "Continuation delivery was cancelled by Thread input admission";

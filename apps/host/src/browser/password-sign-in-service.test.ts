@@ -21,6 +21,7 @@ import {
   type PasswordSignInAuthorityEvent,
 } from "@opensteer/protocol";
 import { agentWorkBinding } from "@opensteer/database";
+import { RealtimeHub } from "@opensteer/orchestration";
 import { RequestHold } from "../mcp/request-hold.js";
 import type { RunCaller } from "../mcp/agent-caller.js";
 import { ContinuationService } from "../agents/continuation-service.js";
@@ -1003,12 +1004,16 @@ describe("human Passwords settlement", () => {
         });
       const markToolDelivered = vi.fn(async () => "delivered" as const);
       const controller = new AbortController();
+      const realtime = new RealtimeHub();
+      // The Request settled before this call held it, so only the end of publication wakes it.
+      h.resolved.mockImplementation(() => realtime.wake("1", new Set(["requests"])));
       const hold = new RequestHold({
         store: {
           requests: { holdSnapshot, markToolDelivered, personSteerCount: async () => 0 },
           stopHeldRun: async () => null,
         },
         continuations,
+        realtime,
         onStopped: vi.fn(),
         onError: vi.fn(),
       });
@@ -1032,7 +1037,11 @@ describe("human Passwords settlement", () => {
         expect(h.request().status).toBe("fulfilled");
         expect(returned).toBe(false);
         expect(markToolDelivered).not.toHaveBeenCalled();
-        await vi.advanceTimersByTimeAsync(500);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(holdSnapshot).toHaveBeenCalledOnce();
+        // A second read starts on another Request's change, and ends after publication does.
+        realtime.wake("1", new Set(["requests"]));
+        await vi.advanceTimersByTimeAsync(0);
         expect(holdSnapshot).toHaveBeenCalledTimes(2);
         commit.resolve();
         await response;
@@ -1140,6 +1149,8 @@ describe("human Passwords settlement", () => {
           new Error("database unavailable"),
         );
       await answer(h);
+      // Settled elsewhere, publication ends here too, and whoever waits on it hears so.
+      if (failure === "lost") expect(h.resolved).toHaveBeenCalledWith(h.request().id);
       expect(h.service.leaseForOperation(h.operationId())).toBeNull();
       expect(h.hub.sendPasswordSignIn.mock.calls.some(([, c]) => c.type === "login.commit")).toBe(
         false,

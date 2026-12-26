@@ -148,7 +148,7 @@ describe("Slack on bridges, end to end", () => {
     const adapters = new ChannelAdapterRegistry([
       createSlackAdapter({ fetch: slack.fetch, webSocket: slack.webSocket }),
     ]);
-    const router = new MessagingFrameRouter();
+    const router = new MessagingFrameRouter({ onDeliveriesAvailable: () => worker.wake() });
     const hostClient = new RoutedChannelHostClient(router);
     supervisor = new ChannelConnectionSupervisor(hostClient, adapters);
     worker = new ChannelDeliveryWorker(hostClient, adapters);
@@ -156,8 +156,16 @@ describe("Slack on bridges, end to end", () => {
     wire = new MessagingWire({ hub, router, service });
     hub.attach(wire.peer, wire.auxiliaryStream);
     await supervisor.opened(router.attach(wire.moduleStream));
-    worker.resume();
+    worker.resume({ hostWakes: true });
     worker.start();
+    // As the Host's runtime does: a commit that made something to send wakes the service. The
+    // worker asks by itself only once a minute here, longer than any wait below allows.
+    storeFixture.observePersonalReactions({
+      notice: () => undefined,
+      reaction: ({ type }) => {
+        if (type === "channelDeliveriesChanged") service.wakeDeliveries();
+      },
+    });
     service.start();
 
     const created = await service.createConnection({
@@ -1184,7 +1192,7 @@ function auxiliaryStream(): RunnerAuxiliaryStream {
       connectionLeaseId,
       environmentIds: [],
       fence,
-      modules: { messaging: { capabilities: [slackCapability] } },
+      modules: { messaging: { capabilities: [slackCapability], deliveryWake: 1 } },
       name: "Journey messaging service",
       runnerId: messagingRunnerId,
       runnerKind: "managed",
