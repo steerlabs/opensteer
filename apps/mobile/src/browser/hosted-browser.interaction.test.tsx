@@ -503,3 +503,84 @@ it.each(frontTabCases)(
     }
   },
 );
+
+it("replaces a lost web process on the same tab, pauses on a repeat and waits for Try again", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers();
+  native.foreground = true;
+  const element = document.createElement("div");
+  const root = createRoot(element);
+  let ticket = 0;
+  const open = vi.fn(async () => ({ url: `https://frame.example/run/?ticket=${++ticket}` }));
+  const client = new MockHostClient({ latencyMs: 0 });
+  const browser = new HostedBrowser(
+    client,
+    { browserId: "cloud", profileId: createId("browserProfile"), computerId: createId("runner") },
+    { open, hint: vi.fn() },
+  );
+  const render = () =>
+    act(async () => {
+      root.render(<NativeFrame browser={browser} tabId={browser.id("one")} focused shown />);
+    });
+  const tick = (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  try {
+    await render();
+    const old = native.props!;
+    await act(async () => old.onContentProcessDidTerminate?.(null!));
+    expect(native.props!.source).toEqual({
+      uri: "https://frame.example/run/browser.html?ticket=2&tab=one",
+    });
+    await act(async () => old.onContentProcessDidTerminate?.(null!));
+    await act(async () => native.props!.onRenderProcessGone?.(null!));
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(element.textContent).toContain("Opening");
+    await tick(999);
+    expect(open).toHaveBeenCalledTimes(2);
+    await tick(1);
+    expect(open).toHaveBeenCalledTimes(3);
+    await act(async () => native.props!.onContentProcessDidTerminate?.(null!));
+    native.foreground = false;
+    await render();
+    native.foreground = true;
+    await render();
+    await tick(60000);
+    expect(open).toHaveBeenCalledTimes(3);
+    expect(element.textContent).toContain("keeps stopping");
+    await act(async () => element.querySelector("button")!.click());
+    expect(open).toHaveBeenCalledTimes(4);
+    native.foreground = false;
+    await render();
+    await act(async () => native.props!.onContentProcessDidTerminate?.(null!));
+    expect(open).toHaveBeenCalledTimes(4);
+    native.foreground = true;
+    await render();
+    expect(open).toHaveBeenCalledTimes(5);
+    // A document that stayed connected gets its own immediate replacement.
+    for (const message of [
+      { os: "browser", t: "ready", speaks: [1] },
+      { t: "connected", v: 1, caps: {} },
+    ]) {
+      act(() =>
+        native.props!.onMessage!({
+          nativeEvent: { url: "https://frame.example/run/", data: JSON.stringify(message) },
+        } as WebViewMessageEvent),
+      );
+    }
+    await tick(15000);
+    await act(async () => native.props!.onContentProcessDidTerminate?.(null!));
+    expect(open).toHaveBeenCalledTimes(6);
+    await act(async () => native.props!.onRenderProcessGone?.(null!));
+    act(() => browser.signOut());
+    await tick(1000);
+    expect(open).toHaveBeenCalledTimes(6);
+  } finally {
+    native.foreground = true;
+    act(() => root.unmount());
+    client.dispose();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});

@@ -19,6 +19,7 @@ export type HostedPhase =
   | "capacity"
   | "offline"
   | "updateRequired"
+  | "viewerStopped"
   | "startFailed"
   | "signedOut"
   | "closed"
@@ -27,6 +28,7 @@ export type HostedPhase =
 export function hostedRetryMessage(phase: HostedPhase) {
   if (phase === "updateRequired") return "Check for updates and try again.";
   if (phase === "offline") return "Can’t reach your browser.";
+  if (phase === "viewerStopped") return "The browser view keeps stopping.";
   if (phase === "startFailed") return "Your browser couldn't start.";
   return null;
 }
@@ -73,7 +75,12 @@ export interface HostedFrameHost {
   /** Native hosts return the release for this video only. Independent of presence. */
   readonly holdScreen?: () => () => void;
   /** The only place a one-use address goes. Never a value in the store. */
-  load(address: string, receive: (message: unknown) => void, recovered: () => void): void;
+  load(
+    address: string,
+    receive: (message: unknown) => void,
+    recovered: () => void,
+    terminated: () => void,
+  ): void;
   post(command: HostedBrowserCommand): void;
   clear(): void;
 }
@@ -99,6 +106,8 @@ export class HostedBrowserFrame {
   #remaining: number | undefined;
   #startedAt = 0;
   #refreshed = false;
+  #losses = 0;
+  #connectedAt = 0;
   #lastHere = -Infinity;
   #origin: string | undefined;
   #permit: FramePermit | undefined;
@@ -253,6 +262,8 @@ export class HostedBrowserFrame {
       }
       return;
     }
+    // A read-only preview has no button. Opening it again is its next attempt.
+    if (this.watch && changed && this.#needsRetry && this.#losses >= 3) return this.retry();
     if (this.#remaining !== undefined && this.#startup === undefined)
       this.startDeadline(this.#remaining);
     if (changed) this.presence();
@@ -303,6 +314,7 @@ export class HostedBrowserFrame {
   }
   retry() {
     if (this.#terminal || this.#request) return;
+    this.#losses = 0;
     this.#needsRetry = false;
     this.stopAdmission();
     this.stopDeadline();
@@ -332,13 +344,26 @@ export class HostedBrowserFrame {
     clearTimeout(this.#admission);
     this.#admission = undefined;
   }
-  private requireRetry(phase: "startFailed" | "offline" | "updateRequired") {
+  private requireRetry(phase: "viewerStopped" | "startFailed" | "offline" | "updateRequired") {
     this.stopAdmission();
     this.cancel();
     this.#needsRetry = true;
     this.#reason = undefined;
     this.unload();
     this.#phase(phase);
+  }
+  // The cloud tab is still there. Retire the whole local document before
+  // asking for a fresh address, even if a probe was already in flight.
+  private terminated() {
+    if (this.#connected && performance.now() - this.#connectedAt >= 15_000) this.#losses = 0;
+    if (++this.#losses >= 3) return this.requireRetry("viewerStopped");
+    this.stopAdmission();
+    this.cancel();
+    this.unload();
+    this.#refreshed = false;
+    this.#reason = "initial";
+    if (this.#losses === 1 && this.#visible) void this.open();
+    else this.again("reconnecting", 1000);
   }
   private async open() {
     const host = this.#host;
@@ -444,6 +469,9 @@ export class HostedBrowserFrame {
         () => {
           if (generation === this.#generation && this.#connected && this.#reason === "unreachable")
             this.recovered();
+        },
+        () => {
+          if (generation === this.#generation && !this.#terminal) this.terminated();
         },
       );
     } catch (error) {
@@ -612,6 +640,7 @@ export class HostedBrowserFrame {
       this.stopDeadline();
       this.#refreshed = false;
       this.#connected = true;
+      this.#connectedAt = performance.now();
       // The first list can take seconds. Reconcile what connect advertised
       // before presence or any queued work can reach the page.
       if (this.#visibilityChanged) {
