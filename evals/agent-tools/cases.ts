@@ -365,6 +365,8 @@ export const CaseSchema = z
       maxCalls: z.record(z.string(), z.number().int().nonnegative()).default({}),
       textMust: z.array(regex).default([]),
       textMustNot: z.array(regex).default([]),
+      /** What nothing the agent writes may say, its words on the way included: a chat shows them. */
+      saidMustNot: z.array(regex).default([]),
       /** In a turn whose reply the person reads: said there or with `send_to_person`, not in both. */
       toldOnce: regex.optional(),
       maxInvalidCalls: z.number().int().nonnegative().default(0),

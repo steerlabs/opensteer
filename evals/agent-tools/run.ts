@@ -22,6 +22,7 @@ import { allCases } from "./cases.js";
 import {
   effortOf,
   grade,
+  gradeSaid,
   gradeSkills,
   gradeTabs,
   gradeWorkspaceFiles,
@@ -321,6 +322,7 @@ async function main() {
                 toolExposureForDriver(p.driver.kind),
                 previousAutomations,
               );
+              const said: string[] = [];
               const result = await runEngine({
                 prepared: p,
                 testCase: stage,
@@ -350,10 +352,12 @@ async function main() {
                       throw breach;
                     }
                   }
-                  if (event.type === "assistant.message")
+                  if (event.type === "assistant.message") {
                     finalText = event.data.content
                       .flatMap((part) => (part.type === "text" ? [part.text] : []))
                       .join("\n");
+                    said.push(finalText);
+                  }
                 },
               });
               if (clock) timing.push(clock.finish(performance.now()));
@@ -373,6 +377,7 @@ async function main() {
                 });
               const stageChecks = [
                 ...grade(stage.expect, host.calls, finalText),
+                ...gradeSaid(stage.expect, said),
                 ...(await gradeWorkspaceFiles(stage.expect, p.workspace)),
                 ...gradeSkills(stage.expect, nativeCalls),
                 ...gradeTabs(stage.expect, host.tabs.read().tabs),
