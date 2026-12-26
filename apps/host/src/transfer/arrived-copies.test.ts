@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { DeploymentIdSchema } from "@opensteer/core";
 import { copyContinuesRunsHeader, copyMigrationHeader } from "@opensteer/deployment-archive";
 import { expect, it } from "vitest";
-import { receiveCopies, receiveHostCopy } from "./arrived-copies.js";
+import { receiveCopies, receiveHostCopy, sideBySide } from "./arrived-copies.js";
 
 it("stops the other copy when one of a Mac's two fails, and says why", async () => {
   const root = await mkdtemp(join(tmpdir(), "arrived-copies-"));
@@ -33,6 +33,46 @@ it("stops the other copy when one of a Mac's two fails, and says why", async () 
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+it("asks again for a copy that has everything while the other is still on its way", async () => {
+  const steps: string[] = [];
+  const slow = Promise.withResolvers<number>();
+  const waited = Promise.withResolvers<void>();
+  const received = sideBySide(
+    [
+      async () => {
+        steps.push("host has everything");
+        return 0;
+      },
+      () => slow.promise,
+    ],
+    undefined,
+    async (signal) => {
+      steps.push("waits");
+      if (steps.length < 4) return;
+      waited.resolve();
+      // It waits no longer than for the other.
+      await new Promise((_, reject) => signal.addEventListener("abort", reject, { once: true }));
+    },
+  );
+  // The pause it had everything for may be over: the next one begins only once it asked again.
+  await waited.promise;
+  expect(steps).toEqual(["host has everything", "waits", "host has everything", "waits"]);
+  slow.resolve(0);
+  await expect(received).resolves.toBe(0);
+});
+
+it("says how the other ended, also while one that has everything waits", async () => {
+  const received = sideBySide(
+    [async () => 0, async () => 6],
+    undefined,
+    (signal) =>
+      new Promise((_, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+      ),
+  );
+  await expect(received).resolves.toBe(6);
 });
 
 it("keeps what an earlier move brought until this one has everything", async () => {
