@@ -341,6 +341,12 @@ export class MobileClient {
   readonly #sessionFailures = new Map<string, HostSessionExchangeFailure>();
   /** Explicit sign-out suppresses silent Connect re-entry until a person clears it. */
   readonly #signedOut = new Set<string>();
+  /**
+   * Opensteers this phone was signed in to as they switched to another computer. That one has a
+   * key of its own and can't read the session this phone holds, so it is exchanged for one of its
+   * own. Nobody signed out.
+   */
+  readonly #switched = new Set<string>();
   /** What a live verification of each Deployment's resolved route found. */
   readonly #verification = new Map<string, HostVerification>();
   readonly #detach: (() => void)[] = [];
@@ -1104,7 +1110,7 @@ export class MobileClient {
   markRemoved(deploymentId: DeploymentId | string): Promise<void> {
     const id = DeploymentIdSchema.parse(deploymentId);
     this.#authorizationEpoch += 1;
-    this.#signedOut.add(id);
+    this.#markSignedOut(id);
     const previewCleanup = this.#notificationPreviews?.clear(id);
     const invalidation = this.#clearPrivateState(id);
     return this.#operations.run(async () => {
@@ -2024,6 +2030,7 @@ export class MobileClient {
         sameAccount() &&
         (!accountOwned || !this.oauth.credentialStorageFailure()) &&
         !this.#signedOut.has(id) &&
+        !this.#switched.has(id) &&
         !this.#changingLogins.has(id) &&
         !this.#verification.has(id) &&
         this.#iphoneApps?.removedDeploymentId?.() !== id
@@ -2105,6 +2112,7 @@ export class MobileClient {
         if (!sameAccount()) continue;
       }
       let authorization = await this.#authorizationFor(resolution.selected.connection);
+      const establishPersonal = options.establishPersonal === true || this.#switched.has(id);
       if (!current()) return { kind: "superseded" };
       if (
         !sameAccount() ||
@@ -2115,9 +2123,9 @@ export class MobileClient {
       if (
         authorization === null &&
         this.#iphoneApps?.enrolledDeploymentId() === id &&
-        options.establishPersonal !== true
+        !establishPersonal
       ) {
-        this.#signedOut.add(id);
+        this.#markSignedOut(id);
         await this.#signedOutFile.write(this.#signedOutIds());
       }
       if (!current()) return { kind: "superseded" };
@@ -2139,7 +2147,7 @@ export class MobileClient {
         this.sessionExchange.supports(selected.resolved) &&
         !this.#signedOut.has(id) &&
         this.#iphoneApps?.automaticSignInAllowed?.() !== false &&
-        (authorization === null || options.establishPersonal === true);
+        (authorization === null || establishPersonal);
       if (this.#hostClient && (shouldEstablishPersonalSession || authorization === null)) {
         this.#disposeHostClient();
         this.#attachmentGeneration = generation;
@@ -2160,6 +2168,7 @@ export class MobileClient {
             await this.#republish();
             return { attempt, generation, kind: "needs-credential" };
           }
+          this.#switched.delete(id);
           this.#sessionFailures.delete(id);
           authorization = await this.#authorizationFor(selected.connection);
           if (!current()) return { kind: "superseded" };
@@ -2466,7 +2475,7 @@ export class MobileClient {
       await this.#republish();
       throw error;
     }
-    this.#signedOut.add(id);
+    this.#markSignedOut(id);
     await this.#signedOutFile.write(this.#signedOutIds());
     this.#sessionFailures.delete(id);
     if (this.#attachedDeploymentId === id) {
@@ -2750,20 +2759,50 @@ export class MobileClient {
     if (refused && !this.#attachmentRefused && this.#attachedDeploymentId !== null) {
       const id = this.#attachedDeploymentId;
       void this.#clearPrivateState(id);
+      const route = this.#route;
+      if (
+        route?.selected?.resolved.access === "connect" &&
+        route.connection.source.kind === "account"
+      )
+        void this.#refusedAtAccountRoute(id, route.selected).catch(noop);
       // A session bound to this phone ends with removal and with expiry alike;
       // neither may sign back in on its own. Removal then arrives as 4010.
-      if (this.#iphoneApps?.enrolledDeploymentId() === id && !this.#signedOut.has(id)) {
-        this.#authorizationEpoch += 1;
-        this.#signedOut.add(id);
-        void this.#operations
-          .run(() => this.#signedOutFile.write(this.#signedOutIds()))
-          .catch(noop);
-      }
+      else if (this.#iphoneApps?.enrolledDeploymentId() === id) this.#sessionEnded(id);
     }
     if (state === this.#attachmentState && refused === this.#attachmentRefused) return false;
     this.#attachmentState = state;
     this.#attachmentRefused = refused;
     return true;
+  }
+
+  /**
+   * The address stays when Opensteer switches computers, so the one that refused this phone's
+   * session may be another one, which never knew it. Only the same computer ends a sign-in.
+   */
+  async #refusedAtAccountRoute(id: DeploymentId, selected: SelectedAttachment): Promise<void> {
+    const answer = await this.#host.verifyEpoch(selected.resolved, selected.connection);
+    if (this.#route?.selected !== selected) return;
+    if (typeof answer !== "string") {
+      this.#sessionEnded(id);
+      await this.sessions.clear(id);
+      this.#credentialsGeneration += 1;
+      await this.#republish();
+    } else if (answer === "identity-mismatch") {
+      if (!this.#signedOut.has(id)) this.#switched.add(id);
+      await this.directoryRefresh.refreshNow("host-moved");
+    }
+  }
+
+  #sessionEnded(id: DeploymentId): void {
+    if (this.#signedOut.has(id)) return;
+    this.#authorizationEpoch += 1;
+    this.#markSignedOut(id);
+    void this.#operations.run(() => this.#signedOutFile.write(this.#signedOutIds())).catch(noop);
+  }
+
+  #markSignedOut(id: DeploymentId): void {
+    this.#signedOut.add(id);
+    this.#switched.delete(id);
   }
 
   async #viewLoginId(connection: DeploymentConnection): Promise<string | undefined> {
@@ -3180,12 +3219,12 @@ export class MobileClient {
           const current = catalog.deployments.find(
             ({ authority }) => authority.document.deploymentId === id,
           );
-          if (
-            (!current ||
-              !isSameHost(previous.authority, current.authority) ||
-              !sameConnectionSource(previous.source, current.source)) &&
-            !this.#changingLogins.has(id)
-          )
+          const sameSource = current && sameConnectionSource(previous.source, current.source);
+          const sameHost = current && isSameHost(previous.authority, current.authority);
+          if (!sameSource) this.#switched.delete(id);
+          else if (!sameHost && !this.#signedOut.has(id) && this.#credentialsHeld.get(id) === true)
+            this.#switched.add(id);
+          if (!(sameSource && sameHost) && !this.#changingLogins.has(id))
             void this.#clearPrivateState(id);
         }
       }
