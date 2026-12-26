@@ -59,7 +59,7 @@ import { endLiveExecutionNodes } from "./execution-nodes.js";
 import { endOpenAttempts } from "./run-attempts.js";
 import { runStopCause, runWasStopped } from "./run-grants.js";
 import { isOfflineSettlement } from "./personal-transaction.js";
-import { commitRunRecovery, completeRunReplacement } from "./run-recovery.js";
+import { prepareRunReplacement, completeRunReplacement } from "./run-recovery.js";
 import { pendingReplacementAttempt } from "./run-attempts.js";
 interface FinalizeRunRequest {
   readonly requestCancellationReason?: RequestCancellationReason;
@@ -519,7 +519,7 @@ export async function drainRunFinish(
 ) {
   let result: "more" | "settled";
   do {
-    result = await commitRunRecovery(database, async (tx, mutation, refused) => {
+    result = await commitPersonalMutation(database, async (tx, mutation) => {
       const run = await tx
         .selectFrom("runs")
         .selectAll()
@@ -527,23 +527,6 @@ export async function drainRunFinish(
         .forNoKeyUpdate()
         .executeTakeFirst();
       if (!run?.finishIntent) return "settled";
-      if (refused) {
-        const intent = run.finishIntent;
-        if (
-          refused.runId !== runId ||
-          intent.mode !== "recovery" ||
-          intent.attemptId !== refused.attemptId ||
-          intent.bindingGeneration !== refused.generation
-        )
-          throw refused.cause;
-        await tx
-          .updateTable("runs")
-          .set({
-            finishIntent: { ...intent, mode: "host", interruptedCause: "lease-lost" },
-          })
-          .where("id", "=", runId)
-          .execute();
-      }
       const thread = await tx
         .selectFrom("threads")
         .selectAll()
@@ -585,16 +568,34 @@ export async function drainRunFinish(
         finalize: async (intent) => {
           if (intent.mode === "steer" || intent.mode === "recovery") {
             if (!intent.attemptId) throw new Error("A replacement must name the old attempt");
-            await completeRunReplacement(
+            if (intent.bindingGeneration !== run.bindingGeneration)
+              throw new Error("The finishing Run changed bindings");
+            const replacement = await prepareRunReplacement(tx, run, intent.attemptId, intent.mode);
+            if (replacement === "refused") {
+              // A steer settled only the old attempt. Finish the whole Run,
+              // including unsent inputs, before recording its original receipt.
+              await tx
+                .updateTable("runs")
+                .set({
+                  finishIntent: {
+                    ...intent,
+                    mode: intent.mode === "steer" ? "runner" : "host",
+                    interruptedCause: "lease-lost",
+                  },
+                })
+                .where("id", "=", runId)
+                .execute();
+              return "more" as const;
+            }
+            return completeRunReplacement(
               tx,
               mutation,
               run,
-              intent.attemptId,
-              intent.mode,
+              replacement,
               new Date(intent.completedAt),
             );
           } else {
-            await finalizeRunOutcome(
+            return finalizeRunOutcome(
               tx,
               request(intent),
               { ...run, runStatus: run.status },

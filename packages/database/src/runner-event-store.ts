@@ -49,6 +49,7 @@ import {
 } from "./transcript-store.js";
 import {
   completeRunReplacement,
+  prepareRunReplacement,
   recoverLostRunTransaction,
   recoverPreStartBrokenSessionTransaction,
 } from "./run-recovery.js";
@@ -1805,6 +1806,12 @@ export async function commitRunnerEvent(
           if (event.type === "run.interrupted") {
             const scope = { attemptId: attempt.id, bindingGeneration: event.bindingGeneration };
             const children = await readFinishChildren(tx, run.id, scope);
+            const statement = {
+              ordinal: event.ordinal,
+              runnerId: input.runnerId,
+              runnerBootId: input.runnerBootId,
+              digest: digest.toString("hex"),
+            };
             if (children.hasMore) {
               await beginPersonalRunFinish(tx, mutation, {
                 runId: run.id,
@@ -1814,12 +1821,7 @@ export async function commitRunnerEvent(
                   outcome: "interrupted",
                   completedAt: event.emittedAt,
                   replyMessageId: null,
-                  statement: {
-                    ordinal: event.ordinal,
-                    runnerId: input.runnerId,
-                    runnerBootId: input.runnerBootId,
-                    digest: digest.toString("hex"),
-                  },
+                  statement,
                 },
               });
               await recordExecutionRunChange(tx, mutation, {
@@ -1828,6 +1830,21 @@ export async function commitRunnerEvent(
                 transition: "finishing",
               });
             } else {
+              const replacement = await prepareRunReplacement(tx, run, attempt.id, "steer");
+              if (replacement === "refused") {
+                await finalizeRunTransaction(tx, {
+                  completedAt: mutation.state.now,
+                  links,
+                  source: "runner",
+                  queuedInputCancellation: "seed-input",
+                  runId: run.id,
+                  status: "interrupted",
+                  interruptedCause: "lease-lost",
+                  statement,
+                  attemptId: attempt.id,
+                });
+                return "applied";
+              }
               await lockRunProjectionRows(tx, {
                 threadIds: [run.threadId],
                 runIds: [run.id],
@@ -1843,8 +1860,7 @@ export async function commitRunnerEvent(
                 tx,
                 mutation,
                 run,
-                attempt.id,
-                "steer",
+                replacement,
                 new Date(event.emittedAt),
               );
               mutation.react({

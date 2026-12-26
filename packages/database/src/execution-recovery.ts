@@ -5,7 +5,7 @@ import { executionDate } from "./personal-transaction.js";
 import { assertActiveGrant } from "./execution-authority.js";
 import { recordPersonWaited } from "./run-visibility.js";
 
-import { commitRunRecovery, recoverLostRunTransaction } from "./run-recovery.js";
+import { recoverLostRunTransaction } from "./run-recovery.js";
 import { attemptForBinding } from "./run-attempts.js";
 import { lockRunProjectionRows, lockThreadProviderSession } from "./run-projection-locks.js";
 import * as commandStore from "./command-store.js";
@@ -559,35 +559,6 @@ export async function recoverCommandsAfterHostRestart(
   }
 }
 
-type RecoverOnAttach = (
-  generation: number,
-  input: Parameters<typeof recoverLostRunTransaction>[1],
-) => Promise<{ readonly revokedGrants: readonly RevokedRunGrant[] }>;
-
-async function commitAttachment<Result>(
-  database: Kysely<DatabaseSchema>,
-  action: (tx: Transaction<DatabaseSchema>, recover: RecoverOnAttach) => Promise<Result>,
-): Promise<Result> {
-  return commitRunRecovery(database, (tx, _mutation, refused) =>
-    action(tx, async (generation, input) => {
-      if (!refused) return recoverLostRunTransaction(tx, input);
-      if (input.runId !== refused.runId || generation !== refused.generation) throw refused.cause;
-      await finalizeRunTransaction(tx, {
-        completedAt: input.now,
-        interruptedCause: "lease-lost",
-        links: input.links,
-        mayStillRun: input.mayStillRun,
-        queuedInputCancellation: "seed-input",
-        requestCancellationReason: "process-lost",
-        runId: input.runId,
-        source: "host",
-        status: "interrupted",
-      });
-      return { revokedGrants: [] };
-    }),
-  );
-}
-
 /**
  * Settles every Run bound to a Runner when it opens a connection.
  *
@@ -627,7 +598,7 @@ export async function attachRunnerExecutions(
   const resumed: ResumedExecution[] = [];
   const results: ExecutionAttachment[] = [];
   for (const execution of input.executions) {
-    const settled = await commitAttachment(database, async (transaction, recover) => {
+    const settled = await commitPersonalMutation(database, async (transaction) => {
       const revoked = (reason: string) => ({
         revokedGrants: [] as readonly RevokedRunGrant[],
         result: {
@@ -718,7 +689,7 @@ export async function attachRunnerExecutions(
         return revoked("Another execution binding holds this Run");
       }
       if (!session.leaseExpiresAt || session.leaseExpiresAt < now) {
-        const recovered = await recover(execution.bindingGeneration, {
+        const recovered = await recoverLostRunTransaction(transaction, {
           failure: {
             code: "execution_binding_expired",
             message: "The Runner stopped renewing this Run's execution binding",
@@ -1112,7 +1083,7 @@ async function recoverLostExecutions(
     .executeTakeFirst();
   const revokedGrants: RevokedRunGrant[] = [];
   for (const candidate of candidates) {
-    const recovered = await commitAttachment(database, async (transaction, recover) => {
+    const recovered = await commitPersonalMutation(database, async (transaction) => {
       const run = await transaction
         .selectFrom("runs")
         .innerJoin("threads", "threads.id", "runs.threadId")
@@ -1245,7 +1216,7 @@ async function recoverLostExecutions(
           return { revokedGrants: [] };
         }
       }
-      return recover(run.bindingGeneration, {
+      return recoverLostRunTransaction(transaction, {
         failure: recovery.failure,
         links,
         mayStillRun,
