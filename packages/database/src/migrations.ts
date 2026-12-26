@@ -227,7 +227,12 @@ import { applyExtraModels, extraModelsMigrationName } from "./extra-models-migra
 export { extraModelsMigrationName };
 import { applyAiSetup, aiSetupMigrationName } from "./ai-setup-migration.js";
 import { accountOriginMigrationName, applyAccountOrigin } from "./account-origin-migration.js";
-import { applyHistoryIndexes, historyIndexesMigrationName } from "./history-indexes-migration.js";
+import {
+  applyHistoryIndexes,
+  applyRetainedHistoryIndexes,
+  historyIndexesMigrationName,
+  retainedHistoryIndexesMigrationName,
+} from "./history-indexes-migration.js";
 export { aiSetupMigrationName };
 import { applyHostedName, hostedNameMigrationName } from "./hosted-name-migration.js";
 export { hostedNameMigrationName };
@@ -2041,6 +2046,7 @@ export function migrationProvider(options?: {
               [memoryPassesEndMigrationName]: { up: applyMemoryPassesEnd },
               [retainedChangeBytesMigrationName]: { up: applyRetainedChangeBytes },
               [hostedBrowserLogoutNotifyMigrationName]: { up: applyHostedBrowserLogoutNotify },
+              [retainedHistoryIndexesMigrationName]: { up: applyRetainedHistoryIndexes },
             }
           : {}),
       };

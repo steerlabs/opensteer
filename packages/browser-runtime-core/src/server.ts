@@ -388,6 +388,9 @@ export class BrowserRuntimeServer {
       cancellation.abort();
       closed.resolve();
     });
+    // `ws` closes the connection itself after a frame that breaks the protocol, and "close" below
+    // cleans up. It ends this connection only.
+    websocket.on("error", () => undefined);
 
     const ready = this.runtime
       .attach(ticket, sink, {

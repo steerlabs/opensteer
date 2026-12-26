@@ -11,7 +11,6 @@ import {
 import {
   advertisedCapabilities,
   createHostServer as createProductionHostServer,
-  RunnerChallengeAdmission,
 } from "../server.js";
 import { unroutedShellControlStream } from "../shell/shell-control-stream.test-support.js";
 import {
@@ -330,20 +329,6 @@ const personalDiscovery = signHostDiscovery(testDiscoveryKeys, {
   deploymentShape: { kind: "personal" },
 });
 
-describe("public Runner challenge admission", () => {
-  it("bounds unauthenticated sockets and releases each slot exactly once", () => {
-    const admission = new RunnerChallengeAdmission(2);
-    const first = admission.acquire();
-    const second = admission.acquire();
-    expect(first).toBeTypeOf("function");
-    expect(second).toBeTypeOf("function");
-    expect(admission.acquire()).toBeNull();
-    first?.();
-    first?.();
-    expect(admission.acquire()).toBeTypeOf("function");
-  });
-});
-
 afterEach(async () => {
   vi.useRealTimers();
   await Promise.all(
@@ -530,6 +515,7 @@ describe("Host signing keys", () => {
           "integration-app-return-port-v1",
           "browser-control-retarget-v1",
           "browser-search-suggestions-v1",
+          "browser-sign-in-copy-status-v1",
           "browser-sign-in-copy-v1",
           "tab-reopen-v1",
           "tab-pins-v1",
@@ -696,6 +682,7 @@ describe("Host signing keys", () => {
           "integration-app-return-port-v1",
           "browser-control-retarget-v1",
           "browser-search-suggestions-v1",
+          "browser-sign-in-copy-status-v1",
           "browser-sign-in-copy-v1",
           "tab-reopen-v1",
           "tab-pins-v1",

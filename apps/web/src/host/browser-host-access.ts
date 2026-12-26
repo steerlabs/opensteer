@@ -25,7 +25,7 @@ function remember(verified: Verified): void {
   }
 }
 
-export async function browserHostAccess(origin: string) {
+export function browserHostAccess(origin: string) {
   const verify = async (previous?: Verified) => {
     const next = await verifyAccessEndpoint({
       // A remote page uses an access route while its Home retains its loopback origin.
@@ -47,12 +47,19 @@ export async function browserHostAccess(origin: string) {
   // A move keeps the browser origin. Pin the outbox to the verified Home for this page,
   // so a new login at the same Home never looks like a move.
   // Where it cannot be verified just now, it is still the one verified last.
-  let verified = await verify().catch(() => undefined);
-  const authorityKey = verified ? homeKey(verified) : remembered();
+  let verified: Verified | undefined;
+  const discovery = verify().then(
+    (first) => {
+      verified = first;
+      return homeKey(first);
+    },
+    () => remembered(),
+  );
   return {
-    ...(authorityKey ? { authorityKey } : {}),
+    discovery,
     currentApiVersion: () => verified?.currentApiVersion,
     capabilities: async (options) => {
+      await discovery;
       if (!verified || options?.revalidate) verified = await verify(verified);
       return verified.capabilities;
     },

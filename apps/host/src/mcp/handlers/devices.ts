@@ -760,33 +760,38 @@ function agentScriptOutput(
 }
 
 /**
- * Scrubs phone passcodes from connected-agent scripts before they are
- * persisted in durable operation logs or approval prompts.
+ * The two plain ways to write a phone unlock: `.unlock("...")` and
+ * `{ type: "unlock", passcode: "..." }`, each with one literal that holds no quote, escape,
+ * interpolation or line break and has nothing beside it.
+ */
+const plainPhoneUnlock =
+  /(\.\s*unlock\s*\(\s*|\{\s*(["']?)type\2\s*:\s*(["'])unlock\3\s*,\s*(["']?)passcode\4\s*:\s*)(["'`])([^"'`\\$\r\n]+)\5(?=\s*(?:,\s*)?[)}])/gu;
+
+/** An unlock without a passcode, as `unlock()` takes none: `.unlock()` and `{ type: "unlock" }`. */
+const bareUnlock = /\.\s*unlock\s*\(\s*\)|\{\s*(["']?)type\1\s*:\s*(["'])unlock\2\s*(?:,\s*)?\}/gu;
+
+/**
+ * Scrubs phone passcodes from a script before it is kept in an operation record or shown in an
+ * approval prompt.
  *
- * Simple `p.unlock("...")` and `{ type: "unlock", passcode: "..." }` literals
- * are replaced in-place for readable audit logs, and `p.unlock()`, which takes no
- * passcode, stays as it is; any other JS form that
- * references `unlock` or `passcode` (bracket access like `p["unlock"]`,
- * inline comments, variables, or expressions) collapses the entire saved script
- * to a static placeholder so passcodes cannot leak into durable records.
+ * The script stays readable only when every mention of `unlock` or `passcode` is one of the plain
+ * forms above or an unlock without a passcode, and the rest of it does not hold the value. That is
+ * compared by letters and digits alone, so `123_456` or `"123" + "456"` counts. Anything else
+ * becomes a static placeholder.
+ *
+ * These are text rules, not a parser: they go by the words `unlock` and `passcode`.
  */
 export function redactPhonePasscodes(code: string): string {
-  const scrubbed = code
-    .replace(
-      /(\bunlock\s*\(\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)/gu,
-      '$1"[REDACTED]"',
-    )
-    .replace(
-      /((?:["']?passcode["']?)\s*:\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)/gu,
-      '$1"[REDACTED]"',
-    );
-  const residual = scrubbed
-    .replace(/(?:\.|\?\.)\s*unlock\s*\(\s*\)/gu, "")
-    .replace(/(?:\.|\?\.)\s*unlock\s*\(\s*"\[REDACTED\]"\s*\)/gu, "")
-    .replace(/(?:["']?type["']?)\s*:\s*["']unlock["']/gu, "")
-    .replace(/(?:["']?passcode["']?)\s*:\s*"\[REDACTED\]"/gu, "");
-  if (/unlock|passcode/iu.test(residual)) {
+  const bare = (text: string) => text.replace(/[^\p{L}\p{N}]+/gu, "").toLowerCase();
+  const values = new Set<string>();
+  const rest = code
+    .replace(plainPhoneUnlock, (...match) => {
+      values.add(bare(match[6] as string));
+      return " ";
+    })
+    .replace(bareUnlock, " ");
+  const bareRest = bare(rest);
+  if (/unlock|passcode/iu.test(rest) || [...values].some((value) => bareRest.includes(value)))
     return "[redacted phone unlock script]";
-  }
-  return scrubbed;
+  return code.replace(plainPhoneUnlock, '$1"[REDACTED]"');
 }

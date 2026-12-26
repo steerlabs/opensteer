@@ -71,6 +71,7 @@ update_home() (
   fi
   old_suffix=$(configured_app_host_suffix 2>/dev/null || :)
   from=$(current_release) || fail 'This Home has no current release.'
+  old_version=$(sed -n 's/^OPENSTEER_HOME_VERSION=//p' "$from/images.env")
   # One switch at a time: a switch the last start could not finish is finished first.
   [[ ! -e "$home_dir/update.pending" ]] ||
     fail 'The last switch of releases is not finished yet; the next start finishes it. Nothing was changed.'
@@ -84,8 +85,16 @@ update_home() (
   elif $pinned; then
     # Its account names the whole release: version, image digests and recipe. Whoever serves a
     # manifest or an installer cannot choose what a managed Home runs.
-    managed_release "$manifest" "$manifest.recipe" ||
+    local tag='' feed_status=0
+    if [[ $1 == scheduled-update ]]; then tag="$from/feed.etag"; fi
+    managed_release "$manifest" "$manifest.recipe" "$tag" || feed_status=$?
+    if ((feed_status == 3)); then
+      settled "$old_version"
+      return 0
+    fi
+    ((feed_status == 0)) ||
       fail 'The Opensteer account named no release for this Home: not updating now; the next check tries again.'
+    rm -f -- "$from/feed.etag"
   else
     feed=$(configured_feed) || fail "This Home's update feed could not be read from config.env."
     if [[ -z $feed ]]; then
@@ -100,7 +109,6 @@ update_home() (
   fi
   if ! $pinned; then release_recipe "$manifest" "$manifest.recipe"; fi
   release_to_env "$manifest" "$manifest.env" "$pinned"
-  old_version=$(sed -n 's/^OPENSTEER_HOME_VERSION=//p' "$from/images.env")
   new_version=$(sed -n 's/^OPENSTEER_HOME_VERSION=//p' "$manifest.env")
   # A release is its version, its image digests and its recipe together.
   change=$(release_change "$(release_named "$from")" "$manifest.env")
@@ -113,6 +121,8 @@ update_home() (
         fi
         echo "Already on this release ($old_version)."
         settled "$old_version"
+        # Only this installed release, once fully checked, can skip the same answer for an hour.
+        if [[ -s "$manifest.etag" ]]; then mv -f -- "$manifest.etag" "$from/feed.etag" || :; fi
         return 0
       fi
       echo "Same images, another recipe: updating the recipe of $new_version."
@@ -174,6 +184,19 @@ update_home() (
   if [[ $pod == running ]] && same_migrations "$to"; then
     snapshot_for_update "$to" || fail 'The database could not be dumped before the update. Nothing was changed.'
     offline=0
+  elif [[ $pod == running && -f $home_dir/personal-linux ]]; then
+    # Warm the disk cache while the Home can still answer. Only the fresh,
+    # durable copy taken after the last writer stops is used for recovery.
+    postgres_tool pg_dump --file=/dev/null --lock-wait-timeout=2s || :
+  fi
+  # A release can be held while its images are being pulled or its database copy is made.
+  # Ask again before stopping anything, including for a rebuild of the same version.
+  if $pinned; then
+    ask_account release-feed "$manifest.check" &&
+      jq -e --slurpfile release "$manifest" --slurpfile recipe "$manifest.recipe" '
+        (.release | {version, images}) == $release[0] and .recipe == $recipe[0]
+      ' "$manifest.check" >/dev/null ||
+      fail 'The Opensteer account did not confirm this release. Nothing was stopped.'
   fi
   prepared=true
   # A Home a person stopped is switched and left stopped; one whose start failed is started through
@@ -192,6 +215,12 @@ update_home() (
       if ((status == 4)); then
         record_update_result updated "$old_version" "$new_version"
         fail 'What follows the switch could not be finished; the next start finishes it, and no update runs until then.'
+      fi
+      # A stopped Home stays down. After a failed start, systemd starts it asynchronously.
+      # Keep both copies until an update of a running Home confirms a healthy start.
+      if [[ $pod == running && $unit == active ]]; then
+        rm -f -- "$to/database.dump" "$from/database.dump" ||
+          echo 'A database copy from a successful update could not be removed.' >&2
       fi
       refresh_units || echo "The new release's units could not be written yet: the next start writes them." >&2
       record_update_result updated "$old_version" "$new_version"

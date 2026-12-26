@@ -102,4 +102,5 @@ export * from "./use-task-history.js";
 export * from "./use-thread-history.js";
 export * from "./use-model-name.js";
 export * from "./use-browser-sign-in-copy.js";
+export * from "./use-browser-update-confirmation.js";
 export { ScreenVisibility } from "./screen-visible.js";

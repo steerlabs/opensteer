@@ -1,5 +1,6 @@
 import { billingErrorDetails, billingEvent } from "../cloud-computers/billing-error.js";
 import { appsDomainTrialWarningMessage } from "@opensteer/control-plane-protocol/app-host-domain";
+import { followHomeReleases } from "../cloud-computers/home-release-follower.js";
 import { logAccountEvent } from "./events.js";
 import { sendHeartbeat } from "@opensteer/shared/heartbeat";
 import { AgentDirectoryStore } from "../agent-directory/store.js";
@@ -11,6 +12,7 @@ import type {
   WorkspaceProvider,
 } from "../cloud-computers/workspace-provider.js";
 import { CloudComputerIdSchema } from "@opensteer/control-plane-protocol";
+import { CompanyStore } from "../companies/company-store.js";
 import { CloudComputerStripe } from "../cloud-computers/stripe.js";
 import { appleClientSecret } from "../auth/apple-sign-in.js";
 import {
@@ -96,8 +98,19 @@ export async function startControlPlane(
           )
         : undefined;
     const appleSignIn = config.appleSignIn;
+    const secrets = new CloudComputerSecretCipher(config.adoptionOperationKey);
     const auth = createControlPlaneAuth(database, {
       ...config,
+      companySignIn: {
+        secrets,
+        onAllowanceUsed: (used) =>
+          logAccountEvent(
+            logger ?? console,
+            "account.company.allowance_used",
+            used,
+            "A company's provider opened the Account the operator allowed",
+          ),
+      },
       ...(appleSignIn
         ? {
             apple: {
@@ -128,9 +141,7 @@ export async function startControlPlane(
           : {}),
       },
     );
-    const cloudCipher = cloud
-      ? new CloudComputerSecretCipher(config.adoptionOperationKey)
-      : undefined;
+    const cloudCipher = cloud ? secrets : undefined;
     const stripe = cloud
       ? new CloudComputerStripe({ key: cloud.stripeKey, returnUrl: config.publicOrigin })
       : undefined;
@@ -256,6 +267,7 @@ export async function startControlPlane(
         auth,
         authenticator: new ControlPlaneAuthenticator(auth, database, config.publicOrigin),
         connectLifecycle,
+        companies: new CompanyStore(database, { publicOrigin: config.publicOrigin, secrets }),
         ...(hostedOAuthBroker ? { hostedOAuthBroker } : {}),
         agentDirectory: new AgentDirectoryStore(database),
         mainComputer: {
@@ -432,6 +444,31 @@ export async function startControlPlane(
     backupTimer?.unref();
     runBackupErasure();
 
+    // The Home's updates come from the public list; see home-release-follower.ts.
+    let releasePass: Promise<void> | undefined;
+    const runReleasePass = () => {
+      if (!cloud?.restoreRead || releasePass) return;
+      const { release: configured, restoreRead } = cloud;
+      releasePass = followHomeReleases({ database, configured, restoreRead })
+        .then((news) => {
+          if (!news) return;
+          const { state, version, why } = news;
+          logAccountEvent(
+            server.log,
+            `account.home_release.${state}`,
+            { version, ...(why ? { message: why } : {}) },
+            why ?? `Every Cloud Computer is given ${version} now`,
+          );
+        })
+        .catch((error) => server.log.error({ err: error }, "The public releases could not be read"))
+        .finally(() => {
+          releasePass = undefined;
+        });
+    };
+    const releaseTimer = cloud?.restoreRead ? setInterval(runReleasePass, 30_000) : undefined;
+    releaseTimer?.unref();
+    runReleasePass();
+
     // Cancels moves nobody completed in time and settles the Connect revoke a move left owed.
     let transferPass: Promise<void> | undefined;
     const runTransferSweep = () => {
@@ -502,6 +539,7 @@ export async function startControlPlane(
           await cloudComputers?.browsers.shutdown();
           clearInterval(backupTimer);
           clearInterval(transferTimer);
+          clearInterval(releaseTimer);
           await billingPass;
           await backupPass;
           await transferPass;
@@ -509,6 +547,8 @@ export async function startControlPlane(
           await notificationDelivery?.close();
           apns?.close();
           await server.close();
+          // Last, since it may wait for an answer from the Internet. It ends with a write.
+          await releasePass;
           await database.destroy();
         })();
         return closePromise;

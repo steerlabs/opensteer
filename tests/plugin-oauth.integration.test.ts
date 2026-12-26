@@ -13,7 +13,7 @@ import { z } from "zod";
 import { sql } from "kysely";
 import { access_request } from "../packages/agent-tools/src/tools/access.js";
 import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "../packages/access/src/index.js";
-import { type RequestId } from "../packages/core/src/index.js";
+import { HostInstanceIdSchema, type RequestId } from "../packages/core/src/index.js";
 import {
   createDatabase,
   OpensteerStore,
@@ -97,6 +97,8 @@ let drivePickerRefreshes = 0;
 let providerRevocations = 0;
 let googleRevocations = 0;
 let expiresIn = 3600;
+/** How long the token of a refresh is good. */
+let renewedFor = 3600;
 let relayAvailable = true;
 let rejectClient = false;
 let metadataUnavailable = false;
@@ -499,7 +501,7 @@ beforeAll(async () => {
           refresh_token: "refresh-test-token",
           token_type: "Bearer",
           scope: "read",
-          expires_in: body.get("grant_type") === "refresh_token" ? 3600 : expiresIn,
+          expires_in: body.get("grant_type") === "refresh_token" ? renewedFor : expiresIn,
         });
       }
       if (url.pathname === "/revoke") {
@@ -722,6 +724,7 @@ beforeEach(async () => {
   revokeFails = false;
   rejectClient = false;
   expiresIn = 3600;
+  renewedFor = 3600;
   await link();
   await control.deleteFrom("hostedOAuthBrokerAttempts").execute();
   await control.deleteFrom("hostedOAuthBrokerRefreshes").execute();
@@ -1140,6 +1143,55 @@ test("a refresh the provider refuses asks the person to sign in again", async ()
   refreshAnswer = undefined;
   expect(await use()).toMatchObject(signIn);
   expect(providerRefreshes).toBe(asked);
+});
+
+test("a service linked before a move renews on the computer that has the Opensteer now, and only there", async () => {
+  const { deploymentId } = personal;
+  const before = await control
+    .selectFrom("deployments")
+    .select(["id", "activeHostInstanceId", "canonicalOrigin", "hostKeyFingerprint"])
+    .where("id", "=", deploymentId)
+    .executeTakeFirstOrThrow();
+  const proof = oauth.options.broker!;
+  /** The Account names this computer; the Home that runs on it says who it is itself. */
+  const isAt = (home: typeof before) =>
+    control
+      .updateTable("deployments")
+      .set({
+        activeHostInstanceId: home.activeHostInstanceId,
+        canonicalOrigin: home.canonicalOrigin,
+      })
+      .where("id", "=", deploymentId)
+      .execute();
+  const runsAt = (home: typeof before) => {
+    proof.deploymentAuthorityDigest = hostedOAuthDeploymentAuthorityDigest(home);
+  };
+  const another = (name: string) => ({
+    ...before,
+    activeHostInstanceId: HostInstanceIdSchema.parse(`hst_${randomUUID()}`),
+    canonicalOrigin: `https://${name}.example.test`,
+  });
+  onTestFinished(async () => {
+    await isAt(before);
+    runsAt(before);
+  });
+  // Every token has run out when it arrives, so each use renews.
+  renewedFor = 0;
+  const use = await linkExpired();
+  expect(await use()).toMatchObject({ ok: true });
+
+  const [cloud, third] = [another("cloud"), another("third")];
+  // There, back, and on to a third one: every sign-in is still the one from the first computer.
+  for (const home of [cloud, before, third]) {
+    await isAt(home);
+    const asked = providerRefreshes;
+    // The computer that was left asks once more, before anything of it has ended.
+    expect(await use()).toMatchObject({ ok: false });
+    expect(providerRefreshes).toBe(asked);
+    runsAt(home);
+    expect(await use()).toMatchObject({ ok: true });
+    expect(providerRefreshes).toBe(asked + 1);
+  }
 });
 
 test("a saved request gives way only once it is past its time, and is removed only as itself", async () => {

@@ -22,6 +22,7 @@ import {
 } from "@opensteer/core";
 import { appIdFromHostname, isAppHostSuffix } from "@opensteer/shared/appFrame";
 import { noFollowFlag } from "@opensteer/shared/privateFiles";
+import { personalCredentialKeySecret, readProcessSecrets } from "@opensteer/shared/processSecrets";
 import { digestSecret } from "@opensteer/shared/secretDigest";
 import {
   closeSync,
@@ -335,6 +336,8 @@ export interface HostConfig {
   readonly browserRuntime: { readonly attachKeyId: string };
   readonly databaseUrl: string;
   readonly credentialKeyPath: string | undefined;
+  /** The key itself, when the desktop handed it over instead of naming a file. */
+  readonly credentialKey?: string | undefined;
   /** The directory with `pg_dump` and `pg_restore` for exporting and adopting this Home. */
   readonly postgresBinDirectory?: string;
   /**
@@ -568,8 +571,15 @@ const secretsReadFromFilesOnly = new Set<string>([
   "OPENSTEER_MANAGED_HOME_OIDC_CLIENT_SECRET",
 ]);
 
+/**
+ * The Host's configuration: its environment, and the secrets a desktop hands over on the
+ * descriptor `OPENSTEER_SECRETS_FD` names (see `@opensteer/shared/processSecrets`), read once.
+ */
 export function parseHostConfig(environment: NodeJS.ProcessEnv): HostConfig {
-  const values = { ...environment };
+  // The credential key counts only when it was handed over, never from the environment.
+  const { [personalCredentialKeySecret]: credentialKey, ...secrets } =
+    readProcessSecrets(environment);
+  const values: NodeJS.ProcessEnv = { ...environment, ...secrets };
   for (const name of [
     "OPENSTEER_AUTH_SECRET",
     "OPENSTEER_DATABASE_URL",
@@ -588,7 +598,7 @@ export function parseHostConfig(environment: NodeJS.ProcessEnv): HostConfig {
     )
       throw new Error(`${name} must be delivered as ${name}_FILE in production`);
     if (!file) continue;
-    if (environment[name] !== undefined)
+    if (values[name] !== undefined)
       throw new Error(`Configure exactly one of ${name} or ${name}_FILE`);
     const descriptor = openSync(
       file,
@@ -728,6 +738,7 @@ export function parseHostConfig(environment: NodeJS.ProcessEnv): HostConfig {
     passkeys: parsed.OPENSTEER_PASSKEYS,
     databaseUrl: parsed.OPENSTEER_DATABASE_URL,
     credentialKeyPath: parsed.OPENSTEER_CREDENTIAL_KEY_PATH,
+    ...(credentialKey ? { credentialKey } : {}),
     ...(managedHome
       ? { mainComputer: "cloud-computer" as const }
       : parsed.OPENSTEER_MAIN_COMPUTER

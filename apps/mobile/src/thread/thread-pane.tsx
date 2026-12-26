@@ -253,7 +253,6 @@ function selectThreadStructure(view: ThreadTranscriptSnapshot) {
     requests: view.requests,
     synchronized: view.synchronized,
     hasMore: view.hasMore,
-    moreTools: view.moreTools,
     moreNodes: view.moreNodes,
     moreRequests: view.moreRequests,
     // No transcript has been installed, saved or live: an empty list says nothing of the task yet.
@@ -274,7 +273,6 @@ function sameThreadStructure(
     left.requests === right.requests &&
     left.synchronized === right.synchronized &&
     left.hasMore === right.hasMore &&
-    left.moreTools === right.moreTools &&
     left.moreNodes === right.moreNodes &&
     left.moreRequests === right.moreRequests &&
     left.opening === right.opening &&
@@ -1616,13 +1614,13 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     ],
   );
   const passwordsOffer = useMemo(() => passwordsSetupOffer(groups), [groups]);
-  const loadMoreActivity = useCallback(
-    function loadMoreActivity(kind: "tools" | "nodes") {
-      void hostClient.loadMoreOverlays(threadId, kind).catch(() =>
+  const loadMoreSubagents = useCallback(
+    function loadMoreSubagents() {
+      void hostClient.loadMoreOverlays(threadId, "nodes").catch(() =>
         setFailure({
           key: Date.now(),
           resource: "more activity",
-          retry: () => loadMoreActivity(kind),
+          retry: loadMoreSubagents,
         }),
       );
     },
@@ -1653,33 +1651,21 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
           />
         ) : null}
         {queueFooter}
-        {threadDetail.moreTools ? (
-          <AnswerPill
-            tone="secondary"
-            label="Show more tools"
-            onPress={() => loadMoreActivity("tools")}
-          />
-        ) : null}
         {threadDetail.moreNodes ? (
-          <AnswerPill
-            tone="secondary"
-            label="Show more subagents"
-            onPress={() => loadMoreActivity("nodes")}
-          />
+          <AnswerPill tone="secondary" label="Show more subagents" onPress={loadMoreSubagents} />
         ) : null}
       </>
     ),
     [
       deploymentId,
       hostClient,
-      loadMoreActivity,
+      loadMoreSubagents,
       loadWaitingMessages,
       onCall,
       passwordsOffer,
       queueFooter,
       threadDetail.inputQueueError,
       threadDetail.moreNodes,
-      threadDetail.moreTools,
       viewerUserId,
       voiceThread,
     ],

@@ -1145,13 +1145,29 @@ export class RunnerRuntime {
     );
   }
 
+  /** A sleeping computer keeps these in memory. A replacement Runner cannot. */
+  canRestart(): boolean {
+    return (
+      this.idleForUpdate() &&
+      !this.hasActiveAuthenticationAttempts() &&
+      this.#settledRuns.size === 0 &&
+      this.#unverifiedRunEnds.size === 0 &&
+      this.#unverifiedTriggerEnds.size === 0 &&
+      ![...this.#endedAttempts.values()].some(
+        (end) => typeof end !== "string" && end.type !== "runner.watch-status",
+      ) &&
+      this.activeWatchActivationIds().length === 0 &&
+      this.#background.canRestart()
+    );
+  }
+
   activeRunIds(): readonly RunId[] {
     return [...this.#runs.keys()];
   }
 
   /**
    * Nobody has asked anything of it for five minutes: it woke for an automation's look, or for a
-   * person who opened a task and left. A computer that has just started may have a person waiting.
+   * person who started writing and left. A computer that just started may have a person waiting.
    */
   onlyLooked(): boolean {
     return this.runsQuietMs() >= 5 * 60_000 && (this.#askedAt !== undefined || this.#ranScripts);
@@ -5755,6 +5771,8 @@ export class RunnerRuntime {
       };
       void this.#pumpJournal(active);
 
+      if (credentialProxy)
+        credentialProxy.observeMcpCall = active.session.observeMcpCall?.bind(active.session);
       const consume = this.#consumeHarnessEvents(active, active.session)
         .then((value) => {
           // A stream that ends while the Runner is already failing the Run

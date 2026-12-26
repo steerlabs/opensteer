@@ -1099,6 +1099,8 @@ export function AppShell({
           name={thisDevice.opensteerName}
           onConnectAgain={thisDevice.openSetup}
           unconfirmed={viewedLocalExecutionStatus?.membership?.leaveUnconfirmed === true}
+          passwordsKept={viewedLocalExecutionStatus?.membership?.passwordsKept === true}
+          detail={viewedLocalExecutionStatus?.runner.detail}
         />
       </ShellContext>
     );

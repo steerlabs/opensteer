@@ -3,7 +3,6 @@ import { isLoopbackHostname } from "@opensteer/browser-source-wire/frozen";
 import {
   verifyBrowserSourceChallenge,
   verifyBrowserSourceRouteChanged,
-  type BrowserSourceInvitation,
 } from "@opensteer/browser-source-wire/frozen";
 import {
   BrowserExtensionInstallTypeSchema,
@@ -58,6 +57,7 @@ interface Link {
   bulkCopySites?: Set<string> | undefined;
   generation: number;
   ready: boolean;
+  moveUnconfirmed?: boolean;
   reconnectTimer: ReturnType<typeof setTimeout> | null;
   socket: WebSocket | null;
   state: ConnectionState;
@@ -110,6 +110,8 @@ const attentionStates = new Set<ConnectionState>([
   "update-required",
   "host-outdated",
   "different-opensteer",
+  "move-unconfirmed",
+  "pairing-incomplete",
 ]);
 
 let alertQueue: Promise<void> = Promise.resolve();
@@ -342,10 +344,15 @@ function needsReplacement(connection: Connection): boolean {
 
 // The popup, badge and notifications all distinguish automatic recovery from a real disconnect.
 function displayState(connection: Connection): ConnectionState {
+  const current = links.get(connection.sourceId);
+  if (current?.moveUnconfirmed && connection.held?.state !== "ended") return "move-unconfirmed";
+  if (connection.pending && !current?.ready) {
+    return nativeState === "connecting" ? "connecting" : "pairing-incomplete";
+  }
   if (needsReplacement(connection)) {
     return nativeState === "connecting" ? "connecting" : "waiting-for-desktop";
   }
-  const live = links.get(connection.sourceId)?.state ?? "connecting";
+  const live = current?.state ?? "connecting";
   if (needsEndCheck(connection)) return live === "ended" ? "connecting" : live;
   return persistedState(connection) ?? live;
 }
@@ -648,6 +655,7 @@ async function receive(
     }
     if (current.generation !== generation) return;
     current.ready = true;
+    current.moveUnconfirmed = false;
     current.state = "connected";
     current.backoffAttempt = 0;
     void reconcileAlerts({ clearSourceId: connection.sourceId });
@@ -1068,20 +1076,6 @@ async function waitForState(
   }
 }
 
-/** The connection a new pairing replaces: one Deployment keeps one signing key. */
-function existingFor(
-  connections: readonly Connection[],
-  invitation: BrowserSourceInvitation,
-): Connection | null {
-  return (
-    connections.find(
-      (item) =>
-        item.deploymentId === invitation.authority.document.deploymentId &&
-        item.publicKey === invitation.authority.publicKey.spki,
-    ) ?? null
-  );
-}
-
 /**
  * Asks the Opensteer desktop app on this computer for a fresh invitation over
  * Chrome Native Messaging and completes the challenge/registration flow.
@@ -1102,24 +1096,70 @@ async function connectViaNativeHost(options?: { readonly force?: boolean }): Pro
     endPairing = resolve;
   });
   try {
+    const connections = await loadConnections();
     if (!options?.force) {
       // The person's Disconnect, and an end the Home made, hold until the person chooses Connect.
       if (!(await mayConnectByItself())) return;
-      const connections = await loadConnections();
       if (!connections.some(needsReplacement) && hasWorkingConnection(connections)) {
         nativeState = "idle";
         return;
       }
     }
     nativeState = "connecting";
-    const reply = await requestNativeInvitation();
+    const canTarget = (item: Connection) =>
+      item.held?.state !== "ended" || (options?.force && item.pending);
+    const profiles = connections
+      .filter(
+        (item) =>
+          canTarget(item) &&
+          !connections.some((other) => other !== item && other.deploymentId === item.deploymentId),
+      )
+      .map(({ deploymentId, sourceId, pending }) => ({
+        deploymentId,
+        sourceId,
+        ...(pending ? { pending } : {}),
+      }));
+    const reply = await requestNativeInvitation(profiles);
     if (!reply.ok) {
       nativeState = "needs-desktop";
       return;
     }
     const invitation = readInvitation(reply.invitation);
     const saved = await loadConnections();
-    const existing = existingFor(saved, invitation);
+    // A move gives the Home a new signing key. Only the signed-in desktop can
+    // confirm that this Home still holds the exact profile we want to replace.
+    const sameHome = saved.filter(
+      (item) => item.deploymentId === invitation.authority.document.deploymentId,
+    );
+    const pinned = sameHome.find((item) => item.publicKey === invitation.authority.publicKey.spki);
+    // An ended profile is gone from the Home. On an explicit reconnect, keep
+    // its local site choices even if the Home moved. Only a pinned key gets the old token.
+    const ended =
+      options?.force && sameHome.length === 1 && sameHome[0]?.held?.state === "ended"
+        ? sameHome[0]
+        : undefined;
+    const existing = reply.replaces
+      ? sameHome.find((item) => item.sourceId === reply.replaces && canTarget(item))
+      : (pinned ?? ended);
+    if (!existing && (reply.replaces || sameHome.length)) {
+      // Older desktops can issue a fresh invitation but cannot confirm a move.
+      // Keep the old pin and its site choices while the desktop updates.
+      if (!reply.replaces && sameHome.length === 1) {
+        const current = links.get(sameHome[0]!.sourceId);
+        if (current && !current.ready) {
+          current.moveUnconfirmed = true;
+          void reconcileAlerts();
+        }
+      }
+      nativeState = "needs-desktop";
+      return;
+    }
+    // A missing answer is not permission to create a new profile or to retry
+    // in the background. Try again must resolve the previous pairing first.
+    if (existing?.pending && !(options?.force && reply.replaces && reply.pending)) {
+      nativeState = "needs-desktop";
+      return;
+    }
     // An upgrade may replace only its own profile on the same, pinned Opensteer.
     if (
       !options?.force &&
@@ -1135,12 +1175,29 @@ async function connectViaNativeHost(options?: { readonly force?: boolean }): Pro
       nativeState = "idle";
       return;
     }
+    if (existing && reply.replaces && reply.pending) {
+      // Persist the lookup before spending the link. addConnection clears it
+      // atomically with saving the new credential, even across worker restarts.
+      const savedPending = await updateConnection(
+        existing.sourceId,
+        (item) => ({
+          connection: { ...item, pending: reply.pending },
+          result: true,
+        }),
+        existing.token,
+      );
+      if (!savedPending) {
+        nativeState = "idle";
+        return;
+      }
+    }
     const paired = await requestPairing({
       code: invitation.code,
       deploymentName: invitation.deploymentName,
       destination,
       name,
-      replaces: existing ? { sourceId: existing.sourceId, token: existing.token } : null,
+      replaces:
+        pinned && !reply.replaces ? { sourceId: pinned.sourceId, token: pinned.token } : null,
     });
     if (existing) {
       const old = links.get(existing.sourceId);

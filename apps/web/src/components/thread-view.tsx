@@ -319,7 +319,6 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
             requests={transcript.requests}
             canLoadEarlier={transcript.hasMore}
             moreRequests={transcript.moreRequests}
-            moreTools={transcript.moreTools ?? false}
             moreNodes={transcript.moreNodes ?? false}
             inputQueueError={transcript.inputQueueError}
             entries={transcript.entries}
@@ -367,7 +366,6 @@ interface ThreadViewProps {
   requests: readonly Request[];
   canLoadEarlier: boolean;
   moreRequests?: boolean;
-  moreTools?: boolean;
   moreNodes?: boolean;
   inputQueueError?: unknown;
   entries: readonly TranscriptEntry[];
@@ -407,7 +405,6 @@ const renderTaskRows = (entries: readonly AssignmentEntry[]) => <TaskRows entrie
 const ThreadView = memo(function ThreadView({
   canLoadEarlier,
   moreRequests = false,
-  moreTools = false,
   moreNodes = false,
   inputQueueError,
   deploymentId,
@@ -1983,20 +1980,6 @@ const ThreadView = memo(function ThreadView({
                   />
                 ) : null}
                 {voiceThread ? moreSubagents : null}
-                {moreTools ? (
-                  <button
-                    className="btn"
-                    type="button"
-                    disabled={!canRespond}
-                    onClick={() =>
-                      void hostClient
-                        .loadMoreOverlays(thread.id, "tools")
-                        .catch(reportFailure("load more tools"))
-                    }
-                  >
-                    Show more tools
-                  </button>
-                ) : null}
                 {moreRequests ? (
                   <button
                     className="btn"

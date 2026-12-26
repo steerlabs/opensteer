@@ -247,6 +247,7 @@ type PostAuthenticationHostMessage = Exclude<
 interface RunnerModuleHandler {
   readonly maxPayloadBytes: number;
   busy?(): boolean;
+  endForUpdate?(): Promise<void>;
   /** Kept for 0.1.808: what this connection's Home advertised in its challenge. */
   hostChallenge?(challenge: { readonly mcpClosedConfirmed: boolean }): void;
   attach(stream: RunnerModuleStream): Promise<void> | void;
@@ -593,6 +594,16 @@ export class ReconnectingHostConnection {
     });
   }
 
+  canPlanStop(): boolean {
+    const active = this.#activeSink;
+    return (
+      !!active?.acceptsPlannedStop &&
+      active.socket === this.#socket &&
+      active.socket.readyState === WebSocket.OPEN &&
+      !active.stoppingSent
+    );
+  }
+
   idleForUpdate(): boolean {
     const serving = this.#work;
     const localIdle = () =>
@@ -785,11 +796,11 @@ export class ReconnectingHostConnection {
    * counts a loss only once the Runner disconnects. Never rejects, and gives up
    * after `stoppingRecordTimeoutMs`.
    *
-   * A Cloud Computer going to sleep holds its Runner and only then stops it, so a stop under the
-   * hold says that first. An update or the person's shutdown holds nothing: it reads as offline.
+   * A Cloud Computer going to sleep holds its Runner and only then stops it. A Runner
+   * exchanging versions also holds admission, but the computer itself stays awake.
    */
-  async notifyStopping(): Promise<void> {
-    if (this.#sleepsWhenIdle && this.#updateHeld()) void this.notifySleeping();
+  async notifyStopping(updating = false): Promise<void> {
+    if (!updating && this.#sleepsWhenIdle && this.#updateHeld()) void this.notifySleeping();
     const active = this.#activeSink;
     if (!active?.acceptsPlannedStop || active.socket !== this.#socket) return;
     if (active.socket.readyState !== WebSocket.OPEN || active.stoppingSent) return;
@@ -811,6 +822,8 @@ export class ReconnectingHostConnection {
     } finally {
       this.#stoppingWaiters.delete(requestId);
     }
+    if (updating)
+      await Promise.allSettled(this.#updateModules.map((module) => module.endForUpdate?.()));
   }
 
   /** What the Runner keeps back of its Runs is told before it leaves the Home on purpose. */
@@ -1860,6 +1873,7 @@ export class ReconnectingHostConnection {
       handleFrame: (frame, isBinary) => handler.handleFrame(frame, isBinary),
       maxPayloadBytes: handler.maxPayloadBytes,
       busy: () => handler.busy,
+      endForUpdate: () => handler.endForUpdate(),
     };
   }
 
@@ -2095,7 +2109,8 @@ export class ReconnectingHostConnection {
           default:
             if (stoppedReplies && !stoppedWorkAllowed[message.type])
               await stoppedReplies.handle(message);
-            else if (this.#updateHeld()) await updateReplies.handle(message);
+            else if (this.#updateHeld() && !finishingWork(message))
+              await updateReplies.handle(message);
             else await work.handle(message);
         }
       },
@@ -2168,6 +2183,28 @@ type RunnerWorkMessage = Exclude<
       | "host.stopping.recorded";
   }
 >;
+
+// A planned restart can have live Runs. Keep their receipts, lease decisions
+// and Stop commands flowing while admission is closed to new work.
+function finishingWork(message: RunnerWorkMessage): boolean {
+  switch (message.type) {
+    case "host.command":
+      return (
+        message.command.type === "run.interrupt" ||
+        message.command.type === "trigger.interrupt" ||
+        message.command.type === "node.stop"
+      );
+    case "host.executions.acked":
+    case "host.executions.attached":
+    case "host.executions.renewed":
+    case "host.runs.revoked":
+    case "host.thread.stop.recheck":
+    case "host.background-report.ack":
+      return true;
+    default:
+      return false;
+  }
+}
 
 export const stoppedWorkAllowed = {
   "host.app.cancel": false,
@@ -2300,6 +2337,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
   >();
   readonly #homeFiles: HomeFilesHandler | undefined;
   readonly #outputImageTransfers: HomeFilesTransferClient;
+  #pendingAppSync = 0;
   readonly #appRequests = new Map<string, { appId: string; controller: AbortController }>();
   readonly #options: AgentsWorkSessionOptions;
   readonly #lifetime = new AbortController();
@@ -2565,17 +2603,22 @@ export class AgentsWorkSession implements RunnerWorkSession {
       case "host.home-files.copy":
       case "host.home-files.cancel":
         if (!this.#options.signFileTransfer) return;
-        if (message.type !== "host.home-files.interface") this.#options.agents?.runtime.asked();
+        // An automatic interface update includes collecting the built files. Pending
+        // requests still prevent sleep, but the update and cleanup need no idle grace.
+        if (
+          message.type !== "host.home-files.interface" &&
+          message.type !== "host.home-files.cancel" &&
+          !("root" in message && message.root === "interface-update")
+        )
+          this.#options.agents?.runtime.asked();
         void this.#answerHomeFileRequest(message).catch(() =>
           this.#options.fail("Home file response failed"),
         );
         return;
       case "host.output-image.upload": {
         const waiter = this.#outputImagePublishes.get(message.requestId);
-        if (waiter) {
-          this.#outputImagePublishes.delete(message.requestId);
-          waiter.resolve(message);
-        }
+        // The upload remains in flight until the transfer itself finishes.
+        waiter?.resolve(message);
         return;
       }
       case "host.app.start":
@@ -2585,7 +2628,12 @@ export class AgentsWorkSession implements RunnerWorkSession {
         void this.#answerAppRequest(message).catch(() => this.#options.fail("App response failed"));
         return;
       case "host.apps.sync":
-        void this.#answerAppsSync(message).catch(() => this.#options.fail("App response failed"));
+        this.#pendingAppSync++;
+        void this.#answerAppsSync(message)
+          .finally(() => {
+            this.#pendingAppSync--;
+          })
+          .catch(() => this.#options.fail("App response failed"));
         return;
     }
   }
@@ -2628,6 +2676,11 @@ export class AgentsWorkSession implements RunnerWorkSession {
       this.#fileRequests.size === 0 &&
       this.#homeFileRequests.size === 0 &&
       this.#appRequests.size === 0 &&
+      this.#pendingAppSync === 0 &&
+      this.#outputImagePublishes.size === 0 &&
+      this.#catalogResponses.size === 0 &&
+      this.#modelServerResponses.size === 0 &&
+      this.#mcpServerResponses.size === 0 &&
       this.#authenticationResponses.size === 0 &&
       this.#voiceResponses.size === 0
     );

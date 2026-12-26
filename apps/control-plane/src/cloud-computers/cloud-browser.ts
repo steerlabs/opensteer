@@ -1,3 +1,4 @@
+import { desktopHomeUiDeploymentId, desktopHostRouteOrigin } from "@opensteer/protocol/desktop";
 import { activeGrant } from "./cloud-browser-grant.js";
 import {
   BrowserExitAction,
@@ -64,6 +65,7 @@ const browser = z.string();
 const device = z.string();
 const allocation = z.string();
 const who = z.string();
+const parent = z.string().min(1).max(270).optional();
 // An operation can be planned before its transaction assigns the order.
 const order = z
   .string()
@@ -76,13 +78,16 @@ export const controllerBodies = {
       browser,
       allocation,
       who: who.optional(),
+      parent,
       agentWho: z.string().optional(),
       login,
       order,
     })
-    .refine((body) => (body.who !== undefined) !== (body.agentWho !== undefined)),
+    .refine((body) => (body.who !== undefined) !== (body.agentWho !== undefined))
+    .refine((body) => body.agentWho === undefined || body.parent === undefined),
   "/open": z.strictObject({
     browser,
+    parent,
     who,
     login,
     order,
@@ -124,6 +129,7 @@ export type BrowserControllerPort = (
   signal?: AbortSignal,
 ) => Promise<unknown>;
 const person = z.strictObject({
+  parent,
   deviceSessionId: z.string().min(1).max(255),
   grantId: z.string().min(1).max(255).nullable(),
   /** When the app signed in at its Home, which says so for one without a grant. */
@@ -137,7 +143,8 @@ export const browserOpenInput = z.union([
 type Person = z.infer<typeof browserOpenInput>;
 const response = z.object({
   url: z.string().optional(),
-  waiting: z.string().optional(),
+  // Null in every exit record that waits for nothing.
+  waiting: z.string().nullish(),
   reason: z.string().optional(),
   asleep: z.literal(true).optional(),
   stopped: z.literal(true).optional(),
@@ -262,6 +269,7 @@ export const allocationKey = (allocation: string) =>
   createHash("sha256").update(JSON.stringify(allocation)).digest("hex").slice(0, 32);
 
 interface Options {
+  portalOrigin?: string | undefined;
   deviceExit?: boolean;
   now: () => Date;
   who: (id: string) => string;
@@ -703,9 +711,22 @@ export class CloudBrowsers {
     const watch = input && "watch" in input ? input : undefined;
     const who = input ? this.options.who(input.deviceSessionId) : "agent";
     const current = await this.#current(this.db, deploymentId, browserId)
+      .select("c.hostname")
       .selectAll("b")
       .executeTakeFirst();
     if (!current) return closed;
+    // The authenticated Home selects a page. Account decides whether it is one of
+    // this computer's pages. A native top-level view and an agent select none.
+    const parent = input?.parent;
+    if (
+      parent !== undefined &&
+      parent !== "https://" + current.hostname &&
+      parent !== this.options.portalOrigin &&
+      parent !== desktopHostRouteOrigin &&
+      desktopHomeUiDeploymentId(parent) !== deploymentId
+    )
+      throw new ControlPlaneError("bad_request", "Invalid browser parent");
+    const frame = parent === undefined ? {} : { parent };
     if (watch && current.state === "first") return { asleep: true };
     const { browser, computerId, allocation } = current;
     const grantId = input?.grantId ?? null;
@@ -724,6 +745,7 @@ export class CloudBrowsers {
 
     const authorized = (tx: Tx) =>
       this.#current(tx, deploymentId, browser)
+        .where("c.hostname", "=", current.hostname)
         .innerJoin("cloudBrowserSignIns as s", "s.browser", "b.browser")
         .where("s.who", "=", who)
         .where("s.revokedAt", "is", null)
@@ -804,7 +826,7 @@ export class CloudBrowsers {
           const request: ControllerRequest = refreshVersion
             ? { path: "/exit/read", body: { browser } }
             : watch
-              ? { path: "/open", body: { browser, who, watch: true, tab: watch.tab } }
+              ? { path: "/open", body: { browser, who, ...frame, watch: true, tab: watch.tab } }
               : needsExit
                 ? {
                     path: "/exit",
@@ -821,12 +843,12 @@ export class CloudBrowsers {
                       body: {
                         browser,
                         allocation,
-                        ...(input ? { who } : { agentWho: who }),
+                        ...(input ? { who, ...frame } : { agentWho: who }),
                         ...credentials,
                       },
                     }
                   : input
-                    ? { path: "/open", body: { browser, who, ...credentials } }
+                    ? { path: "/open", body: { browser, who, ...frame, ...credentials } }
                     : { path: "/agent", body: { browser, ...credentials } };
           let still: Awaited<ReturnType<typeof proxyFor>>;
           return {
@@ -861,11 +883,8 @@ export class CloudBrowsers {
                 return noExit;
               const answer = decode(reply);
               if (answer.stopped) return wait;
-              if (answer.waiting) {
-                if (answer.reason === "full" || answer.reason === "kept") return full;
-                return answer.waiting.startsWith("no exit:") ? noExit : wait;
-              }
               if (answer.closed || answer.terminal) return closed;
+              // Its version counts also while the exit it names waits for something.
               if (request.path === "/exit/read") {
                 if (answer.version !== undefined)
                   await tx
@@ -874,6 +893,10 @@ export class CloudBrowsers {
                     .set({ fleetAcknowledgedVersion: answer.version })
                     .execute();
                 return wait;
+              }
+              if (answer.waiting) {
+                if (answer.reason === "full" || answer.reason === "kept") return full;
+                return answer.waiting.startsWith("no exit:") ? noExit : wait;
               }
               if (request.path === "/exit") {
                 if (answer.exitVersionChanged) {

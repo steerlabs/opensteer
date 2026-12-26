@@ -4,6 +4,7 @@ import {
   type HostedBrowserEvent,
   type HostedBrowserShortcut,
 } from "@opensteer/protocol/hosted-browser";
+import { classifyClientFailure, hostUnanswered } from "../connections/operation-error.js";
 import { HostClientRequestError } from "./client.js";
 import { hostedIdentity, type HostedBrowserHome, type HostedOpen } from "./hosted-browser-home.js";
 
@@ -19,6 +20,7 @@ export type HostedPhase =
   | "capacity"
   | "offline"
   | "updateRequired"
+  | "viewerStopped"
   | "startFailed"
   | "signedOut"
   | "closed"
@@ -27,6 +29,7 @@ export type HostedPhase =
 export function hostedRetryMessage(phase: HostedPhase) {
   if (phase === "updateRequired") return "Check for updates and try again.";
   if (phase === "offline") return "Can’t reach your browser.";
+  if (phase === "viewerStopped") return "The browser view keeps stopping.";
   if (phase === "startFailed") return "Your browser couldn't start.";
   return null;
 }
@@ -73,12 +76,17 @@ export interface HostedFrameHost {
   /** Native hosts return the release for this video only. Independent of presence. */
   readonly holdScreen?: () => () => void;
   /** The only place a one-use address goes. Never a value in the store. */
-  load(address: string, receive: (message: unknown) => void, recovered: () => void): void;
+  load(
+    address: string,
+    receive: (message: unknown) => void,
+    recovered: () => void,
+    terminated: () => void,
+  ): void;
   post(command: HostedBrowserCommand): void;
   clear(): void;
 }
 
-type Reason = Extract<HostedBrowserEvent, { t: "open" }>["reason"] | "initial";
+type Reason = Extract<HostedBrowserEvent, { t: "open" }>["reason"] | "initial" | "waiting";
 const minute = 60_000;
 const handshakeMs = 10_000;
 const admissionMs = 90_000;
@@ -93,12 +101,15 @@ export class HostedBrowserFrame {
   #host: HostedFrameHost | undefined;
   #request: AbortController | undefined;
   #retry: ReturnType<typeof setTimeout> | undefined;
+  #pause = 1000;
   #heartbeat: ReturnType<typeof setTimeout> | undefined;
   #admission: ReturnType<typeof setTimeout> | undefined;
   #startup: ReturnType<typeof setTimeout> | undefined;
   #remaining: number | undefined;
   #startedAt = 0;
   #refreshed = false;
+  #losses = 0;
+  #connectedAt = 0;
   #lastHere = -Infinity;
   #origin: string | undefined;
   #permit: FramePermit | undefined;
@@ -158,6 +169,7 @@ export class HostedBrowserFrame {
     };
   }
   private cancel() {
+    this.#pause = 1000;
     clearTimeout(this.#retry);
     this.#retry = undefined;
     this.#request?.abort();
@@ -225,7 +237,10 @@ export class HostedBrowserFrame {
   }
   visibility(visible: boolean, focused: boolean, resume?: string) {
     if (this.#terminal || !this.#host) return;
-    if (!this.watch && resume) this.#resume = resume;
+    if (!this.watch && resume) {
+      this.#resume = resume;
+      this.stopAdmission();
+    }
     focused = visible && focused && !this.watch;
     const changed = this.#visible !== visible || this.#focused !== focused;
     this.#visible = visible;
@@ -253,6 +268,8 @@ export class HostedBrowserFrame {
       }
       return;
     }
+    // A read-only preview has no button. Opening it again is its next attempt.
+    if (this.watch && changed && this.#needsRetry && this.#losses >= 3) return this.retry();
     if (this.#remaining !== undefined && this.#startup === undefined)
       this.startDeadline(this.#remaining);
     if (changed) this.presence();
@@ -265,7 +282,7 @@ export class HostedBrowserFrame {
   private presence() {
     const host = this.#host;
     if (!this.#visible || !this.#connected || !host?.presence) return;
-    const remaining = minute - (Date.now() - this.#lastHere);
+    const remaining = minute - (performance.now() - this.#lastHere);
     // After a brief occlusion the existing lease still sets the next deadline.
     this.#heartbeat ??= setTimeout(
       () => {
@@ -284,10 +301,10 @@ export class HostedBrowserFrame {
           !this.#visible ||
           !this.#connected ||
           generation !== this.#generation ||
-          Date.now() - this.#lastHere < minute
+          performance.now() - this.#lastHere < minute
         )
           return;
-        this.#lastHere = Date.now();
+        this.#lastHere = performance.now();
         host.post({ t: "here" });
       })
       .catch(() => undefined);
@@ -303,6 +320,7 @@ export class HostedBrowserFrame {
   }
   retry() {
     if (this.#terminal || this.#request) return;
+    this.#losses = 0;
     this.#needsRetry = false;
     this.stopAdmission();
     this.stopDeadline();
@@ -332,7 +350,7 @@ export class HostedBrowserFrame {
     clearTimeout(this.#admission);
     this.#admission = undefined;
   }
-  private requireRetry(phase: "startFailed" | "offline" | "updateRequired") {
+  private requireRetry(phase: "viewerStopped" | "startFailed" | "offline" | "updateRequired") {
     this.stopAdmission();
     this.cancel();
     this.#needsRetry = true;
@@ -340,13 +358,26 @@ export class HostedBrowserFrame {
     this.unload();
     this.#phase(phase);
   }
+  // The cloud tab is still there. Retire the whole local document before
+  // asking for a fresh address, even if a probe was already in flight.
+  private terminated() {
+    if (this.#connected && performance.now() - this.#connectedAt >= 15_000) this.#losses = 0;
+    if (++this.#losses >= 3) return this.requireRetry("viewerStopped");
+    this.stopAdmission();
+    this.cancel();
+    this.unload();
+    this.#refreshed = false;
+    this.#reason = "initial";
+    if (this.#losses === 1 && this.#visible) void this.open();
+    else this.again("reconnecting", 1000);
+  }
   private async open() {
     const host = this.#host;
     if (!host || !this.#visible || this.#terminal || !this.#reason || this.#request) return;
     if (this.watch && !this.#resume) return;
-    // One visible admission includes every wait, a stalled last call and
-    // the handshake. A sleeping Watch has no person waiting to press Retry.
-    if (!this.watch)
+    // An unsent launch has a total budget. An existing page can outlast a
+    // host change. Keep asking while it is visible, with a limit per call.
+    if (!this.watch && !this.#resume)
       this.#admission ??= setTimeout(() => this.requireRetry("offline"), admissionMs);
     const request = (this.#request = new AbortController());
     const started = Date.now();
@@ -369,6 +400,7 @@ export class HostedBrowserFrame {
         return;
       }
       if ("waiting" in answer) {
+        if (this.#reason === "initial") this.#reason = "waiting";
         if (answer.waiting === "full") {
           // Room comes when somebody else is done, so this wait has no end of its own.
           this.stopAdmission();
@@ -426,6 +458,7 @@ export class HostedBrowserFrame {
         return;
       }
       this.#reason = undefined;
+      this.#pause = 1000;
       if (this.#origin) this.unload();
       this.#permit = permit;
       this.#passkeysAvailable = passkeysAvailable;
@@ -445,6 +478,9 @@ export class HostedBrowserFrame {
           if (generation === this.#generation && this.#connected && this.#reason === "unreachable")
             this.recovered();
         },
+        () => {
+          if (generation === this.#generation && !this.#terminal) this.terminated();
+        },
       );
     } catch (error) {
       if (!request.signal.aborted && this.#host === host) {
@@ -455,6 +491,17 @@ export class HostedBrowserFrame {
             error.reason === "incompatible-browser-reply"
           ) {
             this.requireRetry("updateRequired");
+            return;
+          }
+          // After a wait or a lost run, the Home may be back before Account.
+          // Keep a first refusal and protocol errors under the person's control.
+          const resuming =
+            this.#reason !== "initial" &&
+            error instanceof HostClientRequestError &&
+            error.code === "runner_offline" &&
+            !error.reason;
+          if (this.#resume && (hostUnanswered(classifyClientFailure(error)) || resuming)) {
+            this.again("offline");
             return;
           }
           // A failed probe must not discard a shell still awaiting its first list.
@@ -482,13 +529,13 @@ export class HostedBrowserFrame {
     const generation = this.#generation;
     this.#startedAt = performance.now();
     this.#startup = setTimeout(() => {
-      if (this.#generation !== generation || this.#connected) return;
-      if (this.#ready) {
+      if (this.#generation !== generation) return;
+      if (this.#ready && !this.#connected) {
         this.reopen("startup");
         return;
       }
-      // A revoked session can lose the very first script. Discard this inert
-      // frame so a new ticket on the same origin can work, but only retry once.
+      // The script or the first list after connected never arrived. Discard
+      // this inert frame so a new ticket can work, but only retry once.
       this.unload();
       if (this.#refreshed) {
         this.stopAdmission();
@@ -499,9 +546,10 @@ export class HostedBrowserFrame {
       this.reopen("startup");
     }, remaining);
   }
-  private again(phase: HostedPhase, pause = 1000) {
+  private again(phase: HostedPhase, pause = this.#pause) {
     this.#phase(phase);
     if (!this.#visible || this.#terminal) return;
+    if (this.#resume && !this.watch) this.#pause = Math.min(pause * 2, 5000);
     clearTimeout(this.#retry);
     this.#retry = setTimeout(() => {
       void this.open();
@@ -609,9 +657,11 @@ export class HostedBrowserFrame {
         this.#reason = undefined;
       } else if (this.#reason) return;
       this.stopAdmission();
-      this.stopDeadline();
-      this.#refreshed = false;
+      // Connected alone cannot uncover a page. Give the first list its own
+      // visible deadline, even when a probe cancelled the handshake timer.
+      this.startDeadline();
       this.#connected = true;
+      this.#connectedAt = performance.now();
       // The first list can take seconds. Reconcile what connect advertised
       // before presence or any queued work can reach the page.
       if (this.#visibilityChanged) {
@@ -638,6 +688,8 @@ export class HostedBrowserFrame {
     }
     if (!this.#connected || (message.t === "front-tab" && !this.#frontTab)) return;
     if (message.t === "tabs") {
+      this.stopDeadline();
+      this.#refreshed = false;
       this.#active = message.tabs.find(
         (tab) => tab.id === message.active && !tab.popup && !tab.crashed,
       )?.id;

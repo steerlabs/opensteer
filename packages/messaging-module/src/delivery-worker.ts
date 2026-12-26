@@ -164,7 +164,7 @@ function deliveryFailure(
   error: unknown,
 ): FinishChannelDeliveryAttempt {
   const message =
-    error instanceof Error ? error.message.slice(0, 2_000) : "Channel delivery failed";
+    (error instanceof Error && error.message.slice(0, 2_000)) || "Channel delivery failed";
   if (error instanceof ChannelDeliveryError && error.kind === "retryable") {
     return {
       claimToken: claim.claimToken,

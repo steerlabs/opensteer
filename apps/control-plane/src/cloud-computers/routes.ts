@@ -68,7 +68,7 @@ import { HomeHealthReportSchema } from "@opensteer/protocol/problems";
 import { requestSourceAddress } from "../server/request-source-address.js";
 import { ControlPlaneError } from "../server/errors.js";
 import type { CloudComputerClaims } from "./claim.js";
-import type { CloudComputerStore } from "./store.js";
+import { releaseFeedTag, type CloudComputerStore } from "./store.js";
 import { decodeStripeEvent, verifyStripeSignature } from "./stripe.js";
 import type { DeploymentTransferService } from "../main-computer/transfers.js";
 
@@ -261,20 +261,44 @@ export function registerCloudComputerRoutes(
     );
 
   // A booted Home asks at each update check, so it follows a feed this account moves later.
-  const feedLimit = new BootRateLimit();
+  const feedHomes = new MinuteCounters(20);
+  const feedSources = new MinuteCounters(1200);
   app.get(`${provisionerPath}/release-feed`, async (request, reply) => {
     privateResponse(reply);
     const { id } = params.parse(request.params);
-    if (!feedLimit.allow(id, request))
-      return reply
+    const { authorization, "if-none-match": tag } = request.headers;
+    const source = requestSourceAddress(request) ?? request.ip;
+    const limited = () =>
+      reply
         .code(429)
         .header("retry-after", "60")
         .send({
           error: { code: "rate_limited", message: "Too many Cloud Computer release feed requests" },
         });
-    return CloudComputerReleaseFeedResponseSchema.parse(
-      await store.releaseFeedForHome(id, request.headers.authorization),
-    );
+    // Refuse an exhausted Home before any database work. Only a verified request can
+    // spend its quota, so a stranger cannot silence it. Recheck after concurrent requests.
+    if (feedHomes.exhausted(id)) return limited();
+    const refund = feedSources.reserve(source);
+    if (!refund) return limited();
+    let answer;
+    try {
+      answer =
+        tag && (await store.releaseFeedUnchanged(id, authorization, tag))
+          ? undefined
+          : await store.releaseFeedForHome(id, authorization);
+    } catch (error) {
+      // A database outage must not lock out every Home sharing this address.
+      if (error instanceof ControlPlaneError && error.code === "unauthorized") throw error;
+      refund();
+      // A valid Home can also get "unavailable" when every release is held.
+      if (error instanceof ControlPlaneError && error.code === "unavailable") feedHomes.allow(id);
+      throw error;
+    }
+    refund();
+    if (!feedHomes.allow(id)) return limited();
+    if (!answer && tag) return reply.header("etag", tag).code(304).send();
+    const feed = CloudComputerReleaseFeedResponseSchema.parse(answer);
+    return reply.header("etag", releaseFeedTag(feed)).send(feed);
   });
 
   // A Cloud Computer waiting to adopt this account's Opensteer asks whether a move is ready for it.
@@ -289,7 +313,7 @@ export function registerCloudComputerRoutes(
         .send({
           error: { code: "rate_limited", message: "Too many Cloud Computer transfer requests" },
         });
-    const adopting = await store.adoptingHome(id, request.headers.authorization);
+    const adopting = await store.transferHome(id, request.headers.authorization, "claim");
     if (!adopting.deploymentId)
       return CloudComputerTransferClaimResponseSchema.parse({ claim: null });
     if (!options.transfers)
@@ -329,7 +353,7 @@ export function registerCloudComputerRoutes(
         .send({
           error: { code: "rate_limited", message: "Too many Cloud Computer transfer requests" },
         });
-    const home = await store.transferStatusHome(id, request.headers.authorization);
+    const home = await store.transferHome(id, request.headers.authorization, "status");
     if (!home.deploymentId) throw new ControlPlaneError("not_found", "Transfer not found");
     if (!options.transfers)
       throw new ControlPlaneError(
@@ -374,6 +398,13 @@ export function registerCloudComputerRoutes(
   // A Cloud Computer's health report, with the credentials of its backup report: the latest one
   // is kept, and a problem that needs someone is logged for the operator's digest.
   const healthLimit = new BootRateLimit();
+  const health = HomeHealthReportSchema.or(
+    z.strictObject({
+      lastUpdate: HomeHealthReportSchema.shape.lastUpdate.unwrap().extend({
+        result: z.enum(["rolled-back", "failed", "not-retried"]),
+      }),
+    }),
+  );
   app.post(`${provisionerPath}/health`, { bodyLimit: 16_384 }, async (request, reply) => {
     privateResponse(reply);
     const { id } = params.parse(request.params);
@@ -384,15 +415,17 @@ export function registerCloudComputerRoutes(
         .send({
           error: { code: "rate_limited", message: "Too many Cloud Computer health reports" },
         });
-    const report = HomeHealthReportSchema.safeParse(request.body);
-    if (!report.success || report.data.home !== "cloud-computer")
+    const report = health.safeParse(request.body);
+    if (!report.success || ("home" in report.data && report.data.home !== "cloud-computer"))
       throw new ControlPlaneError("bad_request", "Invalid Cloud Computer health report");
-    const codes = await store.reportHealthForHome(
+    const { codes, held } = await store.reportHealthForHome(
       id,
       request.headers.authorization,
       report.data,
       request.headers[managedWorkspaceHeader] === "1",
     );
+    if (held) logAccountEvent(request.log, "account.home_release.refused", held, held.message);
+    if (!("schema" in report.data)) return reply.code(204).send();
     const unhealthy = Object.values(report.data.services ?? {}).some(
       (health) => health === "unhealthy" || health === "stopped",
     );
@@ -679,14 +712,29 @@ class MinuteCounters {
     this.#maxPerMinute = maxPerMinute;
   }
 
-  allow(key: string): boolean {
+  reserve(key: string) {
+    if (!this.allow(key)) return undefined;
+    const until = this.#resetAt;
+    return () => {
+      const count = this.#counts.get(key);
+      if (until !== this.#resetAt || !count) return;
+      if (count === 1) this.#counts.delete(key);
+      else this.#counts.set(key, count - 1);
+    };
+  }
+
+  exhausted(key: string): boolean {
     const now = Date.now();
     if (now >= this.#resetAt) {
       this.#counts.clear();
       this.#resetAt = now + 60_000;
     }
+    return (this.#counts.get(key) ?? 0) >= this.#maxPerMinute;
+  }
+
+  allow(key: string): boolean {
+    if (this.exhausted(key)) return false;
     const count = this.#counts.get(key) ?? 0;
-    if (count >= this.#maxPerMinute) return false;
     if (!count && this.#counts.size >= 20_000)
       this.#counts.delete(this.#counts.keys().next().value!);
     this.#counts.set(key, count + 1);

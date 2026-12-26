@@ -163,20 +163,41 @@ export class PasswordsService {
     await this.#call("phone.passcode-refused", { phone, saved });
   }
 
+  /** The vault on this Mac now, by the name an erase takes; one set up later has another. */
+  async currentVault(): Promise<string> {
+    return (await this.#onlyWhereBuilt("vault.current", {}))?.vault ?? "none";
+  }
+
   /**
-   * Erases all saved passwords, cards, grants and keys stored on this Mac.
-   * Called when this Mac is removed from Opensteer.
+   * Erases that vault: its passwords, cards, grants, keys and lists. Another one stays as it is,
+   * so asking again is always safe. Called when this Mac is removed from Opensteer.
    */
-  async eraseVault(): Promise<void> {
-    if (this.#unsupported()) return;
+  async eraseVault(vault: string): Promise<void> {
+    await this.#onlyWhereBuilt("vault.erase", { vault });
+  }
+
+  /** Nothing where this Mac or this build has no Opensteer Passwords. */
+  async #onlyWhereBuilt<Method extends "vault.current" | "vault.erase">(
+    method: Method,
+    params: PasswordsBrokerParams<Method>,
+  ): Promise<PasswordsBrokerResult<Method> | null> {
+    if (this.#unsupported()) return null;
     try {
-      await this.#call("vault.erase", {});
+      return await this.#call(method, params);
     } catch (error) {
       if (
         error instanceof PasswordsBrokerFailure &&
         error.message === passwordsBrokerNotBuiltMessage
       ) {
-        return;
+        return null;
+      }
+      // What it doesn't know: it is from before a vault had a name, and must never guess one.
+      if (error instanceof PasswordsBrokerFailure && error.code === "invalid") {
+        throw new PasswordsBrokerFailure(
+          "incompatible",
+          "Opensteer Passwords on this Mac needs an update before it can erase saved passwords.",
+          { cause: error },
+        );
       }
       throw error;
     }

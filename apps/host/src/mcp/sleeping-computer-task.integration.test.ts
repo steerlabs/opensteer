@@ -1,4 +1,4 @@
-import { createId } from "@opensteer/core";
+import { createId, ThreadIdSchema } from "@opensteer/core";
 import { personalComputerGrant } from "@opensteer/database";
 import {
   describeStore,
@@ -7,7 +7,7 @@ import {
   testReadyHarnessCatalog,
   type StoreFixture,
 } from "@opensteer/database/test-support/store";
-import { machineAccessPolicyDefault } from "@opensteer/protocol";
+import { HarnessInstanceCatalogSchema, machineAccessPolicyDefault } from "@opensteer/protocol";
 import { sql } from "kysely";
 import { expect } from "vitest";
 import { connection, errorText, serveMcp } from "./connection-caller.test-support.js";
@@ -16,7 +16,7 @@ import { connection, errorText, serveMcp } from "./connection-caller.test-suppor
  * A Home whose own computer is asleep, with a second sleeping computer outside the agent's grant.
  * `wakes` says whether the Home can wake them: a Cloud Computer, or a Mac with its lid closed.
  */
-async function sleeping(fixture: StoreFixture, wakes: boolean) {
+async function sleeping(fixture: StoreFixture, wakes: boolean, online = false) {
   const { store, database } = fixture;
   const f = await fixture.createRunFixture("sleeping-main");
   await database
@@ -45,7 +45,7 @@ async function sleeping(fixture: StoreFixture, wakes: boolean) {
     environmentId: f.environmentId,
     expectedRevisions: new Map([[f.harnessInstance.id, f.harnessInstance.runtimeRevision]]),
   });
-  const url = await serveMcp(fixture, { connected: () => false, wakes: () => wakes });
+  const url = await serveMcp(fixture, { connected: () => online, wakes: () => wakes });
   const agent = await connection(store, url, {
     accessMode: "approval-required",
     userId: f.userId,
@@ -95,6 +95,53 @@ describeStore("an agent's new task on a sleeping computer", (it) => {
       status: "timed_out",
       next: expect.stringContaining("asked to wake and is not connected yet"),
     });
+  });
+
+  it("distinguishes a slow engine from a confirmed sign-in wait on a connected computer", async ({
+    storeFixture,
+  }) => {
+    const { f, agent, create } = await sleeping(storeFixture, true, true);
+    const taskId = ThreadIdSchema.parse(
+      ((await create()).structuredContent as { taskId: string }).taskId,
+    );
+    const read = () =>
+      agent.client.callTool({ name: "opensteer_task_read", arguments: { taskId } });
+    const wait = () =>
+      agent.client.callTool({ name: "opensteer_task_wait", arguments: { taskId, timeoutMs: 500 } });
+    const status = (value: "queued" | "starting") =>
+      storeFixture.database
+        .updateTable("runs")
+        .set({ status: value })
+        .where("threadId", "=", taskId)
+        .execute();
+    expect((await read()).structuredContent).not.toHaveProperty("next");
+    await status("starting");
+    for (const response of [await read(), await wait()]) {
+      expect(response.structuredContent).toMatchObject({
+        next: expect.stringContaining("still starting"),
+      });
+      expect(JSON.stringify(response.structuredContent)).not.toContain("sign in");
+    }
+    await status("queued");
+    await storeFixture.store.recordHarnessCatalogs({
+      catalogs: [
+        HarnessInstanceCatalogSchema.parse({
+          driverKind: "native",
+          harnessInstanceId: f.harnessInstance.id,
+          status: "authentication-required",
+          models: [],
+          detail: "private provider detail",
+        }),
+      ],
+      environmentId: f.environmentId,
+      expectedRevisions: new Map([[f.harnessInstance.id, f.harnessInstance.runtimeRevision]]),
+    });
+    for (const response of [await read(), await wait()]) {
+      expect(response.structuredContent).toMatchObject({
+        next: expect.stringContaining("sign in"),
+      });
+      expect(JSON.stringify(response.structuredContent)).not.toContain("private provider detail");
+    }
   });
 
   it("is refused outside the grant exactly as for a computer that does not exist", async ({

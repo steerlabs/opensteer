@@ -140,6 +140,8 @@ const maxRestartAttempts = 5;
 const notEnrolledDetail = "This Mac isn’t one of this Opensteer’s devices.";
 const neverEnrolledDetail = "This Mac isn’t connected to this Opensteer yet.";
 const revokedDetail = "This Mac was removed from this Opensteer’s devices.";
+const keptPasswordsDetail =
+  "The passwords saved on it were kept. Delete them in Opensteer Passwords if you no longer want them.";
 const stoppedDetail = "This device connection is stopped on this Mac.";
 const removedBeforeConnectedMessage = "This Mac was removed before it finished connecting.";
 const stillRunningMessage =
@@ -220,7 +222,10 @@ export interface LocalRunnerServiceDependencies {
   readonly clearDeploymentSession?: (deploymentId: DeploymentId) => Promise<void>;
   readonly allowDeployment?: (deploymentId: DeploymentId) => Promise<void>;
   readonly profileErasure?: DesktopBrowserProfileErasure;
-  readonly erasePasswords?: () => Promise<void>;
+  readonly passwords?: {
+    readonly currentVault: () => Promise<string>;
+    readonly eraseVault: (vault: string) => Promise<void>;
+  };
   /**
    * Starts this computer's browser for one enrolled Deployment. It
    * is optional because a headless desktop build runs agents without a
@@ -319,6 +324,8 @@ interface RunnerSlot {
   /** The exit of {@link RunnerSlot.child}, resolved by its exit event alone. */
   childExit: Promise<void> | undefined;
   detail: string;
+  /** A removal left the saved passwords on this Mac, which its line says whatever else it says. */
+  passwordsKept: boolean;
   desiredEnabled: boolean;
   enrolled: boolean;
   environmentId: DesktopLocalExecutionStatus["runner"]["environmentId"];
@@ -394,7 +401,7 @@ export class LocalRunnerService {
   /** One session-loss transition per Deployment at a time; overlapping reports join it. */
   readonly #sessionLosses = new Map<DeploymentId, Promise<void>>();
   readonly #profileErasure: DesktopBrowserProfileErasure;
-  readonly #erasePasswords: (() => Promise<void>) | undefined;
+  readonly #passwords: LocalRunnerServiceDependencies["passwords"];
   readonly #config: DesktopConfiguration;
   readonly #browser: LocalRunnerServiceDependencies["browser"];
   readonly #computerUse: LocalRunnerServiceDependencies["computerUse"];
@@ -443,7 +450,7 @@ export class LocalRunnerService {
     this.#browser = dependencies.browser;
     this.#profileErasure =
       dependencies.profileErasure ?? new DesktopBrowserProfileErasure(config.dataDirectory);
-    this.#erasePasswords = dependencies.erasePasswords;
+    this.#passwords = dependencies.passwords;
     this.#computerUse = dependencies.computerUse;
     this.#computerName = dependencies.computerName ?? computerName;
     this.#fork = dependencies.fork;
@@ -566,6 +573,7 @@ export class LocalRunnerService {
         runnerId: stored?.runnerId ?? slot.runnerId,
         generation: stored?.generation ?? 0,
         leaveUnconfirmed: stored?.state === "leaving" || (stored?.legacyLeaves.length ?? 0) > 0,
+        ...(slot.passwordsKept ? { passwordsKept: true } : {}),
         enrolled: slot.enrolled,
         sessionState,
         ...(sessionState === "bind-failed" && bindFailure && bindFailure.length > 0
@@ -1457,6 +1465,7 @@ export class LocalRunnerService {
   }
 
   async #prepareLeave(deploymentId: DeploymentId): Promise<void> {
+    const passwords = await this.#passwordsToErase();
     await this.#mutatePreference(async (preference) => {
       const stored = preference.runners[deploymentId];
       if (stored && stored.state !== "active") return preference;
@@ -1512,6 +1521,7 @@ export class LocalRunnerService {
             runnerId,
             leaveProof,
             erasePending: true,
+            ...passwords,
           },
         },
       };
@@ -1759,6 +1769,7 @@ export class LocalRunnerService {
     this.#awaitingSession.delete(deploymentId);
     if (this.#fenced.has(deploymentId)) this.#disableIntent(this.#slot(deploymentId));
     this.#fence(deploymentId);
+    const passwords = await this.#passwordsToErase();
     await this.#mutatePreference((preference) => {
       const current = preference.runners[deploymentId];
       if (current?.state === "removed") return preference;
@@ -1770,7 +1781,8 @@ export class LocalRunnerService {
             ...(current ?? membershipIntent("This Mac")),
             state: "removed",
             generation: (current?.generation ?? 0) + 1,
-            erasePending: true,
+            // A removal already under way goes on with what it had to take, and nothing newer.
+            ...(current?.state === "leaving" ? {} : { erasePending: true, ...passwords }),
           },
         },
       };
@@ -2215,6 +2227,7 @@ export class LocalRunnerService {
           }).loadOrCreate();
     slot.state = "starting";
     slot.detail = "Connecting this Mac to Opensteer…";
+    slot.passwordsKept = false;
     slot.environmentId = null;
     slot.runnerId = null;
     this.#emit();
@@ -2811,7 +2824,12 @@ export class LocalRunnerService {
    * the slot's identity and SSH host key deleted. Nothing is removed from disk
    * while a process that owns it is still alive.
    */
-  async #forgetSlot(deploymentId: DeploymentId, slot: RunnerSlot, detail: string): Promise<void> {
+  async #forgetSlot(
+    deploymentId: DeploymentId,
+    slot: RunnerSlot,
+    detail: string,
+    vault: string | undefined,
+  ): Promise<void> {
     // Stopping first is what ends a launch in flight: the worker's exit
     // settles the startup promise. The second stop covers the launch that won
     // the race and left a connected worker behind.
@@ -2840,13 +2858,28 @@ export class LocalRunnerService {
     await slot.computerUseShutdown;
     await this.#browserExit?.removeForHome(deploymentId).catch(() => undefined);
     await this.#profileErasure.erase(deploymentId, slot.browserHeld ? "held" : "stopped");
-    await this.#erasePasswords?.();
+    if (vault !== undefined) await this.#passwords?.eraseVault(vault);
     await rm(this.#deploymentDataDirectory(deploymentId), { force: true, recursive: true });
     await syncDirectory(path.dirname(this.#deploymentDataDirectory(deploymentId)));
     this.#resetIdentity(slot);
     slot.detail = detail;
+    slot.passwordsKept = vault === undefined && this.#passwords !== undefined;
     slot.state = "disabled";
     this.#emit();
+  }
+
+  /**
+   * What a removal says of the saved passwords, with its first record: which vault it takes with
+   * it, so that taking it up again can never mean one set up since. Where that can't be told, it
+   * says nothing and takes none; the person hears of it.
+   */
+  async #passwordsToErase(): Promise<Pick<DeviceMembership, "passwordVault">> {
+    try {
+      return this.#passwords ? { passwordVault: await this.#passwords.currentVault() } : {};
+    } catch (error) {
+      this.#log("desktop.device.passwords-kept", { message: safeDetail(error) });
+      return {};
+    }
   }
 
   /**
@@ -2987,6 +3020,7 @@ export class LocalRunnerService {
       computerUseDrain: undefined,
       cleanupWait: undefined,
       detail: notEnrolledDetail,
+      passwordsKept: false,
       desiredEnabled: false,
       enrolled: false,
       environmentId: null,
@@ -3004,7 +3038,7 @@ export class LocalRunnerService {
 
   #runnerSnapshot(slot: RunnerSlot): DesktopLocalExecutionStatus["runner"] {
     return {
-      detail: slot.detail,
+      detail: slot.passwordsKept ? `${slot.detail} ${keptPasswordsDetail}` : slot.detail,
       enrolled: slot.enrolled,
       environmentId: slot.environmentId,
       runnerId: slot.runnerId,
@@ -3302,13 +3336,21 @@ export class LocalRunnerService {
     let erasureError: unknown;
     try {
       if (row.erasePending) {
-        await this.#forgetSlot(deploymentId, this.#slot(deploymentId), revokedDetail);
+        await this.#forgetSlot(
+          deploymentId,
+          this.#slot(deploymentId),
+          revokedDetail,
+          row.passwordVault,
+        );
         await this.#mutatePreference((preference) => {
           const current = preference.runners[deploymentId];
           if (!current || current.generation !== row.generation) return preference;
           return {
             ...preference,
-            runners: { ...preference.runners, [deploymentId]: { ...current, erasePending: false } },
+            runners: {
+              ...preference.runners,
+              [deploymentId]: { ...current, erasePending: false, passwordVault: undefined },
+            },
           };
         });
       }

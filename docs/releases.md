@@ -15,9 +15,34 @@ ours to pass on.
 A failed image build or push never holds the apps back. After a failed build, `release.json` has no
 `home`. After a failed push it names images nobody can fetch. Run the failed `home-publish` job again
 within 14 days, while no other release waits, because the rerun would take its place in the queue. Or leave it
-and use the next Insider. No release reaches Cloud Computers by itself: an operator selects one in Account's
-`OPENSTEER_CLOUD_COMPUTER_RELEASE_JSON`, and nothing there checks that its images exist. Fetch each one by digest without a
-login first.
+and use the next Insider.
+
+**How a release reaches Cloud Computers.** Account looks for a newer Insider on startup and every 30 seconds.
+Each managed Home checks once a minute at its own fixed offset and catches up after downtime. Older Homes
+take this change on their previous hourly schedule. Self-hosted Homes still check hourly.
+
+When a managed Home is already up to date it sends the last answer's ETag on scheduled checks for up to
+an hour. Account authenticates every check and can reuse its release decision for one second to answer
+“unchanged” without a body. Just before switching, a managed Home asks for a fresh, full answer. If the
+release changed or Account cannot confirm it, the running Home stays up. A hold after that final check
+cannot cancel a switch already underway.
+
+Account names an Insider only when all of this holds:
+
+- `release.json.sigstore.json` proves that `release.yml` on `main` drafted this very `release.json`. The job `sign`
+  makes it, and nothing else runs there. When that fails, or when an earlier run made the draft and did not sign it,
+  the apps go out all the same with a warning in the run, and Cloud Computers wait for the next Insider.
+- Account's own restore was read up to this Home: `home.restore` in `release.json` names its newest migration and its
+  PostgreSQL, and `OPENSTEER_CLOUD_COMPUTER_RESTORE_READ_JSON` says how far somebody read. Without that setting Account
+  follows nothing and gives out `OPENSTEER_CLOUD_COMPUTER_RELEASE_JSON`. A release already named is compared again
+  whenever one is given out, so changing the setting also counts for those.
+- Its images can be fetched without a login.
+
+`cloud-computer-operator-main.js home-releases` shows what is given out and why a release is not.
+`home-release-hold <x.y.z> <reason>` stops a bad one for every Home that does not run it yet, also when it is the one in
+the settings. The last good release is given out instead, or none, and then a new Cloud Computer waits. After 15 minutes,
+as with any paid order, one that has never started is cancelled and refunded; one that is to take over an Opensteer, or
+was given, tells its owner to contact support. Nothing ever goes back by itself.
 
 ## Keeping devices in sync
 

@@ -1578,7 +1578,7 @@ async function runDesktop(
     // This Mac as the main computer proves presence with its own Runner's key.
     mainComputer: (deploymentId) => personal.mainComputerKey(deploymentId),
     profileErasure,
-    erasePasswords: () => passwords.eraseVault(),
+    passwords,
     log: reportEvent,
     browser: (input) =>
       startThisMacBrowser({
@@ -2475,17 +2475,20 @@ async function runDesktop(
             },
             computerName: () => computerName(),
             isSignedIn: async () => (await nativeAuth.state()).account.status === "signed-in",
-            pair: async ({ deploymentId, idempotencyKey }) => {
+            sources: async (deploymentId) =>
+              hostApiData(await ownerHost(deploymentId)["browser.sources.get"]({})).sources,
+            pair: async ({ deploymentId, idempotencyKey, replaceSourceId }) => {
               const output = hostApiData(
                 await ownerHost(deploymentId)["commands.dispatch"]({
                   idempotencyKey,
                   type: "browser.source.pair",
+                  ...(replaceSourceId ? { replaceSourceId } : {}),
                 }),
               );
               if (output.type !== "browser.source.pair") {
                 throw new Error("Unexpected browser.source.pair output.");
               }
-              return { invitation: output.pairing.invitation };
+              return output.pairing;
             },
             resolveLocalTarget: async () => {
               const snapshot = access.snapshot();
@@ -2979,6 +2982,16 @@ async function runDesktop(
           contents.reload();
         });
       const homeUiWindow = {
+        async retryRenderer() {
+          const { response } = await dialog.showMessageBox(window, {
+            type: "warning",
+            message: "The Opensteer window keeps stopping.",
+            buttons: ["Try Again", "Close Window"],
+            cancelId: 1,
+          });
+          if (response === 1 && !window.isDestroyed()) window.close();
+          return response === 0 && !shutdown.requested;
+        },
         visible: windowVisible,
         url: () => contents.getURL(),
         load: (url: string) =>

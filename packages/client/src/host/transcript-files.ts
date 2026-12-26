@@ -124,6 +124,12 @@ export class TranscriptFileController {
       }
     }
   }
+  /** A previous preview for this task, never a resource to download without a fresh open. */
+  cachedText(threadId: string | null, source: FileSource): string | undefined {
+    const key = JSON.stringify([threadId, FileSourceSchema.parse(source)]);
+    const preview = this.#cache.get(key)?.value.preview;
+    return preview?.kind === "text" ? preview.text : undefined;
+  }
   open(
     threadId: string | null,
     source: FileSource,

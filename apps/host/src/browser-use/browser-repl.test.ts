@@ -116,6 +116,11 @@ describe("browser REPL", () => {
         text: expect.stringMatching(/newPage.*close\(\).*waitForNetworkIdle.*getAttribute/su),
       },
     ]);
+    expect(result.content[0]).toMatchObject({
+      text: expect.stringMatching(
+        /Opensteer\.stageFile.*Opensteer\.downloads.*Opensteer\.readDownload/su,
+      ),
+    });
     expect(port.openPage).not.toHaveBeenCalled();
     expect(port.command).not.toHaveBeenCalled();
     await run(`${bind} await page.close()`);
@@ -176,6 +181,23 @@ describe("browser REPL", () => {
     service.disposeContext("context");
     expect(subscribers.size).toBe(0);
     expect(await run("return typeof page")).toEqual({ content: [text("undefined")] });
+  });
+
+  it("sends cloud file commands to the browser and file input to the page", async () => {
+    const command = vi.fn<BrowserUsePort["command"]>(async () => "{}");
+    const { run } = setup({ command });
+    await run(`${bind}
+      await page.cdp("Opensteer.stageFile", { name: "notes.txt", fileId: "one", offset: 0, size: 0, data: "" });
+      await page.cdp("DOM.setFileInputFiles", { nodeId: 1, files: ["/stage/notes.txt"] });
+      await page.cdp("Opensteer.downloads");
+      await page.cdp("Opensteer.readDownload", { id: "one", offset: 0 });
+    `);
+    expect(command.mock.calls.map(([, method, , session]) => [method, session])).toEqual([
+      ["Opensteer.stageFile", undefined],
+      ["DOM.setFileInputFiles", root.sessionId],
+      ["Opensteer.downloads", undefined],
+      ["Opensteer.readDownload", undefined],
+    ]);
   });
 
   it("delivers idle CDP events to the same handle for synchronous draining", async () => {

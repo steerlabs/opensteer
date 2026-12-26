@@ -534,6 +534,8 @@ export type { HarnessInput, HarnessRunReports } from "@opensteer/protocol";
 
 export interface HarnessSession {
   readonly providerSessionReference: string;
+  /** Return a listener for an explicit MCP cancellation of this invocation. */
+  observeMcpCall?(name: string, meta: unknown): (() => void) | undefined;
   /**
    * Events produced by Runs executed through this session. Opening or resuming
    * a provider session must not replay its historical transcript here.

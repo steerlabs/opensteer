@@ -221,7 +221,10 @@ function desktop() {
       onHostWebSocketEvent: listen(socketListeners),
       onLocalExecutionStatusChanged: () => () => undefined,
       onNotificationActivated: () => () => undefined,
-      reverifyHome: async () => ({ capabilities: [], currentApiVersion: 1 }),
+      reverifyHome: async () => ({
+        capabilities: access.deployments[0]?.capabilities ?? [],
+        currentApiVersion: access.deployments[0]?.currentApiVersion ?? 1,
+      }),
       retry: vi.fn(async () => undefined),
       signOut: async () => undefined,
     } as unknown as OpensteerDesktopBridge;
@@ -384,6 +387,103 @@ async function savedCount(): Promise<number> {
   }
   return count;
 }
+
+function remote(mac: ReturnType<typeof desktop>, asleep: boolean, currentApiVersion = 1) {
+  return mac.at(
+    "connected",
+    {
+      access: "connect",
+      activeOrigin: "https://studio.connect.opensteer.test",
+      attachmentKey: "same-route",
+      computer: "Cloud Computer",
+      heldAccount: undefined,
+      onThisComputer: false,
+      source: "account",
+      mainComputerAsleep: asleep,
+      currentApiVersion,
+      capabilities: currentApiVersion === 1 ? [] : ["agent-images-v1"],
+    },
+    { personalSetup: null },
+  );
+}
+
+it("leaves the old task when the Home really moves and names the new computer", async () => {
+  const mac = desktop();
+  const opened = await mac.open(remote(mac, false));
+  await opened.shows(mac.title);
+  opened.drop();
+  opened.emit(remote(mac, true));
+  const moved = mac.at(
+    "connected",
+    {
+      access: "connect",
+      activeOrigin: "https://other.connect.opensteer.test",
+      authorityKey: "another-host",
+      attachmentKey: "another-route",
+      computer: "Studio Mac",
+      heldAccount: undefined,
+      onThisComputer: false,
+      source: "account",
+      status: "idle",
+      availableActions: ["retry"],
+    },
+    { personalSetup: null },
+  );
+  opened.emit(moved);
+  await opened.shows("Your agents run on Studio Mac.");
+  expect(opened.container.textContent).not.toContain(mac.title);
+  expect(opened.container.textContent).not.toContain("Your agents run on Workshop");
+  expect(opened.bridge.retry).not.toHaveBeenCalled();
+});
+
+it.each([1, 15, 600])(
+  "keeps the open task and draft through %i min away and a Home update",
+  async (minutes) => {
+    const mac = desktop();
+    await mac.seed.load();
+    window.history.replaceState(null, "", taskPath(mac.taskId));
+    const opened = await mac.open(remote(mac, false));
+    await opened.shows(mac.title);
+    const composer = await vi.waitFor(() => composerField(opened.container), 4_000);
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    typeInto(composer, "half a thought");
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", false);
+    composer.focus();
+    expect(document.activeElement === composer).toBe(true);
+    const client = vi.mocked(createBrowserHostClient).mock.results.at(-1)!.value;
+    expect(client.getSnapshot().agentImagesAvailable).toBe(false);
+    const ready = client.connection.getSnapshot().readyRevision;
+    expect(ready).toBeGreaterThan(0);
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    opened.drop();
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(client.connection.getSnapshot().showInterruption).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(client.connection.getSnapshot().showInterruption).toBe(true);
+    if (minutes === 600) {
+      document.dispatchEvent(new Event("freeze"));
+      vi.setSystemTime(Date.now() + minutes * 60_000 - 5_000);
+      document.dispatchEvent(new Event("resume"));
+    } else await vi.advanceTimersByTimeAsync(minutes * 60_000 - 5_000);
+    opened.emit(remote(mac, true));
+    expect(composer.isConnected).toBe(true);
+    expect(composerText(composer)).toBe("half a thought");
+    mac.state.up = true;
+    opened.emit(remote(mac, false, 2));
+    expect(composer.isConnected).toBe(true);
+    await vi.advanceTimersByTimeAsync(13_000);
+    vi.useRealTimers();
+    await vi.waitFor(() =>
+      expect(client.connection.getSnapshot().readyRevision).toBeGreaterThan(ready),
+    );
+    expect(client.getSnapshot().agentImagesAvailable).toBe(true);
+    expect(composerField(opened.container)).toBe(composer);
+    expect(composerText(composer)).toBe("half a thought");
+    expect(document.activeElement === composer).toBe(true);
+    expect(opened.bridge.retry).not.toHaveBeenCalled();
+    expect(opened.drawn.some(({ text }) => text.includes("Open Opensteer"))).toBe(false);
+  },
+);
 
 describe("a Mac last used on its list of tasks", () => {
   let mac: ReturnType<typeof desktop>;

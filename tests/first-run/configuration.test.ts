@@ -113,7 +113,7 @@ function hostEnvironment(
     null,
     extraCertificateAuthorities,
   );
-  return { ...spec.environment, ...spec.secretEnvironment };
+  return { ...spec.environment, ...spec.secretInput };
 }
 
 describe("what the first-run journey hands the product", () => {

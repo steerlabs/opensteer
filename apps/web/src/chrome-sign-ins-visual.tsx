@@ -150,6 +150,7 @@ function ToolbarView() {
     <main style={{ height: "100dvh", padding: 16 }}>
       <div className="browser-view" style={{ border: "1px solid var(--line)", borderRadius: 12 }}>
         <BrowserToolbar
+          place={null}
           omnibox={{ hostClient: client, choice: { kind: "guest" } }}
           activeTab={{
             active: true,

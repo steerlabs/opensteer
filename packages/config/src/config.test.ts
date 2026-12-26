@@ -4,8 +4,12 @@ import {
   opensteerHostNativeOAuthClients,
   opensteerMobileHostOAuthCallback,
 } from "@opensteer/core";
+import {
+  encodeProcessSecrets,
+  personalCredentialKeySecret,
+} from "@opensteer/shared/processSecrets";
 import { digestSecret } from "@opensteer/shared/secretDigest";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -190,6 +194,83 @@ describe("configuration", () => {
         OPENSTEER_LOCAL_OWNER_CLAIM_TOKEN: "misplaced-owner-claim".padEnd(32, "x"),
       }),
     ).toThrow(/allowed only for an unmanaged loopback Personal Host/u);
+  });
+
+  it("takes the desktop's secrets from their descriptor, and a credential key only from there", () => {
+    const { OPENSTEER_AUTH_SECRET, OPENSTEER_DATABASE_URL, ...visible } = localHostEnvironment;
+    const directory = mkdtempSync(join(tmpdir(), "opensteer-config-"));
+    temporaryDirectories.push(directory);
+    const file = join(directory, "secrets");
+    writeFileSync(
+      file,
+      encodeProcessSecrets({
+        OPENSTEER_AUTH_SECRET,
+        OPENSTEER_DATABASE_URL,
+        [personalCredentialKeySecret]: "handed-over",
+      }),
+    );
+    const descriptor = openSync(file, "r");
+    try {
+      const environment: NodeJS.ProcessEnv = {
+        ...visible,
+        OPENSTEER_SECRETS_FD: String(descriptor),
+        [personalCredentialKeySecret]: "from-the-environment",
+      };
+      const config = parseHostConfig(environment);
+      expect(config.authSecret).toBe(OPENSTEER_AUTH_SECRET);
+      expect(config.databaseUrl).toBe(OPENSTEER_DATABASE_URL);
+      expect(config.credentialKey).toBe("handed-over");
+      expect(environment).not.toHaveProperty("OPENSTEER_SECRETS_FD");
+    } finally {
+      closeSync(descriptor);
+    }
+    expect(
+      parseHostConfig({ ...localHostEnvironment, [personalCredentialKeySecret]: "ambient" }),
+    ).not.toHaveProperty("credentialKey");
+  });
+
+  it("refuses supplying the same secret in both the startup descriptor and a *_FILE", () => {
+    const { OPENSTEER_AUTH_SECRET, ...visible } = localHostEnvironment;
+    const directory = mkdtempSync(join(tmpdir(), "opensteer-config-"));
+    temporaryDirectories.push(directory);
+    const secretsFile = join(directory, "secrets");
+    const authFile = join(directory, "auth-secret");
+    writeFileSync(secretsFile, encodeProcessSecrets({ OPENSTEER_AUTH_SECRET }));
+    writeFileSync(authFile, `${OPENSTEER_AUTH_SECRET}\n`);
+    const descriptor = openSync(secretsFile, "r");
+    try {
+      expect(() =>
+        parseHostConfig({
+          ...visible,
+          OPENSTEER_AUTH_SECRET_FILE: authFile,
+          OPENSTEER_SECRETS_FD: String(descriptor),
+        }),
+      ).toThrow(/Configure exactly one of OPENSTEER_AUTH_SECRET or OPENSTEER_AUTH_SECRET_FILE/u);
+    } finally {
+      closeSync(descriptor);
+    }
+  });
+
+  it("still reads an older supervisor's split secrets: credential key on fd and other secrets in env", () => {
+    const directory = mkdtempSync(join(tmpdir(), "opensteer-config-"));
+    temporaryDirectories.push(directory);
+    const file = join(directory, "secrets");
+    writeFileSync(
+      file,
+      encodeProcessSecrets({ [personalCredentialKeySecret]: "older-supervisor-key" }),
+    );
+    const descriptor = openSync(file, "r");
+    try {
+      const config = parseHostConfig({
+        ...localHostEnvironment,
+        OPENSTEER_SECRETS_FD: String(descriptor),
+      });
+      expect(config.authSecret).toBe(localHostEnvironment.OPENSTEER_AUTH_SECRET);
+      expect(config.databaseUrl).toBe(localHostEnvironment.OPENSTEER_DATABASE_URL);
+      expect(config.credentialKey).toBe("older-supervisor-key");
+    } finally {
+      closeSync(descriptor);
+    }
   });
 
   it("requires explicit deployment axes in production", () => {

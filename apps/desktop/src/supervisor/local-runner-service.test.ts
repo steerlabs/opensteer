@@ -4018,39 +4018,206 @@ describe("LocalRunnerService", () => {
     },
   );
 
-  it("erases saved passwords and cards when this Mac is removed, and retries if erasure fails once", async () => {
+  /** Opensteer Passwords as a removal meets it: one vault at a time, each with a name of its own. */
+  function fakePasswords(vault = "vault-a") {
+    const passwords = {
+      erased: [] as string[],
+      vault,
+      currentVault: vi.fn(async () => passwords.vault),
+      eraseVault: vi.fn(async (asked: string) => {
+        if (passwords.vault !== asked || asked === "none") return;
+        passwords.erased.push(asked);
+        passwords.vault = "none";
+      }),
+    };
+    return passwords;
+  }
+
+  async function removedMac(
+    passwords: ReturnType<typeof fakePasswords>,
+    options: Pick<LocalRunnerServiceDependencies, "leaveFetch"> = {},
+  ) {
     const directory = await temporaryDirectory();
     const targets = mutableTargetAuthority();
     const target = targets.add("https://revoked-passwords.opensteer.test");
-    let attempts = 0;
-    const erasePasswords = vi.fn(async () => {
-      attempts += 1;
-      if (attempts === 1) throw new Error("broker busy");
-    });
-    const running = fixture(await configuration(directory), targets, () => 0, undefined, {
-      erasePasswords,
-    });
+    const config = await configuration(directory);
+    const running = fixture(config, targets, () => 0, undefined, { ...options, passwords });
     const start = running.service.start(startInput(target.deploymentId));
     await eventually(() => running.children.length === 1);
     const child = childAt(running.children, 0);
     connect(child);
     await start;
+    const file = path.join(directory, "runner", "desktop-runner.json");
+    const row = async () => (await readMemberships(file)).runners[target.deploymentId]!;
+    return {
+      child,
+      remove: async () => {
+        child.emit("message", { type: "runner.worker.revoked" });
+        await eventually(() => hasStopMessage(child));
+        child.emit("exit", 0);
+        await eventually(() => passwords.eraseVault.mock.calls.length === 1);
+      },
+      restart: async (between?: (file: string) => Promise<void>) => {
+        await running.service.shutdown();
+        running.service.dispose();
+        await between?.(file);
+        const restarted = fixture(config, targets, () => 0, undefined, { passwords });
+        await restarted.service.reconcile().catch(() => undefined);
+        return restarted.service;
+      },
+      row,
+      service: running.service,
+      target,
+    };
+  }
 
-    child.emit("message", { type: "runner.worker.revoked" });
-    await eventually(() => hasStopMessage(child));
-    child.emit("exit", 0);
-    await eventually(() => erasePasswords.mock.calls.length === 1);
+  it("erases saved passwords and cards when this Mac is removed, and retries if erasure fails once", async () => {
+    const passwords = fakePasswords();
+    passwords.eraseVault.mockRejectedValueOnce(new Error("broker busy"));
+    const mac = await removedMac(passwords);
+    await mac.remove();
+    expect(await mac.row()).toMatchObject({ erasePending: true, passwordVault: "vault-a" });
 
-    // A transient passwords erasure failure leaves erasePending true so the next reconcile retries it.
     await eventually(async () => {
-      await running.service.reconcile().catch(() => undefined);
-      return erasePasswords.mock.calls.length === 2;
+      await mac.service.reconcile().catch(() => undefined);
+      return passwords.eraseVault.mock.calls.length === 2;
     });
     await eventually(
       async () =>
-        (await running.service.status(target.deploymentId)).runner.detail ===
+        (await mac.service.status(mac.target.deploymentId)).runner.detail ===
         "This Mac was removed from this Opensteer’s devices.",
     );
+    expect(passwords.erased).toEqual(["vault-a"]);
+    // An earlier version can read the file again.
+    expect(await mac.row()).toMatchObject({ erasePending: false });
+    expect(await mac.row()).not.toHaveProperty("passwordVault");
+  });
+
+  it.each(["the answer is lost", "a later step fails"])(
+    "never erases passwords saved since, when %s after the erase",
+    async (failure) => {
+      const passwords = fakePasswords();
+      const mac = await removedMac(passwords);
+      const slots = path.dirname(mac.child.dataDirectory);
+      const erase = passwords.eraseVault.getMockImplementation()!;
+      passwords.eraseVault.mockImplementationOnce(async (asked) => {
+        await erase(asked);
+        if (failure === "the answer is lost") throw new Error("connection lost");
+        await chmod(slots, 0o500);
+      });
+      await mac.remove();
+      const service = await mac.restart(async () => {
+        await chmod(slots, 0o700);
+        expect(passwords.erased).toEqual(["vault-a"]);
+        expect((await mac.row()).erasePending).toBe(true);
+        // The person sets up again before Opensteer takes the removal up again.
+        passwords.vault = "vault-b";
+      });
+      await eventually(async () => !(await mac.row()).erasePending);
+      expect(passwords.eraseVault.mock.calls).toEqual([["vault-a"], ["vault-a"]]);
+      expect(passwords.erased).toEqual(["vault-a"]);
+      expect(passwords.vault).toBe("vault-b");
+      await service.shutdown();
+    },
+  );
+
+  it("keeps to those passwords when the Home reports the removal too", async () => {
+    const passwords = fakePasswords();
+    const mac = await removedMac(passwords, {
+      leaveFetch: async () => {
+        throw new Error("offline");
+      },
+    });
+    const erase = passwords.eraseVault.getMockImplementation()!;
+    passwords.eraseVault.mockImplementationOnce(async (asked) => {
+      await erase(asked);
+      throw new Error("connection lost");
+    });
+    const leaving = mac.service.leaveDeployment({ deploymentId: mac.target.deploymentId });
+    await eventually(() => hasStopMessage(mac.child));
+    mac.child.emit("exit", 0);
+    await expect(leaving).rejects.toThrow("connection lost");
+    expect(await mac.row()).toMatchObject({ state: "leaving", passwordVault: "vault-a" });
+    passwords.vault = "vault-b";
+    await mac.service.markRemoved(mac.target.deploymentId);
+    await eventually(async () => !(await mac.row()).erasePending);
+    expect((await mac.row()).state).toBe("removed");
+    expect(passwords.erased).toEqual(["vault-a"]);
+  });
+
+  const keptPasswords =
+    "The passwords saved on it were kept. Delete them in Opensteer Passwords if you no longer want them.";
+
+  it.each(["none", "vault-a"])(
+    "keeps the passwords, says so and never asks again when their vault can't be named (%s)",
+    async (vault) => {
+      const passwords = fakePasswords(vault);
+      const mac = await removedMac(passwords, {
+        leaveFetch: async () => {
+          throw new Error("offline");
+        },
+      });
+      passwords.currentVault.mockRejectedValueOnce(new Error("could not look"));
+      const leaving = mac.service.leaveDeployment({ deploymentId: mac.target.deploymentId });
+      await eventually(() => hasStopMessage(mac.child));
+      mac.child.emit("exit", 0);
+      await leaving;
+      // The Mac is out all the same, and what happened to the passwords stays on its line.
+      expect(await mac.row()).toMatchObject({ state: "leaving", erasePending: false });
+      expect((await mac.service.status(mac.target.deploymentId)).runner.detail).toBe(
+        `Signed out on this Mac. Removal from the Host is unconfirmed. ${keptPasswords}`,
+      );
+
+      passwords.vault = "vault-b";
+      const service = await mac.restart();
+      await service.reconcile();
+      expect(passwords.eraseVault).not.toHaveBeenCalled();
+      expect(passwords.vault).toBe("vault-b");
+    },
+  );
+
+  it("writes down which passwords a removal means together with the removal", async () => {
+    const passwords = fakePasswords();
+    const mac = await removedMac(passwords);
+    const seen: unknown[] = [];
+    passwords.currentVault.mockImplementationOnce(async () => {
+      seen.push(await mac.row());
+      return "vault-a";
+    });
+    passwords.eraseVault.mockImplementationOnce(async () => {
+      seen.push(await mac.row());
+      throw new Error("The Mac lost power");
+    });
+    await mac.remove();
+    await eventually(() => seen.length === 2);
+    expect(seen).toMatchObject([
+      { state: "active", erasePending: false },
+      { state: "removed", erasePending: true, passwordVault: "vault-a" },
+    ]);
+    passwords.vault = "vault-b";
+    await mac.restart();
+    await eventually(async () => !(await mac.row()).erasePending);
+    expect(passwords.erased).toEqual([]);
+  });
+
+  it("keeps the passwords and says so when an earlier version left a removal open", async () => {
+    const passwords = fakePasswords();
+    passwords.eraseVault.mockRejectedValueOnce(new Error("broker busy"));
+    const mac = await removedMac(passwords);
+    await mac.remove();
+    const service = await mac.restart(async (file) => {
+      // An earlier version wrote no vault down.
+      const saved = JSON.parse(await readFile(file, "utf8"));
+      delete saved.runners[mac.target.deploymentId].passwordVault;
+      await writeFile(file, JSON.stringify(saved));
+    });
+    await eventually(async () => !(await mac.row()).erasePending);
+    expect(passwords.eraseVault).toHaveBeenCalledOnce();
+    expect(passwords.erased).toEqual([]);
+    expect(await service.status(mac.target.deploymentId)).toMatchObject({
+      membership: { state: "removed", leaveUnconfirmed: false, passwordsKept: true },
+      runner: { detail: `This Mac was removed from this Opensteer’s devices. ${keptPasswords}` },
+    });
   });
 
   it("waits for an in-flight profile erasure before shutdown resolves", async () => {
@@ -4955,7 +5122,7 @@ function fixture(
     readonly clearDeploymentSession?: LocalRunnerServiceDependencies["clearDeploymentSession"];
     readonly computerUse?: LocalRunnerServiceDependencies["computerUse"];
     readonly profileErasure?: DesktopBrowserProfileErasure;
-    readonly erasePasswords?: LocalRunnerServiceDependencies["erasePasswords"];
+    readonly passwords?: LocalRunnerServiceDependencies["passwords"];
     /** A worker that answers neither the stop message nor the kill. */
     readonly stubborn?: boolean;
     readonly stopTimeouts?: LocalRunnerServiceDependencies["stopTimeouts"];
@@ -5007,7 +5174,7 @@ function fixture(
     ...(browser ? { browser } : {}),
     computerName: async () => "Studio Mac",
     ...(options.profileErasure ? { profileErasure: options.profileErasure } : {}),
-    ...(options.erasePasswords ? { erasePasswords: options.erasePasswords } : {}),
+    ...(options.passwords ? { passwords: options.passwords } : {}),
     ...(options.computerUse ? { computerUse: options.computerUse } : {}),
     ...(options.browserExit ? { browserExit: options.browserExit } : {}),
     fork,

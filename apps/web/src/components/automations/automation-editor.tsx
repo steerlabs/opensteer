@@ -11,11 +11,8 @@ import {
   type ThreadSummary,
   type TriggerDetail,
 } from "@opensteer/client/host";
-import {
-  TRIGGER_SCRIPT_UPDATE_REASON,
-  type AutomationScript,
-  type TriggerSource,
-} from "@opensteer/triggers";
+import { TRIGGER_SCRIPT_UPDATE_REASON, type TriggerSource } from "@opensteer/triggers/models";
+import type { AutomationScript } from "@opensteer/triggers/script";
 import { useShell } from "../app-shell.js";
 import { Icon } from "../icon.js";
 import { LoadingRows } from "../loading-rows.js";

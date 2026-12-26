@@ -18,6 +18,11 @@ import {
 } from "./cloud-browser.js";
 import { billingLapseKeptMilliseconds, CloudComputerStore } from "./store.js";
 
+/** The fleet's own records of an exit: every empty field is null, and one can wait for something. */
+const exitRecords = fixture.examples
+  .filter((e) => e.path === "/exit/read" && !e.answer.exit)
+  .map((e) => e.answer);
+
 function bodyOf<P extends ControllerRequest["path"]>(
   path: P,
   request: ControllerRequest | undefined,
@@ -213,10 +218,33 @@ integration("Cloud browser lifetime", () => {
       expect((await post("open", { ...input, [forbidden]: "other" })).statusCode).toBe(400);
     expect(writes()).toEqual([]);
     await addExit();
-    const opened = await post("open", input);
+    const parent = "https://" + computer.hostname;
+    for (const other of [
+      parent + "/",
+      parent + ".elsewhere.test",
+      "app://home-ui-00000000-0000-4000-8000-000000000999",
+      "https://*.example",
+      "null",
+    ]) {
+      expect((await post("open", { ...input, parent: other })).statusCode).toBe(400);
+    }
+    expect(writes()).toEqual([]);
+    const opened = await post("open", { ...input, parent });
     expect(opened.statusCode, opened.body).toBe(200);
     expect(opened.headers["cache-control"]).toContain("no-store");
     expect(opened.json()).toEqual({ url: expect.stringMatching(/^https:/) });
+    expect(writes().find((call) => call.path === "/first")?.body).toMatchObject({ parent });
+    for (const parent of [
+      "app://opensteer",
+      "app://home-ui-" + deploymentId.slice(4).toLowerCase(),
+      f.portalOrigin.origin,
+    ]) {
+      for (const view of [{}, { watch: true, tab: "t1" }]) {
+        const reply = await post("open", { ...input, ...view, parent });
+        expect(reply.statusCode, reply.body).toBe(200);
+        expect(bodyOf("/open", writes().at(-1))).toMatchObject({ parent, ...view });
+      }
+    }
     expect(JSON.stringify(f.logs)).not.toContain("door=example");
     expect((await post("end", { deviceSessionId: input.deviceSessionId })).json()).toEqual({
       queued: true,
@@ -746,6 +774,19 @@ integration("Cloud browser lifetime", () => {
       expect(start.login).toMatchObject({ username: "example", password: "dummy" });
     }
   });
+  it.each(exitRecords)(
+    "opens a browser that brings its exit record from another Account (waiting: $waiting)",
+    async (record) => {
+      const { open } = await prepare();
+      controller.mockClear();
+      controller.mockResolvedValueOnce({ exitVersionChanged: true }).mockResolvedValueOnce(record);
+      expect(await open()).toEqual({ waiting: "opening" });
+      expect(await open()).toHaveProperty("url");
+      const [first, , second] = controller.mock.calls.map(([call]) => call);
+      expect(bodyOf("/exit", first).ifVersion).toBe(0);
+      expect(bodyOf("/exit", second).ifVersion).toBe(record.version);
+    },
+  );
   it("keeps local version zero distinct from fleet version one and refreshes only on a version conflict", async () => {
     const { open, browserId } = await prepare();
     const binding = () =>
@@ -778,7 +819,7 @@ integration("Cloud browser lifetime", () => {
     expect(bodyOf("/exit", controller.mock.calls[0]?.[0]).ifVersion).toBe(1);
     controller
       .mockResolvedValueOnce({ exitVersionChanged: true })
-      .mockResolvedValueOnce({ version: 6, exit: null });
+      .mockResolvedValueOnce({ ...exitRecords[0], version: 6 });
     expect(await open()).toEqual({ waiting: "opening" });
     expect(controller.mock.calls.map(([call]) => call.path)).toEqual([
       "/exit",

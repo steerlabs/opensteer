@@ -25,6 +25,7 @@ import type { HomeUiSource } from "./home-ui-source.js";
 /** The main window, as this needs it: where it is, and loading another page. */
 export interface HomeUiWindow {
   visible?(): boolean;
+  retryRenderer?(): Promise<boolean>;
   url(): string;
   load(url: string): Promise<void>;
 }
@@ -130,6 +131,7 @@ export class DesktopHomeUi {
   #recheckApply = false;
   #lastCheckAt = Number.NEGATIVE_INFINITY;
   #revivedAt = Number.NEGATIVE_INFINITY;
+  #revivals = 0;
   #disposed = false;
 
   constructor(options: {
@@ -517,7 +519,25 @@ export class DesktopHomeUi {
     const origin = desktopUrlOrigin(url);
     if (!this.#served) {
       // Opensteer's own page whose process ended shows nothing until it is loaded again.
-      if (reason && origin === desktopAppOrigin && this.#mayRevive()) await this.#revive();
+      if (!reason || origin !== desktopAppOrigin || !this.#window) return;
+      if (!this.#mayRevive()) {
+        const window = this.#window;
+        const generation = this.#loadGeneration;
+        const document = this.#documentId;
+        if (this.#revivals === 1) await new Promise((resolve) => setTimeout(resolve, 1000));
+        else if (!(await window.retryRenderer?.())) return;
+        // Another navigation, window or attachment may have won during the pause or prompt.
+        if (
+          this.#disposed ||
+          this.#window !== window ||
+          generation !== this.#loadGeneration ||
+          document !== this.#documentId ||
+          window.url() !== url
+        )
+          return;
+        if (this.#revivals >= 2) this.#revivals = 0;
+      }
+      await this.#revive();
       return;
     }
     const servedOrigin = desktopHomeUiOrigin(this.#served.home);
@@ -544,12 +564,13 @@ export class DesktopHomeUi {
     );
   }
 
-  /** A page whose process ended again within a minute is not loaded again by itself. */
+  /** One immediate revival per minute. A custom build that keeps dying falls back to stock. */
   #mayRevive(): boolean {
     return this.#now() - this.#revivedAt >= 60_000;
   }
 
   #revive(): Promise<void> {
+    this.#revivals = this.#mayRevive() ? 1 : this.#revivals + 1;
     this.#revivedAt = this.#now();
     return this.#trackSwitch(this.#apply("reload", true));
   }

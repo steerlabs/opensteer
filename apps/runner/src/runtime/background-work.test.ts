@@ -177,3 +177,16 @@ it("bounds the list to the newest items without losing older wakes", () => {
   expect(reports()).toMatchObject([{ text: "first done" }]);
   tracker.close();
 });
+
+it("keeps a quiet program and the result it still owes through an update", async () => {
+  const { tracker, reports, publish } = setup();
+  vi.advanceTimersByTime(runBackgroundMaxMs + 1);
+  expect(tracker.holdsComputer()).toBe(false);
+  expect(tracker.canRestart()).toBe(false);
+  publish({ type: "ended", id: "one", outcome: "completed", wake: "done" });
+  await Promise.resolve();
+  expect(tracker.canRestart()).toBe(false);
+  tracker.acknowledge(reports()[0]!.reportId);
+  expect(tracker.canRestart()).toBe(true);
+  tracker.close();
+});

@@ -115,6 +115,8 @@ export const DesktopDeviceMembershipSchema = z.strictObject({
   runnerId: RunnerIdSchema.nullable(),
   generation: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   leaveUnconfirmed: z.boolean().optional(),
+  /** The removal left the passwords saved on this computer; the Runner's detail says so. */
+  passwordsKept: z.boolean().optional(),
   enrolled: z.boolean().optional(),
   sessionState: z.enum(["ready", "confirming", "sign-in-again", "bind-failed"]).optional(),
   sessionDetail: z.string().min(1).max(2_000).optional(),
@@ -1507,6 +1509,8 @@ function boundedUtf8String(minimumBytes: number, maximumBytes: number) {
  * in the address, so every request names the Deployment it was made for.
  */
 export const desktopHostRouteOrigin = "app://opensteer";
+/** Desktop main sets Origin to the Home for transport. This names the page showing the frame. */
+export const desktopBrowserParentHeader = "x-opensteer-browser-parent";
 /**
  * Where the desktop serves one Home's own build of the UI: an origin per Home,
  * so its storage, Host routes and bridge authority are that Home's alone. Its

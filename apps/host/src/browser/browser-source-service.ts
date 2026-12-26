@@ -73,6 +73,7 @@ import { siteOf } from "@opensteer/browser-runtime-core";
 import type { BrowserService, BrowserSignInTarget } from "./browser-service.js";
 import { storageSites } from "./site-storage-carry.js";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
+import { PendingConnections } from "../server/pending-connections.js";
 import {
   admitSignIn,
   admitWithin,
@@ -86,8 +87,6 @@ const operationTimeoutMs = 25_000;
 const helloTimeoutMs = 10_000;
 const heartbeatMs = 15_000;
 const maxPendingOperations = 8;
-const maxPendingSourceConnections = 8;
-const maxTotalPendingSourceConnections = 128;
 const pairingWindowMs = 60_000;
 const maxPairingAttemptsPerStep = 30;
 const drainPageSize = 64;
@@ -223,10 +222,9 @@ export class BrowserSourceService {
   readonly #now: () => number;
   readonly #connections = new Map<BrowserSourceId, SourceSocket>();
   readonly #sockets = new Set<WebSocket>();
-  readonly #pendingHandshakes = new Set<WebSocket>();
   /** Authenticated sources not yet ready; they replace a live connection only once ready. */
   readonly #authenticating = new Set<SourceSocket>();
-  readonly #pendingByAddress = new Map<string, number>();
+  readonly #pending = new PendingConnections();
   readonly #turns = new Map<string, Promise<unknown>>();
   /** Invocations whose `state.import` crossed the submit edge and lost their reply (rule 4). */
   readonly #uncertainInvocations = new Set<string>();
@@ -383,23 +381,12 @@ export class BrowserSourceService {
     }
     const wire = negotiateWire(stated.kind === "valid" ? stated.wire : null);
     const tolerant = wire.kind === "negotiated" && wire.wire >= tolerantWire;
-    const pending = this.#pendingByAddress.get(address) ?? 0;
-    if (
-      pending >= maxPendingSourceConnections ||
-      this.#pendingHandshakes.size >= maxTotalPendingSourceConnections
-    ) {
+    const clearPending = this.#pending.acquire(address);
+    if (!clearPending) {
       socket.close(1013, "Source connection capacity reached");
       return;
     }
     this.#sockets.add(socket);
-    this.#pendingHandshakes.add(socket);
-    this.#pendingByAddress.set(address, pending + 1);
-    const clearPending = () => {
-      if (!this.#pendingHandshakes.delete(socket)) return;
-      const count = (this.#pendingByAddress.get(address) ?? 1) - 1;
-      if (count === 0) this.#pendingByAddress.delete(address);
-      else this.#pendingByAddress.set(address, count);
-    };
     let peer: SourceSocket | null = null;
     let authenticating = false;
     let challengedSourceId: BrowserSourceId | null = null;

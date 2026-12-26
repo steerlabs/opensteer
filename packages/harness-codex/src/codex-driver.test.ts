@@ -1965,6 +1965,55 @@ describe("Codex app-server harness", () => {
     await fixture.adapter.close();
   });
 
+  it("pairs MCP cancellation with the exact open item even before its start or in a child", async () => {
+    const fixture = await setup("mcp-cancellations");
+    const session = await fixture.adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    const completed = () => observer.events.filter((e) => e.type === "tool.completed");
+    const read = (callId: string, threadId = "codex-thread-1") =>
+      session.observeMcpCall!("opensteer_task_read", { threadId, callId, itemId: "unrelated" })!;
+    try {
+      const execution = session.execute(fixture.turn("Read"));
+      await observer.waitFor("tool.started");
+      const stale = read("first");
+      const cancel = read("first");
+      const retry = read("retry");
+      stale();
+      read("first", "another-thread")();
+      session.observeMcpCall!("other", { callId: "first", threadId: "codex-thread-1" })!();
+      expect(completed()).toEqual([]);
+      cancel();
+      cancel();
+      await observer.waitFor("tool.completed");
+      expect(completed()).toMatchObject([
+        { data: { callId: "first", outcome: "cancelled", isError: true } },
+      ]);
+      read("early")();
+      await steerOf(session)({ input: humanInput("Continue") });
+      await vi.waitFor(() =>
+        expect(observer.events.filter((e) => e.type === "tool.started")).toHaveLength(4),
+      );
+      retry();
+      const node = await observer.waitFor("node.started");
+      const child = read("first", node.data.sessionRef!);
+      child();
+      await vi.waitFor(() => expect(completed()).toHaveLength(4));
+      expect(completed().map((e) => e.data)).toMatchObject([
+        { callId: "first", outcome: "cancelled" },
+        { callId: "early", outcome: "cancelled" },
+        { callId: "retry", isError: false, output: { text: "done" } },
+        { callId: "first", nodeId: node.data.nodeId, outcome: "cancelled" },
+      ]);
+      await session.interrupt();
+      await execution;
+      child();
+      expect(completed()).toHaveLength(4);
+    } finally {
+      await session.stop();
+      await fixture.adapter.close();
+    }
+  });
+
   it("reports direct Request calls as Opensteer tools", async () => {
     const fixture = await setup("direct-tools");
     const session = await fixture.adapter.startSession(fixture.context);

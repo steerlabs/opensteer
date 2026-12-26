@@ -8776,6 +8776,8 @@ describe("RunnerRuntime", () => {
       await waitUntil(
         () => runtime.activeRunIds().length === 0 && hasEvent(outbound, "run.completed"),
       );
+      // Sent, but still owed to the Home. A restart would discard the journal.
+      expect(runtime.canRestart()).toBe(false);
       closing = runtime.close().then(() => {
         disconnected = true;
         return runtime.connectionLost(sink);

@@ -983,7 +983,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
           await rm(keyOut, { force: true });
           try {
             const result = await this.#processes.run(
-              (kept ? reclaimSpec : adoptSpec)(
+              transferSpec(
                 hostSpec(
                   release,
                   manifest,
@@ -999,8 +999,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
                   this.#agentHome,
                 ),
                 release,
-                input,
-                keyOut,
+                kept ? reclaimCommand(input) : adoptCommand(input, keyOut),
               ),
               { signal: abort.signal, timeoutMs: oneCommandMs },
             );
@@ -3804,7 +3803,7 @@ function postgresSpec(
   };
 }
 
-/** The Host receives the wrapping key once, on its inherited startup pipe. */
+/** The Host receives every secret once, on its inherited startup pipe, and none in its environment. */
 export function hostSpec(
   release: VerifiedPersonalRuntimeRelease,
   manifest: PersonalDeploymentManifest,
@@ -3874,8 +3873,8 @@ export function hostSpec(
       ...(extraCertificateAuthorities ? { NODE_EXTRA_CA_CERTS: extraCertificateAuthorities } : {}),
     },
     executable: release.entrypoints.host,
-    secretInput: { [personalCredentialKeySecret]: secrets.credentialKey },
-    secretEnvironment: {
+    secretInput: {
+      [personalCredentialKeySecret]: secrets.credentialKey,
       OPENSTEER_AUTH_SECRET: secrets.hostAuthSecret,
       OPENSTEER_DATABASE_URL: databaseUrl(manifest, secrets),
       // Pre-registers the enrollment this computer's messaging service redeems,
@@ -4511,66 +4510,56 @@ const copiesEndedExitCode = 8;
 const oneCommandMs = 10 * 60_000;
 
 /**
- * The Host's own configuration, running `deployment-transfer adopt` (bundled beside the Host as
- * `services/deployment-transfer.mjs`) instead of the Host. Its credential key is written to
- * `credentialKeyOut` rather than read from the app, so no key is piped to it.
+ * The Host's own configuration, running `deployment-transfer` (bundled beside the Host as
+ * `services/deployment-transfer.mjs`) instead of the Host. It gets the Host's own start-up values
+ * but the credential key: an archive brings its own, and a copy kept here needs none for this.
  */
-function adoptSpec(
+function transferSpec(
   host: PersonalProcessSpec,
   release: VerifiedPersonalRuntimeRelease,
-  input: PersonalAdoption,
-  credentialKeyOut: string,
+  command: readonly string[],
 ): PersonalProcessSpec {
-  const { secretInput: _secretInput, ...spec } = host;
+  const { [personalCredentialKeySecret]: _credentialKey, ...secretInput } = host.secretInput ?? {};
   return {
-    ...spec,
-    arguments: [
-      path.join(release.directory, "services", "deployment-transfer.mjs"),
-      "adopt",
-      "--input",
-      input.archivePath,
-      "--arrived",
-      input.arrivedPath,
-      "--data-key-file",
-      input.dataKeyPath,
-      "--transfer-id",
-      input.transferId,
-      "--completion-token-file",
-      input.completionTokenPath,
-      "--from-epoch",
-      String(input.fromEpoch),
-      "--credential-key-out",
-      credentialKeyOut,
-      ...(input.runner ? ["--promote-runner", input.runner.runnerId] : []),
-    ],
+    ...host,
+    secretInput,
+    arguments: [path.join(release.directory, "services", "deployment-transfer.mjs"), ...command],
     executable: release.entrypoints.node,
   };
 }
 
+/** Places `input`'s archive, and writes the credential key it came with to `credentialKeyOut`. */
+const adoptCommand = (input: PersonalAdoption, credentialKeyOut: string): readonly string[] => [
+  "adopt",
+  "--input",
+  input.archivePath,
+  "--arrived",
+  input.arrivedPath,
+  "--data-key-file",
+  input.dataKeyPath,
+  "--transfer-id",
+  input.transferId,
+  "--completion-token-file",
+  input.completionTokenPath,
+  "--from-epoch",
+  String(input.fromEpoch),
+  "--credential-key-out",
+  credentialKeyOut,
+  ...(input.runner ? ["--promote-runner", input.runner.runnerId] : []),
+];
+
 /** Readies the copy of a Home kept here as a restored one, which completes `input`'s transfer. */
-function reclaimSpec(
-  host: PersonalProcessSpec,
-  release: VerifiedPersonalRuntimeRelease,
-  input: PersonalAdoption,
-): PersonalProcessSpec {
-  const { secretInput: _secretInput, ...spec } = host;
-  return {
-    ...spec,
-    arguments: [
-      path.join(release.directory, "services", "deployment-transfer.mjs"),
-      "restored",
-      "--transfer-id",
-      input.transferId,
-      "--completion-token-file",
-      input.completionTokenPath,
-      "--from-epoch",
-      String(input.fromEpoch),
-      "--connect-generation",
-      String(input.connectGeneration ?? 0),
-    ],
-    executable: release.entrypoints.node,
-  };
-}
+const reclaimCommand = (input: PersonalAdoption): readonly string[] => [
+  "restored",
+  "--transfer-id",
+  input.transferId,
+  "--completion-token-file",
+  input.completionTokenPath,
+  "--from-epoch",
+  String(input.fromEpoch),
+  "--connect-generation",
+  String(input.connectGeneration ?? 0),
+];
 
 /** This Mac's device Runner identity, copied into the new Home's Runner folder when it's empty. */
 async function copyRunnerIdentity(

@@ -334,7 +334,7 @@ async function measure(events: number) {
       expect(JSON.stringify(plans.doneCount)).toContain("threads_current_done");
       expect(JSON.stringify(plans.settledCount)).toContain("threads_current_open");
     }
-    expect(JSON.stringify(plans.detail)).toContain("transcript_root");
+    expect(JSON.stringify(plans.detail)).toContain("transcript_task_items");
     // Each computer's count stops at the cap: the hosting computer's scan ends after 1,000 rows,
     // and every other computer reads the partial index. Rows read, not rows returned: a scan that
     // filters the whole table down to nothing returns no rows but reads them all.

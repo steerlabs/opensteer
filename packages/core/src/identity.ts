@@ -28,8 +28,11 @@ export const IdentityPasswordSchema = z
 // must agree on the shape, and drifting copies would reject valid links.
 export const LocalPasswordRecoveryTokenSchema = z.string().regex(/^olpr_[A-Za-z0-9_-]{43}$/u);
 
+/** An email address as it is kept and compared everywhere, however somebody wrote it. */
+export const foldEmail = (value: string): string => value.normalize("NFKC").trim().toLowerCase();
+
 export function normalizeIdentityEmail(value: string): IdentityEmail {
-  return IdentityEmailSchema.parse(value.normalize("NFKC").trim().toLowerCase());
+  return IdentityEmailSchema.parse(foldEmail(value));
 }
 
 /** The shape of the device behind a session, for the picture a person recognises it by. */

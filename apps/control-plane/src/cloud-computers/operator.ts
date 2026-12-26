@@ -39,6 +39,12 @@ export const cloudComputerOperatorUsage = `Usage: cloud-computer-operator-main.j
   take-back <computer-id>
     Ends a given one. It is turned off, kept 30 days, then deleted. Until then, give brings it back.
   lease-show | lease-release <holder>
+  home-releases
+    The version every Cloud Computer is given, and each release of the public list this Account
+    looked at, with the reason where it gives one to nobody.
+  home-release-hold <x.y.z> <reason> | home-release-unhold <x.y.z>
+    Keeps a release from every Home that does not run it yet; they are given the one before. A Home
+    that already runs it stays on it. Ending the hold has the release looked at anew.
   checkout-list | billing-reconcile | claim-retry <computer-id>
 
 browser-take-over gives a computer a browser that comes from another browser service, in place of its
@@ -91,7 +97,14 @@ export async function runCloudComputerOperator(
   else if (action === "lease-release" && subject && args.length === 0) {
     await store.releaseProvisionerLease(z.uuid().parse(subject));
     result = { released: true };
-  } else if (action === "checkout-list" && !subject) result = await store.unresolvedCheckouts();
+  } else if (action === "home-releases" && !subject) result = await store.operatorHomeReleases();
+  else if (action === "home-release-hold" && subject) {
+    const why = args.join(" ").trim().slice(0, 1000);
+    if (!why) throw new ControlPlaneError("bad_request", cloudComputerOperatorUsage);
+    result = await store.holdHomeRelease(subject, why);
+  } else if (action === "home-release-unhold" && subject && args.length === 0)
+    result = await store.endHomeReleaseHold(subject);
+  else if (action === "checkout-list" && !subject) result = await store.unresolvedCheckouts();
   else if (action === "billing-reconcile" && !subject) {
     const errors: ReturnType<typeof billingErrorDetails>[] = [];
     const ran = await store.reconcileBilling((error) => errors.push(billingErrorDetails(error)));

@@ -4,9 +4,11 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
+import type { HarnessSession } from "@opensteer/harness";
 import { agentToolPayloadMaxSerializedBytes, hostInternalRoutePaths } from "@opensteer/protocol";
 import { HostTransportError, type HostTransport } from "@opensteer/runner-client";
 import { closeHttpServerNow, refuseConnection } from "@opensteer/shared/httpServer";
+import { isRecord } from "@opensteer/shared/isRecord";
 
 export type CredentialRouteName = "agent-tools";
 
@@ -40,6 +42,24 @@ const forwardedResponseHeaders = [
   "mcp-session-id",
 ] as const;
 
+/** Inspect only the routing fields. The Host validates the original message. */
+function mcpEnvelope(session: string, body: Buffer) {
+  let message: unknown;
+  try {
+    message = JSON.parse(body.toString("utf8"));
+  } catch {
+    return;
+  }
+  if (!isRecord(message) || message.jsonrpc !== "2.0" || !isRecord(message.params)) return;
+  const cancelled = message.method === "notifications/cancelled" && message.id === undefined;
+  const id = cancelled ? message.params.requestId : message.id;
+  if (typeof id !== "string" && !Number.isSafeInteger(id)) return;
+  const key = JSON.stringify([session, id]);
+  if (cancelled) return { kind: "cancel" as const, key };
+  if (message.method !== "tools/call" || typeof message.params.name !== "string") return;
+  return { kind: "call" as const, key, name: message.params.name, meta: message.params._meta };
+}
+
 /**
  * Stands in for the Host's tool endpoints on loopback, for one Run. The engine
  * gets this listener's URLs and a secret that works nowhere else; the Host
@@ -48,6 +68,8 @@ const forwardedResponseHeaders = [
  * tenant isolation: the process sandbox still decides who can reach it.
  */
 export class CredentialProxy {
+  observeMcpCall: HarnessSession["observeMcpCall"];
+  readonly #cancellations = new Map<string, () => void>();
   readonly #hostTransport: HostTransport;
   readonly #inFlight = new Set<AbortController>();
   /** Open server-to-client streams, which may last as long as the engine wants. */
@@ -125,7 +147,7 @@ export class CredentialProxy {
   /** Authority ended: refuse new calls and end the open ones. */
   revoke(): void {
     this.#revoked = true;
-    for (const call of this.#inFlight) call.abort(authorityEndedReason);
+    this.suspend();
   }
 
   /** Whether it can carry another Run: neither revoked nor closed. */
@@ -136,6 +158,8 @@ export class CredentialProxy {
   /** A warm engine went idle: nothing it sends reaches the Host until the next Run resumes it. */
   suspend(): void {
     this.#suspended = true;
+    this.#cancellations.clear();
+    this.observeMcpCall = undefined;
     for (const call of this.#inFlight) call.abort(authorityEndedReason);
   }
 
@@ -170,18 +194,36 @@ export class CredentialProxy {
     const method = (request.method ?? "GET").toUpperCase();
     const isMutation = mutationMethods.has(method);
     const stream = method === "GET";
-    if (stream ? this.#openStreams >= this.#maxStreams : this.#calls() >= this.#maxCalls) {
+    const session = request.headers["mcp-session-id"];
+    const mcp = method === "POST" && typeof session === "string" && session;
+    // A full set of held calls must still be cancellable. Reserve one small notification
+    // per call, never a second pool of tool invocations.
+    const full = !stream && this.#calls() >= this.#maxCalls;
+    if (
+      stream
+        ? this.#openStreams >= this.#maxStreams
+        : full && (!mcp || this.#calls() >= 2 * this.#maxCalls)
+    )
       return reply(response, 503);
-    }
     const call = new AbortController();
     this.#inFlight.add(call);
     if (stream) this.#openStreams += 1;
     response.on("close", () => call.abort());
     let forwardedUpstream = false;
     try {
-      const body = await this.#readBody(request, call.signal);
-      if (body === "too-large") return reply(response, 413);
+      const body = await this.#readBody(
+        request,
+        call.signal,
+        full ? Math.min(this.#maxBodyBytes, 16 * 1024) : this.#maxBodyBytes,
+      );
+      if (body === "too-large") return reply(response, full ? 503 : 413);
       if (body === "timed-out") return reply(response, 408);
+      call.signal.throwIfAborted();
+      if (mcp && (this.observeMcpCall || full)) {
+        const message = mcpEnvelope(mcp, body);
+        if (full && message?.kind !== "cancel") return reply(response, 503);
+        if (message) this.#observe(message, response);
+      }
       const forward = async (payload: Buffer) => {
         const token = await route.token();
         call.signal.throwIfAborted();
@@ -313,6 +355,28 @@ export class CredentialProxy {
     return this.#inFlight.size - this.#openStreams;
   }
 
+  /** Only MCP can say the caller gave up. A socket closing can precede that notice
+   * or just mean the reply was lost. Keep no arguments or response bodies. */
+  #observe(message: NonNullable<ReturnType<typeof mcpEnvelope>>, response: ServerResponse) {
+    const { key } = message;
+    try {
+      if (message.kind === "cancel") {
+        const notify = this.#cancellations.get(key);
+        this.#cancellations.delete(key);
+        notify?.();
+        return;
+      }
+      const notify = this.observeMcpCall?.(message.name, message.meta);
+      if (!notify) return;
+      this.#cancellations.set(key, notify);
+      response.once("finish", () => {
+        if (this.#cancellations.get(key) === notify) this.#cancellations.delete(key);
+      });
+    } catch {
+      // Observation cannot veto a call or its cancellation.
+    }
+  }
+
   #authorized(header: string | undefined): boolean {
     if (!header?.startsWith("Bearer ")) return false;
     const presented = Buffer.from(header.slice("Bearer ".length));
@@ -322,13 +386,13 @@ export class CredentialProxy {
   async #readBody(
     request: IncomingMessage,
     signal: AbortSignal,
+    maxBodyBytes: number,
   ): Promise<Buffer | "timed-out" | "too-large"> {
     const declared = Number(request.headers["content-length"] ?? 0);
-    if (declared > this.#maxBodyBytes) {
+    if (declared > maxBodyBytes) {
       request.resume();
       return "too-large";
     }
-    const maxBodyBytes = this.#maxBodyBytes;
     return new Promise((resolve, reject) => {
       const chunks: Buffer[] = [];
       let size = 0;

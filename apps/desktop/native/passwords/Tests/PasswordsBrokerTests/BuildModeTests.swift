@@ -11,7 +11,7 @@ final class BuildModeTests: XCTestCase {
     XCTAssertTrue(release.root.path.hasSuffix("/Library/Application Support/Opensteer/Passwords"))
     XCTAssertTrue(development.root.path.hasSuffix("/Library/Application Support/Opensteer/Passwords (Development)"))
     for paths in [release, development] {
-      for url in [paths.socket, paths.instanceLock, paths.vault, paths.protectedFiles, paths.activity, paths.application] {
+      for url in [paths.socket, paths.instanceLock, paths.vault, paths.protectedFiles, paths.application] {
         XCTAssertEqual(url.deletingLastPathComponent().standardizedFileURL, paths.root.standardizedFileURL)
       }
     }

@@ -333,11 +333,12 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     membership?.deploymentId === membershipDeploymentId &&
     (membershipRecord(membership)?.state === "removed" ||
       membershipRecord(membership)?.state === "leaving");
+  // The same Home can return with a new version. Its client rechecks capabilities on
+  // reconnect and negotiates the version in place, without dropping the open task.
   const hostTransportIdentity = JSON.stringify([
     desktopHostTransportIdentity(selected),
     selectedConnection?.attachmentKey,
-    selectedConnection?.capabilities,
-    selectedConnection?.currentApiVersion,
+    selectedConnection?.authorityKey,
   ]);
   // Main attaches this computer's own Host once its supervisor says it can own
   // a session; a window connecting first races that attach and the Host's start.
@@ -780,6 +781,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
             setMembership(await bridge.getLocalExecutionStatus({ deploymentId: selected.id }));
           }}
           unconfirmed={membership?.membership?.leaveUnconfirmed === true}
+          passwordsKept={membership?.membership?.passwordsKept === true}
           detail={membership?.runner.detail}
           onChoose={() => setChooserFor(selected.id)}
         />

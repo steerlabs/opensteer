@@ -209,7 +209,7 @@ function PendingDeviceDetail({
 export function deviceRemovalCopy(input: {
   readonly machine: Pick<
     MachineSummary,
-    "id" | "name" | "status" | "selfRunnerId" | "capabilities"
+    "id" | "name" | "status" | "selfRunnerId" | "capabilities" | "device"
   >;
   readonly thisDevice: boolean;
   readonly profiles: Parameters<typeof deviceRemovalImpact>[1];
@@ -218,7 +218,11 @@ export function deviceRemovalCopy(input: {
   if (input.thisDevice)
     return {
       title: "Sign out and remove this computer?",
-      body: "Agents can no longer use this computer. Opensteer’s browser profiles and saved passwords here are deleted. Your files stay.",
+      body: `Agents can no longer use this computer. Opensteer’s browser profiles here are deleted${
+        input.machine.device?.platform === "macos"
+          ? ", and so are the passwords, cards and iPhone passcodes saved in it"
+          : ""
+      }. Your files stay.`,
       confirm: "Sign out and remove",
     };
   return {

@@ -1,5 +1,5 @@
 import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
-import { closeSync, createReadStream, createWriteStream, openSync } from "node:fs";
+import { createReadStream, createWriteStream } from "node:fs";
 import {
   chmod,
   mkdir,
@@ -74,10 +74,7 @@ import {
   unpackArchive,
   type ArchiveManifest,
 } from "@opensteer/deployment-archive";
-import {
-  personalCredentialKeySecret,
-  personalCredentialKeySource,
-} from "@opensteer/shared/processSecrets";
+import { personalCredentialKeySource } from "@opensteer/shared/processSecrets";
 import { CredentialService, loadOrCreateCredentialKey } from "../identity/credential-service.js";
 import { loadOrCreateHostKeys } from "../identity/host-keys.js";
 import { PluginHosting } from "../plugins/plugin-hosting.js";
@@ -1526,11 +1523,9 @@ it(
 );
 
 it(
-  "writes a move's archive and the owner's download on a running Mac Host whose credential key came on a one-use descriptor",
+  "writes a move's archive and the owner's download on a running Mac Host whose credential key the desktop handed over",
   async () => {
     const scratch = await realpath(await mkdtemp(join(tmpdir(), "opensteer-mac-key-export-")));
-    const previousSecretsFd = process.env.OPENSTEER_SECRETS_FD;
-    let descriptor: number | undefined;
     try {
       const bin = await postgresTools(scratch);
       const clone = await cloneTestDatabase("host");
@@ -1541,19 +1536,11 @@ it(
       await writeFile(join(agentHome, "NOTE.md"), "mac note\n");
 
       const credentialKey = randomBytes(32);
-      const secretsPath = join(scratch, "process-secrets.json");
-      await writeFile(
-        secretsPath,
-        JSON.stringify({ [personalCredentialKeySecret]: credentialKey.toString("base64url") }),
-        { mode: 0o600 },
-      );
-      descriptor = openSync(secretsPath, "r");
-      process.env.OPENSTEER_SECRETS_FD = String(descriptor);
-
       const port = await freePort();
       const base = privateMachineHostConfig(port, dataDirectory, clone.url);
       const config: HostConfig = {
         ...base,
+        credentialKey: credentialKey.toString("base64url"),
         credentialKeyPath: personalCredentialKeySource,
         mainComputer: "mac",
         postgresBinDirectory: bin,
@@ -1641,9 +1628,6 @@ it(
 
       const runtime = await createHostRuntime(config, { accountControlFetch });
       try {
-        // Startup already consumed the one-use secrets descriptor.
-        expect(process.env.OPENSTEER_SECRETS_FD).toBeUndefined();
-
         // 1. Owner archive download (POST /maintenance/v1/archive) exports with the in-memory key.
         const ownerHeaders = await claimPrivateMachineOwner(runtime, config);
         const owner = await runtime.store.database
@@ -1806,9 +1790,6 @@ it(
         await runtime.close();
       }
     } finally {
-      if (descriptor !== undefined) closeSync(descriptor);
-      if (previousSecretsFd === undefined) delete process.env.OPENSTEER_SECRETS_FD;
-      else process.env.OPENSTEER_SECRETS_FD = previousSecretsFd;
       await rm(scratch, { recursive: true, force: true });
     }
   },

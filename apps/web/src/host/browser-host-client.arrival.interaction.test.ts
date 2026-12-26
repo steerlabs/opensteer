@@ -106,3 +106,60 @@ it("answers a search and a picture after a start of 46 seconds, given up at 30 a
   expect(answers.map(({ ok }) => ok)).toEqual([true, true]);
   expect(asked.filter((name) => name === "tasks.search")).toHaveLength(1);
 });
+
+it("asks for a linked task with the first shell, before the workspace mounts", async () => {
+  const seed = new MockHostClient({ latencyMs: 0 });
+  const host = new MockPersonalHost(seed);
+  const threadId = seed.getSnapshot().threads[0]!.id;
+  const frames: unknown[] = [];
+  window.history.replaceState(null, "", `/tasks/${threadId}?message=one`);
+  const client = createBrowserHostClient({
+    capabilities: [],
+    fetch: host.fetch,
+    webSocketFactory: () => {
+      const socket = host.connect();
+      const send = socket.send.bind(socket);
+      vi.spyOn(socket, "send").mockImplementation((data) => {
+        if (typeof data === "string") frames.push(JSON.parse(data));
+        send(data);
+      });
+      return socket;
+    },
+  });
+  try {
+    await client.load();
+    expect(frames[0]).toMatchObject({
+      type: "client.attach",
+      selected: { scope: { kind: "thread", threadId } },
+    });
+    client.activateThread(threadId);
+    expect(frames).not.toContainEqual(expect.objectContaining({ type: "client.subscribe" }));
+  } finally {
+    window.history.replaceState(null, "", "/");
+    client.dispose();
+    host.dispose();
+  }
+});
+
+it("opens the browser socket during discovery but attaches only under the resolved Home", async () => {
+  const host = new MockPersonalHost(new MockHostClient({ latencyMs: 0 }));
+  const discovery = Promise.withResolvers<string>();
+  const open = vi.fn(host.connect);
+  const client = createBrowserHostClient({
+    capabilities: [],
+    discovery: discovery.promise,
+    fetch: host.fetch,
+    webSocketFactory: open,
+  });
+  try {
+    await vi.waitFor(() => expect(open).toHaveBeenCalledOnce());
+    expect(open.mock.results[0]!.value.sent).toEqual([]);
+    expect(client.connection.getSnapshot().scope).toBeNull();
+    discovery.resolve("verified-home");
+    await client.load();
+    expect(client.connection.getSnapshot().scope?.authorityKey).toBe("verified-home");
+  } finally {
+    client.dispose();
+    host.dispose();
+  }
+});

@@ -661,17 +661,17 @@ function redact(value: string, sensitiveValues: readonly string[]): string {
 }
 
 export function processSensitiveValues(spec: PersonalProcessSpec): readonly string[] {
-  const values = [
+  const secrets = [
     ...Object.values(spec.secretEnvironment ?? {}),
     ...Object.values(spec.secretInput ?? {}),
-    ...(spec.stdin ? [spec.stdin.trim()] : []),
   ];
-  for (const value of Object.values(spec.secretEnvironment ?? {})) {
+  const values = [...secrets, ...(spec.stdin ? [spec.stdin.trim()] : [])];
+  for (const value of secrets) {
     try {
       const parsed = new URL(value);
       if (parsed.password) values.push(parsed.password, decodeURIComponent(parsed.password));
     } catch {
-      // Most secret environment values are opaque tokens rather than URLs.
+      // Most secrets are opaque tokens rather than URLs.
     }
   }
   return [

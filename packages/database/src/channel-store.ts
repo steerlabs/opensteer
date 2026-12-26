@@ -6,6 +6,7 @@ import {
   type AdministrationCommandIdentity,
 } from "./administration-command.js";
 import { jsonValue } from "./store-primitives.js";
+import { storableJson } from "./storable-json.js";
 import { deliveryLeaseDeadline, openDeliveryProbe } from "./delivery-claim-reads.js";
 import { chatAccountState, connectionState, liveConnection } from "./connection-liveness.js";
 import { noticeDeadChatMessage } from "./bridge-ingress.js";
@@ -96,7 +97,8 @@ export interface CreateChannelConnectionInput {
 export interface ClaimedIngress {
   readonly accountId: ChannelAccountId;
   readonly claimToken: string;
-  readonly event: NormalizedChannelEvent;
+  /** Null for one this Home cannot read, as another version may have kept it: deciding it ignores it. */
+  readonly event: NormalizedChannelEvent | null;
   readonly id: ChannelIngressId;
   readonly receivedAt: Date;
 }
@@ -787,7 +789,7 @@ export class ChannelStore {
     readonly duplicate: boolean;
     readonly ingressId: ChannelIngressId;
   }> {
-    const event = NormalizedChannelEventSchema.parse(eventInput);
+    const event = storableJson(NormalizedChannelEventSchema.parse(eventInput));
     return commitPersonalMutation(this.#database, async (transaction, mutation) => {
       // Sealed for a move, or moved: refused before it is kept, so the provider, never told it
       // arrived, gives it to the computer Opensteer runs on next. Held shared so a seal waits.
@@ -1022,7 +1024,7 @@ export class ChannelStore {
       return {
         accountId: row.accountId,
         claimToken,
-        event: NormalizedChannelEventSchema.parse(row.event),
+        event: NormalizedChannelEventSchema.safeParse(row.event).data ?? null,
         id: row.id,
         receivedAt: row.receivedAt,
       };

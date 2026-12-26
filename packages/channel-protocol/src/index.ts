@@ -81,13 +81,17 @@ export const HostChannelRequestSchema = z.discriminatedUnion("operation", [
 ]);
 export type HostChannelRequest = z.infer<typeof HostChannelRequestSchema>;
 
-const RuntimeRequestBaseSchema = z.strictObject({
+/**
+ * What every request carries: enough to answer one whose operation or payload is not accepted.
+ * Not strict, as its payloads are not: a field a newer computer adds is no reason to refuse it.
+ */
+export const RuntimeRequestBaseSchema = z.object({
   ...messagingFrameBase,
   requestId: RequestIdSchema,
   type: z.literal("runtime.request"),
 });
 
-const CommitChannelIngressPayloadSchema = z.strictObject({
+const CommitChannelIngressPayloadSchema = z.object({
   connectionId: IntegrationConnectionIdSchema,
   event: NormalizedChannelEventSchema,
 });
@@ -231,7 +235,7 @@ export const ClaimedChannelDeliverySchema = z.strictObject({
 });
 export type ClaimedChannelDelivery = z.infer<typeof ClaimedChannelDeliverySchema>;
 
-export const CommitChannelIngressResultSchema = z.strictObject({
+export const CommitChannelIngressResultSchema = z.object({
   duplicate: z.boolean(),
   ingressId: z.string().min(1),
 });

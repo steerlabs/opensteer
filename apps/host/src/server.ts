@@ -4,6 +4,7 @@ import {
   accessDeviceId,
   assertCommandAdmitted,
   assertHomeMayStartWork,
+  dismissSignInCopy,
   setAccessRule,
   type DeviceAccessEffects,
 } from "@opensteer/database";
@@ -20,6 +21,7 @@ import {
 } from "./commands/owner-commands.js";
 import { commandActivity, reconcileCommandActivity } from "./commands/activity.js";
 import type { CommandProposal } from "./commands/actor.js";
+import { desktopBrowserParentHeader } from "@opensteer/protocol/desktop";
 import { runnerRestartingCloseCode } from "@opensteer/protocol";
 import { registerStandardCdpRoute } from "./browser/standard-cdp-route.js";
 import { installSealedHomeGate } from "./main-computer/sealed-edge.js";
@@ -82,7 +84,11 @@ import { describeSessionDevice } from "@opensteer/shared/sessionDevice";
 import type { AssetService } from "./assets/asset-service.js";
 import type { DeviceDriverManagementPort } from "./administration/device-driver-service.js";
 import { consumeAnonymousRateLimit } from "./identity/anonymous-rate-limit.js";
-import { installClientAddress, installTrustedProxy } from "./identity/anonymous-client-address.js";
+import {
+  anonymousClientAddress,
+  installClientAddress,
+  installTrustedProxy,
+} from "./identity/anonymous-client-address.js";
 import {
   registerManagedWorkspaceRoute,
   type managedWorkspaceComputer,
@@ -172,6 +178,7 @@ import websocket from "@fastify/websocket";
 import {
   HostToMessagingRelayMessageSchema,
   MessagingRelayToHostMessageSchema,
+  RuntimeRequestBaseSchema,
   type HostToMessagingRelayMessage,
   type MessagingRelayToHostMessage,
   type RuntimeChannelRequest,
@@ -417,6 +424,7 @@ import { unversionedRoute } from "./server/unversioned-route.js";
 import { normalizeHostError } from "./server/http-errors.js";
 import { installHostHttpBoundary } from "./server/host-http-boundary.js";
 import { hostInternalRoutePaths } from "./server/internal-routes.js";
+import { PendingConnections } from "./server/pending-connections.js";
 import { registerResponseCompression } from "./server/response-compression.js";
 import {
   registerStaticDistribution,
@@ -440,8 +448,6 @@ import type { WatchScriptService } from "./triggers/watch-script-service.js";
 export { hostInternalRoutePatterns } from "./server/internal-routes.js";
 
 const maxWebSocketFrameBytes = 1 * 1_024 * 1_024;
-const maxChallengedRunnerConnections = 8;
-const maxChallengedChannelRuntimeConnections = 8;
 const maxWebSocketBufferedBytes = 8 * 1_024 * 1_024;
 /**
  * The payload limit of WebSocket routes that state none of their own (app proxies, trigger CDP
@@ -989,7 +995,7 @@ export async function createHostServer(
   app.addContentTypeParser(runFileTransferContentType, (_request, payload, done) =>
     done(null, payload),
   );
-  const runnerChallenges = new RunnerChallengeAdmission(maxChallengedRunnerConnections);
+  const runnerChallenges = new PendingConnections();
   const phoneUpdates = new AgentPhoneUpdateHub({
     authenticator: dependencies.runnerAuthenticator,
     store: dependencies.store,
@@ -999,7 +1005,7 @@ export async function createHostServer(
     changed: () => dependencies.resourceRevisions.bump("machine"),
   });
   app.addHook("onClose", async () => phoneUpdates.close());
-  const auxiliaryChallenges = new RunnerChallengeAdmission(maxChallengedChannelRuntimeConnections);
+  const auxiliaryChallenges = new PendingConnections();
   const browserSocketSessions = new WeakMap<
     object,
     {
@@ -2219,7 +2225,12 @@ export async function createHostServer(
       const hosted = dependencies.browser.hosted;
       if (!hosted) return rpcSuccess({ closed: true as const });
       if (input.watch) await dependencies.tabs.get(session.user.id, TabIdSchema.parse(input.tabId));
-      return rpcSuccess(await hosted.open(session.user.id, session.id, input, context.signal));
+      const parent = context.headers[desktopBrowserParentHeader] ?? context.headers.origin;
+      if (parent !== undefined && typeof parent !== "string")
+        throw new OpensteerError({ code: "bad_request", message: "Invalid browser parent" });
+      return rpcSuccess(
+        await hosted.open(session.user.id, session.id, input, context.signal, parent),
+      );
     },
     "browser.hosted.hint": async (input, context) => {
       const ownerId = requireRpcSession(context).user.id;
@@ -3462,6 +3473,9 @@ export async function createHostServer(
           }),
         );
         return { type: command.type };
+      case "browser.sign-in.copy.dismiss":
+        await dismissSignInCopy(dependencies.store.database, userId, command.attemptId);
+        return { type: command.type };
       case "machine.notice.dismiss":
         await dependencies.store.dismissDeviceConnectedNotice({
           deviceId: command.machineId,
@@ -3883,7 +3897,7 @@ export async function createHostServer(
       if (
         !(await consumeAnonymousRateLimit(
           dependencies.store.database,
-          `device-leave:${request.ip}`,
+          `device-leave:${anonymousClientAddress(request)}`,
           30,
           new Date(),
         ))
@@ -4077,8 +4091,8 @@ export async function createHostServer(
   app.get(
     hostInternalRoutePaths.phoneUpdate,
     { config: { browser: "protocol" }, websocket: true },
-    (socket) => {
-      const releaseChallenge = runnerChallenges.acquire();
+    (socket, request) => {
+      const releaseChallenge = runnerChallenges.acquire(anonymousClientAddress(request));
       if (!releaseChallenge) return socket.close(1013, "Phone update capacity reached");
       phoneUpdates.attach(socket, releaseChallenge);
     },
@@ -4088,7 +4102,7 @@ export async function createHostServer(
     hostInternalRoutePaths.runners,
     { config: { browser: "protocol" }, websocket: true },
     (socket, request) => {
-      const releaseChallenge = runnerChallenges.acquire();
+      const releaseChallenge = runnerChallenges.acquire(anonymousClientAddress(request));
       if (!releaseChallenge) {
         socket.close(1013, "Runner authentication capacity reached");
         return;
@@ -4127,7 +4141,7 @@ export async function createHostServer(
         socket.close(1008, "Unknown Runner module");
         return;
       }
-      const releaseChallenge = auxiliaryChallenges.acquire();
+      const releaseChallenge = auxiliaryChallenges.acquire(anonymousClientAddress(request));
       if (!releaseChallenge) {
         app.log.warn(
           { module: module.data, outcome: "refused", reason: "authentication-capacity" },
@@ -4404,6 +4418,7 @@ export function advertisedCapabilities(
     "file-pieces-v1",
     "chat-tasks-v1",
     ...(dependencies.passkeys === true ? ["browser-passkeys-v1" as const] : []),
+    "browser-sign-in-copy-status-v1",
     "browser-sign-in-copy-v1",
     ...(offersBrowserExits(dependencies.browser?.hosted) ? [browserExitCapability] : []),
     ...(dependencies.browser?.hosted ? ["hosted-browser-v1" as const] : []),
@@ -5311,7 +5326,10 @@ function runnerAuxiliaryModuleDispatch(options: {
       maxQueuedBytes: 4 * maxWebSocketFrameBytes,
       onAttach: (stream) => options.messagingRelay.attach(messagingPeer, stream),
       onDetach: (reason) => options.messagingRelay.detach(messagingPeer, reason),
-      onMessage: async (stream, message: MessagingRelayToHostMessage) => {
+      onMessage: async (
+        stream,
+        message: MessagingRelayToHostMessage | ReturnType<typeof refusedRuntimeRequest>,
+      ) => {
         if (message.type === "runtime.response") {
           options.messagingRelay.handleResponse(stream.identity.runnerId, message);
           return;
@@ -5320,12 +5338,15 @@ function runnerAuxiliaryModuleDispatch(options: {
           messagingPeer,
           stream,
           options.channels,
-          message as RuntimeChannelRequest,
+          message as RuntimeChannelRequest | ReturnType<typeof refusedRuntimeRequest>,
         );
       },
       onRenew: (lease) => options.messagingRelay.renew(messagingPeer, lease),
       onWelcomed: () => options.channels.syncRuntimes(),
-      parseMessage: (frame) => MessagingRelayToHostMessageSchema.parse(frame),
+      parseMessage: (frame) => {
+        const message = MessagingRelayToHostMessageSchema.safeParse(frame);
+        return message.success ? message.data : refusedRuntimeRequest(frame, message.error);
+      },
       peer: messagingPeer,
       send: (message) => messagingPeer.send(message),
     },
@@ -5343,13 +5364,21 @@ function runnerAuxiliaryModuleDispatch(options: {
   };
 }
 
+/** One request this Home does not accept is refused alone; the stream and its channels go on. */
+function refusedRuntimeRequest(frame: unknown, refusal: z.ZodError) {
+  const request = RuntimeRequestBaseSchema.safeParse(frame);
+  if (!request.success) throw refusal;
+  return { ...request.data, refusal };
+}
+
 async function respondToRuntimeRequest(
   peer: MessagingRelayPeer,
   stream: RunnerAuxiliaryStream,
   channels: ChannelService,
-  request: RuntimeChannelRequest,
+  request: RuntimeChannelRequest | ReturnType<typeof refusedRuntimeRequest>,
 ): Promise<void> {
   try {
+    if ("refusal" in request) throw request.refusal;
     const result = await channels.handleRuntimeRequest(stream.identity.runnerId, request);
     await peer.send({
       ...stream.fence,
@@ -5364,38 +5393,13 @@ async function respondToRuntimeRequest(
       ...stream.fence,
       error: {
         code: normalized.code,
-        message: normalized.message,
+        message: normalized.message.slice(0, 500),
         retryable: normalized.retryable,
       },
       ok: false,
       requestId: request.requestId,
       type: "host.response",
     });
-  }
-}
-
-export class RunnerChallengeAdmission {
-  readonly #maximum: number;
-  #active = 0;
-
-  constructor(maximum = maxChallengedRunnerConnections) {
-    if (!Number.isSafeInteger(maximum) || maximum < 1 || maximum > maxChallengedRunnerConnections) {
-      throw new Error(
-        `Maximum challenged Runner connections must be between 1 and ${maxChallengedRunnerConnections}.`,
-      );
-    }
-    this.#maximum = maximum;
-  }
-
-  acquire(): (() => void) | null {
-    if (this.#active >= this.#maximum) return null;
-    this.#active += 1;
-    let released = false;
-    return () => {
-      if (released) return;
-      released = true;
-      this.#active -= 1;
-    };
   }
 }
 

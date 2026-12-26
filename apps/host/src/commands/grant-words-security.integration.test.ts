@@ -30,7 +30,7 @@ import {
   type PluginSource,
 } from "@opensteer/protocol";
 import { commandReviewFields } from "@opensteer/protocol/command-review";
-import { commandTable, type CommandType } from "@opensteer/protocol/command-table";
+import { commandTable, type CommandRow, type CommandType } from "@opensteer/protocol/command-table";
 import { sql } from "kysely";
 import { expect } from "vitest";
 import { AccessAsk } from "../access/access-ask.js";
@@ -41,6 +41,7 @@ import {
   installOnAnotherMac,
 } from "../plugins/parts/mac-app.test-support.js";
 import { personActor, type PersonActor } from "./actor.js";
+import { runCommandEffect } from "./command-effect.js";
 import { CardWords, Sent } from "./card-words.js";
 import { changedValues } from "./changed-values.test-support.js";
 import {
@@ -734,6 +735,59 @@ describeStore("a card hides nothing of what is stored", (it) => {
     }
   }, 120_000);
 
+  it("reports a Files refusal on the main computer as a known failure", async ({
+    storeFixture,
+  }) => {
+    const { f, homeDeviceId, setRule } = await setup(storeFixture);
+    const result = await runCommandEffect({
+      row: commandTable["access.set"] as CommandRow,
+      attempts: undefined,
+      attempt: {
+        type: "access.set",
+        requestedBy: f.userId,
+        callerKey: "files",
+        idempotencyKey: randomUUID(),
+        connectionId: null,
+      },
+      act: () => setRule({ kind: "files", deviceId: homeDeviceId, rule: "allow" }),
+    });
+    expect(result).toMatchObject({
+      status: "failed",
+      error: { code: "bad_request", message: "Files cannot be changed on this device." },
+    });
+  });
+
+  it("refuses an impossible Files change before asking the person", async ({ storeFixture }) => {
+    const { homeDeviceId, proposeDirect } = await setup(storeFixture);
+    await expect(
+      proposeDirect({
+        type: "access.set",
+        idempotencyKey: randomUUID(),
+        change: { kind: "files", deviceId: homeDeviceId, rule: "allow" },
+      }),
+    ).rejects.toMatchObject({
+      code: "bad_request",
+      message: "Files cannot be changed on this device.",
+    });
+  });
+
+  it("settles a Files request already pending when the Home becomes known", async ({
+    storeFixture,
+  }) => {
+    const { approve, database, homeDeviceId, proposeDirect } = await setup(storeFixture);
+    const markGone = (removedAt: Date | null) =>
+      database.updateTable("devices").set({ removedAt }).where("id", "=", homeDeviceId).execute();
+    await markGone(new Date());
+    const { requestId } = await proposeDirect({
+      type: "access.set",
+      idempotencyKey: randomUUID(),
+      change: { kind: "files", deviceId: homeDeviceId, rule: "allow" },
+    });
+    await markGone(null);
+    await expect(approve(requestId)).rejects.toMatchObject({ reason: "request-changed" });
+    expect(await approve(requestId)).toMatchObject({ status: "failed", code: "bad_request" });
+  });
+
   it("keeps the question where allowing one thing changes another, and says each thing once", async ({
     storeFixture,
   }) => {
@@ -1288,11 +1342,19 @@ describeStore("a card hides nothing of what is stored", (it) => {
     storeFixture,
   }) => {
     const { homeDeviceId, proposeDirect } = await setup(storeFixture);
-    // The computer agents run on can't be turned off for them.
-    const { request, view } = await proposeDirect({
+    // A known refusal needs no card. A missing comparison must still hide no values.
+    const command = {
       type: "access.set",
       idempotencyKey: randomUUID(),
       change: { kind: "device", deviceId: homeDeviceId, access: "none" },
+    } as const;
+    await expect(proposeDirect(command)).rejects.toMatchObject({
+      code: "bad_request",
+      message: "Agents can always use the computer they run on.",
+    });
+    const { request, view } = await proposeDirect({
+      ...command,
+      change: { ...command.change, deviceId: createId("device") },
     });
     expect(view.rows).toHaveLength(commandReviewFields(request.command!.command).length);
   });

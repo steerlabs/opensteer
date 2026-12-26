@@ -24,6 +24,10 @@ import { clearPersonalMachineFixture } from "../runtime/private-machine-host.tes
  *     back through the Mac to them, keyed by its delivery.
  *  7. A stranger is answered at all — even with a notice — instead of waiting
  *     silently for the owner's approval; once approved, they are not answered.
+ *  7b. A text nobody can read ends the channel, or holds up the texts after it, or is passed
+ *     over without a word.
+ *  7c. A text this Home does not take in yet, from a Mac of a later version, is skipped for good.
+ *  7d. A text whose answer was lost after the Home recorded it is answered twice.
  *  8. A Runner restart starts over from setup, or skips a text.
  *  9. A Mac that loses its Messages permission hides it, needs setting up
  *     again once it is back, or loses the texts that came meanwhile.
@@ -411,6 +415,96 @@ integration("iMessage channel", () => {
       expect(await bridgeTaskCount()).toBe(tasksBeforeStranger);
       expect(messages.sends.filter(({ to }) => to === strangerPhone)).toEqual([]);
       record("stranger never answered", { guid: strangerRow.guid });
+
+      // 7b. Whoever writes, and however Messages wrote it down, the next text is still read.
+      const longAddress = `${"a".repeat(64)}@${"b".repeat(63)}.${"c".repeat(63)}.example.com`;
+      const fromLongAddress = messages.receive(longAddress, "hey, who is this?");
+      await waitForCondition(async () => (await ingressStatus(fromLongAddress.guid)) === "ignored");
+      // An id too long for the Mac to keep its place by is still the text's id: read again after a
+      // restart, it is the same text.
+      const longIds = [256, 257, 512].map((length) => String(length).padEnd(length, "G"));
+      for (const guid of longIds) messages.receive(strangerPhone, "hey again", guid);
+      for (const guid of longIds)
+        await waitForCondition(async () => (await ingressStatus(guid)) === "ignored");
+      const pollsBeforeAttach = messages.polls.length;
+      await stream.close();
+      stream = await attachMessaging(host.hostPort, computer.primary, messaging.module);
+      await waitForCondition(async () => messages.polls.length > pollsBeforeAttach + 1);
+      expect(messages.polls.at(-1)?.after.guid).toBe(longIds[0]);
+      expect(
+        await host.store.database
+          .selectFrom("channelIngressEvents")
+          .select("providerEventId")
+          .where("providerEventId", "in", longIds)
+          .execute(),
+      ).toHaveLength(3);
+      messages.receive("x".repeat(321), "from no address there is");
+      const next = await converse(caller, messages, {
+        from: ownerPhone,
+        reply: "Still reading.",
+        text: "One\0two",
+      });
+      expect(next.send.to).toBe(ownerPhone);
+      const channelSays = async () =>
+        await host.store.database
+          .selectFrom("channelConnections")
+          .select(["status", "statusDetail"])
+          .where("id", "=", connectionId)
+          .executeTakeFirstOrThrow();
+      await waitForCondition(
+        async () =>
+          !!(await channelSays()).statusDetail?.includes("could not take in every message"),
+      );
+      expect((await channelSays()).status).toBe("connected");
+      record("passed over, said, and read on", { long: fromLongAddress.guid, next: next.send });
+
+      // 7c. This Home does not take in yet what a Mac of a later version sends. The text waits in
+      // its place, which is said, and is answered once it is taken in.
+      const early = "could not take in a message";
+      stream.alterRequests((request) =>
+        request.operation === "ingress.commit"
+          ? {
+              ...request,
+              payload: {
+                ...request.payload,
+                event: { ...(request.payload.event as object), trigger: "of-a-later-version" },
+              },
+            }
+          : request,
+      );
+      const waiting = messages.receive(ownerPhone, "Does this one wait?");
+      await waitForCondition(async () => !!(await channelSays()).statusDetail?.includes(early));
+      const pollsOnceRefused = messages.polls.length;
+      await waitForCondition(async () => messages.polls.length > pollsOnceRefused);
+      expect(messages.polls.at(-1)?.after.rowId).toBe(waiting.rowId - 1);
+      expect(await ingressStatus(waiting.guid)).toBeUndefined();
+      expect((await channelSays()).status).toBe("connected");
+      const executedLater = waitForExecute(caller.primary.socket);
+      stream.alterRequests(null);
+      const laterRun = await startRun(caller, await executedLater);
+      await laterRun.reply("It waited.");
+      await waitForCondition(async () => messages.sends.some(({ text }) => text === "It waited."));
+      await waitForCondition(async () => !(await channelSays()).statusDetail?.includes(early));
+      record("refused, waited, then taken in", { guid: waiting.guid });
+
+      // 7d. The Home records a text and its answer is lost: the Mac asks again, and one Run
+      // answers it.
+      const runCount = async () =>
+        (await host.store.database.selectFrom("runs").select("id").execute()).length;
+      const runsBefore = await runCount();
+      const answerLost = stream.loseAnswer("ingress.commit");
+      const executedOnce = waitForExecute(caller.primary.socket);
+      const once = messages.receive(ownerPhone, "Taken in once?");
+      await answerLost;
+      await stream.close();
+      expect(messages.polls.at(-1)?.after.rowId).toBeLessThan(once.rowId);
+      stream = await attachMessaging(host.hostPort, computer.primary, messaging.module);
+      await waitForCondition(async () => messages.polls.at(-1)?.after.guid === once.guid);
+      const onceRun = await startRun(caller, await executedOnce);
+      await onceRun.reply("Once.");
+      await waitForCondition(async () => messages.sends.some(({ text }) => text === "Once."));
+      expect(await runCount()).toBe(runsBefore + 1);
+      record("answer lost after it was recorded, answered once", { guid: once.guid });
 
       // 8. A restart continues from the last text the Host recorded.
       const handled = messages.rows.at(-1);
@@ -871,10 +965,10 @@ function fakeMessages() {
     },
     polls,
     secondPoll: secondPoll.promise,
-    receive(handle: string, text: string) {
+    receive(handle: string, text: string, guid?: string) {
       nextRowId += 1;
       const row = {
-        guid: `G${nextRowId}`,
+        guid: guid ?? `G${nextRowId}`,
         message: { handle, sentAt: new Date().toISOString(), text },
         rowId: nextRowId,
       };

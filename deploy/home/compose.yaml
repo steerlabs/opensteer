@@ -156,7 +156,7 @@ services:
       test:
         [
           CMD,
-          bash,
+          /bin/bash,
           -c,
           'exec 3<>/dev/tcp/127.0.0.1/4310 && printf "GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:4310\r\nConnection: close\r\n\r\n" >&3 && IFS= read -r line <&3 && [[ $$line == "HTTP/1.1 200 "* ]]',
         ]
@@ -218,7 +218,7 @@ services:
       test:
         [
           CMD,
-          bash,
+          /bin/bash,
           -c,
           'r=$$(<"$$OPENSTEER_RUNNER_READINESS_PATH") && [[ $$r =~ \"pid\":([0-9]+), && $$r == *\"state\":\"connected\"* ]] && kill -0 "$${BASH_REMATCH[1]}"',
         ]
@@ -254,7 +254,7 @@ services:
       test:
         [
           CMD,
-          bash,
+          /bin/bash,
           -c,
           'exec 3<>/dev/tcp/127.0.0.1/4312 && printf "GET /health HTTP/1.1\r\nHost: 127.0.0.1:4312\r\nConnection: close\r\n\r\n" >&3 && IFS= read -r line <&3 && [[ $$line == "HTTP/1.1 200 "* ]]',
         ]
@@ -270,7 +270,7 @@ services:
       test:
         [
           CMD,
-          bash,
+          /bin/bash,
           -c,
           'exec 3<>/dev/tcp/127.0.0.1/4313 && printf "GET /health HTTP/1.1\r\nHost: 127.0.0.1:4313\r\nConnection: close\r\n\r\n" >&3 && IFS= read -r line <&3 && [[ $$line == "HTTP/1.1 200 "* ]]',
         ]
@@ -292,7 +292,7 @@ services:
       test:
         [
           CMD,
-          bash,
+          /bin/bash,
           -c,
           'exec 3<>/dev/tcp/127.0.0.1/4320 && printf "GET /readyz HTTP/1.1\r\nHost: 127.0.0.1:4320\r\nConnection: close\r\n\r\n" >&3 && IFS= read -r line <&3 && [[ $$line == "HTTP/1.1 200 "* ]]',
         ]

@@ -1,5 +1,6 @@
 import { useEffect, useRef, type KeyboardEvent } from "react";
 import type { RequestOption } from "@opensteer/core";
+import { typingTarget } from "../ui-utils.js";
 
 /**
  * Option rows for a pending Request: full-width targets with the label
@@ -24,9 +25,8 @@ export function ChoiceRows({
 
   useEffect(() => {
     if (!autoFocus) return;
-    const active = document.activeElement;
-    const typing = active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement;
-    if (!typing) listRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
+    if (!typingTarget(document.activeElement))
+      listRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
   }, [autoFocus]);
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {

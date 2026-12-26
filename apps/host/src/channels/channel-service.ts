@@ -1107,6 +1107,7 @@ function staleIngress(
   claim: ClaimedChannelIngress,
   now: number,
 ): { readonly reason: string } | undefined {
+  if (!claim.event) return undefined;
   const sentAt = Date.parse(claim.event.occurredAt);
   if (now - sentAt < ingressAgeLimitMs) return undefined;
   return {

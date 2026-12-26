@@ -41,9 +41,11 @@ public struct BrokerPaths: Sendable, Equatable {
   public var vault: URL { root.appendingPathComponent("Vault", isDirectory: true) }
   /// The development build's `FileProtectedStore`; a release build uses the keychain.
   public var protectedFiles: URL { root.appendingPathComponent("Protected", isDirectory: true) }
-  public var personActivity: URL { root.appendingPathComponent("person-activity.jsonl", isDirectory: false) }
-  public var personSaves: URL { root.appendingPathComponent("person-saves.jsonl", isDirectory: false) }
-  public var activity: URL { root.appendingPathComponent("activity.jsonl", isDirectory: false) }
+  /// The lists of what the vault was used for: in its folder, so that they go with it.
+  public var personActivity: URL { vault.appendingPathComponent(Self.lists[1], isDirectory: false) }
+  public var personSaves: URL { vault.appendingPathComponent(Self.lists[2], isDirectory: false) }
+  public var activity: URL { vault.appendingPathComponent(Self.lists[0], isDirectory: false) }
+  static let lists = ["activity.jsonl", "person-activity.jsonl", "person-saves.jsonl"]
   public var application: URL { root.appendingPathComponent(BrokerIdentity.appName, isDirectory: true) }
   public var executable: URL {
     application.appendingPathComponent("Contents/MacOS/\(BrokerIdentity.executableName)", isDirectory: false)

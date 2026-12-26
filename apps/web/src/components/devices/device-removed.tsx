@@ -14,6 +14,7 @@ export function DeviceRemovedScreen({
   name,
   onConnectAgain,
   unconfirmed,
+  passwordsKept = false,
   detail,
   onChoose,
 }: {
@@ -24,7 +25,9 @@ export function DeviceRemovedScreen({
   readonly onConnectAgain: () => void | Promise<void>;
   /** The signed leave hasn't reached the Host yet. */
   readonly unconfirmed: boolean;
-  readonly detail?: string;
+  /** `detail` says which passwords stay on this computer, and where to delete them. */
+  readonly passwordsKept?: boolean;
+  readonly detail?: string | undefined;
   readonly onChoose?: () => void;
 }) {
   const [pending, setPending] = useState(false);
@@ -41,7 +44,8 @@ export function DeviceRemovedScreen({
       description={
         unconfirmed
           ? (detail ?? `Signed out here. Removal from ${name} is unconfirmed.`)
-          : "Agents can no longer use it. Your files stay on this computer."
+          : ((passwordsKept ? detail : undefined) ??
+            "Agents can no longer use it. Your files stay on this computer.")
       }
       footer={
         <>
@@ -140,7 +144,7 @@ export function DeviceSignInScreen({
     <SetupFrame
       description={
         confirming
-          ? `Waiting for ${name} to confirm this computer is still a device.`
+          ? `Waiting for ${name} to confirm this computer is still a device. Leaving deletes Opensteer’s browser profiles here, and any passwords, cards and iPhone passcodes saved in it.`
           : "Sign in again to keep using this computer with Opensteer."
       }
       footer={

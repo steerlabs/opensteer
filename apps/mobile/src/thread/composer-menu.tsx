@@ -50,6 +50,7 @@ export type NativeMenuIcon =
   | "doc.on.doc"
   | "exclamationmark.bubble"
   | "gearshape"
+  | "globe"
   | "laptopcomputer"
   | "lightbulb"
   | "link"

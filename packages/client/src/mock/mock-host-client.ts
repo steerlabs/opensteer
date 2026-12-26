@@ -3671,6 +3671,8 @@ async function executeMockCommand(
     case "machine.session.bind":
       await client.bindDeviceSession(command.machineId);
       return rpcSuccess({ type: command.type });
+    case "browser.sign-in.copy.dismiss":
+      return rpcSuccess({ type: command.type });
     case "machine.notice.dismiss":
       await client.dismissDeviceConnectedNotice(command.machineId);
       return rpcSuccess({ type: command.type });
@@ -5546,7 +5548,7 @@ export class MockHostClient implements HostClient {
     return result.ok ? result.data : undefined;
   }
 
-  async loadMoreOverlays(threadId: string, kind: "requests" | "tools" | "nodes") {
+  async loadMoreOverlays(threadId: string, kind: "requests" | "nodes") {
     const key = `${threadId}:${kind}`;
     const cursor =
       this.#mockOverlays.get(key) ?? this.scopedDetail(threadId)?.overlayCursors?.[kind];

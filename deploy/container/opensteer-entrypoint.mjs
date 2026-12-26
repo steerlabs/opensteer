@@ -141,9 +141,16 @@ async function readRegularText(filePath) {
  * The service replaces this process (execve): one Node runs in the container, under the same
  * process ID, so tini (or the container runtime) signals it directly and its exit is the
  * container's. Nothing of this process stays behind to forward signals or report an exit.
+ *
+ * @param {string} command
+ * @param {readonly string[]} arguments_
+ * @param {NodeJS.ProcessEnv} environment
+ * @param {(...call: [string, readonly string[], NodeJS.ProcessEnv]) => unknown} [execve]
  */
 export function handOver(command, arguments_, environment, execve = process.execve) {
-  const executable = findExecutable(command, environment.PATH);
+  // A service's Node is always this one, the image's own.
+  const executable =
+    command === "node" ? process.execPath : findExecutable(command, environment.PATH);
   if (!executable) fail(`Could not start Opensteer: ${command} was not found.`);
   execve(executable, [command, ...arguments_], environment);
 }

@@ -1039,6 +1039,8 @@ export interface HostSnapshot {
   runQueue: RunQueueEntry[];
   browserAvailable: boolean;
   browserPlacements: BrowserPlacementSummary[];
+  /** Personal status stays separate from the profile catalog shared with other surfaces. */
+  browserSignInCopies?: readonly import("@opensteer/protocol/browser-sources").SignInCopyStatus[];
   browserProfiles: BrowserProfileSummary[];
   /** Private AI engine sign-in storage, partitioned out of `browserProfiles` on install. */
   engineSignInProfiles?: BrowserProfileSummary[] | undefined;
@@ -1523,7 +1525,7 @@ export interface HostClient extends TabsClient {
   showWholeTranscript(threadId: string): void;
   /** Hydrates completed work items folded into `workAnchorId`. */
   loadDeferredWork(threadId: string, workAnchorId: string): Promise<boolean>;
-  loadMoreOverlays(threadId: string, kind: "requests" | "tools" | "nodes"): Promise<void>;
+  loadMoreOverlays(threadId: string, kind: "requests" | "nodes"): Promise<void>;
   /**
    * Takes back one of the reader's own queued messages before any Run picks
    * it up. The snapshot's queue drops it at once; a lost answer is retried
@@ -1815,6 +1817,7 @@ export const resourceBackedFields = {
   machineRevision: ["machine"],
   harnesses: ["harness"],
   tabs: ["tab", "tab-layout"],
+  browserSignInCopies: ["browser-profile"],
   browserProfiles: ["browser-profile"],
   engineSignInProfiles: ["browser-profile"],
   browserProfileDeletions: ["browser-profile"],

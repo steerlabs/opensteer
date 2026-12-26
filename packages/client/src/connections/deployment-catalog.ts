@@ -455,6 +455,7 @@ export async function verifyPersonalAccessEndpoint(options: {
       if (response.redirected || (response.url !== "" && response.url !== endpoint)) {
         throw new Error("Personal access-route verification must not redirect.");
       }
+      if (isGatewayFailure(response.status)) throw new HostTransportError("unreachable");
       if (!response.ok) {
         throw new Error(`Personal access-route verification returned HTTP ${response.status}.`);
       }
@@ -1000,6 +1001,8 @@ export class DeploymentCatalogStore {
   async reconcileAccountDeployments(input: {
     readonly connections: readonly DeploymentConnectionInput[];
     readonly directoryDeployments: readonly AccountDeploymentDirectoryEntry[];
+    /** The signed route could not be reached, as distinct from a reply that failed verification. */
+    readonly unanswered?: ReadonlySet<DeploymentId>;
     readonly source: AccountDeploymentConnectionSource;
   }): Promise<DeploymentCatalog> {
     const source = DeploymentConnectionSourceSchema.parse(input.source);
@@ -1083,7 +1086,28 @@ export class DeploymentCatalogStore {
         if (previous?.source.kind === "manual") {
           continue;
         }
-        const candidate = connection;
+        // Silence changes when this Home was last seen, not where to reach it. Keep the
+        // selected Home's verified endpoint only while this account lists the very same
+        // signed route. A new route must answer for itself before any client can use it.
+        const candidate =
+          existingIndex !== undefined &&
+          deploymentId === catalog.selectedDeploymentId &&
+          input.unanswered?.has(deploymentId) &&
+          previous?.reachability === "routed" &&
+          previous.endpoints[0].kind === "direct" &&
+          connection.reachability === "routed" &&
+          connection.mainComputerAsleep &&
+          JSON.stringify(previous.personalAccessRoute) ===
+            JSON.stringify(connection.personalAccessRoute)
+            ? {
+                ...connection,
+                endpoints: previous.endpoints,
+                preferredEndpointOrigin: previous.preferredEndpointOrigin,
+                bootstrapMethods: previous.bootstrapMethods,
+                capabilities: previous.capabilities,
+                currentApiVersion: previous.currentApiVersion,
+              }
+            : connection;
         if (
           previous &&
           existingIndex !== undefined &&

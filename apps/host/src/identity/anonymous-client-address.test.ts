@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
 import Fastify from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
 import type { TrustedProxy } from "@opensteer/config";
@@ -127,4 +129,14 @@ describe("forwarding headers", () => {
       await observe("loopback", { peer: "127.0.0.1", headers: { "x-forwarded-proto": "http" } }),
     ).toMatchObject({ origin: "refused" });
   });
+});
+
+it("is the only place that reads a request's own address", () => {
+  // Behind the tunnel every request has this computer's address, so a limit is kept by the
+  // caller's own (`anonymousClientAddress`).
+  const root = path.resolve(import.meta.dirname, "..");
+  const found = readdirSync(root, { recursive: true, encoding: "utf8" })
+    .filter((file) => file.endsWith(".ts") && !/\.test(?:-support)?\./u.test(file))
+    .filter((file) => /\brequest\.ip\b/u.test(readFileSync(path.join(root, file), "utf8")));
+  expect(found).toEqual([path.join("identity", "anonymous-client-address.ts")]);
 });
