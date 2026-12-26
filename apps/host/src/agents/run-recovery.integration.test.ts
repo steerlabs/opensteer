@@ -33,6 +33,7 @@ import {
   sameRunnerConnectionFence,
 } from "@opensteer/protocol";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { sql } from "kysely";
 import { z } from "zod";
 import { startVerticalStack, type VerticalStack } from "./vertical-stack.test-support.js";
 import type { WireRecord } from "./runner-wire.test-support.js";
@@ -519,6 +520,44 @@ integration.sequential("Run recovery acceptance", () => {
     });
     const lost = (await attempts(current.active, runId))[0]!;
     expect(lost.usage).toBeNull();
+  }, 120_000);
+  it("one refused recovery leaves the Runner free to resume other tasks and start new ones", async () => {
+    const current = await start();
+    const { active } = current;
+    const sibling = {
+      ...current,
+      threadId: await active.createThread({ modelSelection: selection, title: "Another task" }),
+    };
+    const first = await held(current);
+    const second = await held(sibling);
+    await waitFor(
+      async () => (await current.captures()).filter((entry) => entry.recoveryTurn).length === 2,
+      "both engines accepted their tasks",
+    );
+    // Attach examines lost Runs in id order. Refuse just the first replacement.
+    const [refused, affected, other, healthy] =
+      first.runId < second.runId
+        ? ([first, current, second, sibling] as const)
+        : ([second, sibling, first, current] as const);
+    const database = active.host.store.database;
+    await sql`create function refuse_replacement() returns trigger language plpgsql as $$
+      begin raise exception 'This task cannot resume'; end $$`.execute(database);
+    await sql`create trigger refuse_replacement before insert on commands
+      for each row when (new.type = 'run.execute' and new.run_id = ${sql.lit(refused.runId)})
+      execute function refuse_replacement()`.execute(database);
+
+    await active.restartRunner();
+    expect(await row(active, refused.runId)).toMatchObject({
+      status: "interrupted",
+      interruptedCause: "lease-lost",
+    });
+    expect(await attempts(active, refused.runId)).toHaveLength(1);
+    await recovery(healthy, other.runId);
+    await finish(healthy, other.runId);
+    const next = await queue(affected, "Start fresh work.");
+    await finish(affected, next.runId);
+    await active.restartRunner();
+    expect(await attempts(active, refused.runId)).toHaveLength(1);
   }, 120_000);
   it("2. keeps the Assignment open and delivers one successful parent result", async () => {
     const current = await start();

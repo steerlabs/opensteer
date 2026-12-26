@@ -975,6 +975,69 @@ describeStore("PostgreSQL store", (it) => {
       },
     ]);
   });
+  it("retries an attach after lock contention and interrupts only a refused expired binding", async ({
+    storeFixture,
+  }) => {
+    const { startRunFixture, store, database } = storeFixture;
+    const task = await startRunFixture("refused-attachment");
+    const { run, runnerBootId, runnerId, bindingGeneration, environmentId, threadId } = task;
+    const steer = await store.enqueueThreadInput({
+      content: [{ text: "A message in flight", type: "text" }],
+      idempotencyKey: "in-flight",
+      policy: "steer",
+      requestedBy: task.userId,
+      source: { kind: "human" },
+      threadId,
+    });
+    if (!steer.command) throw new Error("Expected a steer command");
+    await store.claimCommand(steer.command.id, "before-attach");
+    await store.markSteerUnknown(steer.command.id, "Disconnected after dispatch");
+    await database
+      .updateTable("providerSessions")
+      .set({ leaseExpiresAt: new Date(0) })
+      .where("id", "=", run.providerSessionId)
+      .execute();
+    const attach = () =>
+      store.attachRunnerExecutions({
+        dispatchingRunIds: [],
+        executions: [{ bindingGeneration, environmentId, nextOrdinal: 1, runId: run.id, threadId }],
+        leaseExpiresAt: new Date(Date.now() + 60_000),
+        runnerBootId,
+        runnerId,
+      });
+    const state = () =>
+      database
+        .selectFrom("runs")
+        .select(["status", "interruptedCause"])
+        .where("id", "=", run.id)
+        .executeTakeFirstOrThrow();
+    await sql`create function block_recovery() returns trigger language plpgsql as $$
+      begin raise lock_not_available; end $$`.execute(database);
+    await sql`create trigger block_recovery before insert on commands
+      for each row when (new.type = 'run.execute') execute function block_recovery()`.execute(
+      database,
+    );
+    await expect(attach()).rejects.toMatchObject({ code: "55P03" });
+    expect(await state()).toMatchObject({ status: "running" });
+    await sql`create or replace function block_recovery() returns trigger language plpgsql as $$
+      begin raise check_violation; end $$`.execute(database);
+    expect((await attach()).results).toMatchObject([{ runId: run.id, status: "revoked" }]);
+    expect(await state()).toEqual({ status: "interrupted", interruptedCause: "lease-lost" });
+    expect(
+      await database
+        .selectFrom("threadInputs")
+        .select("state")
+        .where("messageId", "=", steer.message.id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ state: "unknown" });
+    expect(
+      await database
+        .selectFrom("commands")
+        .select("status")
+        .where("id", "=", steer.command.id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ status: "unknown" });
+  });
   it.for(["live", "expired"] as const)(
     "requeues a same-boot omission as it was only with a live lease, and else with the note (%s)",
     async (lease, { storeFixture }) => {
