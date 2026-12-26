@@ -2942,12 +2942,7 @@ export class CloudComputerStore {
     const { config } = this.#options;
     // The update into the release that taught Homes to say why is still reported without it.
     const { lastUpdate: update, updateFailure: failure = "unconfirmed" } = report;
-    if (
-      !config.restoreRead ||
-      failure === "local" ||
-      !update.fromVersion ||
-      !update.toVersion
-    )
+    if (!config.restoreRead || failure === "local" || !update.fromVersion || !update.toVersion)
       return;
     const { fromVersion: from, toVersion: version } = update;
     const at = Date.parse(update.at);
