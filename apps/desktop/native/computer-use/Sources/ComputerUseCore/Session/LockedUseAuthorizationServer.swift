@@ -83,7 +83,6 @@ final class LockedUseAuthorizationServer: LockedUseAuthorizationArming, @uncheck
     } catch {
       Darwin.close(socket)
       descriptor = -1
-      _ = unlink(Self.socketPath)
       throw error
     }
 
@@ -107,6 +106,8 @@ final class LockedUseAuthorizationServer: LockedUseAuthorizationArming, @uncheck
     lock.unlock()
   }
 
+  /// The socket's file stays: the next start replaces it, and by now it may be that of a helper
+  /// that has replaced this one.
   func stop() {
     lock.lock()
     armed = nil
@@ -117,7 +118,6 @@ final class LockedUseAuthorizationServer: LockedUseAuthorizationArming, @uncheck
     lock.unlock()
     source?.cancel()
     if socket >= 0 { Darwin.close(socket) }
-    Self.unlinkOwnedSocket()
   }
 
   private func acceptAvailable() {
@@ -226,13 +226,5 @@ final class LockedUseAuthorizationServer: LockedUseAuthorizationArming, @uncheck
     guard information.st_mode & S_IFMT == S_IFSOCK, information.st_uid == getuid(),
       unlink(socketPath) == 0
     else { throw POSIXError(.EACCES) }
-  }
-
-  private static func unlinkOwnedSocket() {
-    var information = stat()
-    guard lstat(socketPath, &information) == 0,
-      information.st_mode & S_IFMT == S_IFSOCK, information.st_uid == getuid()
-    else { return }
-    _ = unlink(socketPath)
   }
 }

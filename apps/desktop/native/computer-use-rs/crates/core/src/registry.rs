@@ -88,7 +88,9 @@ impl SessionRegistry {
             permit: None,
             bindings: HashMap::new(),
             streams: HashMap::new(),
-            events: broadcast::channel(128).0,
+            // A client this far behind has stopped reading and is let go. One look at idle sessions
+            // tells of each in one go, so the room is far more than anybody's sessions.
+            events: broadcast::channel(1024).0,
             last_used: Instant::now(),
             status,
         }
@@ -325,6 +327,18 @@ mod tests {
                 window_id: Some("w".into()),
             },
         }
+    }
+    #[test]
+    fn a_client_keeps_its_place_through_a_burst_of_ended_sessions() {
+        let (r, _status) = registry();
+        let mut events = r.events.subscribe();
+        for n in 0..500 {
+            let _ = r.events.send(Event::Stopped(Stopped {
+                session_id: n.to_string(),
+                reason: StopReason::Idle,
+            }));
+        }
+        assert!(matches!(events.try_recv().unwrap(), Event::Stopped(s) if s.session_id == "0"));
     }
     #[test]
     fn switching_apps_replaces_only_the_same_holders_permit() {
