@@ -199,6 +199,10 @@ vi.mock("expo-keep-awake", () => ({
   activateKeepAwakeAsync: vi.fn(async () => {}),
   deactivateKeepAwake: vi.fn(async () => {}),
 }));
+// The passive view brings the page's downloads with it; no thread test saves one.
+vi.mock("expo-crypto", () => ({ randomUUID: () => "unique" }));
+vi.mock("expo-file-system", () => ({ Directory: class {}, File: class {}, Paths: {} }));
+vi.mock("expo-sharing", () => ({ shareAsync: vi.fn(async () => {}) }));
 vi.mock("react-native-webview", () => ({ WebView: () => null }));
 vi.mock("react-native-worklets", () => ({ scheduleOnUI: (sync: () => void) => sync() }));
 vi.mock("react-native-keyboard-controller", () => ({
