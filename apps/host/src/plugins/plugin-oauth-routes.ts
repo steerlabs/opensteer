@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { OpensteerError, type UserId } from "@opensteer/core";
+import { OpensteerError, type DeploymentId, type UserId } from "@opensteer/core";
 import { IntegrationAuthorizationAttemptIdSchema } from "@opensteer/integration-core";
 import {
   rpcSuccess,
@@ -115,6 +115,7 @@ export function registerPluginOAuthRoutes(
   app: FastifyInstance,
   service: PluginOAuthService,
   authenticator: HostAuthenticator,
+  deploymentId: DeploymentId,
 ) {
   app.get(
     "/v1/plugin-oauth/client-metadata.json",
@@ -132,6 +133,7 @@ export function registerPluginOAuthRoutes(
   registerOAuthCallbackRoute(app, {
     attemptIdSchema: IntegrationAuthorizationAttemptIdSchema,
     authenticator,
+    deploymentId,
     path: "/v1/plugin-oauth/callback",
     prepare: () => null,
     identify: (state) =>

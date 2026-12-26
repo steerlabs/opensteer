@@ -1151,14 +1151,20 @@ export async function createHostServer(
     currentRoute: async () =>
       (await dependencies.personalRemoteAccess?.service.status())?.route ?? null,
   };
+  const { deploymentId } = dependencies.discovery.document;
   registerIntegrationAuthorizationRoutes(app, {
     ...(dependencies.pluginOAuth ? { plugins: dependencies.pluginOAuth } : {}),
     attempts: dependencies.integrations.authAttempts,
     authenticator: dependencies.authenticator,
-    deploymentId: dependencies.discovery.document.deploymentId,
+    deploymentId,
   });
   if (dependencies.pluginOAuth)
-    registerPluginOAuthRoutes(app, dependencies.pluginOAuth, dependencies.authenticator);
+    registerPluginOAuthRoutes(
+      app,
+      dependencies.pluginOAuth,
+      dependencies.authenticator,
+      deploymentId,
+    );
   registerTriggerRoutes(app, dependencies.authenticator, dependencies.triggers.service);
   registerTriggerCdpBridge(app, dependencies.browser, dependencies.triggers.controlTokens);
   registerWatchCdpBridge(app, dependencies.browser, dependencies.triggers.watchBrowserTokens);
