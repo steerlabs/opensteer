@@ -25,6 +25,8 @@ export class HostedBrowserCatalog {
   readonly #documents = new Map<string, string>();
   readonly #onConfirmed: () => void;
   #current: HostedHint["tabs"] = [];
+  #pictures = new Map<string, string>();
+  readonly #sent = new Map<string, string>();
   #closed = new Set<string>();
   #personClosed = new Set<string>();
   #visits = new Map<string, HostedVisit>();
@@ -54,6 +56,8 @@ export class HostedBrowserCatalog {
     this.#stop.abort();
     clearTimeout(this.#timer);
     this.#visits.clear();
+    this.#pictures.clear();
+    this.#sent.clear();
     this.#closed.clear();
     this.#personClosed.clear();
     this.#restores.clear();
@@ -78,6 +82,7 @@ export class HostedBrowserCatalog {
     for (const id of closed) {
       this.#documents.delete(id);
       this.#closed.add(id);
+      this.#sent.delete(id);
       const tabId = hostedTabId(browserId, id);
       if (personClosed === id) this.#personClosed.add(id);
       if (personClosed !== id && host.tabs.strip.pinned.includes(tabId))
@@ -94,6 +99,10 @@ export class HostedBrowserCatalog {
       }
     }
     const previousRows = this.#current;
+    const beforeIcons = this.#pictures;
+    this.#pictures = host.browserPlacements?.some((p) => p.hostedIcons)
+      ? new Map(rows.map((row) => [row.id, row.icon]))
+      : new Map();
     this.#current = rows.map((row) => {
       const { id, title, openerId, documentId } = row;
       const tabId = hostedTabId(browserId, id);
@@ -156,6 +165,7 @@ export class HostedBrowserCatalog {
         return (
           !before ||
           before.id !== row.id ||
+          beforeIcons.get(row.id) !== this.#pictures.get(row.id) ||
           before.title !== row.title ||
           before.url !== row.url ||
           before.documentId !== row.documentId ||
@@ -185,6 +195,7 @@ export class HostedBrowserCatalog {
       while (this.#dirty && !this.#stop.signal.aborted) {
         this.#dirty = false;
         const tabs = this.#current;
+        const pictures = this.#pictures;
         const closed = [...this.#closed],
           visits = [...this.#visits.values()];
         const restores = new Map(this.#restores);
@@ -194,20 +205,44 @@ export class HostedBrowserCatalog {
         for (let i = 0; ; i++) {
           const start = offset;
           let reopened: HostedHint["reopened"];
+          // Stay below the Home's 1 MiB request limit. Count a repeated
+          // picture once, however many rows name it.
+          const icons = new Map<string, NonNullable<HostedHint["icons"]>[number]>();
+          let pictureBytes = 0;
           while (offset < tabs.length && offset - start < 500) {
             const id = tabs[offset]!.id;
             const from = restores.get(id);
             if (from && reopened) break;
+            const icon = pictures.get(id);
+            if (icon !== undefined && icon !== (this.#sent.get(id) ?? "")) {
+              if (!icons.has(icon)) {
+                if (pictureBytes + icon.length > 384 * 1024) break;
+                pictureBytes += icon.length;
+                icons.set(icon, { favicon: icon || null, tabs: [] });
+              }
+              const previous =
+                this.#client.getSnapshot().tabs.get(hostedTabId(browserId, id))?.iconRef ?? null;
+              icons.get(icon)!.tabs.push({ id, previous });
+            }
             if (from) reopened = { from, id };
             offset++;
           }
           const batch = closed.slice(i * 500, (i + 1) * 500);
-          const rows = tabs.slice(start, offset);
+          const rows = tabs.slice(start, offset).map((tab) => {
+            const previousDocumentId = this.#documents.get(tab.id);
+            return pictures.has(tab.id) &&
+              previousDocumentId &&
+              tab.documentId &&
+              previousDocumentId !== tab.documentId
+              ? { ...tab, previousDocumentId }
+              : tab;
+          });
           const personClosed = batch.filter((id) => this.#personClosed.has(id));
           const result = await this.#home.hint(
             {
               browserId,
               tabs: rows,
+              ...(icons.size ? { icons: [...icons.values()] } : {}),
               closed: batch,
               ...(personClosed.length ? { personClosed } : {}),
               visits: visits.slice(i * 500, (i + 1) * 500),
@@ -223,6 +258,8 @@ export class HostedBrowserCatalog {
           const accepted = new Set(result.tabs.map((tab) => tab.tabId));
           let changed = false;
           for (const { id, documentId } of rows) {
+            if (!this.#closed.has(id) && accepted.has(hostedTabId(browserId, id)))
+              this.#sent.set(id, pictures.get(id) ?? "");
             if (
               documentId &&
               !this.#closed.has(id) &&

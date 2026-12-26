@@ -1,13 +1,17 @@
+import { devicesCopy } from "../../packages/client/src/computers/devices-copy.js";
 import { RemoteAccessHelperUnavailableError } from "../../apps/desktop/src/releases/cloudflared-release.js";
 
 /**
- * What the first-run journey can truthfully reach in the VM, and what fails it. The VM's runtime
- * resources carry no tunnel helper (`cloudflared/release.json`), so the end is the Mac app's own
- * sentence for that, said on the phone step after the account half completed: the Home added to
- * the account, Connect provisioned. Nothing here fakes the helper.
+ * What the first-run journey can truthfully reach in the VM, and what fails it: the Home added to
+ * the account, and the phone step waiting for a phone. The VM's runtime resources carry no tunnel
+ * helper (`cloudflared/release.json`), so Remote access stops there, which the Mac app writes to
+ * its log in its own words. Nothing here fakes the helper.
  */
 
-/** The phone step's sentence when the tunnel helper is missing: the Mac app's own words. */
+/** What the phone step says once it can take a phone, in the product's own words. */
+export const phoneWaitingWords = devicesCopy["add.phone.waiting"];
+
+/** The Mac app's own words in its log for the missing tunnel helper. */
 export const helperMissingSentence = new RemoteAccessHelperUnavailableError(null).message;
 
 /**
@@ -34,7 +38,8 @@ export interface FirstRunTrialEvidence {
 export interface FirstRunTrialVerdict {
   readonly passed: boolean;
   readonly failures: readonly string[];
-  readonly helperSentenceShown: boolean;
+  readonly helperSentenceLogged: boolean;
+  readonly phoneStepShown: boolean;
   readonly couldNotAddShown: boolean;
   readonly alreadyRunningLogged: number;
   readonly initializeFailedLogged: number;
@@ -43,7 +48,8 @@ export interface FirstRunTrialVerdict {
 }
 
 export function judgeFirstRunTrial(evidence: FirstRunTrialEvidence): FirstRunTrialVerdict {
-  const helperSentenceShown = evidence.screen.includes(helperMissingSentence);
+  const helperSentenceLogged = evidence.log.includes(helperMissingSentence);
+  const phoneStepShown = evidence.screen.includes(phoneWaitingWords);
   const couldNotAddShown = couldNotAdd.test(evidence.screen) || couldNotAdd.test(evidence.log);
   const alreadyRunningLogged = occurrences(evidence.log, alreadyRunning);
   const initializeFailedLogged = occurrences(evidence.log, initializeFailed);
@@ -52,7 +58,8 @@ export function judgeFirstRunTrial(evidence: FirstRunTrialEvidence): FirstRunTri
   const linked = evidence.accountLink === "linked";
   const failures = [
     ...(linked ? [] : [`this Mac's Home is not in the account (link: ${evidence.accountLink})`]),
-    ...(helperSentenceShown ? [] : [`the phone step never said: ${helperMissingSentence}`]),
+    ...(phoneStepShown ? [] : [`the phone step never said: ${phoneWaitingWords}`]),
+    ...(helperSentenceLogged ? [] : [`the log never said: ${helperMissingSentence}`]),
     ...(couldNotAddShown ? ["the phone step said it couldn't add this Mac to the account"] : []),
     ...(alreadyRunningLogged > 0
       ? [`the log says "${alreadyRunning}" ${alreadyRunningLogged} times`]
@@ -63,9 +70,10 @@ export function judgeFirstRunTrial(evidence: FirstRunTrialEvidence): FirstRunTri
     connectProvisioned,
     couldNotAddShown,
     failures,
-    helperSentenceShown,
+    helperSentenceLogged,
     initializeFailedLogged,
     linked,
+    phoneStepShown,
     passed: failures.length === 0,
   };
 }
@@ -107,10 +115,11 @@ export const fixtureKeychainName = "opensteer-journey-fixture.keychain-db";
 /** A trial that stopped before the phone step: failed, with the reason and what its log shows. */
 export function stoppedTrial(reason: string, log: string): FirstRunTrialVerdict {
   const verdict = judgeFirstRunTrial({ accountLink: null, log, provider: [], screen: "" });
-  // Of the judgement, only what the log says: the screen and the link were never reached.
+  // Of the judgement, only what went wrong in the log: the rest was never reached.
   const fromLog = verdict.failures.filter(
     (failure) =>
-      !failure.startsWith("this Mac's Home is not") && !failure.startsWith("the phone step never"),
+      !failure.startsWith("this Mac's Home is not") &&
+      !/^the (?:phone step|log) never/u.test(failure),
   );
   return { ...verdict, failures: [`the trial stopped: ${reason}`, ...fromLog] };
 }

@@ -1,12 +1,32 @@
+import type { DesktopDeploymentSummary } from "@opensteer/protocol/desktop";
 import { LoadingRows } from "../loading-rows.js";
-import { SetupFooter, SetupFrame } from "./setup-frame.js";
+import { SetupFooter, SetupFrame, type SetupProgress } from "./setup-frame.js";
+import { pendingSetupStep, resumeStep, setupSteps } from "./setup-memory.js";
+
+const progress = { journey: "start", step: 2 } as const satisfies SetupProgress;
 
 /**
- * Setup's AI step while the app it set up is still opening: the same frame, title and waiting
- * rows `setup-ai-step.tsx` shows while it looks for AI, so nothing jumps when this computer is
- * ready.
+ * The step setup opens on while the app it set up is still opening: the frame, title and waiting
+ * rows that step itself starts with (`home-setup-step.tsx`, `setup-ai-step.tsx`), so nothing jumps
+ * when this computer is ready.
  */
-export function SetupOpening() {
+export function SetupOpening({
+  deployment = null,
+}: {
+  readonly deployment?: Pick<DesktopDeploymentSummary, "id" | "onThisComputer"> | null;
+}) {
+  const here = deployment?.onThisComputer ? deployment.id : null;
+  if (resumeStep(setupSteps(here !== null), here && pendingSetupStep(here)) === "permissions")
+    return (
+      <SetupFrame
+        progress={progress}
+        stepKey="home-access"
+        title="What can agents use on this computer?"
+        width="wide"
+      >
+        <LoadingRows label="Loading access settings" rows={4} />
+      </SetupFrame>
+    );
   return (
     <SetupFrame
       description="Sign in to one you already pay for."
@@ -19,7 +39,7 @@ export function SetupOpening() {
           }
         />
       }
-      progress={{ journey: "start", step: 2 }}
+      progress={progress}
       stepKey="ai"
       title="Which AI should your agents use?"
       width="wide"

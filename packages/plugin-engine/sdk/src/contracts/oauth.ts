@@ -568,8 +568,8 @@ export type OAuthBrokerFailed = typeof OAuthBrokerFailed.Type;
 
 /** Host-only: provider codes and confidential client secrets never cross this port. */
 export interface OAuthBrokerPort {
-  /** Load the operator's clients if the engine started before they were available. */
-  readonly loadClients?: () => Effect.Effect<void>;
+  /** False when the list is unavailable. An authoritative empty list counts as loaded. */
+  readonly loadClients?: () => Effect.Effect<boolean>;
   readonly start: (input: {
     readonly connection: AccountConnectionId;
     readonly owner: OwnerId;

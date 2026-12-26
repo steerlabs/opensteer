@@ -1198,13 +1198,130 @@ test("both callers refuse an unexpired token when the link changes during an ear
   expect(await use()).toMatchObject({ ok: true });
 });
 
+async function restartEngine() {
+  // Restart even with work scheduled. It must read its configuration while the link is down.
+  const storage = await import("../apps/host/src/plugins/engine-storage.js");
+  const demand = vi
+    .spyOn(storage, "engineDemand")
+    .mockResolvedValue({ busy: false, dueInMs: null });
+  try {
+    await vi.waitFor(async () => expect(await service.stopIfIdle()).toBe(true), {
+      timeout: 5000,
+    });
+  } finally {
+    demand.mockRestore();
+  }
+  await service.health({}, ownerContext);
+}
+
+test("a slow answer from before activation cannot undo a concurrent renewal", async () => {
+  const older = await linkExpired();
+  expect(await older.use()).toMatchObject({ ok: true });
+  renewedFor = 0;
+  const { account, use } = await linkExpired();
+  expect(await use()).toMatchObject({ ok: true });
+  const reading = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<void>();
+  const refreshing = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const setState = (state: "activating" | "active") =>
+    database.updateTable("personalRemoteAccountLink").set({ state }).execute();
+  await setState("activating");
+  const configuration = vi.spyOn(oauth, "configuration");
+  const calls: Promise<unknown>[] = [];
+  const order: string[] = [];
+  try {
+    await restartEngine();
+    renewedFor = 3600;
+    const asked = providerRefreshes;
+    const revoked = providerRevocations;
+    const unavailable = await oauth.configuration(true);
+    configuration.mockImplementationOnce(async () => {
+      order.push("reading");
+      reading.resolve();
+      await deadline(answer.promise, "The first client list was never released");
+      order.push("unavailable");
+      return unavailable;
+    });
+    beforeRefresh = async () => {
+      order.push("renewing");
+      refreshing.resolve();
+      await deadline(finish.promise, "The renewal was never released");
+    };
+    const first = older.use();
+    calls.push(first);
+    await deadline(reading.promise, "The first caller did not ask for clients");
+    await setState("active");
+    const second = use();
+    calls.push(second);
+    await deadline(refreshing.promise, "The second caller did not begin renewal");
+    // Let the older, empty answer arrive after the current list but before the fresh tokens.
+    // No subsequent lookup can repair the cache before this renewal commits.
+    configuration.mockRejectedValue(new Error("No further metadata available"));
+    answer.resolve();
+    await first;
+    // Discovery may have shared the lookup, so wait for the reply itself as well.
+    await vi.waitFor(() => expect(order).toEqual(["reading", "renewing", "unavailable"]), {
+      timeout: 5000,
+    });
+    finish.resolve();
+    const renewed = await second;
+    const grant = await sql<{ status: string }>`
+      select status from plugin_engine.plugin_engine_oauth_grants where id = ${account}
+    `.execute(database);
+    expect(grant.rows[0]?.status).toMatch(/^ready_/);
+    expect(renewed).toMatchObject({ ok: true });
+    expect(await use()).toMatchObject({ ok: true });
+    expect(providerRefreshes).toBe(asked + 1);
+    expect(providerRevocations).toBe(revoked);
+  } finally {
+    answer.resolve();
+    finish.resolve();
+    beforeRefresh = undefined;
+    configuration.mockRestore();
+    await setState("active");
+    await Promise.allSettled(calls);
+  }
+});
+
+test("a client missing when renewal returns is not evidence of a scope refusal", async () => {
+  const { connection, redirectUri } = await oauth.prepare(await install("custom"), personal.userId);
+  renewedFor = 0;
+  const { use } = await linkExpired();
+  expect(await use()).toMatchObject({ ok: true });
+  // The engine renews in the background as well. Its token stays short until the list goes
+  // missing, and only requests from then on count.
+  let asked: number | undefined;
+  const revoked = providerRevocations;
+  const configuration = vi.spyOn(oauth, "configuration");
+  beforeRefresh = async () => {
+    if (asked !== undefined) return;
+    asked = providerRefreshes;
+    renewedFor = 3600;
+    configuration.mockResolvedValue({ clients: [] });
+    await service.oauthMethods({ connection, redirectUri, linked: true }, ownerContext);
+  };
+  try {
+    expect(await use()).toMatchObject({
+      ok: false,
+      error: { response: { code: "OAuthRenewalFailed" } },
+    });
+    expect(providerRefreshes).toBe(asked! + 1);
+  } finally {
+    beforeRefresh = undefined;
+    configuration.mockRestore();
+  }
+  expect(await use()).toMatchObject({ ok: true });
+  expect(providerRefreshes).toBe(asked! + 1);
+  expect(providerRevocations).toBe(revoked);
+});
+
 test.each(["activating", "relinked", "starting", "early"] as const)(
   "a renewal while the Account link is interrupted keeps the service signed in (%s)",
   async (during) => {
     renewedFor = during === "early" ? 20 : 0;
     const { account, use } = await linkExpired();
     expect(await use()).toMatchObject({ ok: true });
-    const asked = providerRefreshes;
     const saved = async () =>
       (
         await sql<{ encrypted: Buffer; credentials: Buffer; ready: boolean }>`
@@ -1212,38 +1329,49 @@ test.each(["activating", "relinked", "starting", "early"] as const)(
         from plugin_engine.plugin_engine_oauth_grants g join plugin_engine.plugin_engine_accounts a on a.id = g.id
         where g.id = ${account}`.execute(database)
       ).rows[0]!;
-    const before = await saved();
     const setState = (state: "activating" | "active") =>
       database.updateTable("personalRemoteAccountLink").set({ state }).execute();
     if (during === "relinked") await link("r".repeat(43));
     else await setState("activating");
+    // The engine can renew in the background up to the moment the link changes.
+    // Count only requests after that change and compare against the grant it left in place.
+    const asked = providerRefreshes;
     try {
+      const before = await saved();
       if (during === "starting") {
-        // Restart even with work scheduled. It must read its configuration while the link is down.
-        const storage = await import("../apps/host/src/plugins/engine-storage.js");
-        const demand = vi
-          .spyOn(storage, "engineDemand")
-          .mockResolvedValue({ busy: false, dueInMs: null });
-        try {
-          await vi.waitFor(async () => expect(await service.stopIfIdle()).toBe(true), {
-            timeout: 5000,
-          });
-        } finally {
-          demand.mockRestore();
-        }
-        await service.health({}, ownerContext);
-      } else {
-        expect(await use()).toMatchObject({ ok: false });
-        expect(providerRefreshes).toBe(asked);
-        const after = await saved();
-        expect(after.ready).toBe(true);
-        expect(after.encrypted.equals(before.encrypted)).toBe(true);
-        expect(after.credentials.equals(before.credentials)).toBe(true);
+        await restartEngine();
       }
+      expect(await use()).toMatchObject({
+        ok: false,
+        error: { response: { code: "OAuthRenewalFailed" } },
+      });
+      expect(providerRefreshes).toBe(asked);
+      const after = await saved();
+      expect(after.ready).toBe(true);
+      expect(after.encrypted.equals(before.encrypted)).toBe(true);
+      expect(after.credentials.equals(before.credentials)).toBe(true);
     } finally {
       renewedFor = 3600;
       if (during === "relinked") await link();
       else await setState("active");
+    }
+    if (during === "starting") {
+      const configuration = vi.spyOn(oauth, "configuration");
+      try {
+        configuration.mockRejectedValue(new Error("metadata unavailable"));
+        expect(await use()).toMatchObject({
+          ok: false,
+          error: { response: { code: "OAuthRenewalFailed" } },
+        });
+        configuration.mockResolvedValue({ clients: [] });
+        expect(await use()).toMatchObject({
+          ok: false,
+          error: { response: { code: "OAuthReconnectRequired" } },
+        });
+        expect(providerRefreshes).toBe(asked);
+      } finally {
+        configuration.mockRestore();
+      }
     }
     expect(await use()).toMatchObject({ ok: true });
     expect(providerRefreshes).toBe(asked + 1);
@@ -1358,7 +1486,8 @@ test("a service linked before a move renews on the computer that has the Openste
     }
     // Once the unanswered request expires, the new computer can ask with its own proof.
     expect(await use()).toMatchObject({ ok: true });
-    expect(providerRefreshes).toBe(asked + 1);
+    // Every token has run out when it arrives, so the engine may have renewed once more by itself.
+    expect(providerRefreshes).toBeGreaterThan(asked);
   }
 });
 

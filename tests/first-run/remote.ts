@@ -76,7 +76,7 @@ export function nextKnownSetupStep(input: {
   return input.known.includes(title) && title !== input.previous ? title : null;
 }
 
-/** Page: the phone step has come to its end: the helper sentence, or a failure to add. */
+/** Page: the phone step has come to its end: it waits for a phone, or says it couldn't add. */
 export function phoneStepSettled(sentence: string): boolean {
   const text = document.body.innerText;
   return text.includes(sentence) || /Couldn[’']t add/u.test(text);

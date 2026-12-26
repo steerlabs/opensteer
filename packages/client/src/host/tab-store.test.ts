@@ -1417,3 +1417,21 @@ describe("a device's own copy of the tabs", () => {
 function b_id() {
   return tab("b").tabId;
 }
+
+it("hides an old site's icon during a local navigation, including while a delayed Home row arrives", () => {
+  const store = new TabStore();
+  const page = tab("hbt:cloud:one", "Maps", { url: "https://maps.test/", iconRef: "maps" });
+  const next = "https://news.test/";
+  const order = layout(1, page.tabId);
+  store.seed({ tabs: [page], layout: order, complete: true });
+  store.patchLocalTab(page.tabId, { url: next });
+  expect(store.get(page.tabId)?.iconRef).toBeNull();
+  store.applyLocalSync({ layout: order, tabs: [{ ...page, title: "Changed" }], closeTabIds: [] });
+  expect(store.get(page.tabId)?.iconRef).toBeNull();
+  store.applyLocalSync({
+    layout: order,
+    tabs: [{ ...page, url: next, iconRef: "news" }],
+    closeTabIds: [],
+  });
+  expect(store.get(page.tabId)?.iconRef).toBe("news");
+});

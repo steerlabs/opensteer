@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, useImperativeHandle, type Ref } from "react";
 import { createRoot } from "react-dom/client";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import {
   HostedBrowser,
   hostedBrowserHome,
@@ -18,8 +18,37 @@ const native = vi.hoisted(() => ({
   injectJavaScript: vi.fn(),
   props: null as WebViewProps | null,
   foreground: true,
+  share: vi.fn(async (_uri: string) => {}),
+  write: vi.fn(),
+  remove: vi.fn(),
+  drawn: true,
   activate: vi.fn(async (_tag: string) => {}),
   deactivate: vi.fn(async (_tag: string) => {}),
+}));
+vi.mock("expo-crypto", () => ({ randomUUID: () => "unique" }));
+vi.mock("expo-sharing", () => ({ shareAsync: native.share }));
+vi.mock("expo-file-system", () => ({
+  Paths: { cache: "file:///cache" },
+  Directory: class {
+    uri: string;
+    constructor(...parts: string[]) {
+      this.uri = parts.join("/");
+    }
+    create() {}
+    delete = native.remove;
+  },
+  File: class {
+    uri: string;
+    size = 0;
+    constructor(dir: { uri: string }, name: string) {
+      this.uri = dir.uri + "/" + name;
+    }
+    create() {}
+    writeSync(data: string, options: unknown) {
+      native.write(data, options);
+      this.size += Buffer.byteLength(data, "base64");
+    }
+  },
 }));
 vi.mock("expo-keep-awake", () => ({
   activateKeepAwakeAsync: native.activate,
@@ -37,6 +66,7 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({}) }));
 vi.mock("../ui/foreground.js", () => ({ useAppForeground: () => native.foreground }));
+vi.mock("../ui/page-presence.js", () => ({ useScreenDrawn: () => native.drawn }));
 vi.mock("../ui/primitives.js", () => ({ AppText: "span" }));
 vi.mock("../theme.js", () => ({ color: {}, space: {} }));
 vi.mock("./floating-page.js", () => ({ usePageChrome: () => null }));
@@ -71,7 +101,8 @@ vi.mock("react-native-webview", () => ({
 
 it("uses the top-level native carrier once, checks the sender and hides a backgrounded page", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const root = createRoot(document.createElement("div"));
+  const container = document.createElement("div");
+  const root = createRoot(container);
   const client = new MockHostClient({ latencyMs: 0 });
   const open = vi.fn(async () => ({ url: "https://frame.example/source/slot-3/?door=once" }));
   const browser = new HostedBrowser(
@@ -106,10 +137,14 @@ it("uses the top-level native carrier once, checks the sender and hides a backgr
     message(current, ready);
     expect(native.injectJavaScript).toHaveBeenCalledWith(
       expect.stringContaining(
-        '__opensteerBrowser?.receive({"os":"browser","t":"connect","v":1,"caps":{"presence":false,"screenAwake":true}',
+        '__opensteerBrowser?.receive({"os":"browser","t":"connect","v":1,"caps":{"presence":false,"screenAwake":true,"downloadChunks":true}',
       ),
     );
-    message(current, { t: "connected", v: 1, caps: { screenAwake: true } });
+    message(current, {
+      t: "connected",
+      v: 1,
+      caps: { screenAwake: true, files: true, downloadChunks: true },
+    });
     message(current, {
       t: "tabs",
       active: "one",
@@ -134,6 +169,65 @@ it("uses the top-level native carrier once, checks the sender and hides a backgr
     expect(native.props?.pointerEvents).toBe("none");
     message(current, { t: "tabs", active: "one", tabs });
     expect(native.props?.pointerEvents).not.toBe("none");
+    const piece = {
+      t: "download-chunk",
+      tabId: "one",
+      id: "id1",
+      name: "guide.pdf",
+      size: 6,
+      i: 0,
+      data: "Ym9vaw==",
+      last: false,
+      receipt: true,
+    };
+    message("https://other.example/", piece);
+    message(current, { ...piece, tabId: "other" });
+    expect(native.write).not.toHaveBeenCalled();
+    const tooLarge = {
+      t: "download",
+      tabId: "one",
+      id: "big",
+      name: "export.zip",
+      state: "done",
+      received: 536870913,
+      total: 536870913,
+    };
+    message(current, tooLarge);
+    expect(container.textContent).toContain(
+      "This file is too large for this phone. It stays in the cloud browser.",
+    );
+    expect(native.write).not.toHaveBeenCalled();
+    act(() => container.querySelector("button")!.click());
+    message(current, tooLarge);
+    expect(container.textContent).not.toContain("too large");
+    message(current, piece);
+    expect(native.write).toHaveBeenCalledWith("Ym9vaw==", { encoding: "base64", append: true });
+    expect(native.injectJavaScript).toHaveBeenLastCalledWith(
+      expect.stringContaining('"t":"download-receipt","tabId":"one","id":"id1","i":0'),
+    );
+    expect(container.textContent).not.toContain("Share");
+    expect(JSON.stringify(browser.getSnapshot())).not.toContain(piece.data);
+    message(current, { ...piece, i: 1, data: "ISE=", last: true });
+    expect(container.textContent).toContain("guide.pdf");
+    expect(native.share).not.toHaveBeenCalled();
+    await act(async () => {
+      Array.from(container.querySelectorAll("button"))
+        .find((b) => b.textContent === "Share")!
+        .click();
+    });
+    expect(native.share).toHaveBeenCalledWith("file:///cache/hosted-downloads/unique/guide.pdf");
+    expect(native.remove).toHaveBeenCalledOnce();
+    message(current, {
+      t: "download",
+      tabId: "one",
+      id: "id2",
+      name: piece.name,
+      state: "coming",
+      received: 1,
+      total: 6,
+    });
+    expect(container.textContent).toContain("Downloading");
+    message(current, { ...piece, id: "id2" });
     const started = { t: "video-playing", tabId: "one", on: true };
     const pending = Promise.withResolvers<void>();
     native.activate.mockReturnValueOnce(pending.promise);
@@ -155,11 +249,29 @@ it("uses the top-level native carrier once, checks the sender and hides a backgr
     native.foreground = true;
     await draw();
     message(current, started);
+    expect(native.remove).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain("Resuming download");
+    expect(container.textContent).not.toContain("Downloading");
+    message(current, { ...piece, id: "id2", i: 1, data: "ISE=", last: true });
+    expect(container.textContent).not.toContain("Share");
     const next = native.activate.mock.calls[1]![0];
     expect(next).not.toBe(tag);
     pending.resolve();
     await act(async () => {});
     expect(native.deactivate).toHaveBeenCalledExactlyOnceWith(tag);
+    // A WebView can also be retired by the OS while the app is hidden.
+    await act(async () => browser.frame.retry());
+    message(current, ready);
+    message(current, { t: "connected", v: 1, caps: { files: true, downloadChunks: true } });
+    message(current, { t: "tabs", active: "one", tabs });
+    expect(container.textContent).toContain("Resuming download");
+    expect(browser.getSnapshot().download).toBeUndefined();
+    message(current, { ...piece, id: "id2" });
+    expect(container.textContent).not.toContain("Resuming download");
+    message(current, { ...piece, id: "id2", i: 1, last: true, data: "ISE=" });
+    expect(container.textContent).toContain("guide.pdf");
+    expect(container.textContent).toContain("Share");
+    expect(native.write).toHaveBeenCalledTimes(5);
     await act(async () => browser.signOut());
     expect(native.deactivate).toHaveBeenLastCalledWith(next);
     expect(native.injectJavaScript).toHaveBeenLastCalledWith(
@@ -210,6 +322,9 @@ it("keeps the top-level Watch transparent while asleep and connects the same Web
       expect.not.stringContaining("screenAwake"),
     );
     expect(native.injectJavaScript).not.toHaveBeenCalledWith(expect.stringContaining("frontTab"));
+    expect(native.injectJavaScript).not.toHaveBeenCalledWith(
+      expect.stringContaining("downloadChunks"),
+    );
     expect(open).toHaveBeenCalledOnce();
   } finally {
     act(() => root.unmount());
@@ -481,6 +596,94 @@ it("offers a sleeping pin its saved page without opening a WebView over the wron
   }
 });
 
+// Also after a test that ran out of time, so that it takes no other one along.
+afterEach(() => {
+  native.drawn = native.foreground = true;
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+it.each([60_000, 3_600_000])("keeps the cloud page through %i ms away from the app", async (ms) => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers();
+  const root = createRoot(document.createElement("div"));
+  const client = new MockHostClient({ latencyMs: 0 });
+  const open = vi.fn(async () => ({ url: "https://frame.example/run/" }));
+  const browser = new HostedBrowser(
+    client,
+    { browserId: "cloud", profileId: createId("browserProfile"), computerId: createId("runner") },
+    { open, hint: vi.fn() },
+  );
+  const { front, initial } = frontTabCases[0]!;
+  const history = vi.spyOn(browser, "history").mockReturnValue(true);
+  const draw = (shown: boolean) =>
+    act(async () => {
+      root.render(
+        <HostedMobilePage
+          deploymentId="test"
+          browser={browser}
+          hostClient={client}
+          tabId={browser.id(front)}
+          connected
+          presence={{ shown, held: shown, interactive: shown && native.foreground }}
+          goTo={undefined}
+          onSearch={vi.fn()}
+          onWent={vi.fn()}
+          onOpenTab={vi.fn()}
+          onSwitchTab={vi.fn()}
+          onTyping={vi.fn()}
+          onViewing={vi.fn()}
+        />,
+      );
+    });
+  const message = (data: unknown) =>
+    act(() =>
+      native.props!.onMessage!({
+        nativeEvent: { url: "https://frame.example/run/", data: JSON.stringify(data) },
+      } as WebViewMessageEvent),
+    );
+  try {
+    await draw(true);
+    message({ os: "browser", t: "ready", speaks: [1] });
+    message({ t: "connected", v: 1, caps: { history: true } });
+    message(initial);
+    const source = native.props!.source;
+    expect(history).toHaveBeenCalledWith(front);
+    history.mockClear();
+    native.foreground = false;
+    await draw(true); // Interrupted but the screen is still drawn.
+    message({
+      ...initial,
+      tabs: initial.tabs.map((tab) => ({ ...tab, url: "https://example.org/changed" })),
+    });
+    expect.soft(history).not.toHaveBeenCalled();
+    await draw(false); // Background.
+    expect.soft(browser.frame.mounted).toBe(true);
+    expect(browser.frame.visible).toBe(false);
+    await act(async () => {
+      // A phone stops the app's timers while it is away: jump over the middle of a long trip.
+      await vi.advanceTimersByTimeAsync(30_000);
+      vi.setSystemTime(Date.now() + ms - 60_000);
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    native.foreground = true;
+    await draw(true);
+    expect(open).toHaveBeenCalledOnce();
+    expect(native.props!.source).toBe(source);
+    expect(browser.frame.visible).toBe(true);
+    expect(history).toHaveBeenCalledExactlyOnceWith(front);
+    native.drawn = false;
+    await draw(false); // Another screen covers the route.
+    expect(browser.frame.mounted).toBe(false);
+  } finally {
+    native.drawn = native.foreground = true;
+    act(() => root.unmount());
+    client.dispose();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
 it.each(frontTabCases)(
   "follows the browser on the phone strip — $what",
   async ({ front, initial, messages, expected, selects }) => {
@@ -635,3 +838,98 @@ it("replaces a lost web process on the same tab, pauses on a repeat and waits fo
     vi.unstubAllGlobals();
   }
 });
+
+it.each(["partial", "finished"])(
+  "reopens the same tab after native process loss with a %s download",
+  async (stage) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    native.foreground = true;
+    native.remove.mockClear();
+    native.share.mockClear();
+    const element = document.createElement("div");
+    const root = createRoot(element);
+    const client = new MockHostClient({ latencyMs: 0 });
+    let ticket = 0;
+    const url = "https://frame.example/run/";
+    const open = vi.fn(async () => ({ url: url + "?ticket=" + ++ticket }));
+    const browser = new HostedBrowser(
+      client,
+      { browserId: "cloud", profileId: createId("browserProfile"), computerId: createId("runner") },
+      { open, hint: vi.fn() },
+    );
+    const send = (payload: unknown, view = native.props!) =>
+      act(() =>
+        view.onMessage?.({
+          nativeEvent: { url, data: JSON.stringify(payload) },
+        } as WebViewMessageEvent),
+      );
+    const connect = () => {
+      send({ os: "browser", t: "ready", speaks: [1] });
+      send({ t: "connected", v: 1, caps: { files: true, downloadChunks: true } });
+      send({
+        t: "tabs",
+        active: "one",
+        tabs: [
+          {
+            id: "one",
+            title: "Page",
+            icon: "",
+            url,
+            canGoBack: false,
+            canGoForward: false,
+            openerId: null,
+            popup: false,
+            crashed: false,
+            unresponsive: false,
+          },
+        ],
+      });
+    };
+    const first = {
+      t: "download-chunk",
+      tabId: "one",
+      id: "export",
+      name: "export.pdf",
+      size: 6,
+      i: 0,
+      data: "Ym9vaw==",
+      last: false,
+    };
+    const last = { ...first, i: 1, last: true, data: "ISE=", receipt: true };
+    try {
+      await act(async () =>
+        root.render(<NativeFrame browser={browser} tabId={browser.id("one")} focused shown />),
+      );
+      connect();
+      send(first);
+      if (stage === "finished") send(last);
+      const gone = native.props!;
+      await act(async () => {
+        if (stage === "partial") gone.onContentProcessDidTerminate!(null!);
+        else gone.onRenderProcessGone!(null!);
+      });
+      expect(native.props!.source).toEqual({ uri: url + "browser.html?ticket=2&tab=one" });
+      connect();
+      send(last, gone);
+      if (stage === "partial") {
+        expect(native.remove).toHaveBeenCalledOnce();
+        expect(element.textContent).toContain("Resuming download");
+        expect(element.textContent).not.toContain("Share");
+        send(first);
+        send(last);
+      } else expect(native.remove).not.toHaveBeenCalled();
+      expect(element.textContent).toContain("export.pdf");
+      await act(async () =>
+        Array.from(element.querySelectorAll("button"))
+          .find((b) => b.textContent === "Share")!
+          .click(),
+      );
+      expect(native.share).toHaveBeenCalledOnce();
+      expect(native.remove).toHaveBeenCalledTimes(stage === "partial" ? 2 : 1);
+    } finally {
+      act(() => root.unmount());
+      client.dispose();
+      vi.unstubAllGlobals();
+    }
+  },
+);

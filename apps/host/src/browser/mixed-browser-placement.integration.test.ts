@@ -171,3 +171,141 @@ it("keeps a lost guest pin asleep across devices and replaces it once in the sam
     await f.close();
   }
 });
+
+const cloudIcon =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+const otherIcon = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+
+it("keeps cloud icons in fresh sidebar and phone reads, asleep, closed and in history", async () => {
+  const f = await hostedFixture();
+  try {
+    const { catalog, id, empty } = f;
+    const { tabs, ownerId, profileId } = catalog;
+    const pages = [page("a"), page("b")];
+    await catalog.hint({
+      ...empty,
+      tabs: pages,
+      visits: [{ ...page("a"), tabId: "a", typed: false, visitId: "visit" }],
+    });
+    await catalog.hint({
+      ...empty,
+      tabs: pages,
+      icons: [{ favicon: cloudIcon, tabs: pages.map(({ id }) => ({ id, previous: null })) }],
+    });
+    const ref = (await tabs.get(ownerId, id("a")))!.iconRef;
+    expect(ref).toMatch(/^[a-zA-Z0-9_-]{43}$/);
+    expect((await tabs.snapshot(ownerId, undefined, false)).rows.map((r) => r.iconRef)).toEqual([
+      ref,
+      ref,
+    ]);
+    expect(
+      await catalog.store.database
+        .selectFrom("browserHistoryIcons")
+        .select("favicon")
+        .where("profileId", "=", profileId)
+        .execute(),
+    ).toEqual([{ favicon: cloudIcon }]);
+    await tabs.organize(ownerId, { tabIds: [id("a")], group: null, pinned: true }, "pin");
+    await catalog.hint({ ...empty, closed: ["a", "b"] });
+    expect(await tabs.get(ownerId, id("a"))).toMatchObject({
+      pageBinding: null,
+      iconRef: ref,
+      favicon: cloudIcon,
+    });
+    expect(await tabs.get(ownerId, id("b"), true)).toMatchObject({
+      closedAt: expect.any(Date),
+      iconRef: ref,
+      favicon: cloudIcon,
+    });
+  } finally {
+    await f.close();
+  }
+});
+
+it("does not let a late window replace a newer icon or carry it across sites", async () => {
+  const f = await hostedFixture();
+  try {
+    const { catalog, id, empty } = f;
+    const row = () => catalog.tabs.get(catalog.ownerId, id("one"));
+    const old = page("one");
+    const put = (favicon: string | null, previous: string | null) =>
+      catalog.hint({
+        ...empty,
+        tabs: [old],
+        icons: [{ favicon, tabs: [{ id: old.id, previous }] }],
+      });
+    await put(cloudIcon, null);
+    const ref = (await row())!.iconRef;
+    await put(otherIcon, ref);
+    await put(null, ref);
+    await catalog.hint({ ...empty, tabs: [{ ...old, title: "Changed" }] });
+    expect((await row())!.favicon).toBe(otherIcon);
+    await put(null, (await row())!.iconRef);
+    expect((await row())!.iconRef).toBeNull();
+    await put(cloudIcon, null);
+    await catalog.hint({
+      ...empty,
+      tabs: [
+        {
+          ...old,
+          url: "https://other.test/",
+          documentId: "new",
+          previousDocumentId: old.documentId,
+        },
+      ],
+    });
+    await put(cloudIcon, null);
+    expect(await row()).toMatchObject({ url: "https://other.test/", favicon: null, iconRef: null });
+    // Back can restore the very same document token. A window that saw
+    // the intervening page can tell that restore from the delayed answer.
+    await catalog.hint({
+      ...empty,
+      tabs: [{ ...old, previousDocumentId: "new" }],
+      icons: [{ favicon: cloudIcon, tabs: [{ id: old.id, previous: null }] }],
+    });
+    expect(await row()).toMatchObject({ url: old.url, favicon: cloudIcon, iconRef: ref });
+  } finally {
+    await f.close();
+  }
+});
+
+it("records the icon when the visit comes later and ignores a disguised non-image", async () => {
+  const f = await hostedFixture();
+  try {
+    const { catalog, id, empty } = f;
+    const tab = page("first");
+    const put = (favicon: string, previous: string | null) =>
+      catalog.hint({
+        ...empty,
+        tabs: [tab],
+        icons: [{ favicon, tabs: [{ id: tab.id, previous }] }],
+      });
+    await put(cloudIcon, null);
+    const read = () => catalog.tabs.get(catalog.ownerId, id(tab.id));
+    const ref = (await read())!.iconRef;
+    await put("data:image/png;base64,PHN2ZyBvbmxvYWQ9IiI+PC9zdmc+", ref);
+    expect((await read())!.favicon).toBe(cloudIcon);
+    await catalog.hint({
+      ...empty,
+      visits: [
+        {
+          tabId: tab.id,
+          documentId: tab.documentId,
+          url: tab.url,
+          title: tab.title,
+          typed: false,
+          visitId: "later",
+        },
+      ],
+    });
+    expect(
+      await catalog.store.database
+        .selectFrom("browserHistoryIcons")
+        .select("favicon")
+        .where("profileId", "=", catalog.profileId)
+        .execute(),
+    ).toEqual([{ favicon: cloudIcon }]);
+  } finally {
+    await f.close();
+  }
+});

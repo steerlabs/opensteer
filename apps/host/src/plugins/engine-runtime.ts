@@ -431,14 +431,20 @@ export async function startEngine(
         let oauthConfiguration = {
           clients: [],
         } as import("./engine-protocol.js").PluginOAuthConfiguration;
+        let configurationRequest = 0;
         const configureOAuth = (linked: boolean) =>
-          callback("oauthConfiguration", { linked }).pipe(
-            Effect.tap((configuration) =>
-              Effect.sync(() => {
-                oauthConfiguration = configuration;
-              }),
-            ),
-          );
+          Effect.gen(function* () {
+            const request = ++configurationRequest;
+            const configuration = yield* callback("oauthConfiguration", { linked });
+            // A slow answer from before activation must not replace the client list another
+            // caller is using to check a renewal. A confirmed empty list still removes clients.
+            if (configuration.clientsUnavailable || request !== configurationRequest)
+              return yield* Effect.fail(
+                new PluginServiceError("engine", "OAuth configuration is unavailable"),
+              );
+            oauthConfiguration = configuration;
+            return configuration;
+          });
         const brokerCall = <K extends import("./engine-protocol.js").PluginBrokerOperation>(
           operation: K,
           input: import("./engine-protocol.js").PluginBrokerInput<K>,
@@ -473,7 +479,7 @@ export async function startEngine(
             );
           },
           broker: {
-            loadClients: () => configureOAuth(true).pipe(Effect.ignore),
+            loadClients: () => configureOAuth(true).pipe(Effect.isSuccess),
             start: (input) =>
               brokerCall("oauthStart", {
                 connection: input.connection,
