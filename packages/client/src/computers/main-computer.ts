@@ -188,10 +188,14 @@ function spokenTime(minutes: number): string {
   return hours === 1 ? "an hour" : `${hours} hours`;
 }
 
-/** `computer` is the name of the one the agents run on now. */
+/**
+ * `computer` is the name of the one the agents run on now. `signIns` is what to sign in to after the
+ * switch (`signInsAfterSwitch`), said for as long as Switch can be pressed.
+ */
 export function mainComputerSwitch(
   status: MainComputerStatus | null | undefined,
   computer: string,
+  signIns?: string | null,
 ): MainComputerSwitchView | null {
   if (!status || (status.state !== "ok" && status.state !== "moving")) return null;
   const { change, target, waitingCloudComputer: waiting } = status;
@@ -225,12 +229,13 @@ export function mainComputerSwitch(
   if (!waiting) return null;
   const { computerId } = waiting;
   const copying = waiting.copied !== undefined && waiting.copied < 1;
+  const stayed = mainComputerStayedLine(status, computer);
+  const line =
+    stayed ?? (copying && mainComputerWords(`switch.${waiting.waitingFor ?? "copying"}`));
   return {
     name: mainComputerWords("switch.cloud"),
     cloud: true,
-    line:
-      mainComputerStayedLine(status, computer) ??
-      (copying ? mainComputerWords(`switch.${waiting.waitingFor ?? "copying"}`) : null),
+    line: [line, signIns].filter(Boolean).join(stayed ? " " : " · ") || null,
     now: false,
     target: { kind: "cloud-computer", computerId },
     stops: copying ? { copyTo: computerId } : null,

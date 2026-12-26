@@ -86,10 +86,11 @@ export function MainComputerSwitchRow() {
   const here = useSwitchHere(desktopBridge, deploymentAccess);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const view = mainComputerSwitch(snapshot.mainComputer, computer);
+  const signIns = signInsAfterSwitch(snapshot, null);
+  const view = mainComputerSwitch(snapshot.mainComputer, computer, signIns);
   if (!view) return null;
   const { cloud, name, now, stops, target } = view;
-  const line = here?.line ?? view.line ?? (target && signInsAfterSwitch(snapshot, null));
+  const line = here?.line ?? view.line;
   const press = (
     words: { readonly label: string; readonly done: string; readonly happened: string },
     command: Parameters<typeof hostClient.dispatch>[0],

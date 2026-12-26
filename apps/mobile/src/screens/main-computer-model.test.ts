@@ -62,7 +62,11 @@ describe("the phone's main computer rows", () => {
         }),
       )[1];
     expect(first("cloud-ready")).toBe(`Cloud Computer · ${signIns}`);
-    expect(first("cloud-copying")).toBe("Cloud Computer · Copying your files");
+    // While files go ahead and after a switch that failed, Switch can be pressed as well.
+    expect(first("cloud-copying")).toBe(`Cloud Computer · Copying your files · ${signIns}`);
+    expect(first("cloud-stayed")).toBe(
+      `Cloud Computer · Couldn’t switch. Free up space on Studio Mac. ${signIns}`,
+    );
     expect(first("moving-copying")).toContain("Switches in about 20 minutes");
   });
 

@@ -47,11 +47,10 @@ export function mainComputerRows(input: {
           ]
         : []),
     ];
-  const view = mainComputerSwitch(input.status, input.computer.label);
+  const view = mainComputerSwitch(input.status, input.computer.label, input.signIns);
   // A Cloud Computer that waits says it on its own row.
   const stayed = view ? null : mainComputerStayedLine(input.status, input.computer.label);
   const { stops, target } = view ?? {};
-  const detail = view?.line ?? (target ? input.signIns : null);
   const { live } = input;
   return [
     input.computer,
@@ -65,7 +64,7 @@ export function mainComputerRows(input: {
             kind: "status" as const,
             tone: view.now ? ("attention" as const) : ("neutral" as const),
             label: view.name,
-            ...(detail ? { detail } : {}),
+            ...(view.line ? { detail: view.line } : {}),
           },
         ]
       : []),

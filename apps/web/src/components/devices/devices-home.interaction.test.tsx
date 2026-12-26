@@ -294,10 +294,16 @@ describe("Devices: the main computer card", () => {
   );
 
   it.each([
-    ["cloud-copying", "Cloud ComputerCopying your filesStop copyingSwitch"],
-    // The mock's tasks use it, and a sign-in stays where it was made.
+    // The mock's tasks use Codex, and a sign-in stays where it was made.
+    [
+      "cloud-copying",
+      "Cloud ComputerCopying your files · Sign in to Codex after switchingStop copyingSwitch",
+    ],
     ["cloud-ready", "Cloud ComputerSign in to Codex after switchingSwitch"],
-    ["cloud-stayed", /^Cloud ComputerCouldn’t switch\. Free up space on .+\.Switch$/u],
+    [
+      "cloud-stayed",
+      /^Cloud ComputerCouldn’t switch\. Free up space on .+\. Sign in to Codex after switchingSwitch$/u,
+    ],
   ] as const)("%s: one row, and nothing above the message box", async (main, words) => {
     const { container } = await render(both, { main, onThisComputer: true });
     await vi.waitFor(() => expect(switchRow(container)?.textContent).toMatch(words));
