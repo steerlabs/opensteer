@@ -921,7 +921,11 @@ export class TriggerStore {
             .returningAll()
             .executeTakeFirstOrThrow();
           if (nextFireAt) await wakeTriggerSchedules(transaction);
-          if (input.status === "active") await wakeLimitRecovery(transaction);
+          if (input.status === "active") {
+            await wakeLimitRecovery(transaction);
+            // An unsent firing held by a move may be waiting behind the pause.
+            await wakeExecutionCommands(transaction);
+          }
           if (trigger.kind === "watch") {
             await stopActiveWatchActivation(transaction, trigger.id, updatedRow.updatedAt);
             if (input.status === "active") {

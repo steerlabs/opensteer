@@ -22,11 +22,14 @@ import {
   installRestoreFence,
   type RestoreFence,
   settleRestoredWork,
+  settleSealedHomeWork,
   resumeAfterRestore,
   deploymentTokenDerivationSalt,
 } from "./deployment-adoption.js";
 import {
   ensureMainComputerRow,
+  sealMainComputer,
+  unsealMainComputer,
   mainComputerStanding,
   mainComputerStatus,
   readMainComputer,
@@ -284,6 +287,99 @@ describeStore("adopting a Deployment", (test) => {
       ).toEqual({ status: "unknown" });
     }
   });
+
+  for (const source of ["seal", "older seal", "adoption"] as const)
+    test(`holds the next firing when a move cannot confirm the last one stopped (${source})`, async ({
+      storeFixture: f,
+    }) => {
+      const task = await f.createRunFixture("move-script");
+      const routeKey = "wh_move1234567890123456789012345678";
+      const { trigger } = await f.triggers.create({
+        actorThreadId: null,
+        anchorThreadId: task.threadId,
+        createdBy: task.userId,
+        idempotencyKey: "move-script",
+        name: "Send receipts",
+        script: { interpreter: null, text: "console.log('ok')" },
+        source: { kind: "webhook" },
+        webhookRouteKey: routeKey,
+      });
+      const deliver = async (id: string) =>
+        (
+          await f.triggers.enqueueWebhook({
+            headers: {},
+            method: "POST",
+            payload: { id },
+            routeKey,
+          })
+        ).occurrence;
+      const first = await deliver("first");
+      await f.store.claimCommand(first.commandId, "moving");
+      if (source !== "adoption")
+        await f.triggers.startExecution({
+          commandId: first.commandId,
+          runnerBootId: "boot-move",
+          runnerId: task.runnerId,
+        });
+      const next = await deliver("next");
+      await ensureMainComputerRow(f.database);
+      await sealMainComputer(f.database, { transferId: "move-script", at: new Date() });
+      if (source === "seal") {
+        await settleSealedHomeWork(f.database, {
+          links: threadPathLinks,
+          liveOperationIds: new Set(),
+        });
+      } else {
+        if (source === "older seal") {
+          // Older sources settled a firing as unknown but left its automation active.
+          const now = new Date();
+          await f.database
+            .updateTable("triggerOccurrences")
+            .set({ status: "unknown", contactLostAt: now, completedAt: now })
+            .where("id", "=", first.id)
+            .execute();
+          await f.database
+            .updateTable("commands")
+            .set({ status: "unknown" })
+            .where("id", "=", first.commandId)
+            .execute();
+        }
+        await adopt(f);
+      }
+      const current = await f.database
+        .selectFrom("triggers")
+        .select(["status", "pauseReason"])
+        .where("id", "=", trigger.id)
+        .executeTakeFirstOrThrow();
+      expect(current).toMatchObject({
+        status: "paused",
+        pauseReason: expect.stringContaining("still be running"),
+      });
+      const state = (id: typeof first.id) =>
+        f.database
+          .selectFrom("triggerOccurrences")
+          .select("status")
+          .where("id", "=", id)
+          .executeTakeFirstOrThrow();
+      expect(await state(first.id)).toEqual({ status: "unknown" });
+      expect(await state(next.id)).toEqual({ status: "pending" });
+      if (source === "seal") {
+        await unsealMainComputer(f.database, "move-script");
+        await recordLeaseRenewed(f.database, {
+          renewedAt: new Date(),
+          leaseUntil: new Date(Date.now() + 60_000),
+        });
+        expect(await f.store.claimCommand(next.commandId, "after")).toBeNull();
+        await f.triggers.setStatus({
+          actorThreadId: null,
+          ownerId: task.userId,
+          status: "active",
+          triggerId: trigger.id,
+        });
+        expect(await f.store.claimCommand(next.commandId, "resumed")).not.toBeNull();
+        expect(await state(first.id)).toEqual({ status: "unknown" });
+      }
+    });
 
   test("a change keeps a question whose answer acts", async ({ storeFixture: f }) => {
     const run = await f.startRunFixture("adopt-question-change");
