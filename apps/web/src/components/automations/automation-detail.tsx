@@ -18,12 +18,12 @@ import {
   type TriggerDetail,
 } from "@opensteer/client/host";
 import {
-  AutomationSecretNameSchema,
   TRIGGER_SCRIPT_UPDATE_REASON,
   triggerOccurrenceErrorMessage,
   type TriggerOccurrence,
   type TriggerSummary,
-} from "@opensteer/triggers";
+} from "@opensteer/triggers/models";
+import { AutomationSecretNameSchema } from "@opensteer/triggers/script";
 import { useShell } from "../app-shell.js";
 import { Icon } from "../icon.js";
 import { LoadingRows } from "../loading-rows.js";
