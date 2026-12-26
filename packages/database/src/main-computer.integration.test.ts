@@ -1,3 +1,4 @@
+import { sql } from "kysely";
 import { expect } from "vitest";
 import {
   admitExecution,
@@ -583,6 +584,52 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
       expect(notes).toContain("check before repeating anything with side effects");
       expect(notes).toContain("send-the-report --to ada");
     });
+
+  it("ends a Run stopped for a move when nothing can take its place, and records its report", async ({
+    storeFixture,
+  }) => {
+    const { database, store, startRunFixture } = storeFixture;
+    const f = await startRunFixture("main-computer-refused");
+    await store.enqueueRunnerControl({
+      type: "run.interrupt",
+      idempotencyKey: "main-computer-refused",
+      keepQueueRunning: true,
+      forMove: true,
+      requestedBy: f.userId,
+      runId: f.run.id,
+      threadId: f.threadId,
+    });
+    await sql`create function refuse_replacement() returns trigger language plpgsql as $$
+      begin raise check_violation; end $$`.execute(database);
+    await sql`create trigger refuse_replacement before insert on commands
+      for each row when (new.type = 'run.execute' and new.run_id = ${sql.lit(f.run.id)})
+      execute function refuse_replacement()`.execute(database);
+    // Its lease is good: were the report not recorded, the Runner would send it again without end.
+    expect(
+      await store.commitRunnerEvent({
+        environmentId: f.environmentId,
+        runnerBootId: f.runnerBootId,
+        runnerId: f.runnerId,
+        event: pendingEvent({
+          environmentId: f.environmentId,
+          bindingGeneration: f.bindingGeneration,
+          runId: f.run.id,
+          threadId: f.threadId,
+          ordinal: 1,
+          type: "run.interrupted",
+          data: { status: "interrupted" },
+        }),
+      }),
+    ).toMatchObject({ throughOrdinal: 1, replayed: false });
+    expect(
+      await database
+        .selectFrom("runs")
+        .select(["status", "interruptedCause"])
+        .where("id", "=", f.run.id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ status: "interrupted", interruptedCause: "lease-lost" });
+    expect((await readHomeWorkInFlight(database)).runs).toEqual([]);
+  });
 
   it("never finishes a task's delegation as failed when the seal could not confirm its Run stopped", async ({
     storeFixture,
