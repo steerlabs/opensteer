@@ -54,16 +54,22 @@ export interface BrowserPresentations {
   readonly badges: boolean;
 }
 
+export function browserPresentation(place: PlaceItem): BrowserPresentation | null {
+  return place.identity
+    ? {
+        identity: place.identity,
+        computer: place.device.name,
+        computerId: place.device.machineId,
+      }
+    : null;
+}
+
 /** Each listed tab's profile and computer. */
 export function browserPresentations(places: readonly PlaceItem[]): BrowserPresentations {
   const byTab = new Map<string, BrowserPresentation>();
   for (const place of places) {
-    if (!place.identity) continue;
-    byTab.set(place.key, {
-      identity: place.identity,
-      computer: place.device.name,
-      computerId: place.device.machineId,
-    });
+    const presentation = browserPresentation(place);
+    if (presentation) byTab.set(place.key, presentation);
   }
   return { byTab, badges: profileBadgesVisible(places) };
 }

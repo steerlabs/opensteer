@@ -31,6 +31,13 @@ function sameProfiles(left: HostSnapshot, right: HostSnapshot): boolean {
   );
 }
 
+function openInAddress(place: PlaceItem) {
+  const url = place.tab.url;
+  if (!url || !/^https?:\/\//iu.test(url)) return null;
+  const parsed = parseNavigationInput(url);
+  return parsed.kind === "url" ? parsed.url : null;
+}
+
 /**
  * Opens a copy of this exact page in the person's own browser for another
  * identity: the address read from the page now, never its site, never a
@@ -43,11 +50,8 @@ export function useOpenPageIn(hostClient: HostClient) {
   const popUps = usePopUps();
   return useCallback(
     (place: PlaceItem, profile: StartPageProfileChoice) => {
-      // Only a full web address the page has now is copied.
-      const parsed = /^https?:\/\//iu.test(place.tab.url ?? "")
-        ? parseNavigationInput(place.tab.url!)
-        : null;
-      if (parsed?.kind !== "url") {
+      const url = openInAddress(place);
+      if (!url) {
         popUps.failed("This page’s address can’t be opened in another profile.");
         return;
       }
@@ -63,7 +67,7 @@ export function useOpenPageIn(hostClient: HostClient) {
               browserHere(snapshot.machines, hereId, snapshot.deploymentId),
               profile.identity,
             ),
-            parsed.url,
+            url,
             snapshot.machines,
           );
           return workspaceBrowsers(hostClient).forTarget(target).openTab(target);
@@ -89,7 +93,7 @@ export function useOpenInChoices(
   return useMemo(() => {
     const identity = presentation?.identity ?? null;
     return startPageIndex({ snapshot, places: [], here }).profiles.filter(
-      (profile) => !identity || !sameIdentity(profile.identity, identity),
+      (profile) => profile.available && (!identity || !sameIdentity(profile.identity, identity)),
     );
   }, [here, presentation, snapshot]);
 }
@@ -114,9 +118,9 @@ export function OpenInRow({
 }) {
   const choices = useOpenInChoices(hostClient, presentation);
   const openIn = useOpenPageIn(hostClient);
+  if (disabled || !choices.length || !openInAddress(place)) return null;
   return (
     <SurfaceSubmenuRow
-      disabled={disabled || choices.length === 0}
       icon="external-link"
       label="Open this page in…"
       menuLabel="Open this page in"
