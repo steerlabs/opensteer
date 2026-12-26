@@ -1,4 +1,4 @@
-import type { ToolIdentity } from "@opensteer/core";
+import { surrogateSafeCut, type ToolIdentity } from "@opensteer/core";
 import { isRecord } from "@opensteer/shared/isRecord";
 import { z } from "zod";
 
@@ -69,5 +69,6 @@ function stepText(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const text = value.replace(/\s+/gu, " ").trim();
   if (!text) return null;
-  return text.length <= stepTextMax ? text : `${text.slice(0, stepTextMax - 1).trimEnd()}…`;
+  if (text.length <= stepTextMax) return text;
+  return `${text.slice(0, surrogateSafeCut(text, stepTextMax - 1)).trimEnd()}…`;
 }

@@ -4,6 +4,7 @@ import {
   placeContentLabel,
   MessageQuoteSchema,
   OpensteerError,
+  surrogateSafeCut,
   type MessageId,
   type MessageQuote,
   type UserId,
@@ -30,20 +31,20 @@ export async function resolveMessageQuote(
       message: "The quoted message is unavailable",
     });
   const source = messageFromRow(row);
+  // Reference summaries carry labels, never addresses or control identifiers.
+  const excerpt = source.content
+    .flatMap((part) =>
+      part.type === "text"
+        ? [part.text]
+        : isPlaceContentPart(part)
+          ? [placeContentLabel(part)]
+          : [],
+    )
+    .join("\n");
   return MessageQuoteSchema.parse({
     messageId: source.id,
     threadId: source.threadId,
     author: source.author,
-    // Reference summaries carry labels, never addresses or control identifiers.
-    excerpt: source.content
-      .flatMap((part) =>
-        part.type === "text"
-          ? [part.text]
-          : isPlaceContentPart(part)
-            ? [placeContentLabel(part)]
-            : [],
-      )
-      .join("\n")
-      .slice(0, 4000),
+    excerpt: excerpt.slice(0, surrogateSafeCut(excerpt, 4000)),
   });
 }

@@ -426,9 +426,114 @@ it.each([
       f.options(),
     );
   expect(targets).toEqual([]);
-  expect(await f.store.records()).toEqual([]);
+  await vi.waitFor(async () => expect(await f.store.records()).toEqual([]));
   // Nothing of it is left, so any Opensteer may set it up.
   await expect(f.service.reserve(ownerB, "candidate", "setup-b")).resolves.toMatchObject(ownerB);
+});
+
+it("answers for the other iPhones while one that was removed is still being let go", async () => {
+  const f = await fixture();
+  cleanups.push(f.cleanup);
+  await f.bind();
+  const withdrawal = Promise.withResolvers<void>();
+  f.native.held.set("setup.withdrawWifi", withdrawal.promise);
+  const connection = f.service.forSlot(ownerA).connect(() => undefined);
+  const removed = { assignments: [], retainedDeviceIds: [] };
+  await connection.request("iphone.targets", removed, f.options());
+  await vi.waitFor(() =>
+    expect(f.native.calls.some(({ method }) => method === "setup.withdrawWifi")).toBe(true),
+  );
+  // Asked again meanwhile, it is not let go twice; set up again, it is let go first.
+  await connection.request("iphone.targets", removed, f.options());
+  const again = f.service.reserve(ownerA, "candidate", crypto.randomUUID());
+  withdrawal.resolve();
+  await expect(again).resolves.toMatchObject({ phase: "reserved" });
+  expect(f.native.calls.filter(({ method }) => method === "setup.withdrawWifi")).toHaveLength(1);
+});
+
+it("keeps a removed iPhone on record while its helper may still hold it, and tries again", async () => {
+  const f = await fixture();
+  cleanups.push(f.cleanup);
+  await f.bind();
+  // A reservation that is only busy says the same as one of another Opensteer.
+  f.native.failures.set(
+    "setup.withdrawWifi",
+    new IphoneServiceError("owned-by-another-deployment"),
+  );
+  const update = () =>
+    f.service
+      .forSlot(ownerA)
+      .connect(() => undefined)
+      .request("iphone.targets", { assignments: [], retainedDeviceIds: [] }, f.options());
+  await update();
+  // Stopping the slot waits for what runs on the side.
+  await f.service.stopForSlot(ownerA.deploymentId);
+  expect(await f.store.records()).toMatchObject([{ deviceId: f.deviceId, phase: "bound" }]);
+  f.native.failures.clear();
+  await update();
+  await f.service.stopForSlot(ownerA.deploymentId);
+  expect(await f.store.records()).toEqual([]);
+});
+
+it("keeps a removed iPhone on record when the app quits before its helper let it go", async () => {
+  const f = await fixture();
+  cleanups.push(f.cleanup);
+  await f.bind();
+  const withdrawal = Promise.withResolvers<void>();
+  f.native.held.set("setup.withdrawWifi", withdrawal.promise);
+  await f.service.stopForSlot(ownerA.deploymentId);
+  await f.service
+    .forSlot(ownerA)
+    .connect(() => undefined)
+    .request("iphone.targets", { assignments: [], retainedDeviceIds: [] }, f.options());
+  await vi.waitFor(() =>
+    expect(f.native.calls.some(({ method }) => method === "setup.withdrawWifi")).toBe(true),
+  );
+  f.native.calls.length = 0;
+  const stopping = f.service.stop();
+  withdrawal.resolve();
+  await stopping;
+  expect(f.native.calls.some(({ method }) => method === "binding.forget")).toBe(false);
+  expect(await f.store.records()).toMatchObject([{ deviceId: f.deviceId, phase: "bound" }]);
+});
+
+it("moves its iPhones to another main computer side by side, and tries one it can't let go again", async () => {
+  const f = await fixture();
+  cleanups.push(f.cleanup);
+  await f.bind();
+  const [first] = await f.store.records();
+  const other = createId("device");
+  await f.store.reserve({
+    ...first!,
+    udid: "synthetic-second-phone",
+    localPhoneId: "second",
+    setupId: crypto.randomUUID(),
+    deviceId: other,
+  });
+  await f.service.stop();
+  const service = f.restart();
+  await service.start();
+  const connection = service.forSlot(moved).connect(() => undefined);
+  const update = () =>
+    connection.request(
+      "iphone.targets",
+      { assignments: [screen(f.deviceId), screen(other)] },
+      f.options(),
+    );
+  const forgets = () => f.native.calls.filter(({ method }) => method === "binding.forget");
+  f.native.failures.set("binding.forget", new IphoneServiceError("owned-by-another-deployment"));
+  await expect(update()).resolves.toMatchObject({ targets: [] });
+  expect(await f.store.records()).toMatchObject([ownerA, ownerA]);
+
+  f.native.failures.clear();
+  f.native.calls.length = 0;
+  const held = Promise.withResolvers<void>();
+  f.native.held.set("binding.forget", held.promise);
+  const moving = update();
+  await vi.waitFor(() => expect(forgets()).toHaveLength(2));
+  held.resolve();
+  expect((await moving).targets).toHaveLength(2);
+  expect(await f.store.records()).toMatchObject([moved, moved]);
 });
 
 it("invalidates old sessions on helper loss and generation replacement, never replaying effects", async () => {
@@ -738,7 +843,7 @@ it.each([false, true])(
           code: "phone-already-added",
         });
       } else {
-        expect(await f.store.records()).toEqual([]);
+        await vi.waitFor(async () => expect(await f.store.records()).toEqual([]));
         expect(f.native.calls.some(({ method }) => method === "setup.withdrawWifi")).toBe(true);
         await expect(service.reserve(ownerA, "candidate", "new-setup")).resolves.toMatchObject({
           phase: "reserved",
@@ -1633,9 +1738,9 @@ it("preserves the phone Wi-Fi setting on remote per-Mac detach via preserveWifiD
     { assignments: [], retainedDeviceIds: [], preserveWifiDeviceIds: [f.deviceId] },
     f.options(),
   );
+  await vi.waitFor(async () => expect(await f.store.records()).toEqual([]));
   const withdrawCall = f.native.calls.find(({ method }) => method === "setup.withdrawWifi");
   expect(withdrawCall?.params).toMatchObject({ keepPhoneWifiSetting: true });
-  expect(await f.store.records()).toEqual([]);
   await connection.close();
 });
 

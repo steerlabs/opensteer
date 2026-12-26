@@ -12,6 +12,7 @@ import {
 } from "./crx3.js";
 import {
   discoverStoreExtensions,
+  readStoreLedger,
   resolveOmahaPackageUrl,
   resolveVerifiedManifestName,
   writeStoreLedger,
@@ -218,12 +219,12 @@ describe("CRX3 verification and safe unpacking", () => {
       );
       await writeStoreLedger(root, { [id]: { version: "1.0.0", dirName: "1.0.0_0" } });
 
-      const discovered = await discoverStoreExtensions(root);
+      const discovered = await discoverStoreExtensions(root, await readStoreLedger(root));
       expect(discovered).toEqual([{ id, version: "1.0.0", path: committed }]);
 
       // Corrupt store.json fails closed rather than falling back to the legacy directory scan.
       await writeFile(path.join(root, "store.json"), "{ not-valid-json", { mode: 0o600 });
-      expect(await discoverStoreExtensions(root)).toEqual([]);
+      await expect(readStoreLedger(root)).rejects.toThrow();
     } finally {
       await rm(root, { recursive: true, force: true });
     }

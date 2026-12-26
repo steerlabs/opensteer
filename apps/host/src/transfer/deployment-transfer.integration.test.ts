@@ -654,7 +654,8 @@ it(
       await rm(placedLink);
       await symlink("MEMORY.md", placedLink);
 
-      // The same archive again discards all of that and completes.
+      // The same archive again discards all of that and completes. An extension stays, views and all.
+      await sql`create extension pg_stat_statements`.execute(target.database);
       const adopted = await adoptDeployment(destination.config, sealedFile(first), {});
       expect(adopted.adoption).toMatchObject({ epoch: 2, formerMainRunnerIds: [run.runnerId] });
       expect(await deploymentAdoptionUnfinished(target.database)).toBe(false);

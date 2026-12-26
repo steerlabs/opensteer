@@ -363,15 +363,19 @@ function publisherOver(
     readonly activate?: PluginPublisherOptions["sandbox"]["activate"];
     readonly removed?: PluginPublisherOptions["hosting"]["removed"];
     readonly errors?: unknown[];
+    readonly changed?: unknown[];
+    readonly prepare?: PluginPublisherOptions["pages"]["prepare"];
   } = {},
 ) {
   return new PluginPublisher({
     database: f.database,
     plugins: f.plugins,
     pages: {
-      prepare: async () => {
-        throw new Error("This publish has no static pages");
-      },
+      prepare:
+        stands.prepare ??
+        (async () => {
+          throw new Error("This publish has no static pages");
+        }),
       collectGarbage: async () => {},
     },
     sandbox: {
@@ -390,7 +394,7 @@ function publisherOver(
     agentHome: async () => f.home.agentHome,
     deviceRunner: async () => f.home.runnerId,
     revoked: () => {},
-    changed: () => {},
+    changed: (_owner, change) => void stands.changed?.push(change),
     onError: (error) => {
       if (!stands.errors) throw error;
       stands.errors.push(error);
@@ -578,6 +582,28 @@ it("leaves the active version's server running when the engine refuses to restor
   });
   expect(started()).toBe(before + 1);
   expect(f.dispatches.at(-1)?.type).toBe("host.app.start");
+});
+
+it("answers a publish that is live when the server it replaced can't be confirmed stopped", async (test) => {
+  const f = await fixture(test);
+  const owner = f.home.userId;
+  await f.first();
+  const errors: unknown[] = [];
+  const changed: unknown[] = [];
+  const prepare = async () => ({ sha256: "a".repeat(64), sizeBytes: 10 });
+  const publisher = publisherOver(f, f.part, { errors, changed, prepare });
+  const pluginId = (await f.store.list())[0]!.pluginId;
+  f.loseStop();
+  const command = {
+    type: "plugins.publish",
+    idempotencyKey: "pages-only",
+    name: "Server fixture",
+    pluginId,
+    parts: { pages: { path: "pages" } },
+  } as const;
+  await expect(publisher.publish({ owner }, command)).resolves.toEqual({ pluginId, version: 2 });
+  expect(changed).toEqual([{ pluginIds: [pluginId], viewPluginIds: [pluginId] }]);
+  expect(errors).toEqual([expect.any(OperationOutcomeUnknown)]);
 });
 
 /**

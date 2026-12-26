@@ -137,7 +137,7 @@ export const BrowserAttachTicketIdentitySchema = z.discriminatedUnion("kind", [
 ]);
 export type BrowserAttachTicketIdentity = z.infer<typeof BrowserAttachTicketIdentitySchema>;
 const BrowserInitialNavigationUrlSchema = z
-  .url()
+  .url({ abort: true })
   .max(8_192)
   .refine((value) => {
     const url = new URL(value);
@@ -1559,7 +1559,7 @@ export const browserTabPreviewLimits = {
 
 /** A browsing-history address: web only, without credentials. */
 export const BrowserHistoryUrlSchema = z
-  .url()
+  .url({ abort: true })
   .max(2048)
   .refine((value) => {
     const url = new URL(value);
