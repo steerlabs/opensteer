@@ -54,7 +54,7 @@ export function validateResults(
   if (
     !Array.isArray(tasks) ||
     !Array.isArray(matrix) ||
-    JSON.stringify(matrix.map((entry) => entry?.task)) !== JSON.stringify(tasks) ||
+    JSON.stringify(matrix.flatMap((entry) => entry?.tasks)) !== JSON.stringify(tasks) ||
     plan.lanes?.["native-mac"] !== tasks.length > 0
   )
     throw new Error("Missing/invalid plan output: native-mac-tasks");
