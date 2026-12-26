@@ -21,7 +21,7 @@ export function TaskPreview({
   client: HostClient;
   onClose: () => void;
 }) {
-  const { url, retry } = useTaskPreview(client, target);
+  const { url, retry, status } = useTaskPreview(client, target);
   return (
     <Modal visible presentationStyle="pageSheet" animationType="slide" onRequestClose={onClose}>
       <View style={{ flex: 1, backgroundColor: color.background }}>
@@ -45,11 +45,7 @@ export function TaskPreview({
           <Page key={url} url={url} />
         ) : (
           <View style={{ padding: 16 }}>
-            <AppText>
-              {url === null
-                ? "Can’t open this task’s dev server. Check the task and its computer, then reload."
-                : "Opening dev server…"}
-            </AppText>
+            <AppText>{status}</AppText>
           </View>
         )}
       </View>

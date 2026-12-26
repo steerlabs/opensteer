@@ -365,7 +365,7 @@ export class PagesPart {
   ): AppHttpResponse {
     const body = html
       ? prepareAppHtml(
-          `<title>App unavailable</title><body><p>${message}</p></body>`,
+          `<title>App unavailable</title><style>body{background:var(--os-bg);color:var(--os-text);font:1rem/1.5 var(--os-font-sans);margin:1rem}</style><body><p>${message}</p></body>`,
           theme,
           !!originMode,
           { bridgeAvailable: false },

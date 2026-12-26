@@ -134,6 +134,7 @@ it("isolates HTML, returns on restart, carries hot reload and closes a live sock
     const down = await get("/work?q=1", cookie);
     expect(down.statusCode).toBe(503);
     expect(down.body).toContain("in this task");
+    expect(down.body).toContain("background:var(--os-bg);color:var(--os-text)");
     expect(down.headers.refresh).toBe("3");
     const post = await app.inject({
       method: "POST",
@@ -220,4 +221,26 @@ it("isolates HTML, returns on restart, carries hot reload and closes a live sock
     await closeHttpServerNow(local);
     await app.close();
   }
+});
+
+it("keeps a stopped or refused preview in Opensteer, without a view or an HTTP request", async () => {
+  const owner = testHostApiContext(createId("user")).session!;
+  const task = createId("thread"),
+    runner = createId("runner");
+  const stream = { destroy: vi.fn(), write: vi.fn() };
+  const connect = vi
+    .fn()
+    .mockRejectedValueOnce(new PluginTunnelError("offline", "", "preview_offline"))
+    .mockRejectedValueOnce(new PluginTunnelError("disconnected"))
+    .mockResolvedValue({ port: 5173, stream });
+  const previews = new TaskPreviews(async () => runner, { close: vi.fn(), connect });
+  const start = () => previews.openWhenReady(owner, task, 5173, new AbortController().signal);
+  expect(await start()).toBeNull();
+  expect([...previews.ids()]).toEqual([]);
+  await expect(start()).rejects.toThrow("disconnected");
+  expect([...previews.ids()]).toEqual([]);
+  const id = await start();
+  expect([...previews.ids()]).toEqual([id]);
+  expect(stream.write).not.toHaveBeenCalled();
+  expect(stream.destroy).toHaveBeenCalledOnce();
 });

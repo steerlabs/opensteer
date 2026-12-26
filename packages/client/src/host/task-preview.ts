@@ -77,6 +77,7 @@ export async function openTaskPreview(
 ) {
   const { hash, ...address } = target;
   const view = unwrapRpcResult(await rpc["task.preview"]({ ...address, theme: "dark" }));
+  if ("waiting" in view) return null;
   if (!("id" in view)) throw new Error("Preview unavailable");
   const close = () => {
     void rpc["task.preview"]({ close: view.id }).catch(() => undefined);

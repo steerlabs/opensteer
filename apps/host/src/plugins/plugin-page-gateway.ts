@@ -39,6 +39,7 @@ import {
   pluginNoPageReason,
   pluginOffReason,
   prepareAppHtml,
+  taskPreviewStartAdvice,
   type AppTheme,
 } from "@opensteer/shared/appFrame";
 import { readBoundedResponse } from "@opensteer/shared/boundedJson";
@@ -1410,7 +1411,7 @@ export class PluginPages {
           );
         const response = pages.errorResponse(
           503,
-          "The dev server isn’t running in this task. Start it here with your usual command, such as pnpm dev, and keep it running in the task. Waiting for it to start…",
+          taskPreviewStartAdvice,
           input.theme,
           wantsHtml,
           input.originMode,

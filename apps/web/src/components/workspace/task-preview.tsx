@@ -14,7 +14,7 @@ export function TaskPreview({
   onClose: () => void;
   onNavigate: (link: TaskPreviewLink) => void;
 }) {
-  const { url, retry } = useTaskPreview(client, target);
+  const { url, retry, status } = useTaskPreview(client, target);
   const [address, setAddress] = useState(`localhost:${target.port}${target.path}${target.hash}`);
   const [invalid, setInvalid] = useState(false);
   function submit(event: FormEvent) {
@@ -54,11 +54,7 @@ export function TaskPreview({
             src={url}
           />
         ) : (
-          <p role="status">
-            {url === null
-              ? "Can’t open this task’s dev server. Check the task and its computer, then reload."
-              : "Opening dev server…"}
-          </p>
+          <p role="status">{status}</p>
         )}
       </div>
     </Dialog>

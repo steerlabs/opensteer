@@ -409,3 +409,32 @@ it("shows a conversation's localhost link only in its private preview and closes
   act(() => roots.pop()!.unmount());
   expect(preview).toHaveBeenLastCalledWith({ close: id });
 });
+
+it("shows how to start a stopped server before mounting a WebView and opens it when ready", async () => {
+  const { host, openWindow } = app("conversation");
+  const id = "app_11111111-1111-1111-1111-111111111111";
+  const entryUrl = "https://ceirceirceirceirceirceirce.pages.example.test/dev";
+  const preview = vi
+    .fn()
+    .mockResolvedValueOnce({ ok: true, data: { waiting: true } })
+    .mockResolvedValue({ ok: true, data: { id, entryUrl } });
+  Object.assign(host.rpc, { "task.preview": preview });
+  vi.useFakeTimers();
+  try {
+    await act(async () => {
+      openWindow("http://localhost:5173/dev");
+    });
+    expect(document.body.textContent).toContain("Start the dev server in this task");
+    expect(webViews.some((v) => (v.source as { uri?: string })?.uri === entryUrl)).toBe(false);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(webViews.at(-1)!.source).toEqual({ uri: entryUrl });
+    expect(document.body.textContent).not.toContain("Start the dev server in this task");
+    act(() => roots.pop()!.unmount());
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(preview).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});

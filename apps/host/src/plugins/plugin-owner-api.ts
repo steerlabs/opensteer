@@ -307,7 +307,13 @@ export class PluginOwnerApi {
           return rpcSuccess({ closed: true as const });
         }
         this.#gateway.requireAppAddress();
-        const id = await previews.open(session, input.threadId, input.port);
+        const id = await previews.openWhenReady(
+          session,
+          input.threadId,
+          input.port,
+          context.signal,
+        );
+        if (id === null) return rpcSuccess({ waiting: true as const });
         const entryUrl = this.#gateway.entryUrl(
           id,
           session,

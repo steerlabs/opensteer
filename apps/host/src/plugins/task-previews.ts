@@ -8,7 +8,7 @@ import {
   type ThreadId,
   type UserId,
 } from "@opensteer/core";
-import type { PluginTunnel } from "./plugin-tunnel.js";
+import { PluginTunnelError, type PluginTunnel } from "./plugin-tunnel.js";
 import type { PluginPage } from "./plugin-catalogue.js";
 
 const unavailable = () => hiddenTarget("That item is unavailable.", "not_found");
@@ -58,6 +58,26 @@ export class TaskPreviews {
       lifetime: new AbortController(),
     });
     return id;
+  }
+  /** Keep the waiting state in the signed-in app. Send no HTTP request and retain
+   * no socket or authority from this check. The document proves its own peer. */
+  async openWhenReady(
+    session: AuthenticatedSession,
+    task: ThreadId,
+    port: number,
+    signal: AbortSignal,
+  ) {
+    const id = await this.open(session, task, port);
+    try {
+      const { stream } = await this.connect(session.user.id, id, signal);
+      stream.destroy();
+      signal.throwIfAborted();
+      return id;
+    } catch (error) {
+      this.close(session, id);
+      if (error instanceof PluginTunnelError && error.reason === "preview_offline") return null;
+      throw error;
+    }
   }
   close(session: AuthenticatedSession, id: string) {
     const view = this.#views.get(id);

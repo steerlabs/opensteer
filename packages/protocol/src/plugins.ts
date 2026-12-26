@@ -687,6 +687,7 @@ export const pluginReads = {
     ]),
     output: z.union([
       z.object({ id: PluginIdSchema, entryUrl: z.url().max(4096) }),
+      z.object({ waiting: z.literal(true) }),
       z.object({ closed: z.literal(true) }),
     ]),
   },
