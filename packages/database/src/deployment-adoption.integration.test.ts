@@ -329,6 +329,15 @@ describeStore("adopting a Deployment", (test) => {
     expect(deployment.epoch).toBe(3);
   });
 
+  for (const completion of [undefined, { fromEpoch: 1 }])
+    test(`takes no open Remote access change along, ${completion ? "moved by the Account" : "without the Account"}`, async ({
+      storeFixture: f,
+    }) => {
+      await askForRemoteAccessChanges(f);
+      await adopt(f, completion ? { completion } : {});
+      await expect(remoteAccessChanges(f)).resolves.toEqual([{ state: "succeeded" }]);
+    });
+
   test("no app resumes on the new computer from a place it reached on the old one", async ({
     storeFixture: f,
   }) => {
@@ -816,6 +825,34 @@ describeStore("adopting a Deployment", (test) => {
   });
 });
 
+const remoteAccessChanges = (f: StoreFixture) =>
+  f.database.selectFrom("personalRemoteAdministration").select("state").execute();
+
+/**
+ * Failure mode: a sign-out was cut short, or had failed, when the database was copied. The new
+ * computer's app carried it out there, or offered to try it again.
+ */
+async function askForRemoteAccessChanges(f: StoreFixture): Promise<void> {
+  const task = await f.createRunFixture("adopt-remote-access-change");
+  const intent = jsonValue({ action: "unlink" as const });
+  for (const state of ["succeeded", "failed", "pending", "running"] as const) {
+    const id = randomUUID();
+    await f.database
+      .insertInto("personalRemoteAdministration")
+      .values({
+        id,
+        executionId: id,
+        requestedIntent: intent,
+        requestedBy: task.userId,
+        idempotencyKey: id,
+        intent,
+        state,
+        detail: null,
+      })
+      .execute();
+  }
+}
+
 describeStore("restoring a backup", (test) => {
   async function restore(f: StoreFixture, personalLinux = false, fence?: RestoreFence) {
     const db = createDatabase({ connectionString: f.databaseUrl, maxConnections: 2 });
@@ -836,6 +873,11 @@ describeStore("restoring a backup", (test) => {
     }
     return (await readMainComputer(f.database))!.restoreId!;
   }
+  test("takes no open Remote access change along", async ({ storeFixture: f }) => {
+    await askForRemoteAccessChanges(f);
+    await restore(f);
+    await expect(remoteAccessChanges(f)).resolves.toEqual([{ state: "succeeded" }]);
+  });
   test("takes a backup made after a move that ended by itself, and none of an open move", async ({
     storeFixture: f,
   }) => {
