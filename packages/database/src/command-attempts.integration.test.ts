@@ -194,8 +194,11 @@ describeStore("copies in the person's profile inventory", (test) => {
     expect(await read()).toMatchObject([{ id, state: "done", result }]);
     const next = await start("second");
     const interrupted = await revision();
-    await recoverCommandAttempts(f.database);
-    expect(await revision()).not.toBe(interrupted);
+    expect(await recoverCommandAttempts(f.database)).toEqual({ recovered: 2 });
+    const recovered = await revision();
+    expect(recovered).not.toBe(interrupted);
+    expect(await recoverCommandAttempts(f.database)).toEqual({ recovered: 0 });
+    expect(await revision()).toBe(recovered);
     await dismissSignInCopy(f.database, owner, id);
     expect(await read()).toMatchObject([{ id: next, state: "unknown" }]);
     const done = await revision();

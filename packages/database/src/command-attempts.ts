@@ -138,6 +138,15 @@ export async function settleCommandAttempt(
 export async function recoverCommandAttempts(
   database: Kysely<DatabaseSchema>,
 ): Promise<{ readonly recovered: number }> {
+  // Ordinary startup only probes command_attempts_running. If there is work, recheck under
+  // the fence so recovery and the profile revision commit together, even across another crash.
+  const interrupted = await database
+    .selectFrom("commandAttempts")
+    .select("id")
+    .where("state", "=", sql.lit("running"))
+    .limit(sql.lit(1))
+    .executeTakeFirst();
+  if (!interrupted) return { recovered: 0 };
   return commitPersonalMutation(database, async (tx, mutation) => {
     const running = await tx
       .selectFrom("commandAttempts")
