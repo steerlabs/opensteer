@@ -10,7 +10,7 @@ import { runInNewContext } from "node:vm";
 import { createFacade } from "./harness/browser-harness.mjs";
 import { CdpClient } from "./harness/cdp.mjs";
 import { ActionsClient } from "./harness/actions.mjs";
-import { withTabState, writeTabState } from "./tab-lock.ts";
+import { pageAt, withTabState, writeTabState } from "./tab-lock.ts";
 
 const {
   OPENSTEER_EVAL_BROWSER_STATE: statePath,
@@ -49,9 +49,12 @@ function withTab(tabId, use) {
       throw coded("access_denied", `Agents can't use ${tab.computer}. Do not request access.`);
     tab.visited ??= [tab.url];
     tab.at ??= 0;
+    const from = tab.url;
     try {
       return use(tab, state);
     } finally {
+      if (tab.url !== from && state.pages?.length)
+        tab.pageText = pageAt(state.pages, tab.url, tab.profile?.profileId ?? null)?.pageText ?? "";
       // A new address ends what lay ahead; going back or forward only moves along it.
       if (tab.url !== tab.visited[tab.at]) {
         tab.visited.splice(++tab.at);

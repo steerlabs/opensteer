@@ -116,11 +116,7 @@ describe("An agent and a cloud browser that does not open", () => {
     for (const end of close) await end();
   });
 
-  const target = () => ({
-    kind: "page",
-    url: "https://example.test/",
-    profileId: work.profileId,
-  });
+  const workPage = () => ({ url: "https://example.test/", profileId: work.profileId });
   const attempt = async () =>
     (
       await f.host.store.database
@@ -145,11 +141,11 @@ describe("An agent and a cloud browser that does not open", () => {
     answer = async () => ({ waiting });
     const done = { code: "computer_offline", message: message + " Nothing was done.", next };
     const operationKey = randomUUID();
-    expect(await error(run, "tab_open", { target: target(), operationKey })).toMatchObject(done);
+    expect(await error(run, "tab_open", { ...workPage(), operationKey })).toMatchObject(done);
     expect(await attempt()).toBe("failed");
     expect(
       await error(connected.client, "opensteer_command", {
-        command: { type: "tab.open", target: target() },
+        command: { type: "tab.open", target: { kind: "page", ...workPage() } },
       }),
     ).toMatchObject(done);
     expect(await attempt()).toBe("failed");
@@ -159,16 +155,14 @@ describe("An agent and a cloud browser that does not open", () => {
       .select("id")
       .where("profileId", "=", work.profileId)
       .execute();
-    expect(
-      (await f.call(run, "tab_close", { tabIds: [desk!.id] })).structuredContent,
-    ).toMatchObject({
+    expect((await f.call(run, "tab_close", { tabId: desk!.id })).structuredContent).toMatchObject({
       closed: [],
       failed: [{ error: { code: "computer_offline", message, next } }],
     });
     expect(heard).toEqual([]);
     // The same request is good once the browser is there.
     reachable();
-    const opened = await f.call(run, "tab_open", { target: target(), operationKey });
+    const opened = await f.call(run, "tab_open", { ...workPage(), operationKey });
     expect(opened.isError, JSON.stringify(opened.content)).not.toBe(true);
     expect(heard).toContain("Target.createTarget");
   });
@@ -197,7 +191,7 @@ describe("An agent and a cloud browser that does not open", () => {
       message: "This change may have happened. Check before trying again.",
       next: "Observe before repeating an effectful call.",
     };
-    expect(await error(run, "tab_open", { target: target() })).toEqual(unknown);
+    expect(await error(run, "tab_open", workPage())).toEqual(unknown);
     expect(await attempt()).toBe("unknown");
     expect(heard.filter((method) => method === breaksAt)).toHaveLength(1);
     expect((await script(connected.client, newPage())).structuredContent).toMatchObject({
@@ -214,7 +208,7 @@ describe("An agent and a cloud browser that does not open", () => {
       .select("id")
       .where("profileId", "=", work.profileId)
       .execute();
-    expect(await error(run, "tab_close", { tabIds: [desk!.id] })).toEqual({
+    expect(await error(run, "tab_close", { tabId: desk!.id })).toEqual({
       ...unknown,
       message:
         "The browser did not confirm the outcome. The action may have happened. Observe the page before trying again.",

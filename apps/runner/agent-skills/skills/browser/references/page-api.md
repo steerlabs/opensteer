@@ -15,9 +15,7 @@ PowerShell: `@' ... '@ | & $env:OPENSTEER_BROWSER_HARNESS --tab $TabId`
   const found = await opensteer.callTool("tab_list", { query: "invoices", kind: "page" });
   if ("error" in found) throw new Error(found.error.message);
   const invoices = await openPage(found.tabs[0].tabId);
-  const opened = await opensteer.callTool("tab_open", {
-    target: { kind: "page", url: "https://example.com", guest: true },
-  });
+  const opened = await opensteer.callTool("tab_open", { url: "https://example.com" });
   if ("error" in opened) throw new Error(opened.error.message);
   const example = await openPage(opened.tab.tabId);
   ```

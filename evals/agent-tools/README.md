@@ -1,7 +1,7 @@
 # Agent tool-use evals
 
-How well real engines use Opensteer's tools, guide and bundled skills. Claude Code and Codex run for
-real, on your own subscription; the Home around them is a fake that answers through the product's
+How well real engines use Opensteer's tools, guide and bundled skills. Claude Code, Codex and Gemini
+(Antigravity) run for real, on your own subscription; the Home around them is a fake that answers through the product's
 code.
 
 ## Change something and see the score move
@@ -15,7 +15,7 @@ pnpm eval:agent-tools --set tuning --out /tmp/after --baseline /tmp/before/resul
 `summary.md` in the output folder has the score with its spread, what changed since the baseline,
 and a row for each cause: the failures it should cure, the guards against curing them too hard, and
 the calls a sample spent. One cause alone: `--cause plugin-not-found --samples 5`. Another engine:
-`--engine codex`. All options: `--help`.
+`--engine codex` or `--engine antigravity`. All options: `--help`.
 
 Take a change only when the score rises by more than the spread, no guard drops, and
 `--set held-out` does not drop either. Don't read held-out transcripts while you tune.
@@ -51,7 +51,8 @@ pnpm exec vitest run evals/agent-tools            # the fakes and the grader, no
 ## What a sample can reach
 
 A sample has its own home folder and only the named parts of your login that let it use, not renew it:
-a copied refresh token would sign you out everywhere. Its folder is removed when the run ends, even if the run is killed.
+a copied refresh token would sign you out everywhere. Google's engine takes only a login it can renew,
+so Gemini gets one of its own, never yours: make it once with `--engine antigravity --sign-in`. Its folder is removed when the run ends, even if the run is killed.
 
 On macOS its engine runs in a sandbox ([isolation.ts](isolation.ts)) that denies: files under
 `/Users`, `/Volumes` and the temporary folders, except its own and the engine's program; writes

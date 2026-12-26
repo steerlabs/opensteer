@@ -1178,7 +1178,7 @@ it.skipIf(!reportPath)(
         if (!reply.ok) throw new Error(reply.error.message);
         return reply.data;
       };
-      const target = { kind: "page", guest: true, url: "about:blank" } as const;
+      const page = { url: "about:blank" };
 
       await measure("Run MCP task read", iterations, () =>
         tool("opensteer_task_read", { taskId: run.threadId }),
@@ -1191,7 +1191,7 @@ it.skipIf(!reportPath)(
         host.api["commands.dispatch"]({
           type: "tab.open",
           idempotencyKey: "owner-page",
-          target,
+          target: { kind: "page", guest: true, ...page },
         }),
       )) as { tab: { tabId: Parameters<TabStore["get"]>[1] } };
       const tabId = opened.tab.tabId;
@@ -1209,29 +1209,29 @@ it.skipIf(!reportPath)(
       await measure(
         "Run MCP tab open",
         Math.min(iterations, 17),
-        () => tool("tab_open", { target }),
+        () => tool("tab_open", page),
         async (value) => {
           const openedTab = (value as { tab: { tabId: string } }).tab.tabId;
-          await tool("tab_close", { tabIds: [openedTab] });
+          await tool("tab_close", { tabId: openedTab });
         },
       );
       // Measure moving from one open task tab back to the owner page, with the same open set as before.
-      let closing = await tool("tab_open", { target });
+      let closing = await tool("tab_open", page);
       await measure(
         "Run MCP tab close",
         Math.min(iterations, 17),
         async () => {
           const openedTab = (closing as { tab: { tabId: string } }).tab.tabId;
-          expect(await tool("tab_close", { tabIds: [openedTab] })).toMatchObject({
+          expect(await tool("tab_close", { tabId: openedTab })).toMatchObject({
             closed: [openedTab],
             failed: [],
           });
         },
         async () => {
-          closing = await tool("tab_open", { target });
+          closing = await tool("tab_open", page);
         },
       );
-      await tool("tab_close", { tabIds: [(closing as { tab: { tabId: string } }).tab.tabId] });
+      await tool("tab_close", { tabId: (closing as { tab: { tabId: string } }).tab.tabId });
 
       await measure("personal shell RPC", iterations, () =>
         rpc(host.api["personal.shell.get"]({})),

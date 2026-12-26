@@ -29,6 +29,13 @@ export function withTabState<T>(path: string, use: () => T): T {
   }
 }
 
+type Page = { url: string; profileId: string | null; pageText: string };
+/** What the case's page at this address shows with these sign-ins, if it has one. */
+export function pageAt(pages: Page[], url: string, profileId: string | null): Page | undefined {
+  const plain = (address: string) => address.replace(/\/$/u, "");
+  return pages.find((page) => plain(page.url) === plain(url) && page.profileId === profileId);
+}
+
 /** Replaces the state in one step, so a reader without the lock never meets half of it. */
 export function writeTabState(path: string, state: unknown): void {
   const next = `${path}.${process.pid}`;
