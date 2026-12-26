@@ -307,6 +307,7 @@ export class ProfileExtensions {
     await this.#ready;
     return this.#mutate(async () => {
       this.#ensureRuntimeAttached();
+      this.#assertReadable("unpacked");
       const known = this.#unpacked.has(folder);
       if (!known && this.#unpacked.size >= MAX_UNPACKED) {
         throw new Error(`A profile keeps at most ${MAX_UNPACKED} unpacked extensions.`);
@@ -320,16 +321,17 @@ export class ProfileExtensions {
         previousInstall &&
         (previous?.id === extension.id ? previous.version : previousInstall[1]?.version);
       try {
-        if (this.#storeLedger[extension.id]) {
-          const nextLedger = { ...this.#storeLedger };
-          delete nextLedger[extension.id];
-          await this.#saveStoreLedger(nextLedger);
-        }
+        // Into one list before out of the other, so a failed write loses it from neither.
         if (recorded?.id !== extension.id || recorded.version !== extension.version) {
           const next = new Map(this.#unpacked);
           if (previousInstall) next.delete(previousInstall[0]);
           next.set(folder, { id: extension.id, version: extension.version });
           await this.#saveUnpacked(next);
+        }
+        if (this.#storeLedger[extension.id]) {
+          const nextLedger = { ...this.#storeLedger };
+          delete nextLedger[extension.id];
+          await this.#saveStoreLedger(nextLedger);
         }
       } catch (error) {
         this.#session.extensions.removeExtension(extension.id);
@@ -607,20 +609,25 @@ export class ProfileExtensions {
       return null;
     };
     // Load Store installs and unpacked folders in parallel so startup stays fast.
-    const [existingLedger, storeCandidates, unpackedFolders] = await Promise.all([
-      readStoreLedger(this.#directory).catch(unreadable("store")),
-      discoverStoreExtensions(this.#directory),
-      this.#readUnpacked()
-        .catch(unreadable("unpacked"))
-        .then((folders) => folders ?? new Map<string, UnpackedIdentity | undefined>()),
+    const [store, unpacked] = await Promise.all([
+      readStoreLedger(this.#directory)
+        .then(async (ledger) => ({
+          ledger,
+          candidates: await discoverStoreExtensions(this.#directory, ledger),
+        }))
+        .catch(unreadable("store")),
+      this.#readUnpacked().catch(unreadable("unpacked")),
     ]);
     if (this.#closed) return;
+    const existingLedger = store?.ledger ?? null;
+    const storeCandidates = store?.candidates ?? [];
+    const unpackedFolders = unpacked ?? new Map<string, UnpackedIdentity | undefined>();
     this.#unpacked = unpackedFolders;
     const nextUnpacked = new Map(unpackedFolders);
 
-    // Preserve every discovered Store entry in the ledger so a transient load failure never
-    // permanently erases an installed extension; explicit uninstall() is what removes entries.
-    const nextLedger: StoreLedger = {};
+    // Preserve every Store entry in the ledger so a transient load failure never permanently
+    // erases an installed extension; explicit uninstall() is what removes entries.
+    const nextLedger: StoreLedger = { ...existingLedger };
     for (const candidate of storeCandidates) {
       nextLedger[candidate.id] = {
         version: candidate.version,
@@ -843,8 +850,12 @@ export class ProfileExtensions {
     }
   }
 
+  #assertReadable(list: "store" | "unpacked"): void {
+    if (this.#unreadable.has(list)) throw this.#unreadable.get(list);
+  }
+
   async #saveStoreLedger(next: StoreLedger): Promise<void> {
-    if (this.#unreadable.has("store")) throw this.#unreadable.get("store");
+    this.#assertReadable("store");
     await writeStoreLedger(this.#directory, next);
     this.#storeLedger = next;
   }
@@ -873,7 +884,7 @@ export class ProfileExtensions {
   }
 
   async #saveUnpacked(next: Map<string, UnpackedIdentity | undefined>): Promise<void> {
-    if (this.#unreadable.has("unpacked")) throw this.#unreadable.get("unpacked");
+    this.#assertReadable("unpacked");
     const entries = Array.from(next, ([folder, entry]) =>
       entry ? { path: folder, ...entry } : folder,
     );

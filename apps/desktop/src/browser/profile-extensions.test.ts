@@ -149,12 +149,7 @@ describe("profile extension lifecycle", () => {
     return profile;
   }
 
-  async function writeManifest(
-    folder: string,
-    version: string,
-    permissions: string[] = [],
-    key = "fixture",
-  ) {
+  async function writeManifest(folder: string, version: string, permissions: string[] = []) {
     await mkdir(folder, { recursive: true, mode: 0o700 });
     await writeFile(
       path.join(folder, "manifest.json"),
@@ -163,7 +158,7 @@ describe("profile extension lifecycle", () => {
         name: "Fixture",
         version,
         permissions,
-        key,
+        key: "fixture",
       }),
     );
   }
@@ -308,24 +303,43 @@ describe("profile extension lifecycle", () => {
       };
       for (const [name, text] of Object.entries(lists))
         await writeFile(path.join(extensions, name), text, { mode: 0o600 });
-      const profile = open(session);
-      await profile.ready();
-      expect(profile.describe()).toMatchObject([{ id }]);
-
-      const other = path.join(directory, "other");
-      await writeManifest(other, "1.0", [], "changed-key");
       vi.mocked(store.stageCrx3FromUrl).mockResolvedValue({
         ...stage("1.0"),
         extensionId: changedId,
       });
+      const profile = open(session);
+      await profile.ready();
+      expect(profile.describe()).toMatchObject([{ id }]);
+
+      // The folder has the Store extension's ID, so loading it would take that one off its list.
       const added =
         unreadable === "store.json"
           ? profile.installFromStore(changedId)
-          : profile.loadUnpacked(other);
+          : profile.loadUnpacked(folder);
       await expect(added).rejects.toThrow();
-      expect(await readFile(path.join(extensions, unreadable), "utf8")).toBe("{ cut off");
+      expect(profile.describe()).toMatchObject([{ id }]);
+      for (const [name, text] of Object.entries(lists))
+        if (name !== "unpacked.json" || unreadable === name)
+          expect(await readFile(path.join(extensions, name), "utf8")).toBe(text);
     },
   );
+
+  it("keeps a Store extension it can't load now on the list, through the next install too", async () => {
+    const { session } = fakeSession();
+    const extensions = path.join(directory, "Extensions");
+    const ledger = path.join(extensions, "store.json");
+    const away = { [changedId]: { version: "3.0", dirName: "3.0_0" } };
+    await mkdir(extensions, { mode: 0o700 });
+    await writeFile(ledger, JSON.stringify(away), { mode: 0o600 });
+    const profile = open(session);
+    await profile.ready();
+    vi.mocked(store.stageCrx3FromUrl).mockResolvedValue(stage("1.0"));
+    await profile.installFromStore(id);
+    expect(JSON.parse(await readFile(ledger, "utf8"))).toEqual({
+      ...away,
+      [id]: { version: "1.0", dirName: "1.0_0" },
+    });
+  });
 
   it("dispatches Store install and update only after the persisted ledger commits", async () => {
     vi.useFakeTimers();
