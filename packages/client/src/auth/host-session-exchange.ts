@@ -108,6 +108,7 @@ export function credentialKindFor(
 export class HostSessionExchange {
   readonly #account: SessionExchangeAccount;
   readonly #clientSurface: Exclude<AccountHostSessionClientSurface, "browser">;
+  readonly #exchanges = new Map<string, Promise<SessionExchangeResponse>>();
   readonly #fetch: SessionExchangeFetch;
   readonly #now: () => Date;
   readonly #probes = new Map<string, Promise<"authenticated" | "blocked" | "unauthenticated">>();
@@ -137,11 +138,31 @@ export class HostSessionExchange {
 
   /**
    * Exchanges this attachment's credential, replacing whatever session the
-   * partition holds.
+   * partition holds. Who asks while another does gets that one's session: a
+   * second would replace it under whoever already uses it.
    */
   async establish(
     resolved: ResolvedConnection,
     options: { readonly signal?: AbortSignal } = {},
+  ): Promise<SessionExchangeResponse> {
+    for (let running; (running = this.#exchanges.get(resolved.key));) {
+      // Stopped or refused for the other, this one asks for itself.
+      const established = await running.catch(() => null);
+      options.signal?.throwIfAborted();
+      if (established) return established;
+    }
+    const exchange = this.#establish(resolved, options);
+    this.#exchanges.set(resolved.key, exchange);
+    try {
+      return await exchange;
+    } finally {
+      this.#exchanges.delete(resolved.key);
+    }
+  }
+
+  async #establish(
+    resolved: ResolvedConnection,
+    options: { readonly signal?: AbortSignal },
   ): Promise<SessionExchangeResponse> {
     options.signal?.throwIfAborted();
     this.#requireKind(resolved);

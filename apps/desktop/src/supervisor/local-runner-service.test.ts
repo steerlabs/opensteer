@@ -874,6 +874,39 @@ describe("LocalRunnerService", () => {
     );
   });
 
+  it("proves the sign-in that took the place of the one it had just read", async () => {
+    const directory = await temporaryDirectory();
+    const targets = mutableTargetAuthority();
+    const target = targets.add("https://replaced-sign-in.opensteer.test");
+    const signIn = (): FakeSession => ({
+      id: createId("authSession"),
+      deviceId: null,
+      expiresAt: "2099-01-01T00:00:00.000Z",
+      absoluteExpiresAt: "2099-01-01T00:00:00.000Z",
+    });
+    const [before, after] = [signIn(), signIn()];
+    let reads = 0;
+    let refused = 0;
+    const running = fixture(await configuration(directory), targets, undefined, undefined, {
+      // Read once, then replaced before the proof arrives.
+      currentSession: async () => (++reads === 1 ? before : after),
+      bindReply: async () => {
+        if (++refused > 1) return;
+        return { code: "forbidden", message: "Device session binding refused", retryable: false };
+      },
+    });
+    const start = running.service.start(startInput(target.deploymentId));
+    await eventually(() => running.children.length === 1);
+    connect(childAt(running.children, 0));
+    await start;
+    await running.service.sessionEstablished(target.deploymentId);
+    expect((await running.service.status(target.deploymentId)).membership?.sessionState).toBe(
+      "ready",
+    );
+    expect(after.deviceId).toBe(running.host.binds.at(-1)!.machineId);
+    expect(running.host.binds).toHaveLength(2);
+  });
+
   it("retires only the setup token handed to main before clearing its session, even while the worker connects", async () => {
     const directory = await temporaryDirectory();
     const config = await configuration(directory);
@@ -4989,7 +5022,12 @@ interface FakeHostHandlers {
   /** The session this Mac's partition is signed in with; one live session per Deployment by default. */
   readonly currentSession?: (deploymentId: DeploymentId) => Promise<FakeSession | null>;
   /** Holds a bind's reply after the Host committed it. */
-  readonly bindReply?: () => Promise<void>;
+  /** Resolves with what the Home refuses it for, if it does. */
+  readonly bindReply?: () => Promise<void | {
+    readonly code: string;
+    readonly message: string;
+    readonly retryable: boolean;
+  }>;
 }
 
 /**
@@ -5076,7 +5114,11 @@ function fakeHost(handlers: FakeHostHandlers) {
             const previousDeviceId = current.deviceId;
             current.deviceId = machineId;
             try {
-              await handlers.bindReply?.();
+              const error = await handlers.bindReply?.();
+              if (error) {
+                current.deviceId = previousDeviceId;
+                return { ok: false, error };
+              }
             } catch (error) {
               current.deviceId = previousDeviceId;
               throw error;

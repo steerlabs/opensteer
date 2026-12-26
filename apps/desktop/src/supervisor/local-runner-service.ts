@@ -1260,9 +1260,9 @@ export class LocalRunnerService {
       throw new Error("This Opensteer changed. Add this Mac again.");
     assertCurrent();
     const host = this.#hostApi(deploymentId, target.hostUrl);
-    const session = hostApiData(await host["sessions.list"]({})).sessions.find(
-      (candidate) => candidate.current,
-    );
+    const currentSession = async () =>
+      hostApiData(await host["sessions.list"]({})).sessions.find((candidate) => candidate.current);
+    const session = await currentSession();
     if (!session) throw new Error("This Mac is not signed in to this Opensteer.");
     if (session.deviceId && session.deviceId !== runnerId)
       throw new Error("This sign-in already belongs to another device.");
@@ -1273,23 +1273,27 @@ export class LocalRunnerService {
       const identity = await this.#signingIdentity(deploymentId, runnerId);
       const issuedAt = new Date().toISOString();
       assertCurrent();
-      const result = hostApiData(
-        await host["commands.dispatch"]({
-          type: "machine.session.bind",
-          machineId: runnerId,
-          // Binding is idempotent on the Host; the key only names this attempt.
-          idempotencyKey: randomUUID(),
-          proof: {
+      const reply = await host["commands.dispatch"]({
+        type: "machine.session.bind",
+        machineId: runnerId,
+        // Binding is idempotent on the Host; the key only names this attempt.
+        idempotencyKey: randomUUID(),
+        proof: {
+          issuedAt,
+          signature: createDeviceSessionBindingSignature(identity.privateKey, {
+            deploymentId,
+            runnerId,
+            sessionId: session.id,
             issuedAt,
-            signature: createDeviceSessionBindingSignature(identity.privateKey, {
-              deploymentId,
-              runnerId,
-              sessionId: session.id,
-              issuedAt,
-            }),
-          },
-        }),
-      );
+          }),
+        },
+      });
+      if (!reply.ok && reply.error.code === "forbidden") {
+        // The proof names the sign-in read above. Another may have taken its place since.
+        const now = await currentSession().catch(() => undefined);
+        if (now && now.id !== session.id) return this.#bindDeviceSession(deploymentId, options);
+      }
+      const result = hostApiData(reply);
       if (result.type !== "machine.session.bind")
         throw new Error("The Host answered session binding with another command.");
       assertCurrent();
