@@ -129,7 +129,12 @@ async function mount(
     readonly portalOrigin?: string | null;
     readonly deploymentId?: string;
     readonly withSearch?: boolean;
-    readonly accountDeployments?: readonly { id: string; source: "account" | "manual" }[];
+    readonly accountDeployments?: readonly {
+      id: string;
+      source: "account" | "manual" | "this-device";
+    }[];
+    /** The account's Opensteer runs on another computer than this one. */
+    readonly elsewhere?: { deploymentId: string; kind: "computer" };
   } = {},
 ) {
   const container = document.createElement("div");
@@ -139,6 +144,7 @@ async function mount(
     desktopBridge: bridge,
     hostClient: host,
     deploymentAccess: {
+      mainComputer: { elsewhere: options.elsewhere ?? null },
       get account() {
         return { status: "signed-in", issuer: bridge?.issuer, subject: bridge?.subject };
       },
@@ -298,6 +304,35 @@ describe("Opensteer Cloud Computer on desktop", () => {
         (candidate) => candidate.textContent === "Continue to checkout",
       ),
     ).toBe(false);
+  });
+
+  it("sends a second computer to the one Opensteer runs on, and sells and moves it there", async () => {
+    const offered = () =>
+      [...document.querySelectorAll("button")].some(
+        ({ textContent }) => textContent === "Continue to checkout",
+      );
+    const second = await mount(bridgeFor(scene("none")), {
+      accountDeployments: [{ id: cloudDeployment, source: "account" }],
+      deploymentId: cloudDeployment,
+      elsewhere: { deploymentId: cloudDeployment, kind: "computer" },
+    });
+    expect(second.textContent).toContain(
+      "Opensteer already runs on another computer. To get a Cloud Computer, open Opensteer on that computer and go to Account in Settings.",
+    );
+    expect(second.textContent).not.toContain("choose Change…");
+    expect(offered()).toBe(false);
+    act(() => root!.unmount());
+    second.remove();
+
+    const account = scene("none");
+    const there = await mount(bridgeFor(account), {
+      accountDeployments: [{ id: cloudDeployment, source: "this-device" }],
+      deploymentId: cloudDeployment,
+    });
+    await act(async () => button(there, "Continue to checkout").click());
+    vi.spyOn(account, "read").mockResolvedValue(await scene("waiting").read());
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    await vi.waitFor(() => expect(button(there, "Move Opensteer…").disabled).toBe(false));
   });
 
   it("opens checkout on the Opensteer website and watches for the computer it creates", async () => {
