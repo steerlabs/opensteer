@@ -73,7 +73,7 @@ import { Refusal, useAct } from "../components/use-action.js";
 import { createBrowserHostClient } from "../host/browser-host-client.js";
 import { HostToComeContext } from "./host-to-come.js";
 import { openDesktopHostMediaPort } from "../media/media-viewer-client.js";
-import { disposeMessageOutbox } from "@opensteer/client/host";
+import { disposeMessageOutbox, hostComputerName } from "@opensteer/client/host";
 import { UnreachableHomeLine } from "../components/asleep-moment.js";
 import { AppUpdateGate, AppUpdateProvider } from "../components/app-update.js";
 import { DesktopUpdateFeedback } from "../components/desktop-update-button.js";
@@ -365,8 +365,8 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
   }
   const admitted = slot.identity === hostTransportIdentity;
   const opens = admitted || (slot.identity === null && Boolean(savedCopy));
-  // Until its Home says so itself (`nameConnectionFromHost`), by the account's word. One added by
-  // its address goes by the name it was added under.
+  // Until its Home says so itself (`hostComputerName`), by the account's word. One added by its
+  // address goes by the name it was added under.
   const runsOnComputer =
     (selectedConnection?.source === "manual"
       ? selectedConnection.name
@@ -486,15 +486,21 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       previous !== null && previous.client === hostClient && previous.asleep !== selectedAsleep;
     const asleep = asleepChanged ? selectedAsleep : current.asleep;
     appliedAsleepRef.current = { client: hostClient, asleep: selectedAsleep };
-    if (current.signedOut === selectedSignedOut && current.asleep === asleep) return;
+    const name = hostComputerName(hostClient.getSnapshot()) ?? runsOnComputer ?? current.name;
+    if (
+      current.signedOut === selectedSignedOut &&
+      current.asleep === asleep &&
+      current.name === name
+    )
+      return;
     hostClient.connection.setPresentation({
-      name: current.name,
+      name,
       target: current.target,
       route: current.route,
       ...(asleep !== undefined ? { asleep } : {}),
       signedOut: selectedSignedOut,
     });
-  }, [hostClient, selectedAsleep, selectedSignedOut]);
+  }, [hostClient, runsOnComputer, selectedAsleep, selectedSignedOut]);
   useEffect(
     () => () => {
       if (!opened) return;

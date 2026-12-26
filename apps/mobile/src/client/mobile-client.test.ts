@@ -5874,12 +5874,26 @@ it("marks row.signedOut only after a real sign-out or Host refusal, not on first
   }
 });
 
+/** A Home that has not said which computers it has, until `read`. */
+function devicesUnread(host: MockHostClient, read = () => false): void {
+  const said = host.getSnapshot.bind(host);
+  let last = said();
+  let unread = { ...last, machines: [] };
+  vi.spyOn(host, "getSnapshot").mockImplementation(() => {
+    const now = said();
+    if (read()) return now;
+    if (now !== last) [last, unread] = [now, { ...now, machines: [] }];
+    return unread;
+  });
+}
+
 it("does not re-apply stale mainComputerAsleep after wake and a network drop until a newer directory read completes", async () => {
   let connectAttempt = 0;
   const firstLeaseClosed = Promise.withResolvers<never>();
   const port = testPort({
     held: true,
     configureClient: (host) => {
+      devicesUnread(host);
       host.openConnection = async () => {
         connectAttempt += 1;
         if (connectAttempt === 1) {
@@ -5959,6 +5973,89 @@ it("does not re-apply stale mainComputerAsleep after wake and a network drop unt
     );
   } finally {
     vi.useRealTimers();
+    client.dispose();
+  }
+});
+
+it("names an open connection as the account's list says, until its Home says so, and again after a switch", async () => {
+  let read = false;
+  const port = testPort({
+    held: true,
+    configureClient: (host) => devicesUnread(host, () => read),
+  });
+  const { client, opened } = open(port.factory, undefined, {
+    accountOrigin,
+    fetch: accountFetch(),
+  });
+  let computer: string | null = null;
+  let authorityKeys: ReturnType<typeof testHostAuthorityKeys> | undefined;
+  vi.spyOn(client.accountDirectory, "sync").mockImplementation(async () => {
+    await client.catalog.upsert(
+      asInput({
+        ...testDeploymentConnection({
+          ...(authorityKeys ? { authorityKeys } : {}),
+          kind: "personal",
+          name: "Its first computer",
+          source: { kind: "account", issuer: accountOrigin, subject: accountSubject },
+        }),
+      }),
+    );
+    return {
+      ownedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
+      mainComputers: [],
+      syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
+      unavailable: [],
+      destination: computer
+        ? {
+            kind: "open",
+            opensteer: {
+              cantOpen: null,
+              computer,
+              deploymentId: DeploymentIdSchema.parse(serverId),
+              kind: "computer",
+              name: "Its first computer",
+            },
+          }
+        : { kind: "where" },
+    };
+  });
+  try {
+    await client.initialize();
+    await signInTestAccount(client, opened);
+    await vi.waitFor(() => expect(client.getSnapshot().selection.session).not.toBeNull());
+    const { connection } = client.getSnapshot().selection.session!;
+    expect(connection.getSnapshot().name).toBeNull();
+
+    computer = "Studio Mac";
+    await client.refreshDirectory();
+    await vi.waitFor(() => expect(connection.getSnapshot().name).toBe("Studio Mac"));
+
+    // The list says nothing for a moment: the name that is known stays.
+    computer = null;
+    await client.refreshDirectory();
+    await settle();
+    expect(connection.getSnapshot().name).toBe("Studio Mac");
+
+    // Its Home's own word counts more than the list's, also while the Home says nothing.
+    read = true;
+    computer = "Studio Mac";
+    await client.refreshDirectory();
+    await vi.waitFor(() => expect(connection.getSnapshot().name).toBe("Mac mini"));
+    read = false;
+    await client.refreshDirectory();
+    await settle();
+    expect(connection.getSnapshot().name).toBe("Mac mini");
+
+    // Opensteer runs on another computer now, which has not said its name.
+    authorityKeys = testHostAuthorityKeys();
+    computer = "MacBook Pro";
+    await client.refreshDirectory();
+    await vi.waitFor(() =>
+      expect(client.getSnapshot().selection.session?.connection.getSnapshot().name).toBe(
+        "MacBook Pro",
+      ),
+    );
+  } finally {
     client.dispose();
   }
 });

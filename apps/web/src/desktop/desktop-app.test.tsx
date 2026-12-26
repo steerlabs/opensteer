@@ -3107,15 +3107,19 @@ it("wires mainComputerAsleep into the remote Host connection (true vs false)", a
       { kind: "direct", origin: "https://studio.connect.opensteer.test", selected: true },
     ],
   });
-  const remoteRow = (asleep: boolean): DeploymentAccessDeployment => ({
+  const remoteRow = (
+    asleep: boolean,
+    computer: string | null = "Studio Mac",
+  ): DeploymentAccessDeployment => ({
     ...accessDeployment("connected"),
-    computer: "Studio Mac",
+    computer,
     ...remoteSummary,
     ...(asleep ? { mainComputerAsleep: true } : {}),
     source: "account",
   });
+  // Opened before the account's list said which computer it is.
   let access = snapshot({
-    deployments: [remoteRow(false)],
+    deployments: [remoteRow(false, null)],
     selectedDeploymentId: remoteId,
   });
   const listeners = new Set<(next: DeploymentAccessSnapshot) => void>();
@@ -3152,20 +3156,21 @@ it("wires mainComputerAsleep into the remote Host connection (true vs false)", a
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5_500);
     });
+    expect(container.textContent).toContain("Can't reach your computer");
+    const listed = async (row: DeploymentAccessDeployment, revision: number) => {
+      access = snapshot({ deployments: [row], revision, selectedDeploymentId: remoteId });
+      await act(async () => {
+        for (const listener of listeners) listener(access);
+        await vi.advanceTimersByTimeAsync(100);
+      });
+    };
+    await listed(remoteRow(false), 2);
     // Awake in the directory -> unreachable is a network outage, not asleep.
     expect(container.textContent).toContain("Can't reach Studio Mac");
     expect(container.textContent).not.toContain("Studio Mac is asleep");
 
     // Directory reports mainComputerAsleep: true -> connection switches to asleep.
-    access = snapshot({
-      deployments: [remoteRow(true)],
-      revision: 2,
-      selectedDeploymentId: remoteId,
-    });
-    await act(async () => {
-      for (const listener of listeners) listener(access);
-      await vi.advanceTimersByTimeAsync(100);
-    });
+    await listed(remoteRow(true), 3);
     expect(container.textContent).toContain("Studio Mac is asleep");
     expect(container.textContent).toContain("Wake it to use your agents.");
   } finally {
