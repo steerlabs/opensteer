@@ -48,7 +48,10 @@ room_for_trial() {
     size=$(postgres_tool psql -XAtc 'select pg_database_size(current_database())') &&
     [[ $size =~ ^[0-9]+$ && $used =~ ^[0-9]+$ && $free =~ ^[0-9]+$ ]] ||
     { echo 'Could not check disk space for the temporary database.' >&2; return 1; }
+  # Only request growth for a shortfall. The extra space stays on the disk
+  # after the trial. A repeat check before the pull includes the images.
   need=$((512 + size / 524288))
+  if [[ ${1:-} == before-pull ]]; then need=$((need + $(release_image_mib))); fi
   ((free >= need)) && return 0
   echo "The temporary database needs about $need MiB free. Docker has $free MiB." >&2
   request_update_space "$((used + need))"
@@ -153,21 +156,31 @@ trial_paused() {
 # The candidate's own preparation also runs when the installed updater is older.
 # An already stopped Home can still take a repaired release by the offline route.
 try_migration() (
-  local to=$release_dir trial state image postgres status=0 build waitfile="$home_dir/update.trial.wait"
+  local to=$release_dir trial state image postgres status=0 build remembered waitfile="$home_dir/update.trial.wait"
   ulimit -c 0 || exit 75
   remove_update_trial || exit 75
+  # An older updater can forget the images after a refusal. Once we know
+  # this build needs a trial, check for room before fetching them again.
+  if [[ ${1:-} == before-pull && ! -s $waitfile ]]; then return 0; fi
   state=$(pod_state) || exit 75
   if [[ $state == down ]]; then
     echo 'The Home is stopped. The update will check its database offline.'
     return 0
   fi
-  same_migrations "$to" && return 0
+  if [[ ${1:-} != before-pull ]] && same_migrations "$to"; then return 0; fi
   build=$(release_identity "$(release_named "$to")" "$(cat "$to/recipe.sha256")") || exit 75
+  if [[ ${1:-} == before-pull ]]; then
+    read -r _ remembered < "$waitfile" && [[ $remembered == "$build" ]] || return 0
+  fi
   if [[ ${OPENSTEER_HOME_RETRY:-false} != true ]] && trial_paused "$build"; then
     echo 'Waiting before trying this database copy again.' >&2
     exit 75
   fi
-  room_for_trial || exit 75
+  if ! room_for_trial "$@"; then
+    printf '0 %s\n' "$build" > "$waitfile.new" && publish_file "$waitfile.new" "$waitfile" || :
+    exit 75
+  fi
+  if [[ ${1:-} == before-pull ]]; then return 0; fi
   image=$(sed -n 's/^OPENSTEER_HOME_HOST_IMAGE=//p' "$to/images.env") && [[ -n $image ]] &&
     postgres=$(compose config --format json | jq -er '.services.postgres.image') &&
     trial="opensteer-trial-$(openssl rand -hex 16)" && printf '%s\n' "$trial" > "$home_dir/update.trial.new" &&
@@ -191,7 +204,7 @@ try_migration() (
 # preparation or report its cause. Do it here for the first such transition.
 prepare_migration() {
   local status=0 cause=local previous
-  try_migration || status=$?
+  try_migration "$@" || status=$?
   ((status)) || return 0
   if [[ ! -e "$home_dir/update.recorded" ]]; then
     previous=$(current_release) || return 1

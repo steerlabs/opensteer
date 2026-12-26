@@ -2257,6 +2257,30 @@ it("tries again after a local shortage and takes a fresh stopped dump after the 
   expect(existsSync(join(home, "update.trial"))).toBe(false);
 });
 
+it("checks the room again before pulling a build whose trial had to wait", () => {
+  pinned(sourceFiles());
+  const lowMemory = `
+    compose_project() { pod_project; }
+    plan_inventory() { :; }
+    fetch_release_images() { echo pulled >> "${log}"; }
+    check_release_stamps() { :; }
+    pin_release() { :; }
+    install_sandbox_policies() { :; }
+    check_units() { :; }
+    same_migrations() { return 1; }
+    awk() { if [[ \${!#} == /proc/meminfo ]]; then echo 1000; else command awk "$@"; fi; }
+  `;
+  for (let attempt = 0; attempt < 2; ++attempt) {
+    const result = update(newer, "scheduled-update", undefined, lowMemory);
+    expect(result.stderr).toContain("Not enough available memory");
+    expect(compactReport().updateFailure).toBe("local");
+  }
+  expect(said().match(/^pulled$/gmu)).toHaveLength(1);
+  expect(said()).not.toContain("compose down");
+  update({ ...newer, images: images("c") }, "scheduled-update", undefined, lowMemory);
+  expect(said().match(/^pulled$/gmu)).toHaveLength(2);
+});
+
 it.each(["an hour", "another build", "an operator"] as const)(
   "pauses a costly local failure until %s",
   (next) => {

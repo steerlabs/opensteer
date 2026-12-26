@@ -1291,6 +1291,11 @@ own_release() {
 prepare_release() {
   local answer
   [[ $(compose_project) == "$(pod_project)" ]] || fail "The release's Compose project is not this Home's."
+  if [[ -f "$home_dir/managed" ]]; then
+    # shellcheck source=deploy/home/update-trial.sh
+    source "$release_dir/update-trial.sh"
+    prepare_migration before-pull || return
+  fi
   # A managed Home follows what its account gives now, which this release's containers read when
   # its gate starts them (a Home whose running code predates that learns it here).
   if [[ -f "$home_dir/managed" ]] && answer=$(mktemp "$home_dir/feed.XXXXXX"); then
@@ -1308,11 +1313,7 @@ prepare_release() {
   pin_release || fail "The release's images are not all on this machine."
   install_sandbox_policies || fail "The release's sandbox policies could not be read."
   check_units || fail "The release's units are incomplete."
-  if [[ -f "$home_dir/managed" ]]; then
-    # shellcheck source=deploy/home/update-trial.sh
-    source "$release_dir/update-trial.sh"
-    prepare_migration
-  fi
+  if [[ -f "$home_dir/managed" ]]; then prepare_migration; fi
 }
 
 # check_units: the units this release writes, in staging: the main service and each scheduled task's
