@@ -302,7 +302,7 @@ describe("Run your agents here, on a computer's own page", () => {
     const line = (patch: Partial<MachineSummary>) => page({ ...air, ...patch })!.line;
     const asleepSince = "2026-12-07T10:00:00.000Z";
     expect(line({ status: "offline", asleepSince })).toBe("Wake it to switch");
-    expect(line({ status: "offline" })).toBe("Open Opensteer on it to switch");
+    expect(line({ status: "offline" })).toBe("Wake it and open Opensteer on it to switch");
     expect(line({ status: "needs-update" })).toBe("Update Opensteer on it to switch");
   });
 

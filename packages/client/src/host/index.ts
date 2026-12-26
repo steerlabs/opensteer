@@ -40,6 +40,7 @@ export * from "./passwords.js";
 export * from "./cards.js";
 export * from "./pending-send.js";
 export * from "./continue-on-main.js";
+export * from "./switch-sign-ins.js";
 export * from "./thread-activity.js";
 export * from "./thread-list-model.js";
 export * from "./search.js";
