@@ -3,6 +3,7 @@ import { useUnreadableResources } from "@opensteer/client/react";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import {
+  besideSwitch,
   deviceWords,
   devicesScreen,
   hostsDeployment,
@@ -80,7 +81,10 @@ export function DevicesSection() {
   // Paused stands in place of the main computer's summary, but the device remains reachable.
   const mainRow = view.computers.find((row) => row.main);
   const computers = paused ? view.computers : view.computers.filter((row) => !row.main);
-  const others = [...computers, ...view.phones];
+  const others = [
+    ...besideSwitch(snapshot.mainComputer, computers, (row) => row.machine.name),
+    ...view.phones,
+  ];
   // The Home's name can come before its devices. Its row opens nothing until they are read, and a
   // press begun on it then would be lost when they come.
   const waiting = view.main.machineId === null && !snapshot.loadedResources.includes("machine");
