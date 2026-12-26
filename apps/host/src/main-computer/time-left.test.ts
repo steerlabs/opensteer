@@ -50,7 +50,7 @@ describe("how long a move's files still take", () => {
     const move = run(8_000_000);
     move.look(24 * 60);
     const times = move.said.filter((minutes) => minutes !== undefined);
-    expect(times).toEqual([25, 20, 15, 10, 5, 4, 3, 2, 1]);
+    expect(times).toEqual([25, 20, 15, 10, 8, 6, 5, 4, 3, 2, 1]);
   });
 
   it("says nothing on a stall, and measures anew after it", () => {
@@ -72,6 +72,16 @@ describe("how long a move's files still take", () => {
     move.said.length = 0;
     move.look(5 * 60);
     expect(move.said).not.toContain(undefined);
+  });
+
+  it("doesn't lose the time when a file goes away: a little less is there, not a new copy", () => {
+    const time = new TimeLeft();
+    const total = 6 * GB;
+    let minutes: number | undefined;
+    for (let i = 1; i <= 120; i += 1)
+      minutes = time.minutes(i * 1_000, { held: i * 8_000_000 - (i > 100 ? 40_000 : 0), total });
+    expect(minutes).toBeDefined();
+    expect(time.minutes(121_000, { held: 120 * 8_000_000 - 90_000, total })).toBe(minutes);
   });
 
   it("says nothing after this computer slept until it was measured again", () => {
