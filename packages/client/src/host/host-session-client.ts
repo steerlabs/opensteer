@@ -3792,10 +3792,6 @@ export class HttpHostClient {
       if (callId === undefined || asked === callId) read.abort();
   }
 
-  get workspaceAvailable() {
-    return this.#capabilities?.includes("workspace-v1") === true;
-  }
-
   /**
    * This socket's Home reads screens. Remembered capabilities may be another version's, and a Home
    * that was rolled back refuses the field and the socket with it, so it says so itself first.
@@ -3819,7 +3815,7 @@ export class HttpHostClient {
   #publishScreen(changed: "window" | "call") {
     this.#confirmScreens();
     const screens = this.#homeReadsScreens;
-    if (!screens && (changed === "window" || !this.workspaceAvailable)) return;
+    if (!screens && changed === "window") return;
     const { app, device } = this.#origin ?? {};
     const foreground = this.#visibility === "foreground";
     try {
@@ -3932,12 +3928,9 @@ export class HttpHostClient {
   #capabilityReadGeneration = 0;
   readonly getAccess = getAccess.bind(this);
   readonly setAccess = setAccess.bind(this);
-  readonly modelAccessAvailable = () => this.#capabilities?.includes("model-access-v1") === true;
   #verifiedForAttach = false;
   /** The capabilities are what this socket's Home says, not what an earlier one was known by. */
   #capabilitiesCurrent = false;
-  readonly automaticModelsAvailable = () =>
-    this.#capabilities?.includes("automatic-models-v1") === true;
 
   readonly retainBrowserViewer = (
     sessionId: string,
@@ -4638,7 +4631,8 @@ export class HttpHostClient {
           personalSettings: { ...personalSettings, aiSetup: "done" },
         });
     }
-    await this.#sendAiSetupFinished(key);
+    // Told before the Home is here, it would be told again as that comes: `#publishShell` sends it.
+    if (key === null || this.#stream.ready) await this.#sendAiSetupFinished(key);
   }
 
   /** Sends an answer this person's Home does not have yet, if there is one. */
@@ -4649,10 +4643,6 @@ export class HttpHostClient {
   }
 
   async #sendAiSetupFinished(key: string | null): Promise<void> {
-    // Kept until the Home is known to store it. What it can do is read again as it attaches, and
-    // may arrive after that: `#refreshCapabilities` sends what waited.
-    const known = this.#capabilities;
-    if (known ? !known.includes("ai-setup-v1") : this.#readCapabilities) return;
     await this.#dispatch(
       {
         type: "settings.aiSetup.finish",
@@ -5468,7 +5458,6 @@ export class HttpHostClient {
     if (changed || confirmed) this.#publishScreen(this.#call ? "call" : "window");
     if (!changed) return;
     this.#update(this.#snapshot);
-    this.#resendAiSetupFinished();
   }
 
   #connectionChanged(state: ClientConnectionState, old: ClientConnectionState) {
@@ -6479,10 +6468,8 @@ function capabilityFlags(capabilities: readonly HostCapability[] | null) {
   const available = new Set(capabilities);
   return {
     snapshot: {
-      workFollowsMainComputerAvailable: available.has("work-follows-main-computer-v1"),
       chatTasksAvailable: available.has("chat-tasks-v1"),
       taskIdAvailable: available.has("task-id-v1"),
-      harnessUpdateAvailable: available.has("harness-update-v1"),
       agentImagesAvailable: capabilities ? available.has("agent-images-v1") : undefined,
       transcriptMediaAvailable: available.has("transcript-media-v1"),
       browserSignInCopyAvailable: available.has("browser-sign-in-copy-v1"),
@@ -6547,7 +6534,6 @@ function emptySnapshot(tabs: TabStore): HostSnapshot {
     can: null,
     chatTasksAvailable: false,
 
-    harnessUpdateAvailable: false,
     agentImagesAvailable: undefined,
     assignments: {},
     threadAutomations: {},

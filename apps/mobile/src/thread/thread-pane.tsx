@@ -396,7 +396,6 @@ function selectThreadPane(snapshot: HostSnapshot, threadId: string) {
         ? snapshot.personalSettings?.voiceHistories?.find(({ id }) => id === threadId)?.createdAt
         : undefined,
     environments: snapshot.environments,
-    workFollowsMainComputerAvailable: snapshot.workFollowsMainComputerAvailable === true,
     automations: snapshot.threadAutomations[threadId],
     executionResourcesLoaded:
       snapshot.loadedResources.includes("environment") &&
@@ -773,7 +772,6 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   const continueOffer =
     thread && canRespond && snapshot.voiceHistory === null
       ? continueOnMainOffer({
-          capable: snapshot.workFollowsMainComputerAvailable,
           environments: snapshot.environments,
           automations: snapshot.automations,
           runQueue: threadDetail.runQueue,

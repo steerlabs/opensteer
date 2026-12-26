@@ -43,7 +43,6 @@ async function mount(
     readonly onAuthenticate?: () => void;
     readonly harness?: (harness: Snapshot["harnesses"][number]) => boolean;
     readonly secondComputer?: boolean;
-    readonly updatesAvailable?: boolean;
   } = {},
 ) {
   const client = new MockHostClient();
@@ -76,7 +75,6 @@ async function mount(
           onAuthenticate={options.onAuthenticate ?? vi.fn()}
           onError={vi.fn()}
           placements={threadPlacementOptions(shown, harnesses)}
-          updatesAvailable={options.updatesAvailable ?? true}
         />
       </MemoryRouter>,
     );
@@ -112,7 +110,6 @@ async function mountAll() {
           onAuthenticate={vi.fn()}
           onError={vi.fn()}
           placements={threadPlacementOptions(snapshot.environments, snapshot.harnesses)}
-          updatesAvailable
         />
       </MemoryRouter>,
     );
@@ -790,15 +787,6 @@ describe("an installed engine's version and updates", () => {
       for (const root of roots.splice(0)) act(() => root.unmount());
       document.body.replaceChildren();
     }
-  });
-
-  it("offers no update where the Home can't take one", async () => {
-    const { container } = await mount(undefined, { updatesAvailable: false });
-    const card = await openEngine(container, "Codex");
-    expect(statusLine(card)).toBe("Update available 0.163.0 to 0.166.0");
-    expect(steps(card)).toEqual([]);
-    await backToList(container);
-    expect(steps(await openEngine(container, "Cursor"))).toEqual([]);
   });
 
   it("keeps a failed update's reason beside Try again and the command to run by hand", async () => {

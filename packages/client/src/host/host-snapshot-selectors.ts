@@ -41,9 +41,7 @@ export function sameStableHostSnapshot(previous: HostSnapshot, next: HostSnapsho
       previous.can === next.can &&
       previous.triggerRevision === next.triggerRevision &&
       previous.user === next.user &&
-      previous.workFollowsMainComputerAvailable === next.workFollowsMainComputerAvailable &&
       previous.chatTasksAvailable === next.chatTasksAvailable &&
-      previous.harnessUpdateAvailable === next.harnessUpdateAvailable &&
       sameThreadsIgnoringActivityTime(previous.threads, next.threads))
   );
 }

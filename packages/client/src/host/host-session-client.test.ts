@@ -1,4 +1,4 @@
-import { hostApiVersion } from "@opensteer/deployment-authority";
+import { hostApiVersion, type HostCapability } from "@opensteer/deployment-authority";
 import { CapabilityVerificationError } from "../connections/operation-error.js";
 import { clientLoginId, createId } from "@opensteer/core";
 import { createClientAction } from "../actions/client-action.js";
@@ -1723,16 +1723,19 @@ describe("mutation session fencing", () => {
 });
 
 it("asks the Home for an optional feature until its capabilities are known to lack it", async () => {
-  const called = async (capabilities: readonly "workspace-v1"[] | null) => {
+  const called = async (capabilities: readonly HostCapability[] | null) => {
     const fetch = vi.fn(async () => Response.json({}, { status: 503 }));
     const client = new HttpHostClient({ baseUrl: "http://scoped-host", capabilities, fetch });
     try {
-      await client.rpc["automaticModels.get"]({});
+      await client.rpc["harness.mcpServers.list"]({
+        environmentId: createId("environment"),
+        harnessInstanceId: createId("harnessInstance"),
+      });
       return fetch.mock.calls.length > 0;
     } finally {
       client.dispose();
     }
   };
   expect(await called(null)).toBe(true);
-  expect(await called(["workspace-v1"])).toBe(false);
+  expect(await called([])).toBe(false);
 });

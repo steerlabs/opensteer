@@ -574,7 +574,6 @@ it("treats an unreadableResources-only change as unequal in sameStableHostSnapsh
     asking: 0,
     triggerRevision: 0,
     user: null,
-    harnessUpdateAvailable: true,
     iphoneAppsAvailable: false,
     threads: [],
   } as unknown as HostSnapshot;

@@ -1113,11 +1113,6 @@ export interface HostSnapshot {
   triggerRevision: number;
   /** Resolution state for Threads referenced (e.g. by URL) but not yet loaded. */
   threadLookups: Record<string, ThreadLookupState>;
-  /**
-   * The Host serves `work-follows-main-computer-v1`: it counts what moves along with the main
-   * computer, and a task that stayed can go on there.
-   */
-  workFollowsMainComputerAvailable?: boolean;
   /** The Home serves `chat-tasks-v1`: a task can be a chat, a personal manager for one. */
   chatTasksAvailable?: boolean;
   /** The Home serves `task-id-v1`: this app names the task it starts, and opens it at once. */
@@ -1129,8 +1124,6 @@ export interface HostSnapshot {
    * placement leaves, and what it moved goes back.
    */
   taskPlacements?: ReadonlyMap<string, TaskPlacement> | undefined;
-  /** The Host accepts installed-engine update commands. */
-  harnessUpdateAvailable?: boolean;
   /** The Host serves `agent-images-v1`: transcript images load from the hosting computer. */
   /** Undefined until the Host has said what it can do. */
   agentImagesAvailable?: boolean | undefined;
@@ -1428,7 +1421,6 @@ export interface HostClient extends TabsClient {
   /** Told when this person approves or revokes a connected agent on any device. */
   subscribeConnectionsChanged(listener: () => void): () => void;
   /** The Home reads this app's window live, so a call's agent can see and change what is on it. */
-  readonly workspaceAvailable?: boolean;
   /** Answers agents for what is on this window until released (`AppScreen`). One at a time. */
   bindScreen?(
     answer: (
@@ -1584,13 +1576,11 @@ export interface HostClient extends TabsClient {
       readonly connect?: boolean;
     },
   ) => () => void;
-  readonly automaticModelsAvailable?: () => boolean;
   getAccess(signal?: AbortSignal): Promise<import("@opensteer/protocol").AccessView>;
   setAccess(
     change: import("@opensteer/protocol").AccessChange,
     expectedRevision?: string,
   ): Promise<import("../access/client.js").AccessSaveResult>;
-  readonly modelAccessAvailable?: () => boolean;
   readonly retainBrowserWatch: (sessionId: string, surfaceId: string) => () => void;
   /** Authenticated WebSocket URL for the dedicated binary `/v1/media` plane. */
   readonly mediaWebSocketUrl?: () => string;

@@ -441,7 +441,6 @@ export class VoiceController {
         harnessInstanceId: opened.harnessInstanceId,
         rpc: this.#input.hostClient.rpc,
         origin: this.#input.hostClient.messageOrigin?.(),
-        workspace: this.#input.hostClient.workspaceAvailable,
         media,
         subscribeMetering: this.#subscribeMetering,
         createId: () => session.id,
@@ -561,9 +560,7 @@ export class VoiceController {
   #readView(session: VoiceSession): void {
     this.#timers.clear(session.viewTimer);
     session.viewTimer = null;
-    const orientation = this.#input.screen?.orientation() ?? { threadId: null, tabId: null };
-    const { threadId, tabId } = orientation;
-    const view = this.#input.hostClient.workspaceAvailable ? orientation : { threadId, tabId };
+    const view = this.#input.screen?.orientation() ?? { threadId: null, tabId: null };
     session.view = { key: JSON.stringify(view), view };
     this.#sendView(session);
   }
@@ -695,7 +692,7 @@ export class VoiceController {
     if (!viewerKnown) return;
     if (session.waiting !== snapshot.waitingRequests) {
       session.waiting = snapshot.waitingRequests;
-      if (session.call && this.#input.hostClient.workspaceAvailable) this.#scheduleView(session);
+      if (session.call) this.#scheduleView(session);
     }
     this.#readActivity(session);
     this.#readWork(session, snapshot);

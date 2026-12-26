@@ -1978,7 +1978,6 @@ export interface MockHostClientOptions {
   automations?: "seeded" | "absent";
   /** `none`: no account could run background work; `invalid`: settings.json has an error. */
   automaticModels?: "seeded" | "edited" | "excluded" | "invalid" | "none";
-  automaticModelsAvailable?: boolean;
   /**
    * `seeded`: two connected agents, and what each asks to use. `files`: the task asks for a
    * computer's files instead, which changes something else too; `plugin`, for a whole plugin.
@@ -1986,7 +1985,6 @@ export interface MockHostClientOptions {
   accessAsks?: "seeded" | "files" | "plugin";
   /** Apps a computer's agents may use without asking, beside the ones the preview starts with. */
   allowedApps?: { readonly deviceId: string; readonly apps: readonly ComputerAppIdentity[] };
-  modelAccessAvailable?: boolean;
   places?: "seeded" | "absent";
 
   world?: "seeded" | "first-run" | "busy" | "stress";
@@ -4501,10 +4499,8 @@ export class MockHostClient implements HostClient {
       return { status: "unavailable" };
     return this.#answer(target ? { target } : {}, new AbortController().signal);
   }
-  readonly automaticModelsAvailable: () => boolean;
   readonly getAccess = getAccess.bind(this);
   readonly setAccess = setAccess.bind(this);
-  readonly modelAccessAvailable: () => boolean;
   readonly browserPasskeys = new BrowserPasskeys();
   readonly browserHistory: BrowserHistoryClient;
   readonly browserPreferences: BrowserPreferences;
@@ -4576,8 +4572,6 @@ export class MockHostClient implements HostClient {
     this.desktopUpdates = new MockDesktopUpdates(options.desktopUpdates);
     this.#lifecycle = options.lifecycle ?? null;
     this.#state = new MockHostState(options);
-    this.automaticModelsAvailable = () => options.automaticModelsAvailable !== false;
-    this.modelAccessAvailable = () => options.modelAccessAvailable !== false;
     this.browserPreferences = new BrowserPreferences(options.browserPreferencesStorage);
     this.browserHistory = new BrowserHistoryClient({
       get: async (profileId) =>
@@ -16970,10 +16964,8 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
       image: null,
     },
     executionPreferences: emptyExecutionPreferences,
-    workFollowsMainComputerAvailable: true,
     chatTasksAvailable: true,
     taskIdAvailable: true,
-    harnessUpdateAvailable: true,
 
     browserSignInCopyAvailable: true,
 
