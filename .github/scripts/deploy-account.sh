@@ -39,14 +39,15 @@ pinned() {
 build_image() {
   gcloud auth configure-docker "${ACCOUNT_ARTIFACT_IMAGE%%/*}" --quiet
   gcloud artifacts docker images describe "$ACCOUNT_ARTIFACT_IMAGE:$source" >/dev/null 2>&1 && return
-  # Reuse the parent image's runtime layers without a second cache repository.
-  # BuildKit treats a missing parent (e.g. a red main) as a cache miss.
-  local parent cache=()
-  if parent=$(git rev-parse --verify "$source^" 2>/dev/null); then
-    cache=(--cache-from "$ACCOUNT_ARTIFACT_IMAGE:$parent")
+  # Only some main commits become Betas. Import the last available Account cache by digest.
+  local digest cache=()
+  if digest=$(gcloud artifacts docker images list "$ACCOUNT_ARTIFACT_IMAGE" \
+      --sort-by=~updateTime --limit=1 --format='value(version)' 2>/dev/null) &&
+      [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    cache=(--cache-from "$ACCOUNT_ARTIFACT_IMAGE@$digest")
   fi
   docker build --file deploy/container/Containerfile --target control-plane \
-    --build-arg BUILDKIT_INLINE_CACHE=1 "${cache[@]}" \
+    --build-arg BUILDKIT_INLINE_CACHE=1 ${cache[@]+"${cache[@]}"} \
     --platform linux/amd64 --build-arg OPENSTEER_RELEASE_VERSION="$VERSION" \
     --build-arg OPENSTEER_SOURCE_REVISION="$source" --tag "$ACCOUNT_ARTIFACT_IMAGE:$source" .
   docker push "$ACCOUNT_ARTIFACT_IMAGE:$source"

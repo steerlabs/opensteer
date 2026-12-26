@@ -99,6 +99,9 @@ ${body}
 case "$*" in
   "auth configure-docker "*) ;;
   "artifacts docker images describe "*--format=*) echo "sha256:${"b".repeat(64)}" ;;
+  "artifacts docker images list "*)
+    [[ "$FAIL" != list ]] || exit 1
+    echo "$CACHE_DIGEST" ;;
   "artifacts docker images describe "*) [[ "$HAS_IMAGE" == 1 ]] ;;
   *) exit 98 ;;
 esac`,
@@ -187,6 +190,7 @@ esac`,
         FAKE_DIR: dir,
         FAIL: "",
         HAS_IMAGE: "0",
+        CACHE_DIGEST: "sha256:" + "c".repeat(64),
         VERSION: version,
         ACCOUNT_ARTIFACT_IMAGE: registry + "/account",
         ACCOUNT_EXTENSION_CONFIG: configText,
@@ -248,6 +252,28 @@ test("an image built ahead touches no cluster, and nothing builds it twice", () 
     const later = release({ ref, env: { HAS_IMAGE: "1" } });
     assert.equal(later.status, 0, later.output);
     assert.doesNotMatch(later.calls, /docker (?:build|push)/);
+  }
+});
+
+test("Account reuses the latest available image across skipped commits and builds on cache misses", () => {
+  const previous = release({ ref: "--build" });
+  assert.equal(previous.status, 0, previous.output);
+  assert.ok(
+    previous.calls.includes(
+      "gcloud artifacts docker images list " +
+        registry +
+        "/account --sort-by=~updateTime --limit=1 --format=value(version)",
+    ),
+  );
+  assert.ok(
+    previous.calls.includes("--cache-from " + registry + "/account@sha256:" + "c".repeat(64)),
+  );
+  for (const env of [{ CACHE_DIGEST: "" }, { CACHE_DIGEST: "not-a-digest" }, { FAIL: "list" }]) {
+    const cold = release({ ref: "--build", env });
+    assert.equal(cold.status, 0, cold.output);
+    assert.match(cold.calls, /docker build .*--target control-plane/);
+    assert.doesNotMatch(cold.calls, /--cache-from/);
+    assert.ok(cold.calls.includes("docker push " + registry + "/account:" + source));
   }
 });
 
@@ -336,11 +362,6 @@ test("unconfigured releases build or reuse only the ordinary source tag, then ap
           "docker build --file deploy/container/Containerfile --target control-plane",
         ),
       );
-      const parent = execFileSync("git", ["rev-parse", source + "^"], {
-        cwd: root,
-        encoding: "utf8",
-      }).trim();
-      assert.ok(result.calls.includes("--cache-from " + registry + "/account:" + parent));
       assert.ok(result.calls.includes("--build-arg BUILDKIT_INLINE_CACHE=1"));
       assert.ok(result.calls.includes("--build-arg OPENSTEER_RELEASE_VERSION=" + version));
       assert.ok(result.calls.includes("--build-arg OPENSTEER_SOURCE_REVISION=" + source));
