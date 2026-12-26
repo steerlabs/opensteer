@@ -556,7 +556,7 @@ interface ActiveRun {
   revoked?: boolean;
   /** An explicit Stop wins over an engine completion while this Run is still held. */
   interrupted?: true;
-  forcedStop?: true;
+  forcedStop?: Promise<TerminationProof>;
   parked?: true;
   readonly saturatedToolDeltaCallIds: Set<string>;
   readonly toolDeltaBytes: Map<string, number>;
@@ -3451,11 +3451,10 @@ export class RunnerRuntime {
       const halt = () => {
         const timer = setTimeout(() => {
           if (active.parked || this.#runs.get(active.command.context.runId) !== active) return;
-          active.forcedStop = true;
-          void this.#containment
+          active.forcedStop = this.#containment
             .terminate(active.containmentScope)
-            .catch(() => undefined)
-            .then(() => resolve());
+            .catch(() => "unknown" as const);
+          void active.forcedStop.then(() => resolve());
         }, this.#stopGraceMs);
         timer.unref?.();
       };
@@ -6089,7 +6088,6 @@ export class RunnerRuntime {
   ): Promise<boolean> {
     const stopped = active.interrupted && terminal?.type === "run.interrupted";
     const unsafe = () =>
-      active.forcedStop ||
       active.revoked ||
       active.shutdown ||
       (active.abort.signal.aborted && !stopped) ||
@@ -6097,6 +6095,7 @@ export class RunnerRuntime {
       !engine.credentialProxy.usable ||
       engine.session.usable === false;
     if (
+      active.forcedStop !== undefined ||
       unsafe() ||
       active.pendingRequestIds.size > 0 ||
       (!stopped &&
@@ -6108,11 +6107,7 @@ export class RunnerRuntime {
     const expectedRoots = engine.session.engineProcess === "shared" ? 0 : 1;
     const roots = await this.#containment.liveRoots(engine.scope).catch(() => -1);
     if (typeof roots !== "number" || roots < expectedRoots) return false;
-    if (
-      stopped &&
-      (roots !== expectedRoots || this.#background.running(engine.scope) || expectedRoots !== 0)
-    )
-      return false;
+    if (stopped && (expectedRoots !== 0 || roots !== 0)) return false;
     if (!stopped && roots > 0 && !this.#background.running(engine.scope)) {
       const listener = this.#hostKeepsBackgroundWork
         ? await this.#containment.listeningPort(engine.scope).catch(() => undefined)
@@ -6123,7 +6118,12 @@ export class RunnerRuntime {
         );
       else if (roots !== expectedRoots) return false;
     }
-    if (unsafe()) return false;
+    // A shared session can confirm Stop before the process check finishes.
+    // If grace expired during that check, the next Run must also wait for
+    // cleanup to prove it has finished with the scope it would reuse.
+    if (active.forcedStop !== undefined && (!stopped || (await active.forcedStop) !== "proven"))
+      return false;
+    if (unsafe() || (stopped && this.#background.running(engine.scope))) return false;
     active.parked = true;
     // From here the engine is the pool's: nothing this Run does reaches it.
     delete active.credentialProxy;
