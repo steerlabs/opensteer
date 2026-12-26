@@ -13,6 +13,7 @@ import {
   CopyLostError,
   TreeCopyReceiver,
   copyAnswerHeader,
+  copyContinuesRunsHeader,
   copyMigrationHeader,
   receiveCopy,
 } from "@opensteer/deployment-archive";
@@ -140,6 +141,19 @@ it("hands nothing to a computer whose Opensteer is too old for this Home's data"
   expect(copies.tooOld("dtr_1")).toBe(true);
   // The next move is judged by what its own target says.
   expect(copies.tooOld("dtr_2")).toBe(false);
+});
+
+it("knows whether the Home it goes to takes up the Runs that are cut off here", async () => {
+  const continues = { [copyContinuesRunsHeader]: "1" };
+  // An older one says nothing, and a newer Runner beside it cannot speak for it.
+  await (await ask("host")).arrayBuffer();
+  await (await ask("agent-home", undefined, continues)).arrayBuffer();
+  // Only from whom the copy is for.
+  expect((await ask("host", `otd_${"X".repeat(43)}`, continues)).status).toBe(404);
+  expect(copies.continuesRuns("dtr_1")).toBe(false);
+  await (await ask("host", undefined, continues)).arrayBuffer();
+  expect(copies.continuesRuns("dtr_1")).toBe(true);
+  expect(copies.continuesRuns("dtr_2")).toBe(false);
 });
 
 it("keeps files that only go ahead off a phone's hotspot, never those of a move", async () => {

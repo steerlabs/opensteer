@@ -14,6 +14,7 @@ import {
   CopyLostError,
   ServedCopy,
   copyAnswerHeader,
+  copyContinuesRunsHeader,
   copyMigrationHeader,
   type CopyAnswer,
   type CopyPosition,
@@ -132,6 +133,8 @@ export class MoveCopies {
   readonly #looksBefore = new Map<TransferCopyName, number>();
   /** The move whose target said that it cannot read this Home's database. */
   #tooOldFor: string | undefined;
+  /** The move whose target said that it goes on with the Runs that are cut off here. */
+  #continuesRunsFor: string | undefined;
 
   constructor(options: MoveCopiesOptions) {
     this.#options = options;
@@ -160,6 +163,16 @@ export class MoveCopies {
   /** Whether the target of this move said that its Opensteer is too old for this Home's database. */
   tooOld(transferId: string): boolean {
     return this.#tooOldFor === transferId;
+  }
+
+  /** Hears that the target of a move goes on with the Runs cut off here (`copyContinuesRunsHeader`). */
+  heardItContinuesRuns(transferId: string): void {
+    this.#continuesRunsFor = transferId;
+  }
+
+  /** Whether the target of this move said so since this start. */
+  continuesRuns(transferId: string): boolean {
+    return this.#continuesRunsFor === transferId;
   }
 
   /** Whether every copy's target has asked for a part of this move since this start. */
@@ -279,7 +292,7 @@ const PositionSchema = z.strictObject({
  */
 export function registerMoveCopies(
   app: FastifyInstance,
-  copies: Pick<MoveCopies, "heard" | "next">,
+  copies: Pick<MoveCopies, "heard" | "heardItContinuesRuns" | "next">,
   offered: (transferId: string) => Promise<MoveCopyOffer | null>,
 ): void {
   app.get<{ Params: { transferId: string; copy: string } }>(
@@ -301,6 +314,9 @@ export function registerMoveCopies(
         !position.success
       )
         return reply.code(404).send(notFound);
+      // Its own files are fetched by the Home itself; Agent home may be by a newer Runner.
+      if (name.data === "host" && request.headers[copyContinuesRunsHeader] === "1")
+        copies.heardItContinuesRuns(offer.transferId);
       const knows = request.headers[copyMigrationHeader];
       if (typeof knows === "string" && copies.heard(offer.transferId, knows))
         // Nothing travels to it: the move ends in a moment, and this offer with it.

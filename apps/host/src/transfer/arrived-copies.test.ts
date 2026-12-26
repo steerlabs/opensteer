@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DeploymentIdSchema } from "@opensteer/core";
-import { copyMigrationHeader } from "@opensteer/deployment-archive";
+import { copyContinuesRunsHeader, copyMigrationHeader } from "@opensteer/deployment-archive";
 import { expect, it } from "vitest";
 import { receiveCopies, receiveHostCopy } from "./arrived-copies.js";
 
@@ -64,11 +64,11 @@ it("keeps what an earlier move brought until this one has everything", async () 
   }
 });
 
-it("says which data this computer's Opensteer can read, where it is told to", async () => {
+it("says which data this computer's Opensteer can read where it is told to, and always that it goes on with Runs", async () => {
   const root = await mkdtemp(join(tmpdir(), "arrived-copies-"));
   const said: unknown[] = [];
   const nobody = createServer((request, response) => {
-    said.push(request.headers[copyMigrationHeader]);
+    said.push([request.headers[copyMigrationHeader], request.headers[copyContinuesRunsHeader]]);
     response.writeHead(404).end();
   });
   await new Promise<void>((resolve) => nobody.listen(0, "127.0.0.1", resolve));
@@ -85,9 +85,9 @@ it("says which data this computer's Opensteer can read, where it is told to", as
       copies: [{ name: "host" as const, ...copy }],
     };
     await receiveHostCopy(join(root, "cloud"), offer, undefined, "0002_second");
-    expect(said).toEqual(["0002_second"]);
+    expect(said).toEqual([["0002_second", "1"]]);
     await receiveHostCopy(join(root, "mac"), offer);
-    expect(said).toEqual(["0002_second", undefined]);
+    expect(said.at(-1)).toEqual([undefined, "1"]);
   } finally {
     nobody.close();
     await rm(root, { recursive: true, force: true });
