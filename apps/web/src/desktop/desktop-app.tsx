@@ -333,11 +333,12 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     membership?.deploymentId === membershipDeploymentId &&
     (membershipRecord(membership)?.state === "removed" ||
       membershipRecord(membership)?.state === "leaving");
+  // The same Home can return with a new version. Its client rechecks capabilities on
+  // reconnect and negotiates the version in place, without dropping the open task.
   const hostTransportIdentity = JSON.stringify([
     desktopHostTransportIdentity(selected),
     selectedConnection?.attachmentKey,
-    selectedConnection?.capabilities,
-    selectedConnection?.currentApiVersion,
+    selectedConnection?.authorityKey,
   ]);
   // Main attaches this computer's own Host once its supervisor says it can own
   // a session; a window connecting first races that attach and the Host's start.
