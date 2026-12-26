@@ -336,6 +336,12 @@ test("unconfigured releases build or reuse only the ordinary source tag, then ap
           "docker build --file deploy/container/Containerfile --target control-plane",
         ),
       );
+      const parent = execFileSync("git", ["rev-parse", source + "^"], {
+        cwd: root,
+        encoding: "utf8",
+      }).trim();
+      assert.ok(result.calls.includes("--cache-from " + registry + "/account:" + parent));
+      assert.ok(result.calls.includes("--build-arg BUILDKIT_INLINE_CACHE=1"));
       assert.ok(result.calls.includes("--build-arg OPENSTEER_RELEASE_VERSION=" + version));
       assert.ok(result.calls.includes("--build-arg OPENSTEER_SOURCE_REVISION=" + source));
       assert.ok(result.calls.includes("docker push " + registry + "/account:" + source));
