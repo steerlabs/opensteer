@@ -25,7 +25,7 @@ import {
   managerWords,
   splitLocalMessages,
 } from "@opensteer/client/host";
-import { useThreadVisits, useWakeForPerson } from "@opensteer/client/react";
+import { useThreadStartHold, useThreadVisits, useWakeForPerson } from "@opensteer/client/react";
 import type { PasswordsSetupOffer } from "@opensteer/client/host";
 import { readTail, type TailReading } from "@opensteer/shared/tailFollow";
 import {
@@ -68,7 +68,8 @@ import {
   threadActivity,
   threadComposerPlaceholder,
   threadResume,
-  threadStartHold,
+  sameThreadStartWait,
+  threadStartWait,
   wakesForTask,
   threadStartsRunForMessage,
   threadStopTarget,
@@ -1263,14 +1264,16 @@ const ThreadView = memo(function ThreadView({
   const current = detailCurrent && connectionLive;
   const live = current && environmentStatus === "connected";
   // It can be the computer that everything waits for, so it need not be connected.
-  const startHold = useHostSelector(
+  const startWait = useHostSelector(
     hostClient,
     useCallback(
       (snapshot: HostSnapshot) =>
-        current ? threadStartHold({ environments: snapshot.environments, runQueue, thread }) : null,
+        current ? threadStartWait({ environments: snapshot.environments, runQueue, thread }) : null,
       [current, runQueue, thread],
     ),
+    sameThreadStartWait,
   );
+  const startHold = useThreadStartHold(startWait);
   // A task whose origin ended, or whose computer was removed, takes no more messages.
   const endedOriginMessage = thread.endedOrigin
     ? taskOriginEndedMessage(thread.endedOrigin)

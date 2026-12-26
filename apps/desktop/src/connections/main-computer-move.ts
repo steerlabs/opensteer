@@ -455,6 +455,11 @@ export class MainComputerMove {
     return record !== null && record.step !== "copying";
   }
 
+  /** Whether a move to this Mac is under way that an update here would only disturb. */
+  get holdsUpdate(): boolean {
+    return this.#ours() !== null && this.#problem !== "update";
+  }
+
   view(): MoveView | null {
     const record = this.#ours();
     // While everybody still works, this Mac says nothing of it unless it needs the person.
