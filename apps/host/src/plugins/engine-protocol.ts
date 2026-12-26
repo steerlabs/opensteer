@@ -575,6 +575,8 @@ export const operations = {
       calls: z.union([call, z.array(call).min(1)]),
       reviewed: PluginWriteReviewSchema.optional(),
       executionId: id.optional(),
+      /** For an agent: answers too long to return keep their start. Any other caller is refused. */
+      preview: z.literal(true).optional(),
     }),
     output: ExecutionSchema,
   },
