@@ -1077,7 +1077,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
         <Step key={`opening:${selected.id}`}>
           {({ error, operate }) => {
             const said = both(failed, error);
-            if (settingUpHere && said === null) return <SetupOpening />;
+            if (settingUpHere && said === null) return <SetupOpening deployment={selected} />;
             // Main's own first attempt can still be cancelled; once it has
             // answered, this window's connection explains itself on the shared clock.
             if (hostClient && said === null && selectedConnection?.status !== "connecting")
@@ -1103,7 +1103,9 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
   function signedInApp(selected: DesktopDeploymentSummary) {
     if (!opened) return <DesktopLoadingScreen />;
     return (
-      <Suspense fallback={settingUpHere ? <SetupOpening /> : <DesktopLoadingScreen />}>
+      <Suspense
+        fallback={settingUpHere ? <SetupOpening deployment={selected} /> : <DesktopLoadingScreen />}
+      >
         <SignedInApp
           mcpAuthorizationRequestId={
             mcpAuthorization?.deploymentId === selected.id ? mcpAuthorization.requestId : null

@@ -5,6 +5,7 @@ import { pageForm } from "./browser.js";
 import {
   couldNotAdd,
   helperMissingSentence,
+  phoneWaitingWords,
   judgeFirstRunTrial,
   firstScreenStopReason,
   stoppedTrial,
@@ -18,23 +19,24 @@ import {
 const passing = {
   accountLink: "linked",
   log: [
-    '{"event":"desktop.personal.remote-access.initialize-failed","message":"x"}',
+    `{"event":"desktop.personal.remote-access.initialize-failed","message":"${helperMissingSentence}"}`,
     '{"event":"desktop.personal.remote-access.initialize-failed","message":"x"}',
   ].join("\n"),
   provider: [{ call: "ensure" }],
-  screen: `Connect your phone\n${helperMissingSentence}\nSkip for now`,
+  screen: `Add a phone\n${phoneWaitingWords}\nBack`,
 };
 
 describe("the first-run journey's verdict", () => {
-  it("passes on the helper sentence once the Home is in the account, and records what it saw", () => {
+  it("passes on the phone step once the Home is in the account, and records what it saw", () => {
     expect(judgeFirstRunTrial(passing)).toEqual({
       alreadyRunningLogged: 0,
       connectProvisioned: true,
       couldNotAddShown: false,
       failures: [],
-      helperSentenceShown: true,
+      helperSentenceLogged: true,
       initializeFailedLogged: 2,
       linked: true,
+      phoneStepShown: true,
       passed: true,
     });
   });
@@ -74,10 +76,15 @@ describe("the first-run journey's verdict", () => {
     });
   });
 
-  it("fails when the phone step never said why Remote access didn't start", () => {
-    expect(
-      judgeFirstRunTrial({ ...passing, screen: "Connect your phone\nTurning on…" }),
-    ).toMatchObject({ helperSentenceShown: false, passed: false });
+  it("fails when the phone step never waits for a phone, or the log never says why no tunnel started", () => {
+    expect(judgeFirstRunTrial({ ...passing, screen: "Add a phone" })).toMatchObject({
+      passed: false,
+      phoneStepShown: false,
+    });
+    expect(judgeFirstRunTrial({ ...passing, log: "" })).toMatchObject({
+      helperSentenceLogged: false,
+      passed: false,
+    });
   });
 });
 
