@@ -654,9 +654,10 @@ async function acquireAsEarlierRunner(directory: string, window = timings) {
     return (JSON.parse(content) as { nonce?: string }).nonce === nonce;
   };
   let lost: (() => void) | undefined;
+  // One after another, so that letting go waits for every renewal on its way.
   let renewal: Promise<void> = Promise.resolve();
   const timer = setInterval(() => {
-    renewal = owns().then(async (ours) => {
+    renewal = renewal.then(owns).then(async (ours) => {
       if (ours) return utimes(path, new Date(), new Date());
       clearInterval(timer);
       lost?.();
