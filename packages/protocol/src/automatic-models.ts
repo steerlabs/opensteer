@@ -2,8 +2,6 @@ import { HarnessInstanceIdSchema } from "@opensteer/core";
 import { z } from "zod";
 import { AgentHomeSettingsFileViewSchema } from "./runner-agent-home-settings.js";
 
-/** Clients gate the read on this Host capability. */
-export const automaticModelsCapability = "automatic-models-v1" as const;
 /** What runs a background job now: the first candidate. Null when nothing can. */
 const InUseViewSchema = z
   .object({

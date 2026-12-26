@@ -303,7 +303,9 @@ test("read-only preflight, secret-free discovery and only stable publication app
         : "read",
       ...(["preflight", "home-publish"].includes(name) ? { actions: "read" } : {}),
       // Account and Windows signing federate the run's identity; neither holds a secret.
-      ...(["account", "build-windows"].includes(name) ? { "id-token": "write" } : {}),
+      ...(["account", "account-image", "build-windows"].includes(name)
+        ? { "id-token": "write" }
+        : {}),
       ...(name === "home-publish" ? { packages: "write" } : {}),
     });
     assert.equal(
@@ -314,6 +316,7 @@ test("read-only preflight, secret-free discovery and only stable publication app
         "build-windows": "release",
         "publish-stable": "publish",
         account: "account",
+        "account-image": "account",
       }[name],
     );
     for (const step of job.steps) {
@@ -1944,6 +1947,42 @@ test("Windows builds in its own signed, launch-checked job only when preflight s
     if (/^(pnpm|node|sdkmanager|az account)\b/m.test(step.run))
       assert.match(step.run, /if \(\$LASTEXITCODE\) \{ exit \$LASTEXITCODE \}/, step.name);
 });
+test("the live Account moves only once its Beta is drafted, onto an image built beside the apps", () => {
+  const { account, "account-image": ahead } = workflow.jobs;
+  assert.deepEqual(account.needs, ["preflight", "discover", "draft", "account-image"]);
+  const enabled = (
+    draft,
+    { skip = "false", reuse = "false", discover = "success", ...rest } = {},
+  ) =>
+    runInNewContext(unwrap(account.if), {
+      needs: {
+        preflight: { outputs: { channel: rest.channel ?? "beta", preview: "false" } },
+        discover: { result: discover, outputs: { skip, reuse } },
+        draft: { result: draft },
+      },
+      cancelled: () => rest.cancelled ?? false,
+    });
+  assert.equal(enabled("success"), true);
+  // A build, a check or the draft failed: the live Account stays as it is.
+  for (const result of ["failure", "skipped", "cancelled"])
+    assert.equal(enabled(result), false, result);
+  // Nothing to draft, because the Beta or its draft is already there.
+  assert.equal(enabled("skipped", { skip: "true" }), true);
+  assert.equal(enabled("skipped", { reuse: "true" }), true);
+  assert.equal(enabled("skipped", { discover: "skipped" }), false);
+  assert.equal(enabled("success", { channel: "stable" }), false);
+  assert.equal(enabled("success", { cancelled: true }), false);
+
+  // Built with the same source, version and stamp. Only `account` waits for it, and its `if` above
+  // was answered without its result: a failure holds nothing back.
+  assert.equal(ahead.steps.at(-1).run, 'bash .github/scripts/deploy-account.sh --build "$SHA"');
+  assert.equal(ahead["continue-on-error"], true);
+  for (const [name, job] of Object.entries(workflow.jobs))
+    assert.equal([job.needs ?? []].flat().includes("account-image"), name === "account", name);
+  for (const [name, value] of Object.entries(ahead.env)) assert.equal(account.env[name], value);
+  const shared = account.steps.filter((step) => ahead.steps.some((own) => own.run === step.run));
+  assert.ok(shared.some((step) => step.run?.includes("stampReleaseVersion")));
+});
 test("the draft holds both platforms, or the Mac alone for a Mac-only Stable", () => {
   const draft = workflow.jobs.draft;
   assert.deepEqual(draft.needs, ["preflight", "build", "build-windows", "home-images"]);
@@ -2137,7 +2176,8 @@ test("preview dispatch is draft-only, skips account and publication, uses its ow
       draft: { result: "success" },
     },
   };
-  assert.equal(runInNewContext(workflow.jobs.account.if, previewContext), false);
+  assert.equal(runInNewContext(unwrap(workflow.jobs.account.if), previewContext), false);
+  assert.equal(runInNewContext(workflow.jobs["account-image"].if, previewContext), false);
   assert.equal(
     runInNewContext(
       workflow.jobs["publish-insider"].if.replace(/^\$\{\{\s*|\s*\}\}$/gu, ""),

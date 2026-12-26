@@ -735,23 +735,11 @@ it("focuses New Tab on a connected desktop offline, then opens Guest locally and
   get.mockRestore();
 });
 
-it.each([
-  ["an older Home", false],
-  ["a Home that takes the opening a close is of", true],
-])("never resurrects Guest when Leave wins a race with a registration at %s", async (_, takes) => {
+it("never resurrects Guest when Leave wins a race with a registration", async () => {
   localStorage.setItem("opensteer.sidebar-collapsed", "true");
   await mount((source) => `/${tabSearch(pageTab(source))}`);
   const { bridge, sessionId } = nativeBridge();
   vi.stubGlobal("opensteerDesktop", { browserPresentation: bridge, setBadgeCount: async () => {} });
-  if (!takes) {
-    const current = client.getSnapshot;
-    const older = new WeakMap<object, ReturnType<typeof current>>();
-    vi.spyOn(client, "getSnapshot").mockImplementation(() => {
-      const now = current();
-      if (!older.has(now)) older.set(now, { ...now, tabCloseGenerationAvailable: false });
-      return older.get(now)!;
-    });
-  }
   const snapshot = client.getSnapshot();
   const machine = snapshot.machines.find((entry) => entry.selfRunnerId)!;
   const target = TabTargetSchema.parse({
@@ -795,7 +783,7 @@ it.each([
     expect(sync).toHaveBeenCalledExactlyOnceWith({
       runnerId: machine.selfRunnerId,
       tabs: [],
-      ...(takes ? { closedTabs: [{ tabId: id, generation: 1 }] } : { closedTabIds: [id] }),
+      closedTabs: [{ tabId: id, generation: 1 }],
     }),
   );
   reopened.mockRestore();

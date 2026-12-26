@@ -12,6 +12,13 @@ let observer: IntersectionObserver | null = null;
 let reducedMotion: MediaQueryList | null = null;
 let stopVisibility: (() => void) | null = null;
 
+/**
+ * One that ends by itself is let be: it costs nothing afterwards, and paused out of view it would
+ * leave what fades in transparent and keep whoever waits for its end waiting.
+ */
+const endsByItself = (anim: Animation) =>
+  Number.isFinite(Number(anim.effect?.getComputedTiming().endTime));
+
 function syncWebAnimations(animation: ObservedAnimation, running: boolean): void {
   if (typeof animation.element.getAnimations !== "function") return;
   for (const anim of animation.element.getAnimations({ subtree: true })) {
@@ -20,7 +27,7 @@ function syncWebAnimations(animation: ObservedAnimation, running: boolean): void
         animation.pausedAnimations.delete(anim);
         if (anim.playState === "paused") anim.play();
       }
-    } else if (anim.playState === "running") {
+    } else if (anim.playState === "running" && !endsByItself(anim)) {
       animation.pausedAnimations.add(anim);
       anim.pause();
     }
@@ -111,8 +118,8 @@ export function observeVisibleAnimation(
 }
 
 /**
- * Pauses off-screen and hidden CSS/pseudo-element animations through the Web Animations API
- * without mutating DOM attributes or inline styles. An element has one owner: watched twice at
+ * Pauses endless CSS/pseudo-element animations while off-screen or hidden, through the Web Animations
+ * API and without mutating DOM attributes or inline styles. An element has one owner: watched twice at
  * once, it can stay paused.
  *
  * Designed as a React 19 ref callback (returns a cleanup function).

@@ -986,10 +986,9 @@ describe("an engine's version and updates on a phone", () => {
 
   it("sends nothing where updates aren't allowed", async () => {
     const dispatch = vi.spyOn(client, "dispatch");
-    await setCodexInstallation((installation) => installation, { harnessUpdateAvailable: false });
+    await act(async () => client.setEnvironmentConnected(mainEnvironment().id, false));
     expect(codex().status.action).toBeNull();
     await act(async () => form.onEngineAction("codex", "update"));
-    await act(async () => client.setEnvironmentConnected(mainEnvironment().id, false));
     expect(form.automaticUpdates).toMatchObject({ changeable: false });
     await act(async () => form.onAutomaticUpdates(true));
     expect(dispatch).not.toHaveBeenCalled();

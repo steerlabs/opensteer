@@ -386,6 +386,7 @@ describe("Codex voice provider", () => {
     expect(f.rpc["voice.start"]).toHaveBeenCalledWith(
       {
         sessionId: voiceTestId,
+        workspace: true,
         environmentId: "environment",
         harnessInstanceId: "account",
         offer: "offer",
@@ -471,7 +472,6 @@ describe("Codex voice provider", () => {
     const { threadId } = started;
     const account = voiceAccount(host.getSnapshot())!;
     Object.defineProperties(host, {
-      workspaceAvailable: { value: true },
       bindScreen: { value: bind },
       rpc: {
         value: {

@@ -5,6 +5,7 @@ import {
   type PasswordsBrokerProtocolVersion,
 } from "@opensteer/protocol/passwords-broker";
 import type {
+  PasswordsBrokerPhonePasscodeResult,
   PasswordsBrokerSignInRequestParams,
   PasswordsBrokerSignInProbeParams,
   PasswordsBrokerSignInProbeResult,
@@ -65,6 +66,8 @@ export interface PasswordsServiceOptions {
   readonly now?: () => number;
   /** The kernel release, e.g. `25.0.0`; macOS's Darwin version. */
   readonly osRelease?: () => string;
+  /** The iPhones this Mac drives, whose passcodes the window offers to save. */
+  readonly phones?: () => Promise<readonly { readonly id: string; readonly name: string }[]>;
   readonly platform?: NodeJS.Platform;
   readonly run?: SignedHelperProcess;
 }
@@ -134,7 +137,30 @@ export class PasswordsService {
    */
   async open(): Promise<void> {
     this.#assertSupported();
-    await this.#call("window.open", {});
+    const phones = (await this.#options.phones?.().catch(() => [])) ?? [];
+    await this.#call("window.open", { phones: [...phones] }).catch(async (error: unknown) => {
+      // An earlier Passwords whose window is still open stays until it closes, and knows no iPhones.
+      if (!(error instanceof PasswordsBrokerFailure) || error.code !== "invalid") throw error;
+      await this.#call("window.open", {});
+    });
+  }
+
+  /**
+   * The passcode the person saved for one iPhone. It is for this Mac to type on that iPhone and
+   * goes nowhere else: not to an agent, a Runner or the Home.
+   */
+  async phonePasscode(
+    phone: string,
+    signal: AbortSignal,
+  ): Promise<PasswordsBrokerPhonePasscodeResult> {
+    if (this.#unsupported()) return { released: false, reason: "not-saved" };
+    const client = await this.#ready();
+    return await this.#guard(client.call("phone.passcode", { phone }, { signal }));
+  }
+
+  /** The iPhone refused this passcode, so it is not typed again until the person saves it again. */
+  async phonePasscodeRefused(phone: string, saved: string): Promise<void> {
+    await this.#call("phone.passcode-refused", { phone, saved });
   }
 
   /**

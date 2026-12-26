@@ -1061,6 +1061,41 @@ test("a rejected socket preparation cannot prevent an immediate saved start", as
   }
 });
 
+test("a Skip before the Home is here is told to it once, when it is", async () => {
+  const { cache } = await savedCache();
+  const attached = Promise.withResolvers<Extract<ScopedClientMessage, { type: "client.attach" }>>();
+  const warm = warmClient(cache, (_, message) => attached.resolve(message), immediate);
+  const { client } = warm;
+  const finishes: string[] = [];
+  const reply = Promise.withResolvers<Response>();
+  const fetch = warm.fetch.getMockImplementation()!;
+  warm.fetch.mockImplementation(async (input, init) => {
+    if (!String(init?.body).includes('"settings.aiSetup.finish"')) return fetch(input, init);
+    finishes.push(client.getSnapshot().connection);
+    return reply.promise;
+  });
+  try {
+    await vi.waitFor(() => expect(client.getSnapshot().user?.id).toBe(viewerId));
+    const ready = client.load();
+    const { generation } = await attached.promise;
+    const skipped = client.finishAiSetup();
+    warm.socket().deliver({
+      subscriptionId: "shell",
+      scope: shellScope,
+      generation,
+      type: "host.synchronized",
+      throughSequence: "1",
+    });
+    await ready;
+    await vi.waitFor(() => expect(finishes.at(-1)).toBe("connected"));
+    reply.resolve(new Response(null, { status: 503 }));
+    await skipped.catch(() => undefined);
+    expect(finishes).toEqual(["connected"]);
+  } finally {
+    client.dispose();
+  }
+});
+
 test("an immediate start joins the construction read and resumes both cuts without repainting", async () => {
   const { cache } = await savedCache();
   const latestShell = vi.spyOn(cache, "latestShell");

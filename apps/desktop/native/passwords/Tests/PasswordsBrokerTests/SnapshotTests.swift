@@ -93,6 +93,16 @@ final class SnapshotTests: BrokerTestCase {
     await model.setUp()
     await model.loadPasswords()
     try render(PasswordsWindowView(model: model), "window-2-add-passwords", size: size)
+    let desktop = try await harness.client()
+    let phones = ["Work iPhone", "Test iPhone", "Spare iPhone"].enumerated().map {
+      Wire.Phone(id: "phone-\($0.offset)", name: $0.element).json
+    }
+    _ = try await desktop.call("window.open", .object(["phones": .array([phones[0]])]))
+    try await harness.eventually("the iPhone is offered") { model.phones.count == 1 }
+    try render(PasswordsWindowView(model: model), "window-2c-add-passwords-iphone", size: size)
+    _ = try await desktop.call("window.open", .object(["phones": .array(phones)]))
+    try await harness.eventually("all of them") { model.phones.count == 3 }
+    try render(PasswordsWindowView(model: model), "window-2d-add-passwords-iphones", size: size)
     await model.setAgentSignIns(false)
     try render(PasswordsWindowView(model: model), "window-2a-add-passwords-off", size: size)
     await model.setAgentSignIns(true)
@@ -103,7 +113,6 @@ final class SnapshotTests: BrokerTestCase {
       website: "example.com", username: "alex.doe", password: "synthetic-2", twoFactor: "", label: "")
     try render(PasswordsWindowView(model: model), "window-2b-filled", size: size)
     model.windowClosed()
-    let desktop = try await harness.client()
     // Allowed for two personal Deployments on github.com, then once more automatically.
     for deployment in [Fixtures.deployment, Fixtures.otherDeployment] {
       let id = UUID().uuidString.lowercased()
@@ -126,8 +135,20 @@ final class SnapshotTests: BrokerTestCase {
     _ = try await desktop.call("signin.cancel", Fixtures.transaction(refused))
     await harness.activity.flush()
     await model.loadActivity()
+    _ = try await desktop.call("window.open", .object(["phones": .array(phones)]))
     await model.loadPasswords()
+    for name in ["Work iPhone", "Test iPhone"] {
+      _ = await model.savePasscode("123456", for: try XCTUnwrap(model.phones.first { $0.name == name }))
+    }
+    let released = try await desktop.call("phone.passcode", .object(["phone": .string("phone-1")]))
+    _ = try await desktop.call(
+      "phone.passcode-refused",
+      .object(["phone": .string("phone-1"), "saved": try unwrap(released.result?["saved"])]))
+    try await harness.eventually("refused") { model.phones.contains { $0.passcode == .refused } }
     try render(PasswordsWindowView(model: model), "window-4-ready", size: size)
+    try render(
+      PasscodeForm(model: model, phone: try XCTUnwrap(model.phones.first { $0.name == "Spare iPhone" })),
+      "window-4b-passcode")
 
     model.startImport()
     let flow = try XCTUnwrap(model.importFlow)

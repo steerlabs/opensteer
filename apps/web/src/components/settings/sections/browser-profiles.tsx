@@ -257,10 +257,7 @@ function BrowserProfileRow({
   const title = engineSignIn ? "AI engine sign-in" : profile.name;
   const subject = engineSignIn && row.device ? `${title} on ${row.device.name}` : title;
   const removal = engineSignIn ? "Erase sign-in" : "Delete profile";
-  // An older Host can list, create and share profiles but not rename or delete them.
-  const manageable = snapshot.browserProfileManageAvailable === true;
   const canCopy = !engineSignIn && !row.missing && snapshot.browserSignInCopyAvailable === true;
-  const showActions = engineSignIn ? manageable : manageable || canCopy;
   const [mode, setMode] = useState<"view" | "rename" | "delete" | "copy">("view");
   const [menuOpen, setMenuOpen] = useState(false);
   const [draft, setDraft] = useState(profile.name);
@@ -376,26 +373,24 @@ function BrowserProfileRow({
             ) : row.unopened ? (
               <span className="browser-profile-settings__device">Not opened yet</span>
             ) : null}
-            {showActions ? (
-              <span className="card__row-actions">
-                <button
-                  {...(engineSignIn
-                    ? { "aria-label": `Erase ${subject}`, title: "Erase" }
-                    : {
-                        "aria-expanded": menuOpen,
-                        "aria-haspopup": "menu" as const,
-                        "aria-label": `Manage ${profile.name}`,
-                        title: "Manage",
-                      })}
-                  className="icon-btn icon-btn--small"
-                  onClick={() => (engineSignIn ? choose("delete") : setMenuOpen((open) => !open))}
-                  ref={menuRef}
-                  type="button"
-                >
-                  <Icon name={engineSignIn ? "trash" : "more"} />
-                </button>
-              </span>
-            ) : null}
+            <span className="card__row-actions">
+              <button
+                {...(engineSignIn
+                  ? { "aria-label": `Erase ${subject}`, title: "Erase" }
+                  : {
+                      "aria-expanded": menuOpen,
+                      "aria-haspopup": "menu" as const,
+                      "aria-label": `Manage ${profile.name}`,
+                      title: "Manage",
+                    })}
+                className="icon-btn icon-btn--small"
+                onClick={() => (engineSignIn ? choose("delete") : setMenuOpen((open) => !open))}
+                ref={menuRef}
+                type="button"
+              >
+                <Icon name={engineSignIn ? "trash" : "more"} />
+              </button>
+            </span>
           </>
         )}
       </div>
@@ -406,51 +401,45 @@ function BrowserProfileRow({
           onClose={() => setMenuOpen(false)}
           returnFocusTo={menuRef.current}
         >
-          {manageable || canCopy ? (
-            <div className="picker__section">
-              {manageable ? (
-                <button
-                  className="picker__row"
-                  onClick={() => choose("rename")}
-                  role="menuitem"
-                  type="button"
-                >
-                  <span className="picker__check picker__check--icon">
-                    <Icon name="pencil" />
-                  </span>
-                  <span className="picker__label">Rename</span>
-                </button>
-              ) : null}
-              {canCopy ? (
-                <button
-                  className="picker__row"
-                  onClick={() => choose("copy")}
-                  role="menuitem"
-                  type="button"
-                >
-                  <span className="picker__check picker__check--icon">
-                    <Icon name="copy" />
-                  </span>
-                  <span className="picker__label">Copy sign-ins…</span>
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-          {manageable ? (
-            <div className="picker__section">
+          <div className="picker__section">
+            <button
+              className="picker__row"
+              onClick={() => choose("rename")}
+              role="menuitem"
+              type="button"
+            >
+              <span className="picker__check picker__check--icon">
+                <Icon name="pencil" />
+              </span>
+              <span className="picker__label">Rename</span>
+            </button>
+            {canCopy ? (
               <button
-                className="picker__row picker__row--danger"
-                onClick={() => choose("delete")}
+                className="picker__row"
+                onClick={() => choose("copy")}
                 role="menuitem"
                 type="button"
               >
                 <span className="picker__check picker__check--icon">
-                  <Icon name="trash" />
+                  <Icon name="copy" />
                 </span>
-                <span className="picker__label">Delete profile</span>
+                <span className="picker__label">Copy sign-ins…</span>
               </button>
-            </div>
-          ) : null}
+            ) : null}
+          </div>
+          <div className="picker__section">
+            <button
+              className="picker__row picker__row--danger"
+              onClick={() => choose("delete")}
+              role="menuitem"
+              type="button"
+            >
+              <span className="picker__check picker__check--icon">
+                <Icon name="trash" />
+              </span>
+              <span className="picker__label">Delete profile</span>
+            </button>
+          </div>
         </Popover>
       ) : null}
       {copied && mode === "view" ? (

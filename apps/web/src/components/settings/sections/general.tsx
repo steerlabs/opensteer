@@ -171,9 +171,8 @@ export function NotificationsRow() {
 }
 
 function SearchSuggestionsRow() {
-  const { hostClient, snapshot } = useShell();
+  const { hostClient } = useShell();
   const [enabled, setEnabled] = useState(hostClient.browserPreferences.showSearchSuggestions);
-  if (!snapshot.searchSuggestionsAvailable) return null;
   return (
     <SettingsRow
       id="settings-suggestions"
@@ -271,12 +270,12 @@ const selectQuietTaskDays = (snapshot: HostSnapshot) => snapshot.quietTaskDays;
 
 /** When the Host moves this person's untouched tasks to Done, for every device they use. */
 function QuietTasksRow() {
-  const { hostClient, snapshot } = useShell();
+  const { hostClient } = useShell();
   const [pending, setPending] = useState<QuietTaskDays | null>(null);
   const [error, setError] = useState<string | null>(null);
   // The shell's own snapshot doesn't follow this field.
   const saved = useHostSelector(hostClient, selectQuietTaskDays);
-  if (!snapshot.quietTasksAvailable || saved === null) return null;
+  if (saved === null) return null;
   const choose = (value: string) => {
     const days = QuietTaskDaysSchema.parse(Number(value));
     setPending(days);

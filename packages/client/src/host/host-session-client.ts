@@ -183,7 +183,6 @@ import { browserProfileHomeCommand } from "./browser-access.js";
 import type { ExecutionChoice, ExecutionSelection } from "./execution-preferences.js";
 import { createHttpHostApiClient, hostRpcGetRequest } from "./host-api-client.js";
 import { threadInDirectory } from "./host-snapshot-selectors.js";
-import { writePagesOut } from "./older-home.js";
 import { RunPlaceStore, type RunPlace } from "./run-place.js";
 import { heldThread, taskList, taskPlacementNow } from "./task-list.js";
 import {
@@ -565,7 +564,7 @@ export class HttpHostClient {
       if (code === 4002 && this.#resourceBoundPages.get(surfaceId) === sessionId)
         this.invalidatePageBinding(surfaceId, sessionId);
     },
-    () => this.#capabilities?.includes("browser-control-retarget-v1") === true,
+    () => true,
   );
   readonly #targetedWatch = new BrowserWatchStore(
     (sessionId, surfaceId) => this.#targetedBrowserSocket(sessionId, surfaceId, "watch"),
@@ -1278,7 +1277,6 @@ export class HttpHostClient {
         this.#snapshot.machines
           .flatMap((machine) => machine.computerUse?.ownerViews ?? [])
           .find((view) => view.viewId === viewId),
-      () => this.#capabilities?.includes("ownerViewWindows") === true,
       (viewId, generation) =>
         sharedDisplayStreams(this).cancelAutoWake({ kind: "owner-view", viewId, generation }),
     );
@@ -1437,9 +1435,7 @@ export class HttpHostClient {
     // home; it waits a bounded time for them. Every other command goes straight out.
     if (createsBrowserProfile(command))
       await this.#resources.current("browser-home", commandResourceBoundMs);
-    const baseCommand = this.#withoutUnsupportedFields(
-      browserProfileHomeCommand(command, this.#snapshot.browserProfileHomes),
-    );
+    const baseCommand = browserProfileHomeCommand(command, this.#snapshot.browserProfileHomes);
     const parsedCommand = clientCommandSchema.parse(
       options?.preserveOrigin ? baseCommand : this.#withOrigin(baseCommand),
     );
@@ -1465,18 +1461,7 @@ export class HttpHostClient {
     if (login) assertMessageLogin(login, expectedSessionId ? currentScope : null);
     try {
       if (parsedCommand.type === "thread.icon.set") {
-        if (!this.#snapshot.taskMarksAvailable)
-          throw new Error("This Host does not support task marks.");
         return await this.#setThreadIcon(parsedCommand, expectedSessionId);
-      }
-      if (sendsMessages.has(parsedCommand.type)) {
-        // What a message is sent as depends on the Home, so an unread answer is waited for.
-        if (this.#capabilities === null) await this.#refreshCapabilities();
-        const message =
-          "content" in parsedCommand && this.#capabilities?.includes("page-by-tab-v1") === false
-            ? writePagesOut(parsedCommand)
-            : parsedCommand;
-        return await this.#dispatchCommand(message, expectedSessionId);
       }
       return await this.#dispatchCommand(parsedCommand, expectedSessionId);
     } catch (error) {
@@ -1494,7 +1479,7 @@ export class HttpHostClient {
 
   /** The zone is read at send time: a phone that crossed zones says so on its next message. */
   messageOrigin(): MessageOrigin | undefined {
-    if (!this.#origin || !this.#capabilities?.includes("message-origin-v1")) return undefined;
+    if (!this.#origin) return undefined;
     const timeZone = TimeZoneSchema.safeParse(deviceTimeZone());
     return { ...this.#origin, ...(timeZone.success ? { timeZone: timeZone.data } : {}) };
   }
@@ -1507,18 +1492,6 @@ export class HttpHostClient {
       return command;
     const origin = this.messageOrigin();
     return origin ? { ...command, origin } : command;
-  }
-
-  #withoutUnsupportedFields(command: HostApiCommandInput): HostApiCommandInput {
-    if (
-      (command.type === "thread.start" || command.type === "thread.place") &&
-      command.groupId !== undefined &&
-      !this.#flags.snapshot.taskGroupsAvailable
-    ) {
-      const { groupId: _groupId, ...rest } = command;
-      return rest;
-    }
-    return command;
   }
 
   #dispatchCommand(command: HostApiCommand, expectedSessionId?: AuthSessionId) {
@@ -3820,10 +3793,6 @@ export class HttpHostClient {
       if (callId === undefined || asked === callId) read.abort();
   }
 
-  get workspaceAvailable() {
-    return this.#capabilities?.includes("workspace-v1") === true;
-  }
-
   /**
    * This socket's Home reads screens. Remembered capabilities may be another version's, and a Home
    * that was rolled back refuses the field and the socket with it, so it says so itself first.
@@ -3847,7 +3816,7 @@ export class HttpHostClient {
   #publishScreen(changed: "window" | "call") {
     this.#confirmScreens();
     const screens = this.#homeReadsScreens;
-    if (!screens && (changed === "window" || !this.workspaceAvailable)) return;
+    if (!screens && changed === "window") return;
     const { app, device } = this.#origin ?? {};
     const foreground = this.#visibility === "foreground";
     try {
@@ -3960,14 +3929,9 @@ export class HttpHostClient {
   #capabilityReadGeneration = 0;
   readonly getAccess = getAccess.bind(this);
   readonly setAccess = setAccess.bind(this);
-  readonly modelAccessAvailable = () => this.#capabilities?.includes("model-access-v1") === true;
   #verifiedForAttach = false;
   /** The capabilities are what this socket's Home says, not what an earlier one was known by. */
   #capabilitiesCurrent = false;
-  readonly automaticModelsAvailable = () =>
-    this.#capabilities?.includes("automatic-models-v1") === true;
-  readonly browserTargetControlAvailable = (): Promise<boolean | null> =>
-    Promise.resolve(this.#capabilities?.includes("browser-target-control-v1") ?? null);
 
   readonly retainBrowserViewer = (
     sessionId: string,
@@ -3990,17 +3954,6 @@ export class HttpHostClient {
         ?.navigationVersion !== 1
     )
       throw new Error("This browser does not support reloading without cache.");
-    if (
-      command.type === "stream.subscribe" &&
-      !this.#capabilities?.includes("browser-control-retarget-v1")
-    ) {
-      const {
-        subscriptionRevision: _subscriptionRevision,
-        selected: _selected,
-        ...legacy
-      } = command;
-      command = legacy;
-    }
     if (
       "surfaceId" in command &&
       command.surfaceId &&
@@ -4058,8 +4011,6 @@ export class HttpHostClient {
   }
 
   async renameThread(threadId: string, title: string): Promise<ThreadSummary> {
-    if (!this.#snapshot.threadRenameAvailable)
-      throw new Error("This Host does not support task renaming.");
     const trimmed = ThreadTitleSchema.parse(title);
     const thread = threadInDirectory(threadId, this.#snapshot);
     if (thread) this.#threadState.reconcile(thread, zeroSequence);
@@ -4412,8 +4363,6 @@ export class HttpHostClient {
 
   async searchFiles(place: FileSearchPlace, query: string, signal: AbortSignal) {
     const input = FileSearchInputSchema.parse({ place, query: query.slice(0, fileSearchQueryMax) });
-    if (!this.#flags.snapshot.messageExecutionAvailable)
-      return { status: "update-required" as const };
     return unwrapRpcResult(await this.rpc["file.search"](input, { signal }));
   }
 
@@ -4656,6 +4605,9 @@ export class HttpHostClient {
   /** Opens Done: a person opening it sees it read again from its first page. */
   loadDoneTasks(): Promise<void> {
     this.#doneDepth = Math.max(this.#doneDepth, taskPageSize);
+    // Its first page on the way answers every screen that asks: asked again, it would be discarded.
+    const first = this.#donePages?.stamp !== this.#doneStamp() && this.#taskReads.join("done");
+    if (first) return first;
     this.#doneOpens++;
     return this.#requestDone();
   }
@@ -4683,7 +4635,8 @@ export class HttpHostClient {
           personalSettings: { ...personalSettings, aiSetup: "done" },
         });
     }
-    await this.#sendAiSetupFinished(key);
+    // Told before the Home is here, it would be told again as that comes: `#publishShell` sends it.
+    if (key === null || this.#stream.ready) await this.#sendAiSetupFinished(key);
   }
 
   /** Sends an answer this person's Home does not have yet, if there is one. */
@@ -4694,10 +4647,6 @@ export class HttpHostClient {
   }
 
   async #sendAiSetupFinished(key: string | null): Promise<void> {
-    // Kept until the Home is known to store it. What it can do is read again as it attaches, and
-    // may arrive after that: `#refreshCapabilities` sends what waited.
-    const known = this.#capabilities;
-    if (known ? !known.includes("ai-setup-v1") : this.#readCapabilities) return;
     await this.#dispatch(
       {
         type: "settings.aiSetup.finish",
@@ -5255,8 +5204,6 @@ export class HttpHostClient {
   }
 
   async placeTask(threadId: string, placement: TaskPlacement): Promise<void> {
-    if (!this.#snapshot.taskArrangementAvailable)
-      throw new Error("This Home does not support arranging tasks.");
     // Shown where the person put it at once, and kept there until the Home's keys arrive.
     const answer = this.#showPlacements([[threadId, placement]]);
     this.#update(this.#snapshot);
@@ -5346,14 +5293,11 @@ export class HttpHostClient {
 
   async moveTaskGroup(groupId: string, place: TaskGroupPlacement): Promise<void> {
     const { pinned, after } = place;
-    const pinsAvailable = this.#snapshot.taskGroupPinsAvailable === true;
-    if (pinned && !pinsAvailable)
-      throw new Error("This Home does not support pinning groups of tasks.");
     await this.#changeTaskGroups(
       {
         type: "task.group.move",
         groupId: TaskGroupIdSchema.parse(groupId),
-        ...(pinsAvailable ? { pinned } : {}),
+        pinned,
         after: after === null ? null : listRowId(after),
         idempotencyKey: mutationIdempotencyKey(`task-group:${groupId}`),
       },
@@ -5400,8 +5344,6 @@ export class HttpHostClient {
       readonly until?: () => boolean;
     },
   ): Promise<HostApiCommandOutput> {
-    if (!this.#snapshot.taskGroupsAvailable)
-      throw new Error("This Home does not support groups of tasks.");
     const generation = this.#viewerGeneration;
     const answer = this.#showPlacements(placed, until);
     // The task a group is made from, and what was shown of where it stands until then.
@@ -5523,9 +5465,6 @@ export class HttpHostClient {
     if (changed || confirmed) this.#publishScreen(this.#call ? "call" : "window");
     if (!changed) return;
     this.#update(this.#snapshot);
-    this.#targetedControl.capabilitiesChanged();
-    this.#targetedWatch.capabilitiesChanged();
-    this.#resendAiSetupFinished();
   }
 
   #connectionChanged(state: ClientConnectionState, old: ClientConnectionState) {
@@ -6532,41 +6471,15 @@ export class HttpHostClient {
   }
 }
 
-/** Sent in other words to an older Home. */
-const sendsMessages: ReadonlySet<HostApiCommand["type"]> = new Set([
-  "thread.start",
-  "thread.sendMessage",
-  "thread.inputQueue.resume",
-]);
-
 function capabilityFlags(capabilities: readonly HostCapability[] | null) {
   const available = new Set(capabilities);
   return {
     snapshot: {
-      threadRenameAvailable: available.has("thread-titles-v1"),
-      workFollowsMainComputerAvailable: available.has("work-follows-main-computer-v1"),
-      taskMarksAvailable: available.has("task-marks-v1"),
       chatTasksAvailable: available.has("chat-tasks-v1"),
-      messageExecutionAvailable: available.has("message-execution-v1"),
       taskIdAvailable: available.has("task-id-v1"),
-      integrationAppFinishAvailable: available.has("integration-app-finish-v1"),
-      integrationAppReturnPortAvailable: available.has("integration-app-return-port-v1"),
-
-      quietTasksAvailable: available.has("quiet-tasks-v1"),
-      taskArrangementAvailable: available.has("task-arrangement-v1"),
-      taskGroupsAvailable: available.has("task-group-order-v1"),
-      taskGroupPinsAvailable: available.has("task-group-pins-v1"),
-      harnessUpdateAvailable: available.has("harness-update-v1"),
       agentImagesAvailable: capabilities ? available.has("agent-images-v1") : undefined,
       transcriptMediaAvailable: available.has("transcript-media-v1"),
-      tabReopenAvailable: available.has("tab-reopen-v1"),
-      tabPinsAvailable: available.has("tab-pins-v1"),
-      tabCloseGenerationAvailable: available.has("tab-close-generation-v1"),
-      browserProfileManageAvailable: available.has("browser-profile-manage-v1"),
       browserSignInCopyAvailable: available.has("browser-sign-in-copy-v1"),
-      searchSuggestionsAvailable: available.has("browser-search-suggestions-v1"),
-      voiceAvailable: available.has("voice-run-v1"),
-      ownerViewWindowsAvailable: available.has("ownerViewWindows"),
     },
   };
 }
@@ -6626,16 +6539,8 @@ function emptySnapshot(tabs: TabStore): HostSnapshot {
     pluginDataVersions: {},
     personalSettings: null,
     can: null,
-    threadRenameAvailable: false,
-    taskMarksAvailable: false,
     chatTasksAvailable: false,
-    messageExecutionAvailable: false,
 
-    quietTasksAvailable: false,
-    taskArrangementAvailable: false,
-    taskGroupsAvailable: false,
-    taskGroupPinsAvailable: false,
-    harnessUpdateAvailable: false,
     agentImagesAvailable: undefined,
     assignments: {},
     threadAutomations: {},

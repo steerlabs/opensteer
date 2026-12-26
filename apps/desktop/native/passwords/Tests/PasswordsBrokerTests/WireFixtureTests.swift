@@ -14,6 +14,7 @@ import XCTest
 final class WireFixtureTests: XCTestCase {
   private static let transactionId = "6f1c2a4b-5d6e-4f80-9a1b-2c3d4e5f6071"
   private static let loginId = "8d1c2a4b-5d6e-4f80-9a1b-2c3d4e5f6071"
+  private static let phone = "00008140-0000000000000001"
 
   static var fixtureURL: URL {
     URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -90,7 +91,18 @@ final class WireFixtureTests: XCTestCase {
       Wire.Method.cardRelease.rawValue: Wire.CardField.allCases.map(cardRelease),
       Wire.Method.status.rawValue: [.object([:])],
       Wire.Method.vaultErase.rawValue: [.object([:])],
-      Wire.Method.windowOpen.rawValue: [.object([:])],
+      Wire.Method.windowOpen.rawValue: [
+        .object([:]),
+        try Wire.WindowOpenParams(
+          json: .object(["phones": .array([.object(["id": .string(phone), "name": .string("Work iPhone")])])])).json,
+      ],
+      Wire.Method.phonePasscode.rawValue: [
+        try Wire.PhonePasscodeParams(json: .object(["phone": .string(phone)])).json
+      ],
+      Wire.Method.phonePasscodeRefused.rawValue: [
+        try Wire.PhonePasscodeRefusedParams(
+          json: .object(["phone": .string(phone), "saved": .string("\(loginId).2")])).json
+      ],
       Wire.Method.signInProbe.rawValue: [Wire.ProbeParams(site: "https://github.com").json],
       Wire.Method.signInRequest.rawValue: [request.json],
       Wire.Method.signInApprove.rawValue: [true, false].map {
@@ -135,6 +147,9 @@ final class WireFixtureTests: XCTestCase {
         Wire.FillDecision.changed.json, Wire.FillDecision.cancelled.json,
         Wire.FillDecision.unavailable(.off).json, Wire.FillDecision.unavailable(.notSetUp).json,
         Wire.FillDecision.unavailable(.busy).json],
+      Wire.Method.phonePasscode.rawValue: [Wire.PhonePasscode.released("123456", saved: "\(loginId).2").json]
+        + Wire.PhonePasscode.Reason.allCases.map { Wire.PhonePasscode.kept($0).json },
+      Wire.Method.phonePasscodeRefused.rawValue: [Wire.emptyResult],
       Wire.Method.cardProbe.rawValue: ["has-card", "no-card", "off", "not-set-up", "unavailable"].map { .object(["cards": .string($0)]) },
       Wire.Method.cardRequest.rawValue: [Wire.cardChoices([card]), Wire.cardChoices([]), Wire.Decision.unavailable(.busy).json],
       Wire.Method.cardApprove.rawValue: [
@@ -263,6 +278,8 @@ final class WireFixtureTests: XCTestCase {
       }
       for params in entries {
         switch known {
+        case .phonePasscode: XCTAssertNoThrow(try Wire.PhonePasscodeParams(json: params))
+        case .phonePasscodeRefused: XCTAssertNoThrow(try Wire.PhonePasscodeRefusedParams(json: params))
         case .fillAccounts: XCTAssertNoThrow(try Wire.FillAccountsParams(json: params))
         case .fillBegin: XCTAssertNoThrow(try Wire.FillBeginParams(json: params))
         case .cardProbe: XCTAssertNoThrow(try Wire.empty(params))
@@ -273,7 +290,8 @@ final class WireFixtureTests: XCTestCase {
           XCTAssertTrue(Wire.supportedProtocolVersions.contains(try Wire.HelloParams(json: params).protocolVersion))
         case .saveBegin: XCTAssertNoThrow(try Wire.SaveBeginParams(json: params))
         case .saveCommit, .saveCancel: XCTAssertNoThrow(try Wire.TransactionParams(json: params))
-        case .status, .vaultErase, .windowOpen: XCTAssertNoThrow(try Wire.empty(params))
+        case .status, .vaultErase: XCTAssertNoThrow(try Wire.empty(params))
+        case .windowOpen: XCTAssertNoThrow(try Wire.WindowOpenParams(json: params))
         case .signInProbe:
           XCTAssertEqual(try Wire.ProbeParams(json: params).site, "https://github.com")
         case .signInRequest:

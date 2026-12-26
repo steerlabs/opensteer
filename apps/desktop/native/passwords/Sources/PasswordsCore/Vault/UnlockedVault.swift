@@ -104,6 +104,16 @@ public final class UnlockedVault {
     return card
   }
 
+  public func phones() throws -> [PhoneItem] {
+    let key = try requireOpen()
+    return try entries.compactMap { entry in
+      do {
+        if case .phone(let phone) = try decode(entry, key) { return phone }
+        return nil
+      } catch VaultError.unsupportedVersion { return nil }
+    }
+  }
+
   /// The grant for `key`, if the person allowed one.
   public func grant(for key: GrantKey) throws -> Grant? {
     _ = try requireOpen()
@@ -245,6 +255,24 @@ public final class UnlockedVault {
       objects.append(bytes)
       next[card.id] = ManifestEntry(id: card.id, revision: revision, hash: Hex.sha256(bytes))
       updated.append(card.id)
+    }
+    func writePhone(_ draft: PhoneDraft, refused: Bool, over current: PhoneItem?) throws {
+      if let current, !touched.insert(current.id).inserted { throw VaultError.invalidItem("an item is changed twice") }
+      let phone = PhoneItem(
+        id: current?.id ?? VaultIDs.newUUID(), draft: draft, refused: refused, createdAt: current?.createdAt ?? now,
+        updatedAt: max(now, current?.updatedAt ?? now), revision: (current?.revision ?? 0) + 1)
+      let bytes = try ItemCodec.seal(phone, vaultId: vaultId, epoch: epoch, epochKey: epochKey)
+      objects.append(bytes)
+      next[phone.id] = ManifestEntry(id: phone.id, revision: phone.revision, hash: Hex.sha256(bytes))
+      if current == nil { added.append(phone.id) } else { updated.append(phone.id) }
+    }
+    if let draft = changes.savePhone {
+      try draft.validate()
+      try writePhone(draft, refused: false, over: phones().first { $0.draft.phone == draft.phone })
+    }
+    if let id = changes.refusePhone {
+      guard let current = try phones().first(where: { $0.id == id }) else { throw VaultError.itemNotFound(id) }
+      try writePhone(current.draft, refused: true, over: current)
     }
     guard next.count <= VaultLimits.maxItems else { throw VaultError.tooManyItems }
 

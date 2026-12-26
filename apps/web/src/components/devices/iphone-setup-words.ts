@@ -351,7 +351,7 @@ export function iphoneSetupWords(
     case "lock-state-unknown":
       return {
         cue: "On the iPhone",
-        detail: "Opensteer can’t reach it while it’s locked, and never enters your passcode.",
+        detail: "Opensteer can’t reach it while it’s locked.",
         recovery: "check",
         title: "Unlock your iPhone",
         waiting: "Waiting for you to unlock it…",

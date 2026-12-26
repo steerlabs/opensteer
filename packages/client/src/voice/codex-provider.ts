@@ -30,7 +30,6 @@ export interface RealtimeVoiceProviderInput extends VoiceTimers {
   readonly driverKind?: string | undefined;
   /** Fresh lowercase UUID v4 for each call. */
   readonly createId: () => string;
-  readonly workspace?: boolean | undefined;
   readonly origin?: MessageOrigin | undefined;
 }
 
@@ -432,7 +431,7 @@ export function createCodexVoiceProvider(input: RealtimeVoiceProviderInput): Voi
             environmentId: input.environmentId,
             harnessInstanceId: input.harnessInstanceId,
             offer: sdp,
-            ...(input.workspace ? { workspace: true } : {}),
+            workspace: true,
             ...(input.origin ? { origin: input.origin } : {}),
           },
           { signal },

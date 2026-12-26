@@ -177,16 +177,6 @@ export function InputSurface({
 }) {
   const { hostClient, snapshot } = useShell();
   const { deploymentId } = snapshot;
-  const reopen = useAction(
-    hostClient,
-    {
-      label: "reopen this task",
-      done: "reopened",
-      happened: "this task reopened",
-      execute: () => hostClient.setTaskDone(threadId, false),
-    },
-    `reopen:${threadId}`,
-  );
   const userId = snapshot.user?.id ?? null;
   const draftKey = composerDraftKeyFor(deploymentId, userId, { kind: "thread", threadId });
   const context = useComposerContext({ auto: autoContext, draftKey, hostClient });
@@ -199,8 +189,8 @@ export function InputSurface({
       ? { client: hostClient, scope: draftKey, deploymentId, place: { threadId } }
       : null;
 
-  // The stable shell leaves out a row's return hint and the Host's quiet-task capability: these
-  // are read live, and only these, so the task's own activity does not redraw the composer.
+  // The stable shell leaves out a row's return hint: it is read live, and only this, so the task's
+  // own activity does not redraw the composer.
   const selectRow = useCallback(
     (snapshot: HostSnapshot) => {
       const thread = snapshot.threads.find(({ id }) => id === threadId);
@@ -209,7 +199,6 @@ export function InputSurface({
     [threadId],
   );
   const { done, returnHint } = useHostSelector(hostClient, selectRow, sameFields);
-  const quietTasksAvailable = useHostSelector(hostClient, selectQuietTasksAvailable);
   // While the main computer is asleep nothing can be approved, answered or stopped: the controls
   // say why instead of failing when pressed. Messages still queue below.
   const away = useMainComputerAway(hostClient.connection);
@@ -280,20 +269,6 @@ export function InputSurface({
   const answering = useAnswersInComposer(threadId, questionKey);
   const formInstead = composerHidden || (docked && dock.composerHidden);
   const messageHidden = formInstead || answering;
-  // A Host that reopens a Done task for its writer keeps the composer; an older one asks first.
-  if (done && !quietTasksAvailable) {
-    return (
-      <div className="input-surface">
-        <ComposerNotice
-          about="ended"
-          action={{ disabled: reopen.running, label: "Reopen", run: () => void reopen.run() }}
-          detail={reopen.line?.text}
-          icon="check"
-          title="This task is Done."
-        />
-      </div>
-    );
-  }
   return (
     <div
       className="input-surface"
@@ -474,7 +449,6 @@ export function useDockedRequests(
 }
 
 const selectUser = (snapshot: HostSnapshot) => snapshot.user;
-const selectQuietTasksAvailable = (snapshot: HostSnapshot) => snapshot.quietTasksAvailable === true;
 
 /** A question from work a Thread handed out, with the task it arrived through. */
 interface WaitingFromWork {

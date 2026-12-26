@@ -1151,12 +1151,7 @@ export class MobileClient {
         const epoch = this.#authorizationEpoch;
         const userId = client?.getSnapshot().user?.id;
         return {
-          route: async () => ({
-            returnPath: "/",
-            ...(client?.getSnapshot().integrationAppFinishAvailable
-              ? { finish: "app" as const }
-              : {}),
-          }),
+          route: async () => ({ finish: "app", returnPath: "/" }),
           launch: async (started) => {
             if (deploymentId === null || client === null || origin === null)
               throw new Error("Reconnect to this computer before signing in.");

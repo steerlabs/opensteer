@@ -877,6 +877,10 @@ async function runDesktop(
     store: new IphoneStore(privateFiles, iphoneFiles),
     supported: process.platform === "darwin",
     mac: iphoneMacSupport,
+    passcodes: {
+      read: (phone, signal) => passwords.phonePasscode(phone, signal),
+      refused: (phone, saved) => passwords.phonePasscodeRefused(phone, saved),
+    },
     log: (event, fields) => reportEvent(event, fields),
     startNative: async () => {
       const binary = await verifyIphoneBridge({
@@ -1075,6 +1079,7 @@ async function runDesktop(
     development: !app.isPackaged,
     enabled: nativeHelpers,
     protocolVersion: passwordsBrokerProtocolVersion,
+    phones: () => iphone.phones(),
     log: (event, fields) => reportEvent(event, fields),
   });
   const ownOrigins = new OpensteerOwnOrigins({

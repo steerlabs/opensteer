@@ -45,8 +45,6 @@ export type TaskSortRow =
       readonly groupId: string;
       readonly name: string;
       readonly pinned: boolean;
-      /** Its Home takes it into Pinned. */
-      readonly pinnable: boolean;
       /** How many tasks it holds, drawn or not. */
       readonly count: number;
       /** Those it does not draw while collapsed. */
@@ -93,7 +91,6 @@ export function taskSortRows(
   {
     collapsed,
     draft = null,
-    groupsPinnable = false,
     omit = null,
     openThreadId,
     showPinned = false,
@@ -101,8 +98,6 @@ export function taskSortRows(
     readonly collapsed: ReadonlySet<string>;
     /** The task being written, and the group it will start in; null while none is. */
     readonly draft?: { readonly groupId: string | null } | null;
-    /** The Home takes groups into Pinned (`taskGroupPinsAvailable`). */
-    readonly groupsPinnable?: boolean;
     /** Tasks drawn elsewhere, which their group still holds. */
     readonly omit?: ReadonlySet<string> | null;
     readonly openThreadId: string | null;
@@ -134,7 +129,6 @@ export function taskSortRows(
           groupId: id,
           name,
           pinned,
-          pinnable: groupsPinnable,
           count: rows.length,
           hidden: folded ? rows : [],
           collapsed: folded,
@@ -285,7 +279,6 @@ function groupSlots(
     // Nor between a group's heading and its tasks.
     if (headsPart(next, part) || underGroup(next)) continue;
     const { pinned } = part.section;
-    if (pinned && !lifted.pinnable) continue;
     slots.push({
       gap,
       onto: null,

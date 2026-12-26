@@ -167,7 +167,7 @@ export function DesktopPersonalSetup({
   readonly requestPending?: boolean;
   readonly status: DesktopPersonalDeploymentStatus;
 }) {
-  const error = status.issue?.detail ?? actionError;
+  const error = actionError ?? status.issue?.detail ?? null;
   const failed =
     status.state === "degraded" ||
     status.state === "repair-required" ||

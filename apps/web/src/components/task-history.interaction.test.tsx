@@ -8,7 +8,7 @@ import type { HostClient, MessageEntry } from "@opensteer/client/host";
 it("keeps mounted history menus still while revisions stream and edits at the latest revision", async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const dispatch = vi.fn().mockResolvedValue({ type: "thread.rewind", content: [] });
-  const snapshot = { messageExecutionAvailable: true };
+  const snapshot = {};
   const client = {
     getSnapshot: () => snapshot,
     subscribe: () => () => {},
@@ -27,10 +27,9 @@ it("keeps mounted history menus still while revisions stream and edits at the la
     const history = useTaskHistory(
       client,
       "thread",
-      true,
+      { purpose: "task", revision },
       () => {},
       () => {},
-      revision,
       (accept) => accept(),
       async () => true,
     );

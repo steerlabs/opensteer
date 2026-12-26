@@ -238,6 +238,11 @@ type ComputerCaller =
       readonly program?: undefined;
     };
 
+/** A connected agent's own calls, and those of the tasks and automations it started. */
+function worksForConnection(caller: ComputerCaller): boolean {
+  return caller.agent !== undefined || caller.connectionWork === true;
+}
+
 /**
  * The key one generation of a connected agent's work keeps its computer work under in the REPL
  * and the computer-use service, in the shape those keys take: derived from its binding, so each
@@ -953,6 +958,15 @@ export class DeviceService {
         : ["windows", "bind", "observe"].includes(operation)
           ? "observe"
           : "act";
+    if (
+      worksForConnection(caller) &&
+      Array.isArray(args.actions) &&
+      args.actions.some((action: { type?: unknown } | null) => action?.type === "unlock")
+    )
+      throw refused(
+        "forbidden",
+        "Only the person's own agents can unlock this iPhone. Ask the person to unlock it.",
+      );
     const known = await this.readThing(owner, target);
     const grant = await this.requesterGrant({
       ownerUserId: owner,
@@ -1255,7 +1269,11 @@ export class DeviceService {
         iphone && result?.kind === "display"
           ? {
               ...result,
-              controls: await this.#replPhoneControls(placement.deviceId, iphoneScreenDefinitionId),
+              controls: await this.#replPhoneControls(
+                placement.deviceId,
+                iphoneScreenDefinitionId,
+                caller,
+              ),
             }
           : result;
       if (result?.error)
@@ -1700,6 +1718,7 @@ export class DeviceService {
                 ...(await this.#replPhoneControls(
                   phone.deviceId,
                   phone.definitionId === "iphone-screen" ? "iphone-screen" : "android-phone",
+                  caller,
                 )),
                 ...access.phone(phone),
               })),
@@ -1895,7 +1914,11 @@ export class DeviceService {
   }
 
   /** What a phone handle may send, as the Host enforces it at dispatch. */
-  async #replPhoneControls(deviceId: DeviceId, definitionId: PhoneDisplayDefinitionId) {
+  async #replPhoneControls(
+    deviceId: DeviceId,
+    definitionId: PhoneDisplayDefinitionId,
+    caller: ComputerCaller,
+  ) {
     if (definitionId === iphoneScreenDefinitionId) {
       const status = this.#computerApps.deviceStatus(deviceId);
       return {
@@ -1904,7 +1927,7 @@ export class DeviceService {
         navigation: status?.navigationButtons.map(({ id }) => id) ?? [],
         actions: [
           ...(status?.actions ?? []).filter((action) => action !== "wake" || status?.wake === true),
-          ...(status?.unlock === true ? (["unlock"] as const) : []),
+          ...(status?.unlock === true && !worksForConnection(caller) ? (["unlock"] as const) : []),
         ],
       };
     }

@@ -172,7 +172,6 @@ function sameStart(left: HostSnapshot, right: HostSnapshot): boolean {
     left.machines === right.machines &&
     left.removedDevices === right.removedDevices &&
     left.loadedResources === right.loadedResources &&
-    left.ownerViewWindowsAvailable === right.ownerViewWindowsAvailable &&
     left.connection === right.connection &&
     left.deploymentShape === right.deploymentShape &&
     left.deploymentId === right.deploymentId &&
@@ -986,7 +985,6 @@ export const StartPage = memo(function StartPage({
           pinnable={pins.canPin(menu.item.key)}
           pinned={pins.pinned.includes(menu.item.key)}
           profileName={startPageResultProfile(index, menu.item.result, choice).presentation.name}
-          windowsAvailable={snapshot.ownerViewWindowsAvailable === true}
         />
       ) : null}
     </div>
@@ -1251,7 +1249,6 @@ function TileMenuPopover({
   pinnable,
   pinned,
   profileName,
-  windowsAvailable,
 }: {
   readonly hostClient: HostClient;
   readonly menu: TileMenu;
@@ -1262,13 +1259,12 @@ function TileMenuPopover({
   readonly pinnable: boolean;
   readonly pinned: boolean;
   readonly profileName: string;
-  readonly windowsAvailable: boolean;
 }) {
   const { item } = menu;
   const app = item.art.kind === "app" ? item.art.app : null;
   const [windows, setWindows] = useState<readonly OwnerWindowInfo[]>([]);
   useEffect(() => {
-    if (!app || app.target.kind !== "app" || !windowsAvailable || !item.result.available) return;
+    if (!app || app.target.kind !== "app" || !item.result.available) return;
     let cancelled = false;
     void hostClient.listComputerAppWindows(app.machineId, app.target.app).then(
       (listed) => {
@@ -1281,7 +1277,7 @@ function TileMenuPopover({
     return () => {
       cancelled = true;
     };
-  }, [app, hostClient, item.result.available, windowsAvailable]);
+  }, [app, hostClient, item.result.available]);
   return (
     <Popover
       anchor={menu.anchor}

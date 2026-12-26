@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Rolls the hosted Account service to one image built from a main commit.
-# Usage: deploy-account.sh <registry/control-plane@sha256:digest|--release> <source-sha>
+# Usage: deploy-account.sh <registry/control-plane@sha256:digest|--release|--build> <source-sha>
 #
 # By default, renders deploy/account and substitutes every @PLACEHOLDER@ from
 # environment variables (plus @ACCOUNT_IMAGE@ and @SOURCE_REVISION@ from args).
@@ -10,9 +10,10 @@ for arg in "$@"; do
   case "$arg" in
     -h|--help)
       printf '%s\n' \
-        "Usage: bash .github/scripts/deploy-account.sh REGISTRY/CONTROL-PLANE@sha256:DIGEST|--release SOURCE_SHA" \
+        "Usage: bash .github/scripts/deploy-account.sh REGISTRY/CONTROL-PLANE@sha256:DIGEST|--release|--build SOURCE_SHA" \
         "Renders and deploys the hosted Account Kubernetes workload and waits for rollout." \
         "--release selects the configured Account image using the release environment." \
+        "--build only builds and pushes that image, for a later --release to find." \
         "Set ACCOUNT_DEPLOY_DIR to use a private Kustomize overlay."
       exit 0 ;;
   esac
@@ -34,8 +35,21 @@ namespace=opensteer-system
 pinned() {
   [[ $1 =~ ^[a-zA-Z0-9._:/-]+@sha256:[0-9a-f]{64}$ ]] || { echo "Image must be pinned by digest" >&2; exit 1; }
 }
-[[ $image == --release ]] || pinned "$image"
+# Tags are immutable: a rerun, or a release after --build, reuses the image built for this commit.
+build_image() {
+  gcloud auth configure-docker "${ACCOUNT_ARTIFACT_IMAGE%%/*}" --quiet
+  gcloud artifacts docker images describe "$ACCOUNT_ARTIFACT_IMAGE:$source" >/dev/null 2>&1 && return
+  docker build --file deploy/container/Containerfile --target control-plane \
+    --platform linux/amd64 --build-arg OPENSTEER_RELEASE_VERSION="$VERSION" \
+    --build-arg OPENSTEER_SOURCE_REVISION="$source" --tag "$ACCOUNT_ARTIFACT_IMAGE:$source" .
+  docker push "$ACCOUNT_ARTIFACT_IMAGE:$source"
+}
+[[ $image == --release || $image == --build ]] || pinned "$image"
 [[ $source =~ ^[0-9a-f]{40}$ ]] || { echo "Source must be a full commit SHA: $source" >&2; exit 1; }
+if [[ $image == --build ]]; then
+  build_image
+  exit
+fi
 if [[ -n ${ACCOUNT_CLOUD_SQL_PRIVATE_IP:-} ]]; then
   node -e 'if (!require("node:net").isIPv4(process.env.ACCOUNT_CLOUD_SQL_PRIVATE_IP)) {
     console.error("ACCOUNT_CLOUD_SQL_PRIVATE_IP must be an IPv4 address");
@@ -72,15 +86,7 @@ fi
 
 # The optional provider is a separate image. Always release the normal Account.
 if [[ $image == --release ]]; then
-  registry_host="${ACCOUNT_ARTIFACT_IMAGE%%/*}"
-  gcloud auth configure-docker "$registry_host" --quiet
-  # Tags are immutable. A rerun reuses the image built for this commit.
-  if ! gcloud artifacts docker images describe "$ACCOUNT_ARTIFACT_IMAGE:$source" >/dev/null 2>&1; then
-    docker build --file deploy/container/Containerfile --target control-plane \
-      --platform linux/amd64 --build-arg OPENSTEER_RELEASE_VERSION="$VERSION" \
-      --build-arg OPENSTEER_SOURCE_REVISION="$source" --tag "$ACCOUNT_ARTIFACT_IMAGE:$source" .
-    docker push "$ACCOUNT_ARTIFACT_IMAGE:$source"
-  fi
+  build_image
   digest=$(gcloud artifacts docker images describe "$ACCOUNT_ARTIFACT_IMAGE:$source" --format='value(image_summary.digest)')
   image="$ACCOUNT_ARTIFACT_IMAGE@$digest"
 fi

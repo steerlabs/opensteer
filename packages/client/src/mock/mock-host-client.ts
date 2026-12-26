@@ -1971,7 +1971,6 @@ export interface MockHostClientOptions {
   iphoneScreen?: MockIphoneScreenState | "absent";
   iphoneScreenHolding?: boolean;
   readonly browserPreferencesStorage?: BrowserPreferencesStorage;
-  readonly quietTasksAvailable?: boolean;
   readonly agentImagesAvailable?: boolean;
   /** The platform's lifecycle, reported to display sockets as the real client reports it. */
   readonly lifecycle?: ClientLifecycle;
@@ -1979,7 +1978,6 @@ export interface MockHostClientOptions {
   automations?: "seeded" | "absent";
   /** `none`: no account could run background work; `invalid`: settings.json has an error. */
   automaticModels?: "seeded" | "edited" | "excluded" | "invalid" | "none";
-  automaticModelsAvailable?: boolean;
   /**
    * `seeded`: two connected agents, and what each asks to use. `files`: the task asks for a
    * computer's files instead, which changes something else too; `plugin`, for a whole plugin.
@@ -1987,7 +1985,6 @@ export interface MockHostClientOptions {
   accessAsks?: "seeded" | "files" | "plugin";
   /** Apps a computer's agents may use without asking, beside the ones the preview starts with. */
   allowedApps?: { readonly deviceId: string; readonly apps: readonly ComputerAppIdentity[] };
-  modelAccessAvailable?: boolean;
   places?: "seeded" | "absent";
 
   world?: "seeded" | "first-run" | "busy" | "stress";
@@ -4503,10 +4500,8 @@ export class MockHostClient implements HostClient {
       return { status: "unavailable" };
     return this.#answer(target ? { target } : {}, new AbortController().signal);
   }
-  readonly automaticModelsAvailable: () => boolean;
   readonly getAccess = getAccess.bind(this);
   readonly setAccess = setAccess.bind(this);
-  readonly modelAccessAvailable: () => boolean;
   readonly browserPasskeys = new BrowserPasskeys();
   readonly browserHistory: BrowserHistoryClient;
   readonly browserPreferences: BrowserPreferences;
@@ -4578,8 +4573,6 @@ export class MockHostClient implements HostClient {
     this.desktopUpdates = new MockDesktopUpdates(options.desktopUpdates);
     this.#lifecycle = options.lifecycle ?? null;
     this.#state = new MockHostState(options);
-    this.automaticModelsAvailable = () => options.automaticModelsAvailable !== false;
-    this.modelAccessAvailable = () => options.modelAccessAvailable !== false;
     this.browserPreferences = new BrowserPreferences(options.browserPreferencesStorage);
     this.browserHistory = new BrowserHistoryClient({
       get: async (profileId) =>
@@ -4722,7 +4715,6 @@ export class MockHostClient implements HostClient {
           .getSnapshot()
           .machines.flatMap((machine) => machine.computerUse?.ownerViews ?? [])
           .find((view) => view.viewId === viewId),
-      undefined,
       (viewId, generation) =>
         sharedDisplayStreams(this).cancelAutoWake({ kind: "owner-view", viewId, generation }),
     );
@@ -4901,13 +4893,6 @@ export class MockHostClient implements HostClient {
   ): void {
     this.#state.problems = [...problems];
     this.#state.problemDestination = destination;
-  }
-
-  setSearchSuggestionsAvailable(available: boolean): void {
-    this.#state.updatePlaces({
-      ...this.#state.getSnapshot(),
-      searchSuggestionsAvailable: available,
-    });
   }
 
   /** A navigation can stay loading after the restored page has painted. */
@@ -6010,8 +5995,6 @@ export class MockHostClient implements HostClient {
     return this.#state.insertTask(input);
   }
   async renameThread(threadId: string, title: string): Promise<ThreadSummary> {
-    if (!this.#state.getSnapshot().threadRenameAvailable)
-      throw new Error("This Host does not support task renaming.");
     const result = await this.dispatch({
       type: "thread.rename",
       threadId,
@@ -6093,8 +6076,6 @@ export class MockHostClient implements HostClient {
   }
 
   async placeTask(threadId: string, place: TaskPlacement): Promise<void> {
-    if (!this.#state.getSnapshot().taskArrangementAvailable)
-      throw new Error("This Home does not support arranging tasks.");
     // As a Home client does: shown where the person put it at once, until the Home answers.
     const token = this.#state.showTaskPlacement(threadId, place);
     try {
@@ -6172,7 +6153,7 @@ export class MockHostClient implements HostClient {
   }
 
   async loadDoneTasks(deploymentId?: string): Promise<void> {
-    if (this.#state.getSnapshot().quietTasksAvailable) this.#state.loadDoneTasks(deploymentId);
+    this.#state.loadDoneTasks(deploymentId);
   }
 
   async loadEarlierDoneTasks(_deploymentId?: string): Promise<void> {}
@@ -7738,7 +7719,7 @@ class MockHostState {
   /** The preview's stand-in for the Host's hourly pass over quiet tasks. */
   moveQuietly(threadId: string): void {
     const thread = this.snapshot.threads.find(({ id }) => id === threadId);
-    if (!thread || thread.doneAt !== null || !this.snapshot.quietTasksAvailable) return;
+    if (!thread || thread.doneAt !== null) return;
     this.publishThreadName(
       { ...thread, doneAt: this.now().toISOString(), doneReason: "quiet" },
       {},
@@ -8301,7 +8282,6 @@ class MockHostState {
     const initial = {
       ...seedMockTaskMarks(createInitialSnapshot(this.tabCatalog.store)),
 
-      quietTasksAvailable: options.quietTasksAvailable ?? true,
       agentImagesAvailable: options.agentImagesAvailable ?? true,
     };
     if (options.portalOrigin && initial.identityConfig)
@@ -14006,11 +13986,7 @@ class MockHostState {
     if (!thread) throw new Error("Thread not found.");
 
     // As the Host does, a person's message reopens a Done task.
-    if (thread.doneAt !== null) {
-      if (!this.snapshot.quietTasksAvailable)
-        throw mockConflict("This task is Done. Reopen it first.");
-      thread = await this.setTaskDone(thread.id, false);
-    }
+    if (thread.doneAt !== null) thread = await this.setTaskDone(thread.id, false);
 
     const quoted = input.quotedMessageId
       ? this.snapshot.threads
@@ -16992,25 +16968,10 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
       image: null,
     },
     executionPreferences: emptyExecutionPreferences,
-    threadRenameAvailable: true,
-    workFollowsMainComputerAvailable: true,
-    taskMarksAvailable: true,
     chatTasksAvailable: true,
-    messageExecutionAvailable: true,
     taskIdAvailable: true,
-    taskArrangementAvailable: true,
-    taskGroupsAvailable: true,
-    taskGroupPinsAvailable: true,
-    harnessUpdateAvailable: true,
 
-    tabReopenAvailable: true,
-    tabCloseGenerationAvailable: true,
-    tabPinsAvailable: true,
-    browserProfileManageAvailable: true,
     browserSignInCopyAvailable: true,
-    searchSuggestionsAvailable: true,
-    ownerViewWindowsAvailable: true,
-    voiceAvailable: true,
 
     threads: withMockThreadMarks([
       {

@@ -169,10 +169,6 @@ function testPort(options: {
           if (property === "getSnapshot") {
             return () => ({
               ...target.getSnapshot(),
-              integrationAppFinishAvailable:
-                typeof options.verification === "object" &&
-                "capabilities" in options.verification &&
-                options.verification.capabilities.includes("integration-app-finish-v1"),
               ...(refused ? { session: "authentication-required" as const } : {}),
             });
           }

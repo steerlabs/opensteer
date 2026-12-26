@@ -15,7 +15,7 @@ import type {
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import type { SignedHelperProcess } from "../signed-helpers/signed-helper.js";
 import { passwordsBrokerAppName, passwordsBrokerSocketPath } from "./paths.js";
-import { PasswordsService } from "./passwords-service.js";
+import { PasswordsService, type PasswordsServiceOptions } from "./passwords-service.js";
 import { HostSignIns } from "../../../../packages/browser-runtime-core/src/browser/host-sign-ins.js";
 import { PasswordsLoginAuthority } from "./login-authority.js";
 import { openLoginEnvelope } from "./login-envelope.js";
@@ -646,14 +646,54 @@ describe.runIf(process.platform === "darwin")("PasswordsService end to end", () 
     harness.record();
   });
 
-  it("opens the broker's window", async () => {
-    const harness = await serviceHarness("window and cancel all");
+  it("opens the broker's window with the iPhones this Mac drives", async () => {
+    const phones = [{ id: "synthetic-udid", name: "Work iPhone" }];
+    const harness = await serviceHarness("window and cancel all", { phones: async () => phones });
 
     await harness.service.open();
     expect(harness.broker.received("window.open")).toEqual([
-      expect.objectContaining({ params: {} }),
+      expect.objectContaining({ params: { phones } }),
     ]);
     expect(harness.broker.received("signin.cancelAll")).toHaveLength(0);
+    harness.record();
+  });
+
+  it("opens the window of an earlier broker, and when the iPhones can't be read", async () => {
+    const earlier = await serviceHarness("window of an earlier broker", {
+      phones: async () => [{ id: "synthetic-udid", name: "Work iPhone" }],
+    });
+    const refusal = { code: "invalid", message: "Not the expected object." };
+    earlier.broker.fail("window.open", refusal, (params) => "phones" in params);
+    await earlier.service.open();
+    expect(earlier.broker.received("window.open").at(-1)).toMatchObject({ params: {} });
+    earlier.record();
+
+    const unread = await serviceHarness("window without iPhones", {
+      phones: async () => {
+        throw new Error("The file is damaged");
+      },
+    });
+    await unread.service.open();
+    expect(unread.broker.received("window.open")).toHaveLength(1);
+    unread.record();
+  });
+
+  it("reads one iPhone's passcode and reports it refused", async () => {
+    const harness = await serviceHarness("phone passcode");
+    const answer = { released: true, value: "123456", saved: "item.2" };
+    harness.broker.reply("phone.passcode", () => answer);
+    harness.broker.reply("phone.passcode-refused", () => ({}));
+
+    await expect(
+      harness.service.phonePasscode("synthetic-udid", AbortSignal.timeout(5_000)),
+    ).resolves.toEqual(answer);
+    await harness.service.phonePasscodeRefused("synthetic-udid", "item.2");
+    expect(harness.broker.received("phone.passcode")).toEqual([
+      expect.objectContaining({ params: { phone: "synthetic-udid" } }),
+    ]);
+    expect(harness.broker.received("phone.passcode-refused")).toEqual([
+      expect.objectContaining({ params: { phone: "synthetic-udid", saved: "item.2" } }),
+    ]);
     harness.record();
   });
 
@@ -876,6 +916,7 @@ async function serviceHarness(
     readonly brokerDevelopment?: boolean;
     readonly bundled?: boolean;
     readonly development?: boolean;
+    readonly phones?: PasswordsServiceOptions["phones"];
     readonly protocolVersion?: number;
     readonly clientProtocolVersion?: PasswordsBrokerProtocolVersion;
     readonly status?: PasswordsBrokerStatus;
@@ -940,6 +981,7 @@ async function serviceHarness(
     homeDirectory: home,
     log,
     osRelease: () => "25.0.0",
+    ...(options.phones ? { phones: options.phones } : {}),
     platform: "darwin",
     run,
   });

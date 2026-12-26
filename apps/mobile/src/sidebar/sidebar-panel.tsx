@@ -15,7 +15,7 @@ import { arrival, lift, stretch } from "./sidebar-motion.js";
 import { StayInView, StayingContext, useStayInView } from "./stay-in-view.js";
 import { move } from "../ui/motion.js";
 import { sidebarLines, usePhoneInterface, useSurfaceTree } from "../layout/phone-interface.js";
-import { useDoneRead, useUnsentReplies } from "../threads/task-list-reads.js";
+import { useUnsentReplies } from "../threads/task-list-reads.js";
 import { TreeActionsHost, type PhoneTreeScope } from "./phone-actions.js";
 import {
   excludedTasks,
@@ -28,6 +28,7 @@ import { useTaskOrigins } from "../threads/use-task-origins.js";
 import { deploymentStatusDetail } from "../client/deployment-rows.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
 import {
+  sameTaskListSource,
   doneTaskList,
   listedRowThreadId,
   managerOfferWords,
@@ -47,6 +48,7 @@ import {
   type TaskRow,
 } from "@opensteer/client/host";
 import {
+  useDoneTasks,
   useAgentSignIns,
   useConnectedAgentsNow,
   useHostSelector,
@@ -125,7 +127,7 @@ import {
   useTaskGroups,
   type TaskEntry,
 } from "../threads/task-groups.js";
-import { sameMobileTaskList, taskGroupItem, useTaskPlaceMenus } from "../threads/task-place.js";
+import { taskGroupItem, useTaskPlaceMenus } from "../threads/task-place.js";
 import { useContentInsets, usePaneClearance, useTopBand } from "../ui/pane.js";
 import { physicalPadding, physicalSide } from "../ui/physical-edges.js";
 import { useRetainedScroll, type ScrollMemory } from "../ui/retained-scroll.js";
@@ -194,9 +196,6 @@ interface SidebarModel {
   readonly loaded: boolean;
   /** The Home keeps the person's own order, so a row can be pinned and arranged. */
   readonly arranges: boolean;
-  readonly groupsAvailable: boolean;
-  /** The Home takes a whole group into Pinned. */
-  readonly groupsPinnable: boolean;
   /** There is a manager to offer, where this phone suggests one: see `offersManager`. */
   readonly offersManager: boolean;
   readonly quietScope: string | null;
@@ -241,10 +240,9 @@ function useSidebarModel(
     if (
       current !== null &&
       current.openThreadId === openThreadId &&
-      sameMobileTaskList(current.snapshot, snapshot) &&
+      sameTaskListSource(current.snapshot, snapshot) &&
       current.snapshot.user === snapshot.user &&
-      current.snapshot.chatTasksAvailable === snapshot.chatTasksAvailable &&
-      tasksArrangeable(current.snapshot) === tasksArrangeable(snapshot)
+      current.snapshot.chatTasksAvailable === snapshot.chatTasksAvailable
     ) {
       return current.model;
     }
@@ -255,8 +253,6 @@ function useSidebarModel(
     });
     const model = {
       arranges: tasksArrangeable(snapshot),
-      groupsAvailable: snapshot.taskGroupsAvailable === true,
-      groupsPinnable: snapshot.taskGroupPinsAvailable === true,
       done: doneTaskList(snapshot),
       list,
       loaded: snapshot.tasks !== null,
@@ -504,7 +500,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     client.quietSeen.getSnapshot,
     client.quietSeen.getSnapshot,
   );
-  useDoneRead(hostClient);
+  useDoneTasks(hostClient);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [earlierFailed, setEarlierFailed] = useState(false);
   const heading = useRef<TextInstance>(null);
@@ -665,8 +661,6 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     },
     [groupViews, retained.ref],
   );
-  const groupsAvailable = model?.groupsAvailable === true;
-  const groupsPinnable = model?.groupsPinnable === true;
   const arranges = model?.arranges === true;
   const {
     collapsed,
@@ -675,7 +669,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     move: moveGroup,
     create: createGroup,
     sheet,
-  } = useTaskGroups(hostClient, list, groupsAvailable, actions.onNewTaskInGroup, showGroup);
+  } = useTaskGroups(hostClient, list, actions.onNewTaskInGroup, showGroup);
   const menuFor = useTaskPlaceMenus(hostClient, arranges, arrange, moveGroup, list);
   const origins = useTaskOrigins(
     hostClient,
@@ -885,7 +879,6 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
         const { pinned, rest } = loaded
           ? taskSections(
               loaded.list,
-              groupsAvailable,
               collapsed,
               selectedRowId ?? props.viewedThreadId,
               omitted ? (row) => !omitted.has(row.threadId) : undefined,
@@ -904,7 +897,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
                   {title}
                 </AppText>
               </View>
-              {title === "Tasks" && createGroup ? (
+              {title === "Tasks" ? (
                 <View style={styles.headMenu}>
                   <ListOptions onArrange={arranges ? arrange : null} onNewGroup={createGroup} />
                 </View>
@@ -942,7 +935,6 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
               <TaskGroupHeader
                 {...entry.header}
                 plain
-                pinnable={groupsPinnable}
                 rowWidth={width}
                 onArrange={arranges ? arrange : undefined}
                 live={rowLive}
@@ -1065,7 +1057,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
               title === undefined ? task : { ...task, title },
               open === undefined ? "done" : "open",
               nested ? undefined : rowWidth,
-              moveGroup && open && !task.done && !task.chat
+              arranges && open && !task.done && !task.chat
                 ? [...(menu ?? []), taskGroupItem(task, moveGroup)]
                 : menu,
             )}
@@ -1091,8 +1083,6 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
       arrange,
       arranges,
       createGroup,
-      groupsAvailable,
-      groupsPinnable,
       toggle,
       select,
       selectedRowId,
