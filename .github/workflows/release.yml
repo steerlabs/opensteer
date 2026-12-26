@@ -904,12 +904,12 @@ jobs:
     permissions:
       contents: write
     steps:
-      # Drafting tooling comes from verified main, like publishing: an older source's
-      # stricter manifest schema must not refuse fields newer checks record. The tag still
-      # targets the manifest's source commit.
+      # An Insider is drafted by the commit that built and recorded it. A Stable's commit may be
+      # weeks old, and its stricter manifest schema must not refuse fields newer checks record.
+      # The tag still targets the manifest's source commit.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ needs.preflight.outputs.tooling_sha }}
+          ref: ${{ needs.preflight.outputs.channel == 'beta' && needs.preflight.outputs.sha || needs.preflight.outputs.tooling_sha }}
           persist-credentials: false
       - uses: ./.github/actions/ci-setup
         with:

@@ -1833,7 +1833,6 @@ test("Windows builds in its own signed, launch-checked job only when preflight s
       phone.steps.findIndex((step) => step.name === "Build signed Agent Phone"),
   );
   // Launch tooling lies outside the source checkout.
-  const tooling = steps[named("Checkout launch tooling")];
   assert.match(steps[named("Install launch tooling")].run, /Move-Item[^\n]*launch-tooling/);
   // The signing module is pinned and must carry Microsoft's valid catalog signature before any use.
   const module = steps[named("Install TrustedSigning module")];
@@ -2053,17 +2052,18 @@ test("the Home's images are built without a right, named in the draft, and pushe
     assert.equal(pushing(result), false, result);
   const archives = build.steps.find((step) => step.with?.["retention-days"]);
   assert.equal(archives.with.name, "home-images-${{ needs.preflight.outputs.version }}");
-  // An Insider is built from its own source; pushing and promoting take main's tooling.
+  // An Insider is built and drafted from its own source; pushing and promoting take main's tooling.
   const ref = (job) => job.steps[0].with.ref;
   const outputs = { sha: "source", tooling_sha: "tooling" };
   for (const [channel, expected] of [
     ["beta", "source"],
     ["stable", "tooling"],
   ])
-    assert.equal(
-      render(ref(build), { needs: { preflight: { outputs: { ...outputs, channel } } } }),
-      expected,
-    );
+    for (const job of [build, draft])
+      assert.equal(
+        render(ref(job), { needs: { preflight: { outputs: { ...outputs, channel } } } }),
+        expected,
+      );
   assert.equal(ref(push), "${{ needs.preflight.outputs.tooling_sha }}");
   // Nobody waits for the push.
   for (const job of Object.values(workflow.jobs))
