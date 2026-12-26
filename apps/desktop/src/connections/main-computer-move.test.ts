@@ -555,7 +555,7 @@ describe("a Change aimed at this Mac", () => {
       expect(state.record?.transferId).toBe("dtr_change");
       delete state.gates.receive;
       part.resolve();
-      await elapse(4);
+      await move.nudge();
       // Nobody reads the list again for minutes.
       expect(state.record?.transferId).toBe("dtr_next");
       expect(state.steps.at(-1)).toBe("receive");
@@ -890,6 +890,48 @@ describe("a Change aimed at this Mac", () => {
     expect(state.record).toBeNull();
     expect(state.parked).toHaveLength(1);
     expect(move.notice()).toEqual({ kind: "move-stopped" });
+  });
+
+  it("takes a replacement immediately during backoff without retrying unchanged news", async () => {
+    const { move, state, listed, changeHere, elapse, scheduled } = world();
+    changeHere();
+    state.sourceAsleep = true;
+    move.observe(listed());
+    await elapse(10);
+    expect(scheduled()).toBe(1);
+    const attempts = state.claims;
+    move.observe(listed());
+    await move.nudge();
+    expect(state.claims).toBe(attempts);
+    state.transfer = { ...state.transfer!, transferId: "dtr_next" };
+    move.observe(listed());
+    await move.nudge();
+    expect(state.record?.transferId).toBe("dtr_next");
+    expect(state.claims).toBe(attempts + 1);
+    expect(scheduled()).toBe(1);
+  });
+
+  it("lets the Account finish a move without waiting out a retry", async () => {
+    const { move, state, listed, changeHere, elapse, scheduled } = world();
+    changeHere();
+    state.hostCompletes = false;
+    move.observe(listed());
+    await move.nudge();
+    state.unreachable = true;
+    await elapse(10);
+    expect(scheduled()).toBe(1);
+    state.unreachable = false;
+    state.activeHostInstanceId = state.record!.hostInstanceId;
+    state.transfer = {
+      ...state.transfer!,
+      state: "completed",
+      completedHostInstanceId: state.activeHostInstanceId,
+    };
+    move.observe(listed());
+    await move.nudge();
+    expect(state.opened).toEqual([deploymentId]);
+    expect(scheduled()).toBe(0);
+    expect(move.holdsUpdate).toBe(false);
   });
 
   it("keeps trying while the Account can't be reached, and never decides the move failed", async () => {
