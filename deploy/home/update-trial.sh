@@ -24,16 +24,22 @@ remove_update_trial() {
 }
 
 room_for_trial() {
-  local root free size available
+  local root space used free size available need
   # Both limits, plus 384 MiB for the live Home. Leave room for the restored
   # database, its indexes and WAL on Docker's disk, even after pulling images.
   available=$(awk '/^MemAvailable:/ {print int($2 / 1024)}' /proc/meminfo) &&
     [[ $available =~ ^[0-9]+$ ]] && ((available >= 1536)) ||
     { echo 'Not enough available memory to try the new Home.' >&2; return 1; }
-  root=$(docker info --format '{{.DockerRootDir}}') && free=$(df -Pm -- "$root" | awk 'NR == 2 { print $4 }') &&
+  root=$(docker info --format '{{.DockerRootDir}}') &&
+    space=$(df -Pm -- "$root" | awk 'NR == 2 { print $3, $4 }') && read -r used free <<< "$space" &&
     size=$(postgres_tool psql -XAtc 'select pg_database_size(current_database())') &&
-    [[ $size =~ ^[0-9]+$ && $free =~ ^[0-9]+$ ]] && ((free >= 512 + size / 524288)) ||
-    { echo 'Not enough disk space to try the new Home.' >&2; return 1; }
+    [[ $size =~ ^[0-9]+$ && $used =~ ^[0-9]+$ && $free =~ ^[0-9]+$ ]] ||
+    { echo 'Could not check disk space for the temporary database.' >&2; return 1; }
+  need=$((512 + size / 524288))
+  ((free >= need)) && return 0
+  echo "The temporary database needs about $need MiB free. Docker has $free MiB." >&2
+  request_update_space "$((used + need))"
+  return 1
 }
 
 # Only the credential key is needed from the old Host. Pipe it into tmpfs. Nothing

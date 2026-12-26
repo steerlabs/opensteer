@@ -1688,6 +1688,36 @@ it("asks the managed disk for room for the next dump before stopping the Home", 
   untouched();
 });
 
+it.each([
+  ["memory", 1535, 20000, ""],
+  ["disk", 1536, 11511, "17912"],
+] as const)(
+  "requests the space for a trial shortage of %s before making a copy",
+  (_why, memory, free, requested) => {
+    const check = spawnSync(
+      "bash",
+      [
+        "-c",
+        `
+    source "$1/common.sh"
+    source "$1/update-trial.sh"
+    docker() { echo /docker; }
+    df() { printf 'fs\\n/disk 30000 6400 ${free} 20%% /\\n'; }
+    awk() { if [[ \${!#} == /proc/meminfo ]]; then echo ${memory}; else command awk "$@"; fi; }
+    postgres_tool() { echo $((5500 * 1048576)); }
+    compose() { echo "\${!#}"; }
+    room_for_trial
+  `,
+        "trial",
+        source,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(check.status).not.toBe(0);
+    expect(check.stdout.trim()).toBe(requested);
+  },
+);
+
 it("takes the database copy only once the old Home has stopped writing", () => {
   pinned(release("B"));
   const result = update(newer);

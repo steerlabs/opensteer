@@ -1231,19 +1231,23 @@ room_for_release() {
     { echo "The Home's free disk could not be read." >&2; return 1; }
   ((free >= need)) && return 0
   echo "The Home's disk has $free MiB free; its database dump takes about $need." >&2
-  # A Cloud Computer can run out of room for an update before its disk is 70% full.
-  # Tell the disk service the expected total, preserving any larger request. The next
-  # scheduled update checks actual free space again, even if the disk could not grow.
   if [[ -f "$home_dir/managed" && $state == running ]]; then
-    # shellcheck disable=SC2016
-    compose exec -T host sh -ec '
-      file=${OPENSTEER_HOST_DATA_DIR:-/var/lib/opensteer}/disk-expected-mib
-      if [ -f "$file" ] && [ ! -L "$file" ] && [ "$(head -c 9 "$file")" -ge "$1" ]; then exit 0; fi
-      tmp=$(mktemp "$file.XXXXXX")
-      printf "%s\n" "$1" > "$tmp" && mv -f -- "$tmp" "$file"
-    ' home-disk "$((used + need))" || echo "Could not request more disk space." >&2
+    request_update_space "$((used + need))"
   fi
   return 1
+}
+
+# A Cloud Computer can run out of room for an update before its disk is 70% full.
+# Tell the disk service the expected total, preserving any larger request. The next
+# scheduled update checks actual free space again, even if the disk could not grow.
+request_update_space() {
+  # shellcheck disable=SC2016
+  compose exec -T host sh -ec '
+    file=${OPENSTEER_HOST_DATA_DIR:-/var/lib/opensteer}/disk-expected-mib
+    if [ -f "$file" ] && [ ! -L "$file" ] && [ "$(head -c 9 "$file")" -ge "$1" ]; then exit 0; fi
+    tmp=$(mktemp "$file.XXXXXX")
+    printf "%s\n" "$1" > "$tmp" && mv -f -- "$tmp" "$file"
+  ' home-disk "$1" || echo "Could not request more disk space." >&2
 }
 
 # pod_state: running or down (whether the Home's database runs, which a dump needs); a failed
