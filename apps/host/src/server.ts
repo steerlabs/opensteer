@@ -923,10 +923,8 @@ export async function createHostServer(
   if (ownsHarnessCatalogReconciliations) {
     app.addHook("onClose", async () => harnessCatalogReconciliations.close());
   }
-  const administration = new AdministrationService(
-    dependencies,
-    (id) => harnessCatalogReconciliations.schedule(id),
-    (fields, message) => app.log.warn(fields, message),
+  const administration = new AdministrationService(dependencies, (id) =>
+    harnessCatalogReconciliations.schedule(id),
   );
   const harnessAuthenticationCoordinator = dependencies.harnessAuthenticationCoordinator;
   // Older Runners don't invalidate their catalog after sign-in. Refresh in place:

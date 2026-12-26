@@ -67,6 +67,8 @@ export interface IphoneScreenActor {
    */
   readonly sessionId: AuthSessionId | null;
   readonly idempotencyKey: string;
+  /** An agent's command: admitted again here, in the effect's own transaction (AD3). */
+  readonly administration?: AdministrationCommandIdentity | undefined;
 }
 export interface AttachIphoneScreenInput extends IphoneScreenActor {
   readonly driverRunnerId: RunnerId;
@@ -159,13 +161,15 @@ function command(
   type: string,
   request: Readonly<Record<string, unknown>>,
 ): AdministrationCommandIdentity {
-  return {
-    requestedBy: input.userId,
-    idempotencyKey: input.idempotencyKey,
-    type,
-    request,
-    authoritySource: { kind: "user-session", userId: input.userId },
-  };
+  return (
+    input.administration ?? {
+      requestedBy: input.userId,
+      idempotencyKey: input.idempotencyKey,
+      type,
+      request,
+      authoritySource: { kind: "user-session", userId: input.userId },
+    }
+  );
 }
 /** Eligibility for Add this Mac. The actual write rechecks ownership and the live connection. */
 export async function iphoneScreenMacForSetup(
@@ -1584,11 +1588,12 @@ export async function detachPhoneScreen(
 ): Promise<PhoneScreenChange> {
   return commitPersonalMutation(database, async (transaction) => {
     const deploymentId = await requirePerson(transaction, input);
+    const identity = command(input, "phone.screen.detach", { deviceId: input.deviceId });
+    await lockGrantHolders(transaction, input.userId, identity);
     const result = await administrationCommand(
       transaction,
-      command(input, "phone.screen.detach", { deviceId: input.deviceId }),
+      identity,
       async (): Promise<PhoneScreenChange> => {
-        await lockGrantHolders(transaction, input.userId);
         const slots = await lockPhoneScreensInTransaction(transaction, [input.deviceId], []);
         const phone = await requireScreenPhone(
           transaction,
