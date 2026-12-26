@@ -190,7 +190,9 @@ case "${1:-}" in
     rm -f -- "$home_dir/update.recorded"
     update_status=0
     update_home "$@" || update_status=$?
-    if ((update_status != 0)) && [[ ! -f "$home_dir/update.recorded" ]]; then record_update_result failed; fi
+    if ((update_status != 0)) && [[ ! -f "$home_dir/update.recorded" || -s "$home_dir/update.recorded" ]]; then
+      record_update_result failed
+    fi
     exit "$update_status"
     ;;
   rollback)

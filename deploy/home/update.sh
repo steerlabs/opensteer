@@ -80,8 +80,12 @@ update_home() (
   to='' prepared=false
   manifest=$(mktemp "$home_dir/releases/.manifest.XXXXXX") ||
     fail 'The update could not start. Nothing was changed.'
-  # A release this run made and did not switch to goes, with the images only it pulled.
-  trap 'rm -f -- "$manifest"*; if ! $prepared && [[ -n $to ]]; then prune_releases "$to"; fi' EXIT
+  # Remember where the check started until it has a result. A successful check
+  # with no switch (e.g. a 304) need not write another result.
+  trap 'if (($? == 0)) && ! $prepared; then : > "$home_dir/update.recorded"; fi
+        rm -f -- "$manifest"*; if ! $prepared && [[ -n $to ]]; then prune_releases "$to"; fi' EXIT
+  printf '%s %s\n' "${from##*/}" "$old_version" > "$home_dir/update.recorded" ||
+    fail 'The update could not be noted. Nothing was changed.'
   if [[ $# == 2 ]]; then
     cp -- "$2" "$manifest" || fail 'The release manifest could not be read. Nothing was changed.'
   elif $pinned; then

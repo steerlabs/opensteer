@@ -2358,3 +2358,51 @@ it("keeps the failure local on later checks if the previous Home also failed to 
   });
   expect(said().match(/release B release-gate/gu)).toHaveLength(1);
 });
+
+function resumeMaintenance() {
+  const next = nextStart(`source "${source}/machine-status.sh"
+    sync() { :; }
+    start_pod() { publish_machine_status "host running healthy 123"; }`);
+  expect(next.status, next.stderr).toBe(0);
+  return JSON.parse(readFileSync(join(home, "machine-status.last"), "utf8"));
+}
+
+it.each([
+  ["before the pull", 'images_present() { kill -KILL "$BASHPID"; }', "failed"],
+  ["when the old release stopped", 'stop_for_switch() { kill -KILL "$BASHPID"; }', "failed"],
+  ["after the rename", 'finish_switch() { kill -KILL "$BASHPID"; }', "updated"],
+  ["during the new start", 'own_home() { kill -KILL "$BASHPID"; }', "updated"],
+  [
+    "when writing the result",
+    'mv() { [[ ${!#} != */last-update.json ]] || return 1; command mv "$@"; }',
+    "updated",
+  ],
+] as const)("reports an interruption %s when maintenance resumes", (_point, fault, result) => {
+  pinned(release("B"));
+  update(newer, "scheduled-update", undefined, fault);
+  expect(lastUpdate()).toBeUndefined();
+  expect(resumeMaintenance().lastUpdate).toMatchObject({
+    result,
+    fromVersion: "1.2.3",
+    ...(result === "updated" ? { toVersion: "1.2.4" } : {}),
+  });
+  expect(existsSync(join(work, "reported.json"))).toBe(false);
+});
+
+it("preserves a rollback reported just before the updater stopped", () => {
+  pinned(release("B", { gate: 6 }));
+  const result = update(
+    newer,
+    "scheduled-update",
+    undefined,
+    `
+    mv() {
+      command mv "$@" || return
+      if [[ \${!#} == */last-update.json ]]; then kill -KILL "$BASHPID"; fi
+    }
+  `,
+  );
+  expect(result.status).not.toBe(0);
+  expect(lastUpdate()?.result).toBe("rolled-back");
+  expect(resumeMaintenance().lastUpdate.result).toBe("rolled-back");
+});
