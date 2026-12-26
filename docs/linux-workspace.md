@@ -365,8 +365,8 @@ Agents can wake it too, and incur charges: a connected agent that may create
 tasks on it, an agent that hands work to it, an agent's SSH connection from
 another of your computers, and an agent's call to a plugin whose server runs
 on it. SSH connections and plugin calls wait up to three minutes for the
-computer. Opensteer keeps asking for the wake while work waits, every five
-minutes once the request was accepted.
+computer. Opensteer keeps asking for the wake while work waits, every 30
+seconds once the request was accepted.
 
 After a manual stop nothing wakes it. A task sent before the stop waits until
 you start the computer, and new ones are refused until then.
