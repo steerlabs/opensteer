@@ -1945,7 +1945,7 @@ export class ServerPart {
       specs.filter(
         ({ spec }) =>
           // A live source moved with Agent home. The old Runner must drop it on sync.
-          (spec.targetRunnerId ?? spec.folder.computerId) === runnerId &&
+          (spec.targetRunnerId ?? spec.agentHome.computerId) === runnerId &&
           !rows.some(
             (row) =>
               row.staged?.descriptor.kind === "start" &&

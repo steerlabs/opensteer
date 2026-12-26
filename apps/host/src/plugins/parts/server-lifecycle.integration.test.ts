@@ -119,7 +119,7 @@ async function fixture(test: TestContext) {
   let loseStop = false;
   let failStarts = false;
   let failSyncs = 0;
-  let syncs = 0;
+  const syncedApps: string[][] = [];
   let failRemoval = false;
   let dataOnline = false;
   const removals: string[] = [];
@@ -128,7 +128,7 @@ async function fixture(test: TestContext) {
     // A copy, as the registry gives one: a reconnect is a new connection.
     appConnection: () => (connection.signal.aborted ? undefined : { ...connection }),
     syncApps: async (_runnerId, _connectionId, request) => {
-      syncs += 1;
+      syncedApps.push(request.apps.map(({ spec }) => spec.appId));
       if (failSyncs > 0) {
         failSyncs -= 1;
         throw new Error("The computer did not answer in time");
@@ -344,7 +344,7 @@ async function fixture(test: TestContext) {
     failNextSync: () => {
       failSyncs = 1;
     },
-    syncs: () => syncs,
+    syncedApps,
   };
 }
 
@@ -878,12 +878,12 @@ it("starts a server on the connection it has, though the first word to the compu
   await vi.waitFor(() => expect(starts()).toBe(before + 1));
 
   // A computer that can run none, as a phone, is not asked at all.
-  const asked = f.syncs();
+  const asked = f.syncedApps.length;
   f.reconnectRunner();
   f.connection.withoutApps = true;
   await f.part.connected(f.home.runnerId);
   await vi.advanceTimersByTimeAsync(600_000);
-  expect(f.syncs()).toBe(asked);
+  expect(f.syncedApps.length).toBe(asked);
 });
 
 it("records why reconcile cannot run a server on a 0.1.808 Runner, writing and sending nothing, and runs it once the computer updates (kept for 0.1.808)", async (test) => {
@@ -1275,6 +1275,22 @@ it("carries a legacy Agent home source but leaves a computer's own program and u
     local,
     outside,
   ]);
+});
+
+it("drops a legacy live server from the former computer on sync but keeps its own program", async (test) => {
+  const f = await fixture(test);
+  const { otherRunnerId } = await otherComputer(f, f.deviceId);
+  const folder = { ...f.home.agentHome, path: f.home.agentHome.path + "/apps/notes" };
+  const spec = { folder, command: "start" };
+  const live = await versioned(f, [{ kind: "start", spec }]);
+  const local = await versioned(f, [{ kind: "start", spec: { ...spec, sourceOnTarget: true } }]);
+  await sql`update plugin_servers set port = 51000 where plugin_id = ${live}`.execute(f.database);
+  await sql`update plugin_servers set port = 51001 where plugin_id = ${local}`.execute(f.database);
+  // A Home already moved before it learned to save relative paths.
+  f.home.agentHome = { computerId: otherRunnerId, path: "/workspace" };
+  f.reconnectRunner();
+  expect(await f.part.reconcile(f.home.runnerId)).toBe(true);
+  expect(f.syncedApps.at(-1)).toEqual([local]);
 });
 
 it("reinstalls a relative source in place when this is still the main computer", async (test) => {
