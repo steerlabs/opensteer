@@ -37,7 +37,7 @@ export const mainComputerCopy = {
   "switch.now": "Switching now",
   "switch.stopping": "Stopping…",
   "switch.full": "Couldn’t switch. {computer} is out of space.",
-  "switch.failed": "Couldn’t switch. Try again.",
+  "switch.failed": "Couldn’t switch. Everything is still on {computer}.",
   "switch.resting": "Switching to {target}.",
   "switch.goesOn": "Your agents go on in a moment.",
   "switch.done": "Your agents run on {computer} now.",
@@ -299,7 +299,7 @@ export function mainComputerStayedLine(
   if (!status?.stayed) return null;
   return status.stayed.reason === "disk-full"
     ? mainComputerWords("switch.full", { computer })
-    : mainComputerWords("switch.failed");
+    : mainComputerWords("switch.failed", { computer });
 }
 
 type MainComputerTarget =

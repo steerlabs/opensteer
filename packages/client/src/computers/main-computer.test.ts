@@ -173,7 +173,7 @@ describe("the computer Opensteer can switch to", () => {
           { ...status("ok"), stayed: { reason, at: "2026-12-26T01:00:00.000Z" } },
           "MacBook Pro",
         ),
-      ).toBe("Couldn’t switch. Try again.");
+      ).toBe("Couldn’t switch. Everything is still on MacBook Pro.");
   });
 });
 
