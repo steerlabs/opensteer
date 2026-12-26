@@ -284,6 +284,26 @@ describe("a tree copied while it is in use", () => {
     expect((await sender()).sentBytes).toBe(small);
   });
 
+  it("counts as there only what the target said it holds, also after a restart", async () => {
+    await writeFile(join(home, "one"), Buffer.alloc(3_000));
+    await writeFile(join(home, "two"), Buffer.alloc(3_000));
+    let from = await sender(1_000);
+    const to = await receiver();
+    const first = await from.next(to.position, { seal: null });
+    if (first.kind !== "part") throw new Error("Nothing to send");
+    // Made and handed out, the next one made ahead: the target has said nothing yet.
+    expect(from.heldBytes).toBe(0);
+    await from.close();
+    expect(from.sentBytes).toBeGreaterThan(0);
+    from = await sender(1_000);
+    expect(from.heldBytes).toBe(0);
+    await pass(from, to);
+    expect(from.heldBytes).toBe(from.sentBytes);
+    expect(from.heldBytes).toBeGreaterThan(6_000);
+    await from.close();
+    expect((await sender(1_000)).heldBytes).toBe(from.heldBytes);
+  });
+
   it("cuts a large tree into parts and goes on where it stopped after either side restarts", async () => {
     for (let i = 0; i < 40; i += 1)
       await writeFile(join(home, `f${i}`), randomBytes(8 * 1024).toString("base64"));

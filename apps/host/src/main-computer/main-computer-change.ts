@@ -32,6 +32,7 @@ import {
 } from "./main-computer-account-client.js";
 import type { MainComputerState } from "./main-computer-state.js";
 import { SealStillInFlight, type MainComputerSeal } from "./seal.js";
+import { TimeLeft } from "./time-left.js";
 import {
   newTransferArchiveSecrets,
   writeFailureLasts,
@@ -70,7 +71,15 @@ export interface MainComputerChangePorts {
   /** The files that travel before the Home seals (`move-copies.ts`); absent, all go in the archive. */
   readonly copies?: Pick<
     MoveCopies,
-    "agentHome" | "asked" | "begin" | "caughtUp" | "completed" | "fraction" | "reach" | "tooOld"
+    | "agentHome"
+    | "asked"
+    | "begin"
+    | "caughtUp"
+    | "completed"
+    | "confirmed"
+    | "fraction"
+    | "reach"
+    | "tooOld"
   >;
   readonly deploymentId: DeploymentId;
   readonly hostInstanceId: HostInstanceId;
@@ -114,6 +123,8 @@ interface StoredChange {
   readonly sizeBytes?: number;
   readonly manifest?: ArchiveManifestSummary;
   readonly fraction: number;
+  /** About how many minutes the files still take, while that is measured (`TimeLeft`). */
+  readonly minutesLeft?: number | undefined;
   readonly startedAt: string;
   /** Since when the agents stand still for this move: the files may have travelled for hours before. */
   readonly pausedSince?: string;
@@ -955,6 +966,8 @@ export class MainComputerChange {
       change.fraction === 0 &&
       this.#now() - since > firstPartsAskedMs;
     let reported = change.fraction;
+    let said = change.minutesLeft;
+    const timeLeft = new TimeLeft();
     for (;;) {
       signal.throwIfAborted();
       if (copies.tooOld(change.transferId!)) return "too-old";
@@ -965,6 +978,14 @@ export class MainComputerChange {
       if (Math.abs(fraction - reported) >= 0.01) {
         reported = fraction;
         await this.#transition(change, { fraction });
+      }
+      // Only of a move somebody waits for.
+      const minutesLeft = change.ahead
+        ? undefined
+        : timeLeft.minutes(this.#now(), copies.confirmed);
+      if (minutesLeft !== said) {
+        said = minutesLeft;
+        await this.#transition(change, { minutesLeft });
       }
       await this.#pause(progressEveryMs);
     }
@@ -1036,7 +1057,10 @@ export class MainComputerChange {
         await this.#ports.seal.unseal(change.transferId);
       await this.#ports.state.writeChange(
         null,
-        current.failure && { reason: current.failure, at: new Date(this.#now()).toISOString() },
+        // Of files that only went ahead nobody waits for an answer.
+        current.failure && !current.ahead
+          ? { reason: current.failure, at: new Date(this.#now()).toISOString() }
+          : undefined,
       );
       for (const id of new Set([transferId, change.transferId]))
         if (id) await this.#ports.archive.remove(id).catch(() => undefined);

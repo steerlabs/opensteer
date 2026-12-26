@@ -204,6 +204,21 @@ export class MoveCopies {
     return total > 0 ? Math.min(sent / total, 1) : 1;
   }
 
+  /**
+   * The bytes of the files the targets confirmed to hold, of how many; null until every copy has
+   * counted its own, or where a source can't say.
+   */
+  get confirmed(): { readonly held: number; readonly total: number } | null {
+    let [held, total] = [0, 0];
+    for (const name of transferCopyNames) {
+      const progress = this.#open.get(name)?.progress;
+      if (progress?.heldBytes === undefined || progress.totalBytes === null) return null;
+      held += progress.heldBytes;
+      total += progress.totalBytes;
+    }
+    return { held, total };
+  }
+
   /** What follows `position` in a copy, or "making" while that takes longer than an answer may. */
   async next(
     offer: MoveCopyOffer,
