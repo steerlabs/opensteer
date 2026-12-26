@@ -19,8 +19,22 @@ interface Transfer {
 const interrupted = "The download was interrupted.";
 const resuming = "Resuming download… Keeping this page open helps it finish faster.";
 const limit = 512 * 1024 * 1024;
+const cacheFolder = "hosted-downloads";
+const sharing = new Set<string>();
 
-function remove(dir: Directory) {
+/** Drop leftovers from a killed process. A live system sheet releases its own copy on return. */
+export function clearHostedDownloadCache() {
+  try {
+    const root = new Directory(Paths.cache, cacheFolder);
+    if (!root.exists) return;
+    if (sharing.size === 0) return remove(root);
+    for (const child of root.list()) if (!sharing.has(child.name)) remove(child);
+  } catch {
+    // Cache storage can be unavailable at launch. Retry at the next sign-out.
+  }
+}
+
+function remove(dir: Directory | File) {
   try {
     dir.delete();
   } catch {
@@ -30,11 +44,13 @@ function remove(dir: Directory) {
 
 function filename(name: string) {
   const base = name.split(/[\\/]/u).pop() ?? "";
-  const clean = base
-    .replace(/[\p{Cc}\p{Cf}%?#:]/gu, "_")
-    .trim()
-    .replace(/^\.+/u, "");
-  return Array.from(clean).slice(-60).join("") || "download";
+  const clean = base.replace(/[\p{Cc}\p{Cf}%?#:]/gu, "_").trim();
+  return (
+    Array.from(clean)
+      .slice(-60)
+      .join("")
+      .replace(/^[.\s]+/u, "") || "download"
+  );
 }
 
 /** One visible page. Keep only a file reference and byte counts between writes. */
@@ -72,6 +88,7 @@ export class HostedDownloads {
     if (!file?.ready || file.sharing) return;
     // A share sheet may background or unmount this page while it reads the file.
     file.sharing = true;
+    sharing.add(file.dir.name);
     this.changed();
     try {
       await shareAsync(file.file.uri);
@@ -82,6 +99,8 @@ export class HostedDownloads {
         this.changed();
         return;
       }
+    } finally {
+      sharing.delete(file.dir.name);
     }
     if (this.files.get(id) === file) this.files.delete(id);
     remove(file.dir);
@@ -128,8 +147,8 @@ export class HostedDownloads {
       if (this.files.size >= 3) return this.fail(id, "Finish another download first.");
       let dir: Directory | undefined;
       try {
-        dir = new Directory(Paths.cache, randomUUID());
-        dir.create();
+        dir = new Directory(Paths.cache, cacheFolder, randomUUID());
+        dir.create({ intermediates: true });
         const file = new File(dir, filename(name));
         file.create();
         entry = { dir, file, name, size, bytes: 0, next: 0, ready: false };

@@ -29,7 +29,10 @@ vi.mock("expo-sharing", () => ({ shareAsync: native.share }));
 vi.mock("expo-file-system", () => ({
   Paths: { cache: "file:///cache" },
   Directory: class {
-    uri = "file:///cache/unique";
+    uri: string;
+    constructor(...parts: string[]) {
+      this.uri = parts.join("/");
+    }
     create() {}
     delete = native.remove;
   },
@@ -193,7 +196,7 @@ it("uses the top-level native carrier once, checks the sender and hides a backgr
         .find((b) => b.textContent === "Share")!
         .click();
     });
-    expect(native.share).toHaveBeenCalledWith("file:///cache/unique/guide.pdf");
+    expect(native.share).toHaveBeenCalledWith("file:///cache/hosted-downloads/unique/guide.pdf");
     expect(native.remove).toHaveBeenCalledOnce();
     message(current, {
       t: "download",

@@ -1,10 +1,11 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { HostedBrowserEventSchema } from "@opensteer/protocol/hosted-browser";
-import { HostedDownloads } from "./hosted-downloads.js";
+import { HostedDownloads, clearHostedDownloadCache } from "./hosted-downloads.js";
 
 const disk = vi.hoisted(() => ({
   share: vi.fn(async (_uri: string) => {}),
   remove: vi.fn(),
+  directories: new Set<string>(),
   full: false,
   written: 0,
   largest: 0,
@@ -13,15 +14,38 @@ vi.mock("expo-sharing", () => ({ shareAsync: disk.share }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => "random" }));
 vi.mock("expo-file-system", () => ({
   Paths: { cache: "cache" },
-  Directory: class {
-    create() {}
-    delete = disk.remove;
+  Directory: class Directory {
+    uri: string;
+    constructor(...parts: string[]) {
+      this.uri = parts.join("/");
+    }
+    get name() {
+      return this.uri.split("/").at(-1)!;
+    }
+    get exists() {
+      return disk.directories.has(this.uri);
+    }
+    create(options?: { intermediates?: boolean }) {
+      if (options?.intermediates)
+        disk.directories.add(this.uri.slice(0, this.uri.lastIndexOf("/")));
+      disk.directories.add(this.uri);
+    }
+    delete() {
+      disk.remove(this.uri);
+      for (const path of disk.directories)
+        if (path === this.uri || path.startsWith(this.uri + "/")) disk.directories.delete(path);
+    }
+    list() {
+      return Array.from(disk.directories)
+        .filter((path) => path.startsWith(this.uri + "/"))
+        .map((path) => new Directory(path));
+    }
   },
   File: class {
     uri: string;
     size = 0;
-    constructor(_dir: unknown, name: string) {
-      this.uri = "cache/random/" + name;
+    constructor(dir: { uri: string }, name: string) {
+      this.uri = dir.uri + "/" + name;
     }
     create() {}
     writeSync(data: string, { encoding, append }: { encoding: "base64"; append: boolean }) {
@@ -37,6 +61,7 @@ vi.mock("expo-file-system", () => ({
 afterEach(() => {
   vi.useRealTimers();
   vi.clearAllMocks();
+  disk.directories.clear();
   disk.full = false;
   disk.written = disk.largest = 0;
 });
@@ -87,12 +112,15 @@ it("keeps a share sheet’s file until it returns even if the page closes", asyn
   expect(downloads.write(start)).toBe(true);
   expect(downloads.write(end)).toBe(true);
   const sharing = downloads.share(start.id);
-  expect(disk.share).toHaveBeenCalledWith("cache/random/file.pdf");
+  expect(disk.share).toHaveBeenCalledWith("cache/hosted-downloads/random/file.pdf");
   downloads.clear();
-  expect(disk.remove).not.toHaveBeenCalled();
+  disk.directories.add("cache/hosted-downloads/abandoned");
+  clearHostedDownloadCache();
+  expect(disk.directories.has("cache/hosted-downloads/abandoned")).toBe(false);
+  expect(disk.directories.has("cache/hosted-downloads/random")).toBe(true);
   pending.resolve();
   await sharing;
-  expect(disk.remove).toHaveBeenCalledOnce();
+  expect(disk.directories.has("cache/hosted-downloads/random")).toBe(false);
 });
 
 it.each([
@@ -159,4 +187,29 @@ it("reports a missing cloud file only on explicit notice from the guest", () => 
   expect(downloads.error).toContain("Resuming download");
   downloads.failed(start.id, true);
   expect(downloads.error).toContain("no longer available");
+});
+
+it("sweeps only the download folder on cold start and sign-out", () => {
+  disk.directories.add("cache/other");
+  disk.directories.add("cache/hosted-downloads");
+  disk.directories.add("cache/hosted-downloads/orphan");
+  clearHostedDownloadCache();
+  expect([...disk.directories]).toEqual(["cache/other"]);
+  const downloads = new HostedDownloads(() => {});
+  downloads.write(start);
+  downloads.write(end);
+  expect(disk.directories.has("cache/hosted-downloads/random")).toBe(true);
+  clearHostedDownloadCache();
+  expect([...disk.directories]).toEqual(["cache/other"]);
+  downloads.clear();
+});
+
+it("trims spaces and dots exposed by taking the last 60 code points", () => {
+  const downloads = new HostedDownloads(() => {});
+  const suffix = " . .  " + "a".repeat(50) + ".pdf";
+  expect(
+    downloads.write({ ...start, name: "prefix" + suffix, data: "", size: 0, last: true }),
+  ).toBe(true);
+  expect(downloads.ready?.name).toBe("a".repeat(50) + ".pdf");
+  downloads.clear();
 });
