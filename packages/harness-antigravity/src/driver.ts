@@ -24,7 +24,6 @@ import {
   secretInputAuthentication,
   spawnSupervised,
   waitForStderrTail,
-  workerEligibility,
   type HarnessAdapter,
   type HarnessAuthenticationContext,
   type HarnessAuthenticationResult,
@@ -1277,7 +1276,6 @@ export class AntigravityHarnessDriver implements HarnessDriver {
         ],
         models,
         setupMethods: setupMethods(context.sourceId),
-        workerEligibility: workerEligibility(source.authKind),
         status: "ready",
       };
     } catch (error) {

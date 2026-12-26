@@ -384,10 +384,6 @@ export class ExecutionContainment {
     this.#oomShell = platform === "linux" && existsSync(oomShell) ? oomShell : undefined;
   }
 
-  groupDirectory(executionId: string) {
-    return this.#cgroups?.directoryPath(this.#bootId, executionId);
-  }
-
   scope(executionId: string): string {
     return `${this.#installation}.${this.#bootId}.${executionId}`;
   }

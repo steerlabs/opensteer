@@ -4,7 +4,6 @@ import {
   contextMeasurement,
   slashInput,
   SubagentNodes,
-  workerEligibility,
   toolOutputWithImages,
   type HarnessLog,
   type ProviderProtocolLogger,
@@ -489,17 +488,6 @@ export class PiHarnessDriver implements HarnessDriver {
       ? await readPiCredential(context.providerState, row.authKey)
       : undefined;
     const { authKind } = piConnectionAuthKind(row, credential);
-    // A source can offer both kinds. A label inferred from the available
-    // methods alone is not evidence of which one an ambient sign-in uses.
-    const credentialKind =
-      credential?.type === "oauth" || auth.authType === "oauth"
-        ? "subscription"
-        : credential?.type === "api_key" ||
-            (auth.authType === "api_key" && row.credentials.includes("api-key"))
-          ? "api-key"
-          : row.credentials.includes("device-code")
-            ? undefined
-            : authKind;
     const grouped = attachLabSubProviders(models);
     return {
       connections: [
@@ -517,7 +505,6 @@ export class PiHarnessDriver implements HarnessDriver {
       commands,
       ...(grouped.subProviders.length > 0 ? { subProviders: grouped.subProviders } : {}),
       ...(isolated ? { setupMethods: piSetupMethods(row) } : {}),
-      workerEligibility: workerEligibility(credentialKind),
       status: "ready",
     };
   }
@@ -3837,7 +3824,6 @@ async function inspectPiCompatibleEndpoint(
     detail: `${host} is reachable and ready`,
     models,
     setupMethods: piSetupMethods(row),
-    workerEligibility: workerEligibility(apiKey === undefined ? "none" : "api-key"),
     status: "ready",
   };
 }

@@ -3130,60 +3130,6 @@ describe("ReconnectingHostConnection engine rechecks", () => {
     }
   });
 
-  it("readvertises earlier-boot containment once after proof and active trigger work settle", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    const host = await fakeAgentsHost();
-    const runner = engineRecheckRunner(
-      host.url,
-      () => false,
-      undefined,
-      undefined,
-      undefined,
-      true,
-    );
-    const report = terminalEvent({
-      environmentId: runner.environmentId,
-      runId: createId("run"),
-      threadId: createId("thread"),
-    });
-    if (report.type !== "runner.event") throw new Error("Expected a terminal run event");
-    const pending = vi
-      .spyOn(runner.runtime, "pendingEarlierStops", "get")
-      .mockReturnValue([{ report }]);
-    const abort = new AbortController();
-    const running = runner.connection.run(abort.signal);
-    try {
-      await host.until(() => host.attaches.length === 1, "the first attach");
-      expect(host.capabilities[0]).not.toContain("earlier-boots-contained-v1");
-      await vi.advanceTimersByTimeAsync(4000);
-      await host.until(() => host.heartbeats(1) >= 4, "heartbeats while awaiting proof");
-      expect(host.hellos).toHaveLength(1);
-
-      const trigger = vi
-        .spyOn(runner.runtime, "activeTriggerOccurrenceIds")
-        .mockReturnValue([createId("triggerOccurrence")]);
-      pending.mockReturnValue([]);
-      await vi.advanceTimersByTimeAsync(4000);
-      await host.until(() => host.heartbeats(1) >= 8, "heartbeats while a trigger is active");
-      expect(host.hellos).toHaveLength(1);
-
-      trigger.mockReturnValue([]);
-      await vi.advanceTimersByTimeAsync(2000);
-      await host.until(() => host.attaches.length === 2, "the automatic containment reconnect");
-      expect(host.capabilities[1]).toContain("earlier-boots-contained-v1");
-      await vi.advanceTimersByTimeAsync(6000);
-      await host.until(() => host.heartbeats(2) >= 6, "heartbeats on the second connection");
-      expect(host.hellos).toHaveLength(2);
-      expect(runner.errors).toEqual([]);
-    } finally {
-      abort.abort(new Error("test complete"));
-      await running;
-      await runner.runtime.close();
-      await host.close();
-      vi.useRealTimers();
-    }
-  });
-
   it("keeps the connection during trigger work and reconnects on an explicit recheck once idle", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const host = await fakeAgentsHost();

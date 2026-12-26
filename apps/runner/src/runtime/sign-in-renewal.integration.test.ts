@@ -4,13 +4,8 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createId } from "@opensteer/core";
-import {
-  HarnessRegistry,
-  answerWithJson,
-  resetSignInRenewalsForTest,
-  startSignInServiceStandIn,
-  type HarnessProviderState,
-} from "@opensteer/harness";
+import { HarnessRegistry, type HarnessProviderState } from "@opensteer/harness";
+import { startSignInServiceStandIn } from "@opensteer/harness/test-support/sign-in-service";
 import {
   ClaudeHarnessDriver,
   claudeAgentSdk,
@@ -20,7 +15,7 @@ import {
   createHostTransport,
   providerContinuationIdentityProjector,
 } from "@opensteer/runner-client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ExecutionContainment } from "./execution-containment.js";
 import { RunnerRuntime } from "./runtime.js";
 
@@ -47,7 +42,6 @@ const agentSkills = {
 } as const;
 
 const cleanups: (() => Promise<unknown>)[] = [];
-beforeEach(() => resetSignInRenewalsForTest());
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
@@ -70,10 +64,14 @@ async function account() {
   const service = await startSignInServiceStandIn({
     hosts: ["platform.claude.com", "api.anthropic.com"],
     answer(request, body, response) {
-      const later = (ms: number, answer: unknown) =>
-        setTimeout(() => answerWithJson(response, 200, answer), ms).unref();
+      const answerWith = (status: number, value: unknown) => {
+        response.writeHead(status, { "content-type": "application/json" });
+        response.end(JSON.stringify(value));
+      };
+      const later = (ms: number, value: unknown) =>
+        setTimeout(() => answerWith(200, value), ms).unref();
       if (request.url?.startsWith("/api/oauth/profile")) return later(profileDelayMs, {});
-      if (!body.includes("stand-in-renewing")) return answerWithJson(response, 404, {});
+      if (!body.includes("stand-in-renewing")) return answerWith(404, {});
       asked.resolve();
       later(serviceDelayMs, {
         token_type: "Bearer",
@@ -122,7 +120,7 @@ async function account() {
   };
 }
 
-// Workers serve Linux computers, and on macOS Claude keeps a sign-in in the keychain.
+// On macOS Claude keeps a sign-in in the keychain.
 describe.skipIf(process.platform !== "linux")("a slow renewal by the real Claude Code", () => {
   const driver = () =>
     new ClaudeHarnessDriver({
@@ -132,58 +130,28 @@ describe.skipIf(process.platform !== "linux")("a slow renewal by the real Claude
       sdk: claudeAgentSdk,
     });
 
-  /** One account renewed for a Run about to be placed, another by an ordinary inspection. */
+  /** An account whose sign-in an ordinary inspection renews, still being renewed. */
   async function renewing() {
-    const [placed, inspected] = await Promise.all([account(), account()]);
-    const log = vi.fn();
-    const adapter = await driver().create({
+    const inspected = await account();
+    await driver().inspect({
       config: {},
-      instanceId: createId("harnessInstance"),
-      log,
+      environment: inspected.environment,
+      providerState: inspected.providerState,
+      signal: new AbortController().signal,
       sourceId: "anthropic",
+      workingDirectory: inspected.home,
     });
-    cleanups.push(() => adapter.close());
-    const [launch] = await Promise.all([
-      // It does not wait for a renewal this slow, which goes on by itself.
-      adapter.workerLaunch!({
-        engineVerdicts: { placeable: async () => true, distrust: () => undefined },
-        environment: placed.environment,
-        personalContext: true,
-        providerState: placed.providerState,
-        threadStateDirectory: placed.home,
-      }),
-      driver().inspect({
-        config: {},
-        environment: inspected.environment,
-        providerState: inspected.providerState,
-        signal: new AbortController().signal,
-        sourceId: "anthropic",
-        workingDirectory: inspected.home,
-      }),
-    ]);
-    expect(launch).toBeUndefined();
-    await Promise.all([placed.asked, inspected.asked]);
-    expect(await Promise.all([placed.token(), inspected.token()])).toEqual([
-      "stand-in-old",
-      "stand-in-old",
-    ]);
-    return { inspected, log, placed };
+    await inspected.asked;
+    expect(await inspected.token()).toBe("stand-in-old");
+    return inspected;
   }
 
-  it("is saved, whether it was made for a Run or by an inspection", async () => {
-    const { inspected, log, placed } = await renewing();
-    await vi.waitFor(
-      async () => {
-        expect(await placed.token()).toBe("stand-in-renewed");
-        expect(await inspected.token()).toBe("stand-in-renewed");
-        expect(log).toHaveBeenCalledWith(
-          "info",
-          "claude.sign-in-renewal",
-          expect.objectContaining({ started: true, expiryMoved: true }),
-        );
-      },
-      { timeout: 60_000, interval: 250 },
-    );
+  it("is saved although the inspection has long answered", async () => {
+    const inspected = await renewing();
+    await vi.waitFor(async () => expect(await inspected.token()).toBe("stand-in-renewed"), {
+      timeout: 60_000,
+      interval: 250,
+    });
   }, 90_000);
 
   it("is saved before a Runner that is told to stop ends", async () => {
@@ -220,12 +188,9 @@ describe.skipIf(process.platform !== "linux")("a slow renewal by the real Claude
         generateKeyPairSync("ed25519").privateKey,
       ),
     });
-    const { inspected, placed } = await renewing();
+    const inspected = await renewing();
     await runtime.close(true);
     // Its process could end now, and every engine with it.
-    expect(await Promise.all([placed.token(), inspected.token()])).toEqual([
-      "stand-in-renewed",
-      "stand-in-renewed",
-    ]);
+    expect(await inspected.token()).toBe("stand-in-renewed");
   }, 90_000);
 });
