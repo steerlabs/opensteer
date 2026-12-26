@@ -1,4 +1,6 @@
+import { execFileSync, spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createWriteStream } from "node:fs";
 import { tmpdir } from "node:os";
@@ -179,10 +181,16 @@ function environment(overrides: Record<string, string> = {}): Record<string, str
   return mergeEnvironment(inherited, overrides, process.platform);
 }
 
-function alive(pid: number): boolean {
+/** A process this test started, and a moment at which it was running. */
+interface Seen {
+  readonly pid: number;
+  readonly at: number;
+}
+const seen = (pid: number): Seen => ({ pid, at: Date.now() });
+
+function alive({ pid, at }: Seen): boolean {
   try {
     process.kill(pid, 0);
-    return true;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     // Every process this test starts runs with the test's own token, so the test can always
@@ -191,6 +199,20 @@ function alive(pid: number): boolean {
     if (code === "ESRCH" || code === "EPERM") return false;
     throw error;
   }
+  if (!windows) return true;
+  // Windows soon gives the pid to a new process of this account too: one that started after
+  // ours was seen. It prints nothing once that one has gone as well.
+  const started = execFileSync(
+    "powershell.exe",
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      `$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue; if ($p) { [DateTimeOffset]::new($p.StartTime).ToUnixTimeMilliseconds() }`,
+    ],
+    { encoding: "utf8" },
+  ).trim();
+  return started !== "" && Number(started) <= at;
 }
 
 async function startPostgres(root: string) {
@@ -364,6 +386,25 @@ async function signIn(stack: Stack): Promise<Record<string, string>> {
 
 const listening = (line: string) => line.includes("Opensteer Host listening");
 
+describe.runIf(windows)("a process the stack test started", () => {
+  it("is not taken for a later one that Windows gave its pid to", async () => {
+    const before = Date.now();
+    const later = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+      stdio: "ignore",
+    });
+    try {
+      await once(later, "spawn");
+      expect(alive(seen(later.pid!))).toBe(true);
+      expect(alive({ pid: later.pid!, at: before - 1 })).toBe(false);
+    } finally {
+      const exit = once(later, "exit");
+      later.kill();
+      await exit;
+    }
+    expect(alive(seen(later.pid!))).toBe(false);
+  });
+});
+
 describe("the personal stack from source", () => {
   it("serves engines, a task, an app and an automation, and keeps them across a restart", async () => {
     if (!postgresBin)
@@ -377,10 +418,10 @@ describe("the personal stack from source", () => {
     const runnerTemporary = join(root, "tmp");
     for (const directory of [appFolder, home, runnerTemporary])
       await mkdir(directory, { recursive: true });
-    const pids = new Map<string, number>();
+    const pids = new Map<string, Seen>();
     const { postgres, postmaster, url } = await startPostgres(root);
-    pids.set("postgres", postmaster);
-    pids.set("postgres supervisor", postgres.process.child.pid!);
+    pids.set("postgres", seen(postmaster));
+    pids.set("postgres supervisor", seen(postgres.process.child.pid!));
 
     const codexCapture = join(root, "codex-capture.jsonl");
     const bin = await installCli(
@@ -420,8 +461,8 @@ describe("the personal stack from source", () => {
     const origin = `http://127.0.0.1:${stack.port}`;
 
     let host = startHost(stack, join(root, "host.log"));
-    pids.set("host", hostPid(await host.waitFor("listened", listening, 120_000)));
-    pids.set("host supervisor", host.process.child.pid!);
+    pids.set("host", seen(hostPid(await host.waitFor("listened", listening, 120_000))));
+    pids.set("host supervisor", seen(host.process.child.pid!));
     const bootstrap = await localBootstrap(stack);
     expect(
       bootstrap.runnerEnrollmentToken,
@@ -436,7 +477,7 @@ describe("the personal stack from source", () => {
       rpc("commands.dispatch", command);
 
     let runner = startRunner(stack, join(root, "runner.log"), bootstrap.runnerEnrollmentToken);
-    pids.set("runner supervisor", runner.process.child.pid!);
+    pids.set("runner supervisor", seen(runner.process.child.pid!));
     const runnerId = runnerOf(await runner.waitFor("connected", connected, 120_000));
 
     // The person's own Codex is found on PATH as a package manager's shim, launched
@@ -470,9 +511,10 @@ describe("the personal stack from source", () => {
       { interval: 250, timeout: 60_000 },
     );
     expect(engines.driver.installation).toMatchObject({ scope: "ambient", update: "manual" });
-    expect(await enginePids(codexCapture), `${codex!.path} never served the Runner`).not.toEqual(
-      [],
-    );
+    expect(
+      await startedEngines(codexCapture),
+      `${codex!.path} never served the Runner`,
+    ).not.toEqual([]);
 
     // One task, full access so its agent may serve an app from Agent home.
     const start = windows
@@ -556,8 +598,8 @@ describe("the personal stack from source", () => {
       readonly pid: number;
     };
     expect(served).toMatchObject({ cwd: appFolder, greeting: "hello from cmd" });
-    pids.set("app server", served.pid);
-    pids.set("app server child", served.child);
+    pids.set("app server", seen(served.pid));
+    pids.set("app server child", seen(served.child));
 
     // A script automation runs on the Runner and returns its stdout to the Host.
     const trigger = await dispatch({
@@ -589,12 +631,11 @@ describe("the personal stack from source", () => {
       },
       { interval: 250, timeout: 60_000 },
     );
-    const result = JSON.parse(occurrence.stdout.trim()) as {
+    const { doubled, ...automation } = JSON.parse(occurrence.stdout.trim()) as Seen & {
       readonly doubled: number;
-      readonly pid: number;
     };
-    expect(result.doubled).toBe(42);
-    pids.set("automation", result.pid);
+    expect(doubled).toBe(42);
+    pids.set("automation", automation);
 
     // Publishing a page in its place stops the server and everything it started.
     await turn(
@@ -619,19 +660,22 @@ describe("the personal stack from source", () => {
     expect(host.lines.find((line) => line.includes("Opensteer Host shutting down"))).toContain(
       windows ? '"signal":"SIGBREAK"' : '"signal":"SIGTERM"',
     );
-    for (const pid of await enginePids(codexCapture))
-      expect(alive(pid), `engine ${pid} outlived its Runner`).toBe(false);
+    for (const engine of await startedEngines(codexCapture))
+      expect(alive(engine), `engine ${engine.pid} outlived its Runner`).toBe(false);
 
     host = startHost(stack, join(root, "host.log"));
-    pids.set("restarted host", hostPid(await host.waitFor("listened again", listening, 120_000)));
-    pids.set("restarted host supervisor", host.process.child.pid!);
+    pids.set(
+      "restarted host",
+      seen(hostPid(await host.waitFor("listened again", listening, 120_000))),
+    );
+    pids.set("restarted host supervisor", seen(host.process.child.pid!));
     // Like `pnpm dev`, the Runner is handed whatever the Host offers; it keeps its identity.
     runner = startRunner(
       stack,
       join(root, "runner.log"),
       (await localBootstrap(stack)).runnerEnrollmentToken,
     );
-    pids.set("restarted runner supervisor", runner.process.child.pid!);
+    pids.set("restarted runner supervisor", seen(runner.process.child.pid!));
     expect(runnerOf(await runner.waitFor("reconnected", connected, 120_000))).toBe(runnerId);
 
     // The person's session, the task's conversation and the automation's result persisted.
@@ -651,7 +695,7 @@ describe("the personal stack from source", () => {
     });
     expect(JSON.parse(persistedOccurrence!.stdout.trim())).toEqual({
       doubled: 42,
-      pid: pids.get("automation"),
+      ...automation,
     });
     // And the task goes on, through the engine the restarted Runner launches again.
     await turn("[[reply Still here.]]", "Still here.");
@@ -659,8 +703,10 @@ describe("the personal stack from source", () => {
     await stopGracefully(runner);
     await stopGracefully(host);
     await stopGracefully(postgres);
-    for (const pid of await enginePids(codexCapture)) pids.set(`engine ${pid}`, pid);
-    for (const [name, pid] of pids) expect(alive(pid), `${name} (pid ${pid}) survived`).toBe(false);
+    for (const engine of await startedEngines(codexCapture))
+      pids.set(`engine ${engine.pid}`, engine);
+    for (const [name, one] of pids)
+      expect(alive(one), `${name} (pid ${one.pid}) survived`).toBe(false);
   }, 600_000);
 });
 
@@ -696,12 +742,14 @@ function toolCall(name: string, input: unknown): string {
 }
 
 /** Every fake engine process the shim started, as the fake recorded itself. */
-async function enginePids(capture: string): Promise<number[]> {
-  const record = z.object({ fakeCodexProcess: z.object({ pid: z.number() }).optional() });
+async function startedEngines(capture: string): Promise<Seen[]> {
+  const record = z.object({
+    fakeCodexProcess: z.object({ pid: z.number(), at: z.number() }).optional(),
+  });
   return (await readFile(capture, "utf8"))
     .split("\n")
     .filter(Boolean)
-    .flatMap((line) => record.parse(JSON.parse(line)).fakeCodexProcess?.pid ?? []);
+    .flatMap((line) => record.parse(JSON.parse(line)).fakeCodexProcess ?? []);
 }
 
 /** Serves its own identity and a long-lived child, so the test can prove both stop. */
@@ -715,7 +763,7 @@ require("node:http").createServer((request, response) => {
 
 const automationSource = `import { readFileSync } from "node:fs";
 const event = JSON.parse(readFileSync(process.env.OPENSTEER_EVENT, "utf8"));
-console.log(JSON.stringify({ doubled: event.payload.n * 2, pid: process.pid }));`;
+console.log(JSON.stringify({ at: Date.now(), doubled: event.payload.n * 2, pid: process.pid }));`;
 
 /**
  * A person's global CLI as npm installs it: the shim npm generates on Windows,

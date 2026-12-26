@@ -333,6 +333,7 @@ function handleClientMethod(message) {
       capture({
         fakeCodexProcess: {
           argv: process.argv.slice(2),
+          at: Date.now(),
           pid: process.pid,
           sessionsPresent:
             !!process.env.CODEX_HOME && existsSync(join(process.env.CODEX_HOME, "sessions")),
