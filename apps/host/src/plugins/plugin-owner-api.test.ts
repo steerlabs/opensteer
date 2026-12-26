@@ -364,6 +364,7 @@ function setup(
     grantAccess: vi.fn(),
     revokeAccess: vi.fn(),
     deploy: vi.fn(),
+    stopShipping: vi.fn(async () => undefined),
     cancel: vi.fn(),
     remove: vi.fn(),
     logs: vi.fn(),

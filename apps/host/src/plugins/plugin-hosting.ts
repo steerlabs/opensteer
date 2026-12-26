@@ -88,6 +88,8 @@ type HostedInspectCommand = Command<"plugins.hosted.inspect">;
 type HostedDeployCommand = Extract<Command, { readonly type: "plugins.hosted.deploy" }>;
 type HostedCancelCommand = Extract<Command, { readonly type: "plugins.hosted.cancel" }>;
 type HostedRemoveCommand = Extract<Command, { readonly type: "plugins.hosted.remove" }>;
+type EndsPublishCommand =
+  HostedCancelCommand | HostedRemoveCommand | Extract<Command, { readonly type: "plugins.remove" }>;
 type HostedPlugin = PluginRecord & { readonly version: PluginVersion };
 /** A version's pinned hosted source, with the exact archive that ships it. */
 interface PinnedHostedSource {
@@ -355,58 +357,63 @@ export class PluginHosting {
     if (recorded.replayed) return this.#hostedAnswer(ownerId, appId, recorded.attempt);
 
     const version = pinned.source.version;
-    let registered: HostedAppSummary;
-    try {
-      registered = await hostedApps.register(app.id, app.name, pinned.source.kind);
-    } catch (error) {
-      if (isRaisedBeforeEffect(error)) {
-        // Refused before anything was kept: the attempt ends here, never sent.
+    // The attempt's job from here on, so what stops it now keeps it from ever being shipped.
+    const opened = await this.#runHostedJob(app.id, async (signal) => {
+      let registered: HostedAppSummary;
+      try {
+        registered = await hostedApps.register(app.id, app.name, pinned.source.kind);
+      } catch (error) {
+        if (isRaisedBeforeEffect(error)) {
+          // Refused before anything was kept: the attempt ends here, never sent.
+          await this.#hosting.settleHostedAttempt({
+            pluginId: app.id,
+            attemptId: operationId,
+            outcome: "cancelled",
+          });
+          throw error;
+        }
+        // The cloud may have kept the registration. The attempt ends with its outcome unknown
+        // and is never sent again; a draft the cloud kept becomes this plugin's cloud copy now,
+        // or on its next publish, which registers the same record, or goes with its removal.
         await this.#hosting.settleHostedAttempt({
           pluginId: app.id,
           attemptId: operationId,
-          outcome: "cancelled",
+          outcome: "contact-lost",
         });
-        throw error;
+        await this.#adoptDraft(ownerId, app.id).catch(() => undefined);
+        throw outcomeUnknown(
+          "Opensteer lost contact with its cloud while registering the publish. Nothing was shipped; publish again.",
+        );
       }
-      // The cloud may have kept the registration. The attempt ends with its outcome unknown
-      // and is never sent again; a draft the cloud kept becomes this plugin's cloud copy now,
-      // or on its next publish, which registers the same record, or goes with its removal.
-      await this.#hosting.settleHostedAttempt({
-        pluginId: app.id,
-        attemptId: operationId,
-        outcome: "contact-lost",
-      });
-      await this.#adoptDraft(ownerId, app.id).catch(() => undefined);
-      throw outcomeUnknown(
-        "Opensteer lost contact with its cloud while registering the publish. Nothing was shipped; publish again.",
-      );
-    }
-    const operation = {
-      stage: "uploading" as const,
-      sourceVersion: version,
-      startedAt: new Date(),
-      operationId,
-      sourceSha256: pinned.source.archiveSha256,
-    };
-    // Written only while the attempt is still open: a Disconnect or cancel that ended it while
-    // `register()` was out leaves it ended, and it is never shipped.
-    const open = await this.#hosting
-      .upsertHostedDeployment(ownerId, app.id, hostedRecord(registered, { operation }))
-      .catch(async (error: unknown) => {
-        if (!(error instanceof OpensteerError && error.code === "not_found")) throw error;
-        // The app was deleted while `register()` was out: its cloud record, which may have
-        // just been made, is owed a removal, and this publish never ships.
-        await this.#hosting.queueHostedCleanup(app.id);
-        await this.#hosting.settleHostedAttempt({
-          pluginId: app.id,
-          attemptId: operationId,
-          outcome: "cancelled",
+      const operation = {
+        stage: "uploading" as const,
+        sourceVersion: version,
+        startedAt: new Date(),
+        operationId,
+        sourceSha256: pinned.source.archiveSha256,
+      };
+      // Written only while the attempt is still open: a Disconnect or cancel that ended it while
+      // `register()` was out leaves it ended, and it is never shipped.
+      const open = await this.#hosting
+        .upsertHostedDeployment(ownerId, app.id, hostedRecord(registered, { operation }))
+        .catch(async (error: unknown) => {
+          if (!(error instanceof OpensteerError && error.code === "not_found")) throw error;
+          // The app was deleted while `register()` was out: its cloud record, which may have
+          // just been made, is owed a removal, and this publish never ships.
+          await this.#hosting.queueHostedCleanup(app.id);
+          await this.#hosting.settleHostedAttempt({
+            pluginId: app.id,
+            attemptId: operationId,
+            outcome: "cancelled",
+          });
+          this.#scheduleHostedCleanupRetry();
+          throw confirmedCommandFailure(error);
         });
-        this.#scheduleHostedCleanupRetry();
-        throw confirmedCommandFailure(error);
-      });
-    this.#options.changed(ownerId, app.id);
-    if (open) {
+      this.#options.changed(ownerId, app.id);
+      return open && !signal.aborted ? { registered, operation } : null;
+    });
+    if (opened) {
+      const { registered, operation } = opened;
       const ship = (signal: AbortSignal) =>
         this.#shipHosted(ownerId, app, registered, pinned, command, operation, signal);
       if (pinned.source.kind === "server") this.#startHostedJob(app.id, ship);
@@ -471,6 +478,18 @@ export class PluginHosting {
     if (kind === "static")
       throw outcomeUnknown("Opensteer could not confirm the cloud publish finished.");
     return answered;
+  }
+
+  /**
+   * Ends this Home's part of the publish in flight, for a command that is about to end it. A static
+   * publish keeps the plugin's turn until the cloud answers, so this comes before waiting for one.
+   */
+  async stopShipping(actor: HostingActor, command: EndsPublishCommand): Promise<void> {
+    const appId = parseAppId(command.pluginId);
+    const ownStopId = await this.#readmitCommandActor(actor, accessOwner(actor), command);
+    const attempt = await openHostedAttempt(this.#database, appId);
+    if (attempt && (ownStopId === undefined || attempt.id === ownStopId))
+      this.#abortHostedJob(appId);
   }
 
   /**

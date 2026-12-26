@@ -61,7 +61,7 @@ import {
   type PluginScreenSources,
 } from "./plugin-catalogue.js";
 import type { PluginCatalog } from "./plugin-catalog.js";
-import type { PluginHosting } from "./plugin-hosting.js";
+import type { HostingActor, PluginHosting } from "./plugin-hosting.js";
 import type { PluginPageGateway, PluginPages } from "./plugin-page-gateway.js";
 import {
   pluginBindingWidening,
@@ -120,7 +120,15 @@ export interface PluginOwnerApiOptions {
   /** Who a page is shared with, and its cloud copy. */
   readonly hosting: Pick<
     PluginHosting,
-    "grantAccess" | "revokeAccess" | "deploy" | "cancel" | "remove" | "logs" | "inspect" | "exec"
+    | "grantAccess"
+    | "revokeAccess"
+    | "deploy"
+    | "stopShipping"
+    | "cancel"
+    | "remove"
+    | "logs"
+    | "inspect"
+    | "exec"
   >;
   readonly server: Pick<
     ServerPart,
@@ -416,7 +424,8 @@ export class PluginOwnerApi {
       queuedForPerson.has(command.type) &&
       (("pluginId" in command && command.pluginId) ||
         (command.type === "plugins.publish" && `new:${session.user.id}:${command.idempotencyKey}`));
-    const result = queueKey ? this.#versions.run(queueKey, run) : run();
+    const actor = { kind: "person", ownerId: session.user.id } as const;
+    const result = this.#inTurn(queueKey, actor, command, run);
     this.#recent.set(key, result);
     result.catch(() => this.#recent.delete(key));
     if (this.#recent.size > 200) this.#recent.delete(this.#recent.keys().next().value!);
@@ -437,7 +446,27 @@ export class PluginOwnerApi {
       ("pluginId" in command && command.pluginId) ||
       (command.type === "plugins.publish" &&
         `new:${authority.caller.key}:${command.idempotencyKey}`);
-    return queueKey ? this.#versions.run(queueKey, run) : run();
+    return this.#inTurn(queueKey, { kind: "agent", authority }, command, run);
+  }
+
+  #inTurn<Result>(
+    queueKey: string | false,
+    actor: HostingActor,
+    command: PluginCommand,
+    run: () => Promise<Result>,
+  ): Promise<Result> {
+    // What ends a publish would otherwise wait for that publish to finish.
+    const stopped =
+      command.type === "plugins.hosted.cancel" ||
+      command.type === "plugins.hosted.remove" ||
+      command.type === "plugins.remove"
+        ? this.#options.hosting.stopShipping(actor, command).catch(() => undefined)
+        : undefined;
+    const turn = async () => {
+      await stopped;
+      return run();
+    };
+    return queueKey ? this.#versions.run(queueKey, turn) : turn();
   }
 
   /**
