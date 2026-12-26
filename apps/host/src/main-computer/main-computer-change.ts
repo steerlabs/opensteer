@@ -378,7 +378,7 @@ export class MainComputerChange {
         return null;
       });
       if (status) return status;
-      await this.stopForNarrowing();
+      await this.stopForNarrowing("copy");
     }
   }
 
@@ -497,9 +497,11 @@ export class MainComputerChange {
    * Opensteer is now. If the Account cannot say, the change is refused retryably; the move stays
    * cancelling, and the driver keeps asking. The move is the person's to start again.
    */
-  async stopForNarrowing(): Promise<void> {
+  async stopForNarrowing(only?: "copy"): Promise<void> {
     const change = await this.#exclusive(async () => {
       const current = await this.#read();
+      // Another window may have turned the copy into a move since start looked.
+      if (only === "copy" && !current?.ahead) return null;
       if (!current || current.step === "cancelling") return current;
       const cancelling: StoredChange = { ...current, step: "cancelling" };
       await this.#ports.state.writeChange({ ...cancelling });
