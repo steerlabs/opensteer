@@ -64,6 +64,7 @@ import {
   type CloudComputerDesired,
   type CloudComputerDesiredResponse,
   type CloudComputerId,
+  type CloudComputerReleaseFeedResponse,
   accountOpensteerCapacity,
   type CloudComputerReport,
   type CloudComputerView,
@@ -196,6 +197,10 @@ export interface StoreOptions {
    * can still erase one that was paid for: the watch reports each that is due. Tests turn it on.
    */
   readonly deletesLapsed?: boolean;
+}
+
+export function releaseFeedTag(feed: CloudComputerReleaseFeedResponse) {
+  return `"${createHash("sha256").update(JSON.stringify(feed)).digest("hex")}"`;
 }
 
 export class CloudComputerStore {
@@ -2755,20 +2760,41 @@ export class CloudComputerStore {
     return this.operatorHomeReleases();
   }
 
+  #homeFeed(row: Computer, { images, installerSha256, installerUrl, version }: HomeRelease) {
+    return {
+      release: { version, images },
+      ...this.#portal(),
+      appHostSuffix: this.#appHostSuffix(row),
+      recipe: { url: installerUrl, sha256: installerSha256 },
+    };
+  }
+
+  // A cached decision may save a check, never authorize an update. Share that one read across
+  // Homes for a second. Each still proves its own credentials, without a transaction or row lock.
+  #feedCheck?: { until: number; release: Promise<HomeRelease | undefined> };
+  async releaseFeedUnchanged(
+    id: CloudComputerId,
+    authorization: string | undefined,
+    tag: string | undefined,
+  ) {
+    const row = await this.#requireBootedHome(this.#db, id, authorization, "read");
+    if (!tag) return false;
+    const now = this.#now().getTime();
+    if (!this.#feedCheck || this.#feedCheck.until <= now) {
+      this.#feedCheck = {
+        until: now + 1_000,
+        release: findHomeRelease(this.#db, this.#options.config),
+      };
+    }
+    const release = await this.#feedCheck.release;
+    return !!release && releaseFeedTag(this.#homeFeed(row, release)) === tag;
+  }
+
   /** The feed this account gives now, to a booted Home that proves its credentials. */
   async releaseFeedForHome(id: CloudComputerId, authorization: string | undefined) {
     return this.#db.transaction().execute(async (tx) => {
       const row = await this.#requireBootedHome(tx, id, authorization, "share");
-      const { images, installerSha256, installerUrl, version } = await currentHomeRelease(
-        tx,
-        this.#options.config,
-      );
-      return {
-        release: { version, images },
-        ...this.#portal(),
-        appHostSuffix: this.#appHostSuffix(row),
-        recipe: { url: installerUrl, sha256: installerSha256 },
-      };
+      return this.#homeFeed(row, await currentHomeRelease(tx, this.#options.config));
     });
   }
 

@@ -17,6 +17,7 @@ import {
   rmSync,
   symlinkSync,
   unlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -439,6 +440,40 @@ it.each([
   expect(result.status).not.toBe(0);
   expect(result.stderr).toContain("did not confirm");
   untouched();
+});
+
+it("uses the feed tag only on scheduled checks of the same installed release for up to an hour", () => {
+  const tag = `"${"b".repeat(64)}"`;
+  const same = { version: "1.2.3", images: images("a") };
+  network({ recipe: { url: recipeUrl, sha256: "a".repeat(64) } });
+  const curl = join(work, "curl");
+  const original = readFileSync(curl, "utf8");
+  writeFileSync(
+    curl,
+    original.replace(
+      "cat > /dev/null",
+      `
+    for arg; do
+      if [[ $prev == --etag-compare ]] && [[ $(cat "$arg") == '${tag}' ]]; then
+        echo 304; exit 0
+      fi
+      if [[ $prev == --etag-save ]]; then echo '${tag}' > "$arg"; fi
+      prev=$arg
+    done
+    cat > /dev/null
+  `,
+    ),
+  );
+  const first = update(same);
+  expect(first.status, first.stderr).toBe(0);
+  expect(first.stdout).toContain("Already on this release");
+  const unchanged = update(same);
+  expect(unchanged.status, unchanged.stderr).toBe(0);
+  expect(unchanged.stdout).not.toContain("Already on this release");
+  const old = new Date(Date.now() - 61 * 60_000);
+  utimesSync(join(home, "current", "feed.etag"), old, old);
+  expect(update(same).stdout).toContain("Already on this release");
+  expect(update(same, "update").stdout).toContain("Already on this release");
 });
 
 /** The Home runs B's images already (an earlier updater took them without B's recipe). */

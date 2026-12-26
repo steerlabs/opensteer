@@ -19,9 +19,13 @@ and use the next Insider.
 
 **How a release reaches Cloud Computers.** Account looks for a newer Insider on startup and every 30 seconds.
 Each managed Home checks once a minute at its own fixed offset and catches up after downtime. Older Homes
-take this change on their previous hourly schedule. Self-hosted Homes still check hourly. A managed Home
-asks Account again just before switching. If the release changed or Account cannot confirm it, the running
-Home stays up. A hold after that final check cannot cancel a switch already underway.
+take this change on their previous hourly schedule. Self-hosted Homes still check hourly.
+
+When a managed Home is already up to date it sends the last answer's ETag on scheduled checks for up to
+an hour. Account authenticates every check and can reuse its release decision for one second to answer
+“unchanged” without a body. Just before switching, a managed Home asks for a fresh, full answer. If the
+release changed or Account cannot confirm it, the running Home stays up. A hold after that final check
+cannot cancel a switch already underway.
 
 Account names an Insider only when all of this holds:
 

@@ -68,7 +68,7 @@ import { HomeHealthReportSchema } from "@opensteer/protocol/problems";
 import { requestSourceAddress } from "../server/request-source-address.js";
 import { ControlPlaneError } from "../server/errors.js";
 import type { CloudComputerClaims } from "./claim.js";
-import type { CloudComputerStore } from "./store.js";
+import { releaseFeedTag, type CloudComputerStore } from "./store.js";
 import { decodeStripeEvent, verifyStripeSignature } from "./stripe.js";
 import type { DeploymentTransferService } from "../main-computer/transfers.js";
 
@@ -261,20 +261,32 @@ export function registerCloudComputerRoutes(
     );
 
   // A booted Home asks at each update check, so it follows a feed this account moves later.
-  const feedLimit = new BootRateLimit();
+  const feedHomes = new MinuteCounters(20);
+  const feedSources = new MinuteCounters(1200);
   app.get(`${provisionerPath}/release-feed`, async (request, reply) => {
     privateResponse(reply);
     const { id } = params.parse(request.params);
-    if (!feedLimit.allow(id, request))
-      return reply
+    const { authorization, "if-none-match": tag } = request.headers;
+    const source = requestSourceAddress(request) ?? request.ip;
+    const limited = () =>
+      reply
         .code(429)
         .header("retry-after", "60")
         .send({
           error: { code: "rate_limited", message: "Too many Cloud Computer release feed requests" },
         });
-    return CloudComputerReleaseFeedResponseSchema.parse(
-      await store.releaseFeedForHome(id, request.headers.authorization),
+    // Reserve a place until the Home proves its credentials. Only failed attempts share a
+    // minute's quota behind the same NAT. A valid Home spends its own, even if it changes IP.
+    const verified = feedSources.reserve(source);
+    if (!verified) return limited();
+    const unchanged = await store.releaseFeedUnchanged(id, authorization, tag);
+    verified();
+    if (!feedHomes.allow(id)) return limited();
+    if (unchanged && tag) return reply.header("etag", tag).code(304).send();
+    const feed = CloudComputerReleaseFeedResponseSchema.parse(
+      await store.releaseFeedForHome(id, authorization),
     );
+    return reply.header("etag", releaseFeedTag(feed)).send(feed);
   });
 
   // A Cloud Computer waiting to adopt this account's Opensteer asks whether a move is ready for it.
@@ -677,6 +689,17 @@ class MinuteCounters {
 
   constructor(maxPerMinute: number) {
     this.#maxPerMinute = maxPerMinute;
+  }
+
+  reserve(key: string) {
+    if (!this.allow(key)) return undefined;
+    const until = this.#resetAt;
+    return () => {
+      const count = this.#counts.get(key);
+      if (until !== this.#resetAt || !count) return;
+      if (count === 1) this.#counts.delete(key);
+      else this.#counts.set(key, count - 1);
+    };
   }
 
   allow(key: string): boolean {

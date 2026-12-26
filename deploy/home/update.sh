@@ -84,7 +84,12 @@ update_home() (
   elif $pinned; then
     # Its account names the whole release: version, image digests and recipe. Whoever serves a
     # manifest or an installer cannot choose what a managed Home runs.
-    managed_release "$manifest" "$manifest.recipe" ||
+    local tag='' feed_status=0
+    if [[ $1 == scheduled-update ]]; then tag="$from/feed.etag"; fi
+    managed_release "$manifest" "$manifest.recipe" "$tag" || feed_status=$?
+    if ((feed_status == 3)); then return 0; fi
+    rm -f -- "$from/feed.etag"
+    ((feed_status == 0)) ||
       fail 'The Opensteer account named no release for this Home: not updating now; the next check tries again.'
   else
     feed=$(configured_feed) || fail "This Home's update feed could not be read from config.env."
@@ -113,6 +118,8 @@ update_home() (
         fi
         echo "Already on this release ($old_version)."
         settled "$old_version"
+        # Only this installed release, once fully checked, can skip the same answer for an hour.
+        if [[ -s "$manifest.etag" ]]; then mv -f -- "$manifest.etag" "$from/feed.etag" || :; fi
         return 0
       fi
       echo "Same images, another recipe: updating the recipe of $new_version."

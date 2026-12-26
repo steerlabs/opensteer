@@ -504,40 +504,49 @@ configured_feed() {
   fail "config.env has an OPENSTEER_HOME_RELEASE_MANIFEST_URL line this Home cannot read. Write it as OPENSTEER_HOME_RELEASE_MANIFEST_URL='https://…'."
 }
 
-# ask_account <route> <answer file>: GET a managed Home's own route on its Opensteer account
+# ask_account ROUTE ANSWER [PREVIOUS_TAG NEW_TAG]: GET a managed Home's own route on its Opensteer account
 # (/v1/cloud-computers/<id>/<route>) with its OIDC client credentials, as the egress check does.
-# Succeeds only on HTTP 200, with the answer in the file.
+# Succeeds only on HTTP 200. A conditional check returns 3 for an unchanged feed.
 ask_account() {
-  local route=$1 answer=$2 origin id client_id status
+  local route=$1 answer=$2 origin id client_id status conditional=false options=()
   origin=$(sed -n "s/^OPENSTEER_HOME_ACCOUNT_ORIGIN='\([^']*\)'$/\1/p" "$home_dir/config.env")
   id=$(sed -n "s/^OPENSTEER_HOME_MANAGED_ID='\([^']*\)'$/\1/p" "$home_dir/config.env")
   client_id=$(sed -n "s/^OPENSTEER_HOME_OIDC_CLIENT_ID='\([^']*\)'$/\1/p" "$home_dir/config.env")
   [[ $origin =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?$ && $id =~ ^cc_[a-f0-9-]{36}$ &&
     $client_id =~ ^occ_[a-f0-9-]{36}$ && -s "$home_dir/secrets/oidc_client_secret" ]] || return
+  if [[ -n ${3:-} ]]; then
+    options=(--etag-save "$4")
+    if [[ -s $3 && -n $(find "$3" -mmin -60) ]]; then
+      conditional=true
+      options+=(--etag-compare "$3")
+    fi
+  fi
   status=$(printf 'user = "%s:%s"\n' "$client_id" "$(cat "$home_dir/secrets/oidc_client_secret")" |
     curl -q --config - --basic --silent --proto '=https' --tlsv1.2 \
       --connect-timeout 10 --max-time 20 --max-filesize 16384 \
       --output "$answer" --write-out '%{http_code}' \
-      -- "$origin/v1/cloud-computers/$id/$route") && [[ $status == 200 ]]
+      "${options[@]}" -- "$origin/v1/cloud-computers/$id/$route") || return 1
+  if $conditional && [[ $status == 304 ]]; then return 3; fi
+  [[ $status == 200 ]]
 }
 
-# managed_release RELEASE RECIPE: the release a managed Home's Opensteer account names now, and
+# managed_release RELEASE RECIPE [PREVIOUS_TAG]: the release a managed Home's Opensteer account names now, and
 # nothing else says what such a Home runs: its version and image digests into RELEASE, its
 # installer's address and SHA-256 into RECIPE. Fails, naming no release, unless the account answers
 # with all of it.
 managed_release() {
   local answer status=0
   answer=$(mktemp "$home_dir/feed.XXXXXX") || return
-  if ask_account release-feed "$answer"; then
+  ask_account release-feed "$answer" "${3:-}" "$1.etag" || status=$?
+  if ((status == 0)); then
     follow_account_portal "$answer" || echo "The account's portal could not be written to config.env." >&2
     follow_account_app_host_suffix "$answer" || echo "The account's app host suffix could not be written to config.env." >&2
     jq -ce '.release | select(type == "object") | {version, images}' "$answer" > "$1" 2>/dev/null &&
       jq -ce '.recipe | select(type == "object" and (.url | type) == "string" and
         (.sha256 | type) == "string" and (.sha256 | test("^[0-9a-f]{64}$")))' "$answer" > "$2" 2>/dev/null ||
       status=1
-  else
+  elif ((status != 3)); then
     echo 'The Opensteer account did not answer.' >&2
-    status=1
   fi
   rm -f -- "$answer"
   return "$status"
