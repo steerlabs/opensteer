@@ -68,14 +68,14 @@ export const FollowedReleaseSchema = HomeReleaseSchema.extend({
   restore: RestoreReadSchema,
   /** Absent in a release that brings no Runner. */
   runner: ReleasedRunnerSchema.optional(),
-  /** The first Cloud Computer that went back from it without showing why. A second one holds it. */
+  /** The first Cloud Computer that failed to update to it. A second one holds it. */
   wentBack: z.string().optional(),
 });
 
 /**
- * What a Home can show of an update that failed. `release`: that version itself was at fault.
- * `local`: this computer was, by its disk, its network or an old leftover. `unconfirmed`: that
- * version did not pass its check, and the one before runs again.
+ * What a Home says of an update that failed. `release`: that version itself was at fault. `local`:
+ * this computer was, by its disk, its network or an old leftover. `unconfirmed`: that version did
+ * not pass its check, and the one before runs again. Only its word: no one Home stops a release.
  */
 export const HomeUpdateFailureSchema = z.enum(["release", "local", "unconfirmed"]);
 export type HomeUpdateFailure = z.infer<typeof HomeUpdateFailureSchema>;

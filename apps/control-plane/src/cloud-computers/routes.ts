@@ -421,13 +421,21 @@ export function registerCloudComputerRoutes(
     const report = health.safeParse(request.body);
     if (!report.success || ("home" in report.data && report.data.home !== "cloud-computer"))
       throw new ControlPlaneError("bad_request", "Invalid Cloud Computer health report");
-    const { codes, held } = await store.reportHealthForHome(
+    const { codes, failed } = await store.reportHealthForHome(
       id,
       request.headers.authorization,
       report.data,
       request.headers[managedWorkspaceHeader] === "1",
     );
-    if (held) logAccountEvent(request.log, "account.home_release.refused", held, held.message);
+    if (failed) {
+      const { held, message, version } = failed;
+      logAccountEvent(
+        request.log,
+        held ? "account.home_release.refused" : "account.cloud_computer.unhealthy",
+        { computerId: id, codes: ["update.failed"], message, version },
+        message,
+      );
+    }
     if (!("schema" in report.data)) return reply.code(204).send();
     const unhealthy = Object.values(report.data.services ?? {}).some(
       (health) => health === "unhealthy" || health === "stopped",

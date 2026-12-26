@@ -2892,7 +2892,7 @@ export class CloudComputerStore {
     // Reject bad credentials without a transaction. Recheck under the row
     // lock so rotation or deletion between the read and write wins.
     await this.#requireBootedHome(this.#db, id, authorization, "read");
-    const { setup, held } = await this.#db.transaction().execute(async (tx) => {
+    const { setup, failed } = await this.#db.transaction().execute(async (tx) => {
       const home = await this.#requireBootedHome(tx, id, authorization, "share");
       const receivedAt = this.#now();
       // Only a full Host report replaces health. Lock that row before the release row.
@@ -2907,7 +2907,7 @@ export class CloudComputerStore {
           .execute();
       }
       return {
-        held: fullReport ? undefined : await this.#holdFailedUpdate(tx, id, report, receivedAt),
+        failed: fullReport ? undefined : await this.#countFailedUpdate(tx, id, report, receivedAt),
         setup:
           fullReport &&
           supportsWorkspace &&
@@ -2923,14 +2923,14 @@ export class CloudComputerStore {
         .filter(({ code }) => problemTable[code].severity === "needs-you")
         .map(({ code }) => code),
     );
-    return { codes: [...codes], held };
+    return { codes: [...codes], failed };
   }
 
-  // One authenticated Home can stop the release it was offered, when it shows that this version
-  // was at fault. If it only went back, a second one has to as well: the fault may be the
-  // computer's own. A Home cannot name a release, change a manual hold, block a future version or
-  // make an old failure follow a new offer.
-  async #holdFailedUpdate(
+  // Two different Homes can stop the release they were offered. One alone cannot, whatever reason
+  // it gives: the fault may be its computer's own, and nobody checks what it says. A Home cannot
+  // name a release, change a manual hold, block a future version or make an old failure follow a
+  // new offer. Returns what the operator hears, once for the first Home and once for the second.
+  async #countFailedUpdate(
     tx: TransactionDb,
     id: CloudComputerId,
     report: {
@@ -2966,18 +2966,17 @@ export class CloudComputerStore {
       .forNoKeyUpdate()
       .executeTakeFirst();
     if (!given) return;
+    if (given.wentBack === id) return;
+    const reason = failure === "release" ? ", and says that the release itself is at fault" : "";
     const change = tx.updateTable("homeReleases").where("version", "=", version);
-    if (failure === "unconfirmed" && (!given.wentBack || given.wentBack === id)) {
-      if (!given.wentBack)
-        await change
-          .set({ release: sql<string>`jsonb_set(release, '{wentBack}', to_jsonb(${id}::text))` })
-          .execute();
-      return;
+    if (!given.wentBack) {
+      await change
+        .set({ release: sql<string>`jsonb_set(release, '{wentBack}', to_jsonb(${id}::text))` })
+        .execute();
+      const message = `A Home failed to update ${what}${reason}. A second one would hold this release.`;
+      return { held: false, version, message };
     }
-    const why =
-      failure === "release"
-        ? `A Home showed that the release itself failed, updating ${what}.`
-        : `Two Homes went back from it, the last one updating ${what}.`;
+    const why = `A second Home failed to update ${what}${reason}.`;
     await change.set({ state: "held", why, lookedAt: now }).execute();
     const next = await findHomeRelease(tx, config);
     const message = [
@@ -2989,7 +2988,7 @@ export class CloudComputerStore {
         ? `Homes are given ${next.version} meanwhile.`
         : "There is no other one: a new Cloud Computer waits.",
     ].join(" ");
-    return { version, message };
+    return { held: true, version, message };
   }
 
   /**
