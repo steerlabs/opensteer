@@ -594,6 +594,8 @@ export interface RequestReceiptEntry {
   createdAt: string;
   /** It was declined, so nothing it asked for was given. */
   declined?: true;
+  /** The request ended without a decision. */
+  unanswered?: true;
   id: string;
   kind: "request";
   outcome: string;

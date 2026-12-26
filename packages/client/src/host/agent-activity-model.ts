@@ -2047,7 +2047,7 @@ function stretchClause(action: StretchAction, members: readonly StretchRow[]): S
       const label = members.every((row) => row.kind === "task")
         ? `Ran ${countNoun(count, "background task")}`
         : members.every((row) => row.kind === "step" && row.entry.kind === "request")
-          ? `Answered ${countNoun(count, "request")}`
+          ? `${members.some((row) => row.entry.kind === "request" && row.entry.unanswered) ? "Made" : "Answered"} ${countNoun(count, "request")}`
           : `Took ${countNoun(count, "action")}`;
       return { count, icon: head?.icon ?? "sparkles", label };
     }
@@ -2243,11 +2243,15 @@ export function activityStepHead(
         detailKind: "prose",
         duration: null,
         errors: 0,
-        // A declined Request, or a sign-in that did not sign in, must not read
-        // as done at a glance.
-        icon: entry.declined ? "stop" : entry.succeeded === false ? "alert-circle" : "check-circle",
+        icon:
+          entry.declined || entry.unanswered
+            ? "stop"
+            : entry.succeeded === false
+              ? "alert-circle"
+              : "check-circle",
         label: entry.title,
-        tone: entry.declined || entry.succeeded === false ? "stopped" : "decided",
+        tone:
+          entry.declined || entry.unanswered || entry.succeeded === false ? "stopped" : "decided",
       };
     case "reasoning":
       return reasoningHead(entry, options?.active ?? true);

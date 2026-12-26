@@ -1570,6 +1570,27 @@ describe("a stretch's sentence", () => {
     expect(onlyGroup([reasoning(), command("ls")]).summary).toBe("Ran 1 command");
   });
 
+  it.each(["cancelled", "withdrawn"])("does not count a %s approval as answered", (status) => {
+    const requestId = createId("request");
+    const entry = transcriptCard({
+      id: `request:${requestId}`,
+      requestId,
+      kind: "request",
+      requestKind: "harness.approval",
+      createdAt: at(2),
+      position: "1",
+      revision: "2",
+      isTurnStart: false,
+      runId: createId("run"),
+      attemptId: createId("runAttempt"),
+      nodeId: null,
+      view: { status, title: "Run a command" },
+    });
+    if (entry?.kind !== "request") throw new Error("Expected a receipt");
+    expect(onlyGroup([command("ls"), entry]).summary).toBe("Ran 1 command and made 1 request");
+    expect(activityStepHead(entry)).toMatchObject({ icon: "stop", tone: "stopped" });
+  });
+
   it("counts everything else as other actions, and says one by itself", () => {
     expect(
       onlyGroup([
