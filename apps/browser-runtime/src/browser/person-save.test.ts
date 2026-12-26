@@ -40,8 +40,9 @@ f.addEventListener("submit", (event) => {
   if (u.value !== "wrong@example.test") setTimeout(() => f.remove(), 50);
 });
 </script>`;
-/** A sign-in in a frame, its username already known, telling its parent where it is. */
-const frameSignIn = `<!doctype html><body style="margin:0"><form method="post" action="/frame-home"><input type="hidden" autocomplete="username" value="framed@example.test"><input id="p" type="password" style="display:block;width:100%;height:48px;box-sizing:border-box"><button>Sign in</button></form><script>parent.postMessage(location.pathname, "*")</script></body>`;
+/** A sign-in in a frame, its username already known, telling its parent where it is and when its
+ * password field has the caret. */
+const frameSignIn = `<!doctype html><body style="margin:0"><form method="post" action="/frame-home"><input type="hidden" autocomplete="username" value="framed@example.test"><input id="p" type="password" style="display:block;width:100%;height:48px;box-sizing:border-box"><button>Sign in</button></form><script>p.addEventListener("focus", () => parent.postMessage("/frame-login caret", "*")); parent.postMessage(location.pathname, "*")</script></body>`;
 const framed = (sandbox: boolean) =>
   `<!doctype html><title>Framed</title><script>window.framePath = null; addEventListener("message", (event) => { window.framePath = event.data; });</script><body style="margin:0"><iframe ${sandbox ? 'sandbox="allow-forms allow-scripts"' : ""} style="position:fixed;inset:0;width:100%;height:100%;border:0" src="/frame-login"></iframe></body>`;
 
@@ -319,19 +320,29 @@ describe("saving a login a person typed", () => {
       );
       const viewportWidth = Number(viewport.width);
       const viewportHeight = Number(viewport.height);
-      for (const action of ["down", "up"] as const)
-        await page.controller.handle({
-          type: "input.pointer",
-          action,
-          button: "left",
-          clickCount: 1,
-          surfaceId: page.id,
-          producerId: viewer,
-          viewportWidth,
-          viewportHeight,
-          x: 0.5,
-          y: 24 / viewportHeight,
-        });
+      // The frame reports before Chromium has drawn it, and a click then misses it. A person types
+      // once the field has the caret.
+      await vi.waitFor(
+        async () => {
+          for (const action of ["down", "up"] as const)
+            await page.controller.handle({
+              type: "input.pointer",
+              action,
+              button: "left",
+              clickCount: 1,
+              surfaceId: page.id,
+              producerId: viewer,
+              viewportWidth,
+              viewportHeight,
+              x: 0.5,
+              y: 24 / viewportHeight,
+            });
+          expect(await page.read(page.id, "window.framePath"), "the frame has the caret").toBe(
+            "/frame-login caret",
+          );
+        },
+        { ...stepWait, interval: 250 },
+      );
       for (const character of "synthetic-pw") await page.key(character);
       await page.key("Enter");
       await vi.waitFor(async () => {
