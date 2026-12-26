@@ -1,4 +1,5 @@
 import type { BrowserTabHistory, BrowserSecurityState } from "@opensteer/core";
+import { ProfileChip } from "../workspace/profile-chip.js";
 import { Popover } from "../popover.js";
 import { browserAddressParts } from "@opensteer/client/host";
 import {
@@ -8,6 +9,8 @@ import {
   webSearchUrl,
   type BrowserIdentityChoice,
   type HostClient,
+  type HostedBrowser,
+  type PlaceItem,
   type HostSnapshot,
   type StartPageIndex,
 } from "@opensteer/client/host";
@@ -57,7 +60,8 @@ export const BrowserToolbar = memo(function BrowserToolbar({
   localAddress = false,
   canGoBack,
   canGoForward,
-  chip = null,
+  place,
+  hosted,
   compact = false,
   disabled,
   focusAddress = false,
@@ -88,8 +92,9 @@ export const BrowserToolbar = memo(function BrowserToolbar({
   localAddress?: boolean;
   canGoBack?: boolean | undefined;
   canGoForward?: boolean | undefined;
-  /** Who the page browses as, first in the address: its profile chip. */
-  chip?: ReactNode;
+  place: PlaceItem | null;
+  /** A cloud browser has a profile even before it has a tab. */
+  hosted?: HostedBrowser["placement"];
   compact?: boolean;
   disabled: boolean;
   /** A blank page: the address takes the keyboard as it appears. */
@@ -111,6 +116,15 @@ export const BrowserToolbar = memo(function BrowserToolbar({
   onStop?: () => void;
   trailing?: ReactNode;
 }) {
+  const chip =
+    place?.identity || hosted ? (
+      <ProfileChip
+        disabled={disabled}
+        hostClient={omnibox.hostClient}
+        place={place}
+        hosted={hosted}
+      />
+    ) : null;
   const [editing, setEditing] = useState(false);
   const startEditing = useCallback(() => setEditing(true), []);
   const stopEditing = useCallback(() => setEditing(false), []);

@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { HostClient, HostedBrowser, HostedBrowserPasskeyState } from "@opensteer/client/host";
+import type {
+  HostClient,
+  HostedBrowser,
+  HostedBrowserPasskeyState,
+  PlaceItem,
+} from "@opensteer/client/host";
 import { Link } from "react-router";
 import { hostedNoRoom, hostedRetryMessage } from "@opensteer/client/host";
 import {
@@ -10,7 +15,7 @@ import {
   useHostedWatch,
   hostedIcon,
 } from "@opensteer/client/react";
-import { TabIdSchema, type TabId } from "@opensteer/core";
+import { TabIdSchema } from "@opensteer/core";
 import { useWorkspace } from "../workspace/workspace-context.js";
 import { BrowserToolbar } from "./browser-chrome.js";
 import { useBrowserCommandKeys } from "./browser-command-keys.js";
@@ -119,7 +124,7 @@ export function HostedWatch({
 export function HostedBrowserView({
   browser,
   client,
-  tabId,
+  place,
   leading,
   trailing,
   selected,
@@ -130,7 +135,7 @@ export function HostedBrowserView({
 }: {
   browser: HostedBrowser;
   client: HostClient;
-  tabId: TabId | null;
+  place: PlaceItem | null;
   leading: ReactNode;
   trailing: ReactNode;
   selected: boolean;
@@ -139,6 +144,7 @@ export function HostedBrowserView({
   onLeavePage: () => void;
   reportFailure: ReportFailure;
 }) {
+  const tabId = place?.key ?? null;
   const { nav } = useWorkspace();
   const { asleep, restore, opening } = useHostedRestore(client, tabId, visible, (id) =>
     nav.showPlace({ kind: "tab", tabId: id }),
@@ -260,6 +266,8 @@ export function HostedBrowserView({
       <div className="browser-view" data-browser-tab={selected ? (tabId ?? "") : undefined}>
         {selected ? (
           <BrowserToolbar
+            place={place}
+            hosted={browser.placement}
             activeTab={
               tab && tabId ? { active: true, id: tabId, title: tab.title, url } : undefined
             }

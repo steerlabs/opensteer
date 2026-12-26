@@ -3571,21 +3571,7 @@ describe("PersonalDeploymentSupervisor", () => {
         if (spec.component !== "runner") return child;
         runnerIndex += 1;
         const receipt = spec.environment.OPENSTEER_RUNNER_SHUTDOWN_RECEIPT!;
-        const terminate = child.terminate.bind(child);
-        vi.spyOn(child, "terminate").mockImplementation(async (mode) => {
-          await mkdir(path.dirname(receipt), { recursive: true });
-          await writeFile(
-            receipt,
-            JSON.stringify({
-              bootId: `rbt_agent_mode_${runnerIndex}`,
-              processIdentities: [],
-              termination: "proven",
-              unconfirmedScopes: [],
-            }),
-            "utf8",
-          );
-          await terminate(mode);
-        });
+        reportRunnerShutdown(child, receipt, `rbt_agent_mode_${runnerIndex}`);
         if (runnerIndex === 1) {
           void mkdir(path.dirname(receipt), { recursive: true }).then(() =>
             writeFile(
@@ -3619,16 +3605,10 @@ describe("PersonalDeploymentSupervisor", () => {
           restartFinished = true;
         });
         const secondReceipt = await secondRunner.promise;
-        childrenOf(fixture, "host")[0]!.emit("exit", 1, null);
-        await writeFile(
-          secondReceipt,
-          JSON.stringify({
-            port: 43211,
-            token: crypto.randomUUID(),
-            earlierBootsContained: false,
-          }),
-          "utf8",
-        );
+        loseHostDuringRunnerBoot(fixture, secondReceipt, {
+          port: 43211,
+          earlierBootsContained: false,
+        });
 
         const thirdReceipt = await thirdRunner.promise;
         await new Promise((resolvePromise) => setImmediate(resolvePromise));
@@ -3707,21 +3687,7 @@ describe("PersonalDeploymentSupervisor", () => {
       if (spec.component !== "runner") return child;
       runnerIndex += 1;
       const receipt = spec.environment.OPENSTEER_RUNNER_SHUTDOWN_RECEIPT!;
-      const terminate = child.terminate.bind(child);
-      vi.spyOn(child, "terminate").mockImplementation(async (mode) => {
-        await mkdir(path.dirname(receipt), { recursive: true });
-        await writeFile(
-          receipt,
-          JSON.stringify({
-            bootId: `rbt_port_failure_${runnerIndex}`,
-            processIdentities: [],
-            termination: "proven",
-            unconfirmedScopes: [],
-          }),
-          "utf8",
-        );
-        await terminate(mode);
-      });
+      reportRunnerShutdown(child, receipt, `rbt_port_failure_${runnerIndex}`);
       if (runnerIndex === 1) {
         mkdirSync(path.dirname(receipt), { recursive: true });
         writeFileSync(
@@ -3747,16 +3713,10 @@ describe("PersonalDeploymentSupervisor", () => {
 
       const restarting = fixture.supervisor.restartForAgentMode();
       const secondReceipt = await secondRunner.promise;
-      childrenOf(fixture, "host")[0]!.emit("exit", 1, null);
-      await writeFile(
-        secondReceipt,
-        JSON.stringify({
-          port: 43216,
-          token: crypto.randomUUID(),
-          earlierBootsContained: true,
-        }),
-        "utf8",
-      );
+      loseHostDuringRunnerBoot(fixture, secondReceipt, {
+        port: 43216,
+        earlierBootsContained: true,
+      });
 
       await expect(restarting).rejects.toThrow("loopback port is already in use");
       expect(fixture.supervisor.status.state).toBe("repair-required");
@@ -4635,6 +4595,35 @@ type SupervisorFixture = ReturnType<typeof supervisorFixture>;
 
 function childrenOf(fixture: SupervisorFixture, component: PersonalProcessSpec["component"]) {
   return fixture.processes.children.filter((child) => child.component === component);
+}
+
+function reportRunnerShutdown(child: PersonalChildProcess, receipt: string, bootId: string) {
+  const terminate = child.terminate.bind(child);
+  vi.spyOn(child, "terminate").mockImplementation((mode) => {
+    // This in-memory child has no work to drain. Publish proof in the same turn as its exit.
+    writeFileSync(
+      receipt,
+      JSON.stringify({
+        bootId,
+        processIdentities: [],
+        termination: "proven",
+        unconfirmedScopes: [],
+      }),
+      "utf8",
+    );
+    return terminate(mode);
+  });
+}
+
+function loseHostDuringRunnerBoot(
+  fixture: SupervisorFixture,
+  receipt: string,
+  ready: { port: number; earlierBootsContained: boolean },
+) {
+  childrenOf(fixture, "host")[0]!.emit("exit", 1, null);
+  // The real Runner finishes onStarted before onShutdown replaces the same file.
+  // Finish this write before yielding to the Host exit handler that stops the Runner.
+  writeFileSync(receipt, JSON.stringify({ ...ready, token: crypto.randomUUID() }), "utf8");
 }
 
 /** Every environment name that would change what a Home service trusts. */

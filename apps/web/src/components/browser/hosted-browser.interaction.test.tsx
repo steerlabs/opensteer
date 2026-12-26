@@ -22,6 +22,7 @@ import {
 let receive: (data: unknown) => void;
 const wire = vi.hoisted(() => ({
   failNext: vi.fn(),
+  loseList: vi.fn(),
   history: vi.fn(),
   post: vi.fn(),
   load: vi.fn(),
@@ -52,6 +53,7 @@ vi.mock("./hosted-frame-host.js", () => ({
           ...(initial ? { frontTab: true } : {}),
         },
       });
+      if (wire.loseList()) return;
       receive(
         initial ?? {
           t: "tabs",
@@ -103,7 +105,7 @@ async function hostedWorkspace(
       usedBy: [],
       groupId: null,
       profile: { profileId, name: "Cloud" },
-      computer: { name: "Cloud", computerId },
+      computer: { name: "Cloud Computer", computerId },
       title: "Cloud",
       url: "https://example.org/",
     });
@@ -121,7 +123,7 @@ async function hostedWorkspace(
         {
           kind: "runner",
           runnerId: computerId,
-          label: "Cloud",
+          label: "Cloud Computer",
           runtimeId: null,
           available: true,
           environmentIds: [],
@@ -169,6 +171,70 @@ it("restores a hosted page in the workspace without activating runtime media or 
   expect(wire.post).toHaveBeenCalledWith({ t: "reload", tabId: "one" });
 });
 
+async function openIn(name: string) {
+  await click(element(".browser-toolbar .profile-chip"));
+  await click(element(".popover--chip [data-submenu]"));
+  const choices = element('[aria-label="Open this page in"]');
+  const row = [...choices.querySelectorAll("button")].find(
+    (button) => button.querySelector(".picker__label")?.textContent === name,
+  );
+  expect(row).toBeDefined();
+  await click(row!);
+}
+
+it("opens the cloud page in a local profile and a local page in the cloud", async () => {
+  const { page, browser } = await hostedWorkspace();
+  const open = vi.spyOn(client, "openTab");
+  expect(page.querySelector(".profile-chip")?.getAttribute("aria-label")).toBe(
+    "Using Cloud. Profile options",
+  );
+  await openIn("Personal");
+  expect(open).toHaveBeenCalledWith({
+    kind: "page",
+    profileId: client.getSnapshot().browserProfiles.find((p) => p.name === "Personal")!.id,
+    url: "https://example.org/read",
+  });
+  const local = pageTab();
+  await act(async () => goTo!("/" + tabSearch(local)));
+  await settle();
+  await openIn("Cloud");
+  await until("the hosted browser never received the local address", () =>
+    expect(wire.post).toHaveBeenCalledWith(
+      expect.objectContaining({ t: "new-tab", url: local.tab.url }),
+    ),
+  );
+  const [create] = wire.post.mock.calls.find(([message]) => message.t === "new-tab")!;
+  const first = browser.getSnapshot().tabs[0]!;
+  await act(async () =>
+    receive({
+      t: "tabs",
+      requestId: create.requestId,
+      active: "copy",
+      tabId: "copy",
+      tabs: [first, { ...first, id: "copy", url: local.tab.url }],
+    }),
+  );
+  await until("did not select the copy", () =>
+    element(`[data-browser-tab="${browser.id("copy")}"] .profile-chip`),
+  );
+  expect(client.getSnapshot().tabs.get(browser.id("one"))?.url).toBe("https://example.org/read");
+});
+
+it("names the cloud profile and computer even when signed out", async () => {
+  const { page } = await hostedWorkspace(undefined, {
+    code: "unauthorized",
+    reason: "expired",
+    message: "expired",
+  });
+  expect(page.textContent).toContain("Sign in to use this browser.");
+  await click(element(".profile-chip", page));
+  const menu = element(".popover--chip");
+  expect(menu.textContent).toContain("Using Cloud");
+  expect(menu.textContent).toContain("Cloud Computer");
+  expect(menu.textContent).toContain("Manage profiles…");
+  expect(menu.querySelector("[data-submenu]")).toBeNull();
+});
+
 it("opens Find from the page's own shortcut, also outside the desktop app", async () => {
   const { page } = await hostedWorkspace();
   await act(async () =>
@@ -187,11 +253,32 @@ it("says that the browser is opening while another one is awaited, though its ta
   await settle(50);
   expect(browser.getSnapshot().tabs).toHaveLength(1);
   expect(element(".browser-stage .place-state").textContent).toBe("Opening your browser…");
+  expect(element(".profile-chip", page).textContent).toContain("Cloud");
   // It asks again by itself, and the words go when the new document has named its tabs.
   await settle(1_100);
   expect(open).toHaveBeenCalledTimes(3);
   expect(wire.load).toHaveBeenCalledTimes(2);
   expect(page.querySelector(".browser-stage .place-state")).toBeNull();
+});
+
+it("reopens the selected page if the replacement connects but never sends its tabs", async () => {
+  const { page, open, browser } = await hostedWorkspace();
+  vi.useFakeTimers();
+  try {
+    wire.loseList.mockReturnValueOnce(true);
+    await act(async () => receive({ t: "open", reason: "ended", tabId: "one" }));
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(page.textContent).toContain("Opening your browser…");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(open).toHaveBeenCalledTimes(3);
+    expect(browser.inputTab()).toBe("one");
+    expect(page.querySelector(".browser-stage .place-state")).toBeNull();
+    expect(wire.post).not.toHaveBeenCalledWith(expect.objectContaining({ t: "new-tab" }));
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("keeps the same person frame behind New tab, creates once on Enter and releases it with the workspace", async () => {
@@ -311,6 +398,7 @@ it("says why a cloud browser cannot open, and offers to try again only while tha
   };
   const panel = () => page.querySelector(".browser-stage .place-state");
   await say("unlisted");
+  expect(element(".profile-chip", page).textContent).toContain("Cloud");
   expect(panel()?.textContent).toBe("This cloud browser isn’t available right now.Try again");
   // It is tried, and still not there.
   open.mockResolvedValueOnce({
@@ -436,6 +524,7 @@ it("keeps Try again on the launch surface and opens once when pressed", async ()
   const panel = element(".browser-stage .place-state");
   expect(panel.closest("[hidden]")).toBeNull();
   expect(panel.textContent).toContain("Your browser couldn't start.");
+  expect(element(".browser-toolbar .profile-chip").textContent).toContain("Cloud");
   expect(browser.creating).toBe(true);
   expect(open).toHaveBeenCalledTimes(2);
   const retry = element<HTMLButtonElement>(".browser-stage .place-state button");

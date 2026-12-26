@@ -6,6 +6,9 @@ import {
   browserProfileSettingsRows,
   engineSignInSettingsRows,
   mutationIdempotencyKey,
+  browserProfileAccount,
+  commonProfileDevice,
+  browserProfileMark,
   profileHomeChoice,
   profileRoomRefusal,
   type BrowserProfileSettingsRow,
@@ -14,6 +17,7 @@ import {
 } from "@opensteer/client/host";
 import {
   useBrowserExit,
+  useProfileSignIns,
   useHostSelector,
   useNewProfileSignIns,
   useOtherCloudBrowsers,
@@ -33,10 +37,11 @@ import {
   type ScrollViewInstance,
 } from "react-native";
 import { useHereDeviceId } from "../computers/here-device.js";
-import { color, material, space, touchTarget } from "../theme.js";
+import { color, space, touchTarget } from "../theme.js";
 import { Symbol } from "../ui/symbol.js";
 import { computerSymbols } from "./settings-model.js";
-import { ChoiceMenu } from "../ui/choice-menu.js";
+import { NewProfileForm, CopyResult, SignInSource } from "./new-profile.js";
+import { ProfileDisc } from "../ui/profile-disc.js";
 import { ActionLine } from "../ui/action-line.js";
 import { notDone, useScreenAction } from "../ui/client-feedback.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
@@ -102,7 +107,7 @@ function BrowserProfilesSettings({
   const snapshot = useHostSelector(hostClient, selectSnapshot);
   const profilesRead = useUnreadableResources(hostClient, profileKinds);
   const hereId = useHereDeviceId(deploymentId);
-  const rows = browserProfileSettingsRows(snapshot);
+  const rows = browserProfileSettingsRows(snapshot, hereId);
   const engineRows = engineSignInSettingsRows(snapshot, hereId);
   const homes = profileHomeChoice(snapshot, hereId);
   const noRoom = profileRoomRefusal(snapshot);
@@ -111,44 +116,16 @@ function BrowserProfilesSettings({
   const exit = view ? exitOptions(view, snapshot.machines) : null;
   const others = useOtherCloudBrowsers(hostClient);
   const insets = useListContentInsets(space[32]);
-  const [draft, setDraft] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+  const copyRows = rows.filter((row) => !row.missing);
   const signIns = useNewProfileSignIns(
     hostClient,
-    rows.filter((row) => !row.missing),
-    draft !== null && snapshot.browserSignInCopyAvailable === true,
+    copyRows,
+    creating && snapshot.browserSignInCopyAvailable === true,
   );
-  const source =
-    signIns.choices.find((choice) => choice.id === signIns.from)?.label ?? "Unavailable";
   const scroll = useRef<ScrollViewInstance>(null);
-  const [chosenHome, setHome] = useState<string | null>(null);
-  // The person's pick stands while it is still on offer; the default follows the list.
-  const home =
-    homes?.options.find(({ id }) => id === chosenHome) ??
-    homes?.options.find(({ id }) => id === homes.initial);
-  const createSpec = {
-    label: "create the profile",
-    done: "created",
-    happened: "the profile was created",
-  } as const;
-  const creation = useScreenAction<string, void>(hostClient, "browser-profile-create", {
-    ...createSpec,
-    execute: async (name, signal) => {
-      await signIns.create(name, home?.id ?? null, signal);
-      setDraft(null);
-    },
-    // Profiles are part of the Host's own state, reread on every reconnection.
-    reconcile: async (name) =>
-      hostClient.getSnapshot().browserProfiles.some((profile) => profile.name === name)
-        ? { kind: "confirmed", value: undefined }
-        : notDone(createSpec.done),
-    retry: () => create(),
-  });
-  const busy = creation.running;
-  const create = () => {
-    const name = draft?.trim() ?? "";
-    if (busy || name === "" || noRoom !== null || signIns.unavailable) return;
-    void creation.run(name);
-  };
+  const account = browserProfileAccount(snapshot);
+  const common = engineRows.length ? null : commonProfileDevice(rows);
   return (
     <Screen edgeToEdge>
       {/* Android ignores the scroll view's keyboard insets; it gives up the keyboard's height. */}
@@ -164,7 +141,7 @@ function BrowserProfilesSettings({
           keyboardShouldPersistTaps="handled"
           // The new profile's field and its buttons end the page: keep them above the keyboard.
           onLayout={() => {
-            if (draft !== null) scroll.current?.scrollToEnd();
+            if (creating) scroll.current?.scrollToEnd();
           }}
           ref={scroll}
         >
@@ -220,6 +197,11 @@ function BrowserProfilesSettings({
               )}
             </RowGroup>
           ) : null}
+          {(account || common) && (
+            <AppText role="caption" tone="muted">
+              {[common?.name, account].filter(Boolean).join(" · ")}
+            </AppText>
+          )}
           {rows.length === 0 && engineRows.length === 0 && deletions.length === 0 ? (
             <AppText role="secondary" tone="muted">
               No profiles yet.
@@ -228,10 +210,13 @@ function BrowserProfilesSettings({
             <RowGroup>
               {rows.map((row) => (
                 <ProfileRow
+                  sharedDevice={!!common}
                   key={row.profile.id}
                   row={row}
                   snapshot={snapshot}
                   hostClient={hostClient}
+                  copyRows={copyRows}
+                  creatingWithSignIns={signIns.pendingTo === row.profile.id}
                   copied={signIns.result?.to === row.profile.id ? signIns.result : null}
                   onHistory={() =>
                     navigation.navigate("BrowserHistory", {
@@ -260,82 +245,28 @@ function BrowserProfilesSettings({
               tone="neutral"
             />
           ))}
-          {draft === null ? (
+          {!creating && noRoom && !signIns.pending ? (
+            <AppText role="caption" tone="muted">
+              {noRoom}
+            </AppText>
+          ) : !creating ? (
             <SecondaryButton
               label={signIns.pending ? "Copying sign-ins…" : "New profile"}
-              disabled={signIns.pending}
+              disabled={signIns.pending || signIns.result?.update?.pending === true}
               onPress={() => {
                 signIns.choose("");
-                setHome(null);
-                setDraft("");
-                creation.dismiss();
+                setCreating(true);
               }}
             />
           ) : (
-            <>
-              <Field
-                label="Name"
-                input={{
-                  autoFocus: true,
-                  editable: !busy,
-                  maxLength: 120,
-                  value: draft,
-                  onChangeText: setDraft,
-                  onSubmitEditing: create,
-                  returnKeyType: "done",
-                }}
-              />
-              {homes && home ? (
-                <View style={styles.source}>
-                  <AppText role="secondary">Create on</AppText>
-                  <ChoiceMenu
-                    accessibilityLabel={`Create on ${home.name}`}
-                    choices={homes.options.map(({ id, name }) => ({ id, title: name }))}
-                    disabled={busy || homes.options.length === 1}
-                    label={home.name}
-                    onChoose={setHome}
-                  />
-                </View>
-              ) : null}
-              {signIns.choices.length > 1 || signIns.unavailable ? (
-                <View style={styles.source}>
-                  <AppText role="secondary">With sign-ins from</AppText>
-                  <ChoiceMenu
-                    accessibilityLabel={`With sign-ins from ${source}`}
-                    choices={signIns.choices.map(({ id, label }) => ({ id, title: label }))}
-                    disabled={busy}
-                    label={source}
-                    onChoose={signIns.choose}
-                  />
-                  {signIns.hint ? (
-                    <AppText role="caption" tone="muted">
-                      {signIns.hint}
-                    </AppText>
-                  ) : null}
-                </View>
-              ) : null}
-              {noRoom === null ? null : (
-                <AppText role="caption" tone="muted">
-                  {noRoom}
-                </AppText>
-              )}
-              <View style={styles.actions}>
-                <SecondaryButton
-                  label="Create profile"
-                  busy={busy}
-                  disabled={draft.trim() === "" || noRoom !== null || signIns.unavailable}
-                  onPress={create}
-                />
-                <SecondaryButton label="Cancel" disabled={busy} onPress={() => setDraft(null)} />
-              </View>
-            </>
+            <NewProfileForm
+              hostClient={hostClient}
+              homes={homes}
+              noRoom={noRoom}
+              signIns={signIns}
+              onDone={() => setCreating(false)}
+            />
           )}
-          {creation.line === null ? null : (
-            <ActionLine line={creation.line} onDismiss={creation.dismiss} />
-          )}
-          <AppText role="caption" tone="muted">
-            Opensteer can use every profile.
-          </AppText>
         </ScrollView>
       </KeyboardAvoidingView>
     </Screen>
@@ -374,8 +305,11 @@ function ProfileHome({
 }
 
 function ProfileRow({
+  copyRows,
   copied,
+  creatingWithSignIns = false,
   engineSignIn = false,
+  sharedDevice = false,
   row,
   snapshot,
   hostClient,
@@ -383,13 +317,27 @@ function ProfileRow({
 }: {
   /** What a device keeps from signing its AI engines in: erased here, never browsed with or named. */
   readonly engineSignIn?: boolean;
+  readonly sharedDevice?: boolean;
   readonly row: BrowserProfileSettingsRow;
   readonly snapshot: HostSnapshot;
   readonly hostClient: HostClient;
   readonly onHistory?: () => void;
+  readonly copyRows?: readonly BrowserProfileSettingsRow[];
+  readonly creatingWithSignIns?: boolean;
   readonly copied?: ReturnType<typeof useNewProfileSignIns>["result"];
 }): ReactNode {
+  const [copying, setCopying] = useState(false);
+  const canCopy = copyRows && !row.missing && snapshot.browserSignInCopyAvailable === true;
   const [expanded, setExpanded] = useState(false);
+  const signIns = useProfileSignIns(
+    hostClient,
+    copyRows ?? [],
+    row,
+    !!canCopy && expanded,
+    !!canCopy && copying,
+    copied,
+  );
+  const receipt = signIns.result;
   const stacked = useWindowDimensions().fontScale > accessibilityTextScale;
   const [draft, setDraft] = useState<string | null>(null);
   const profileId = row.profile.id;
@@ -448,7 +396,7 @@ function ProfileRow({
     },
     retry: () => void deleting.run(),
   });
-  const busy = renaming.running || deleting.running;
+  const busy = renaming.running || deleting.running || receipt?.update?.pending === true;
   const line = renaming.line ?? deleting.line;
   const rename = () => {
     const name = draft?.trim() ?? "";
@@ -462,7 +410,7 @@ function ProfileRow({
       [
         { text: "Cancel", style: "cancel" },
         {
-          text: engineSignIn ? "Erase sign-in" : "Delete profile",
+          text: engineSignIn ? "Erase sign-in" : "Delete",
           style: "destructive",
           onPress: () => {
             if (busy) return;
@@ -494,11 +442,14 @@ function ProfileRow({
             <Symbol name="key" size={16} tint={color.muted} />
           </View>
         ) : row.identity.kind === "profile" ? (
-          <View style={[styles.identity, material.mark, { backgroundColor: row.identity.tint }]}>
-            <AppText maxFontSizeMultiplier={1} role="bodyMedium">
-              {row.identity.initial}
-            </AppText>
-          </View>
+          <ProfileDisc
+            mark={
+              draft === null
+                ? row.identity
+                : browserProfileMark(profileId, draft, row.profile.colour)
+            }
+            size={28}
+          />
         ) : null}
         <View style={styles.rowText}>
           <AppText role="bodyMedium">{name}</AppText>
@@ -512,55 +463,81 @@ function ProfileRow({
               {row.missing}
             </AppText>
           ) : null}
-          {stacked ? <ProfileHome row={row} stacked /> : null}
+          {stacked && !sharedDevice ? <ProfileHome row={row} stacked /> : null}
         </View>
-        {stacked ? null : <ProfileHome row={row} stacked={false} />}
+        {stacked || sharedDevice ? null : <ProfileHome row={row} stacked={false} />}
       </Pressable>
-      {copied ? (
-        <>
-          <AppText role="secondary">{copied.error ?? copied.outcome?.summary}</AppText>
-          {copied.outcome?.note ? (
-            <AppText role="caption" tone="muted">
-              {copied.outcome.note}
-            </AppText>
-          ) : null}
-          {copied.retry && !row.missing && snapshot.browserSignInCopyAvailable ? (
-            <SecondaryButton compact label="Retry copy" onPress={copied.retry} />
-          ) : null}
-        </>
+      {signIns.pending ? (
+        <AppText role="secondary">Copying sign-ins…</AppText>
+      ) : receipt ? (
+        <CopyResult result={receipt} />
       ) : null}
       {!expanded ? null : (
         <>
-          <View style={styles.actions}>
-            {onHistory ? (
-              <SecondaryButton
-                label="Browsing history"
-                accessibilityLabel={`Browsing history for ${name}`}
-                compact
-                onPress={onHistory}
-              />
-            ) : null}
-            {engineSignIn ? null : (
-              <SecondaryButton
-                label="Rename"
-                accessibilityLabel={`Rename ${name}`}
-                compact
-                disabled={busy}
-                onPress={() => {
-                  setDraft(name);
-                  renaming.dismiss();
-                }}
-              />
-            )}
+          {signIns.pending ? null : copying && signIns.result ? (
             <SecondaryButton
-              label={engineSignIn ? "Erase sign-in" : "Delete"}
-              accessibilityLabel={engineSignIn ? `Erase ${subject}` : `Delete ${name}`}
               compact
+              label="Done"
               disabled={busy}
-              tone="danger"
-              onPress={remove}
+              onPress={() => {
+                signIns.dismiss();
+                setCopying(false);
+              }}
             />
-          </View>
+          ) : copying && canCopy ? (
+            <CopyToProfile signIns={signIns} onClose={() => setCopying(false)} />
+          ) : (
+            draft === null && (
+              <View style={styles.actions}>
+                {onHistory ? (
+                  <SecondaryButton
+                    label="Browsing history"
+                    accessibilityLabel={`Browsing history for ${name}`}
+                    compact
+                    onPress={onHistory}
+                  />
+                ) : null}
+                {engineSignIn ? null : (
+                  <SecondaryButton
+                    label="Rename"
+                    accessibilityLabel={`Rename ${name}`}
+                    compact
+                    disabled={busy}
+                    onPress={() => {
+                      setDraft(name);
+                      renaming.dismiss();
+                    }}
+                  />
+                )}
+                {canCopy && !creatingWithSignIns && signIns.offered ? (
+                  <SecondaryButton
+                    label="Copy sign-ins here…"
+                    accessibilityLabel={`Copy sign-ins to ${name}`}
+                    compact
+                    disabled={busy}
+                    onPress={() => {
+                      signIns.choose("");
+                      setCopying(true);
+                    }}
+                  />
+                ) : canCopy && signIns.notice ? (
+                  <AppText role="caption" tone="muted">
+                    {signIns.notice}
+                  </AppText>
+                ) : null}
+                {!row.main && (
+                  <SecondaryButton
+                    label={engineSignIn ? "Erase sign-in" : "Delete"}
+                    accessibilityLabel={engineSignIn ? `Erase ${subject}` : `Delete ${name}`}
+                    compact
+                    disabled={busy}
+                    tone="danger"
+                    onPress={remove}
+                  />
+                )}
+              </View>
+            )
+          )}
           {draft === null ? null : (
             <>
               <Field
@@ -600,6 +577,34 @@ function ProfileRow({
   );
 }
 
+/** Opening this action on a row fixes the destination. Never guess the source. */
+function CopyToProfile({
+  signIns,
+  onClose,
+}: {
+  readonly signIns: ReturnType<typeof useProfileSignIns>;
+  readonly onClose: () => void;
+}) {
+  return (
+    <>
+      <SignInSource
+        label="Copy sign-ins from"
+        choices={signIns.available}
+        disabled={!signIns.available.length}
+        value={signIns.from}
+        onChoose={signIns.choose}
+      />
+      <AppText role="caption" tone="muted">
+        {signIns.hint}
+      </AppText>
+      <View style={styles.actions}>
+        <SecondaryButton compact label="Cancel" onPress={onClose} />
+        <SecondaryButton compact label="Copy" disabled={!signIns.ready} onPress={signIns.submit} />
+      </View>
+    </>
+  );
+}
+
 /** Past the largest standard size, iOS's accessibility sizes begin. */
 const accessibilityTextScale = 1.35;
 const selectSnapshot = (snapshot: HostSnapshot) => snapshot;
@@ -607,7 +612,6 @@ const selectUserId = (snapshot: HostSnapshot) =>
   snapshot.session === "authenticated" ? (snapshot.user?.id ?? null) : null;
 const styles = StyleSheet.create({
   actions: { flexDirection: "row", flexWrap: "wrap", gap: space[8] },
-  source: { gap: space[6] },
   content: { gap: space[24], paddingTop: space[12] },
   fill: { flex: 1 },
   row: { gap: space[10], paddingHorizontal: space[16], paddingVertical: space[12] },

@@ -54,7 +54,7 @@ import { usePopUpToolbar } from "../pop-up.js";
 import { SidebarRestoreButton, useSidebarPutAway } from "../sidebar-chrome.js";
 import { ChatToggle } from "./chat-toggle.js";
 import { AppTab } from "./app-tab.js";
-import { useListedBrowserPresentations } from "./identity.js";
+import { ProfileChip } from "./profile-chip.js";
 import { OwnerView } from "./owner-view.js";
 import { StartPage } from "./start-page.js";
 import { TaskAppWatchPane } from "./task-app-watch.js";
@@ -230,7 +230,6 @@ function SelectedPlace({
 }) {
   const { drawer, nav, phone, selection, localMachine, work } = useWorkspace();
   const toolbarRef = usePopUpToolbar();
-  const presentations = useListedBrowserPresentations(hostClient);
   const pageVisible = usePageVisible();
   const { pathname, state: entryState } = useLocation();
   // Whose work the middle shows the place of: the task open, or the connected agent whose view is.
@@ -533,11 +532,7 @@ function SelectedPlace({
             browser={browser}
             client={hostClient}
             selected={browser === active}
-            tabId={
-              live?.kind === "page" && hosted === browser && browser === active
-                ? live.tab.tabId
-                : null
-            }
+            place={live?.kind === "page" && hosted === browser && browser === active ? live : null}
             leading={browser === active ? leading : null}
             trailing={
               browser === active ? (
@@ -567,6 +562,7 @@ function SelectedPlace({
       <section aria-label={place.title} data-place-key={placeKey} className="place place--page">
         <div className="browser-view" data-browser-tab={place.key}>
           <BrowserToolbar
+            place={place}
             activeTab={{ active: true, id: place.key, title: place.title, url }}
             leading={leading}
             trailing={trailing}
@@ -712,6 +708,7 @@ function SelectedPlace({
         <div className="browser-view">
           <div className="browser-toolbar surface-row" ref={toolbarRef}>
             {leading}
+            <ProfileChip disabled hostClient={hostClient} place={place} />
             <span className="launcher__spacer" />
             {trailing}
           </div>
@@ -767,7 +764,6 @@ function SelectedPlace({
           onLeavePage={leaveToComposer}
           reportFailure={reportFailure}
           place={place}
-          presentation={presentations.byTab.get(tabId) ?? null}
           sessionId={pageSession}
           tabId={tabId}
           trailing={trailing}
