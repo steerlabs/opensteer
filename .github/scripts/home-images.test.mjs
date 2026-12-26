@@ -46,6 +46,8 @@ function run(t, args, { release, env = {}, readable = true, part, archive = name
       `#!/usr/bin/env bash\nprintf '%s\\n' "${name} $*" >> "${dir}/calls"\n${body}\n`,
       { mode: 0o755 },
     );
+  writeFileSync(path.join(dir, "release.json.sigstore.json"), "proof");
+  stand("pnpm", 'exit "${BAD_PROOF:-0}"');
   // bake writes each archive where its output says, with its target's name inside.
   stand(
     "docker",
@@ -156,6 +158,10 @@ test("stage pushes this build's OCI files and produces only the Home list for si
         home: { images, restore: part.restore, guard },
       }),
     );
+    if (guard !== "passed") {
+      assert.doesNotMatch(calls, /login|copy|curl/u);
+      continue;
+    }
     for (const name of names)
       assert.ok(
         calls.includes(`${name}.tar docker://ghcr.io/steerlabs/opensteer-home-${name}:${version}`),
@@ -167,6 +173,7 @@ test("stage pushes this build's OCI files and produces only the Home list for si
 });
 test("stage checks identity and every archive before logging in", (t) => {
   for (const change of [
+    { part: { ...part, guard: undefined } },
     { part: { ...part, sourceSha: "b".repeat(40) } },
     { part: { ...part, version: "9.9.9" } },
     { part: { ...part, installerSha256: "c".repeat(64) } },
@@ -207,6 +214,34 @@ test("a Stable takes its insider's images and installer, and none when the insid
     { assets: { "opensteer-home.sh": "0".repeat(64) } },
   ]) {
     const refused = run(t, ["promote", "OUT"], { release: published(change), env });
+    assert.notEqual(refused.status, 0);
+    assert.equal(refused.home, undefined);
+  }
+});
+
+test("a desktop Beta takes only the same Home after proof and successful trial", (t) => {
+  const env = { INSIDER_TAG: publishEnv.TAG };
+  const list = published({
+    tag: publishEnv.TAG,
+    channel: "beta",
+    home: { images, guard: "passed" },
+  });
+  const taken = run(t, ["promote", "OUT"], { release: list, env });
+  assert.equal(taken.status, 0, taken.stderr);
+  assert.match(taken.calls, /check-release-proof/);
+  assert.deepEqual(taken.home, {
+    version,
+    sourceSha: sha,
+    images,
+    installerSha256: part.installerSha256,
+  });
+  for (const change of [
+    { env: { ...env, BAD_PROOF: "1" } },
+    { release: { ...list, home: { images, guard: "startup" } } },
+    { release: { ...list, home: { images } } },
+    { release: { ...list, sourceSha: "b".repeat(40) } },
+  ]) {
+    const refused = run(t, ["promote", "OUT"], { release: list, env, ...change });
     assert.notEqual(refused.status, 0);
     assert.equal(refused.home, undefined);
   }

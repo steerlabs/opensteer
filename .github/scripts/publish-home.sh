@@ -12,7 +12,7 @@ sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
 pnpm exec tsx scripts/check-release-proof.ts "$dir/release.json" "$dir/release.json.sigstore.json"
 files=("$dir/release.json" "$dir/release.json.sigstore.json" "$dir/opensteer-home.sh")
 runner=opensteer-runner-linux-amd64.tar.gz
-if [[ -f $dir/$runner ]]; then files+=("$dir/$runner"); fi
+if jq -e --arg runner "$runner" '.assets[$runner]' "$dir/release.json" >/dev/null; then files+=("$dir/$runner"); fi
 expected='{}'
 for file in "${files[@]}"; do
   sum=$(sha "$file")

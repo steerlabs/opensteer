@@ -74,7 +74,7 @@ promote() {
     gh release download "$INSIDER_TAG" --repo "$repo" --pattern release.json.sigstore.json --dir "$work"
     pnpm exec tsx scripts/check-release-proof.ts "$work/release.json" "$work/release.json.sigstore.json"
     jq -e --arg tag "$INSIDER_TAG" '.tag == $tag and .channel == "beta" and
-      (.home.guard == null or .home.guard == "passed")' "$work/release.json" > /dev/null ||
+      .home.guard == "passed"' "$work/release.json" > /dev/null ||
       fail "Home list is for another release or failed its checks."
   fi
   if ! jq -e .home "$work/release.json" > /dev/null; then
@@ -102,6 +102,18 @@ stage() {
     --arg installer "$(shasum -a 256 "$home/opensteer-home.sh" | cut -d' ' -f1)" \
     '.sourceSha == $sha and .version == $version and .installerSha256 == $installer and .restore != null' \
     "$home/home.json" > /dev/null || fail "This is not the Home we built."
+  # A failed trial is signed too so Account can hold it. No registry or Runner publication.
+  jq -e '.guard | type == "string" and length > 0' "$home/home.json" >/dev/null || fail "Missing Home trial."
+  jq --arg tag "$TAG" 'if .guard == "passed" then . else del(.runner) end | {
+    channel:"beta", $tag, version, sourceSha,
+    assets: ({"opensteer-home.sh":.installerSha256} +
+      if .runner then {"opensteer-runner-linux-amd64.tar.gz":.runner.sha256} else {} end),
+    home: del(.version,.sourceSha,.installerSha256)
+  }' "$home/home.json" > "$home/release.json"
+  if ! jq -e '.guard == "passed"' "$home/home.json" >/dev/null; then
+    echo "::warning::The Home trial failed. Publishing its signed verdict only."
+    return 0
+  fi
   for name in "${names[@]}"; do
     image=$(jq -er --arg name "$name" '.images[$name]' "$home/home.json")
     digest=$(digest_of "$dir/$name.tar")
@@ -121,12 +133,6 @@ stage() {
     digest=$(jq -er --arg name "$name" '.images[$name] | split("@")[1]' "$home/home.json")
     public "$name" "$digest" || fail "Nobody can fetch opensteer-home-$name without a login."
   done
-  jq --arg tag "$TAG" '{
-    channel:"beta", $tag, version, sourceSha,
-    assets: ({"opensteer-home.sh":.installerSha256} +
-      if .runner then {"opensteer-runner-linux-amd64.tar.gz":.runner.sha256} else {} end),
-    home: del(.version,.sourceSha,.installerSha256)
-  }' "$home/home.json" > "$home/release.json"
 }
 
 case ${1:-} in

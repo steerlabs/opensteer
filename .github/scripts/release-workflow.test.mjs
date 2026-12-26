@@ -2171,6 +2171,10 @@ test("green main builds Homes in parallel with desktop and serializes retries of
   const gate = (job) =>
     job.steps.findIndex((step) => step.run === "node .github/scripts/release-plan.mjs wait-home");
   const ci = gate(build);
+  const trial = build.steps.findIndex((step) => step.run?.includes("home-guard.sh"));
+  assert.ok(trial > build.steps.findIndex((step) => step.run?.includes("home-images.sh build")));
+  assert.ok(trial < ci);
+  assert.equal(build.steps[trial].env, undefined);
   assert.ok(ci > build.steps.findIndex((step) => step.run?.includes("home-images.sh build")));
   assert.ok(ci < build.steps.findIndex((step) => step.run?.includes("home-images.sh stage")));
   assert.ok(gate(workflow.jobs.discover) >= 0);

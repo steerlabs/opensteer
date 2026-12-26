@@ -921,6 +921,7 @@ jobs:
           node-version: "24.24.0"
       - run: node -e 'require("./scripts/release-version.cjs").stampReleaseVersion(process.cwd(), process.env.SHA, process.env.VERSION)'
       - run: bash .github/scripts/home-images.sh build "$RUNNER_TEMP/home-images"
+      - run: bash .github/scripts/home-guard.sh "$RUNNER_TEMP/home-images"
       - name: Wait for the same main checks as the Account before pushing any image
         env:
           GH_TOKEN: ${{ github.token }}
