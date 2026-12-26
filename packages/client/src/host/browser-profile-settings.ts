@@ -88,54 +88,6 @@ export function browserProfileSettingsRows(
     );
 }
 
-/**
- * Default From/To pair when opening "Copy sign-ins…" on a browser profile row.
- * Uses the already-sorted Settings rows: when this computer has one local
- * profile and there is one cloud profile — and the person opened the action on
- * one of those two profiles — pre-fills local → cloud so the common move is one
- * click; otherwise defaults from the clicked profile into the first other
- * profile (or from the first connected Chrome into the clicked profile when
- * there is only one profile).
- */
-export function browserSignInCopyDefaults(
-  rows: readonly BrowserProfileSettingsRow[],
-  snapshot: Pick<HostSnapshot, "browserPlacements" | "machines">,
-  hereId: string | null,
-  rowProfileId: string,
-  chromeSources: readonly { readonly id: string; readonly connected: boolean }[] = [],
-): { readonly from: string; readonly to: string } | null {
-  if (rows.length === 0) return null;
-  const cloudProfileIds = new Set(
-    hostedPlaces(snapshot.browserPlacements)
-      .map((place) => place.profileId)
-      .filter((id): id is string => Boolean(id)),
-  );
-  const cloudRows = rows.filter((entry) => cloudProfileIds.has(entry.profile.id));
-  const hereMachine = hereId
-    ? snapshot.machines.find(
-        (machine) => machine.id === hereId || machineSelfRunnerId(machine) === hereId,
-      )
-    : null;
-  const hereRunnerId = hereMachine ? machineSelfRunnerId(hereMachine) : null;
-  const localRows = rows.filter((entry) => {
-    if (cloudProfileIds.has(entry.profile.id)) return false;
-    return hereRunnerId ? entry.profile.homeRunnerId === hereRunnerId : true;
-  });
-  if (
-    localRows.length === 1 &&
-    cloudRows.length === 1 &&
-    localRows[0]!.profile.id !== cloudRows[0]!.profile.id &&
-    (rowProfileId === localRows[0]!.profile.id || rowProfileId === cloudRows[0]!.profile.id)
-  ) {
-    return { from: localRows[0]!.profile.id, to: cloudRows[0]!.profile.id };
-  }
-  const other = rows.find((entry) => entry.profile.id !== rowProfileId);
-  if (other) return { from: rowProfileId, to: other.profile.id };
-  const connectedChrome = chromeSources.find((source) => source.connected);
-  if (connectedChrome) return { from: connectedChrome.id, to: rowProfileId };
-  return null;
-}
-
 export interface BrowserSignInCopyStorageIssue {
   readonly site: string;
   readonly reason: "open" | "may-ask-again" | "unknown";

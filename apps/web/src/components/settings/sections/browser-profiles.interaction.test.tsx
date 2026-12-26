@@ -2,12 +2,7 @@
 
 import { createId, RunnerIdSchema } from "@opensteer/core";
 
-import {
-  browserProfileSettingsRows,
-  browserSignInCopyDefaults,
-  HostClientRequestError,
-  type HostSnapshot,
-} from "@opensteer/client/host";
+import { HostClientRequestError, type HostSnapshot } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -319,7 +314,7 @@ describe("Settings → Browser profiles", () => {
     expect(row.textContent).toContain("Copied sign-ins for 1 site.");
   });
 
-  it("pre-fills Mac → Cloud when there is one local and one cloud profile, copies with one button, and shows the honest note", async () => {
+  it("requires both choices even for one Mac and one cloud profile and warns before replacing sign-ins", async () => {
     const cloudRunnerId = RunnerIdSchema.parse("rnr_77777777-7777-4777-8777-777777777777");
     const macRunnerId = RunnerIdSchema.parse("rnr_99999999-9999-4999-8999-999999999999");
     const { dispatch, page } = await mount({
@@ -354,10 +349,17 @@ describe("Settings → Browser profiles", () => {
     const toTrigger = button(page, "Copy sign-ins to");
     expect(fromTrigger.getAttribute("aria-haspopup")).toBe("menu");
     expect(toTrigger.getAttribute("aria-haspopup")).toBe("menu");
-    expect(fromTrigger.textContent).toBe("Mac (Desk Mac)");
-    expect(fromTrigger.title).toBe("Mac (Desk Mac)");
-    expect(toTrigger.textContent).toBe("Cloud");
-    expect(toTrigger.title).toBe("Cloud");
+    expect(fromTrigger.textContent).toBe("Choose…");
+    expect(toTrigger.textContent).toBe("Choose…");
+    expect(button(page, "Copy").disabled).toBe(true);
+    await click(fromTrigger);
+    await click(radioMenuItem("Mac (Desk Mac)"));
+    expect(button(page, "Copy").disabled).toBe(true);
+    await click(toTrigger);
+    expect(radioMenuItem("Mac (Desk Mac)").disabled).toBe(true);
+    await click(radioMenuItem("Cloud"));
+    expect(page.textContent).toContain("This replaces sign-ins in Cloud for the sites you copy.");
+    expect(dispatch).not.toHaveBeenCalled();
     // No per-site picker or checkboxes.
     expect(page.querySelectorAll('input[type="checkbox"]')).toHaveLength(0);
 
@@ -398,26 +400,21 @@ describe("Settings → Browser profiles", () => {
       ],
     });
 
-    // When this computer (Desk Mac) has one local profile and there is one cloud profile,
-    // the local → cloud shortcut applies when opening Mac or Cloud, never a third profile (Studio).
-    const sortedRows = browserProfileSettingsRows(snapshot, "restart-device");
-    expect(browserSignInCopyDefaults(sortedRows, snapshot, "restart-device", "bpr_cloud")).toEqual({
-      from: "bpr_mac",
-      to: "bpr_cloud",
-    });
-    expect(browserSignInCopyDefaults(sortedRows, snapshot, "restart-device", "bpr_mac")).toEqual({
-      from: "bpr_mac",
-      to: "bpr_cloud",
-    });
-    expect(browserSignInCopyDefaults(sortedRows, snapshot, "restart-device", "bpr_studio")).toEqual(
-      { from: "bpr_studio", to: "bpr_cloud" },
-    );
-
-    // Opening on a third profile (Studio) prefers Studio as From.
+    // The clicked row says nothing about whether it is signed in.
     await click(button(page, "Manage Studio"));
     await click(menuItem("Copy sign-ins…"));
-    expect(button(page, "Copy sign-ins from").textContent).toBe("Studio (Studio Mac)");
-    expect(button(page, "Copy sign-ins from").title).toBe("Studio (Studio Mac)");
+    const from = button(page, "Copy sign-ins from");
+    const to = button(page, "Copy sign-ins to");
+    expect(from.textContent).toBe("Choose…");
+    expect(to.textContent).toBe("Choose…");
+    await click(to);
+    await click(radioMenuItem("Studio (Studio Mac)"));
+    expect(button(page, "Copy").disabled).toBe(true);
+    await click(from);
+    await click(radioMenuItem("Studio (Studio Mac)"));
+    expect(to.textContent).toBe("Choose…");
+    expect(button(page, "Copy").disabled).toBe(true);
+    expect(dispatch).not.toHaveBeenCalled();
     await click(button(page, "Cancel"));
 
     // Select Mac → Cloud; pending state labels the secondary button "Close".
@@ -512,6 +509,7 @@ describe("Settings → Browser profiles", () => {
     const offlineChromeId = createId("browserSource");
     const longChromeName = "Everyday Chrome on Very Long Studio Mac Profile Name";
     const { dispatch, page } = await mount({
+      profiles: [{ homeRunnerId: null, id: "bpr_work", name: "Work" }],
       chromeSources: [
         { id: chromeId, name: longChromeName, connected: true },
         { id: offlineChromeId, name: "Laptop Chrome", connected: false },
@@ -531,6 +529,8 @@ describe("Settings → Browser profiles", () => {
     });
 
     await click(button(page, "Copy sign-ins from"));
+    expect(button(page, "Copy sign-ins to").textContent).toBe("Choose…");
+    expect(button(page, "Copy").disabled).toBe(true);
     const offlineOption = radioMenuItem("Chrome — Laptop Chrome (offline)");
     expect(offlineOption.disabled).toBe(true);
     // Escape closes only the open picker menu, keeping the Copy sign-ins form open.
