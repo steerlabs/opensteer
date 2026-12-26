@@ -224,7 +224,7 @@ export class BackgroundWork {
         });
     }
     clearTimeout(session.detachedCheck);
-    if ([...session.running.values()].some(({ detached }) => detached))
+    if (!found || [...session.running.values()].some(({ detached }) => detached))
       session.detachedCheck = setTimeout(() => void this.follow(scope, look), 30_000).unref();
   }
 

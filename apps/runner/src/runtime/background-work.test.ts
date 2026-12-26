@@ -109,10 +109,13 @@ it("lists what the agent detached, stays for none of it, and tells the task when
   const look = vi
     .fn<() => Promise<{ id: string; command: string }[] | undefined>>()
     .mockResolvedValue([build])
+    .mockResolvedValueOnce(undefined)
     .mockResolvedValueOnce([build, { id: "b", command: "tmux new -d" }])
     .mockResolvedValueOnce(undefined)
     .mockRejectedValueOnce(new Error("ps took too long"));
+  // No answer at first, as while a build starts: it looks again.
   await tracker.follow("scope", look);
+  await vi.advanceTimersByTimeAsync(30_000);
   const both = [
     { id: "a", kind: "command", label: "nohup build hidden" },
     { id: "b", kind: "command", label: "tmux new -d" },
@@ -134,7 +137,7 @@ it("lists what the agent detached, stays for none of it, and tells the task when
     { text: "Stopped to make room for another engine.\n- nohup build hidden", wakes: false },
   ]);
   await vi.advanceTimersByTimeAsync(60_000);
-  expect(look).toHaveBeenCalledTimes(4);
+  expect(look).toHaveBeenCalledTimes(5);
   tracker.close();
 });
 

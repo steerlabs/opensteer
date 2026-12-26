@@ -389,42 +389,76 @@ describe("ExecutionContainment.liveRoots", () => {
     await expect(containment.liveRoots("run_1")).resolves.toBe("unverifiable");
   });
 
-  it("counts a group whose commands start and end while it looks", async () => {
+  it("counts a group whose commands start and end while it looks, and never takes it for empty", async () => {
     // What a task leaves in the background can be starting in the moment its Run ends.
-    let cgroupProcs = "20\n21\n30\n";
+    let cgroupProcs: number[] = [];
+    let next: number[] | undefined;
     const fakeFs: ExecutionCgroupFs = {
       accessWritable: () => true,
       exists: () => true,
       mkdir: () => undefined,
       readdir: () => [],
-      readFile: () => cgroupProcs,
+      readFile: () => cgroupProcs.join("\n"),
       rmdir: () => undefined,
       writeFile: () => undefined,
     };
-    const listed = [
-      { identity: "20@a", pid: 20, ppid: 5 },
-      { identity: "21@a", pid: 21, ppid: 20 },
-    ];
+    let listed: { identity: string; pid: number; ppid: number }[] = [];
     const containment = new ExecutionContainment({
       bootId: "rbt_a",
       dataDirectory: "/data",
       listProcesses: async () => {
-        // 30 has just ended, and 31 starts behind the reader's back.
-        cgroupProcs = "20\n21\n31\n";
+        // What the group holds changes behind the reader's back.
+        if (next) cgroupProcs = next;
         return listed.map((process) => ({ ...process, scope: containment.scope("run_1") }));
       },
       supervisorPids: () => [20],
+      commands: async (pids) => new Map(pids.map((pid) => [pid, `command ${pid}`])),
       cgroups: new LinuxExecutionCgroups({
         installation: "inst",
         root: "/sys/fs/cgroup/test",
         fs: fakeFs,
       }),
     });
-    await expect(containment.liveRoots("run_1")).resolves.toBe(1);
+    const look = async (before: number[], after = before) => {
+      const during = async <T,>(count: () => Promise<T>) => {
+        cgroupProcs = before;
+        next = after;
+        return count();
+      };
+      return {
+        liveRoots: await during(() => containment.liveRoots("run_1")),
+        liveProcessRoots: await during(() => containment.liveProcessRoots("run_1")),
+        detached: (await during(() => containment.detached("run_1")))?.map(
+          ({ command }) => command,
+        ),
+      };
+    };
+    const nothing = {
+      liveRoots: "unverifiable",
+      liveProcessRoots: "unverifiable",
+      detached: undefined,
+    };
+
+    listed = [
+      { identity: "20@1", pid: 20, ppid: 5 },
+      { identity: "21@2", pid: 21, ppid: 20 },
+      { identity: "22@3", pid: 22, ppid: 20 },
+    ];
+    // 30 has just ended, and 31 starts. The strict count wants to know every process.
+    await expect(look([20, 21, 22, 30], [20, 21, 22, 31])).resolves.toEqual({
+      liveRoots: 1,
+      liveProcessRoots: "unverifiable",
+      detached: ["command 22"],
+    });
+
+    // Beside a shared engine, all there is can be what an ended process has just started.
+    listed = [];
+    await expect(look([30], [31])).resolves.toEqual(nothing);
+    await expect(look([])).resolves.toEqual({ liveRoots: 0, liveProcessRoots: 0, detached: [] });
+
     // One that was there the whole time and is not listed proves nothing.
-    listed.pop();
-    cgroupProcs = "20\n21\n";
-    await expect(containment.liveRoots("run_1")).resolves.toBe("unverifiable");
+    listed = [{ identity: "20@1", pid: 20, ppid: 5 }];
+    await expect(look([20, 21])).resolves.toEqual(nothing);
   });
 
   it("serviceCgroupOnlyContains allows only Runner and clean parked engines, rejecting orphans, escaped cgroups, and app servers", () => {
