@@ -20,6 +20,10 @@ describe("stripRefs", () => {
     ["<file:///tmp/private>", "File"],
     ["before [unfinished](" + href, "before "],
     ["[ref]: <opensteer:future", ""],
+    ["Saved [log](/tmp/a(1.txt) for you.\n\nNext: run it.", "Saved log for you.\n\nNext: run it."],
+    ["[log](/tmp/a(1.txt)", "log"],
+    ["![shot](/tmp/a(1.png), then [b](/tmp/b(2.txt) too", "shot, then b too"],
+    ["See [log](/Users/me/My Files (1.txt now\n\nThen run it.", "See log\n\nThen run it."],
     ["[one][ref] / [ref][] / [ref]\n\n[ref]: " + href + "\n", "one / ref / ref\n\n\n"],
     [
       "[public][ref]\n\n[ref]: https://team.example/c/abc\n[ref]: " + href,

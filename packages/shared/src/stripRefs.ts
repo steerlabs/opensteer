@@ -48,12 +48,28 @@ function labelSource(source: string): string {
   return "";
 }
 
+/**
+ * No more is coming, so a link that never closed loses only its destination, not the rest of the
+ * reply: it ends at a ")" that ends a word, or with its line. One that ends the text goes whole.
+ */
+function endUnfinishedLink(markdown: string): string {
+  const before = hideIncompleteLinkTail(markdown);
+  const link = markdown.slice(before.length);
+  const label = labelSource(link);
+  const opened = (link.startsWith("![") ? 2 : 1) + label.length;
+  if (!link.startsWith("](", opened)) return before;
+  const written = link.slice(opened + 2);
+  const closed = /^[ \t]*\S*?\)(?=[.,;:!?]*(?:\s|$))/u.exec(written)?.[0];
+  const after = closed ? written.slice(closed.length) : (/\n[\s\S]*/u.exec(written)?.[0] ?? "");
+  return closed || after.trim() ? before + label + after : before;
+}
+
 function escapeLinkSyntax(source: string): string {
   return source.replace(/\\[\s\S]|[[<]/gu, (token) => (token.length === 1 ? "\\" + token : token));
 }
 
 function stripPrivateLinks(markdown: string, neutralize = false): string {
-  const source = hideIncompleteLinkTail(markdown);
+  const source = neutralize ? hideIncompleteLinkTail(markdown) : endUnfinishedLink(markdown);
   const tree = markdownSourceTree(source);
   const definitions = new Map<string, string>();
   visitMarkdownSource(
