@@ -1326,6 +1326,8 @@ export const browserViewerCloseCodes = {
  * that has not been opened yet, and from a Host older than this field.
  */
 export const BrowserProfileSchema = z.object({
+  /** Index in the shared cloud profile palette. Local profiles and earlier Homes omit it. */
+  colour: z.int().nonnegative().optional(),
   homeRunnerId: RunnerIdSchema.nullable().default(null),
   id: BrowserProfileIdSchema,
   name: z.string().min(1).max(120),

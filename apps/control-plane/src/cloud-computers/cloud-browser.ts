@@ -2,7 +2,9 @@ import { activeGrant } from "./cloud-browser-grant.js";
 import {
   BrowserExitAction,
   furtherBrowserMark,
+  mainBrowserName,
 } from "@opensteer/control-plane-protocol/browser-exit";
+import { browserColours } from "./browser-colour.js";
 import { BrowserOperations, type BrowserJob, type BrowserOperation } from "./browser-operations.js";
 import { fleetExit, sameExit } from "./applied-exit.js";
 import { DeviceExits } from "./device-exit.js";
@@ -36,13 +38,21 @@ export const nameBrowserInput = z.strictObject({
   browserId: z.string().min(1).max(255),
   name: browserName,
 });
+export const eraseBrowserInput = z.strictObject({ browserId: z.string().min(1).max(255) });
 /** One of a computer's browsers, as its Home and the person's own apps are told of it. */
-export interface ListedBrowser {
+interface ToldBrowser {
   readonly browserId: string;
   readonly main: boolean;
   readonly name?: string;
-  /** The person deleted it. It never opens again. */
+  /** It never opens again: the person deleted it, or its computer is being deleted. */
   readonly erased?: true;
+}
+/** As the whole list says it. */
+export interface ListedBrowser extends ToldBrowser {
+  /** Which colour every app draws it in (`browserColours`). */
+  readonly colour: number;
+  /** It was the person, who still has the computer. Said to the Home, whose profile of it goes too. */
+  readonly erasedByPerson?: true;
 }
 
 const login = z
@@ -203,7 +213,7 @@ const listed = (row: {
   main: boolean;
   name: string | null;
   state: string;
-}): ListedBrowser => ({
+}): ToldBrowser => ({
   browserId: row.browser,
   main: row.main,
   ...(row.name === null ? {} : { name: row.name }),
@@ -415,17 +425,41 @@ export class CloudBrowsers {
     return main?.main ? { browserId: main.browserId } : null;
   }
   /** Every browser of the Home, the main one first, then as they were made. The further ones stay
-   * on it when they are erased: that they are is the Account's word, and nobody else has it. */
+   * on it when they are erased: that they are is the Account's word, and nobody else has it. A main
+   * one that nobody has named has a name here, too, so that every app calls it the same: "Personal",
+   * or "Personal 2" while the person calls another so. It is always said: a Home takes no name for
+   * no change and would go on with the first. */
   async list(deploymentId: string): Promise<ListedBrowser[]> {
     if (!this.options.controller) return [];
     const rows = await this.#kept(this.db, deploymentId)
       .select(["b.browser", "b.main", "b.name", "b.state"])
+      // Two things end a further browser: the person's word (`erase`), and losing the computer.
+      .select(
+        sql<boolean>`c.deletion_requested_at is null and c.tombstoned_at is null
+          and c.state <> 'deleted' and c.account_id is not null`.as("kept"),
+      )
       .where((eb) => eb.or([eb("b.state", "in", ["first", "open"]), eb("b.main", "=", false)]))
       .orderBy("b.main", "desc")
       .orderBy("b.createdAt")
       .orderBy("b.browser")
       .execute();
-    return rows.map(listed);
+    const taken = new Set(
+      rows
+        .filter(({ state }) => state === "first" || state === "open")
+        .map(({ name }) => name?.trim().toLowerCase()),
+    );
+    let given = mainBrowserName;
+    for (let next = 2; taken.has(given.toLowerCase()); next++) given = `${mainBrowserName} ${next}`;
+    const browsers = rows.map(({ kept, ...row }) => ({
+      ...listed({ ...row, name: row.name ?? (row.main ? given : null) }),
+      kept,
+    }));
+    const colours = browserColours(browsers);
+    return browsers.map(({ kept, ...browser }, at) => ({
+      ...browser,
+      colour: colours[at]!,
+      ...(browser.erased && kept ? { erasedByPerson: true } : {}),
+    }));
   }
   /** How many browsers the Home's computer may have, and how many more can be made now. */
   async room(deploymentId: string) {

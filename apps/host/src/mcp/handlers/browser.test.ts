@@ -368,6 +368,20 @@ describe("browser_connect", () => {
     expect(ports.issueTicket).not.toHaveBeenCalled();
   });
 
+  it("opens nothing and makes no ticket while the Home has no address to give", async () => {
+    const { ports, handlers } = fixture();
+    Object.defineProperty(ports, "origin", {
+      get: () => {
+        throw new OpensteerError({ code: "conflict", message: "The address is not ready yet." });
+      },
+    });
+    expect(
+      await refusal(handlers.browser_connect(call(connection(selected(mine)), {}) as never)),
+    ).toMatchObject({ code: "conflict", message: "The address is not ready yet." });
+    expect(ports.tabs.open).not.toHaveBeenCalled();
+    expect(ports.issueTicket).not.toHaveBeenCalled();
+  });
+
   it("uses ws:// only for a Home served over plain http, and refuses plainly where the browser cannot confine a raw client", async () => {
     const local = fixture({ origin: new URL("http://127.0.0.1:4310") });
     expect(

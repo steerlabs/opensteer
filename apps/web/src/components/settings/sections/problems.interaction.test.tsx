@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
 import { emptyExecutionPreferences } from "@opensteer/core";
+import { rpcSuccess } from "@opensteer/protocol";
 import { MockHostClient } from "@opensteer/client/mock";
 import type { Problem } from "@opensteer/protocol/problems";
 import { unwrapRpcResult } from "@opensteer/client/host";
@@ -8,7 +9,7 @@ import type { ProblemReporting } from "@opensteer/protocol";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ShellContext } from "../../app-shell.js";
 import { ProblemsGroup } from "./problems.js";
 
@@ -46,9 +47,22 @@ const problems: Problem[] = [
   },
 ];
 
-async function mount(destination: ProblemReporting["destination"]) {
+async function mount(destination: ProblemReporting["destination"], full = false) {
   const hostClient = new MockHostClient({ latencyMs: 0 });
   hostClient.setProblems(problems, destination);
+  if (full) {
+    const view = unwrapRpcResult(await hostClient.rpc["problems.get"]({}));
+    Object.assign(hostClient, {
+      rpc: {
+        "problems.get": async () =>
+          rpcSuccess({
+            ...view,
+            problems: [],
+            workspaceDisk: { freeBytes: 0, folders: [{ name: "my project", bytes: 2 ** 30 }] },
+          }),
+      },
+    });
+  }
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -89,6 +103,35 @@ const button = (label: string) =>
   [...document.querySelectorAll("button")].find((candidate) => candidate.textContent === label)!;
 
 describe("Settings → Problems", () => {
+  it("updates an open Diagnostics view after the next Ubuntu sample", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const { container, hostClient } = await mount("operator", true);
+      const view = unwrapRpcResult(await hostClient.rpc["problems.get"]({}));
+      expect(text(container)).toContain("~/my project");
+      vi.spyOn(hostClient.rpc, "problems.get").mockResolvedValue(
+        rpcSuccess({ ...view, workspaceDisk: undefined }),
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(text(container)).toContain("No problems");
+      expect(text(container)).not.toContain("~/my project");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows the Ubuntu warning and folder names separately from what is sent", async () => {
+    const { container } = await mount("operator", true);
+    expect(text(container)).toContain("1 problem");
+    expect(text(container)).toContain("Ubuntu");
+    expect(text(container)).toContain("~/my project");
+    await act(async () => button("See what is sent").click());
+    expect(document.querySelector(".problem-report__exact")?.textContent).not.toContain(
+      "my project",
+    );
+  });
   it("says each problem in the table's own words, what to do, and nothing more", async () => {
     const { container } = await mount("none");
     expect(text(container)).toContain("A Stop could not be confirmed, so its task is held.");

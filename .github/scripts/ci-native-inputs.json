@@ -763,6 +763,7 @@
     "apps/runner/src/workers/worker-control.ts",
     "apps/runner/src/workers/worker-placement.ts",
     "apps/runner/src/workers/worker-recovery.ts",
+    "apps/runner/src/workers/workspace-disk.ts",
     "apps/runner/tsconfig.json",
     "packages/access",
     "packages/agent-plugins",

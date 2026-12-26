@@ -57,7 +57,11 @@ import {
 import { computerGlyph, orderDevices } from "@opensteer/client/computers";
 import type { ApprovedComputerApp, OwnerWindowInfo } from "@opensteer/protocol";
 import { classifyClientFailure } from "@opensteer/client/connections";
-import { clientIssue, presentClientIssue } from "@opensteer/client/feedback";
+import {
+  clientIssue,
+  cloudBrowserMissingWords,
+  presentClientIssue,
+} from "@opensteer/client/feedback";
 import { act, failureWords } from "../use-action.js";
 import { AppMark } from "../computer-apps/app-icons.js";
 import { ownAppsFilter } from "../apps/own-apps.js";
@@ -538,6 +542,8 @@ export const StartPage = memo(function StartPage({
         text: profileAwayWords(profile) ?? words,
         pick,
       });
+    else if (reason === "cloud-browser-missing")
+      setRefusal({ kind: "message", text: cloudBrowserMissingWords, pick });
     else if (reason === "browser-placement-unavailable")
       setRefusal({
         kind: "message",

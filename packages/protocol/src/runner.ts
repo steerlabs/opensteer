@@ -557,6 +557,7 @@ export const runEventsCapability = "run-events-v2";
 export const runRetryCapability = "run-retry-v1";
 export const messagePhaseCapability = "message-phase-v1";
 export const runPlacementCapability = "run-placement-v1";
+export const workspaceDiskCapability = "workspace-disk-v1";
 export const runWorkingCapability = "run-working-v1";
 export const taskTitleCapability = "task-title-v1";
 /** The Runner has the skill `opensteer:code`; one without it refuses a Run that names it. */
@@ -2555,6 +2556,24 @@ export const LiveMachineFactsSchema = RunnerMachineFactsSchema.extend({
 });
 export type LiveMachineFacts = z.infer<typeof LiveMachineFactsSchema>;
 
+/** Only for the person's Diagnostics. Never part of shared machine facts or a health report. */
+export const WorkspaceDiskSchema = z.strictObject({
+  freeBytes: z.number().int().nonnegative(),
+  folders: z
+    .array(
+      z.strictObject({
+        name: z
+          .string()
+          .min(1)
+          .max(255)
+          .regex(/^[^/\p{Cc}\p{Cf}]+$/u),
+        bytes: z.number().int().nonnegative(),
+      }),
+    )
+    .max(3),
+});
+export type WorkspaceDisk = z.infer<typeof WorkspaceDiskSchema>;
+
 export const RunnerAgentInstructionsReportSchema = z.strictObject({
   ...fencedMessageBase,
   type: z.literal("runner.agent-instructions.report"),
@@ -2640,6 +2659,7 @@ export const RunnerOperationalMessageSchema = z.discriminatedUnion("type", [
     activeTriggerOccurrenceIds: z.array(TriggerOccurrenceIdSchema).max(1_000),
     activeWatchActivationIds: z.array(TriggerWatchActivationIdSchema).max(1_000),
     machine: RunnerMachineFactsSchema.optional(),
+    workspaceDisk: WorkspaceDiskSchema.optional(),
     sentAt: IsoDateTimeSchema,
   }),
   z.strictObject({
@@ -2992,6 +3012,7 @@ export const HostToRunnerMessageSchema = z.discriminatedUnion("type", [
     /** Present and true when the Host accepts `runner.run-working`; sent only to a Runner advertising `run-working-v1`. */
     acceptsRunWorking: z.literal(true).optional(),
     acceptsRunPlacement: z.literal(true).optional(),
+    acceptsWorkspaceDisk: z.literal(true).optional(),
     serverTime: IsoDateTimeSchema,
     type: z.literal("host.welcome"),
   }),

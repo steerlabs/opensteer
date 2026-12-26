@@ -1,3 +1,4 @@
+import { mainComputerHold } from "@opensteer/client/computers";
 import { usePopUps } from "../ui/pop-up.js";
 import { Alert } from "react-native";
 import {
@@ -204,7 +205,7 @@ import { bubble } from "./bubble.js";
 import type { ThreadMutationOwner } from "./thread-mutation-gate.js";
 import { useThreadMutation } from "./thread-mutation-registry.js";
 import { UsageNotice } from "./usage-notice.js";
-import { ComposerNotice, ComposerOutcome } from "./composer-notice.js";
+import { ComposerNotice, ComposerOutcome, MainComputerHoldNotice } from "./composer-notice.js";
 
 /**
  * One Thread: its transcript, and the surface that answers it.
@@ -382,6 +383,7 @@ function selectThreadPane(snapshot: HostSnapshot, threadId: string) {
     assignments: snapshot.assignments,
     browserSessions: snapshot.browserSessions,
     browserProfiles: snapshot.browserProfiles,
+    mainComputer: snapshot.mainComputer,
     connection: snapshot.connection,
     connectionInterrupted: snapshot.connectionInterrupted,
     network: snapshot.network,
@@ -721,12 +723,15 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
         : null,
     [environment, snapshot.environments, snapshot.machines, snapshot.voiceHistory],
   );
-  const wakeComputer = useWakeForPerson(
-    props.hostClient,
-    taskComputer,
-    // A task stays under the screens opened over it. Coming back to it opens it again.
-    onScreen && thread && thread.status !== "archived" ? thread.id : undefined,
-  );
+  const { wakeComputer, waking } = useWakeForPerson(props.hostClient, taskComputer);
+  // A notification can open this pane before the task or its computer arrives.
+  // This pane is keyed by task, so revealing it again is not another opening.
+  const opened = useRef(false);
+  useEffect(() => {
+    if (opened.current || !showing || !thread || !taskComputer) return;
+    opened.current = true;
+    if (thread.status !== "archived") wakeComputer();
+  }, [showing, taskComputer, thread, wakeComputer]);
   const computerName = useMemo(
     () =>
       taskComputer &&
@@ -761,9 +766,10 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
       : canRespond && taskComputer?.agentsStopped
         ? taskComputer.detail
         : canRespond && environment?.status === "disconnected" && !computerPending
-          ? `${taskComputer?.name ?? environment.name} ${taskComputer && wakesForTask(taskComputer) ? (startHold ? "waking" : "asleep") : "offline"}`
+          ? `${taskComputer?.name ?? environment.name} ${taskComputer && wakesForTask(taskComputer) ? (startHold || waking ? "waking" : "asleep") : "offline"}`
           : null;
 
+  const hold = mainComputerHold(snapshot.mainComputer);
   const continueOffer =
     thread && canRespond && snapshot.voiceHistory === null
       ? continueOnMainOffer({
@@ -2159,6 +2165,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
             </ComposerDockRow>
           ) : (
             <>
+              {hold?.held ? <MainComputerHoldNotice hold={hold} /> : null}
               {continueOffer ? (
                 <ComposerNotice
                   action={{

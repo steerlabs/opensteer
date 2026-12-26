@@ -105,6 +105,7 @@ import {
   managerSkillCapability,
   taskTitleCapability,
   runPlacementCapability,
+  workspaceDiskCapability,
   type RunnerChallenge,
   type RunnerCommand,
   type RunnerConnectionFence,
@@ -1360,6 +1361,7 @@ export class ReconnectingHostConnection {
       ...(!pendingStops && this.#machineBootId ? { machineBootId: this.#machineBootId } : {}),
       capabilities: [
         ...runnerCapabilities(harnessDrivers),
+        ...(this.#machineFacts.workspaceDisk ? ([workspaceDiskCapability] as const) : []),
         ...(this.#browserExit ? ["browser-exit-v1" as const] : []),
         ...(agents?.runFileOptions || agents?.runtime.homeFileOptions?.()
           ? [
@@ -1986,9 +1988,11 @@ export class ReconnectingHostConnection {
       void Promise.resolve()
         .then(() => {
           const machine = this.#sampleMachine();
+          const disk = this.#machineFacts.workspaceDisk?.();
           return sink.send({
             ...work.activity(),
             ...(machine ? { machine } : {}),
+            ...(welcome.acceptsWorkspaceDisk && disk ? { workspaceDisk: disk } : {}),
             sentAt: this.#fence.heartbeatTimestamp(),
             type: "runner.heartbeat",
           });

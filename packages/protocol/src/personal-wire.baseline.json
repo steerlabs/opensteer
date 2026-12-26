@@ -103359,6 +103359,11 @@
          "items": {
           "type": "object",
           "properties": {
+           "colour": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+           },
            "homeRunnerId": {
             "anyOf": [
              {
@@ -104191,6 +104196,44 @@
      },
      "required": [
       "destination"
+     ]
+    },
+    "workspaceDisk": {
+     "type": "object",
+     "properties": {
+      "freeBytes": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 9007199254740991
+      },
+      "folders": {
+       "maxItems": 3,
+       "type": "array",
+       "items": {
+        "type": "object",
+        "properties": {
+         "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "^[^/\\p{Cc}\\p{Cf}]+$"
+         },
+         "bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+         }
+        },
+        "required": [
+         "name",
+         "bytes"
+        ]
+       }
+      }
+     },
+     "required": [
+      "freeBytes",
+      "folders"
      ]
     },
     "body": {
@@ -136933,6 +136976,11 @@
     "profile": {
      "type": "object",
      "properties": {
+      "colour": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 9007199254740991
+      },
       "homeRunnerId": {
        "anyOf": [
         {
@@ -137610,6 +137658,11 @@
     "profile": {
      "type": "object",
      "properties": {
+      "colour": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 9007199254740991
+      },
       "homeRunnerId": {
        "anyOf": [
         {

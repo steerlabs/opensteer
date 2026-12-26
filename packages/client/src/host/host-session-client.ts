@@ -3065,6 +3065,7 @@ export class HttpHostClient {
         const engineProfiles: BrowserProfileSummary[] = [];
         for (const profile of data.profiles) {
           const summary: BrowserProfileSummary = {
+            ...(profile.colour === undefined ? {} : { colour: profile.colour }),
             id: profile.id,
             name: profile.name,
             homeRunnerId: profile.homeRunnerId,

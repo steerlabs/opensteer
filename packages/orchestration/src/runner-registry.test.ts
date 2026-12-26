@@ -2365,7 +2365,14 @@ describe("Runner connection registry", () => {
     const runnerId = createId("runner");
     const environmentId = createId("environment");
     const peer = new MemoryRunnerPeer("runner");
-    await registerAttached(registry, hello(runnerId, environmentId, "boot-1"), peer);
+    const computer = hello(runnerId, environmentId, "boot-1");
+    await registerAttached(
+      registry,
+      { ...computer, capabilities: [...computer.capabilities, "workspace-disk-v1"] },
+      peer,
+    );
+    expect(peer.messages[0]).toMatchObject({ acceptsWorkspaceDisk: true });
+    const disk = { freeBytes: 0, folders: [{ name: "private project", bytes: 1234 }] };
     let sentAt = Date.now();
     const heartbeat = (machine?: RunnerMachineFacts) =>
       registry.handle(peer, {
@@ -2373,7 +2380,7 @@ describe("Runner connection registry", () => {
         activeRunIds: [],
         activeTriggerOccurrenceIds: [],
         activeWatchActivationIds: [],
-        ...(machine ? { machine } : {}),
+        ...(machine ? { machine, workspaceDisk: disk } : {}),
         sentAt: new Date((sentAt += 1_000)).toISOString(),
         type: "runner.heartbeat",
       });
@@ -2388,6 +2395,7 @@ describe("Runner connection registry", () => {
     // Connected, but nothing said yet.
     expect(registry.liveMachineFacts(runnerId)).toBeUndefined();
     await heartbeat(laptop);
+    expect(registry.workspaceDisk(environmentId)).toEqual(disk);
     expect(registry.liveMachineFacts(runnerId)).toEqual({ ...laptop, runningTasks: 0 });
 
     // The Runs counted are the ones the Host dispatched to this computer.
@@ -2406,12 +2414,14 @@ describe("Runner connection registry", () => {
     await heartbeat(plugged);
     expect(registry.liveMachineFacts(runnerId)).toEqual({ ...plugged, runningTasks: 1 });
     await heartbeat();
+    expect(registry.workspaceDisk(environmentId)).toBeUndefined();
     expect(registry.liveMachineFacts(runnerId)).toBeUndefined();
     await heartbeat(laptop);
     expect(registry.liveMachineFacts(runnerId)).toMatchObject({ cpuCount: 10, runningTasks: 1 });
     // The facts are the connection's alone: the heartbeat hook, which reaches the database
     // when Runs are active, never hears about them.
     expect(hooks.onHeartbeat).toHaveBeenCalledTimes(4);
+    expect(JSON.stringify(hooks.onHeartbeat.mock.calls)).not.toContain("private project");
     expect(JSON.stringify(hooks.onHeartbeat.mock.calls)).not.toContain("memoryTotalBytes");
 
     registry.disconnect(peer);

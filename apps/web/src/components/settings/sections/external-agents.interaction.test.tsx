@@ -192,6 +192,23 @@ describe("Connected agents: the page", () => {
     );
   });
 
+  it("shows the same Connect URL after the Home moves to a Cloud Computer", async () => {
+    host = new MockHostClient({
+      latencyMs: 0,
+      exposure: "networked",
+      throughWebsite: { email: "alex@example.com", homeKind: "cloud-computer" },
+    });
+    host.connectRemoteAccess("https://main.connect.example");
+    const page = await mount(host);
+    await act(async () =>
+      buttonIn(page.querySelector(".connect-hero")!, "Connect an agent").click(),
+    );
+    await vi.waitFor(() => expect(dialog()!.querySelector('[role="tablist"]')).not.toBeNull());
+    await act(async () => tab("URL").click());
+    expect(dialog()!.querySelector("code")?.textContent).toBe("https://main.connect.example/mcp");
+    expect(dialog()!.textContent).not.toContain("This Mac only");
+  });
+
   it("says Opensteer can't be reached away from its computer, and connects in place once it can", async () => {
     host = new MockHostClient({ latencyMs: 0 });
     const away = {
