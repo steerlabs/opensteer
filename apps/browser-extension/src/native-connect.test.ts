@@ -55,11 +55,15 @@ async function makeSignedInvitation(
     expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
     version: 2 as const,
   };
-  return {
-    invitation: encodeBrowserSourceInvitation({
+  const issue = async (code: string) =>
+    encodeBrowserSourceInvitation({
       ...doc,
-      signature: await signBytes(browserSourceInvitationSigningBytes(doc)),
-    }),
+      code,
+      signature: await signBytes(browserSourceInvitationSigningBytes({ ...doc, code })),
+    });
+  return {
+    invitation: await issue(doc.code),
+    issue,
     signBytes,
     spki,
   };
@@ -553,6 +557,87 @@ describe("worker native messaging auto-connect", () => {
       });
     },
   );
+
+  it("recovers the exact replacement on Try again when the Home paired but the reply was lost", async () => {
+    const before = await makeSignedInvitation(origin, deploymentId);
+    const after = await makeSignedInvitation(origin, deploymentId);
+    const previous = {
+      ...savedEnd(2, before.spki),
+      held: undefined,
+      stoppedSites: ["https://stopped.test"],
+    };
+    stored.connections = [previous];
+    const pending = { targetId: sourceId, pairingId: "first" };
+    const replacement = BrowserSourceIdSchema.parse("bsr_22222222-2222-4222-8222-222222222222");
+    const recovered = BrowserSourceIdSchema.parse("bsr_33333333-3333-4333-8333-333333333333");
+    const invitation = { ok: true, invitation: after.invitation, replaces: sourceId };
+    sendNativeMessage.mockResolvedValueOnce({ ...invitation, pending });
+    const pair = vi.fn();
+    fetchMock.mockImplementation(async (input, init) => {
+      const path = new URL(input).pathname;
+      if (path.endsWith("/pair/challenge")) {
+        return Response.json({
+          signature: await after.signBytes(
+            browserSourcePairChallengeBytes(JSON.parse(String(init?.body))),
+          ),
+        });
+      }
+      if (!path.endsWith("/pair")) return new Response(null, { status: 404 });
+      pair(JSON.parse(String(init?.body)), stored.connections);
+      if (pair.mock.calls.length === 1) throw new Error("Lost the response after retirement");
+      answer = async (frame) =>
+        frame.type === "source.challenge"
+          ? proof(after, String(frame.nonce), recovered)
+          : { type: "source.ready", sourceId: recovered };
+      return Response.json({ sourceId: recovered, token: "N".repeat(43) });
+    });
+    await import("./worker.js");
+    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.waitFor(() => expect(pair).toHaveBeenCalledOnce());
+    expect(pair.mock.calls[0]?.[1]).toMatchObject([{ sourceId, pending }]);
+    expect(await ask({ type: "ui.status" })).toMatchObject({
+      value: { connections: [{ state: "pairing-incomplete" }] },
+    });
+    vi.clearAllTimers();
+    vi.resetModules();
+    await import("./worker.js");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(sendNativeMessage).toHaveBeenCalledOnce();
+    expect(await ask({ type: "ui.status" })).toMatchObject({
+      value: { connections: [{ state: "pairing-incomplete" }] },
+    });
+    const next = { targetId: replacement, pairingId: "second" };
+    sendNativeMessage.mockResolvedValueOnce({
+      ...invitation,
+      invitation: await after.issue(`code-${"y".repeat(32)}`),
+      pending: next,
+    });
+    const retry = ask({ type: "ui.connect.local" });
+    await vi.waitFor(() => expect(pair).toHaveBeenCalledTimes(2));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await retry).toMatchObject({
+      value: { connections: [{ state: "connected", sourceId: recovered }] },
+    });
+    expect(sendNativeMessage).toHaveBeenLastCalledWith(opensteerChromeNativeHostName, {
+      type: "connect",
+      version: 1,
+      profiles: [{ deploymentId, sourceId, pending }],
+    });
+    expect(pair.mock.calls[1]?.[1]).toMatchObject([{ sourceId, pending: next }]);
+    expect(pair.mock.calls[1]?.[0].code).not.toBe(pair.mock.calls[0]?.[0].code);
+    expect(pair.mock.calls.map(([body]) => body.replaces)).toEqual([null, null]);
+    expect(stored.connections).toMatchObject([
+      {
+        sourceId: recovered,
+        name: previous.name,
+        stoppedSites: previous.stoppedSites,
+        publicKey: after.spki,
+      },
+    ]);
+    expect(stored.connections).toEqual([
+      expect.not.objectContaining({ pending: expect.anything() }),
+    ]);
+  });
 
   it("adopts the on-disk worker before a stale worker can check or pair", async () => {
     stored.connections = [savedEnd(1, "A".repeat(59))];

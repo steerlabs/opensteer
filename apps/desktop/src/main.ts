@@ -2475,6 +2475,8 @@ async function runDesktop(
             },
             computerName: () => computerName(),
             isSignedIn: async () => (await nativeAuth.state()).account.status === "signed-in",
+            sources: async (deploymentId) =>
+              hostApiData(await ownerHost(deploymentId)["browser.sources.get"]({})).sources,
             pair: async ({ deploymentId, idempotencyKey, replaceSourceId }) => {
               const output = hostApiData(
                 await ownerHost(deploymentId)["commands.dispatch"]({
@@ -2486,7 +2488,7 @@ async function runDesktop(
               if (output.type !== "browser.source.pair") {
                 throw new Error("Unexpected browser.source.pair output.");
               }
-              return { invitation: output.pairing.invitation };
+              return output.pairing;
             },
             resolveLocalTarget: async () => {
               const snapshot = access.snapshot();
