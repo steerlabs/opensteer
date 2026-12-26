@@ -426,9 +426,44 @@ it.each([
       f.options(),
     );
   expect(targets).toEqual([]);
-  expect(await f.store.records()).toEqual([]);
+  await vi.waitFor(async () => expect(await f.store.records()).toEqual([]));
   // Nothing of it is left, so any Opensteer may set it up.
   await expect(f.service.reserve(ownerB, "candidate", "setup-b")).resolves.toMatchObject(ownerB);
+});
+
+it("answers for the other iPhones while one that was removed is still being let go", async () => {
+  const f = await fixture();
+  cleanups.push(f.cleanup);
+  await f.bind();
+  const withdrawal = Promise.withResolvers<void>();
+  f.native.held.set("setup.withdrawWifi", withdrawal.promise);
+  const connection = f.service.forSlot(ownerA).connect(() => undefined);
+  const removed = { assignments: [], retainedDeviceIds: [] };
+  await connection.request("iphone.targets", removed, f.options());
+  await vi.waitFor(() =>
+    expect(f.native.calls.some(({ method }) => method === "setup.withdrawWifi")).toBe(true),
+  );
+  // Asked again meanwhile, it is not let go twice; set up again, it is let go first.
+  await connection.request("iphone.targets", removed, f.options());
+  const again = f.service.reserve(ownerA, "candidate", crypto.randomUUID());
+  withdrawal.resolve();
+  await expect(again).resolves.toMatchObject({ phase: "reserved" });
+  expect(f.native.calls.filter(({ method }) => method === "setup.withdrawWifi")).toHaveLength(1);
+});
+
+it("lets go of a removed iPhone whose Wi-Fi setting it can't change", async () => {
+  const f = await fixture();
+  cleanups.push(f.cleanup);
+  await f.bind();
+  f.native.failures.set(
+    "setup.withdrawWifi",
+    new IphoneServiceError("owned-by-another-deployment"),
+  );
+  await f.service
+    .forSlot(ownerA)
+    .connect(() => undefined)
+    .request("iphone.targets", { assignments: [], retainedDeviceIds: [] }, f.options());
+  await vi.waitFor(async () => expect(await f.store.records()).toEqual([]));
 });
 
 it("invalidates old sessions on helper loss and generation replacement, never replaying effects", async () => {
@@ -738,7 +773,7 @@ it.each([false, true])(
           code: "phone-already-added",
         });
       } else {
-        expect(await f.store.records()).toEqual([]);
+        await vi.waitFor(async () => expect(await f.store.records()).toEqual([]));
         expect(f.native.calls.some(({ method }) => method === "setup.withdrawWifi")).toBe(true);
         await expect(service.reserve(ownerA, "candidate", "new-setup")).resolves.toMatchObject({
           phase: "reserved",
@@ -1633,9 +1668,9 @@ it("preserves the phone Wi-Fi setting on remote per-Mac detach via preserveWifiD
     { assignments: [], retainedDeviceIds: [], preserveWifiDeviceIds: [f.deviceId] },
     f.options(),
   );
+  await vi.waitFor(async () => expect(await f.store.records()).toEqual([]));
   const withdrawCall = f.native.calls.find(({ method }) => method === "setup.withdrawWifi");
   expect(withdrawCall?.params).toMatchObject({ keepPhoneWifiSetting: true });
-  expect(await f.store.records()).toEqual([]);
   await connection.close();
 });
 
