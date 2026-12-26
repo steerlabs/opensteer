@@ -42,6 +42,7 @@ const hostReleasePaths: ReadonlySet<string> = new Set([
 ]);
 
 interface VerifiedStaticAsset {
+  readonly brotli?: VerifiedStaticAsset;
   readonly contentType: string;
   readonly etag: string;
   /**
@@ -222,6 +223,14 @@ export class HostStaticDistribution {
       if (entry.embedsBuildId) embedsBuildId = true;
       if (entry.agentPhoneBytes) agentPhoneFiles.set(entry.path, entry.agentPhoneBytes);
       files.set(entry.path, entry.asset);
+    }
+    for (const [name, brotli] of files) {
+      if (!name.endsWith(".br")) continue;
+      const original = name.slice(0, -3);
+      const asset = files.get(original);
+      if (asset?.cache !== "immutable") continue;
+      files.set(original, { ...asset, brotli });
+      files.delete(name);
     }
     if (!files.has("index.html")) {
       throw new Error("Host Web distribution does not declare index.html");
@@ -489,9 +498,19 @@ function dropFileHeaders(reply: FastifyReply): void {
     .removeHeader("content-encoding");
 }
 
-/** Gzip by its own name, with a weight above 0 and at most 1, of three decimals or fewer. */
-const acceptsGzip =
-  /(?:^|,)\s*gzip\s*(?:;\s*q=(?:1(?:\.0{0,3})?|0\.(?=\d*[1-9])\d{1,3})\s*)?(?:,|$)/iu;
+/** Only encodings named explicitly, with a valid HTTP weight. Prefer Brotli on a tie. */
+function acceptedEncoding(header: string, built: boolean) {
+  let br = 0;
+  let gzip = 0;
+  for (const field of header.split(",")) {
+    const match = /^(br|gzip)(?:\s*;\s*q=(1(?:\.0{0,3})?|0(?:\.\d{0,3})?))?$/iu.exec(field.trim());
+    if (!match) continue;
+    const weight = Number(match[2] ?? 1);
+    if (match[1]!.toLowerCase() === "br") br = weight;
+    else gzip = weight;
+  }
+  return built && br > 0 && br >= gzip ? "br" : gzip > 0 ? "gzip" : undefined;
+}
 
 async function sendStaticFile(
   request: FastifyRequest,
@@ -518,9 +537,13 @@ async function sendStaticFile(
   if (matchesIfNoneMatch(request.headers["if-none-match"], file.etag)) {
     return reply.header("cache-control", kept).code(304).send();
   }
+  const encoding = compressible
+    ? acceptedEncoding(request.headers["accept-encoding"] ?? "", !!file.brotli)
+    : undefined;
+  const representation = encoding === "br" ? file.brotli! : file;
   let handle: Awaited<ReturnType<typeof open>>;
   try {
-    handle = await open(file.realPath, "r");
+    handle = await open(representation.realPath, "r");
   } catch (error) {
     // A published file collected between lookup and open is simply gone.
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return reply.code(404).send();
@@ -530,16 +553,16 @@ async function sendStaticFile(
     const current = await handle.stat();
     if (
       !current.isFile() ||
-      current.size !== file.size ||
-      (file.mtimeMs !== undefined && Math.trunc(current.mtimeMs) !== file.mtimeMs)
+      current.size !== representation.size ||
+      (representation.mtimeMs !== undefined &&
+        Math.trunc(current.mtimeMs) !== representation.mtimeMs)
     ) {
       await handle.close();
       return reply.code(500).send();
     }
     void reply.type(file.contentType).header("cache-control", kept);
-    const gzip = compressible && acceptsGzip.test(String(request.headers["accept-encoding"]));
-    if (gzip) void reply.header("content-encoding", "gzip");
-    else void reply.header("content-length", String(file.size));
+    if (encoding) void reply.header("content-encoding", encoding);
+    if (encoding !== "gzip") void reply.header("content-length", String(representation.size));
     if (request.method === "HEAD") {
       await handle.close();
       return reply.send(Readable.from([]));
@@ -548,9 +571,11 @@ async function sendStaticFile(
     const whole = async function* (chunks: AsyncIterable<Buffer>) {
       yield* chunks;
       // Without a length, only a broken answer tells the browser that the file was cut short.
-      if (stream.bytesRead !== file.size) throw new Error("A Web file changed while it was sent");
+      if (stream.bytesRead !== representation.size)
+        throw new Error("A Web file changed while it was sent");
     };
-    const body = gzip ? pipeline(stream, whole, createGzip(), () => undefined) : stream;
+    const body =
+      encoding === "gzip" ? pipeline(stream, whole, createGzip(), () => undefined) : stream;
     body.once("error", () => dropFileHeaders(reply));
     return reply.send(body);
   } catch (error) {
