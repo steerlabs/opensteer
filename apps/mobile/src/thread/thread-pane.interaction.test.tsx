@@ -6949,6 +6949,53 @@ it("says nothing of the main computer while it is there, and its offline status 
   expect(wake).toHaveBeenCalledTimes(2);
 });
 
+it("opens a linked task once when it arrives after the screen", async () => {
+  const message = said("Check the changes", null);
+  const initial = snapshotFor({ entries: [message], run: null, threadId: workId });
+  const environmentId = initial.threads.find(({ id }) => id === workId)!.environmentId;
+  const loaded: TranscriptFixtureSnapshot = {
+    ...initial,
+    environments: initial.environments.map((env) =>
+      env.id === environmentId
+        ? {
+            ...env,
+            can: { executeTasks: true, wakeWorkspace: true },
+            connected: false,
+            managedWorkspace: true,
+            status: "disconnected",
+          }
+        : env,
+    ),
+  };
+  const host = fakeHost({
+    ...loaded,
+    environments: [],
+    threadLookups: { [workId]: "loading" },
+    threads: loaded.threads.filter(({ id }) => id !== workId),
+    transcripts: {},
+  });
+  const wake = vi.fn(async () => ({ ok: true, data: {} }));
+  Object.defineProperty(host.client.rpc, "machines.wakeWorkspace", {
+    configurable: true,
+    value: wake,
+  });
+  const { rerender } = await mount(host, workId, { messageId: message.id });
+  expect(wake).not.toHaveBeenCalled();
+  await act(async () => host.move({ ...loaded, environments: [] }));
+  expect(wake).not.toHaveBeenCalled();
+  await act(async () => host.move(loaded));
+  expect(wake.mock.calls).toEqual([[{ environmentId }]]);
+
+  // Returning is not a new opening, even after the duplicate guard has expired.
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+  onTestFinished(() => clock.mockRestore());
+  harness.focused = false;
+  await rerender();
+  harness.focused = true;
+  await rerender();
+  expect(wake).toHaveBeenCalledOnce();
+});
+
 it("leaves a computer asleep when the app returns to a task", async () => {
   const initial = snapshotFor({ entries: [], run: null, threadId: workId });
   const environmentId = initial.threads.find(({ id }) => id === workId)!.environmentId;

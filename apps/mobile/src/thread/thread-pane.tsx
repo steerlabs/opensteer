@@ -723,12 +723,15 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
         : null,
     [environment, snapshot.environments, snapshot.machines, snapshot.voiceHistory],
   );
-  // This pane is keyed by task. Revealing it again, for example when a sheet closes
-  // on reconnection, is not another tap on the task.
-  const [opened] = useState(() =>
-    showing && thread && thread.status !== "archived" ? thread.id : undefined,
-  );
-  const { wakeComputer, waking } = useWakeForPerson(props.hostClient, taskComputer, opened);
+  const { wakeComputer, waking } = useWakeForPerson(props.hostClient, taskComputer);
+  // A notification can open this pane before the task or its computer arrives.
+  // This pane is keyed by task, so revealing it again is not another opening.
+  const opened = useRef(false);
+  useEffect(() => {
+    if (opened.current || !showing || !thread || !taskComputer) return;
+    opened.current = true;
+    if (thread.status !== "archived") wakeComputer();
+  }, [showing, taskComputer, thread, wakeComputer]);
   const computerName = useMemo(
     () =>
       taskComputer &&
