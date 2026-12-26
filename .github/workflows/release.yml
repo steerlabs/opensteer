@@ -987,7 +987,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: pnpm desktop:public-release draft --dir "$RUNNER_TEMP/prepared" --repo steerlabs/opensteer
-      # What publish-insider signs has to be this very list: anybody who may write here can edit a draft.
+      # What `sign` signs has to be this very list: anybody who may write here can edit a draft.
       - id: list
         if: needs.preflight.outputs.preview != 'true'
         run: echo "sha256=$(shasum -a 256 "$RUNNER_TEMP/prepared/release.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
@@ -997,14 +997,67 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           PREVIEW_ID: ${{ github.run_id }}-${{ github.run_attempt }}
         run: pnpm desktop:public-release draft --dir "$RUNNER_TEMP/prepared" --repo steerlabs/opensteer --preview "$PREVIEW_ID"
-  publish-insider:
-    needs: [preflight, discover, draft, account]
-    if: ${{ !cancelled() && needs.discover.result == 'success' && needs.account.result == 'success' && needs.preflight.outputs.channel == 'beta' && needs.preflight.outputs.preview != 'true' && (github.event_name == 'workflow_run' || inputs.publish) && needs.discover.outputs.skip == 'false' && (needs.draft.result == 'success' || needs.discover.outputs.reuse == 'true') }}
+  # The Account gives Cloud Computers a Beta only with GitHub's signature that this workflow, on main,
+  # drafted its list. A job of its own that checks out and installs nothing: whatever runs beside
+  # `id-token: write` could sign for this workflow. It holds no Beta back. Without a signature the Beta
+  # goes out all the same, and Cloud Computers wait for the next one.
+  sign:
+    needs: [preflight, discover, draft]
+    if: ${{ !cancelled() && needs.preflight.outputs.channel == 'beta' && needs.preflight.outputs.preview != 'true' && needs.discover.outputs.skip == 'false' && (github.event_name == 'workflow_run' || inputs.publish) }}
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
     permissions:
       contents: write
       id-token: write
       attestations: write
+    env:
+      GH_REPO: steerlabs/opensteer
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.preflight.outputs.tag }}
+    steps:
+      # Anybody who may write here can edit a draft, so only the very list this run drafted is signed.
+      - name: Take the list this run drafted
+        id: drafted
+        env:
+          LIST: ${{ needs.draft.outputs.list }}
+        run: |
+          if [[ -z $LIST ]]; then
+            if gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx release.json.sigstore.json; then
+              echo "::notice::$TAG keeps the signature of the run that drafted it."
+            else
+              echo "::warning::$TAG goes out unsigned: this run did not draft it. Cloud Computers wait for the next Beta."
+            fi
+            exit 0
+          fi
+          gh release download "$TAG" --pattern release.json --dir list
+          echo "$LIST  list/release.json" | sha256sum --check --strict
+          echo "own=true" >> "$GITHUB_OUTPUT"
+      - name: Sign where the list comes from
+        id: proof
+        if: steps.drafted.outputs.own == 'true'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: list/release.json
+          create-storage-record: false
+      - name: Put the signature beside the list
+        if: steps.drafted.outputs.own == 'true'
+        env:
+          BUNDLE: ${{ steps.proof.outputs.bundle-path }}
+        run: |
+          cp "$BUNDLE" list/release.json.sigstore.json
+          gh release upload "$TAG" list/release.json.sigstore.json --clobber
+      - name: Say that this Beta goes out unsigned
+        if: failure()
+        run: |
+          gh release delete-asset "$TAG" release.json.sigstore.json --yes || true
+          echo "::warning::$TAG goes out unsigned. Cloud Computers wait for the next Beta."
+  publish-insider:
+    needs: [preflight, discover, draft, sign, account]
+    if: ${{ !cancelled() && needs.discover.result == 'success' && needs.account.result == 'success' && needs.preflight.outputs.channel == 'beta' && needs.preflight.outputs.preview != 'true' && (github.event_name == 'workflow_run' || inputs.publish) && needs.discover.outputs.skip == 'false' && (needs.draft.result == 'success' || needs.discover.outputs.reuse == 'true') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       # Publishing tooling comes from preflight's verified main commit so a
       # source that predates a publisher flag can still be published. The publisher
@@ -1017,38 +1070,6 @@ jobs:
       - uses: ./.github/actions/ci-setup
         with:
           go: "false"
-      # The Account gives Cloud Computers a Beta only with GitHub's signature that this workflow, on
-      # main, drafted its list. Without one the Beta goes out all the same and they wait for the next:
-      # when this fails, or when an earlier run made the draft (its list is not known here).
-      - name: Take the list this run drafted
-        id: drafted
-        if: needs.draft.outputs.list != ''
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.preflight.outputs.tag }}
-          LIST: ${{ needs.draft.outputs.list }}
-        run: |
-          gh release download "$TAG" --repo steerlabs/opensteer --pattern release.json --dir "$RUNNER_TEMP/list"
-          echo "$LIST  $RUNNER_TEMP/list/release.json" | shasum -a 256 --check --strict
-      - name: Sign where the list comes from
-        id: proof
-        if: steps.drafted.outcome == 'success'
-        continue-on-error: true
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
-        with:
-          subject-path: ${{ runner.temp }}/list/release.json
-          create-storage-record: false
-      - name: Put the signature beside the list
-        if: steps.proof.outcome == 'success'
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.preflight.outputs.tag }}
-          BUNDLE: ${{ steps.proof.outputs.bundle-path }}
-        run: |
-          cp "$BUNDLE" "$RUNNER_TEMP/list/release.json.sigstore.json"
-          gh release upload "$TAG" "$RUNNER_TEMP/list/release.json.sigstore.json" --repo steerlabs/opensteer --clobber
       - env:
           GITHUB_TOKEN: ${{ github.token }}
           TAG: ${{ needs.preflight.outputs.tag }}
