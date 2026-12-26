@@ -1069,6 +1069,7 @@
 
 .browser-profile-settings__copy {
   display: flex;
+  overflow-wrap: anywhere;
   flex-wrap: wrap;
   align-items: flex-end;
   justify-content: space-between;
