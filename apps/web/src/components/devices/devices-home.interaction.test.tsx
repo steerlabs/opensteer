@@ -391,6 +391,7 @@ describe("Devices: the main computer card", () => {
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         type: "mainComputer.change.start",
+        ifReady: true,
         target: { kind: "cloud-computer", computerId: "cc_mock_ready" },
       }),
     );
@@ -434,6 +435,7 @@ describe("Devices: the main computer card", () => {
     expect(dispatch).toHaveBeenLastCalledWith(
       expect.objectContaining({
         type: "mainComputer.change.start",
+        ifReady: true,
         target: { kind: "cloud-computer", computerId: "cc_mock_ready" },
       }),
     );

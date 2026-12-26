@@ -57,14 +57,14 @@ export const mainComputerCopy = {
   "change.stays.any": "Those that work in a folder of their own on {old} stay there.",
   "ready.title": "Your Cloud Computer is ready",
   "ready.detail":
-    "When you switch, running tasks stop and Opensteer is back in a minute or two. Sign in to your AI accounts there once.",
+    "Recent changes copy first, then running tasks stop. Allow a minute or two for Opensteer to switch. Sign in to your AI accounts there once.",
   "ready.switch": "Switch",
   "ready.prepare": "Get it ready",
   "ready.move": "Move Opensteer",
   "ready.stop": "Stop",
   "ready.offer": "Get your Cloud Computer ready?",
   "ready.explain":
-    "Copy Opensteer’s files to your Cloud Computer while you work. Switch within 7 days. You can stop in Devices. That keeps files already copied and doesn’t cancel your subscription.",
+    "Copy Opensteer’s files to your Cloud Computer while you work. This can slow your connection. You have 7 days to switch. Stop in Devices keeps files already copied and doesn’t cancel your subscription.",
   "ready.later": "Not now",
   "ready.copyingTitle": "Getting your Cloud Computer ready",
   "ready.copying": "Copying your files there while you work · {percent}%",
@@ -293,7 +293,8 @@ export function waitingCloudComputerCommand(action: WaitingCloudAction, computer
       computerId,
       idempotencyKey: mutationIdempotencyKey("prepare-cloud-computer"),
     };
-  return mainComputerChangeCommand({ kind: "cloud-computer", computerId });
+  const move = mainComputerChangeCommand({ kind: "cloud-computer", computerId });
+  return action === "switch" ? { ...move, ifReady: true as const } : move;
 }
 
 /** Only a Home that offers preparation can receive Get it ready. */
