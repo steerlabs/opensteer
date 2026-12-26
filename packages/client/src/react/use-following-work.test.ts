@@ -79,6 +79,15 @@ it("counts nothing before the Home is here, and again each time it is back", asy
     await connection("reconnecting");
     await connection("connected");
     expect(preview).toHaveBeenCalledTimes(2);
+    // Another history, on the same connection: here before the screen is drawn again.
+    preview.mockResolvedValueOnce({ ok: true, data: { ...work, tasks: 5, devices: [] } });
+    await act(async () => {
+      for (const session of ["checking", "authenticated"]) {
+        snapshot = { ...snapshot, session };
+        for (const listener of listeners) listener();
+      }
+    });
+    expect(shown).toMatchObject({ tasks: 5 });
   } finally {
     act(() => root.unmount());
     vi.unstubAllGlobals();
