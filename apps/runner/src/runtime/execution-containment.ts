@@ -464,6 +464,43 @@ export class ExecutionContainment {
     return proof;
   }
 
+  /** A task's own kernel cgroup, or a live parent chain to a supervisor the Runner
+   * launched. A marker alone never proves ownership. For a shared engine we also
+   * need the particular command's task marker below the shared supervisor. */
+  async ownsListener(
+    executionId: string,
+    pid: number,
+    sharedEngines: ReadonlySet<string>,
+  ): Promise<boolean> {
+    if (pid <= 1 || pid === this.#selfPid) return false;
+    const group = this.#cgroups?.readProcs(this.#bootId, executionId);
+    if (group === null) return false;
+    if (group?.includes(pid)) return true;
+    if (!this.#list) return false;
+    const listing = normalizeInventory(await this.#list(executionScopeVariable));
+    if (listing.incomplete) return false;
+    const byPid = new Map(listing.processes.map((p) => [p.pid, p]));
+    const supervisors = new Map(
+      this.#supervisedProcesses().map((p) => [p.pid, p.environment[executionScopeVariable]]),
+    );
+    const scope = this.scope(executionId);
+    const shared = new Set([...sharedEngines].map((id) => this.scope(id)));
+    let command = false;
+    const seen = new Set<number>();
+    for (let p = byPid.get(pid); p && !seen.has(p.pid); p = byPid.get(p.ppid)) {
+      if (p.unreadable || listing.vanishedPids?.has(p.pid)) return false;
+      seen.add(p.pid);
+      if (supervisors.has(p.pid)) {
+        const launch = supervisors.get(p.pid);
+        if (pid === p.pid || p.ppid !== this.#selfPid || !launch) return false;
+        return launch === scope || (shared.has(launch) && command);
+      }
+      if (p.scope === scope) command = true;
+      else if (p.scope && !shared.has(p.scope)) return false;
+    }
+    return false;
+  }
+
   /** Detached servers can outlast the command whose terminal the provider closed. */
   async listeningPort(executionId: string): Promise<number | undefined> {
     if (!this.#list || process.platform === "win32") return;

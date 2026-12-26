@@ -1,5 +1,10 @@
 import { TaskRuntimeFenceSchema } from "./runner-identity.js";
-import { AppIdSchema, AppServerPrepareSchema, RunnerIdSchema } from "@opensteer/core";
+import {
+  AppIdSchema,
+  AppServerPrepareSchema,
+  RunnerIdSchema,
+  ThreadIdSchema,
+} from "@opensteer/core";
 import { z } from "zod";
 import { ComputerFolderSchema } from "@opensteer/core";
 
@@ -69,6 +74,7 @@ export const HostAppRequestSchema = z.discriminatedUnion("type", [
   z.strictObject({
     ...request,
     type: z.literal("host.app.preview"),
+    threadId: ThreadIdSchema,
     appId: PublishedAppIdSchema,
     generation,
     port: z.number().int().min(1024).max(65535),

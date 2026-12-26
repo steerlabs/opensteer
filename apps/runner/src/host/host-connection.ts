@@ -3309,7 +3309,9 @@ export class AgentsWorkSession implements RunnerWorkSession {
         port,
         AbortSignal.any([this.#signal, controller.signal]),
         signal,
-        request.type === "host.app.preview" ? "preview" : "app",
+        request.type === "host.app.preview"
+          ? (pid) => this.#options.agents.runtime.ownsPreviewListener(request.threadId, pid)
+          : undefined,
       );
       retained = true;
       void tunnel.done.finally(() => this.#appRequests.delete(request.requestId));
@@ -4098,7 +4100,7 @@ export function runnerCapabilities(
     // advertised until no supported Home gates on it (`pluginServersCapability`).
     pluginServersCapability,
     ...(process.platform === "darwin" || process.platform === "linux"
-      ? ["task-preview-v1" as const]
+      ? ["task-owned-preview-v1" as const]
       : []),
     "native-session-continuation-v1",
     "requester-time-zone-v1",

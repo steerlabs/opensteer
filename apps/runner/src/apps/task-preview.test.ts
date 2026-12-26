@@ -2,20 +2,71 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:net";
 import { expect, it } from "vitest";
-import { connectTaskPreview, previewOwner } from "./task-preview.js";
+import { connectTaskPreview } from "./task-preview.js";
 
-it.runIf(!!process.getuid)(
-  "allows only the task user's accepted socket, excluding Opensteer services",
-  () => {
-    const user = process.getuid!();
-    const owner = { user, command: "node", pid: 123456789 };
-    expect(previewOwner(owner)).toBe(true);
-    expect(previewOwner({ ...owner, user: user + 1 })).toBe(false);
-    expect(previewOwner({ ...owner, pid: process.pid })).toBe(false);
-    for (const command of ["postgres", "Opensteer", "opensteer-runner", "chrome", "sshd"])
-      expect(previewOwner({ ...owner, command })).toBe(false);
-  },
-);
+import { ExecutionContainment, executionScopeVariable } from "../runtime/execution-containment.js";
+
+it("requires this task's live containment proof, even for same-user processes", async () => {
+  const row = (pid: number, ppid: number, scope: string | null = null) => ({
+    identity: String(pid),
+    pid,
+    ppid,
+    scope,
+  });
+  const c: ExecutionContainment = new ExecutionContainment({
+    bootId: "test",
+    dataDirectory: "fixture",
+    selfPid: 10,
+    supervisedProcesses: () => [
+      { pid: 20, environment: { [executionScopeVariable]: c.scope("mine") } },
+      { pid: 30, environment: { [executionScopeVariable]: c.scope("theirs") } },
+      { pid: 40, environment: {} },
+      { pid: 50, environment: { [executionScopeVariable]: c.scope("engine-shared") } },
+    ],
+    listProcesses: async () => [
+      row(20, 10),
+      row(21, 20, c.scope("mine")),
+      row(22, 21),
+      row(30, 10),
+      row(31, 30, c.scope("theirs")),
+      row(40, 10),
+      row(41, 40),
+      row(42, 1),
+      row(43, 1),
+      row(44, 1),
+      row(45, 1),
+      row(46, 1),
+      row(47, 1),
+      row(50, 10),
+      row(51, 50, c.scope("engine-shared")),
+      row(52, 51, c.scope("mine")),
+      row(53, 51, c.scope("theirs")),
+      row(54, 1, c.scope("mine")),
+      { ...row(55, 21), unreadable: true },
+    ],
+  });
+  const belongs = (pid: number) => c.ownsListener("mine", pid, new Set(["engine-shared"]));
+  for (const [pid, label] of [
+    [10, "Runner"],
+    [20, "supervisor"],
+    [31, "another task"],
+    [41, "managed plugin"],
+    [42, "Home on a dynamic port"],
+    [43, "connector"],
+    [44, "relay"],
+    [45, "database"],
+    [46, "Docker proxy"],
+    [47, "user service"],
+    [51, "shared engine"],
+    [53, "another shared command"],
+    [54, "orphan with only a marker"],
+    [55, "unreadable"],
+    [60, "missing"],
+  ] as const)
+    expect(await belongs(pid), label).toBe(false);
+  expect(await belongs(22)).toBe(true);
+  expect(await belongs(52)).toBe(true);
+});
 
 it.runIf(process.platform === "darwin" || process.platform === "linux")(
   "connects to a real child listener but refuses the Runner and the Home",
@@ -38,11 +89,15 @@ it.runIf(process.platform === "darwin" || process.platform === "linux")(
       await once(runner, "listening");
       const address = runner.address();
       if (!address || typeof address === "string") throw new Error("Missing port");
-      const connect = (port: number, home = 443) =>
-        connectTaskPreview(port, home, AbortSignal.timeout(5000));
-      await expect(connect(port, port)).rejects.toThrow("unavailable");
-      await expect(connect(5432)).rejects.toThrow("unavailable");
-      await expect(connect(address.port)).rejects.toThrow("unavailable");
+      const connect = (port: number, owned = true) =>
+        connectTaskPreview(
+          port,
+          async (pid) => owned && pid === child.pid,
+          AbortSignal.timeout(5000),
+        );
+      await expect(connect(port, false)).rejects.toMatchObject({ name: "PreviewOffline" });
+
+      await expect(connect(address.port)).rejects.toMatchObject({ name: "PreviewOffline" });
       await new Promise<void>((resolve) => runner.close(() => resolve()));
       await expect(connect(address.port)).rejects.toMatchObject({ name: "PreviewOffline" });
       const socket = await connect(port);

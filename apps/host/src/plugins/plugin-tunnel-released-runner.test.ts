@@ -1,4 +1,4 @@
-import { AppIdSchema, RunnerIdSchema, type AppId, type RunnerId } from "@opensteer/core";
+import { createId, AppIdSchema, RunnerIdSchema, type AppId, type RunnerId } from "@opensteer/core";
 import {
   AppRuntimeSpecSchema,
   HostAppRequestSchema,
@@ -141,7 +141,7 @@ it("never sends a private preview to an older Runner or treats it as a plugin", 
   const { tunnel: hub, sent } = tunnel({});
   await expect(
     hub.connect(
-      { appId, preview: true, targetRunnerId: secondMac, port: 5173 },
+      { appId, preview: true, threadId: createId("thread"), targetRunnerId: secondMac, port: 5173 },
       AbortSignal.timeout(500),
     ),
   ).rejects.toThrow("Update");

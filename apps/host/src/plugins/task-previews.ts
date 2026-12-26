@@ -90,7 +90,13 @@ export class TaskPreviews {
     const view = this.#views.get(id);
     if (!view || view.owner !== owner) throw unavailable();
     return this.#tunnels.connect(
-      { preview: true, appId: view.id, port: view.port, targetRunnerId: view.runner },
+      {
+        preview: true,
+        threadId: view.task,
+        appId: view.id,
+        port: view.port,
+        targetRunnerId: view.runner,
+      },
       AbortSignal.any([signal, view.lifetime.signal]),
     );
   }

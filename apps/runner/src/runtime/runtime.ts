@@ -1194,6 +1194,33 @@ export class RunnerRuntime {
     return this.#askedAt === undefined ? Infinity : performance.now() - this.#askedAt;
   }
 
+  /** Never borrow the scope of another task on this computer, even on a shared engine. */
+  async ownsPreviewListener(threadId: ThreadId, pid: number): Promise<boolean> {
+    const scopes = () => {
+      const ids = new Set<string>();
+      const idle = this.#warm.idleScope(threadId);
+      if (idle) ids.add(idle);
+      for (const run of this.#runs.values()) {
+        if (
+          run.command.context.threadId === threadId &&
+          !run.revoked &&
+          !run.forcedStop &&
+          !run.shutdown
+        )
+          ids.add(run.containmentScope);
+      }
+      return ids;
+    };
+    for (const scope of scopes()) {
+      if (
+        (await this.#containment.ownsListener(scope, pid, this.#sharedEngineScopes)) &&
+        scopes().has(scope)
+      )
+        return true;
+    }
+    return false;
+  }
+
   /** Containment execution IDs of idle warm or shared engines this boot owns. */
   parkedEngineScopes(): readonly string[] {
     return [...new Set([...this.#warm.idleScopes(), ...this.#sharedEngineScopes])];

@@ -14,7 +14,7 @@ import { withTimeout } from "@opensteer/shared/withTimeout";
 import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import { Readable, Transform, type Duplex } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { appMaxBytes, refused, type AppId, type RunnerId } from "@opensteer/core";
+import { appMaxBytes, refused, type AppId, type RunnerId, type ThreadId } from "@opensteer/core";
 import {
   appFrameHeaders,
   prepareAppHtml,
@@ -216,6 +216,7 @@ export class PluginTunnel {
       | AppRuntimeSpec
       | {
           readonly preview: true;
+          readonly threadId: ThreadId;
           readonly appId: AppId;
           readonly targetRunnerId: RunnerId;
           readonly port: number;
@@ -274,6 +275,7 @@ export class PluginTunnel {
           "preview" in spec
             ? {
                 type: "host.app.preview",
+                threadId: spec.threadId,
                 requestId: randomUUID(),
                 appId: spec.appId,
                 generation: 1,

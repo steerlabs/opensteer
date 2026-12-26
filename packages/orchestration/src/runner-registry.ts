@@ -2552,7 +2552,7 @@ export class RunnerRegistry {
       signal: connection.disconnected.controller.signal,
       ...(phone ? { phone: true as const } : {}),
       ...(connection.identity.environmentIds.length ? {} : { withoutApps: true as const }),
-      ...(connection.identity.capabilities.includes("task-preview-v1")
+      ...(connection.identity.capabilities.includes("task-owned-preview-v1")
         ? { taskPreview: true as const }
         : {}),
       // Kept for 0.1.808: a Runner that cannot run the plugin servers this tree places.

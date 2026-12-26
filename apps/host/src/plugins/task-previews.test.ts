@@ -29,7 +29,7 @@ it("keeps a preview on its original computer, withdraws streams on a move and ne
   const signal = new AbortController().signal;
   await previews.connect(owner.user.id, id, signal);
   expect(connect).toHaveBeenCalledWith(
-    { preview: true, appId: id, port: 5173, targetRunnerId: runner },
+    { preview: true, threadId: task, appId: id, port: 5173, targetRunnerId: runner },
     expect.any(AbortSignal),
   );
   place.mockResolvedValueOnce(createId("runner"));
@@ -125,6 +125,7 @@ it("isolates HTML, returns on restart, carries hot reload and closes a live sock
     refused = false;
     const down = await get("/work?q=1", cookie);
     expect(down.statusCode).toBe(503);
+    expect(down.body).toContain("in this task");
     expect(down.headers.refresh).toBe("3");
     const post = await app.inject({
       method: "POST",

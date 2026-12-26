@@ -1395,7 +1395,7 @@ export class PluginPages {
           );
         const response = pages.errorResponse(
           503,
-          "The dev server isn’t running. Waiting for it to start…",
+          "The dev server isn’t running in this task. Start it here with your usual command, such as pnpm dev, and keep it running in the task. Waiting for it to start…",
           input.theme,
           wantsHtml,
           input.originMode,

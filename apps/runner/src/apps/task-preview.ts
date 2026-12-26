@@ -5,7 +5,6 @@ import { connect, type Socket } from "node:net";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
-const unavailable = () => new Error("This preview is unavailable.");
 export class PreviewOffline extends Error {
   override readonly name = "PreviewOffline";
   constructor() {
@@ -13,18 +12,7 @@ export class PreviewOffline extends Error {
   }
 }
 
-type Owner = { pid: number; user: number; command: string };
-
-export function previewOwner({ pid, user, command }: Owner) {
-  return (
-    user === process.getuid?.() &&
-    pid > 1 &&
-    pid !== process.pid &&
-    pid !== process.ppid &&
-    !!command &&
-    !/opensteer|postgres|^ssh|chrom(e|ium)|electron|relay/iu.test(command)
-  );
-}
+type Owner = { pid: number; user: number };
 
 // Inspect the accepted end of this connection, never a cached port owner. A listener can
 // change between requests. No HTTP bytes travel until this exact peer has been checked.
@@ -36,7 +24,7 @@ async function peer(socket: Socket, signal: AbortSignal): Promise<Owner | undefi
   if (process.platform === "darwin") {
     const { stdout } = await run(
       "/usr/sbin/lsof",
-      ["-nP", "-a", "-iTCP@" + ip + ":" + port, "-sTCP:ESTABLISHED", "-Fpcun"],
+      ["-nP", "-a", "-iTCP@" + ip + ":" + port, "-sTCP:ESTABLISHED", "-Fpun"],
       options,
     );
     const matches = stdout
@@ -47,7 +35,6 @@ async function peer(socket: Socket, signal: AbortSignal): Promise<Owner | undefi
     return {
       pid: Number(group.split("\n")[0]),
       user: Number(/^u(\d+)$/mu.exec(group)?.[1]),
-      command: /^c(.+)$/mu.exec(group)?.[1] ?? "",
     };
   }
   if (process.platform === "linux") {
@@ -60,7 +47,7 @@ async function peer(socket: Socket, signal: AbortSignal): Promise<Owner | undefi
     if (matches.length !== 1) return;
     const pid = Number(matches[0]![2]);
     const { uid } = await stat("/proc/" + pid);
-    return { pid, user: uid, command: matches[0]![1]! };
+    return { pid, user: uid };
   }
   return undefined;
 }
@@ -68,11 +55,10 @@ async function peer(socket: Socket, signal: AbortSignal): Promise<Owner | undefi
 /** Task links always terminate on the Runner's own loopback, with no hostname resolution. */
 export async function connectTaskPreview(
   port: number,
-  homePort: number,
+  owns: (pid: number) => Promise<boolean>,
   signal: AbortSignal,
 ): Promise<Socket> {
-  if (!Number.isInteger(port) || port < 1024 || port > 65535 || port === homePort || port === 5432)
-    throw unavailable();
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new PreviewOffline();
   for (const host of ["127.0.0.1", "::1"]) {
     signal.throwIfAborted();
     const socket = connect({ host, port });
@@ -87,13 +73,22 @@ export async function connectTaskPreview(
         code !== "ECONNREFUSED" &&
         !(host === "::1" && (code === "EADDRNOTAVAIL" || code === "EAFNOSUPPORT"))
       )
-        throw unavailable();
+        throw new PreviewOffline();
       continue;
     }
     const owner = await peer(socket, signal).catch(() => undefined);
-    if (!signal.aborted && !socket.destroyed && owner && previewOwner(owner)) return socket;
+    if (
+      owner &&
+      owner.user === process.getuid?.() &&
+      !socket.destroyed &&
+      !signal.aborted &&
+      (await owns(owner.pid).catch(() => false)) &&
+      !socket.destroyed &&
+      !signal.aborted
+    )
+      return socket;
     socket.destroy();
-    throw unavailable();
+    throw new PreviewOffline();
   }
   throw new PreviewOffline();
 }

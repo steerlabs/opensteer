@@ -13,7 +13,7 @@ export async function openAppTunnel(
   port: number,
   signal: AbortSignal,
   setupSignal: AbortSignal,
-  kind: "app" | "preview" = "app",
+  ownsPreview?: (pid: number) => Promise<boolean>,
 ): Promise<{ readonly done: Promise<void> }> {
   signal.throwIfAborted();
   const path = `${hostInternalRoutePaths.appTunnel}?ticket=${encodeURIComponent(ticket)}`;
@@ -37,12 +37,11 @@ export async function openAppTunnel(
   try {
     await once(ws, "open", { signal: AbortSignal.any([signal, setupSignal]) });
     const setup = AbortSignal.any([signal, setupSignal]);
-    const tcp =
-      kind === "preview"
-        ? await connectTaskPreview(port, Number(hostTransport.origin.port), setup)
-        : connect({ host: "127.0.0.1", port });
+    const tcp = ownsPreview
+      ? await connectTaskPreview(port, ownsPreview, setup)
+      : connect({ host: "127.0.0.1", port });
     plugin = tcp;
-    const connected = kind === "preview" ? undefined : once(tcp, "connect", { signal: setup });
+    const connected = ownsPreview ? undefined : once(tcp, "connect", { signal: setup });
     const stream = createWebSocketStream(ws, { highWaterMark: 16 * 1_024 });
     const done = new Promise<void>((resolve) => {
       pipeline(stream, tcp, stream, () => {
