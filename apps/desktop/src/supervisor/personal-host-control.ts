@@ -50,7 +50,9 @@ import { clientTimeoutError } from "@opensteer/client/connections";
 import type { PersonalDeploymentManifest } from "../secrets/personal-deployment-store.js";
 import {
   PersonalHostRuntimeRecordSchema,
+  assertSamePersonalHostAuthority,
   type PersonalHostRuntimeRecord,
+  type PersonalHostRuntimeSource,
 } from "./personal-host-runtime.js";
 
 export interface PersonalHostBootstrapResult {
@@ -594,13 +596,16 @@ export type PersonalHostFetch = (
 export class NativePersonalRemoteHostControl {
   readonly #fetch: PersonalHostFetch;
   readonly #requestTimeoutMs: number;
+  readonly #runtime: PersonalHostRuntimeSource;
   readonly #executorAuthorization: ((runtime: PersonalHostRuntimeRecord) => string) | undefined;
 
   constructor(options: {
     readonly fetch?: PersonalHostFetch;
     readonly requestTimeoutMs?: number;
+    readonly runtime: PersonalHostRuntimeSource;
     readonly executorAuthorization?: (runtime: PersonalHostRuntimeRecord) => string;
   }) {
+    this.#runtime = options.runtime;
     this.#executorAuthorization = options.executorAuthorization;
     this.#fetch = options.fetch ?? ((_deploymentId, input, init) => globalThis.fetch(input, init));
     this.#requestTimeoutMs = boundedDuration(
@@ -611,15 +616,9 @@ export class NativePersonalRemoteHostControl {
 
   async status(runtimeInput: PersonalHostRuntimeRecord) {
     const runtime = PersonalHostRuntimeRecordSchema.parse(runtimeInput);
-    const response = await this.#request(
-      runtime.discovery.deploymentId,
-      runtime.localOrigin,
-      "/v1/personal-remote-access",
-      {
-        method: "GET",
-        origin: runtime.localOrigin,
-      },
-    );
+    const response = await this.#request(runtime, "/v1/personal-remote-access", {
+      method: "GET",
+    });
     return hostAnswer(PersonalRemoteAccessStatusSchema, await this.#json(response));
   }
 
@@ -628,16 +627,10 @@ export class NativePersonalRemoteHostControl {
     input: ConfigurePersonalRemoteAccessRequest,
   ) {
     const runtime = PersonalHostRuntimeRecordSchema.parse(runtimeInput);
-    const response = await this.#request(
-      runtime.discovery.deploymentId,
-      runtime.localOrigin,
-      "/v1/personal-remote-access",
-      {
-        body: ConfigurePersonalRemoteAccessRequestSchema.parse(input),
-        method: "PUT",
-        origin: runtime.localOrigin,
-      },
-    );
+    const response = await this.#request(runtime, "/v1/personal-remote-access", {
+      body: ConfigurePersonalRemoteAccessRequestSchema.parse(input),
+      method: "PUT",
+    });
     return hostAnswer(PersonalRemoteAccessStatusSchema, await this.#json(response));
   }
 
@@ -650,14 +643,12 @@ export class NativePersonalRemoteHostControl {
   ) {
     const runtime = PersonalHostRuntimeRecordSchema.parse(runtimeInput);
     const response = await this.#request(
-      runtime.discovery.deploymentId,
-      runtime.localOrigin,
+      runtime,
       `/v1/personal-remote-access/executor/connect-${rotate ? "rotate" : "provision"}`,
       {
         authorization: this.#requireExecutorAuthorization(runtime),
         body: input,
         method: "POST",
-        origin: runtime.localOrigin,
         timeoutMs: 35_000,
       },
     );
@@ -671,13 +662,11 @@ export class NativePersonalRemoteHostControl {
   ): Promise<void> {
     const runtime = PersonalHostRuntimeRecordSchema.parse(runtimeInput);
     const response = await this.#request(
-      runtime.discovery.deploymentId,
-      runtime.localOrigin,
+      runtime,
       "/v1/personal-remote-access/executor/main-computer-lease",
       {
         authorization: this.#requireExecutorAuthorization(runtime),
         method: "DELETE",
-        origin: runtime.localOrigin,
         timeoutMs: options.timeoutMs ?? 5_000,
       },
     );
@@ -691,13 +680,11 @@ export class NativePersonalRemoteHostControl {
   ): Promise<void> {
     const runtime = PersonalHostRuntimeRecordSchema.parse(runtimeInput);
     const response = await this.#request(
-      runtime.discovery.deploymentId,
-      runtime.localOrigin,
+      runtime,
       "/v1/personal-remote-access/executor/main-computer-lease/renew",
       {
         authorization: this.#requireExecutorAuthorization(runtime),
         method: "POST",
-        origin: runtime.localOrigin,
         timeoutMs: options.timeoutMs ?? 5_000,
       },
     );
@@ -709,16 +696,10 @@ export class NativePersonalRemoteHostControl {
     challenge: IssuePersonalHostAccountLinkChallengeResponse,
   ) {
     const runtime = PersonalHostRuntimeRecordSchema.parse(runtimeInput);
-    const response = await this.#request(
-      runtime.discovery.deploymentId,
-      runtime.localOrigin,
-      "/v1/personal-remote-access/account-link/proof",
-      {
-        body: ApprovePersonalHostAccountLinkRequestSchema.parse(challenge),
-        method: "POST",
-        origin: runtime.localOrigin,
-      },
-    );
+    const response = await this.#request(runtime, "/v1/personal-remote-access/account-link/proof", {
+      body: ApprovePersonalHostAccountLinkRequestSchema.parse(challenge),
+      method: "POST",
+    });
     return hostAnswer(ApprovePersonalHostAccountLinkResponseSchema, await this.#json(response));
   }
 
@@ -728,13 +709,11 @@ export class NativePersonalRemoteHostControl {
   ) {
     const runtime = PersonalHostRuntimeRecordSchema.parse(runtimeInput);
     const response = await this.#request(
-      runtime.discovery.deploymentId,
-      runtime.localOrigin,
+      runtime,
       "/v1/personal-remote-access/account-link/consume",
       {
         body: ConsumePersonalHostAccountLinkRequestSchema.parse(input),
         method: "POST",
-        origin: runtime.localOrigin,
       },
       true,
     );
@@ -746,13 +725,11 @@ export class NativePersonalRemoteHostControl {
   async resumeAccountLink(runtimeInput: PersonalHostRuntimeRecord) {
     const runtime = PersonalHostRuntimeRecordSchema.parse(runtimeInput);
     const response = await this.#request(
-      runtime.discovery.deploymentId,
-      runtime.localOrigin,
+      runtime,
       "/v1/personal-remote-access/account-link/resume",
       {
         body: ResumePersonalHostAccountLinkRequestSchema.parse({ schemaVersion: 1 }),
         method: "POST",
-        origin: runtime.localOrigin,
       },
       true,
     );
@@ -767,16 +744,10 @@ export class NativePersonalRemoteHostControl {
    */
   async requestReach(runtimeInput: PersonalHostRuntimeRecord, idempotencyKey: string) {
     const runtime = PersonalHostRuntimeRecordSchema.parse(runtimeInput);
-    const response = await this.#request(
-      runtime.discovery.deploymentId,
-      runtime.localOrigin,
-      "/v1/personal-remote-access/reach-request",
-      {
-        body: RequestPersonalHostReachRequestSchema.parse({ idempotencyKey, schemaVersion: 1 }),
-        method: "POST",
-        origin: runtime.localOrigin,
-      },
-    );
+    const response = await this.#request(runtime, "/v1/personal-remote-access/reach-request", {
+      body: RequestPersonalHostReachRequestSchema.parse({ idempotencyKey, schemaVersion: 1 }),
+      method: "POST",
+    });
     return hostAnswer(PersonalRemoteAdministrationOperationSchema, await this.#json(response));
   }
 
@@ -793,16 +764,10 @@ export class NativePersonalRemoteHostControl {
     input: PublishPersonalConnectProjectionRequest,
   ): Promise<void> {
     const runtime = PersonalHostRuntimeRecordSchema.parse(runtimeInput);
-    const response = await this.#request(
-      runtime.discovery.deploymentId,
-      runtime.localOrigin,
-      "/v1/personal-remote-access/connect-projection",
-      {
-        body: PublishPersonalConnectProjectionRequestSchema.parse(input),
-        method: "PUT",
-        origin: runtime.localOrigin,
-      },
-    );
+    const response = await this.#request(runtime, "/v1/personal-remote-access/connect-projection", {
+      body: PublishPersonalConnectProjectionRequestSchema.parse(input),
+      method: "PUT",
+    });
     if (response.status !== 204) {
       await response.body?.cancel();
       throw new Error("Personal Host returned an invalid Connect projection response.");
@@ -814,16 +779,10 @@ export class NativePersonalRemoteHostControl {
     input: RevokeConnectRequest,
   ) {
     const runtime = PersonalHostRuntimeRecordSchema.parse(runtimeInput);
-    const response = await this.#request(
-      runtime.discovery.deploymentId,
-      runtime.localOrigin,
-      "/v1/personal-remote-access/connect-resource",
-      {
-        body: RevokeConnectRequestSchema.parse(input),
-        method: "DELETE",
-        origin: runtime.localOrigin,
-      },
-    );
+    const response = await this.#request(runtime, "/v1/personal-remote-access/connect-resource", {
+      body: RevokeConnectRequestSchema.parse(input),
+      method: "DELETE",
+    });
     return hostAnswer(RevokeConnectResponseSchema, await this.#json(response));
   }
 
@@ -833,13 +792,11 @@ export class NativePersonalRemoteHostControl {
   ): Promise<void> {
     const runtime = PersonalHostRuntimeRecordSchema.parse(runtimeInput);
     const response = await this.#request(
-      runtime.discovery.deploymentId,
-      runtime.localOrigin,
+      runtime,
       `/v1/personal-remote-access/account-unlink/${step}`,
       {
         body: PersonalHostAccountUnlinkStepRequestSchema.parse({ schemaVersion: 1 }),
         method: "POST",
-        origin: runtime.localOrigin,
       },
     );
     if (response.status !== 204) {
@@ -853,21 +810,24 @@ export class NativePersonalRemoteHostControl {
     return this.#executorAuthorization(runtime);
   }
 
+  /** Sends to the Home named, and only while it is the one that runs: another one in its place can
+   * have its address and sign-in. */
   async #request(
-    deploymentId: string,
-    baseOrigin: string,
+    home: PersonalHostRuntimeRecord,
     path: string,
     input: {
       readonly authorization?: string;
       readonly body?: unknown;
       readonly method: "DELETE" | "GET" | "POST" | "PUT";
-      readonly origin: string;
       readonly signal?: AbortSignal;
       readonly timeoutMs?: number;
     },
     allowErrorStatus = false,
   ): Promise<Response> {
-    const endpoint = new URL(path, baseOrigin).toString();
+    const running = await this.#runtime.current();
+    if (!running) throw new Error("Opensteer isn’t running on this computer yet.");
+    assertSamePersonalHostAuthority(home, running);
+    const endpoint = new URL(path, home.localOrigin).toString();
     const controller = new AbortController();
     const timeout = setTimeout(
       () => controller.abort(clientTimeoutError("Personal Host request timed out.")),
@@ -879,7 +839,7 @@ export class NativePersonalRemoteHostControl {
     else input.signal?.addEventListener("abort", relayAccountAbort, { once: true });
     try {
       const response = await answered(controller.signal, () =>
-        this.#fetch(deploymentId, endpoint, {
+        this.#fetch(home.discovery.deploymentId, endpoint, {
           ...(input.body === undefined ? {} : { body: JSON.stringify(input.body) }),
           cache: "no-store",
           credentials: input.authorization ? "omit" : "include",
@@ -887,7 +847,7 @@ export class NativePersonalRemoteHostControl {
             accept: "application/json",
             ...apiVersionHeaders(),
             ...(input.authorization ? { authorization: input.authorization } : {}),
-            origin: input.origin,
+            origin: home.localOrigin,
             ...(input.body === undefined ? {} : { "content-type": "application/json" }),
           },
           method: input.method,

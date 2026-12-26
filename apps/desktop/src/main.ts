@@ -1261,6 +1261,7 @@ async function runDesktop(
     privateFiles: resetWrites.files,
   });
   const personalRemoteHost = new NativePersonalRemoteHostControl({
+    runtime: personal,
     executorAuthorization: (runtime) => personal.executorAuthorization(runtime),
     fetch: (deploymentId, input, init) => {
       shutdown.signal.throwIfAborted();
@@ -1697,10 +1698,7 @@ async function runDesktop(
     runtime: personal,
     store: personalAccountLinks,
   });
-  const personalHostRemote = new DesktopPersonalHostRemoteAdapter({
-    host: personalRemoteHost,
-    runtime: personal,
-  });
+  const personalHostRemote = new DesktopPersonalHostRemoteAdapter(personalRemoteHost);
   const personalConnectStore = new DesktopConnectCredentialStore({
     cryptography: protectedStorage,
     dataDirectory: loaded.config.dataDirectory,
@@ -1726,7 +1724,7 @@ async function runDesktop(
         runtime: personal,
       });
       const teardown = new PersonalHostConnectTeardownCoordinator({
-        deploymentId: runtime.discovery.deploymentId,
+        home: runtime,
         projection: personalHostRemote,
         revocation: personalHostRemote,
         runtime: personal,
@@ -1741,7 +1739,7 @@ async function runDesktop(
               rotate: (_deploymentId, request) =>
                 personalRemoteHost.connectCredential(runtime, request, true),
             },
-            deploymentId: runtime.discovery.deploymentId,
+            home: runtime,
             onConnectorReachChange: (healthy) => {
               personalRemote.noteConnectorReach(healthy);
             },
@@ -1784,7 +1782,7 @@ async function runDesktop(
   });
   const personalAccount = new DesktopPersonalAccountService({
     account: accountDirectory,
-    host: personalHostRemote,
+    host: personalRemoteHost,
     link: personalAccountLink,
     links: personalAccountLinks,
     manifest: personalFiles,
@@ -1811,7 +1809,7 @@ async function runDesktop(
   });
   const remoteAdministrationExecutor = new DesktopRemoteAdministrationExecutor({
     supervisor: desktopSupervisor,
-    execute: async (operation, progress) => {
+    execute: async (operation, home, progress) => {
       const report = (detail: string | null) => {
         if (detail) progress(detail);
       };
@@ -1825,22 +1823,24 @@ async function runDesktop(
         const intent = operation.intent;
         // Recover reuses the failed action's execution ID while issuing a new operation ID.
         if (intent.action === "recover" || operation.executionId !== operation.id)
-          await personalAccount.recover();
+          await personalAccount.recover(home);
         if (intent.action === "configure") {
-          await personalRemote.configure({
-            mode: intent.mode,
-            privateOrigin: intent.privateOrigin,
-          });
+          await personalRemote.configure(
+            { mode: intent.mode, privateOrigin: intent.privateOrigin },
+            home,
+          );
         } else if (intent.action === "rotate") {
           await personalRemote.rotate(
             ConnectOperationIdSchema.parse(`cop_${operation.executionId}`),
+            home,
           );
         } else if (intent.action === "repair") {
           await personalRemote.repair(
             ConnectOperationIdSchema.parse(`cop_${operation.executionId}`),
+            home,
           );
         } else if (intent.action === "unlink") {
-          await personalAccount.unlink();
+          await personalAccount.unlink(home);
         } else {
           await personalRemote.initialize();
         }
@@ -2304,7 +2304,11 @@ async function runDesktop(
       log: reportNonFatal,
       marks: mainComputerMarks,
       park: () => personal.park(),
-      reach: async () => (await personalHostRemote.status()).mode,
+      reach: async () => {
+        const runtime = await personal.current();
+        if (!runtime) throw new Error("Opensteer isn’t running on this computer yet.");
+        return (await personalRemoteHost.status(runtime)).mode;
+      },
       releaseLease: async () => {
         const runtime = await personal.current();
         if (runtime) await personalRemoteHost.releaseMainComputerLease(runtime);
