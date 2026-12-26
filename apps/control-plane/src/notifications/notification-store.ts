@@ -56,7 +56,8 @@ export interface ClaimedNotificationDelivery {
   readonly platform: NotificationDevicePlatform;
   readonly requestId: string | null;
   readonly threadId: ThreadId | null;
-  readonly token: string;
+  /** Null when the stored token can no longer be read. The phone replaces it when it registers again. */
+  readonly token: string | null;
   /** Which registration this token was, so a rotation is not mistaken for it. */
   readonly tokenHash: string;
 }
@@ -480,7 +481,8 @@ export class ControlPlaneNotificationStore {
           .executeTakeFirstOrThrow();
         claimed.push({
           installationId: row.installationId,
-          preview: row.preview === null ? null : parsedPreview(row.preview),
+          // Without a readable preview the phone still gets the general alert.
+          preview: NotificationPreviewEnvelopeSchema.safeParse(row.preview).data ?? null,
           apsEnvironment: row.apsEnvironment,
           attempts: updated.attempts,
           deploymentId: row.deploymentId,
@@ -493,7 +495,7 @@ export class ControlPlaneNotificationStore {
           platform: row.platform,
           requestId: row.requestId,
           threadId: row.threadId,
-          token: this.#cipher.open(row.accountId, row.tokenCiphertext),
+          token: this.#openToken(row.accountId, row.tokenCiphertext),
           tokenHash: row.tokenHash,
         });
       }
@@ -526,6 +528,15 @@ export class ControlPlaneNotificationStore {
           ]),
         )
     );
+  }
+
+  /** A throw here would take the claims of every other Account back with it. */
+  #openToken(accountId: string, ciphertext: string): string | null {
+    try {
+      return this.#cipher.open(accountId, ciphertext);
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -690,10 +701,4 @@ function deviceFromRow(row: {
     runOutcomesEnabled: row.runOutcomesEnabled,
     updatedAt: row.updatedAt.toISOString(),
   });
-}
-
-function parsedPreview(value: unknown): NotificationPreviewEnvelope {
-  const parsed = NotificationPreviewEnvelopeSchema.safeParse(value);
-  if (!parsed.success) throw new Error("Stored notification preview is invalid");
-  return parsed.data;
 }

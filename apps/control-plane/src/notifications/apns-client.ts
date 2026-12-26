@@ -213,7 +213,11 @@ class Http2Connection {
         body += chunk.toString("utf8");
       });
       stream.on("error", reject);
-      stream.on("end", () => resolve({ body, status }));
+      stream.on("end", () => {
+        if (status !== 0) resolve({ body, status });
+      });
+      // A connection Apple closes before it answers ends its streams without an error.
+      stream.on("close", () => reject(new Error("closed without an answer")));
       stream.end(input.body);
     });
   }

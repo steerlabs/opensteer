@@ -165,6 +165,11 @@ export class NotificationDeliveryWorker {
       });
       return;
     }
+    const { token } = delivery;
+    if (token === null) {
+      await this.#settleFailure(delivery, "token-unreadable");
+      return;
+    }
     const sender = this.#senders[delivery.platform];
     const result: PushDeliveryResult = sender
       ? await sender({
@@ -188,7 +193,7 @@ export class NotificationDeliveryWorker {
             requestId: delivery.requestId,
             threadId: delivery.threadId,
           }),
-          token: delivery.token,
+          token,
         })
       : { status: "rejected", outcome: "not-configured" };
     if (result.status === "retry") {
