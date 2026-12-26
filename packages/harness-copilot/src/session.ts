@@ -86,6 +86,7 @@ import {
   copilotFailure,
   CopilotTurn,
   type CopilotAgents,
+  type CopilotSteer,
   retryReason,
   startsCopilotWork,
   withGuidance,
@@ -106,8 +107,8 @@ const steerSettleMs = 10_000;
 const subagentAnswerMs = 10_000;
 const companyRulesMs = 3_000;
 const taskListMs = 5_000;
-/** How often one list is asked for before what still runs counts as unknown. */
-const taskListTries = 2;
+/** Without a list that holds for this long, what still runs counts as unknown. */
+const tasksUnknownMs = 5_000;
 const taskRetryMs = 500;
 
 const imageLimits: NativeImageLimits = {
@@ -696,39 +697,52 @@ export class CopilotHarnessSession implements HarnessSession {
   async steer(input: HarnessSteerInput): Promise<void> {
     const native = this.#requireNative();
     const turn = this.#turn;
-    // Refused here, `/compact` runs as a turn of its own once this one ends.
-    if (!turn || compactInstructions([input.input], input.attachments) !== undefined)
+    if (
+      !turn ||
+      turn.terminal ||
+      turn.interrupted ||
+      turn.compacting ||
+      // Refused here, it runs as a turn of its own once this one ends.
+      compactInstructions([input.input], input.attachments) !== undefined
+    )
       throw notSteerable();
-    // Before Copilot has read the prompt, this message would come first.
-    await Promise.race([turn.begun.promise, turn.done.promise]);
-    if (turn.terminal || turn.interrupted || turn.compacting) throw notSteerable();
     if (this.#work.took(backgroundWakeId(input.input))) return;
-    const message = await Promise.race([
-      this.#message(native, [input.input], input.attachments),
-      turn.done.promise,
-    ]);
-    if (!message || turn.terminal || turn.interrupted) throw notSteerable();
     const id = createId("message");
-    const read = new Deferred<Error | undefined>();
-    turn.steers.set(id, read);
-    // A Run about to end waits for this message instead.
+    const steer: CopilotSteer = { read: new Deferred(), sent: false };
+    // From here on, a Run about to end waits for this message instead.
+    turn.steers.set(id, steer);
     this.#reconsider(turn);
-    turn
-      .deliver(id, (clientTurnId) => native.send({ ...message, clientTurnId, mode: "immediate" }))
-      .catch((error: unknown) => {
-        // Copilot can read a message and be gone before it says that it took it.
-        if (!turn.steers.delete(id)) return;
-        const failure = copilotError(error, "GitHub Copilot did not take the message");
-        // Only an answer from Copilot proves that it does not have the message.
-        read.resolve(
-          answered(error)
-            ? failure
-            : new HarnessSteerDeliveryUnknownError(failure.message, { cause: failure }),
-        );
-        this.#reconsider(turn);
-      });
-    const refused = await read.promise;
+    this.#sendSteer(native, turn, id, input).catch((error: unknown) => {
+      // Copilot can read a message and be gone before it says that it took it.
+      if (!turn.steers.delete(id)) return;
+      const failure = copilotError(error, "GitHub Copilot did not take the message");
+      // Once it is sent, only an answer from Copilot proves that it does not have the message.
+      steer.read.resolve(
+        !steer.sent || answered(error)
+          ? failure
+          : new HarnessSteerDeliveryUnknownError(failure.message, { cause: failure }),
+      );
+      this.#reconsider(turn);
+    });
+    const refused = await steer.read.promise;
     if (refused) throw refused;
+  }
+
+  async #sendSteer(
+    native: CopilotSession,
+    turn: CopilotTurn,
+    id: string,
+    input: HarnessSteerInput,
+  ): Promise<void> {
+    // Before Copilot has read the prompt, this message would come first.
+    await turn.begun.promise;
+    const message = await this.#message(native, [input.input], input.attachments);
+    // Its sender was told already when the Run ended first.
+    if (!turn.steers.has(id) || turn.interrupted || turn.compacting || input.signal?.aborted)
+      throw notSteerable();
+    await turn.deliver(id, (clientTurnId) =>
+      native.send({ ...message, clientTurnId, mode: "immediate" }),
+    );
   }
 
   async stopNode(nodeId: ExecutionNodeId): Promise<void> {
@@ -850,13 +864,14 @@ export class CopilotHarnessSession implements HarnessSession {
       case "session.idle":
         // Nothing is left running, whatever a subagent's own end said.
         if (turn.phase !== "background") return;
+        turn.endAgents();
         turn.quiet = true;
         this.#reconsider(turn);
         return;
       case "system.notification": {
         const { kind } = event.data;
         if (kind.type !== "agent_completed" && kind.type !== "agent_idle") return;
-        turn.nodes.complete(
+        turn.endAgent(
           kind.agentId,
           kind.type === "agent_completed" && kind.status === "failed" ? "failed" : "completed",
         );
@@ -931,12 +946,11 @@ export class CopilotHarnessSession implements HarnessSession {
       this.#finish(turn, "interrupted");
     } else if (turn.failure) {
       this.#fail(turn, turn.failure);
-    } else if (turn.nodes.liveKeys().length > 0 && !turn.quiet) {
+    } else if (turn.delegating) {
       if (turn.phase === "turn") {
         turn.phase = "background";
         this.#publish({ data: { holdsCompletion: true, phase: "background" }, type: "run.phase" });
       }
-      // Only the list tells when one of these ends.
       if (turn.awaitsTasks) void this.#refreshTasks();
     } else if (this.#pending.size > 0) {
       // The person's answer comes back here.
@@ -975,36 +989,38 @@ export class CopilotHarnessSession implements HarnessSession {
   }
 
   async #readTasks(native: CopilotSession): Promise<void> {
+    const unknownAt = Date.now() + tasksUnknownMs;
     try {
-      for (let failures = 0; this.#tasksStale && this.usable;) {
+      while (this.#tasksStale && this.usable) {
         this.#tasksStale = false;
         try {
           const { tasks } = await withTimeout(native.rpc.tasks.list(), taskListMs, {
             timeoutError: () => new Error("GitHub Copilot did not list its tasks in time"),
           });
-          // This list can be from before what has begun or ended since, so it says nothing.
-          if (this.#tasksStale || !this.usable) continue;
-          const turn = this.#turn;
-          this.#work.reconcile(tasks, turn !== undefined && !turn.idle);
-          if (turn?.reconcile(tasks)) this.#reconsider(turn);
-        } catch (error) {
-          this.#logger.logMeta("tasks.failed", { error: String(error) });
-          if ((failures += 1) < taskListTries) {
-            await delay(taskRetryMs);
-            this.#tasksStale = true;
+          if (!this.usable) return;
+          // It says nothing when it can be from before what has begun or ended since.
+          if (!this.#tasksStale) {
+            const turn = this.#turn;
+            this.#work.reconcile(tasks, turn !== undefined && !turn.idle);
+            if (turn?.reconcile(tasks)) this.#reconsider(turn);
             continue;
           }
-          // What still runs is unknown, so no later Run may inherit it, and none may wait on it.
-          this.#reusable = false;
-          const turn = this.#turn;
-          if (turn?.idle && turn.awaitsTasks)
-            this.#abandon(turn, {
-              code: "copilot_harness_error",
-              message: "GitHub Copilot did not say whether its subagents have finished.",
-              retryable: true,
-            });
-          return;
+        } catch (error) {
+          this.#logger.logMeta("tasks.failed", { error: String(error) });
+          await delay(taskRetryMs);
         }
+        this.#tasksStale = true;
+        if (Date.now() < unknownAt) continue;
+        // No later Run may inherit what still runs unseen, and this one cannot wait for it.
+        this.#reusable = false;
+        const turn = this.#turn;
+        if (turn?.idle && turn.awaitsTasks)
+          this.#abandon(turn, {
+            code: "copilot_harness_error",
+            message: "GitHub Copilot did not say whether its subagents have finished.",
+            retryable: true,
+          });
+        return;
       }
     } finally {
       this.#tasksReading = undefined;
@@ -1047,6 +1063,7 @@ export class CopilotHarnessSession implements HarnessSession {
         providerCode: data.warningType,
         retryable: false,
       };
+      this.#reconsider(turn);
       return;
     }
     // A message a hook or company policy refuses never becomes part of the conversation.
@@ -1263,16 +1280,18 @@ export class CopilotHarnessSession implements HarnessSession {
     this.#keepOpen();
     this.#cancelPending("run-ended");
     this.#approvedPaths.clear();
-    // Only a Run that completed leaves a process that is known to have nothing of it left. Copilot
-    // can also still answer a message it has not read, in a turn of no one's.
-    if (outcome !== "completed" || turn.steers.size > 0) this.#reusable = false;
-    for (const steer of turn.steers.values())
-      steer.resolve(
+    // Only a Run that completed leaves a process that is known to have nothing of it left.
+    if (outcome !== "completed") this.#reusable = false;
+    for (const { read, sent } of turn.steers.values()) {
+      // Copilot can still answer a message it has not read, in a turn of no one's.
+      if (sent) this.#reusable = false;
+      read.resolve(
         // A process that is gone may have read it first.
-        this.#publisher.unusable
+        sent && this.#publisher.unusable
           ? new HarnessSteerDeliveryUnknownError(this.#publisher.unusable.message)
           : notSteerable(),
       );
+    }
     turn.steers.clear();
     turn.nodes.endAll(outcome);
     turn.finish();

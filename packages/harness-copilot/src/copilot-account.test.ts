@@ -110,7 +110,10 @@ describe("a GitHub Copilot account", () => {
     const copilot = new FakeCopilot();
     copilot.auth = { isAuthenticated: false };
     expect(await driverFor(copilot).inspect(context())).toMatchObject({
-      setupMethods: [{ kind: "device-code", methodId: "github-device" }],
+      // Linux has a second one, which has a test of its own.
+      setupMethods: expect.arrayContaining([
+        expect.objectContaining({ kind: "device-code", methodId: "github-device" }),
+      ]),
       status: "authentication-required",
     });
     copilot.auth = { authType: "gh-cli", isAuthenticated: true, login: "ada" };

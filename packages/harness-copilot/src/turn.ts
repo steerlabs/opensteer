@@ -6,6 +6,7 @@ import {
   harnessUsageLimitFailureCode,
   OpensteerError,
   type ExecutionNodeId,
+  type ExecutionNodeOutcome,
   type RunUsage,
   type ToolIdentity,
 } from "@opensteer/core";
@@ -131,6 +132,13 @@ const withoutShellMarkers = (output: string) =>
 export type CopilotAgents = Map<string, { readonly call: string; readonly title: string }>;
 type Task = Awaited<ReturnType<CopilotSession["rpc"]["tasks"]["list"]>>["tasks"][number];
 
+/** A message on its way into the running turn, until Copilot reads it. */
+export interface CopilotSteer {
+  /** Undefined once it is read, or why it was not. */
+  readonly read: Deferred<Error | undefined>;
+  sent: boolean;
+}
+
 export interface CopilotTurnOptions {
   readonly agents: CopilotAgents;
   readonly imageStore: ToolImageStore | undefined;
@@ -156,7 +164,7 @@ export class CopilotTurn {
   readonly retry: ProviderRetryTracker;
   readonly runId: HarnessRunInput["runId"];
   /** Messages steered in that Copilot has not read yet, by the id it echoes. */
-  readonly steers = new Map<string, Deferred<Error | undefined>>();
+  readonly steers = new Map<string, CopilotSteer>();
   compacting = false;
   failure: CopilotFailure | undefined;
   /** The main agent has stopped. What else is open then decides whether the Run is over. */
@@ -168,8 +176,10 @@ export class CopilotTurn {
   quiet = false;
   terminal = false;
   readonly #options: CopilotTurnOptions;
-  /** Subagents given more work, whose end Copilot tells only in its list of tasks. */
+  /** Subagents given more work, whose end Copilot can tell only in its list of tasks. */
   readonly #reopened = new Set<string>();
+  /** Subagents at work by that list, which has them before their first event. */
+  #working: ReadonlySet<string> = new Set();
   /** Calls made in this Run. A command an earlier one left running still writes under its own. */
   readonly #calls = new Set<string>();
   readonly #hiddenCalls = new Set<string>();
@@ -200,18 +210,40 @@ export class CopilotTurn {
     return agent === undefined ? undefined : this.nodes.nodeId(agent);
   }
 
-  /** Whether a subagent runs whose end only Copilot's list of tasks tells. */
+  /** Whether a subagent is at work. */
+  get delegating(): boolean {
+    return this.nodes.liveKeys().length > 0 || this.#working.size > 0;
+  }
+
+  /** Whether one is whose end only Copilot's list of tasks may tell. */
   get awaitsTasks(): boolean {
-    return this.#reopened.size > 0;
+    return this.#reopened.size > 0 || this.#working.size > 0;
+  }
+
+  endAgent(id: string, status: ExecutionNodeOutcome, options?: { readonly result: string }): void {
+    this.#reopened.delete(id);
+    this.#working = new Set([...this.#working].filter((other) => other !== id));
+    this.nodes.complete(id, status, options);
+  }
+
+  /** Ends every subagent, once Copilot says that nothing is left running. */
+  endAgents(): void {
+    for (const id of [...this.nodes.liveKeys(), ...this.#working]) this.endAgent(id, "completed");
   }
 
   /** Sends one message under the id Copilot echoes once it reads it. */
   async deliver(id: string, send: (id: string) => Promise<string>): Promise<void> {
+    const steer = this.steers.get(id);
+    if (steer) steer.sent = true;
     this.#sending += 1;
-    const name = await send(id).finally(() => (this.#sending -= 1));
-    this.#sent.set(name, id);
-    const refusal = this.#refusals.get(name);
-    if (refusal !== undefined) this.#refuse(id, refusal);
+    try {
+      const name = await send(id);
+      this.#sent.set(name, id);
+      const refusal = this.#refusals.get(name);
+      if (refusal !== undefined) this.#refuse(id, refusal);
+    } finally {
+      this.#sending -= 1;
+    }
   }
 
   /** Notes that Copilot read a message; false for one that is not this Run's. */
@@ -219,7 +251,7 @@ export class CopilotTurn {
     if (id === this.promptId) return true;
     const steer = this.steers.get(id);
     this.steers.delete(id);
-    steer?.resolve(undefined);
+    steer?.read.resolve(undefined);
     return steer !== undefined;
   }
 
@@ -232,29 +264,33 @@ export class CopilotTurn {
   }
 
   #refuse(id: string, message: string): void {
-    this.steers.get(id)?.resolve(new OpensteerError({ code: "forbidden", message }));
+    this.steers.get(id)?.read.resolve(new OpensteerError({ code: "forbidden", message }));
     if (this.steers.delete(id) || id === this.promptId)
       this.#options.refused(message, id === this.promptId);
   }
 
   /**
-   * Whether trouble with `name`, Copilot's id for a message, is this Run's. All
-   * of it is once Copilot has read the prompt. Until then it can still be at
-   * something it began by itself.
+   * Whether trouble with `name`, Copilot's id for a message, is this Run's.
+   * Until Copilot reads the prompt, it can still be at something it began by
+   * itself. After that all of it is, whatever the name: a prompt that joined
+   * such a turn fails under the name of the message before it.
    */
   concerns(name: string | undefined): boolean {
     if (this.prompted || this.#sending > 0) return true;
     return name === undefined ? this.#sent.size > 0 : this.#sent.has(name);
   }
 
-  /** Ends the subagents that Copilot's list says are done; true when that changed anything. */
+  /** Takes over which subagents Copilot's list has at work; true when that changed anything. */
   reconcile(tasks: readonly Task[]): boolean {
-    let changed = false;
-    for (const task of tasks) {
-      if (task.type !== "agent" || task.status === "running") continue;
-      if (!this.#reopened.delete(task.id)) continue;
+    const agents = tasks.filter(({ type }) => type === "agent");
+    const working = agents.flatMap(({ id, status }) => (status === "running" ? [id] : []));
+    let changed =
+      working.length !== this.#working.size || working.some((id) => !this.#working.has(id));
+    this.#working = new Set(working);
+    for (const task of agents) {
+      if (task.status === "running" || !this.#reopened.has(task.id)) continue;
       changed = true;
-      this.nodes.complete(
+      this.endAgent(
         task.id,
         task.status === "failed"
           ? "failed"
@@ -412,10 +448,10 @@ export class CopilotTurn {
         });
         return;
       case "subagent.completed":
-        this.nodes.complete(agentId, event.data.cancelled === true ? "interrupted" : "completed");
+        this.endAgent(agentId, event.data.cancelled === true ? "interrupted" : "completed");
         return;
       case "subagent.failed":
-        this.nodes.complete(agentId, "failed", { result: event.data.error });
+        this.endAgent(agentId, "failed", { result: event.data.error });
         return;
       case "user.message": {
         // Copilot can give a finished agent more work under the same id.

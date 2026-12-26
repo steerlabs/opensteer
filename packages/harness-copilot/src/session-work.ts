@@ -102,11 +102,11 @@ export class CopilotSessionWork {
     }
     if (event.type !== "system.notification") return false;
     const { kind } = event.data;
-    if (kind.type === "shell_completed")
-      this.#finish(kind.shellId, kind.exitCode ? "failed" : "completed");
-    else if (kind.type === "shell_detached_completed") this.#finish(kind.shellId, "completed");
+    if (kind.type !== "shell_completed" && kind.type !== "shell_detached_completed") return false;
+    const outcome = kind.type === "shell_completed" && kind.exitCode ? "failed" : "completed";
     // Inside a Run the agent hears of it itself. Between Runs its turn for it wakes the task.
-    if (insideRun) this.#settleEnded();
+    if (insideRun) this.#end(kind.shellId, outcome);
+    else this.#finish(kind.shellId, outcome);
     return false;
   }
 
@@ -143,7 +143,6 @@ export class CopilotSessionWork {
 
   /** Hands what Copilot did by itself to the Run that starts first. */
   take(): readonly HeldWork[] {
-    this.#settleEnded();
     const wake = this.#wake;
     this.#wake = undefined;
     if (wake?.offered) this.#taken.add(wake.id);
@@ -198,13 +197,13 @@ export class CopilotSessionWork {
         outcome,
         cause?.id === id ? { wake: cause.wake, wakeId: cause.wakeId } : undefined,
       );
-    this.#ended.clear();
   }
 
   #end(id: string, outcome: Outcome, wake?: { readonly wake: string; readonly wakeId: string }) {
     const shell = this.#shells.get(id);
     if (!shell) return;
     this.#shells.delete(id);
+    this.#ended.delete(id);
     this.#calls.delete(id);
     this.#report()?.({
       id,

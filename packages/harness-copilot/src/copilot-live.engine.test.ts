@@ -382,6 +382,51 @@ describe.concurrent("the installed Copilot CLI", () => {
     await session.stop();
   });
 
+  it("holds the Run for a subagent that is given more work", async () => {
+    let asked = 0;
+    let looked = 0;
+    let agent = "";
+    const stopped = Promise.withResolvers<void>();
+    await using world = await copilotWorld(async (chat) => {
+      if (!JSON.stringify(chat.messages).includes("delegate this")) {
+        looked += 1;
+        if (looked === 2) await stopped.promise;
+        return { text: looked === 1 ? "Not in the attic." : "It is in the cellar." };
+      }
+      asked += 1;
+      if (asked === 1)
+        return {
+          args: {
+            agent_type: "general-purpose",
+            description: "Look around",
+            mode: "background",
+            name: "looker",
+            prompt: "CHILD-PROMPT",
+          },
+          tool: "task",
+        };
+      if (asked === 3)
+        return { args: { agent_id: agent, message: "And the cellar?" }, tool: "write_agent" };
+      return { text: ["Looking.", "Looking again.", "The cellar."][asked === 2 ? 0 : asked - 3]! };
+    }, "full-access");
+    const session = await adapter.startSession(world.context());
+    const seen = record(session);
+    const running = session.execute(runInput([humanInput("delegate this")]));
+    agent = (await seen.until("node.started")).data.nativeRef!;
+    // The second look goes on after the main agent has stopped again.
+    const waits = () => seen.all("run.phase").filter(({ data }) => data.phase === "background");
+    await seen.until("run.phase", () => waits().length === 2);
+    stopped.resolve();
+    await running;
+    expect(seen.all("node.completed").map(({ data }) => data.result)).toEqual([
+      "Not in the attic.",
+      "It is in the cellar.",
+    ]);
+    expect(seen.said()).toEqual(["Looking.", "Looking again.", "The cellar."]);
+    expect(seen.all("run.completed")).toHaveLength(1);
+    await session.stop();
+  });
+
   it("ends the question of a subagent that is stopped, and the Run after it", async () => {
     await using world = await copilotWorld((chat) => {
       const text = JSON.stringify(chat.messages);
