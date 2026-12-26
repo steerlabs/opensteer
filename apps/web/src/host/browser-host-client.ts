@@ -1,3 +1,4 @@
+import { matchPath } from "react-router";
 import { clientLoginId } from "@opensteer/core";
 import { initializeBrowserMessageOutbox } from "./message-outbox.js";
 import { HostTransportError } from "@opensteer/client/connections";
@@ -130,6 +131,10 @@ export function createBrowserHostClient(options: BrowserHostClientOptions): Http
   initializeBrowserMessageOutbox(client);
   if (savedCopy !== null) keepCheckpointSession(client, session, savedState);
   window.addEventListener("pagehide", () => client.flushSavedState());
+  // A task link already names the selected scope. Include it in client.attach while the
+  // workspace waits for the shell. ThreadView takes over the same selection when it mounts.
+  const linked = matchPath("/tasks/:threadId", window.location.pathname);
+  if (linked?.params.threadId) client.activateThread(linked.params.threadId);
   void client.load().catch(() => undefined);
   return client;
 }

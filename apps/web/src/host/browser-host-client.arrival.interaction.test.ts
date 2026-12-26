@@ -106,3 +106,37 @@ it("answers a search and a picture after a start of 46 seconds, given up at 30 a
   expect(answers.map(({ ok }) => ok)).toEqual([true, true]);
   expect(asked.filter((name) => name === "tasks.search")).toHaveLength(1);
 });
+
+it("asks for a linked task with the first shell, before the workspace mounts", async () => {
+  const seed = new MockHostClient({ latencyMs: 0 });
+  const host = new MockPersonalHost(seed);
+  const threadId = seed.getSnapshot().threads[0]!.id;
+  const frames: unknown[] = [];
+  window.history.replaceState(null, "", `/tasks/${threadId}?message=one`);
+  const client = createBrowserHostClient({
+    capabilities: [],
+    fetch: host.fetch,
+    webSocketFactory: () => {
+      const socket = host.connect();
+      const send = socket.send.bind(socket);
+      vi.spyOn(socket, "send").mockImplementation((data) => {
+        if (typeof data === "string") frames.push(JSON.parse(data));
+        send(data);
+      });
+      return socket;
+    },
+  });
+  try {
+    await client.load();
+    expect(frames[0]).toMatchObject({
+      type: "client.attach",
+      selected: { scope: { kind: "thread", threadId } },
+    });
+    client.activateThread(threadId);
+    expect(frames).not.toContainEqual(expect.objectContaining({ type: "client.subscribe" }));
+  } finally {
+    window.history.replaceState(null, "", "/");
+    client.dispose();
+    host.dispose();
+  }
+});
