@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
-import { cantOpenWords, mainComputerWords, moveHereProblemLine } from "@opensteer/client/computers";
+import { cantOpenWords, mainComputerWords } from "@opensteer/client/computers";
 import type {
   DeploymentAccessSnapshot,
   DesktopMainComputerStanding,
@@ -15,6 +15,7 @@ import { ErrorNotice } from "../onboarding-card.js";
 import { useStandingPopUp } from "../pop-up.js";
 import { SignInScreen } from "./sign-in-screens.js";
 import { addThisMacWish, rememberAddThisMac } from "./add-this-mac.js";
+import { useSwitchHere } from "./switch-here.js";
 
 /**
  * The screens the account decides before anything else on this computer: sign in (it is
@@ -608,57 +609,31 @@ function GoOnHereDialog({
   );
 }
 
-/** What this computer's switch waits for, with the one button that helps; null while it goes on. */
-function useMoveHere({ bridge, snapshot }: DesktopPlaces) {
-  const move = snapshot.mainComputer?.move;
-  const { error, pending, run } = useRun();
-  const line = move ? moveHereProblemLine(move) : null;
-  if (!move || !line) return null;
-  const button = (label: string, press: () => Promise<unknown>) => ({
-    busy: pending,
-    label,
-    run: () => run(press),
-  });
-  if (snapshot.account.status === "authorizing")
-    return {
-      action: bridge.reopenSignIn ? button("Open again", () => bridge.reopenSignIn!()) : null,
-      detail: "Finish signing in there, then come back.",
-      line: "Continue in your browser",
-    };
-  return {
-    action:
-      move.problem === "sign-in"
-        ? button("Sign in", () => bridge.reauthorize())
-        : move.problem === "download" && bridge.retryMoveHere
-          ? button(mainComputerWords("moveHere.tryAgain"), () => bridge.retryMoveHere!())
-          : null,
-    detail: error,
-    line,
-  };
-}
-
 /** A switch to this computer that Opensteer was opened in the middle of: no app to show yet. */
 export function MovingHereScreen({ places }: { readonly places: DesktopPlaces }) {
-  const waits = useMoveHere(places);
+  const waits = useSwitchHere(places.bridge, places.snapshot);
+  if (!waits)
+    return (
+      <SetupFrame
+        art={<span aria-hidden className="setup-spinner" />}
+        stepKey="moving"
+        title={mainComputerWords("moveHere.title")}
+      />
+    );
   return (
-    <SetupFrame
-      art={waits ? undefined : <span aria-hidden className="setup-spinner" />}
-      description={waits?.detail ?? waits?.line ?? mainComputerWords("switch.goesOn")}
-      footer={
-        waits?.action ? (
-          <button
-            className="btn btn--primary"
-            disabled={waits.action.busy}
-            onClick={waits.action.run}
-            type="button"
-          >
-            {waits.action.label}
-          </button>
-        ) : null
-      }
-      stepKey="moving"
-      title={mainComputerWords("moveHere.title")}
-    />
+    <SetupFrame stepKey="moving-waits" title={waits.line}>
+      <ErrorNotice message={waits.error} />
+      {waits.action ? (
+        <button
+          className="btn btn--primary setup-frame__here"
+          disabled={waits.action.disabled}
+          onClick={waits.action.run}
+          type="button"
+        >
+          {waits.action.label}
+        </button>
+      ) : null}
+    </SetupFrame>
   );
 }
 
@@ -689,35 +664,19 @@ export function mainComputerNoticeWords(
   }
 }
 
-export function MainComputerNotice({
-  places,
-  switching,
-}: {
-  readonly places: DesktopPlaces;
-  /** The app is open under it; without one, what the switch waits for has the whole window. */
-  readonly switching: boolean;
-}) {
+export function MainComputerNotice({ places }: { readonly places: DesktopPlaces }) {
   const { bridge, snapshot } = places;
   const notice = snapshot.mainComputer?.notice;
-  const waits = useMoveHere(places);
   const title = notice ? mainComputerNoticeWords(notice) : null;
   useStandingPopUp(
     "main-computer",
-    switching && waits
+    title && bridge.dismissMainComputerNotice
       ? {
-          title: waits.line,
-          detail: waits.detail,
-          tone: "asking",
+          title,
           icon: "laptop",
-          action: waits.action,
+          onClose: () => void bridge.dismissMainComputerNotice?.().catch(() => undefined),
         }
-      : title && bridge.dismissMainComputerNotice
-        ? {
-            title,
-            icon: "laptop",
-            onClose: () => void bridge.dismissMainComputerNotice?.().catch(() => undefined),
-          }
-        : null,
+      : null,
   );
   return null;
 }

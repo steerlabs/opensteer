@@ -45,7 +45,7 @@ describe("the one notification about a switch", () => {
     says.observe(home, null, "MacBook Pro");
     says.observe(home, stayed, "MacBook Pro");
     says.observe(home, stayed, "MacBook Pro");
-    expect(show.mock.calls).toEqual([["Couldn’t switch. MacBook Pro is out of space."]]);
+    expect(show.mock.calls).toEqual([["Couldn’t switch. Free up space on MacBook Pro."]]);
   });
 
   it("says nothing to someone who is looking at Opensteer or turned notifications off", () => {

@@ -204,6 +204,10 @@ html.electron-shell .setup-frame__bar {
   text-wrap: pretty;
 }
 
+.setup-frame__here {
+  align-self: flex-start;
+}
+
 .setup-frame__note {
   display: flex;
   align-items: center;

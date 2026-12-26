@@ -14,6 +14,7 @@ import {
   mainComputerPaused,
   mainComputerStayedLine,
   mainComputerStopCommand,
+  mainComputerStopLabel,
   mainComputerSwitch,
   moveHereProblemLine,
   runAgentsHere,
@@ -49,7 +50,7 @@ const row = (now: MainComputerStatus | undefined) => {
     view && [
       view.name,
       view.line,
-      ...(view.stops ? ["Stop"] : []),
+      ...(view.stops ? [mainComputerStopLabel(view.stops)] : []),
       ...(view.target ? ["Switch"] : []),
     ]
   );
@@ -70,7 +71,7 @@ describe("the computer Opensteer can switch to", () => {
     expect(row(waiting({ copied: 0.46 }))).toEqual([
       "Cloud Computer",
       "Copying your files",
-      "Stop",
+      "Stop copying",
       "Switch",
     ]);
     // All there, put off once, never begun or stopped: the same to a person.
@@ -98,7 +99,7 @@ describe("the computer Opensteer can switch to", () => {
       expect(row(waiting({ copied: 0.46, waitingFor }))).toEqual([
         "Cloud Computer",
         line,
-        "Stop",
+        "Stop copying",
         "Switch",
       ]);
   });
@@ -120,17 +121,29 @@ describe("the computer Opensteer can switch to", () => {
 
   it("says when it switches once that is measured, and that it does only while agents rest", () => {
     const to = "Alex's MacBook Pro";
-    expect(row(status("moving"))).toEqual([to, "Switches when your files are there", "Stop"]);
-    expect(row(status("moving-copying"))).toEqual([to, "Switches in about 20 minutes", "Stop"]);
+    expect(row(status("moving"))).toEqual([
+      to,
+      "Copying files · You can keep working",
+      "Stop switch",
+    ]);
+    expect(row(status("moving-copying"))).toEqual([
+      to,
+      "Switches in about 20 minutes",
+      "Stop switch",
+    ]);
     for (const scene of ["moving-packing", "moving-waiting"] as const)
-      expect(row(status(scene))).toEqual([to, "Switching now", "Stop"]);
+      expect(row(status(scene))).toEqual([to, "Switching · Agents paused", "Stop switch"]);
     expect(row(status("stopping"))).toEqual([to, "Stopping…"]);
     // Agents rest from the seal on, before anything is packed.
-    expect(row({ ...status("moving"), state: "moving" })).toEqual([to, "Switching now", "Stop"]);
+    expect(row({ ...status("moving"), state: "moving" })).toEqual([
+      to,
+      "Switching · Agents paused",
+      "Stop switch",
+    ]);
     // An earlier Home that copies nothing ahead, and no longer knows where to.
     expect(row({ ...status("ok"), state: "moving" })).toEqual([
       "Another computer",
-      "Switching now",
+      "Switching · Agents paused",
     ]);
   });
 
@@ -141,10 +154,10 @@ describe("the computer Opensteer can switch to", () => {
     });
     expect(row(at({ waitsForTarget: true }))).toEqual([
       "Alex's MacBook Pro",
-      "Sign in on Alex's MacBook Pro to go on",
-      "Stop",
+      "Check Opensteer on Alex's MacBook Pro",
+      "Stop switch",
     ]);
-    expect(row(at({}))![1]).toBe("Switches when your files are there");
+    expect(row(at({}))![1]).toBe("Copying files · You can keep working");
   });
 
   it("says a time as people do", () => {
@@ -164,7 +177,7 @@ describe("the computer Opensteer can switch to", () => {
   it("says that it stayed, with a reason only where the person can do something", () => {
     expect(row(status("cloud-stayed"))).toEqual([
       "Cloud Computer",
-      "Couldn’t switch. MacBook Pro is out of space.",
+      "Couldn’t switch. Free up space on MacBook Pro.",
       "Switch",
     ]);
     for (const reason of ["write-failed", "archive-refused"] as const)
@@ -188,7 +201,7 @@ describe("Opensteer resting, starting or paused", () => {
       ...patch,
     } as unknown as Parameters<typeof mainComputerNotice>[0]);
 
-  const goesOn = "Your agents go on in a moment.";
+  const goesOn = "Agents are paused.";
 
   it("says one line while agents rest, and nothing before: everything still works then", () => {
     for (const scene of ["ok", "cloud-copying", "cloud-ready", "moving", "moving-copying"] as const)
@@ -304,7 +317,7 @@ describe("Run your agents here, on a computer's own page", () => {
     const line = (patch: Partial<MachineSummary>) => page({ ...air, ...patch })!.line;
     const asleepSince = "2026-12-07T10:00:00.000Z";
     expect(line({ status: "offline", asleepSince })).toBe("Wake it to switch");
-    expect(line({ status: "offline" })).toBe("Wake it and open Opensteer on it to switch");
+    expect(line({ status: "offline" })).toBe("Wake it and open Opensteer to switch");
     expect(line({ status: "needs-update" })).toBe("Update Opensteer on it to switch");
   });
 
@@ -312,11 +325,11 @@ describe("Run your agents here, on a computer's own page", () => {
     expect(page(air, "ok", "cloud-computer")!.question).toEqual({
       title: "Switch to MacBook Air?",
       detail:
-        "Your Cloud Computer turns off and your subscription ends. This month isn’t refunded. Its browser and files are kept for 30 days, then deleted.",
+        "Your task history moves to MacBook Air. Your Cloud Computer turns off and its subscription ends. Unused time isn’t refunded. After 30 days, its browser and any files left there are deleted.",
     });
     // One that Opensteer gave has no subscription.
     expect(page(air, "ok", "cloud-computer", true)!.question!.detail).toBe(
-      "Your Cloud Computer turns off. Its browser and files are kept for 30 days, then deleted.",
+      "Your task history moves to MacBook Air. Your Cloud Computer turns off. After 30 days, its browser and any files left there are deleted.",
     );
   });
 
@@ -363,7 +376,7 @@ describe("what a switch to this computer waits for", () => {
     const line = (problem: Parameters<typeof moveHereProblemLine>[0]["problem"], needed?: number) =>
       moveHereProblemLine({ problem, neededBytes: needed });
     expect(line(null)).toBeNull();
-    expect(line("sign-in")).toBe("Sign in to switch to this computer");
+    expect(line("sign-in")).toBe("Sign in to Opensteer to finish switching");
     expect(line("download")).toBe(
       "Your files didn’t arrive intact, even after copying them again.",
     );
