@@ -660,7 +660,7 @@ export class IphoneService {
         },
         empty,
       );
-      await this.#release(record, true);
+      if (!(await this.#release(record, true))) return;
       await this.store.remove(record);
       this.#records = await this.store.records();
     })().finally(() => this.#forgetting.delete(record.udid));
@@ -775,8 +775,7 @@ export class IphoneService {
                 moved.map(async (record) => {
                   this.#invalidate(record, "no-session");
                   await this.#wifiWork.get(record.udid);
-                  const released = this.#release(record, true);
-                  if (!(await released.then(() => true).catch(() => false))) return;
+                  if (!(await this.#release(record, true).catch(() => false))) return;
                   // This Mac is still the same device of the same Opensteer, which moved to a new
                   // main computer. Added to it anew, it has another ID and starts without iPhones.
                   // A setup that isn't finished starts over.
@@ -1576,28 +1575,31 @@ export class IphoneService {
       .catch(() => undefined);
     return work;
   }
-  async #release(record: IphoneMapping, forget: boolean): Promise<void> {
+  /** Whether the helper let the iPhone go. False when it was not asked: this service is stopping. */
+  async #release(record: IphoneMapping, forget: boolean): Promise<boolean> {
     await this.#bindingWork.get(record.udid)?.catch(() => undefined);
     const binding = this.#bindings.get(record.udid);
     if (
       binding &&
       (binding.record.setupId !== record.setupId || !sameOwner(binding.record, record))
     )
-      return;
+      return false;
     if (!binding) {
-      if (forget && !this.#stopped)
-        await (
-          await this.#connect()
-        ).request("binding.forget", this.#privateBindingRef(record), empty, { timeoutMs: 2000 });
-      return;
+      if (!forget || this.#stopped) return false;
+      await (
+        await this.#connect()
+      ).request("binding.forget", this.#privateBindingRef(record), empty, { timeoutMs: 2000 });
+      return true;
     }
     for (const display of this.#displays.values())
       if (display.binding === binding) await this.#stopDisplay(display);
-    if (this.#bindings.get(record.udid) !== binding) return;
+    if (this.#bindings.get(record.udid) !== binding) return false;
     this.#bindings.delete(record.udid);
-    await this.#native?.request("binding.release", { bindingToken: binding.token, forget }, empty, {
+    if (!this.#native) return false;
+    await this.#native.request("binding.release", { bindingToken: binding.token, forget }, empty, {
       timeoutMs: 2000,
     });
+    return true;
   }
   #end(session: Session, reason: "cancelled" | "no-session" | "phone-disconnected") {
     if (this.#sessions.get(session.binding.record.udid) !== session) return;

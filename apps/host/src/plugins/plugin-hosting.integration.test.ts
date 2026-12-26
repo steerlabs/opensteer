@@ -37,8 +37,10 @@ function fakeCloud(appId: string) {
     land(): void;
   }[] = [];
   const ended = new Set<string>();
-  /** A cancel the cloud took but has not finished yet. */
+  /** A cancel the cloud took and ends only after its record was read once more, without a word of it. */
   let slowCancel = false;
+  let registered = Promise.resolve();
+  let cancelling: string | null = null;
   const summary = () =>
     HostedAppSummarySchema.parse({
       hostedAppId: "had_00000000-0000-4000-8000-000000000001",
@@ -49,7 +51,12 @@ function fakeCloud(appId: string) {
       status: live ? "live" : "draft",
       url: "https://notes.opensteerapp.test",
       live: live && { sourceVersion: live.sourceVersion, deployedAt: now },
-      operation: null,
+      operation: cancelling && {
+        stage: "uploading",
+        sourceVersion: uploads.at(-1)!.version,
+        startedAt: now,
+        operationId: cancelling,
+      },
       failure: null,
       persistentData: false,
       envKeys: [],
@@ -74,7 +81,10 @@ function fakeCloud(appId: string) {
   });
   const port: Partial<HostedAppsClientPort> = {
     blocker: async () => null,
-    register: async () => summary(),
+    register: async () => {
+      await registered;
+      return summary();
+    },
     deploy: ({ sourceVersion, operationId }: DeployHostedAppMetadata, _archive, signal) =>
       new Promise((resolve, reject) => {
         signal?.addEventListener("abort", () => reject(signal.reason));
@@ -93,10 +103,16 @@ function fakeCloud(appId: string) {
       uploads.some(({ operationId }) => operationId === id) || ended.has(id)
         ? status(id, ended.has(id))
         : null,
-    get: async () => summary(),
+    get: async () => {
+      const read = summary();
+      if (cancelling) ended.add(cancelling);
+      cancelling = null;
+      return read;
+    },
     cancel: async (_appId, input) => {
       const id = input?.operationId;
-      if (id) ended.add(id);
+      if (id && slowCancel) cancelling = id;
+      else if (id) ended.add(id);
       return {
         cancelled: true,
         removed: false,
@@ -119,6 +135,9 @@ function fakeCloud(appId: string) {
     live: () => live?.sourceVersion ?? null,
     cancelSlowly: () => {
       slowCancel = true;
+    },
+    registerAfter: (moment: Promise<void>) => {
+      registered = moment;
     },
     /** The upload with this number, once it began. */
     upload: (count: number) =>
@@ -228,6 +247,22 @@ it("ends a publish whose upload is still going when Cancel comes", async (test) 
   expect(f.cloud.live()).toBeNull();
 });
 
+it("never uploads a publish that Cancel reached while the cloud registered it", async (test) => {
+  const f = await fixture(test);
+  const registering = Promise.withResolvers<void>();
+  f.cloud.registerAfter(registering.promise);
+  const register = vi.spyOn(f.cloud.port, "register");
+  const stop = vi.spyOn(f.hosting, "stopUpload");
+  const deploy = f.run("plugins.hosted.deploy").catch((error: unknown) => error);
+  await vi.waitFor(() => expect(register).toHaveBeenCalled());
+  const cancel = f.run("plugins.hosted.cancel");
+  await vi.waitFor(() => expect(stop).toHaveResolved());
+  registering.resolve();
+  await expect(cancel).resolves.toEqual({ type: "plugins.hosted.cancel" });
+  expect(await deploy).toBeInstanceOf(Error);
+  expect(f.cloud.uploads).toEqual([]);
+});
+
 it("goes on with a publish when the plugin's removal is refused", async (test) => {
   const f = await fixture(test);
   const deploy = f.run("plugins.hosted.deploy");
@@ -243,7 +278,7 @@ it("goes on with a publish when the plugin's removal is refused", async (test) =
   expect(f.cloud.live()).toBe(1);
 });
 
-it.for(["at once", "later"])(
+it.for(["at once", "after a refresh"])(
   "never publishes a cancelled version of a shared app by itself (the cloud ends it %s)",
   async (when, test) => {
     const f = await fixture(test);
@@ -254,13 +289,16 @@ it.for(["at once", "later"])(
     await f.version(2);
     f.hosting.followShared();
     await f.cloud.upload(2);
-    if (when === "later") f.cloud.cancelSlowly();
+    if (when === "after a refresh") f.cloud.cancelSlowly();
     await f.run("plugins.hosted.cancel");
-    await vi.waitFor(async () =>
-      expect(await f.failure()).toMatchObject({
-        sourceVersion: 2,
-        message: expect.stringContaining("Cancelled"),
-      }),
+    await vi.waitFor(
+      async () =>
+        expect(await f.failure()).toMatchObject({
+          sourceVersion: 2,
+          message: expect.stringContaining("Cancelled"),
+        }),
+      // The Home asks the cloud again after a moment.
+      { timeout: 10_000 },
     );
     f.hosting.followShared();
     await f.hosting.followed();

@@ -48,29 +48,12 @@ function labelSource(source: string): string {
   return "";
 }
 
-/**
- * No more is coming, so a link that never closed takes only its own paragraph along, not the rest
- * of the reply. Its destination may start on a later line, and in <> hold anything; a blank line
- * after it is the first thing that surely ends the link. Without one, all of it stays hidden.
- */
-function endUnfinishedLink(markdown: string): string {
-  const before = hideIncompleteLinkTail(markdown);
-  const link = markdown.slice(before.length);
-  const label = labelSource(link);
-  const opened = (link.startsWith("![") ? 2 : 1) + label.length;
-  if (!link.startsWith("](", opened)) return before;
-  const after = /^\s*(?:<(?:\\[\s\S]|[^\\>])*>|[^\s<])[\s\S]*?(\r?\n[ \t\r]*\n[\s\S]*)/u.exec(
-    link.slice(opened + 2),
-  )?.[1];
-  return after?.trim() ? before + label + after : before;
-}
-
 function escapeLinkSyntax(source: string): string {
   return source.replace(/\\[\s\S]|[[<]/gu, (token) => (token.length === 1 ? "\\" + token : token));
 }
 
 function stripPrivateLinks(markdown: string, neutralize = false): string {
-  const source = neutralize ? hideIncompleteLinkTail(markdown) : endUnfinishedLink(markdown);
+  const source = hideIncompleteLinkTail(markdown);
   const tree = markdownSourceTree(source);
   const definitions = new Map<string, string>();
   visitMarkdownSource(

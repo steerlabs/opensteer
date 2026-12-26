@@ -353,6 +353,14 @@ export class PluginHosting {
       throw error instanceof Error ? raisedBeforeEffect(error) : error;
     });
     if (recorded.replayed) return this.#hostedAnswer(ownerId, appId, recorded.attempt);
+    // Stoppable from here on: what is stopped before its upload began is never sent.
+    using registering = new DisposableStack();
+    const stop = registering.adopt(new AbortController(), (controller) => {
+      if (this.#hostedControllers.get(app.id) === controller)
+        this.#hostedControllers.delete(app.id);
+    });
+    this.#abortHostedJob(app.id);
+    this.#hostedControllers.set(app.id, stop);
 
     const version = pinned.source.version;
     let registered: HostedAppSummary;
@@ -406,7 +414,7 @@ export class PluginHosting {
         throw confirmedCommandFailure(error);
       });
     this.#options.changed(ownerId, app.id);
-    if (open) {
+    if (open && !stop.signal.aborted) {
       const ship = (signal: AbortSignal) =>
         this.#shipHosted(ownerId, app, registered, pinned, command, operation, signal);
       if (pinned.source.kind === "server") this.#startHostedJob(app.id, ship);

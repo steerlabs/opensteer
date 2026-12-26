@@ -475,6 +475,28 @@ it("keeps a removed iPhone on record while its helper may still hold it, and tri
   expect(await f.store.records()).toEqual([]);
 });
 
+it("keeps a removed iPhone on record when the app quits before its helper let it go", async () => {
+  const f = await fixture();
+  cleanups.push(f.cleanup);
+  await f.bind();
+  const withdrawal = Promise.withResolvers<void>();
+  f.native.held.set("setup.withdrawWifi", withdrawal.promise);
+  await f.service.stopForSlot(ownerA.deploymentId);
+  await f.service
+    .forSlot(ownerA)
+    .connect(() => undefined)
+    .request("iphone.targets", { assignments: [], retainedDeviceIds: [] }, f.options());
+  await vi.waitFor(() =>
+    expect(f.native.calls.some(({ method }) => method === "setup.withdrawWifi")).toBe(true),
+  );
+  f.native.calls.length = 0;
+  const stopping = f.service.stop();
+  withdrawal.resolve();
+  await stopping;
+  expect(f.native.calls.some(({ method }) => method === "binding.forget")).toBe(false);
+  expect(await f.store.records()).toMatchObject([{ deviceId: f.deviceId, phase: "bound" }]);
+});
+
 it("moves its iPhones to another main computer side by side, and tries one it can't let go again", async () => {
   const f = await fixture();
   cleanups.push(f.cleanup);

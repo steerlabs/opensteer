@@ -322,6 +322,7 @@ export class ProfileExtensions {
         (previous?.id === extension.id ? previous.version : previousInstall[1]?.version);
       try {
         // Into one list before out of the other, so a failed write loses it from neither.
+        const before = this.#unpacked;
         if (recorded?.id !== extension.id || recorded.version !== extension.version) {
           const next = new Map(this.#unpacked);
           if (previousInstall) next.delete(previousInstall[0]);
@@ -331,7 +332,10 @@ export class ProfileExtensions {
         if (this.#storeLedger[extension.id]) {
           const nextLedger = { ...this.#storeLedger };
           delete nextLedger[extension.id];
-          await this.#saveStoreLedger(nextLedger);
+          await this.#saveStoreLedger(nextLedger).catch(async (error: unknown) => {
+            if (this.#unpacked !== before) await this.#saveUnpacked(before).catch(() => undefined);
+            throw error;
+          });
         }
       } catch (error) {
         this.#session.extensions.removeExtension(extension.id);

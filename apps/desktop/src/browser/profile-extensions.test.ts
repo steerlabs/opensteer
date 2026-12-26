@@ -30,12 +30,16 @@ vi.mock("electron", () => ({
   webContents: {},
 }));
 
-vi.mock("./extensions/web-store.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./extensions/web-store.js")>()),
-  fetchStoreUpdates: vi.fn(),
-  stageCrx3FromUrl: vi.fn(),
-  applyStoreUpdateIfSafe: vi.fn(),
-}));
+vi.mock("./extensions/web-store.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("./extensions/web-store.js")>();
+  return {
+    ...original,
+    fetchStoreUpdates: vi.fn(),
+    stageCrx3FromUrl: vi.fn(),
+    applyStoreUpdateIfSafe: vi.fn(),
+    writeStoreLedger: vi.fn(original.writeStoreLedger),
+  };
+});
 
 const { ProfileExtensions, isExtensionId, siteAccess } = await import("./profile-extensions.js");
 const { ExtensionRouter } = await import("./extensions/extension-router.js");
@@ -323,6 +327,22 @@ describe("profile extension lifecycle", () => {
           expect(await readFile(path.join(extensions, name), "utf8")).toBe(text);
     },
   );
+
+  it("leaves both lists as they were when a folder can't take a Store extension's place", async () => {
+    const { session } = fakeSession();
+    const extensions = path.join(directory, "Extensions");
+    const folder = path.join(directory, "unpacked");
+    await writeManifest(folder, "2.0");
+    const profile = open(session);
+    vi.mocked(store.stageCrx3FromUrl).mockResolvedValue(stage("1.0"));
+    await profile.installFromStore(id);
+    vi.mocked(store.writeStoreLedger).mockRejectedValueOnce(new Error("The disk is full."));
+    await expect(profile.loadUnpacked(folder)).rejects.toThrow("The disk is full.");
+    const list = async (name: string) =>
+      JSON.parse(await readFile(path.join(extensions, name), "utf8"));
+    expect(await list("unpacked.json")).toEqual([]);
+    expect(await list("store.json")).toEqual({ [id]: { version: "1.0", dirName: "1.0_0" } });
+  });
 
   it("keeps a Store extension it can't load now on the list, through the next install too", async () => {
     const { session } = fakeSession();
