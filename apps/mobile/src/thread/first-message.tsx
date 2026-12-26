@@ -245,8 +245,8 @@ export function FirstMessageComposer(props: {
   readonly hostClient: HostClient | null;
   readonly inputRef: RefObject<ComposerEditorHandle | null>;
   readonly onChangeText: (text: string) => void;
-  /** See `UseComposerDictationInput`'s `onStart`. */
-  readonly onDictate?: (() => void) | undefined;
+  /** A touch in the editor or the start of dictation. The app can give focus on its own. */
+  readonly onWrite?: (() => void) | undefined;
   readonly onEditorFocus?: (() => void) | undefined;
   readonly onChooseAI: (pickerAttemptId?: string, conversation?: boolean) => void;
   /** Offer ways to begin and let Home select the right computer when one is picked. */
@@ -312,7 +312,7 @@ export function FirstMessageComposer(props: {
     inactive: started,
     inputRef: props.inputRef,
     onCommitFallback: props.onChangeText,
-    onStart: props.onDictate,
+    onStart: props.onWrite,
     text: props.text,
     userId: props.usageScope.userId,
   });
@@ -775,7 +775,10 @@ export function FirstMessageComposer(props: {
               field={
                 <ComposerField
                   open={open}
-                  {...(fieldFocused && menu.held ? { onTouchStart: menu.settle } : {})}
+                  onTouchStart={() => {
+                    if (fieldFocused && menu.held) menu.settle();
+                    if (!started) props.onWrite?.();
+                  }}
                   onPress={() => {
                     if (started) menu.settle();
                     else props.inputRef.current?.focus();

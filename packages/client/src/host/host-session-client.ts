@@ -3065,6 +3065,7 @@ export class HttpHostClient {
         const engineProfiles: BrowserProfileSummary[] = [];
         for (const profile of data.profiles) {
           const summary: BrowserProfileSummary = {
+            ...(profile.colour === undefined ? {} : { colour: profile.colour }),
             id: profile.id,
             name: profile.name,
             homeRunnerId: profile.homeRunnerId,
@@ -6548,6 +6549,7 @@ function capabilityFlags(capabilities: readonly HostCapability[] | null) {
       taskMarksAvailable: available.has("task-marks-v1"),
       chatTasksAvailable: available.has("chat-tasks-v1"),
       messageExecutionAvailable: available.has("message-execution-v1"),
+      taskIdAvailable: available.has("task-id-v1"),
       integrationAppFinishAvailable: available.has("integration-app-finish-v1"),
       integrationAppReturnPortAvailable: available.has("integration-app-return-port-v1"),
 

@@ -10,7 +10,8 @@ import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { assertRegularFile } from "@opensteer/shared/privateFiles";
 import { networkCredentialSecrets, redactNetworkCredentials } from "@opensteer/shared/safeMessage";
 import { setPrivateDirectoryMode } from "@opensteer/shared/privateFiles";
-import { cp, lstat, mkdir, readdir, rename, rm } from "node:fs/promises";
+import { copyStoppedDirectory } from "./copy-stopped-directory.js";
+import { lstat, mkdir, readdir, rename, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { desktopDeploymentPaths } from "../app/application-paths.js";
@@ -277,6 +278,7 @@ export interface LocalRunnerServiceDependencies {
   readonly userEnvironment?: PersonalUserEnvironmentPort;
   /** The menu bar's Stop: closed, no Runner launches here, whoever asks. */
   readonly agentsStoppedSince?: () => string | null;
+  readonly assertStartAllowed?: (deploymentId: DeploymentId) => void;
   readonly confirmShutdown?: typeof confirmRunnerShutdown;
   readonly onUncontainedBoot?: (mode: string) => void;
   readonly browserExit?: BrowserExitService;
@@ -415,6 +417,7 @@ export class LocalRunnerService {
   #shuttingDown = false;
   readonly #agentsStoppedSince: (() => string | null) | undefined;
   readonly #confirmShutdown: typeof confirmRunnerShutdown;
+  readonly #assertStartAllowed: LocalRunnerServiceDependencies["assertStartAllowed"];
   readonly #onUncontainedBoot: LocalRunnerServiceDependencies["onUncontainedBoot"];
   readonly #onFinishingSignIn: LocalRunnerServiceDependencies["onFinishingSignIn"];
   readonly #browserExit: BrowserExitService | undefined;
@@ -473,6 +476,7 @@ export class LocalRunnerService {
     this.#userEnvironment = dependencies.userEnvironment ?? new NativePersonalUserEnvironment();
     this.#agentsStoppedSince = dependencies.agentsStoppedSince;
     this.#confirmShutdown = dependencies.confirmShutdown ?? confirmRunnerShutdown;
+    this.#assertStartAllowed = dependencies.assertStartAllowed;
     this.#onUncontainedBoot = dependencies.onUncontainedBoot;
     this.#onFinishingSignIn = dependencies.onFinishingSignIn;
     this.#browserExit = dependencies.browserExit;
@@ -755,30 +759,32 @@ export class LocalRunnerService {
       this.#assertCurrentIntent(slot, intentGeneration);
       const target = await this.#targets.resolve(parsed.deploymentId);
       if (target.source.kind === "account") this.#assertAccountSource(target.source);
-      if (
-        membership?.prepared &&
-        parsed.enrollmentToken &&
-        membership.pendingEnrollment?.tokenHash !==
-          createHash("sha256").update(parsed.enrollmentToken).digest("hex")
-      )
-        throw new Error("This enrollment does not belong to the prepared setup attempt.");
-      if (!hostFollows(membership, target))
-        throw new Error("This Opensteer changed. Add this Mac again.");
       slot.waiting = false;
       this.#assertCurrentIntent(slot, intentGeneration);
       // Membership is durable before the worker exists. A crash between the
       // Runner saving its enrolled identity and this app hearing about it
       // would otherwise leave a computer the Deployment lists and this Mac
       // never starts again — and, on Personal, with no switch to press.
-      const identity = await new FileRunnerIdentityStore({
-        dataDirectory: this.#deploymentDataDirectory(parsed.deploymentId),
-      }).loadOrCreate();
-      this.#assertCurrentIntent(slot, intentGeneration);
-      await this.#mutatePreference((preference) => {
+      await this.#mutatePreference(async (preference) => {
         this.#assertCurrentIntent(slot, intentGeneration);
         const current = preference.runners[parsed.deploymentId];
         if (current && current.state !== "active")
           throw new Error("Device setup was cancelled by removal.");
+        if (
+          current?.prepared &&
+          parsed.enrollmentToken &&
+          current.pendingEnrollment?.tokenHash !==
+            createHash("sha256").update(parsed.enrollmentToken).digest("hex")
+        )
+          throw new Error("This enrollment does not belong to the prepared setup attempt.");
+        if (!hostFollows(current, target))
+          throw new Error("This Opensteer changed. Add this Mac again.");
+        if (target.source.kind === "account") this.#assertAccountSource(target.source);
+        // A former main computer may still be installing this very identity.
+        const identity = await new FileRunnerIdentityStore({
+          dataDirectory: this.#deploymentDataDirectory(parsed.deploymentId),
+        }).loadOrCreate();
+        this.#assertCurrentIntent(slot, intentGeneration);
         if (target.source.kind === "account") this.#assertAccountSource(target.source);
         return {
           ...preference,
@@ -2006,6 +2012,8 @@ export class LocalRunnerService {
         const intentGeneration = this.#enableIntent(slot);
         let target: DesktopLocalRunnerTarget;
         try {
+          // A restart of the worker cannot clear a hold that lasts until this app quits.
+          this.#assertStartAllowed?.(deploymentId);
           target = await this.#targets.resolve(deploymentId);
         } catch (error) {
           await this.#stop(slot);
@@ -2091,6 +2099,7 @@ export class LocalRunnerService {
     enrollmentToken: string | undefined,
     intentGeneration: number,
   ): Promise<DesktopLocalExecutionStatus> {
+    this.#assertStartAllowed?.(target.deploymentId);
     const slot = this.#slot(target.deploymentId);
     this.#assertCurrentIntent(slot, intentGeneration);
     if (slot.startPromise) {
@@ -2278,6 +2287,7 @@ export class LocalRunnerService {
     });
     this.#assertCurrentIntent(slot, intentGeneration);
     const stoppedSince = this.#agentsStoppedSince?.();
+    this.#assertStartAllowed?.(target.deploymentId);
     const child = this.#fork(this.#config.localExecution.runnerWorkerPath, [], {
       cwd: runnerDataDirectory,
       env: environment,
@@ -2844,11 +2854,11 @@ export class LocalRunnerService {
     readonly runnerName: string;
   }): Promise<void> {
     const deploymentId = DeploymentIdSchema.parse(input.deploymentId);
-    const source = await this.#inspectIdentity(input.identityDirectory);
-    if (!source?.enrolled) return;
     const directory = this.#deploymentDataDirectory(deploymentId);
     let carried = false;
     await this.#mutatePreference(async (preference) => {
+      const source = await this.#inspectIdentity(input.identityDirectory);
+      if (!source?.enrolled) return preference;
       const row = preference.runners[deploymentId];
       if (row?.state === "active") {
         carried = row.runnerId === source.runnerId;
@@ -2858,13 +2868,24 @@ export class LocalRunnerService {
       const present = await this.#inspectIdentity(directory);
       if (present && present.runnerId !== source.runnerId) return preference;
       if (!present) {
-        await mkdir(path.dirname(directory), { mode: 0o700, recursive: true });
-        await cp(input.identityDirectory, directory, {
-          errorOnExist: false,
-          force: false,
-          preserveTimestamps: true,
-          recursive: true,
-        });
+        // A previous version could quit while writing directly into the live folder.
+        // Preserve any such files apart instead of merging them into a new identity.
+        try {
+          await rename(directory, `${directory}.unclaimed-${randomUUID()}`);
+        } catch (error) {
+          if (nodeErrorCode(error) !== "ENOENT") throw error;
+        }
+        const omit = new Set(
+          ["protocol-logs", "agent-home-copy", "agent-home-pack"].map((name) =>
+            path.join(input.identityDirectory, name),
+          ),
+        );
+        await copyStoppedDirectory(
+          input.identityDirectory,
+          directory,
+          `${directory}.copying`,
+          omit,
+        );
         await syncDirectory(path.dirname(directory));
       }
       // A session left from an earlier time as its device is worth nothing at the new Home. Kept,
@@ -3457,6 +3478,8 @@ function runnerEnvironment(input: {
         ? {
             OPENSTEER_BROWSER_BRIDGE_URL: input.browser.url.toString(),
             OPENSTEER_BROWSER_RUNTIME_ID: input.browser.runtimeId,
+            ...(input.browser.signIn ? { OPENSTEER_BROWSER_SIGN_IN: "1" } : {}),
+            ...(input.browser.personFill ? { OPENSTEER_BROWSER_PERSON_FILL: "1" } : {}),
           }
         : {}),
       // Stated rather than implied: without the URL and its token the Runner's

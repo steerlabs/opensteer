@@ -206,6 +206,7 @@ export * from "./iphone-setup.js";
 export { createPersonalStreamCache, type PersonalStreamCache } from "./personal-stream-cache.js";
 export * from "./message-outbox.js";
 export * from "./message-outbox-storage.js";
+export * from "./starting-thread.js";
 export * from "./message-delivery-view.js";
 export * from "./presence.js";
 export * from "./browser-exit.js";

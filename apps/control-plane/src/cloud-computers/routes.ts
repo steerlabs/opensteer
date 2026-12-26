@@ -2,7 +2,12 @@ import type { Kysely } from "kysely";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import { homeKeepsBrowsersHeader } from "@opensteer/control-plane-protocol/browser-exit";
 import { registerBrowserAppRoutes, type BrowserApp } from "./browser-app.js";
-import { browserOpenInput, makeBrowserInput, nameBrowserInput } from "./cloud-browser.js";
+import {
+  browserOpenInput,
+  eraseBrowserInput,
+  makeBrowserInput,
+  nameBrowserInput,
+} from "./cloud-browser.js";
 import {
   accountCloudComputerBillingPortalPath,
   LinuxWorkspaceChangeRequestSchema,
@@ -88,8 +93,6 @@ export interface CloudComputerRouteOptions {
 const params = z.object({ id: CloudComputerIdSchema });
 const provisionerPath = "/v1/cloud-computers/:id";
 const ownerPath = `${accountCloudComputersPath}/:id`;
-
-const eraseInput = z.strictObject({ browserId: z.string().min(1).max(255) });
 
 export function registerCloudComputerRoutes(
   app: FastifyInstance,
@@ -428,11 +431,11 @@ export function registerCloudComputerRoutes(
     });
   }
   // A further browser: made, named and erased at the person's word. The Home says it here, their
-  // own app in browser-app.ts, which has no way to erase.
+  // own app in browser-app.ts.
   for (const [action, change] of [
     ["make", (id, body) => store.browsers.make(id, makeBrowserInput.parse(body))],
     ["name", (id, body) => store.browsers.rename(id, nameBrowserInput.parse(body))],
-    ["erase", (id, body) => store.browsers.erase(id, eraseInput.parse(body).browserId)],
+    ["erase", (id, body) => store.browsers.erase(id, eraseBrowserInput.parse(body).browserId)],
   ] satisfies [string, (deploymentId: string, body: unknown) => Promise<unknown>][]) {
     app.post(hosted + "/" + action, { bodyLimit: 2048 }, async (request, reply) => {
       privateResponse(reply);

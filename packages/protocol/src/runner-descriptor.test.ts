@@ -278,8 +278,11 @@ describe("the owning Runner descriptor reader", () => {
           tabPreview: 9,
         },
         integrations: { ...wire.modules.integrations, macWindowVideoVersion: 9 },
+        messaging: { ...wire.modules.messaging, deliveryWake: 9 },
       },
     });
+    expect(parsed.modules.messaging).toBeDefined();
+    expect(parsed.modules.messaging?.deliveryWake).toBeUndefined();
     expect(parsed.modules.browser?.signIn).toBeUndefined();
     expect(parsed.modules.browser?.cdpBoundary).toBeUndefined();
     expect(parsed.modules.browser?.sharedControl).toBeUndefined();

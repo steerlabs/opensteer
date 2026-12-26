@@ -451,7 +451,11 @@ describe("task titles", () => {
         expect(history.at(-1)!.path).toMatch(/^\/tasks\//u),
       );
       const id = history.at(-1)!.path.split("/").at(-1)!;
-      expect(client.getSnapshot().threads.find((thread) => thread.id === id)?.title).toBe(message);
+      await until("The Home never made it", () =>
+        expect(client.getSnapshot().threads.find((thread) => thread.id === id)?.title).toBe(
+          message,
+        ),
+      );
       if (renameEarly) {
         await headerRename();
         await typeInto(element('input[aria-label="Task title"]'), "Chosen launch name");

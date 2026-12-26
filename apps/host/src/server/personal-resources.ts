@@ -314,17 +314,8 @@ export class PersonalResources {
           query = query.where("profile.id", "=", BrowserProfileIdSchema.parse(input.id));
         return page(await query.execute(), (selected) => ({
           kind: "browser-profile",
-          profiles: selected.flatMap(({ archivedAt, id, name, homeRunnerId, purpose }) =>
-            archivedAt
-              ? []
-              : [
-                  {
-                    id,
-                    name,
-                    homeRunnerId,
-                    ...(purpose === "engine-sign-in" ? { purpose } : {}),
-                  },
-                ],
+          profiles: selected.flatMap((row) =>
+            row.archivedAt ? [] : [this.#dependencies.browser.publicProfile(row)],
           ),
           deletions: selected.flatMap(({ id, computerId, deletionState }) =>
             computerId &&

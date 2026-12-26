@@ -806,6 +806,7 @@ export interface BrowserProfileDeletionSummary {
 }
 
 export interface BrowserProfileSummary {
+  colour?: number | undefined;
   /** The computer it lives on; null for an old profile not opened yet, or from an older Host. */
   homeRunnerId: string | null;
   id: string;
@@ -1134,6 +1135,8 @@ export interface HostSnapshot {
    * be forked, edited from an earlier message, marked unread, put off and searched.
    */
   messageExecutionAvailable: boolean;
+  /** The Home serves `task-id-v1`: this app names the task it starts, and opens it at once. */
+  taskIdAvailable?: boolean;
   integrationAppFinishAvailable?: boolean;
   /** The Host accepts a desktop app's return port on integration sign-in. */
   integrationAppReturnPortAvailable?: boolean;

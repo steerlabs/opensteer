@@ -51,6 +51,8 @@ export interface RunnerModuleStream {
   readonly macSessionVersion?: 1;
   /** The Host reads driver-protocol-12 status: remedy codes, desktop session, input seat. */
   readonly computerUseDriver?: 12;
+  /** The Host sends `host.deliveries.available` when a chat reply may be claimed. */
+  readonly deliveryWake?: 1;
   readonly fence: RunnerAuxiliaryFrameFence;
   /** Present on a browser stream so the relay can verify attach tickets. */
   readonly browserAttachPublicKeys:
@@ -405,6 +407,7 @@ export class RunnerModuleConnection {
       ...(welcome.screenDriverStandby === 1 ? { screenDriverStandby: 1 } : {}),
       ...(welcome.browserWireVersion ? { browserWireVersion: welcome.browserWireVersion } : {}),
       ...(welcome.passkeys === 1 ? { passkeys: 1 } : {}),
+      ...(welcome.deliveryWake === 1 ? { deliveryWake: 1 } : {}),
       browserAttachPublicKeys: welcome.browserAttachPublicKeys,
       fence,
       send: (frame, binary) => send(socket, frame, binary),

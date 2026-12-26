@@ -112,7 +112,8 @@ describe("the review's findings", () => {
     await write(element<HTMLElement>("[data-composer-input]"), "First");
     await click(element(".composer__send"));
     await until("The first send never reached the Host", () => started.promise);
-    // The next draft is its own from the press: it follows the page, then freezes on typing.
+    await click(element('[aria-label="New task"]'));
+    // The next draft is its own: it follows the page, then freezes on typing.
     const field = await until("The next draft never followed the page", () => {
       expect(history.at(-1)!.path).toBe("/");
       expect(chipTitles()).toEqual([place.title]);
@@ -537,7 +538,9 @@ describe("stopping a task and finishing it: one Stop", () => {
     );
     const threadId = decodeURIComponent(history.at(-1)!.path.replace("/tasks/", ""));
     expect(workerAssignment(client.getSnapshot().assignments, threadId)).toBeNull();
-    expect(thread(threadId).status).toBe("running");
+    await until("The Home never ran the new task", () =>
+      expect(thread(threadId)?.status).toBe("running"),
+    );
     return threadId;
   }
 

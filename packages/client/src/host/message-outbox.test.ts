@@ -16,7 +16,7 @@ import {
 import { controlledClientSession } from "../test-support/client-connection.js";
 import { HostClientRequestError } from "./client.js";
 import { HostTransportError } from "../connections/host-transport-error.js";
-import type { OutboxCommand } from "./pending-send.js";
+import { startedTaskId, type OutboxCommand } from "./pending-send.js";
 import {
   clientLoginId,
   clientScopeKey,
@@ -410,6 +410,50 @@ describe("app lifetime message delivery", () => {
     expect(first[0]).not.toHaveProperty("localDelivery");
     expect(project([])).toBe(first);
     expect(project([{ ...first[0]!, id: "from-home" } as TranscriptEntry])).toHaveLength(1);
+    outbox.dispose();
+  });
+  it("draws a start in the task it names while it waits, once refused, and after it is made", async () => {
+    vi.useFakeTimers();
+    const session = controlledClientSession();
+    session.change({ phase: "recovering" });
+    const viewer = createId("user");
+    let refuse = true;
+    const outbox = createMessageOutbox({
+      session,
+      storage: storage().port,
+      drafts: { restore: async () => "restored" as const },
+      dispatch: async ({ threadId }) => {
+        if (refuse)
+          throw new HostClientRequestError({ code: "forbidden", message: "no", status: 403 });
+        return { messageId: createId("message"), threadId: threadId! };
+      },
+    });
+    const enqueue = (key: string) =>
+      outbox.enqueue({
+        type: "thread.start",
+        threadId: startedTaskId(key),
+        content: [{ type: "text", text: "Tidy up" }],
+        idempotencyKey: key,
+      });
+    const drawn = (key = "named") =>
+      projectMessageOutbox(outbox.getSnapshot(), startedTaskId(key), [], viewer);
+    await enqueue("named");
+    expect(drawn()).toMatchObject([
+      { body: "Tidy up", clientSendKey: "named", localDelivery: { phase: "waiting" } },
+    ]);
+    expect(splitLocalMessages(drawn(), true, false, true).transcript).toHaveLength(1);
+    session.change({ phase: "ready", readyRevision: 2 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(drawn()).toMatchObject([{ localDelivery: { phase: "rejected" } }]);
+    // It opens its task's first run, so it stands in the transcript, not behind it.
+    expect(splitLocalMessages(drawn(), true).transcript).toHaveLength(1);
+    expect(outbox.getSnapshot().started.size).toBe(0);
+
+    refuse = false;
+    await enqueue("made");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(drawn("made")).toMatchObject([{ body: "Tidy up", clientSendKey: "made" }]);
+    expect(drawn("made")[0]).not.toHaveProperty("localDelivery");
     outbox.dispose();
   });
   it("does not dispatch before durable storage and resumes a crash after persist", async () => {

@@ -3,10 +3,16 @@ import Foundation
 import LockedUseCore
 import MacOSSigning
 
+protocol LockedUseAuthorizationArming: Sendable {
+  func arm(_ attempt: LockedUseAuthorizationAttempt)
+  /// Disarms one attempt, or whichever is armed.
+  func disarm(_ attempt: LockedUseAuthorizationAttempt?)
+}
+
 /// The only process accepted here is Apple's authorization host. Even that
 /// peer receives one bit for one currently armed attempt; it cannot name a
 /// lease, replay an old lease, or turn availability into authority.
-final class LockedUseAuthorizationServer: @unchecked Sendable {
+final class LockedUseAuthorizationServer: LockedUseAuthorizationArming, @unchecked Sendable {
   static let directoryPath = "/tmp/com.opensteer.locked-use"
   static let socketPath = directoryPath + "/authorization.sock"
   private static let request = Data("OPENSTEER_LOCKED_USE_V1\n".utf8)
@@ -95,7 +101,7 @@ final class LockedUseAuthorizationServer: @unchecked Sendable {
     lock.unlock()
   }
 
-  func disarm(_ attempt: LockedUseAuthorizationAttempt? = nil) {
+  func disarm(_ attempt: LockedUseAuthorizationAttempt?) {
     lock.lock()
     if attempt == nil || armed?.attempt == attempt { armed = nil }
     lock.unlock()

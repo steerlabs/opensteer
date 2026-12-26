@@ -6296,7 +6296,7 @@ test("browser usage retention follows reader eviction, drops on task tombstone, 
               kind: "browser-profile",
               profiles: profileArchived
                 ? []
-                : [{ id: profileId, name: "Work", homeRunnerId: null, revision: 1 }],
+                : [{ id: profileId, name: "Work", homeRunnerId: null, colour: 0, revision: 1 }],
               deletions: [],
             },
           },
@@ -6534,6 +6534,7 @@ test("browser usage retention follows reader eviction, drops on task tombstone, 
     const stopProfileWatch = client.subscribe(() => void client.getSnapshot().browserProfiles);
     void client.getSnapshot().browserProfiles;
     await vi.waitFor(() => expect(client.getSnapshot().browserProfiles).toHaveLength(1));
+    expect(client.getSnapshot().browserProfiles[0]).toMatchObject({ colour: 0 });
     profileArchived = true;
     const callsBeforeProfileBump = usageCalls.length;
     socket.deliver({
@@ -7607,3 +7608,45 @@ test.each(["quiet", "background"] as const)(
     expect(checkpointStringifies()).toHaveLength(1);
   },
 );
+
+test("background saves before suspension even if freeze disconnects in the same turn", async () => {
+  vi.useFakeTimers();
+  const storage = memoryCheckpointStorage();
+  const f = fixture(createPersonalStreamCache(storage));
+  f.syncShell();
+  f.syncDetail();
+  f.stream.setBackground(true);
+  f.stream.disconnect();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(storage.values.size).toBe(2);
+});
+
+test("background shell updates share a checkpoint at the normal deadline", async () => {
+  vi.useFakeTimers();
+  const storage = memoryCheckpointStorage();
+  const write = vi.spyOn(storage, "write");
+  const f = fixture(createPersonalStreamCache(storage));
+  f.syncShell();
+  f.stream.setBackground(true);
+  await vi.advanceTimersByTimeAsync(0);
+  for (let i = 2; i <= 5; i++) {
+    const sequence = String(i);
+    expect(
+      f.stream.receive({
+        ...f.shell,
+        type: "host.changes",
+        fromSequence: String(i - 1),
+        throughSequence: sequence,
+        changes: [
+          { ...upsert("task", task.id, { ...task, revision: sequence }), sequence, ordinal: 0 },
+        ],
+      }),
+    ).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  await vi.advanceTimersByTimeAsync(1999);
+  expect(write).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(write).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(write.mock.calls[1]![1])).toMatchObject({ cursor: { afterSequence: "5" } });
+});

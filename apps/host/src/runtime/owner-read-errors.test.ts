@@ -7,7 +7,7 @@ import { ChannelService } from "../channels/channel-service.js";
 import { AutomationFailureService } from "../triggers/automation-failure-service.js";
 import { TriggerScheduleLoop } from "../triggers/trigger-service.js";
 import { assignmentReturnPass } from "./assignment-return-pass.js";
-import { DeadlineDrain } from "./deadline-drain.js";
+import { DeadlineDrain } from "@opensteer/shared/deadlineDrain";
 import { executionLeaseDrain } from "./execution-leases.js";
 
 /*
@@ -61,7 +61,7 @@ const owners: readonly [string, () => { owner: Owner; read: ReturnType<typeof vi
         channels: {
           claimIngress: read,
           nextIngressDeadline: async () => null,
-          settleDeliveryLeases: async () => null,
+          hasOpenDeliveries: async () => false,
           pruneHistory: async () => undefined,
         } as never,
         credentials: {} as never,

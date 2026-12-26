@@ -26,6 +26,7 @@ import {
   type SubagentDetail,
 } from "@opensteer/client/host";
 import { SubagentSteps } from "./agent-activity.js";
+import { LiveShade } from "./live-shade.js";
 import type { TranscriptTextScope } from "./trace.js";
 import { useShell } from "./app-shell.js";
 import { Icon } from "./icon.js";
@@ -508,6 +509,7 @@ function LiveStatus({ card: reported, scope }: { card: AgentCard; scope: Transcr
       <div className="work__head">
         <span className="work__label" key={card.detail[0].text}>
           {card.detail[0].text}
+          <LiveShade />
         </span>
       </div>
     </div>

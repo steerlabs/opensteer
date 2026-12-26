@@ -1,5 +1,12 @@
 import type { z } from "zod";
-import { isPlaceContentPart, noBrowserSessionId } from "@opensteer/core";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
+import {
+  isPlaceContentPart,
+  noBrowserSessionId,
+  ThreadIdSchema,
+  type ThreadId,
+} from "@opensteer/core";
 import {
   ContentPartSchema,
   type PlaceContentPart,
@@ -25,9 +32,21 @@ export function isOutboxCommand(command: HostApiCommand): command is StoredComma
   return command.type === "thread.sendMessage" || command.type === "thread.start";
 }
 
-/** Messages to one task go in order. A new task waits for nothing, so it is a line of its own. */
+/**
+ * Messages to one task go in order, the one that starts it first. A new task whose id only its
+ * Home will pick (one without `task-id-v1`) is a line of its own.
+ */
 export function outboxLane(command: OutboxCommand): string {
-  return command.type === "thread.start" ? `start:${command.idempotencyKey}` : command.threadId;
+  return command.threadId ?? `start:${command.idempotencyKey}`;
+}
+
+/** The id of the task that a start under this key makes: the same each time the start is sent. */
+export function startedTaskId(key: string): ThreadId {
+  const uuid = bytesToHex(sha256(utf8ToBytes(key))).replace(
+    /^(.{8})(.{4}).(.{3}).(.{3})(.{12}).*$/u,
+    "$1-$2-8$3-8$4-$5",
+  );
+  return ThreadIdSchema.parse(`thr_${uuid}`);
 }
 
 /** The longest page address a message keeps whole; a longer one keeps only its site. */

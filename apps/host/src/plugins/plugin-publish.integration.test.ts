@@ -987,6 +987,27 @@ it("holds a yes to a sandbox and its connection to what the card compared, until
   ]);
 }, 480_000);
 
+it("takes a folder inside Agent home by its full path, and refuses one outside before anything happens", async () => {
+  const { host } = home;
+  const publish = (path: string) =>
+    host.api["commands.dispatch"]({
+      type: "plugins.publish",
+      name: "Full path",
+      idempotencyKey: randomUUID(),
+      parts: { pages: { path } },
+    });
+  expect(await publish(join(host.agentHome.path, "site"))).toMatchObject({ ok: true });
+  for (const path of ["/srv/site", `${host.agentHome.path}/site/../site`])
+    expect(await publish(path)).toMatchObject({ ok: false, error: { code: "bad_request" } });
+  for (const path of [".", host.agentHome.path])
+    expect(await publish(path)).toMatchObject({
+      ok: false,
+      error: { code: "bad_request", message: expect.stringContaining("Agent home itself") },
+    });
+  // A refused publish leaves no plugin behind.
+  expect(await home.rows("Full path")).toHaveLength(1);
+}, 240_000);
+
 it("gives a key to one command: a publish under the key of an install in flight is refused, and neither is answered as the other", async () => {
   const { host } = home;
   const idempotencyKey = randomUUID();

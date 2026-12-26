@@ -312,6 +312,9 @@ describe("AgentTranscript work", () => {
     );
     expect(live?.querySelector(".trace-line__label--live")?.textContent).toBe("Running a command");
     expect(container.querySelectorAll(".trace-line__label--live")).toHaveLength(1);
+    // Only words under way hold the shade that moves over them.
+    expect(container.querySelectorAll(".live-shade")).toHaveLength(1);
+    expect(live?.querySelector(".trace-line__label--live > .live-shade")).not.toBeNull();
 
     // Opened, the stretch lists its rows; a thought's row is its own line, closed until asked.
     click(live);
@@ -2815,4 +2818,44 @@ describe("multi-answer folding in web transcript", () => {
     expect(taskView.textContent).toContain("Across recent threads");
     expect(taskView.textContent).toContain("Double checked the links above.");
   });
+});
+
+it("draws what a chat says as it comes, and keeps each bubble when the answer ends it", () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  roots.push(root);
+  const draw = (...entries: TranscriptEntry[]) =>
+    act(() =>
+      root.render(
+        <MemoryRouter>
+          <AgentTranscript chat conversation entries={entries} />
+        </MemoryRouter>,
+      ),
+    );
+  const bubbles = () => [...container.querySelectorAll<HTMLElement>(".reply")];
+  const typing = () => container.querySelector(".typing");
+  const live: RunEntry = { ...run, personWaiting: true, status: "running" };
+  const said = (id: string, body: string): MessageEntry => ({ ...note, id, body });
+  const [first, second, answer] = [
+    said("one", "On it."),
+    said("two", "Found your flight."),
+    said("three", "You fly Friday at 9."),
+  ];
+  draw(live, first);
+  expect(bubbles().map((bubble) => bubble.dataset.messageId)).toEqual(["one"]);
+  expect(typing()?.previousElementSibling).toBe(bubbles()[0]);
+
+  draw(live, first, tool(), second);
+  draw(live, first, tool(), second, answer);
+  const drawn = bubbles();
+  draw({ ...live, replyMessageId: answer.id, status: "completed" }, first, tool(), second, answer);
+  expect(bubbles()).toEqual(drawn);
+  expect(typing()).toBeNull();
+  // Only what came while it was on screen arrives; what was there just stands.
+  expect(drawn.map((bubble) => bubble.classList.contains("reply--arrived"))).toEqual([
+    false,
+    true,
+    true,
+  ]);
 });

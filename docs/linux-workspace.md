@@ -208,6 +208,20 @@ packages and your home directory stay on the disk. If the program needs
 a window, use a local client that supports a remote server, as T3 Code does.
 You can still select your Mac for work that needs its desktop.
 
+### Free space on Ubuntu
+
+If Ubuntu is nearly full, open **Settings → General → Diagnostics** while the computer
+is awake. It shows how much room remains and up to three of the largest
+folders in your Linux home directory. Their names stay out of problem reports.
+In a terminal, use `df -h /` and `du -xh -d1 ~` to check for yourself.
+
+Even if a scheduled task stopped for lack of space, send a message asking an
+agent to show what you can clear. Ubuntu keeps a little space for your message.
+Stop large writes first. Choose what to remove, then check the space again.
+If a process running as root has also filled the system's reserved space,
+even a restart or a new message can fail. Use an open terminal to free space
+or make the disk larger if you can.
+
 ### Open a terminal, an editor or a dev server from your own devices
 
 Ask an agent on your Cloud Computer to open a terminal or VS Code for you. It
@@ -339,7 +353,9 @@ For a new task, pick your Cloud Computer. On mobile, open the picker in
   sleeps again after about two minutes. A task you send sooner waits in the
   queue and starts once the computer connects, so you can close the app.
 - An app or page that comes back by itself, after a restart or a reload, wakes
-  nothing. Your first letter there does.
+  nothing. Returning to a task on your phone also lets it sleep. Clicking or
+  tapping the message box wakes the computer, even in a task left open. If you
+  go straight to typing, your first letter wakes it.
 - Opening a file that is on the computer wakes it as well.
 - To start the computer without a task, choose **Wake computer**. For an
   optional Linux workspace, choose **Wake Linux**. If the computer is shown
@@ -349,8 +365,8 @@ Agents can wake it too, and incur charges: a connected agent that may create
 tasks on it, an agent that hands work to it, an agent's SSH connection from
 another of your computers, and an agent's call to a plugin whose server runs
 on it. SSH connections and plugin calls wait up to three minutes for the
-computer. Opensteer keeps asking for the wake while work waits, every five
-minutes once the request was accepted.
+computer. Opensteer keeps asking for the wake while work waits, every 30
+seconds once the request was accepted.
 
 After a manual stop nothing wakes it. A task sent before the stop waits until
 you start the computer, and new ones are refused until then.

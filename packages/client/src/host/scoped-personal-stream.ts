@@ -181,6 +181,9 @@ export class ScopedPersonalStream {
   #shellReady = false;
   #earlyBytes = 0;
   #attachment = 0;
+  // A phone can disconnect in the same turn as the background flush. Only a new
+  // subscription (or loss of authority) supersedes that last synchronized cut.
+  #shellSubscription = 0;
   #watchPending = false;
   readonly #early: Frame[] = [];
   /** Live stream identities this socket's Host named, by handle. */
@@ -245,7 +248,7 @@ export class ScopedPersonalStream {
     const detail: ObservedDetail = {
       scope,
       transcript: new ThreadTranscriptStore(),
-      text: new ItemTextStore(),
+      text: new ItemTextStore(() => this.#background),
       observers: 0,
       heldBytes: 0,
       liveBytes: 0,
@@ -374,6 +377,7 @@ export class ScopedPersonalStream {
     this.#attachment++;
     this.#fenced = false;
     const generation = ++this.#generation;
+    this.#shellSubscription++;
     this.shell.begin(generation, true);
     const candidate = this.#candidate;
     // A reconnect still holds every row in memory, even when they don't fit on disk.
@@ -412,6 +416,8 @@ export class ScopedPersonalStream {
   }
 
   disconnect() {
+    // Freeze can follow backgrounding before the next checkpoint timer.
+    if (this.#background) this.flushCheckpoints();
     this.#send = undefined;
     this.#handles.clear();
     this.#shellReady = false;
@@ -566,7 +572,10 @@ export class ScopedPersonalStream {
   setBackground(background: boolean) {
     if (background === this.#background) return;
     this.#background = background;
-    if (background) this.flushCheckpoints();
+    if (background) {
+      this.flushCheckpoints();
+      for (const detail of this.#details.values()) detail.text.flush();
+    }
     this.#reconcile();
   }
 
@@ -668,6 +677,7 @@ export class ScopedPersonalStream {
   repairShell() {
     if (!this.#send) return;
     const generation = ++this.#generation;
+    this.#shellSubscription++;
     this.shell.begin(generation, true);
     this.#send({
       type: "client.subscribe",
@@ -752,6 +762,8 @@ export class ScopedPersonalStream {
           ? [...previous.tasks.keys()].filter((id) => !this.shell.getSnapshot().tasks.has(id))
           : [];
     for (const threadId of gone) this.#forgetTask(threadId);
+    // An attach names every task it holds, and reads each view anew by itself.
+    if (this.#shellReady && !firstCut) this.#readNewTasks(previous.tasks);
     this.#ack(frame);
     this.#checkpoint(shellScope);
     if (firstCut) {
@@ -840,6 +852,24 @@ export class ScopedPersonalStream {
       ((this.#shellReady && shell.synchronized) || this.showingSavedStart) &&
       shell.tasks.has(threadId)
     );
+  }
+
+  /**
+   * A view can be open before its task is made, here or on another device. It was told there is no
+   * such task, or is about to be: it asks again once the shell first lists it.
+   */
+  #readNewTasks(before: ReadonlyMap<string, unknown>) {
+    const { tasks } = this.shell.getSnapshot();
+    if (tasks === before) return;
+    let unread = false;
+    for (const detail of this.#details.values()) {
+      const { threadId } = detail.scope;
+      if (before.has(threadId) || !tasks.has(threadId)) continue;
+      if (detail.transcript.getSnapshot().synchronized) continue;
+      if (detail.slot) this.#subscribe(detail, false, true);
+      else unread = true;
+    }
+    if (unread) this.#reconcile();
   }
 
   /** A task the shell no longer holds: its saved and retained cuts go, here and on disk. */
@@ -1312,9 +1342,7 @@ export class ScopedPersonalStream {
 
   #markDirty(key: PersonalCacheScope["scopeKey"], entry: Dirty) {
     this.#dirty.set(key, entry);
-    if (this.#background) {
-      this.flushCheckpoints();
-    } else if (!this.#quietRequest) {
+    if (!this.#quietRequest) {
       this.#flushTimer ??= setTimeout(
         () => this.flushCheckpoints({ defer: true }),
         checkpointIntervalMs,
@@ -1364,8 +1392,7 @@ export class ScopedPersonalStream {
       if (!checkpoint) continue;
       const authority = this.#authority;
       const detail = entry?.detail;
-      const generation = () =>
-        detail ? detail.subscriptions : this.shell.getSnapshot().generation;
+      const generation = () => (detail ? detail.subscriptions : this.#shellSubscription);
       const taken = generation();
       const current = () =>
         authority === this.#authority &&

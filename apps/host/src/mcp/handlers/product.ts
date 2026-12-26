@@ -33,7 +33,7 @@ type DelegationCall = ToolCall<"opensteer_task_delegate"> & {
   };
 };
 import { accessUnavailable } from "../../access/access-ask.js";
-import { threadWaitMaxMs, type AccessAskOf } from "@opensteer/agent-tools/tools";
+import { threadWaitMaxMs, waitTimedOutText, type AccessAskOf } from "@opensteer/agent-tools/tools";
 import {
   readAgentThreadRecent,
   readAgentThreadActivity,
@@ -2315,9 +2315,14 @@ export class ProductToolHandlers {
       const wait = new ThreadWaitService({
         subscribe: (wake) => {
           const unobserve = this.#realtime.observeScopes(
-            [`thread:${threadId}`, ...(anchorId ? [`thread:${anchorId}`] : [])],
+            [`thread:${threadId}`, ...(anchorId ? [`thread:${anchorId}`] : []), "authority"],
             (scopes) => {
-              if (scopes.has("deployment") || !anchorId || scopes.has(`thread:${anchorId}`))
+              if (
+                scopes.has("deployment") ||
+                scopes.has("authority") ||
+                !anchorId ||
+                scopes.has(`thread:${anchorId}`)
+              )
                 more = true;
               wake();
             },
@@ -2492,9 +2497,21 @@ export class ProductToolHandlers {
               }
             : result.status === "timed_out"
               ? {
-                  next: this.#isEnvironmentConnected(target.environmentId)
-                    ? "The wait timed out. It did not stop the work."
-                    : "The wait timed out. It did not stop the work. The computer was asleep. It was asked to wake and is not connected yet.",
+                  next: [
+                    waitTimedOutText,
+                    ...(this.#isEnvironmentConnected(target.environmentId)
+                      ? []
+                      : [
+                          "The computer was asleep. It was asked to wake and is not connected yet.",
+                        ]),
+                    ...(waitId && caller.kind === "run"
+                      ? [
+                          "With nothing else to do, end your reply: the result comes back to you by itself.",
+                        ]
+                      : []),
+                    // By name: after a delegation that waited, "again" could start the work twice.
+                    `To keep waiting, call ${input.delegationId ? "opensteer_delegation_wait" : "opensteer_task_wait"}.`,
+                  ].join(" "),
                 }
               : assignment && task
                 ? { next: "The delegated reply, when collected here, is in task.result." }

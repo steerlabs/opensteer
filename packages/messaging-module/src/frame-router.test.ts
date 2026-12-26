@@ -123,6 +123,16 @@ describe("MessagingFrameRouter", () => {
     expect(handled).toEqual(["crq_bbbbbbbbbbbbbbbbbbbbbbbb", "crq_cccccccccccccccccccccccc"]);
   });
 
+  it("passes on that deliveries are available without answering", async () => {
+    const stream = new FakeStream();
+    const onDeliveriesAvailable = vi.fn();
+    const router = new MessagingFrameRouter({ onDeliveriesAvailable });
+    router.attach(stream);
+    await serialFrames(router)({ ...messagingFence, type: "host.deliveries.available" });
+    expect(onDeliveriesAvailable).toHaveBeenCalledOnce();
+    expect(stream.sent).toEqual([]);
+  });
+
   it("fails every request in flight when the stream goes away", async () => {
     const stream = new FakeStream();
     const router = new MessagingFrameRouter();

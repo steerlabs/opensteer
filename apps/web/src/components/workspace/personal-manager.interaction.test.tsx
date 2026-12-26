@@ -124,6 +124,10 @@ it("takes what is written while the first is on its way to the chat it makes, an
   await readyToSend();
   await click(sendButton());
   await until("It was never asked for", () => expect(started).toHaveBeenCalledOnce());
+  // Its chat is open by now. Where it was set up still starts no other.
+  await until("The chat never opened", () => expect(history.at(-1)!.path).toMatch(/^\/tasks\//u));
+  await act(async () => void goTo!("/?draft=manager"));
+  await until("The setup page never opened", () => expect(history.at(-1)!.path).toBe("/"));
   await until("The field never emptied", () => expect(composerText(field())).toBe(""));
   expect(page()).not.toContain(managerWords.onItsWay);
   await write(field(), "And my hiring");
@@ -163,7 +167,9 @@ it("opens in place of where it was set up, so Back never starts another", async 
   await readyToSend();
   await click(sendButton());
   await until("It never opened", () => expect(history.at(-1)!.path).toMatch(/^\/tasks\//u));
-  expect(taskList(client.getSnapshot()).chats).toHaveLength(1);
+  await until("The Home never made it", () =>
+    expect(taskList(client.getSnapshot()).chats).toHaveLength(1),
+  );
   await act(async () => void goTo!(-1));
   expect(history.at(-1)!.path).toBe("/");
   expect(element(".hero__title").textContent).not.toBe(managerWords.name);

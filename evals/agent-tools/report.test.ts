@@ -1,70 +1,87 @@
 import { expect, it } from "vitest";
-import { compareBaseline, fingerprint, caseOutcome, summary } from "./report.js";
 import { parseCases } from "./cases.js";
-it("rejects incompatible and incomplete baselines, allows changed treatment, fails majority regressions", () => {
-  const identity = {
-    engine: "codex",
-    model: "gpt-6.1-sol",
-    effort: "default",
-    corpus: "abc",
-    engineVersion: "1",
-  };
-  const row = {
-    caseId: "one",
-    sample: 1,
-    pass: true,
-    complete: true,
-    fingerprint: fingerprint(identity),
-    treatment: { prompt: "old", schema: "old" },
-  };
-  const now = [{ ...row, pass: false, treatment: { prompt: "new", schema: "new" } }];
-  expect(compareBaseline([row], now, ["one"], row.fingerprint)).toEqual(["one"]);
-  expect(() =>
-    compareBaseline([{ ...row, fingerprint: "wrong" }], now, ["one"], row.fingerprint),
-  ).toThrow(/fingerprint/);
-  expect(() => compareBaseline([], now, ["one"], row.fingerprint)).toThrow(/missing/);
-  expect(() =>
-    compareBaseline([{ ...row, complete: false }], now, ["one"], row.fingerprint),
-  ).toThrow(/incomplete/);
-  expect(() => compareBaseline([row, row], now, ["one"], row.fingerprint)).toThrow(/duplicate/);
+import {
+  caseOutcome,
+  comparableBaseline,
+  regressions,
+  score,
+  scoreLine,
+  summary,
+  type ComparableRow,
+} from "./report.js";
+
+const row = (patch: Partial<ComparableRow> = {}): ComparableRow => ({
+  caseId: "one",
+  samples: 1,
+  sample: 1,
+  pass: true,
+  complete: true,
+  fingerprint: "engine",
+  caseFingerprint: "case",
+  treatment: { prompt: "old", schema: "old" },
+  ...patch,
+});
+const cases = new Map([["one", "case"]]);
+const run = { fingerprint: "engine", samples: 1 };
+/** `n` samples of a case, the first `passed` of them passing. */
+const samplesOf = (caseId: string, passed: number, n: number) =>
+  Array.from({ length: n }, (_, index) =>
+    row({ caseId, samples: n, sample: index + 1, pass: index < passed }),
+  );
+
+it("compares only the same engine, eval code, case and number of samples", () => {
+  expect(comparableBaseline([row(), row({ caseId: "other" })], cases, run)).toEqual([row()]);
+  for (const [rows, reason] of [
+    [[row({ fingerprint: "another" })], /fingerprint/],
+    [[row({ caseFingerprint: "edited" })], /another version/],
+    [[row({ samples: 3 })], /number of samples/],
+    [[], /missing/],
+    [[row({ complete: false })], /incomplete/],
+    [[row(), row()], /incomplete/],
+  ] as const)
+    expect(() => comparableBaseline(rows, cases, run)).toThrow(reason);
 });
 
-it("never classifies missing or incomplete required current samples as pass or regression", () => {
-  const row = {
-    caseId: "one",
-    sample: 1,
-    samplePolicy: "adaptive" as const,
-    pass: true,
-    complete: true,
-    fingerprint: "f",
-    treatment: { prompt: "p", schema: "s" },
-  };
-  const baseline = [row, { ...row, sample: 2 }];
-  for (const rows of [
-    [],
-    [row],
-    [row, { ...row, sample: 2, complete: false }],
-    [row, { ...row, sample: 2, pass: false }],
-  ]) {
-    expect(caseOutcome(rows)).toBe("incomplete");
-    expect(() => compareBaseline(baseline, rows, ["one"], "f")).toThrow(/Current incomplete/);
-    const cases = parseCases(
-      JSON.stringify({
-        id: "one",
+it("calls a case regressed when most samples passed before and most fail now", () => {
+  const old = samplesOf("one", 2, 3);
+  expect(regressions(["one"], old, samplesOf("one", 1, 3))).toEqual(["one"]);
+  expect(regressions(["one"], old, samplesOf("one", 2, 3))).toEqual([]);
+  expect(regressions(["one"], samplesOf("one", 1, 3), samplesOf("one", 0, 3))).toEqual([]);
+});
+
+it("counts each case once and gives no score while one is incomplete", () => {
+  const rows = [...samplesOf("one", 3, 3), ...samplesOf("two", 0, 3)];
+  expect(score(["one", "two"], rows)?.mean).toBe(0.5);
+  expect(score(["one"], samplesOf("one", 3, 3))?.error).toBeGreaterThan(0.1);
+  for (const broken of [rows.slice(1), [...rows.slice(1), row({ samples: 3, complete: false })]]) {
+    expect(caseOutcome(broken.filter(({ caseId }) => caseId === "one"))).toBe("incomplete");
+    expect(score(["one", "two"], broken)).toBeUndefined();
+    expect(scoreLine(["one", "two"], broken, rows)).toBe("incomplete");
+  }
+});
+
+it("reports failures and guards by cause, with what a sample spent", () => {
+  const list = parseCases(
+    JSON.stringify(
+      ["bad", "guard"].map((kind) => ({
+        id: kind,
         area: "report",
-        kind: "control",
+        kind,
+        cause: "lost-search",
         profile: "task",
-        purpose: "task",
-        source: { commit: "a".repeat(40), note: "control" },
+        source: { note: "control" },
         turns: ["hello"],
         expect: {},
-      }),
-    );
-    expect(summary(cases, rows, baseline, [], {})).toContain("| case:one | incomplete |");
-    expect(summary(cases, rows, baseline, [], {})).toContain("Case majority passes: 0/1");
-  }
-  expect(caseOutcome(baseline)).toBe("pass");
-  expect(
-    caseOutcome([row, { ...row, sample: 2, pass: false }, { ...row, sample: 3, pass: false }]),
-  ).toBe("fail");
+      })),
+    ),
+  );
+  const rows = [
+    row({ caseId: "bad", pass: false, effort: { calls: 4, failed: 2 } }),
+    row({ caseId: "guard", effort: { calls: 2, failed: 0 } }),
+  ];
+  const text = summary(list, rows, rows, {}, 3);
+  expect(text).toContain("| lost-search | 0.0% ±");
+  expect(text).toContain("3.0 / 1.0 (was 3.0 / 1.0)");
+  expect(text).toContain("Regressions: none.");
+  expect(summary(list, rows, [], {}, 3)).toContain("Regressions: not compared.");
 });

@@ -147,6 +147,7 @@ export function ConversationHeader({
         {/* In Work the place's own bar carries the way back to the sidebar. */}
         {work ? null : drawer ? <DrawerButton /> : <SidebarRestoreButton />}
         <span className="conv-header__mark" data-yield={barRanks.mark}>
+          {tone === "working" ? <WorkingRing mark={taskMark} /> : null}
           {voice ? (
             <Icon className="voice-mark" name="waveform" />
           ) : chat ? (
@@ -154,11 +155,7 @@ export function ConversationHeader({
           ) : (
             <TaskMark size={20} mark={taskMark} />
           )}
-          {tone === "working" ? (
-            <WorkingRing mark={taskMark} />
-          ) : tone ? (
-            <TaskBadge state={tone} />
-          ) : null}
+          {tone ? <TaskBadge state={tone} /> : null}
         </span>
         <div className="conv-header__text">
           <h1 className="conv-header__title" ref={titleRef} tabIndex={-1}>

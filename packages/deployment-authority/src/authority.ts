@@ -288,6 +288,8 @@ export const HostCapabilitySchema = z.enum([
    * `runId` on `thread.inputQueue.resume`.
    */
   "message-execution-v1",
+  /** `thread.start` takes the new task's `threadId`, so the app that starts it can open it at once. */
+  "task-id-v1",
   "automation-reschedule-v1",
   "file-pieces-v1",
   /**

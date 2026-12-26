@@ -211,6 +211,7 @@ export class CloudComputerStore {
       controller: options.workspaces?.browserController,
       deviceExit: options.workspaces?.deviceExit === true,
       proxy: (tx, id, checkOnly) => this.fleetEgress.login(tx, id, checkOnly),
+      hasWayOut: (tx, id) => this.fleetEgress.hasWayOut(tx, id),
     });
   }
 

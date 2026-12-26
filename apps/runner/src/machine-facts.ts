@@ -6,6 +6,7 @@ import {
   RunnerMachineFactsSchema,
   type RunnerMachineFacts,
   type RunnerMachinePower,
+  type WorkspaceDisk,
 } from "@opensteer/protocol";
 import { runnerMemoryBytes } from "./runtime/warm-engine-pool.js";
 
@@ -34,6 +35,7 @@ export interface MachineFactsProbe {
 /** The facts the heartbeat carries; `undefined` when this Runner cannot state them. */
 export interface MachineFactsSource {
   sample(): RunnerMachineFacts | undefined;
+  readonly workspaceDisk?: (() => WorkspaceDisk | undefined) | undefined;
   /**
    * Available memory usable for memory-pressure eviction (reclaimable memory via `vm_stat` on
    * macOS, `process.availableMemory()` elsewhere), or `undefined` when not yet meaningfully known.
@@ -114,6 +116,7 @@ export class MachineFactsSampler implements MachineFactsSource {
   readonly #platform: NodeJS.Platform;
   readonly #power: BackgroundReading<RunnerMachinePower> | undefined;
   readonly #reclaimable: BackgroundReading<number> | undefined;
+  readonly workspaceDisk?: () => WorkspaceDisk | undefined;
 
   constructor(
     options: {
@@ -122,6 +125,7 @@ export class MachineFactsSampler implements MachineFactsSource {
       readonly memory?:
         Pick<MachineFactsProbe, "constrainedMemory" | "availableMemory"> | undefined;
       readonly now?: () => number;
+      readonly readWorkspaceDisk?: () => Promise<WorkspaceDisk | undefined>;
       readonly powerIntervalMs?: number;
       readonly memoryIntervalMs?: number;
     } = {},
@@ -129,6 +133,10 @@ export class MachineFactsSampler implements MachineFactsSource {
     this.#platform = options.platform ?? process.platform;
     this.#probe = options.probe ?? { ...systemProbe(this.#platform), ...options.memory };
     const now = options.now ?? Date.now;
+    if (options.readWorkspaceDisk) {
+      const disk = new BackgroundReading(options.readWorkspaceDisk, 60_000, now);
+      this.workspaceDisk = () => disk.current();
+    }
     this.#power = this.#probe.power
       ? new BackgroundReading(
           this.#probe.power,

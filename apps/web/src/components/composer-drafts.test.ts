@@ -250,6 +250,25 @@ describe("composer drafts", () => {
     expect(drafts.read(task("manager"))).toBeNull();
   });
 
+  it("moves a draft to an empty place, and to one of its own beside other words", async () => {
+    const storage = memoryStorage();
+    const drafts = transactionalComposerDrafts(
+      createComposerDraftStore(() => storage),
+      async (_key, edit) => void edit(null),
+    );
+    const moves = (from: string) =>
+      drafts.moveApart(reply(from), task("home"), task(`own-${from}`));
+    await drafts.update(reply("first"), { text: "And tell Ada" });
+    await drafts.update(reply("second"), { text: "And tell Ben" });
+    expect(await moves("first")).toBe(true);
+    expect(await moves("second")).toBe(true);
+    expect(await moves("second")).toBe(false);
+    expect(drafts.read(task("home"))?.text).toBe("And tell Ada");
+    expect(drafts.read(task("own-second"))?.text).toBe("And tell Ben");
+    expect(drafts.read(reply("first"))).toBeNull();
+    expect(drafts.read(reply("second"))).toBeNull();
+  });
+
   it("lays a discarded draft back exactly as it was", () => {
     const storage = memoryStorage();
     const drafts = createComposerDraftStore(() => storage);

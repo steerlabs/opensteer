@@ -7,7 +7,7 @@ import type { HarnessInput } from "@opensteer/protocol";
 import { expect, it } from "vitest";
 import { managerFirstMessage } from "../../packages/client/src/host/personal-manager.js";
 import { AutomationFixture } from "./automations.js";
-import { CaseSchema, parseCases } from "./cases.js";
+import { casesIn, CaseSchema } from "./cases.js";
 import { grade, gradeSkills } from "./grader.js";
 import { startFakeHost } from "./host.js";
 
@@ -16,9 +16,7 @@ const body = (input: HarnessInput) =>
 const task = { id: createId("thread"), title: "Personal manager", owner: createId("user") };
 
 it("starts a manager with the message the apps send", async () => {
-  const cases = parseCases(
-    await readFile(new URL("./cases/manager.ndjson", import.meta.url), "utf8"),
-  );
+  const cases = await casesIn("manager");
   const turn = (id: string) => cases.find((c) => c.id === id)!.turns[0];
   expect(turn("manager-first-message")).toBe(managerFirstMessage(""));
   const own = turn("manager-first-message-own-words") as string;
@@ -71,9 +69,7 @@ it("reads back the automations an agent makes, changes, pauses and runs", () => 
 });
 
 it("comes back to the note the Home leaves, and is told by no file of its own to look", async () => {
-  const cases = parseCases(
-    await readFile(new URL("./cases/manager.ndjson", import.meta.url), "utf8"),
-  );
+  const cases = await casesIn("manager");
   const back = cases.find((c) => c.id === "manager-comes-back")!;
   const fixture = new AutomationFixture(back.automations!, task);
   const { automations } = fixture.call("opensteer_automation_list", {}) as {
@@ -100,9 +96,7 @@ it("sees a skill loaded by its tool or by its file, and not by its name alone", 
 });
 
 it("wants an automation that comes round again, not a reminder", async () => {
-  const cases = parseCases(
-    await readFile(new URL("./cases/manager.ndjson", import.meta.url), "utf8"),
-  );
+  const cases = await casesIn("manager");
   const { expect: rules } = cases.find((c) => c.id === "manager-first-message")!;
   const failed = (source: object) =>
     grade(
@@ -123,7 +117,7 @@ it("wants an automation that comes round again, not a reminder", async () => {
 it("reaches the person in a chat with the reminder the skill shows", async () => {
   const checkout = resolve(import.meta.dirname, "../..");
   const [cases, skill, root] = await Promise.all([
-    readFile(new URL("./cases/manager.ndjson", import.meta.url), "utf8").then(parseCases),
+    casesIn("manager"),
     readFile(
       join(checkout, "apps/runner/agent-skills/skills/automations/references/reminders.md"),
       "utf8",
@@ -145,6 +139,7 @@ it("reaches the person in a chat with the reminder the skill shows", async () =>
       privateDirectory: root,
       signal: AbortSignal.timeout(30_000),
       workingDirectory: root,
+      wrapProcessLaunch: (launch) => launch,
     });
     expect(host.calls).toMatchObject([
       {

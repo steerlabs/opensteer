@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import type { ToolError } from "@opensteer/core";
 import { isRecord } from "@opensteer/shared/isRecord";
 import type { BrowserFixture } from "./cases.js";
+import { withTabState, writeTabState } from "./tab-lock.js";
 
 /** Tab state shared by the fake Host's tab tools and the fake Browser Harness. */
 export type TabState = BrowserFixture & { nextTab?: number };
@@ -53,7 +54,7 @@ export class TabFixture {
   }
 
   #write(state: TabState) {
-    if (this.#path) writeFileSync(this.#path, JSON.stringify(state));
+    if (this.#path) writeTabState(this.#path, state);
     else this.#memory = state;
   }
 
@@ -97,7 +98,7 @@ export class TabFixture {
       updatedAt: fixtureTime,
       ...(tab.kind === "page" ? { url: tab.url, profile: tab.profile ?? null } : {}),
       ...(tab.kind === "window" ? { appName: tab.appName, bundleId: tab.bundleId } : {}),
-      ...(tab.kind === "app" ? { appId: tab.appId } : {}),
+      ...(tab.kind === "plugin" ? { pluginId: tab.pluginId } : {}),
     };
   }
 
@@ -133,10 +134,13 @@ export class TabFixture {
   }
 
   call(name: string, args: Record<string, unknown>): FixtureToolResult {
-    const state = this.read();
-    const result = this.#call(state, name, args);
-    if ("result" in result) this.#write(state);
-    return result;
+    const answer = () => {
+      const state = this.read();
+      const result = this.#call(state, name, args);
+      if ("result" in result) this.#write(state);
+      return result;
+    };
+    return this.#path ? withTabState(this.#path, answer) : answer();
   }
 
   #call(state: TabState, name: string, args: Record<string, unknown>): FixtureToolResult {
@@ -148,6 +152,7 @@ export class TabFixture {
       state: "open" as const,
       backend: "cdp" as const,
       outcomeUnknown: [],
+      onAction: [],
     };
     const result = (tab: FixtureTab) => ({ result: { tab: this.project(state, tab) } });
     switch (name) {
@@ -236,19 +241,18 @@ export class TabFixture {
             }),
           );
         }
-        if (target.kind === "app" || target.kind === "plugin") {
-          // A plugin's page opens as its app tab, as the Host opens it.
-          const appId = target.kind === "app" ? target.appId : target.pluginId;
-          const app = state.apps.find((candidate) => candidate.appId === appId);
-          if (!app) return failure("not_found", "That app is not available.", null);
-          const existing = state.tabs.find((tab) => tab.kind === "app" && tab.appId === app.appId);
+        if (target.kind === "plugin") {
+          const { pluginId } = target;
+          const app = state.apps.find((candidate) => candidate.pluginId === pluginId);
+          if (!app) return failure("not_found", "That plugin has no page.", null);
+          const existing = state.tabs.find((tab) => tab.pluginId === app.pluginId);
           if (existing) return result(existing);
           return result(
             this.#add(state, {
               ...opened,
-              kind: "app",
+              kind: "plugin",
               title: app.name,
-              appId: app.appId,
+              pluginId: app.pluginId,
               computer: app.computer,
             }),
           );
@@ -259,15 +263,18 @@ export class TabFixture {
         const tabIds = Array.isArray(args.tabIds) ? args.tabIds : [];
         const closed = tabIds.filter((tabId) => findTab(tabId));
         state.tabs = state.tabs.filter((tab) => !closed.includes(tab.tabId));
+        const failed = tabIds
+          .filter((tabId) => !closed.includes(tabId))
+          .map((tabId) => ({
+            tabId,
+            error: { code: "not_found", message: "Tab not found.", next: null },
+          }));
         return {
           result: {
             closed,
-            failed: tabIds
-              .filter((tabId) => !closed.includes(tabId))
-              .map((tabId) => ({
-                tabId,
-                error: { code: "not_found", message: "Tab not found.", next: null },
-              })),
+            failed,
+            status: failed.length ? (closed.length ? "partial" : "failed") : "completed",
+            next: `Closed ${closed.length} tabs. ${failed.length} failed. Closing a tab leaves its program running.`,
           },
         };
       }

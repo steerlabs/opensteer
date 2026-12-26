@@ -137,6 +137,12 @@ const matches = (args: EventArguments, filters: Readonly<Record<string, unknown>
     ([key, value]) => Object.hasOwn(filters, key) && filters[key] === value,
   );
 
+const earliest = (dates: readonly (Date | null | undefined)[]) =>
+  dates.reduce<Date | null>(
+    (first, date) => (date && (first === null || date < first) ? date : first),
+    null,
+  );
+
 const failureOf = (status: number): CallbackFailure => (status >= 500 ? "http_5xx" : "http_4xx");
 
 export const makeEvents = (input: {
@@ -833,6 +839,23 @@ export const makeEvents = (input: {
       yield* query(() => db.deleteMany("events", { where: (b) => b("createdAt", "<", cutoff) }));
     });
 
+  /** When `cleanup` next has something to take; null when nothing is saved. */
+  const retentionEnds = Effect.gen(function* () {
+    // A pending delivery is as old as its event.
+    const event = yield* query(() =>
+      db.findFirst("events", { select: ["createdAt"], orderBy: ["createdAt", "asc"] }),
+    );
+    const delivery = yield* query(() =>
+      db.findFirst("eventDeliveries", {
+        select: ["finishedAt"],
+        where: (b) => b("finishedAt", "is not", null),
+        orderBy: ["finishedAt", "asc"],
+      }),
+    );
+    const oldest = earliest([event?.createdAt, delivery?.finishedAt]);
+    return oldest === null ? null : new Date(oldest.getTime() + limits.retentionMs + 1);
+  });
+
   const deliver: PluginEngineEvents["deliver"] = ({ maxDeliveries }) =>
     Effect.gen(function* () {
       if (options === undefined) return false;
@@ -876,7 +899,11 @@ export const makeEvents = (input: {
         { concurrency: 8, discard: true },
       );
       // Retention never blocks delivery: it runs after, and its own failure is recorded, not raised.
-      yield* cleanup(time).pipe(
+      // It writes only when something is past it, since a write wakes the host's loop.
+      yield* retentionEnds.pipe(
+        Effect.flatMap((ends) =>
+          ends !== null && ends.getTime() <= time ? cleanup(time) : Effect.void,
+        ),
         traceFailure("sdk.events.retention"),
         Effect.catch(() => Effect.logWarning("Event retention cleanup failed")),
       );
@@ -912,11 +939,32 @@ export const makeEvents = (input: {
     stop: ({ id, reason }) => stopWith(id, reason),
     record,
     deliver,
-    nextWake: query(() =>
-      db.findFirst("eventDeliveries", {
-        where: (b) => b("status", "=", "pending"),
-        orderBy: ["nextAt", "asc"],
-      }),
-    ).pipe(Effect.map((row) => (row === null ? null : row.nextAt))),
+    nextWake: Effect.gen(function* () {
+      if (options === undefined) return null;
+      const time = new Date(yield* now);
+      const due = yield* query(() =>
+        db.findFirst("eventDeliveries", {
+          select: ["nextAt"],
+          where: (b) => b.and(b("status", "=", "pending"), b("leaseUntil", "<=", time)),
+          orderBy: ["nextAt", "asc"],
+        }),
+      );
+      // Claimed by an attempt that may never settle it.
+      const leased = yield* query(() =>
+        db.findFirst("eventDeliveries", {
+          select: ["leaseUntil"],
+          where: (b) => b.and(b("status", "=", "pending"), b("leaseUntil", ">", time)),
+          orderBy: ["leaseUntil", "asc"],
+        }),
+      );
+      const lapsing = yield* query(() =>
+        db.findFirst("eventSubscriptions", {
+          select: ["expiresAt"],
+          where: (b) => b("status", "=", "active"),
+          orderBy: ["expiresAt", "asc"],
+        }),
+      );
+      return earliest([due?.nextAt, leased?.leaseUntil, lapsing?.expiresAt, yield* retentionEnds]);
+    }),
   };
 };

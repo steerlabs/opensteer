@@ -28,7 +28,7 @@ describe("integration Runner build freshness", () => {
     );
     const entries = {
       recovery: ["src/test-fixtures/recovery-runner.test-support.ts"],
-      desktop: ["src/main.ts", "src/runner-worker.ts"],
+      desktop: ["src/main.ts", "src/release-artifact-worker.ts", "src/runner-worker.ts"],
       runner: [
         "src/main.ts",
         "src/receive-agent-home-main.ts",

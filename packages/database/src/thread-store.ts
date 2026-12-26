@@ -1053,8 +1053,12 @@ export async function agentThreadPageForOwner(
         }
       }
       if (pattern && search) {
+        // Notes and messages shorten a task's ID to its beginning.
+        const byId = /^thr_[0-9a-f][0-9a-f-]{5,}$/iu.test(search)
+          ? sql<boolean>`threads.id like ${`${search.toLowerCase()}%`}`
+          : sql<boolean>`false`;
         base = base.where(
-          sql<boolean>`(threads.title ilike ${pattern} escape '\\' or exists (
+          sql<boolean>`(${byId} or threads.title ilike ${pattern} escape '\\' or exists (
             select 1 from messages
             where messages.thread_id = threads.id
               and messages.published

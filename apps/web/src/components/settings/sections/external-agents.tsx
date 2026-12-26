@@ -1,3 +1,4 @@
+import { useMinuteClock } from "../../../ui-utils.js";
 import { accessCopy as words } from "@opensteer/client/access";
 import { requestOrigin } from "@opensteer/core";
 import { useEffect, useRef, useState } from "react";
@@ -8,6 +9,7 @@ import {
   agentWords,
   arrivedExpectedSignIn,
   connectedAgentsView,
+  agentsUseRemoteAccess,
   externalAgentsReach,
   formatRelativeTime,
   joinSentenceParts,
@@ -22,7 +24,6 @@ import {
   useAsksWithoutRow,
   useConnectedAgentRoster,
   useConnectedAgents,
-  useMinuteClock,
   usePersonalRemoteAccess,
   useReachStallTick,
 } from "@opensteer/client/react";
@@ -33,6 +34,7 @@ import { AgentConsent } from "../../mcp-authorization.js";
 import { useShowsAsks } from "../../asks-in-view.js";
 import { Icon } from "../../icon.js";
 import { useWebRemoteAccess } from "../../../account/remote-access-port.js";
+import { customInterface } from "../../../standard-interface.js";
 import {
   SectionHeader,
   SettingsError,
@@ -69,9 +71,7 @@ export function ExternalAgentsSection({
 function WaitingSignInRoute({ client }: { readonly client: HostClient }) {
   const { requestId } = useParams();
   const { desktopBridge } = useShell();
-  const custom =
-    !!document.documentElement.dataset.customInterface ||
-    window.location.hostname.startsWith("home-ui-");
+  const custom = customInterface();
   useEffect(() => {
     if (!custom) return;
     if (desktopBridge) void desktopBridge.openStandardUi?.(window.location.pathname);
@@ -122,7 +122,7 @@ export function reachesFromElsewhere(
 function useConnectReach(client: HostClient, elsewhere: boolean) {
   const shell = useShell();
   const identity = shell.snapshot.identityConfig;
-  const personal = identity?.exposure === "loopback";
+  const personal = agentsUseRemoteAccess(identity);
   const remote = usePersonalRemoteAccess(personal ? client : null);
   const remoteAccess = useWebRemoteAccess(remote);
   // A loopback address is only reachable from the computer the Host runs on.

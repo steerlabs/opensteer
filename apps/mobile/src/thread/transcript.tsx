@@ -1,3 +1,4 @@
+import { useSecondClock } from "./second-clock.js";
 import { useMessageHistory } from "@opensteer/client/react";
 import { accessSteps, useAccessReceipt } from "@opensteer/client/react";
 import { AccessReceipt, AccessFailure } from "./access-receipt.js";
@@ -420,13 +421,7 @@ function StatusWords(props: {
   const { label, since } = props;
   const ground = useContext(AgentGround);
   const ticking = props.live && since !== undefined;
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    if (!ticking) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1_000);
-    return () => clearInterval(timer);
-  }, [ticking]);
+  const now = useSecondClock(ticking);
   const start = since === undefined ? Number.NaN : Date.parse(since);
   const elapsed = Math.max(0, now - start);
   // The first second reads "0s", so the line holds its width as the clock starts.
@@ -467,11 +462,11 @@ export function replyActivityKeys(groups: readonly TranscriptGroup[]): ReadonlyM
 }
 
 /**
- * One turn of a conversation. Opensteer's reply is its message, and until
- * there is one something holds its place: Opensteer typing, or its work on the
- * reader's Mac with the Stop for it. Everything else the turn did is its
- * Activity, opened from the typing or the reply's menu, so the conversation
- * reads as what was said.
+ * One turn of a conversation. Opensteer's reply is its message, after what a
+ * chat said on the way, and until there is one something holds its place:
+ * Opensteer typing, or its work on the reader's Mac with the Stop for it.
+ * Everything else the turn did is its Activity, opened from the typing or the
+ * reply's menu, so the conversation reads as what was said.
  */
 function ConversationTurn(props: {
   readonly onOpenThread: (threadId: string) => void;
@@ -489,10 +484,12 @@ function ConversationTurn(props: {
   // The line the pane drew this row for: a quiet stretch has nothing else to show.
   const line = useComputerLine(turn, props.live);
   const composing = view.composing && line === null;
-  // A reply arrives only if its typing was on screen: one already there when
-  // the Thread opened, or that scrolling brought back, just stands there.
+  const said = view.reply ? [...view.answers, view.reply] : view.answers;
+  // Words arrive only if their typing was on screen: those already there when
+  // the Thread opened, or that scrolling brought back, just stand there.
   const typed = useRef(false);
   if (composing) typed.current = true;
+  const [stood] = useState(() => new Set(said.map(({ id }) => id)));
   if (
     turn.run?.compaction &&
     (turn.run.compaction.reason === "idle" || turn.run.compaction.reason === "before-send")
@@ -529,38 +526,33 @@ function ConversationTurn(props: {
       ) : null}
       {turn.source ? <TurnSource source={turn.source} onOpenThread={props.onOpenThread} /> : null}
       <ConversationAgents live={props.live} turn={turn} />
-      {view.answers.map((answer) => (
-        <ReplyBubble
-          arrived={false}
-          continued
-          key={answer.id}
-          message={answer}
-          onActivity={onActivity}
-          onReply={props.onReply}
-          showSurfaces={false}
-          turnKey={null}
-        />
-      ))}
-      {view.reply !== null ? (
-        <ReplyBubble
-          arrived={typed.current}
-          continued={props.continued}
-          key={view.reply.id}
-          turn={turn}
-          turnKey={props.turnKey}
-          message={view.reply}
-          onActivity={onActivity}
-          onReply={props.onReply}
-        />
-      ) : composing ? (
-        <Typing
-          // Until it has done anything on the way there is nothing to open.
-          onPress={activityKey === null ? undefined : props.onOpenReplyUnderWay}
-          still={!props.live}
-        />
-      ) : view.startHold !== null ? (
-        <WorkingIndicator indicator={{ kind: "status", label: view.startHold }} live={props.live} />
-      ) : null}
+      <View style={styles.replyColumn}>
+        {said.map((message, index) => (
+          <ReplyBubble
+            arrived={typed.current && !stood.has(message.id)}
+            continued={props.continued || composing || index < said.length - 1}
+            key={message.id}
+            message={message}
+            onActivity={onActivity}
+            onReply={props.onReply}
+            showSurfaces={message === view.reply}
+            turn={turn}
+            turnKey={message === view.reply ? props.turnKey : null}
+          />
+        ))}
+        {view.reply !== null ? null : composing ? (
+          <Typing
+            // Until it has done anything on the way there is nothing to open.
+            onPress={activityKey === null ? undefined : props.onOpenReplyUnderWay}
+            still={!props.live}
+          />
+        ) : view.startHold !== null ? (
+          <WorkingIndicator
+            indicator={{ kind: "status", label: view.startHold }}
+            live={props.live}
+          />
+        ) : null}
+      </View>
       {composing && isRunRestarting(turn.run) ? (
         <Animated.View accessibilityLiveRegion="polite" entering={appear}>
           <AppText role="caption" tone="muted">

@@ -1,3 +1,4 @@
+import { agentHomeUnpreparedMessage } from "@opensteer/protocol/desktop";
 import { runnerCapabilities } from "./host-connection.js";
 import { harnessMinimumVersion } from "@opensteer/core";
 import type { RunnerHarnessDriver } from "@opensteer/protocol";
@@ -2784,6 +2785,32 @@ describe("ReconnectingHostConnection engine rechecks", () => {
     }
   });
 
+  it.each([
+    { home: "a new Home's", retrying: false },
+    { home: "an established", retrying: true },
+  ])("says whether it tries again to prepare $home Agent home", async ({ retrying }) => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "opensteer-home-unprepared-")));
+    await writeFile(join(root, "file"), "not a folder");
+    const host = await fakeAgentsHost({
+      agentHome: join(root, "file", "home"),
+      ...(retrying ? {} : { agentHomeIsProvisional: true }),
+    });
+    const runner = engineRecheckRunner(host.url, () => false, root);
+    const abort = new AbortController();
+    const running = runner.connection.run(abort.signal);
+    try {
+      await vi.waitFor(() =>
+        expect(runner.logged).toContainEqual({ message: agentHomeUnpreparedMessage, retrying }),
+      );
+    } finally {
+      abort.abort();
+      await running;
+      await runner.runtime.close();
+      await host.close();
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
   it("sends fenced Agent home instructions before attach and reports changes across reconnects", async () => {
     const homeDir = await realpath(await mkdtemp(join(tmpdir(), "opensteer-instructions-report-")));
     const file = join(homeDir, "AGENTS.md");
@@ -3049,9 +3076,10 @@ describe("ReconnectingHostConnection engine rechecks", () => {
     }
   });
 
-  it("carries this computer's live facts on each heartbeat, and heartbeats on without them", async () => {
+  it.each([true, false])("negotiates disk reports (%s)", async (acceptsWorkspaceDisk) => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-    const host = await fakeAgentsHost();
+    const host = await fakeAgentsHost({ acceptsWorkspaceDisk });
+    const disk = { freeBytes: 0, folders: [{ name: "project", bytes: 1024 }] };
     const laptop: RunnerMachineFacts = {
       cpuCount: 10,
       loadAverage1m: 2.35,
@@ -3070,6 +3098,7 @@ describe("ReconnectingHostConnection engine rechecks", () => {
     ];
     let sampled = 0;
     const runner = engineRecheckRunner(host.url, () => false, undefined, undefined, {
+      workspaceDisk: () => disk,
       sample: () => answers[Math.min(sampled++, answers.length - 1)]!(),
     });
     const abort = new AbortController();
@@ -3080,6 +3109,8 @@ describe("ReconnectingHostConnection engine rechecks", () => {
         vi.advanceTimersByTime(1_000);
         await host.until(() => host.heartbeats(1) === beat, `heartbeat ${beat}`);
       }
+      expect(host.capabilities[0]).toContain("workspace-disk-v1");
+      expect(host.disks).toEqual(answers.map(() => (acceptsWorkspaceDisk ? disk : undefined)));
       expect(host.machines).toEqual([
         laptop,
         { ...laptop, memoryAvailableBytes: 5 * 1024 ** 3, power: { source: "ac" } },
@@ -3685,6 +3716,7 @@ describe("ReconnectingHostConnection engine rechecks", () => {
       version: 3 as const,
     };
     const errors: string[] = [];
+    const logged: Array<{ readonly message: string; readonly retrying: unknown }> = [];
     /** The failure count each closed connection was logged with, which sets the next ceiling. */
     const attempts: number[] = [];
     const connection = new ReconnectingHostConnection({
@@ -3718,6 +3750,7 @@ describe("ReconnectingHostConnection engine rechecks", () => {
       logger: {
         error: (message, details) => {
           errors.push(message);
+          logged.push({ message, retrying: details?.retrying });
           if (typeof details?.attempt === "number") attempts.push(details.attempt);
         },
         info: () => undefined,
@@ -3726,7 +3759,7 @@ describe("ReconnectingHostConnection engine rechecks", () => {
       ...(wakeProbeTimeoutMs !== undefined ? { wakeProbeTimeoutMs } : {}),
       ...(machineFacts ? { machineFacts } : {}),
     });
-    return { attempts, connection, environmentId, errors, runtime };
+    return { attempts, connection, environmentId, errors, logged, runtime };
   }
 });
 
@@ -3739,6 +3772,7 @@ async function fakeAgentsHost(
     | string
     | {
         readonly agentHome?: string;
+        readonly agentHomeIsProvisional?: true;
         readonly harnessCatalogReconciled?: true;
         readonly harnessCatalogV2?: true;
         readonly harnessDriverUpdates?: true;
@@ -3746,6 +3780,7 @@ async function fakeAgentsHost(
         readonly usageWindowProviderIds?: true;
         readonly catalogSignInAge?: true;
         readonly acceptsHomeFiles?: true;
+        readonly acceptsWorkspaceDisk?: boolean;
       },
 ) {
   const legacyAgentHome = typeof arg === "string" ? arg : arg?.legacyAgentHome;
@@ -3781,6 +3816,7 @@ async function fakeAgentsHost(
   >[] = [];
   const attaches: unknown[] = [];
   const heartbeats = new Map<number, number>();
+  const disks: unknown[] = [];
   const machines: (RunnerMachineFacts | undefined)[] = [];
   const connections = new Map<
     number,
@@ -3856,8 +3892,10 @@ async function fakeAgentsHost(
             ...fence,
             allowedModules: ["agents"],
             ...(agentHome ? { agentHome: { computerId: fence.runnerId, path: agentHome } } : {}),
+            ...(options.agentHomeIsProvisional ? { agentHomeIsProvisional: true } : {}),
             connectionLeaseExpiresAt: new Date(Date.now() + 120_000).toISOString(),
             environmentIds: runnerEnvironmentIds(message.descriptor),
+            ...(options.acceptsWorkspaceDisk ? { acceptsWorkspaceDisk: true } : {}),
             ...(options.acceptsHomeFiles ? { acceptsHomeFiles: true } : {}),
             heartbeatIntervalMs: 1_000,
             serverTime: new Date().toISOString(),
@@ -3870,6 +3908,7 @@ async function fakeAgentsHost(
       } else if (message.type === "runner.heartbeat") {
         heartbeats.set(generation, (heartbeats.get(generation) ?? 0) + 1);
         machines.push(message.machine);
+        disks.push(message.workspaceDisk);
       } else if (message.type === "runner.harness-driver") {
         driverUpdates.push(message);
       } else if (message.type === "runner.harness-catalog") {
@@ -3899,6 +3938,7 @@ async function fakeAgentsHost(
     heartbeats: (generation: number) => heartbeats.get(generation) ?? 0,
     /** The machine facts each heartbeat carried, in order. */
     machines,
+    disks,
     hellos,
     capabilities: advertisedCapabilities,
     /** Sends a fenced Host message on one connection. */

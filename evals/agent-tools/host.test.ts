@@ -1,12 +1,15 @@
-import { writeFile, mkdtemp, readFile } from "node:fs/promises";
+import { writeFile, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { expect, it } from "vitest";
-import { parseCases } from "./cases.js";
+import { allCases, casesIn, parseCases } from "./cases.js";
 import { startFakeHost } from "./host.js";
+
+// Read once, before the clock of any test starts.
+await allCases();
 
 it("returns a fixture refusal as an MCP tool error after validation", async () => {
   const testCase = parseCases(
@@ -41,7 +44,7 @@ it("returns a fixture refusal as an MCP tool error after validation", async () =
       },
     });
     expect(host.calls).toMatchObject([
-      { ...call, valid: true, result: { $error: "Service is offline." } },
+      { tool: call.tool, args: call.args, valid: true, result: { $error: "Service is offline." } },
     ]);
     // A configured answer that does not fit the tool's output is the case's fault, and flagged.
     const badOutput = await client.callTool({
@@ -183,11 +186,9 @@ it("validates prompt overhaul case inputs and mocked positive calls with product
     "0c9e437c0ae12ad1e3ea45f9730996a73d0ce511",
   ];
   for (const file of ["integrations", "plugins", "triggers", "browser", "apps", "computer-use"]) {
-    const cases = parseCases(
-      await readFile(new URL(`./cases/${file}.ndjson`, import.meta.url), "utf8"),
-    );
+    const cases = await casesIn(file);
     for (const c of cases.filter(
-      (c) => commits.includes(c.source.commit) && c.expect.calls.length > 0,
+      (c) => commits.includes(c.source.commit ?? "") && c.expect.calls.length > 0,
     )) {
       const host = await startFakeHost(c);
       const clients = new Map<string, Client>();
@@ -239,10 +240,8 @@ it("validates prompt overhaul case inputs and mocked positive calls with product
 });
 
 it("validates the new surface cases with each caller's production inventory", async () => {
-  const cases = parseCases(
-    await readFile(new URL("./cases/surface.ndjson", import.meta.url), "utf8"),
-  );
-  for (const c of cases) {
+  const cases = await casesIn("surface");
+  const validate = async (c: (typeof cases)[number]) => {
     const host = await startFakeHost(c);
     const client = new Client({ name: "eval-surface", version: "1" });
     try {
@@ -303,7 +302,8 @@ it("validates the new surface cases with each caller's production inventory", as
       await client.close();
       await host.close();
     }
-  }
+  };
+  await Promise.all(cases.map(validate));
 });
 
 it("preserves production action validation before consuming mocks", async () => {
@@ -488,9 +488,7 @@ it("reads automation changes back, keeping a listed one's summary fields", async
 });
 
 it("validates subagent read and stop cases with the production tool schemas", async () => {
-  const cases = parseCases(
-    await readFile(new URL("./cases/subagents.ndjson", import.meta.url), "utf8"),
-  );
+  const cases = await casesIn("subagents");
   for (const c of cases) {
     const host = await startFakeHost(c);
     const client = new Client({ name: "subagent-cases", version: "1" });

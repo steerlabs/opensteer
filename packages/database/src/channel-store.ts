@@ -1135,6 +1135,39 @@ export class ChannelStore {
     return deadline(asOf);
   }
 
+  /** Whether anything is still to be sent, is being sent, or waits for its lease: one cheap probe. */
+  async hasOpenDeliveries(): Promise<boolean> {
+    return (await openDeliveryProbe(this.#database).executeTakeFirst()) !== undefined;
+  }
+
+  /**
+   * The computers a claim would hand a delivery to now, and when the next delivery falls due:
+   * one that waits for its retry, at the head of its conversation. Read with the same conditions
+   * as a claim, on the database's clock, which is the one that stamps a retry.
+   */
+  async claimableDeliveryRunners(): Promise<{
+    readonly nextDue: Date | null;
+    readonly runnerIds: readonly RunnerId[];
+  }> {
+    const rows = await claimableDeliveries(this.#database)
+      .select([
+        "channelConnections.runnerId",
+        sql<boolean>`bool_or(bridge_deliveries.next_attempt_at <= statement_timestamp())`.as("due"),
+        sql<number | null>`extract(epoch from
+          min(bridge_deliveries.next_attempt_at)
+            filter (where bridge_deliveries.next_attempt_at > statement_timestamp())
+          - statement_timestamp())::float8 * 1000`.as("waitMs"),
+      ])
+      .where("channelConnections.runnerId", "is not", null)
+      .groupBy("channelConnections.runnerId")
+      .execute();
+    const waits = rows.flatMap(({ waitMs }) => (waitMs === null ? [] : [waitMs]));
+    return {
+      nextDue: waits.length ? new Date(Date.now() + Math.ceil(Math.min(...waits))) : null,
+      runnerIds: rows.flatMap(({ due, runnerId }) => (due && runnerId ? [runnerId] : [])),
+    };
+  }
+
   /**
    * The next message a messaging runtime may send: a bridge's reply or notice, in order within
    * its conversation, while the bridge is live and its account connected. A send whose lease ran
@@ -1151,16 +1184,7 @@ export class ChannelStore {
       if (await homeWorkHeldAtClaim(transaction)) return null;
       const now = new Date();
       await settleExpiredDeliveryClaims(transaction, now);
-      const row = await transaction
-        .selectFrom("bridgeDeliveries")
-        .innerJoin(
-          "bridgeConversations",
-          "bridgeConversations.id",
-          "bridgeDeliveries.conversationId",
-        )
-        .innerJoin("agentConnections", "agentConnections.id", "bridgeDeliveries.bridgeId")
-        .innerJoin("channelAccounts", "channelAccounts.id", "bridgeDeliveries.accountId")
-        .innerJoin("channelConnections", "channelConnections.id", "channelAccounts.connectionId")
+      const row = await claimableDeliveries(transaction)
         .select([
           "bridgeDeliveries.accountId",
           "bridgeDeliveries.attempts",
@@ -1186,27 +1210,7 @@ export class ChannelStore {
           "channelConnections.ownerUserId",
           "channelConnections.provider",
         ])
-        .where("bridgeDeliveries.status", "in", ["pending", "retryable-failed"])
         .where("bridgeDeliveries.nextAttemptAt", "<=", sql<Date>`statement_timestamp()`)
-        // One conversation is one lane: its earliest unsent part, only while nothing in it is
-        // in flight, so a reply split into parts arrives whole and in order.
-        .where(
-          sql<boolean>`not exists (
-            select 1 from public.bridge_deliveries ahead
-            where ahead.conversation_id = bridge_deliveries.conversation_id
-              and (
-                ahead.status in ('leased', 'attempt-started')
-                or (
-                  ahead.status in ('pending', 'retryable-failed')
-                  and (ahead.created_at, ahead.part)
-                      < (bridge_deliveries.created_at, bridge_deliveries.part)
-                )
-              )
-          )`,
-        )
-        .where(liveConnection())
-        .where("channelAccounts.status", "=", "connected")
-        .where("channelConnections.status", "=", "connected")
         .where("channelConnections.runnerId", "=", workerId as RunnerId)
         .orderBy("bridgeDeliveries.createdAt", "asc")
         .orderBy("bridgeDeliveries.part", "asc")
@@ -1388,6 +1392,41 @@ export class ChannelStore {
       .executeTakeFirst();
     if (result.numUpdatedRows !== 1n) throw staleClaim("delivery");
   }
+}
+
+/**
+ * Every delivery that a claim may hand out once its time comes: the earliest unsent part of its
+ * conversation, while the bridge is live and its account connected.
+ */
+function claimableDeliveries(database: Kysely<DatabaseSchema>) {
+  return (
+    database
+      .selectFrom("bridgeDeliveries")
+      .innerJoin("bridgeConversations", "bridgeConversations.id", "bridgeDeliveries.conversationId")
+      .innerJoin("agentConnections", "agentConnections.id", "bridgeDeliveries.bridgeId")
+      .innerJoin("channelAccounts", "channelAccounts.id", "bridgeDeliveries.accountId")
+      .innerJoin("channelConnections", "channelConnections.id", "channelAccounts.connectionId")
+      .where("bridgeDeliveries.status", "in", ["pending", "retryable-failed"])
+      // One conversation is one lane: its earliest unsent part, only while nothing in it is
+      // in flight, so a reply split into parts arrives whole and in order.
+      .where(
+        sql<boolean>`not exists (
+          select 1 from public.bridge_deliveries ahead
+          where ahead.conversation_id = bridge_deliveries.conversation_id
+            and (
+              ahead.status in ('leased', 'attempt-started')
+              or (
+                ahead.status in ('pending', 'retryable-failed')
+                and (ahead.created_at, ahead.part)
+                    < (bridge_deliveries.created_at, bridge_deliveries.part)
+              )
+            )
+        )`,
+      )
+      .where(liveConnection())
+      .where("channelAccounts.status", "=", "connected")
+      .where("channelConnections.status", "=", "connected")
+  );
 }
 
 /**

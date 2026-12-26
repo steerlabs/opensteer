@@ -190,6 +190,7 @@ import { usePopUps } from "./pop-up.js";
 import { TaskMark } from "./workspace/task-mark.js";
 import { observeOffscreenCssAnimation } from "../lib/visible-animation.js";
 import { automationPath, useMediaQuery } from "../ui-utils.js";
+import { LiveShade } from "./live-shade.js";
 import { AreaLink } from "./workspace/area-link.js";
 import { DelegationLine } from "./task-line.js";
 import { EditedMark } from "./message-revisions.js";
@@ -499,11 +500,12 @@ export const AgentTranscript = memo(function AgentTranscript({
     () =>
       groupTranscriptEntries(entries, {
         task: !conversation,
+        chat,
         inputQueuePaused,
         startHold,
         assignments,
       }),
-    [conversation, entries, inputQueuePaused, startHold, assignments],
+    [chat, conversation, entries, inputQueuePaused, startHold, assignments],
   );
   const shownDelivery = useRef<ReadonlySet<string>>(new Set());
   const deliveryStatus = useMemo(() => {
@@ -1290,11 +1292,11 @@ function KeptComputerStopLine({
 /* ---- A turn in a conversation ---- */
 
 /**
- * One turn of a conversation. Opensteer's reply is its message, and until
- * there is one something holds its place: Opensteer typing, or its work on the
- * reader's Mac with the Stop for it. What the turn did on the way is its
- * Activity, opened from the typing or the reply's menu, so the conversation
- * reads as what was said.
+ * One turn of a conversation. Opensteer's reply is its message, after what a
+ * chat said on the way, and until there is one something holds its place:
+ * Opensteer typing, or its work on the reader's Mac with the Stop for it. What
+ * the turn did on the way is its Activity, opened from the typing or the
+ * reply's menu, so the conversation reads as what was said.
  */
 function ConversationTurn({ turn, turnKey }: { turn: Turn; turnKey: string }) {
   const renderTask = useContext(TaskViews);
@@ -1315,10 +1317,12 @@ function ConversationTurn({ turn, turnKey }: { turn: Turn; turnKey: string }) {
     (row) => row.kind === "workflow" || (row.kind === "agents" && row.group.noun === "subagent"),
   );
   const openActivity = useContext(OpenActivity);
-  // A reply arrives only if its typing was on screen: one already there when
-  // the Thread opened, or that scrolling brought back, just stands there.
+  const said = view.reply ? [...view.answers, view.reply] : view.answers;
+  // Words arrive only if their typing was on screen: those already there when
+  // the Thread opened, or that scrolling brought back, just stand there.
   const typed = useRef(false);
   if (composing) typed.current = true;
+  const [stood] = useState(() => new Set(said.map(({ id }) => id)));
   // The conversation leaves out a turn with nothing of its own to show
   // (`conversationRows`). One can still come to nothing here for what
   // only this screen knows: a Mac session it is not shown, or tasks it has no
@@ -1331,7 +1335,7 @@ function ConversationTurn({ turn, turnKey }: { turn: Turn; turnKey: string }) {
     !kept &&
     !composing &&
     !startHold &&
-    !view.reply &&
+    said.length === 0 &&
     !outcome &&
     tasks.length === 0 &&
     !helpers?.length
@@ -1368,17 +1372,15 @@ function ConversationTurn({ turn, turnKey }: { turn: Turn; turnKey: string }) {
           )}
         </div>
       ) : null}
-      {view.answers.map((answer) => (
-        <ReplyBubble arrived={false} key={answer.id} message={answer} turnKey={null} />
-      ))}
-      {view.reply ? (
+      {said.map((message) => (
         <ReplyBubble
-          arrived={typed.current}
-          key={view.reply.id}
-          message={view.reply}
-          turnKey={turnKey}
+          arrived={typed.current && !stood.has(message.id)}
+          key={message.id}
+          message={message}
+          turnKey={message === view.reply ? turnKey : null}
         />
-      ) : composing ? (
+      ))}
+      {view.reply ? null : composing ? (
         <Typing turnKey={turnKey} />
       ) : startHold !== null ? (
         <WorkingIndicator label={startHold} />
@@ -1755,6 +1757,7 @@ function Typing({ turnKey = null }: { turnKey?: string | null }) {
  */
 export const ConversationActivity = memo(function ConversationActivity({
   anchor,
+  chat = false,
   browserSessions = noTabs,
   browserUses = noBrowserUses,
   entries,
@@ -1771,6 +1774,8 @@ export const ConversationActivity = memo(function ConversationActivity({
 }: {
   /** What the panel hangs from beside the conversation: the control that holds it, or the header. */
   anchor: HTMLElement;
+  /** See `AgentTranscript`'s `chat`. */
+  chat?: boolean;
   browserSessions?: TranscriptTabSource;
   browserUses?: readonly BrowserSessionUseSummary[];
   /** The conversation as it is drawn. */
@@ -1798,8 +1803,8 @@ export const ConversationActivity = memo(function ConversationActivity({
   const titleId = useId();
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const groups = useMemo(
-    () => groupTranscriptEntries(entries, { inputQueuePaused }),
-    [entries, inputQueuePaused],
+    () => groupTranscriptEntries(entries, { chat, inputQueuePaused }),
+    [chat, entries, inputQueuePaused],
   );
   const activity = useMemo(() => conversationActivityTurn(groups, selection), [groups, selection]);
   useEffect(() => {
@@ -2249,7 +2254,9 @@ function Reply({
             <Markdown streaming={streaming} text={message.body} />
           </Suspense>
         ) : null}
-        {streaming ? <span aria-hidden className="stream-caret" /> : null}
+        {streaming ? (
+          <span aria-hidden className="stream-caret" ref={observeOffscreenCssAnimation} />
+        ) : null}
         <MessagePages pages={message.pages ?? []} />
         <MessagePlaces places={message.places ?? []} />
         <MessageAttachments attachments={message.attachments ?? []} visualTitle={visualTitle} />
@@ -3211,7 +3218,10 @@ function WorkingIndicator({ label }: { label: string }) {
   return (
     <div className={live ? "work work--live" : "work"} role="status">
       <div className="work__head">
-        <span className="work__label">{label}</span>
+        <span className="work__label">
+          {label}
+          {live ? <LiveShade /> : null}
+        </span>
       </div>
     </div>
   );

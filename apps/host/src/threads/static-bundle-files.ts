@@ -58,6 +58,7 @@ export async function staticBundleFiles(
       throw new OpensteerError({
         code: "bad_request",
         message: `No folder is at ${folder} in Agent home`,
+        next: "Give the path from Agent home, not from the folder you work in.",
       });
     if (found.kind !== "directory") {
       throw new OpensteerError({

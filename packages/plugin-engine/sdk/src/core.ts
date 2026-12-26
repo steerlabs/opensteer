@@ -60,3 +60,4 @@ export { decodeWorkflowFailure, workflowFailureMessage } from "./contracts/workf
 
 export { AppRepositoryRecovery } from "./implementation/initial-source.ts";
 export { asciiJson } from "./implementation/ascii-json.ts";
+export { words } from "./implementation/search-words.ts";

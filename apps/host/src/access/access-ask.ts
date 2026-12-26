@@ -1,6 +1,5 @@
 import { deviceAccessBlocked } from "../devices/target-blocked.js";
 import { DeviceAccessRefusal } from "../administration/device-access.js";
-import { delay } from "@opensteer/shared/delay";
 import { operationArgumentDigest } from "../agent-work/agent-work-service.js";
 import type { ConnectionCaller } from "../mcp/agent-caller.js";
 import {
@@ -39,6 +38,7 @@ import {
   type AccessTarget,
   type AccessSetCommand,
 } from "@opensteer/protocol";
+import type { RealtimeHub } from "@opensteer/orchestration";
 import type { Kysely } from "kysely";
 import { agentCommandAdmission } from "../commands/dispatch.js";
 import type { CommandRequestService } from "../commands/requests.js";
@@ -47,6 +47,7 @@ import { commandProposer, taskOrigin } from "../mcp/handlers/commands.js";
 import { forgetLent } from "../mcp/lent-now.js";
 import { operationId } from "../mcp/operations.js";
 import type { RequestHold } from "../mcp/request-hold.js";
+import { readUntilSettled } from "../mcp/request-wait.js";
 
 type Thing = Exclude<AccessTarget, { kind: "device" }>;
 export type AccessWait = {
@@ -131,16 +132,19 @@ export class AccessAsk {
   readonly requests: () => CommandRequestService;
   readonly hold: Pick<RequestHold, "admit" | "wait"> | undefined;
   readonly longHold: ((caller: RunCaller) => Promise<boolean>) | undefined;
+  readonly realtime: Pick<RealtimeHub, "observeScopes"> | undefined;
   constructor(
     database: Kysely<DatabaseSchema>,
     requests: () => CommandRequestService,
     hold?: Pick<RequestHold, "admit" | "wait">,
     longHold?: (caller: RunCaller) => Promise<boolean>,
+    realtime?: Pick<RealtimeHub, "observeScopes">,
   ) {
     this.database = database;
     this.requests = requests;
     this.hold = hold;
     this.longHold = longHold;
+    this.realtime = realtime;
   }
 
   async decision(caller: AgentCaller, target: Thing, tool?: RuledTool) {
@@ -310,19 +314,27 @@ export class AccessAsk {
       });
       status = held?.record.status ?? status;
     }
-    if (status === "pending" && caller.kind === "connection" && options.hold) {
-      const until = admittedAt + agentOperationHoldMs;
-      while (status === "pending" && Date.now() < until) {
-        await delay(Math.min(500, until - Date.now()), options.signal);
-        const row = await this.database
-          .selectFrom("requests")
-          .select(["id", "status", "response", "command"])
-          .where("id", "=", requestId)
-          .executeTakeFirstOrThrow();
-        const state = commandRequestState(row);
-        if (state && !(state.status === "answered" && state.outcome.status === "running"))
-          status = state.status;
-      }
+    const { realtime } = this;
+    if (status === "pending" && caller.kind === "connection" && options.hold && realtime) {
+      const settled = await readUntilSettled({
+        waitMs: Math.max(0, admittedAt + agentOperationHoldMs - Date.now()),
+        signal: options.signal,
+        // An answer, a withdrawal and a command's receipt each publish this.
+        subscribe: (wake) => realtime.observeScopes(["requests"], wake),
+        read: async () => {
+          const row = await this.database
+            .selectFrom("requests")
+            .select(["id", "status", "response", "command"])
+            .where("id", "=", requestId)
+            .executeTakeFirstOrThrow();
+          const state = commandRequestState(row);
+          return state?.status === "answered" && state.outcome.status === "running"
+            ? undefined
+            : state?.status;
+        },
+        pending: (state) => state === undefined,
+      });
+      status = settled ?? status;
     }
     const replayed = proposal.status !== "pending" || proposal.existing;
     if (status === "pending")

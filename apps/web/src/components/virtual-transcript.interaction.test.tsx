@@ -272,3 +272,46 @@ describe("a virtual transcript's row heights", () => {
     expect(scroller.scrollTop).toBe(420);
   });
 });
+
+it("records tail growth without rendering or measuring unrelated rows", () => {
+  layOut();
+  const keys = ["still", "stream"];
+  columnWidth = 600;
+  for (const key of keys) heights.set("600:" + key, 100);
+  const scroller = document.createElement("div");
+  Object.defineProperty(scroller, "clientHeight", { value: 400 });
+  document.body.append(scroller);
+  const root = createRoot(scroller);
+  roots.push(root);
+  const renders = vi.fn();
+  function Tail() {
+    renders();
+    const virtual = useVirtualTranscript({
+      keys,
+      estimate: () => 100,
+      scroller: () => scroller,
+      pinnedKeys: [],
+      followTail: true,
+    });
+    return (
+      <div>
+        {keys.map((key) => (
+          <div key={key} data-row={key} ref={(node) => virtual.observeRow(key, node)} />
+        ))}
+      </div>
+    );
+  }
+  const first = resized.length;
+  act(() => root.render(<Tail />));
+  renders.mockClear();
+  const still = vi.fn();
+  Object.defineProperty(scroller.querySelector('[data-row="still"]')!, "getBoundingClientRect", {
+    value: still,
+  });
+  const target = scroller.querySelector('[data-row="stream"]')!;
+  heights.set("600:stream", 122);
+  act(() => resized[first]!([{ target } as ResizeObserverEntry], {} as ResizeObserver));
+  expect(rowHeights.peek(600, "stream")).toBe(122);
+  expect(still).not.toHaveBeenCalled();
+  expect(renders).not.toHaveBeenCalled();
+});

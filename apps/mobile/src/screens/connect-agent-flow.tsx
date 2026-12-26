@@ -14,6 +14,7 @@ import {
   connectAgent,
   createAccessToken,
   expectAgentConnection,
+  agentsUseRemoteAccess,
   externalAgentsReach,
   genericConnectAddress,
   quietAttempt,
@@ -60,10 +61,10 @@ export function useConnectAgentFlow(input: {
 }) {
   const { host, onReview, onAccount } = input;
   const snapshot = useSettingsHost(host);
-  const personal = snapshot !== null && snapshot.identityConfig?.exposure !== "networked";
+  const identity = snapshot?.identityConfig ?? null;
   const agents = useConnectedAgents(host);
-  const remote = usePersonalRemoteAccess(personal ? host : null);
-  const reach = externalAgentsReach({ identity: snapshot?.identityConfig ?? null, remote });
+  const remote = usePersonalRemoteAccess(agentsUseRemoteAccess(identity) ? host : null);
+  const reach = externalAgentsReach({ identity, remote });
   // Try again appears the moment reconnecting has gone on too long, not at the next redraw.
   useReachStallTick(reach);
   const [connecting, setConnecting] = useState(false);

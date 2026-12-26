@@ -51,7 +51,6 @@ import {
   TabGetInputSchema,
   TabBootstrapSchema,
 } from "./tabs.js";
-import {} from "./apps.js";
 import { MessageOriginSchema, TabViewSchema, ThreadFolderSchema } from "@opensteer/core";
 import {
   FilePutAnswerSchema,
@@ -286,6 +285,7 @@ import {
   ModelServerViewSchema,
   maxExtraHarnessModels,
   maxMcpServers,
+  WorkspaceDiskSchema,
   maxModelServers,
 } from "./runner.js";
 import {
@@ -391,6 +391,10 @@ const durablePageInputSchema = z.strictObject({
 });
 
 const AuthSessionSummaryViewSchema = z.object(AuthSessionSummarySchema.shape);
+const WorkspaceDiskViewSchema = z.object({
+  ...WorkspaceDiskSchema.shape,
+  folders: z.array(z.object(WorkspaceDiskSchema.shape.folders.element.shape)).max(3),
+});
 
 const harnessRecordSchema = z.object({
   accentColor: HarnessAccentColorSchema.nullable().optional(),
@@ -416,6 +420,8 @@ const harnessAuthenticationEnvelopeSchema = z.object({
 const ThreadStartSchema = z.strictObject({
   type: z.literal("thread.start"),
   idempotencyKey: idempotencyKeySchema,
+  /** The new task's id, picked by the app that starts it. Sent only to a Host advertising `task-id-v1`. */
+  threadId: ThreadIdSchema.optional(),
   content: MessageContentSchema,
   execution: MessageExecutionSchema.optional(),
   environmentId: EnvironmentIdSchema.optional(),
@@ -427,7 +433,7 @@ const ThreadStartSchema = z.strictObject({
   title: ThreadTitleSchema.optional(),
   origin: MessageOriginSchema.optional(),
 });
-export const AgentThreadStartSchema = ThreadStartSchema.extend({
+export const AgentThreadStartSchema = ThreadStartSchema.omit({ threadId: true }).extend({
   content: TextMessageContentSchema,
 });
 
@@ -2831,6 +2837,7 @@ const workspaceHostApi = defineRpc({
     z.object({
       problems: z.array(ProblemViewSchema).max(problemsLimit),
       reporting: ProblemReportingSchema,
+      workspaceDisk: WorkspaceDiskViewSchema.optional(),
       /** Exactly the bytes this Home sends, or would send; null where there is nowhere to send. */
       body: z.string().max(65_536).nullable(),
     }),

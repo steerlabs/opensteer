@@ -10,7 +10,6 @@ import {
   useModelName,
   useNewTaskChoice,
   useTaskStarts,
-  useWakeForPerson,
   useWorkspaceWake,
 } from "@opensteer/client/react";
 import { type ActionLineValue } from "../ui/action-line.js";
@@ -47,7 +46,6 @@ import {
   mainComputerWords,
   waitingCloudComputer,
 } from "@opensteer/client/computers";
-import { MainComputerHoldNotice } from "./change-main-computer.js";
 import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import type { MobileClientState } from "../client/mobile-client.js";
@@ -98,8 +96,12 @@ import { newTaskDraftId } from "../home/home-draft.js";
 import { HomeContextLine, homeComputerStatus } from "../home/home-context-line.js";
 import { delay } from "@opensteer/shared/delay";
 import { AnswerPill } from "../thread/answer-pill.js";
-import { ComposerOutcome, ComposerNotice } from "../thread/composer-notice.js";
-import { AppText } from "../ui/primitives.js";
+import {
+  ComposerOutcome,
+  ComposerNotice,
+  MainComputerHoldNotice,
+} from "../thread/composer-notice.js";
+import { AppText, Notice } from "../ui/primitives.js";
 
 const homeQuestion = "What do you want to get done?";
 
@@ -304,10 +306,9 @@ function NewTask(
             execution,
           });
 
-  const wakeComputer = useWakeForPerson(hostClient, selectedComputer);
   const changeText = (next: string): void => {
     setLine(null);
-    if (next !== text) wakeComputer();
+    if (next !== text) wake?.onWrite?.();
     // A refused save keeps the words on screen; the store says it is unsaved.
     void drafts.writeDraft(deploymentId, userId, draftKey, next, { debounce: true }).catch(noop);
   };
@@ -513,7 +514,9 @@ function NewTask(
     onFolder?.(command.folder ?? null);
     onGroup(command.groupId ?? null);
   };
-  const status = homeComputerStatus(selectedComputer, phase === "ready" ? "ready" : "offline");
+  const status = wake?.waking
+    ? null
+    : homeComputerStatus(selectedComputer, phase === "ready" ? "ready" : "offline");
   const place = newTaskPlace({ computers, folder: activeFolder, group, groups });
   const written = text.trim() !== "" || staged.items.length > 0 || places.chosen > 0;
   const startManager = async (): Promise<void> => {
@@ -621,12 +624,8 @@ function NewTask(
       hostClient={hostClient}
       inputRef={input}
       onChangeText={changeText}
-      onDictate={wakeComputer}
-      onEditorFocus={() => {
-        // This page is also the app's first. The person's tap into the box is what opens a new task.
-        wakeComputer();
-        props.onEditorFocus?.();
-      }}
+      onWrite={wake?.onWrite}
+      onEditorFocus={props.onEditorFocus}
       onChooseAI={(pickerAttemptId, conversation) =>
         navigation.navigate("NewThread", {
           ...(conversation ? { conversation: true } : {}),
@@ -654,12 +653,10 @@ function NewTask(
       resourcesUnreadable={snapshot.executionResourcesUnreadable}
       pinned={
         sent === null && hold?.held ? (
-          <MainComputerHoldNotice
-            detail={hold.kind === "moving" ? `${hold.step} · ${hold.held}` : hold.detail}
-            title={hold.title}
-          />
+          <MainComputerHoldNotice hold={hold} />
         ) : sent === null && snapshot.cloudStarting ? (
-          <MainComputerHoldNotice
+          <Notice
+            tone="neutral"
             detail={mainComputerWords("starting.detail")}
             title={mainComputerWords("starting.title")}
           />

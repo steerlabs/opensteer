@@ -4,6 +4,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "sideEffects": false,
   "exports": {
     "./raw-cdp-relay": "./src/raw-cdp-relay.ts",
     "./standard-cdp": "./src/standard-cdp.ts",

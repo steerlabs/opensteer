@@ -13,14 +13,20 @@ import {
 } from "./request-result.js";
 import { OpensteerError, RequestIdSchema, type Request } from "@opensteer/core";
 import type { HeldRunStopReason, OpensteerStore } from "@opensteer/database";
+import type { RealtimeHub } from "@opensteer/orchestration";
 import { PasswordSignInRequestResponseSchema } from "@opensteer/protocol";
 import { isRecord } from "@opensteer/shared/isRecord";
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import { delay } from "@opensteer/shared/delay";
 import { answerAttachments, type ContinuationService } from "../agents/continuation-service.js";
 import { chromeCookiesResult } from "../browser/browser-source-service.js";
 import { savedLoginRequestResult } from "../browser/password-sign-in-service.js";
 import type { RunCaller } from "./agent-caller.js";
+import { changeSignals } from "./request-wait.js";
+
+/** Only a failed read or stop is tried again by the clock: nothing says when it would work. */
+const retryMs = 500;
+/** At the limit an answer is too late to hand over, so it looks this often in the last moments. */
+const lastLooks = { forMs: 2_000, everyMs: 100 };
 
 type HoldStore = Pick<OpensteerStore, "stopHeldRun"> & {
   readonly requests: Pick<
@@ -32,6 +38,7 @@ type HoldStore = Pick<OpensteerStore, "stopHeldRun"> & {
 interface RequestHoldOptions {
   readonly store: HoldStore;
   readonly continuations: Pick<ContinuationService, "outcome">;
+  readonly realtime: Pick<RealtimeHub, "observeScopes">;
   readonly onStopped: (
     stop: NonNullable<Awaited<ReturnType<OpensteerStore["stopHeldRun"]>>>,
   ) => void;
@@ -68,6 +75,7 @@ export class RequestHold {
     const pastDeadline = new Error("Request hold deadline reached");
     let stopped = false;
     let admitted = false;
+    let failed = false;
     let reported = false;
     const stopRun = async (reason: HeldRunStopReason) => {
       const stop = await this.options.store.stopHeldRun(claims, reason);
@@ -78,63 +86,87 @@ export class RequestHold {
     // The Request is open, so a failed read must not hand a live Run back its turn.
     const survive = (error: unknown) => {
       if (error === executionEnded || input.signal.aborted) throw error;
-      if (error !== pastDeadline && !reported) {
+      if (error === pastDeadline) return;
+      failed = true;
+      if (!reported) {
         reported = true;
         this.options.onError(error);
       }
     };
-    for (;;) {
-      input.signal.throwIfAborted();
-      try {
-        const snapshot = await this.options.store.requests.holdSnapshot(
-          id.data,
-          claims.runId,
-          input.steersAtAdmission,
-        );
-        if (!snapshot || snapshot.request.command?.resumeTask === false) return null;
-        if (["completed", "failed", "interrupted"].includes(snapshot.run.status))
-          throw executionEnded;
-        if (!stopped) {
-          if (snapshot.run.phase !== "turn" || snapshot.run.voiceSessionId !== null)
-            return admitted
-              ? { record: { ...input.result, next: requestStillOpenGuidance } }
-              : null;
-          admitted = true;
-          if (snapshot.queued) {
-            await stopRun("queued-input");
-          } else if (Date.now() < deadline) {
-            const outcome = await withTimeout(
-              this.options.continuations.outcome(snapshot.request, input.tools),
-              deadline - Date.now(),
-              { signal: input.signal, timeoutError: () => pastDeadline },
-            );
-            if (outcome) {
-              const reason = continuationRequired(outcome.request);
-              if (reason) {
-                await stopRun(reason);
-                throw executionEnded;
+    // Every commit that can change what is read below publishes one of these: the Request's under
+    // `requests`, the Run's and its messages' under the task, an ended Run or grant `authority`.
+    // The wait never lasts long, which makes up for a signal that is lost.
+    const changes = changeSignals(
+      (wake) =>
+        this.options.realtime.observeScopes(
+          ["requests", "authority", `thread:${claims.threadId}`],
+          wake,
+        ),
+      input.signal,
+    );
+    try {
+      for (;;) {
+        input.signal.throwIfAborted();
+        failed = false;
+        try {
+          const snapshot = await this.options.store.requests.holdSnapshot(
+            id.data,
+            claims.runId,
+            input.steersAtAdmission,
+          );
+          if (!snapshot || snapshot.request.command?.resumeTask === false) return null;
+          if (["completed", "failed", "interrupted"].includes(snapshot.run.status))
+            throw executionEnded;
+          if (!stopped) {
+            if (snapshot.run.phase !== "turn" || snapshot.run.voiceSessionId !== null)
+              return admitted
+                ? { record: { ...input.result, next: requestStillOpenGuidance } }
+                : null;
+            admitted = true;
+            if (snapshot.queued) {
+              await stopRun("queued-input");
+            } else if (Date.now() < deadline) {
+              const outcome = await withTimeout(
+                this.options.continuations.outcome(snapshot.request, input.tools),
+                deadline - Date.now(),
+                { signal: input.signal, timeoutError: () => pastDeadline },
+              );
+              if (outcome) {
+                const reason = continuationRequired(outcome.request);
+                if (reason) {
+                  await stopRun(reason);
+                  throw executionEnded;
+                }
+                const record = outcomeRecord(input.tool, input.result, outcome);
+                input.signal.throwIfAborted();
+                const delivery = await this.options.store.requests.markToolDelivered(
+                  id.data,
+                  claims,
+                );
+                if (delivery === "refused") throw executionEnded;
+                return { record, text: outcome.text };
               }
-              const record = outcomeRecord(input.tool, input.result, outcome);
-              input.signal.throwIfAborted();
-              const delivery = await this.options.store.requests.markToolDelivered(id.data, claims);
-              if (delivery === "refused") throw executionEnded;
-              return { record, text: outcome.text };
+              if (snapshot.steered)
+                return {
+                  record: {
+                    ...input.result,
+                    next: `${requestStillOpenGuidance} A private steer released this call without answering the Request.`,
+                  },
+                };
             }
-            if (snapshot.steered)
-              return {
-                record: {
-                  ...input.result,
-                  next: `${requestStillOpenGuidance} A private steer released this call without answering the Request.`,
-                },
-              };
           }
+        } catch (error) {
+          survive(error);
         }
-      } catch (error) {
-        survive(error);
+        const left = deadline - Date.now();
+        if (!stopped && left <= 0) await stopRun("limit").catch(survive);
+        const atMost = failed ? retryMs : Infinity;
+        const look =
+          left > lastLooks.forMs ? left - lastLooks.forMs : Math.min(left, lastLooks.everyMs);
+        await changes.next(!stopped && left > 0 ? Math.min(atMost, look) : atMost);
       }
-      if (!stopped && Date.now() >= deadline) await stopRun("limit").catch(survive);
-      const remaining = deadline - Date.now();
-      await delay(stopped || remaining <= 0 ? 500 : Math.min(500, remaining), input.signal);
+    } finally {
+      changes.close();
     }
   }
 }

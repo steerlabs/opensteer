@@ -44,6 +44,8 @@ export const cloudComputerOperatorUsage = `Usage: cloud-computer-operator-main.j
 browser-take-over gives a computer a browser that comes from another browser service, in place of its
 own that nobody has opened yet. In this order:
   1. suspend <computer-id> <reason>
+     This turns its Opensteer off. It can stay on while it has no exit and egress-list shows no
+     free one: then nobody can open its browser. Give it the exit after step 4, and leave out 5.
   2. browser-take-over <computer-id> <browser-id>   writes nothing, answers a "key"
   3. close the browser on the service it comes from, then restore its disk on this one, with that
      "key" in browser.json in place of the one in it. A wrong key is taken there without a word, and

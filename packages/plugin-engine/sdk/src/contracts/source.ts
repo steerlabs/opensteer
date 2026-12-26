@@ -540,6 +540,6 @@ export interface RepositoryHost {
     input: { readonly app: AppId; readonly owner?: OwnerId | undefined },
     request: Request,
   ) => Effect.Effect<Response, SourceError | AppNotFound | StorageError>;
-  /** Retry pending repository creation with bounded parallel work. */
-  readonly recover: Effect.Effect<void, StorageError>;
+  /** Retry pending repository creation with bounded parallel work. Succeeds with whether any was. */
+  readonly recover: Effect.Effect<boolean, StorageError>;
 }

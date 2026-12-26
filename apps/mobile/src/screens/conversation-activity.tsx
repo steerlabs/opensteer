@@ -130,6 +130,7 @@ function ReplyActivity(props: {
   const thread = snapshot.threads.find(({ id }) => id === threadId) ?? null;
   const { entries, synchronized } = useThreadTranscript(hostClient, threadId);
   const inputQueuePaused = thread?.inputQueuePaused ?? false;
+  const chat = thread?.chat === true;
   // The conversation's own turns, so a key its rows hand over finds its reply.
   const groups = useMemo(
     () =>
@@ -138,9 +139,9 @@ function ReplyActivity(props: {
           visibleTranscript(entries ?? [], queue, { conversation: true }),
           threadId,
         ),
-        { inputQueuePaused },
+        { chat, inputQueuePaused },
       ),
-    [entries, inputQueuePaused, queue, threadId],
+    [chat, entries, inputQueuePaused, queue, threadId],
   );
   const activity = useMemo(
     () =>

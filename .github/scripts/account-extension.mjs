@@ -246,10 +246,6 @@ function readConfig(text, source, directory) {
   const prefix = "OPENSTEER_" + name.toUpperCase() + "_";
   // Optional immutable payload identity. Keep URLs, commands, credentials
   // and arbitrary provider configuration out of the release manifest.
-  // Compute image names are scoped to the release build project. The
-  // manifest carries no provider image ID or content digest for this VM.
-  const imageProject = base.split("/")[1];
-  const imageRoot = "projects/" + imageProject + "/global/images/";
   const artifact = prefix + "ARTIFACT_";
   const pins = new Map([
     [artifact + "PROJECT", (value) => /^[a-z][-a-z0-9]{4,28}[a-z0-9]$/u.test(value)],
@@ -261,6 +257,11 @@ function readConfig(text, source, directory) {
     requireRelease(
       [...pins].every(([field, valid]) => Object.hasOwn(settings, field) && valid(settings[field])),
     );
+  // Compute image names are scoped to one project: that of the pinned payload, which the images
+  // are made from, or the release build project without one. The manifest carries no provider
+  // image ID or content digest for this VM.
+  const imageProject = settings[artifact + "PROJECT"] ?? base.split("/")[1];
+  const imageRoot = "projects/" + imageProject + "/global/images/";
   requireRelease(
     origin &&
       settings[prefix + "KEY_PATH"] === mountPath + "/guest-key" &&

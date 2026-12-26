@@ -26,6 +26,7 @@ import { loadAgentSkillBundle } from "./skills/agent-skills.js";
 import { createHarnessRegistry } from "./harness/harness-registry.js";
 import { ProviderModels } from "./harness/provider-models.js";
 import { ReconnectingHostConnection, type RunnerAgentsConnection } from "./host/host-connection.js";
+import { readWorkspaceDisk } from "./workers/workspace-disk.js";
 import { AttachmentCache } from "./attachments/attachment-cache.js";
 import {
   FileRunnerIdentityStore,
@@ -324,7 +325,11 @@ export async function runRunnerDaemon(
     startupCache = loadedCache;
     if (earlierBoots === "unknown")
       logger.error("An earlier Runner left processes that could not be ended");
-    const machineFacts = new MachineFactsSampler({ platform: process.platform, memory });
+    const machineFacts = new MachineFactsSampler({
+      platform: process.platform,
+      memory,
+      ...(isLinuxWorkspace(config, applicationConfig) ? { readWorkspaceDisk } : {}),
+    });
     const [startedResult, deviceResult] = await Promise.allSettled([
       config.modules.includes("agents")
         ? startAgentsRunner({

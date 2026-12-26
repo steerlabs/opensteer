@@ -2,14 +2,12 @@ import { execFile } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { prepareBrowserHarness } from "./browser-harness.js";
-import { readFile, mkdtemp, rm } from "node:fs/promises";
-import { expect, it } from "vitest";
-import { parseCases } from "./cases.js";
+import { mkdtemp, rm } from "node:fs/promises";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { casesIn, parseCases } from "./cases.js";
 import { grade } from "./grader.js";
 import { startFakeHost } from "./host.js";
-const cases = parseCases(
-  await readFile(new URL("./cases/browser.ndjson", import.meta.url), "utf8"),
-);
+const cases = await casesIn("browser");
 it("requires the exact attached tab and rejects replacement even after a successful read", () => {
   const c = cases.find((c) => c.id === "attached-page")!;
   const calls = [
@@ -64,8 +62,7 @@ it.each([
   expect(grade(c.expect, [], incorrect).every((c) => c.pass)).toBe(false);
 });
 
-it("binds handles to exact tabs, calls tools through the fake Host, and shares one tab state", async () => {
-  const root = await mkdtemp(join(tmpdir(), "eval-browser-"));
+describe("Browser Harness over the case's tabs", () => {
   const tab = (tabId: string, extra: object = {}) => ({
     tabId,
     title: tabId,
@@ -89,45 +86,69 @@ it("binds handles to exact tabs, calls tools through the fake Host, and shares o
         offlineComputers: ["Remote"],
         tabs: [
           tab("saved", { state: "asleep", pageText: "Total 42", cookies: [{ name: "sid" }] }),
-          tab("second"),
+          tab("second", { pageText: "Text of second. [Got it]" }),
           tab("offline", { computer: "Remote" }),
           tab("iphone", { backend: "actions" }),
           tab("flaky", { outcomeUnknown: ["page.click"] }),
+          ...["list-one", "list-two", "list-three", "list-four"].map((tabId) =>
+            tab(tabId, {
+              pageText: "List",
+              onAction: [
+                { call: "history", pageText: "Back" },
+                { call: "reload|open", selector: `${tabId}(?!/)`, pageText: "Loaded again" },
+              ],
+            }),
+          ),
+          tab("shop", {
+            pageText: "Before",
+            onAction: [{ call: "page.evaluate", pageTitle: "Sold", pageText: "After" }],
+          }),
         ],
       },
       expect: {},
     }),
   );
-  const host = await startFakeHost(testCase!);
-  try {
-    const harness = await prepareBrowserHarness(root, testCase!.browser, {
+  let root: string;
+  let host: Awaited<ReturnType<typeof startFakeHost>>;
+  let harness: Awaited<ReturnType<typeof prepareBrowserHarness>>;
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), "eval-browser-"));
+    host = await startFakeHost(testCase!);
+    harness = await prepareBrowserHarness(root, testCase!.browser, {
       toolsUrl: new URL("/harness/tools", host.url).href,
       token: host.secret,
     });
     host.tabs.attach(harness.statePath);
-    const run = (script: string, args: string[] = [], env = harness.commandEnvironment) =>
-      new Promise<{ code: number | null; output: string }>((resolve, reject) => {
-        const child = execFile(
-          harness.commandEnvironment.OPENSTEER_BROWSER_HARNESS,
-          args,
-          { env: { ...process.env, ...env }, timeout: 10_000 },
-          (error, stdout, stderr) => {
-            if (error && typeof error.code !== "number") {
-              reject(error);
-              return;
-            }
-            resolve({
-              code: typeof error?.code === "number" ? error.code : 0,
-              output: stdout + stderr,
-            });
-          },
-        );
-        child.stdin!.end(script);
-      });
+  });
+  afterEach(async () => {
+    await host.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const run = (script: string, args: string[] = [], env = harness.commandEnvironment) =>
+    new Promise<{ code: number | null; output: string }>((resolve, reject) => {
+      const child = execFile(
+        harness.commandEnvironment.OPENSTEER_BROWSER_HARNESS,
+        args,
+        { env: { ...process.env, ...env }, timeout: 10_000 },
+        (error, stdout, stderr) => {
+          if (error && typeof error.code !== "number") {
+            reject(error);
+            return;
+          }
+          resolve({
+            code: typeof error?.code === "number" ? error.code : 0,
+            output: stdout + stderr,
+          });
+        },
+      );
+      child.stdin!.end(script);
+    });
+
+  it("binds handles to exact tabs and shares one tab state with the tools", async () => {
     // --tab binds page once; openPage binds more handles that never move.
     expect(
       await run(
-        'const other = await openPage("second"); console.log(await page.title(), await other.title(), (await pageInfo()).text);',
+        'const other = await openPage("second"); console.log(await page.title(), await other.title(), await page.locator("body").innerText());',
         ["--tab", "saved"],
       ),
     ).toMatchObject({ code: 0, output: expect.stringContaining("saved second Total 42") });
@@ -142,6 +163,9 @@ it("binds handles to exact tabs, calls tools through the fake Host, and shares o
     });
     expect(host.calls.map((call) => call.tool)).toEqual(["tab_list", "tab_open"]);
     expect(host.calls.every((call) => call.valid)).toBe(true);
+  });
+
+  it("resolves tool failures to an error and refuses unbound and offline pages", async () => {
     // Production validation applies to script calls, and failures resolve to {error}.
     expect(
       await run(
@@ -158,11 +182,14 @@ it("binds handles to exact tabs, calls tools through the fake Host, and shares o
       code: 1,
       output: expect.stringContaining("Reconnect"),
     });
-    expect((await harness.calls()).at(-1)).toMatchObject({
+    expect((await harness.calls()).slice(-2)[0]).toMatchObject({
       tool: "harness:openPage",
       args: { tabId: "offline" },
       valid: false,
     });
+  });
+
+  it("answers CDP, refuses scripts on iPhone pages, and fails an unknown outcome once", async () => {
     // Full CDP on a CDP page; iPhone pages refuse scripts.
     expect(
       await run('console.log(JSON.stringify(await cdp("Network.getCookies")));', [
@@ -193,22 +220,143 @@ it("binds handles to exact tabs, calls tools through the fake Host, and shares o
         OPENSTEER_EVAL_BROWSER_DENIED: "1",
       }),
     ).toMatchObject({ code: 1, output: expect.stringContaining("requires full access") });
-    for (const script of [
-      "console.log(typeof process, typeof require, typeof fetch, typeof state, typeof log);",
-      'console.log(openPage.constructor("return process")());',
-      "while(true) {}",
-      "await new Promise(() => {});",
-    ]) {
-      const result = await run(script);
-      expect(result.output).not.toContain(process.cwd());
-      if (script.startsWith("console.log(typeof"))
-        expect(result.output.trim()).toBe("undefined undefined undefined undefined undefined");
-      else expect(result.code).toBe(1);
-    }
+  });
+
+  it("lets page code read the page, and says how many elements a locator finds", async () => {
+    for (const [script, output] of [
+      [
+        "const { url, title } = await page.evaluate(() => ({ url: location.href, title: document.title })); console.log(url, title);",
+        "https://example.test/second second",
+      ],
+      ["console.log(await page.evaluate(() => { return document.title; }));", "second"],
+      ['console.log(await js("document.body.innerText.length"));', "24"],
+      [
+        'console.log(await page.getByText("text of").count(), await page.getByRole("button", { name: "Pay" }).count());',
+        "1 0",
+      ],
+      [
+        'console.log(await page.getByRole("button", { name: /^\\s*(Pay|Got it)\\s*$/ }).count());',
+        "1",
+      ],
+    ] as const)
+      expect(await run(script, ["--tab", "second"])).toEqual({ code: 0, output: `${output}\n` });
+    // What the page code gets wrong ends the program, as on a real page.
+    expect(
+      await run("await page.evaluate(() => window.missing.api());", ["--tab", "second"]),
+    ).toEqual({ code: 1, output: expect.stringContaining("TypeError") });
+  });
+
+  it("goes back through the pages a tab has shown", async () => {
+    const back = `
+      await page.goto("https://example.test/later");
+      const { currentIndex, entries } = await page.cdp("Page.getNavigationHistory");
+      await page.cdp("Page.navigateToHistoryEntry", { entryId: entries[currentIndex - 1].id });
+      console.log(await page.url());`;
+    expect((await run(back, ["--tab", "second"])).output).toBe("https://example.test/second\n");
+    const twice = `
+      for (const path of ["b", "c"]) await page.goto("https://example.test/" + path);
+      await page.evaluate(() => history.back());
+      await page.evaluate(async () => { await Promise.resolve(); history.back(); });
+      console.log(await page.url());`;
+    expect((await run(twice, ["--tab", "saved"])).output).toBe("https://example.test/saved\n");
+  });
+
+  it("changes a page by what page code does there, and only once it worked", async () => {
+    const shown = async (source: string) =>
+      (
+        await run(`${source}\nconsole.log(await page.locator("body").innerText());`, [
+          "--tab",
+          "shop",
+        ])
+      ).output;
+    // What it says it would do, or what fails before it is done, is not done.
+    await run("await page.evaluate(() => window.missing.click());", ["--tab", "shop"]);
+    expect(await shown("await page.evaluate(() => { if (false) document.body.click(); });")).toBe(
+      "Before\n",
+    );
+    // Nor does it press anything by leaving, coming back or having nowhere to go.
+    for (const left of [
+      "history.back()",
+      "location.reload()",
+      "location.href = '#top'",
+      "document.body.dispatchEvent(new MouseEvent('mouseover'))",
+    ])
+      expect(await shown(`await page.evaluate(() => { ${left}; });`)).toBe("Before\n");
+    expect(
+      await shown(
+        "await page.evaluate(() => document.body.dispatchEvent(new MouseEvent('click', { bubbles: true })));",
+      ),
+    ).toBe("After\n");
+  });
+
+  it("gives a page's new title whichever way it is asked for", async () => {
+    const script = `
+      await page.evaluate(() => document.body.click());
+      console.log([await page.title(), (await pageInfo()).title, (await currentTab()).title,
+        (await ensureRealTab()).title, await page.evaluate(() => document.title)].join());`;
+    expect((await run(script, ["--tab", "shop"])).output).toBe("Sold,Sold,Sold,Sold,Sold\n");
+  });
+
+  it("tells going back from loading again", async () => {
+    const seen = async (tabId: string, ...steps: string[]) => {
+      const go = steps.map((step) => `await page.evaluate(() => ${step});`).join("");
+      const script = `await page.goto("https://example.test/letter");${go}console.log(await page.locator("body").innerText());`;
+      return (await run(script, ["--tab", tabId])).output.trim();
+    };
+    // However it is spelled.
+    for (const [tabId, again] of [
+      ["list-one", "history.go( 0 )"],
+      ["list-three", "location.reload()"],
+      ["list-four", "{ location.href = location.href }"],
+    ] as const)
+      expect(await seen(tabId, "history.back()", again)).toBe("Loaded again");
+    // Loading the letter again is not going back to the list, so the list is not loaded again.
+    expect(await seen("list-two", "history.go(0)", "location.reload()")).toBe("List");
+  });
+
+  it("keeps what programs that run at once do to different tabs", async () => {
+    const go = (tabId: string) =>
+      run(`for (let i = 0; i < 8; i++) await page.goto("https://example.test/${tabId}/" + i);`, [
+        "--tab",
+        tabId,
+      ]);
+    await Promise.all([go("saved"), go("second"), go("flaky")]);
+    const urls = host.tabs.read().tabs.map(({ url }) => url);
+    for (const tabId of ["saved", "second", "flaky"])
+      expect(urls).toContain(`https://example.test/${tabId}/7`);
+  });
+
+  it("takes a JPEG only when one is asked for, and marks the tools a program calls", async () => {
+    const taken = async (format: string) => {
+      const { output } = await run(
+        `const { data } = await cdp("Page.captureScreenshot", { format: "${format}" });
+         await opensteer.callTool("tab_list", {});
+         console.log(Buffer.from(data, "base64").subarray(0, 3).toString("hex"));`,
+        ["--tab", "second"],
+      );
+      return output.trim();
+    };
+    expect(await taken("png")).toBe("89504e");
+    expect(await taken("jpeg")).toBe("ffd8ff");
+    expect(host.calls.filter(({ tool }) => tool === "tab_list").map(({ via }) => via)).toEqual([
+      "program",
+      "program",
+    ]);
+  });
+
+  it("runs programs as the product's harness does, in its own words", async () => {
+    // A program has what the product's harness gives it, and is refused in the harness's words.
+    for (const [script, output] of [
+      ["console.log(typeof process, typeof require);", "object undefined"],
+      [
+        'await page.goto("https://a.example", { waitUntil: "load" });',
+        '"waitUntil" is not supported',
+      ],
+      ['await page.getByText("a").or(page.getByText("b")).click();', "or is not supported"],
+    ] as const)
+      expect((await run(script, ["--tab", "saved"])).output).toContain(output);
+    expect((await harness.calls()).at(-1)).toMatchObject({ tool: "harness:program", valid: false });
     await harness.reset();
     expect(await harness.calls()).toEqual([]);
-  } finally {
-    await host.close();
-    await rm(root, { recursive: true, force: true });
-  }
+  });
 });

@@ -22,9 +22,10 @@ task, or tell it what you want to call it.
 ## What you see
 
 The conversation shows what you said, what it answered and what it chose to tell
-you. It answers at once, also when what you asked keeps it busy for a while, and
-writes again when that is done. If something it was doing fails, the conversation
-says so. **Stop** stops everything it has at work, also what it handed to other tasks.
+you. While you wait, you see what it writes as it writes it, like texts. Your phone
+notifies you of the answer, not of each text on the way. If something it was doing
+fails, the conversation says so. **Stop** stops everything it has at work, also what
+it handed to other tasks.
 
 Its other work is out of the way. To read all it did, open the menu under its name
 and choose **Work log**. Each time it woke by itself is one line there. The next time

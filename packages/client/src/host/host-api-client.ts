@@ -64,6 +64,8 @@ export interface HttpHostApiClientOptions {
    * it is sent, so the client's own header clock doesn't count the queue.
    */
   readonly pacedUploads?: boolean;
+  /** How long an answer may take is the caller's alone to say, with the call's signal. */
+  readonly callerDeadline?: boolean;
   readonly assertResponseCurrent?: (response: Response) => void;
   readonly isResponseCurrent?: (source: Response | HostTransportError) => boolean;
   readonly onSignedOut?: () => void;
@@ -262,7 +264,7 @@ async function request<Name extends keyof typeof hostApi>(
   if (declaration.method === "GET" || "binaryRequest" in declaration) {
     url.searchParams.set("input", serialized);
   }
-  const deadline = new HostResponseDeadline(call?.signal);
+  const deadline = new HostResponseDeadline(call?.signal, options.callerDeadline);
   const maximumBytes = declaration.stream
     ? name === "file.content"
       ? transcriptFileContentMaxBytes

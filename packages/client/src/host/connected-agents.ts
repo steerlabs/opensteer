@@ -3,6 +3,7 @@ import { createClientActionFamily, type ClientAction } from "../actions/client-a
 import { presentClientIssue, type ClientIssue } from "../feedback/client-issue.js";
 import {
   BrowserProfileIdSchema,
+  hostExposurePolicy,
   RunnerIdSchema,
   type AgentConnectionId,
   type AgentGrant,
@@ -394,31 +395,43 @@ export class ConnectedAgentsClient {
     this.#changed();
   };
 }
+
+type AgentHome = Pick<IdentityConfig, "exposure" | "homeKind" | "publicOrigin">;
+
+/** A Cloud Computer is networked, but only its Connect route accepts agents. */
+export function agentsUseRemoteAccess(identity: AgentHome | null): boolean {
+  return (
+    identity !== null &&
+    hostExposurePolicy(identity.exposure, identity.homeKind === "cloud-computer")
+      .personalRemoteAccess
+  );
+}
+
 /**
  * Where an agent outside Opensteer adds this Host as an MCP server. `remote`
- * is the address agents elsewhere use: a networked Host's own origin, or a
- * Personal Host's Remote access route. `thisComputer` is a loopback Host's own
+ * is the address agents elsewhere use: a self-hosted server's own origin, or a
+ * main computer's Remote access route. `thisComputer` is a loopback Host's own
  * origin, reachable only by apps on the computer it runs on. The Host accepts
  * exactly these origins (`connectionRequestOrigin`).
  */
 export interface ExternalAgentAddresses {
   readonly remote: {
     readonly url: string;
-    /** Only Connect and networked Hosts are reachable by agents in the cloud. */
+    /** Only Connect and self-hosted servers are reachable by agents in the cloud. */
     readonly reach: "internet" | "private-network";
   } | null;
   readonly thisComputer: string | null;
 }
 
 export function externalAgentAddresses(input: {
-  readonly identity: Pick<IdentityConfig, "exposure" | "publicOrigin">;
+  readonly identity: AgentHome;
   readonly remoteAccess: {
     readonly mode: PersonalRemoteAccessMode;
     readonly origin: string | null;
   } | null;
 }): ExternalAgentAddresses {
   const address = (origin: string) => new URL(agentConnectionMcpPath, origin).href;
-  if (input.identity.exposure === "networked")
+  if (!agentsUseRemoteAccess(input.identity))
     return {
       remote: { url: address(input.identity.publicOrigin), reach: "internet" },
       thisComputer: null,
@@ -432,7 +445,8 @@ export function externalAgentAddresses(input: {
             reach: route.mode === "connect" ? "internet" : "private-network",
           }
         : null,
-    thisComputer: address(input.identity.publicOrigin),
+    thisComputer:
+      input.identity.exposure === "loopback" ? address(input.identity.publicOrigin) : null,
   };
 }
 
@@ -464,7 +478,7 @@ export type ExternalAgentsReach =
     };
 
 export function externalAgentsReach(input: {
-  readonly identity: Pick<IdentityConfig, "exposure" | "publicOrigin"> | null;
+  readonly identity: AgentHome | null;
   readonly remote: {
     readonly status: PersonalRemoteAdministrationStatus | null;
     readonly error: string | null;
@@ -474,7 +488,7 @@ export function externalAgentsReach(input: {
   readonly now?: Date;
 }): ExternalAgentsReach {
   if (input.identity === null) return { kind: "loading" };
-  const personal = input.identity.exposure !== "networked";
+  const personal = agentsUseRemoteAccess(input.identity);
   const status = input.remote.status;
   if (personal && status === null)
     return input.remote.error === null

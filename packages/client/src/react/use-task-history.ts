@@ -1,5 +1,5 @@
 import type { ContentPart } from "@opensteer/core";
-import { createContext, useCallback, useContext, useRef } from "react";
+import { createContext, useLayoutEffect, useMemo, useContext, useRef } from "react";
 import type { HostClient, HostSnapshot, MessageEntry } from "../host/client.js";
 import { clientIssue, presentClientIssue, type FailureWords } from "../feedback/index.js";
 import { mutationIdempotencyKey } from "../host/rpc-result.js";
@@ -50,11 +50,18 @@ export function useTaskHistory(
   restore: (words: { text: string; parts: readonly ContentPart[] }) => Promise<boolean>,
 ) {
   const pending = useRef(false);
-  const current = useRef(threadId);
-  current.current = threadId;
-  const fork = useCallback(
-    async (messageId: string) => {
-      if (pending.current) return;
+  // Menus stay mounted through live revisions. Read the last committed callbacks when
+  // clicked, then hold that revision through confirmation so a stale edit is refused.
+  const current = useRef({ threadId, open, failed, revision, confirmEdit, restore });
+  useLayoutEffect(() => {
+    current.current = { threadId, open, failed, revision, confirmEdit, restore };
+  });
+  const available = useHostSelector(client, selectMessageExecution);
+  return useMemo(() => {
+    if (!available) return null;
+    const fork = async (messageId: string) => {
+      const { open, failed } = current.current;
+      if (pending.current || current.current.threadId !== threadId) return;
       pending.current = true;
       try {
         const result = await client.dispatch({
@@ -63,50 +70,50 @@ export function useTaskHistory(
           messageId,
           idempotencyKey: mutationIdempotencyKey("fork"),
         });
-        if (result.type === "thread.fork" && current.current === threadId) open(result.threadId);
+        if (result.type === "thread.fork" && current.current.threadId === threadId)
+          open(result.threadId);
       } catch (error) {
         const failure = refused(error, "fork this task");
         if (failure) failed(failure);
       } finally {
         pending.current = false;
       }
-    },
-    [client, threadId, open, failed],
-  );
-  function edit(message: MessageEntry) {
-    const messageId = message.id;
-    if (!revision) {
-      failed({ title: "This task is still loading.", detail: "Try again in a moment." });
-      return;
-    }
-    const rewind = async () => {
-      if (pending.current || current.current !== threadId) return;
-      pending.current = true;
-      try {
-        const result = await client.dispatch({
-          type: "thread.rewind",
-          threadId,
-          messageId,
-          expectedRevision: revision,
-          idempotencyKey: mutationIdempotencyKey("rewind"),
-        });
-        if (result.type !== "thread.rewind") throw new Error("Unexpected response to edit.");
-        const text = result.content
-          .filter((part) => part.type === "text")
-          .map((part) => part.text)
-          .join("\n");
-        // The chat is cut back by now: only its words are left to say something about.
-        if (!(await restore({ text, parts: result.content }).catch(() => false)))
-          failed({ title: "Couldn’t save the message to your draft.", detail: null });
-      } catch (error) {
-        const failure = refused(error, "edit this message");
-        if (failure) failed(failure);
-      } finally {
-        pending.current = false;
-      }
     };
-    confirmEdit(() => void rewind());
-  }
-  const available = useHostSelector(client, selectMessageExecution);
-  return available ? { fork: forkable ? fork : null, edit } : null;
+    function edit(message: MessageEntry) {
+      const { revision, failed, confirmEdit, restore } = current.current;
+      const messageId = message.id;
+      if (!revision) {
+        failed({ title: "This task is still loading.", detail: "Try again in a moment." });
+        return;
+      }
+      const rewind = async () => {
+        if (pending.current || current.current.threadId !== threadId) return;
+        pending.current = true;
+        try {
+          const result = await client.dispatch({
+            type: "thread.rewind",
+            threadId,
+            messageId,
+            expectedRevision: revision,
+            idempotencyKey: mutationIdempotencyKey("rewind"),
+          });
+          if (result.type !== "thread.rewind") throw new Error("Unexpected response to edit.");
+          const text = result.content
+            .filter((part) => part.type === "text")
+            .map((part) => part.text)
+            .join("\n");
+          // The chat is cut back by now: only its words are left to say something about.
+          if (!(await restore({ text, parts: result.content }).catch(() => false)))
+            failed({ title: "Couldn’t save the message to your draft.", detail: null });
+        } catch (error) {
+          const failure = refused(error, "edit this message");
+          if (failure) failed(failure);
+        } finally {
+          pending.current = false;
+        }
+      };
+      confirmEdit(() => void rewind());
+    }
+    return { fork: forkable ? fork : null, edit };
+  }, [available, client, threadId, forkable]);
 }
