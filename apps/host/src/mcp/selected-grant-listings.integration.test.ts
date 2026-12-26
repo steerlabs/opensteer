@@ -621,7 +621,23 @@ describeStore("a selected grant's listings show only what it names", (it) => {
       profiles: [expect.objectContaining({ id: profile, name: "Granted profile" })],
       sites: [],
     });
-    expect(profiles.profiles[0]?.home).toEqual({ reachable: true });
+    // The browser is online but its device is off for agents. Neither switch can be
+    // ignored, and the location of a shared profile remains private throughout.
+    expect(profiles.profiles[0]?.home).toEqual({ reachable: false });
+    for (const browser of [false, true]) {
+      const policy = { ...machineAccessPolicyDefault, use: true, browser };
+      await storeFixture.database
+        .updateTable("devices")
+        .set({ accessPolicy: sql`${JSON.stringify(policy)}::jsonb` })
+        .where("id", "=", await store.requireSelfDeviceId(hidden))
+        .execute();
+      const listed = await handler.browser_profile_list({
+        caller,
+        input: {},
+        operationKey: "check",
+      });
+      expect(listed.profiles[0]?.home).toEqual({ reachable: browser });
+    }
     expect(
       names(profiles, [hidden, "Hidden Mac", hiddenProfile, "Hidden profile", "bank.example"]),
     ).toEqual([]);
