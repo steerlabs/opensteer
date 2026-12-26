@@ -166,6 +166,22 @@ integration("what a person has or pays for while every release is held", () => {
     f.requestAs(account, "POST", accountCloudComputerCheckoutPath, { requestId });
   const settle = () => operator("billing-reconcile");
 
+  it("pages past waiting computers and names only a computer on the page as its cursor", async () => {
+    const ids = [];
+    for (let i = 0; i < 5; i++) ids.push((await f.buy()).id);
+    ids.sort();
+    // An entire page waits, then a page ends with another one that waits.
+    await cloud.mutate(ids[2]!, "suspend");
+    await cloud.mutate(ids[4]!, "suspend");
+    await hold();
+    const first = await cloud.desired(undefined, 2);
+    expect(first.computers.map(({ id }) => id)).toEqual([ids[2]]);
+    expect(first.next).toBe(ids[2]);
+    const last = await cloud.desired(first.next, 2);
+    expect(last.computers.map(({ id }) => id)).toEqual([ids[4]]);
+    expect(last.next).toBeUndefined();
+  });
+
   it("is a computer as soon as there is a release again, and nobody else is asked to pay", async () => {
     const account = await f.createAccount();
     const order = f.purchase(account.id);

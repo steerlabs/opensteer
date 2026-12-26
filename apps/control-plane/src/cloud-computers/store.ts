@@ -62,6 +62,7 @@ import {
   type CloudComputerBootRequest,
   type CloudComputerNegotiatedBoot,
   type CloudComputerDesired,
+  type CloudComputerDesiredResponse,
   type CloudComputerId,
   accountOpensteerCapacity,
   type CloudComputerReport,
@@ -1942,7 +1943,11 @@ export class CloudComputerStore {
     });
   }
 
-  async desired(after?: CloudComputerId, limit = 100, provider?: "google") {
+  async desired(
+    after?: CloudComputerId,
+    limit = 100,
+    provider?: "google",
+  ): Promise<CloudComputerDesiredResponse> {
     let query = this.#db
       .selectFrom("cloudComputers")
       .selectAll()
@@ -2037,10 +2042,14 @@ export class CloudComputerStore {
         });
       }),
     );
-    return {
-      computers: computers.filter((computer) => computer !== undefined),
-      ...(rows.length > limit ? { next: page.at(-1)!.id } : {}),
-    };
+    const listed = computers.filter((computer) => computer !== undefined);
+    if (rows.length <= limit) return { computers: listed };
+    // The provisioner checks the cursor against the last computer it saw. Skip a whole
+    // page that waits for a release here, and never give it a cursor it cannot check.
+    const last = listed.at(-1);
+    return last
+      ? { computers: listed, next: last.id }
+      : this.desired(page.at(-1)!.id, limit, provider);
   }
 
   async report(report: CloudComputerReport) {
