@@ -4,7 +4,6 @@ import { searchSettings } from "./settings-search.js";
 const available = {
   quietTasks: true,
   manager: true,
-  suggestions: true,
   privacy: true,
   point: true,
   export: true,
@@ -38,7 +37,6 @@ describe("Settings search", () => {
     const limited = {
       quietTasks: false,
       manager: false,
-      suggestions: false,
       privacy: false,
       point: false,
       export: false,
@@ -47,7 +45,6 @@ describe("Settings search", () => {
     for (const search of [
       "quiet tasks",
       "personal manager",
-      "Google",
       "telemetry",
       "screenshot",
       "export",

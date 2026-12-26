@@ -171,9 +171,8 @@ export function NotificationsRow() {
 }
 
 function SearchSuggestionsRow() {
-  const { hostClient, snapshot } = useShell();
+  const { hostClient } = useShell();
   const [enabled, setEnabled] = useState(hostClient.browserPreferences.showSearchSuggestions);
-  if (!snapshot.searchSuggestionsAvailable) return null;
   return (
     <SettingsRow
       id="settings-suggestions"

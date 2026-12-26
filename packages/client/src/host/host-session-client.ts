@@ -563,7 +563,7 @@ export class HttpHostClient {
       if (code === 4002 && this.#resourceBoundPages.get(surfaceId) === sessionId)
         this.invalidatePageBinding(surfaceId, sessionId);
     },
-    () => this.#capabilities?.includes("browser-control-retarget-v1") === true,
+    () => true,
   );
   readonly #targetedWatch = new BrowserWatchStore(
     (sessionId, surfaceId) => this.#targetedBrowserSocket(sessionId, surfaceId, "watch"),
@@ -1276,7 +1276,6 @@ export class HttpHostClient {
         this.#snapshot.machines
           .flatMap((machine) => machine.computerUse?.ownerViews ?? [])
           .find((view) => view.viewId === viewId),
-      () => this.#capabilities?.includes("ownerViewWindows") === true,
       (viewId, generation) =>
         sharedDisplayStreams(this).cancelAutoWake({ kind: "owner-view", viewId, generation }),
     );
@@ -3939,8 +3938,6 @@ export class HttpHostClient {
   #capabilitiesCurrent = false;
   readonly automaticModelsAvailable = () =>
     this.#capabilities?.includes("automatic-models-v1") === true;
-  readonly browserTargetControlAvailable = (): Promise<boolean | null> =>
-    Promise.resolve(this.#capabilities?.includes("browser-target-control-v1") ?? null);
 
   readonly retainBrowserViewer = (
     sessionId: string,
@@ -3963,17 +3960,6 @@ export class HttpHostClient {
         ?.navigationVersion !== 1
     )
       throw new Error("This browser does not support reloading without cache.");
-    if (
-      command.type === "stream.subscribe" &&
-      !this.#capabilities?.includes("browser-control-retarget-v1")
-    ) {
-      const {
-        subscriptionRevision: _subscriptionRevision,
-        selected: _selected,
-        ...legacy
-      } = command;
-      command = legacy;
-    }
     if (
       "surfaceId" in command &&
       command.surfaceId &&
@@ -5482,8 +5468,6 @@ export class HttpHostClient {
     if (changed || confirmed) this.#publishScreen(this.#call ? "call" : "window");
     if (!changed) return;
     this.#update(this.#snapshot);
-    this.#targetedControl.capabilitiesChanged();
-    this.#targetedWatch.capabilitiesChanged();
     this.#resendAiSetupFinished();
   }
 
@@ -6501,10 +6485,7 @@ function capabilityFlags(capabilities: readonly HostCapability[] | null) {
       harnessUpdateAvailable: available.has("harness-update-v1"),
       agentImagesAvailable: capabilities ? available.has("agent-images-v1") : undefined,
       transcriptMediaAvailable: available.has("transcript-media-v1"),
-      browserProfileManageAvailable: available.has("browser-profile-manage-v1"),
       browserSignInCopyAvailable: available.has("browser-sign-in-copy-v1"),
-      searchSuggestionsAvailable: available.has("browser-search-suggestions-v1"),
-      ownerViewWindowsAvailable: available.has("ownerViewWindows"),
     },
   };
 }

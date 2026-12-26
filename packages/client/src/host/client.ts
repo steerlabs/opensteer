@@ -1135,12 +1135,8 @@ export interface HostSnapshot {
   /** Undefined until the Host has said what it can do. */
   agentImagesAvailable?: boolean | undefined;
   transcriptMediaAvailable?: boolean;
-  /** The Host serves `browser-profile-manage-v1`: a person can rename and delete profiles. */
-  browserProfileManageAvailable?: boolean;
   /** The Host serves `browser-sign-in-copy-v1`: a person can copy sign-ins between browsers. */
   browserSignInCopyAvailable?: boolean;
-  searchSuggestionsAvailable?: boolean;
-  ownerViewWindowsAvailable?: boolean;
   threads: ThreadSummary[];
   user: AuthenticatedUser | null;
   /** The signed-in person's relation to this Home, as the Home says it. Absent from older Homes. */
@@ -1595,8 +1591,6 @@ export interface HostClient extends TabsClient {
     expectedRevision?: string,
   ): Promise<import("../access/client.js").AccessSaveResult>;
   readonly modelAccessAvailable?: () => boolean;
-  /** Reads the verified Host descriptor's optional target-control capability. */
-  readonly browserTargetControlAvailable?: () => Promise<boolean | null>;
   readonly retainBrowserWatch: (sessionId: string, surfaceId: string) => () => void;
   /** Authenticated WebSocket URL for the dedicated binary `/v1/media` plane. */
   readonly mediaWebSocketUrl?: () => string;

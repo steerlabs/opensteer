@@ -150,11 +150,6 @@ describe("Settings → Browser profiles", () => {
     );
   });
 
-  it("offers a Host without profile management nothing to manage", async () => {
-    const { page } = await mount({ manageable: false });
-    expect(page.querySelector('[aria-label="Manage Work"]')).toBeNull();
-  });
-
   it("opens the name field when sent here to add a profile", async () => {
     const { page } = await mount({ path: "/settings/browser-profiles?new" });
     expect(page.querySelector('input[aria-label="New profile name"]')).not.toBeNull();
@@ -849,7 +844,6 @@ it("distinguishes the next selection from the current route during hand-back", a
 async function mount(
   input: {
     readonly cloud?: boolean;
-    readonly manageable?: boolean;
     readonly canCopy?: boolean;
     readonly path?: string;
     readonly deletions?: HostSnapshot["browserProfileDeletions"];
@@ -914,8 +908,7 @@ async function mount(
     identityConfig: input.cloud
       ? { ...base.identityConfig!, homeKind: "cloud-computer" as const }
       : base.identityConfig,
-    browserProfileManageAvailable: input.manageable ?? true,
-    browserSignInCopyAvailable: input.canCopy ?? input.manageable ?? true,
+    browserSignInCopyAvailable: input.canCopy ?? true,
     browserProfileDeletions: input.deletions,
     engineSignInProfiles: input.engineSignIns,
     browserExit: input.browserExit,

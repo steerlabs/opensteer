@@ -221,14 +221,13 @@ function text(): string {
   return document.body.textContent ?? "";
 }
 
-function host(manage = true, empty = false) {
+function host(empty = false) {
   let snapshot = {
     connection: "connected",
     deploymentId: "deployment-a",
     network: "online",
     session: "authenticated",
     user: { id: "user-a" },
-    browserProfileManageAvailable: manage,
     browserProfiles: empty
       ? []
       : [
@@ -393,7 +392,7 @@ describe("mobile browser profiles", () => {
   });
 
   it("shows pending disk erasure after profiles leave the list", async () => {
-    const { snapshot } = host(true, true);
+    const { snapshot } = host(true);
     snapshot.browserProfileDeletions = [
       {
         profileId: "bpr_deleted_offline",
@@ -413,14 +412,6 @@ describe("mobile browser profiles", () => {
     snapshot.browserProfileDeletions = [];
     await repaint();
     expect(text()).not.toContain("Deleted profile");
-  });
-
-  it("hides Rename and Delete on older Hosts", async () => {
-    host(false);
-    await render();
-    await press("Work");
-    expect(text()).not.toContain("Rename");
-    expect(text()).not.toContain("Delete");
   });
 
   it("says that there is no room, and creates none", async () => {
@@ -510,7 +501,7 @@ describe("mobile browser profiles", () => {
   });
 
   it("creates from the empty state and shows mutation failures inline", async () => {
-    const { dispatch } = host(true, true);
+    const { dispatch } = host(true);
     await render();
     expect(text()).toContain("No profiles yet.");
     await press("New profile");

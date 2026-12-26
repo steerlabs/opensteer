@@ -4720,7 +4720,6 @@ export class MockHostClient implements HostClient {
           .getSnapshot()
           .machines.flatMap((machine) => machine.computerUse?.ownerViews ?? [])
           .find((view) => view.viewId === viewId),
-      undefined,
       (viewId, generation) =>
         sharedDisplayStreams(this).cancelAutoWake({ kind: "owner-view", viewId, generation }),
     );
@@ -4899,13 +4898,6 @@ export class MockHostClient implements HostClient {
   ): void {
     this.#state.problems = [...problems];
     this.#state.problemDestination = destination;
-  }
-
-  setSearchSuggestionsAvailable(available: boolean): void {
-    this.#state.updatePlaces({
-      ...this.#state.getSnapshot(),
-      searchSuggestionsAvailable: available,
-    });
   }
 
   /** A navigation can stay loading after the restored page has painted. */
@@ -16983,10 +16975,7 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
     taskIdAvailable: true,
     harnessUpdateAvailable: true,
 
-    browserProfileManageAvailable: true,
     browserSignInCopyAvailable: true,
-    searchSuggestionsAvailable: true,
-    ownerViewWindowsAvailable: true,
 
     threads: withMockThreadMarks([
       {

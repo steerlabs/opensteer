@@ -711,7 +711,7 @@ try {
       return { before, after, text, historyRows };
     },
   );
-  await check("setting off and old Host make no request", async () => {
+  await check("setting off makes no request", async () => {
     await page.goto(`${web.origin}/settings/general`);
     const setting = page.getByRole("switch", { name: "Show search suggestions" });
     await setting.waitFor();
@@ -730,19 +730,7 @@ try {
         (Reflect.get(window, "opensteerMock") as MockHostClient).searchSuggestionRequests.length,
     );
     expectThat({ before, after }, before === after, "setting off still requested");
-    await page.evaluate(() => {
-      const client = Reflect.get(window, "opensteerMock") as MockHostClient;
-      client.browserPreferences.showSearchSuggestions = true;
-      client.setSearchSuggestionsAvailable(false);
-    });
-    await field().fill("weath");
-    await page.waitForTimeout(400);
-    const oldHost = await page.evaluate(
-      () =>
-        (Reflect.get(window, "opensteerMock") as MockHostClient).searchSuggestionRequests.length,
-    );
-    expectThat({ oldHost, after }, oldHost === after, "old Host received request");
-    return { before, after, oldHost };
+    return { before, after };
   });
   trace.push(...checks.map((item) => ({ name: item.name, ...item.observed })));
 } catch (error) {

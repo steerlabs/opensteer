@@ -71,7 +71,6 @@ function SearchResults({ query }: { query: string }) {
     {
       quietTasks: snapshot.quietTaskDays !== null,
       manager: snapshot.chatTasksAvailable === true,
-      suggestions: snapshot.searchSuggestionsAvailable === true,
       privacy: telemetry?.available === true,
       point: pointSettings?.available === true,
       export: !!hostClient.exportEverything,

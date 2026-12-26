@@ -79,7 +79,7 @@ export function GeneralSettingsController(): ReactNode {
   const preferences = hostClient?.browserPreferences ?? null;
   const [suggesting, setSuggesting] = useState(preferences?.showSearchSuggestions ?? true);
   const searchSuggestions: SearchSuggestionsSetting | null =
-    preferences === null || snapshot?.searchSuggestionsAvailable !== true
+    preferences === null
       ? null
       : {
           enabled: suggesting,

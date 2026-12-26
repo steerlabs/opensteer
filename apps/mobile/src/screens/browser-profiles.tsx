@@ -452,7 +452,7 @@ function ProfileRow({
   const line = renaming.line ?? deleting.line;
   const rename = () => {
     const name = draft?.trim() ?? "";
-    if (!snapshot.browserProfileManageAvailable || name === "" || busy) return;
+    if (name === "" || busy) return;
     void renaming.run(name);
   };
   const remove = () =>
@@ -465,7 +465,7 @@ function ProfileRow({
           text: engineSignIn ? "Erase sign-in" : "Delete profile",
           style: "destructive",
           onPress: () => {
-            if (!snapshot.browserProfileManageAvailable || busy) return;
+            if (busy) return;
             void deleting.run();
           },
         },
@@ -540,32 +540,28 @@ function ProfileRow({
                 onPress={onHistory}
               />
             ) : null}
-            {snapshot.browserProfileManageAvailable ? (
-              <>
-                {engineSignIn ? null : (
-                  <SecondaryButton
-                    label="Rename"
-                    accessibilityLabel={`Rename ${name}`}
-                    compact
-                    disabled={busy}
-                    onPress={() => {
-                      setDraft(name);
-                      renaming.dismiss();
-                    }}
-                  />
-                )}
-                <SecondaryButton
-                  label={engineSignIn ? "Erase sign-in" : "Delete"}
-                  accessibilityLabel={engineSignIn ? `Erase ${subject}` : `Delete ${name}`}
-                  compact
-                  disabled={busy}
-                  tone="danger"
-                  onPress={remove}
-                />
-              </>
-            ) : null}
+            {engineSignIn ? null : (
+              <SecondaryButton
+                label="Rename"
+                accessibilityLabel={`Rename ${name}`}
+                compact
+                disabled={busy}
+                onPress={() => {
+                  setDraft(name);
+                  renaming.dismiss();
+                }}
+              />
+            )}
+            <SecondaryButton
+              label={engineSignIn ? "Erase sign-in" : "Delete"}
+              accessibilityLabel={engineSignIn ? `Erase ${subject}` : `Delete ${name}`}
+              compact
+              disabled={busy}
+              tone="danger"
+              onPress={remove}
+            />
           </View>
-          {draft === null || !snapshot.browserProfileManageAvailable ? null : (
+          {draft === null ? null : (
             <>
               <Field
                 label="Name"

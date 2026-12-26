@@ -211,7 +211,7 @@ test.each([false, true])(
     const uploads: Uint8Array[] = [];
     const client = new HttpHostClient({
       baseUrl: "http://composition.test",
-      capabilities: ["browser-target-control-v1"],
+      capabilities: [],
 
       webSocketFactory: (url) => {
         if (new URL(url).pathname === "/v1/realtime") {
@@ -328,6 +328,26 @@ test.each([false, true])(
             dialog: null,
             surfaces: [],
           });
+          const { surfaceId, subscriptionRevision } = JSON.parse(socket.sent.at(-1)!);
+          socket.receive({
+            type: "browser.surface",
+            surfaceId,
+            subscriptionRevision,
+            surface: {
+              id: surfaceId,
+              title: "Page",
+              url: "https://example.com/",
+              favicon: null,
+              state: "live",
+              documentId: "document",
+              geometryRevision: 1,
+              loading: false,
+              navigationFailed: false,
+              canGoBack: false,
+              canGoForward: false,
+              sizedByAgent: false,
+            },
+          });
         });
         expect(client.browserViewerState(sessionId, f.surfaceId)).toMatchObject({ admitted: true });
         await vi.waitFor(
@@ -338,10 +358,9 @@ test.each([false, true])(
           { timeout: 1_000 },
         );
         expect(container.textContent).toBe("Presented");
-        expect(socket.sent.map((raw) => JSON.parse(raw))).toContainEqual({
-          type: "stream.subscribe",
-          surfaceId: f.surfaceId,
-        });
+        expect(socket.sent.map((raw) => JSON.parse(raw))).toContainEqual(
+          expect.objectContaining({ type: "stream.subscribe", surfaceId: f.surfaceId }),
+        );
         act(publish);
       };
       await show(viewers()[0]!.socket);
