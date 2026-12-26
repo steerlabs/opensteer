@@ -697,7 +697,7 @@ async function queueReplacementCommand(
     actorPrincipalId: execute.actorPrincipalId,
     authoritySource: jsonValue(execute.authoritySource),
     dispatcherId: null,
-    environmentId: execute.environmentId,
+    environmentId: run.environmentId,
     id: createId("command"),
     idempotencyKey: `${kind}:${successorId}`,
     lastError: null,

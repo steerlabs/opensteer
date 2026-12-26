@@ -250,21 +250,24 @@ describeStore("work that follows the main computer", (test) => {
       .set({ capabilities: jsonValue(["earlier-boots-contained-v1"]) })
       .where("id", "=", there.runnerId)
       .execute();
-    const execute = (await f.store.listPendingCommands()).find(
-      ({ runId, type }) => runId === task.run.id && type === "run.execute",
-    )!;
-    expect(execute.environmentId).toBe(there.environmentId);
-    expect(await f.store.claimCommand(execute.id, "follow-dispatcher")).not.toBeNull();
-    const bound = await f.store.acquireExecutionBinding({
-      bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
-      continuationIdentity: testContinuationIdentity,
-      harnessInstanceId: accounts.get(task.harnessInstance.id)!.harnessInstanceId,
-      leaseTokenHash: "follow-cut-off-lease",
-      runnerBootId: "boot-there",
-      runnerId: there.runnerId,
-      runId: task.run.id,
-      threadId: task.threadId,
-    });
+    const start = async () => {
+      const execute = (await f.store.listPendingCommands()).find(
+        ({ runId, type }) => runId === task.run.id && type === "run.execute",
+      )!;
+      expect(execute.environmentId).toBe(there.environmentId);
+      expect(await f.store.claimCommand(execute.id, "follow-dispatcher")).not.toBeNull();
+      return f.store.acquireExecutionBinding({
+        bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+        continuationIdentity: testContinuationIdentity,
+        harnessInstanceId: accounts.get(task.harnessInstance.id)!.harnessInstanceId,
+        leaseTokenHash: `follow-cut-off-lease-${execute.id}`,
+        runnerBootId: "boot-there",
+        runnerId: there.runnerId,
+        runId: task.run.id,
+        threadId: task.threadId,
+      });
+    };
+    let bound = await start();
     expect(bound.bindingGeneration).toBeGreaterThan(task.bindingGeneration);
     const sessions = await f.database
       .selectFrom("providerSessions")
@@ -277,21 +280,35 @@ describeStore("work that follows the main computer", (test) => {
       { active: false, providerSessionReference: "native-there" },
       { active: true, providerSessionReference: null },
     ]);
-    // The stop for the switch was for the former computer: what ends here ends for good.
-    await f.store.commitRunnerEvent({
-      environmentId: there.environmentId,
-      runnerBootId: "boot-there",
-      runnerId: there.runnerId,
-      event: pendingEvent({
+    const interrupted = (ordinal: number) =>
+      f.store.commitRunnerEvent({
         environmentId: there.environmentId,
-        bindingGeneration: bound.bindingGeneration,
-        runId: task.run.id,
-        threadId: task.threadId,
-        ordinal: 2,
-        type: "run.interrupted",
-        data: { status: "interrupted" },
-      }),
+        runnerBootId: "boot-there",
+        runnerId: there.runnerId,
+        event: pendingEvent({
+          environmentId: there.environmentId,
+          bindingGeneration: bound.bindingGeneration,
+          runId: task.run.id,
+          threadId: task.threadId,
+          ordinal,
+          type: "run.interrupted",
+          data: { status: "interrupted" },
+        }),
+      });
+    // Cut off once more, for the next switch: it goes on from where it is now, not where it began.
+    await f.store.enqueueRunnerControl({
+      type: "run.interrupt",
+      idempotencyKey: "follow-cut-off-stop-again",
+      keepQueueRunning: true,
+      forMove: true,
+      requestedBy: task.userId,
+      runId: task.run.id,
+      threadId: task.threadId,
     });
+    await interrupted(2);
+    bound = await start();
+    // Those stops were for attempts before this one: what ends now ends for good.
+    await interrupted(3);
     expect(
       await f.database
         .selectFrom("runs")
