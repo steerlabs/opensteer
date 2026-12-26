@@ -467,9 +467,16 @@ it("uses the feed tag only on scheduled checks of the same installed release for
   const first = update(same);
   expect(first.status, first.stderr).toBe(0);
   expect(first.stdout).toContain("Already on this release");
+  // The outer command records an unsuccessful poll. Recovery should use the same tag
+  // and clear that failure even when the Account sends no body.
+  const outage = update(same, "scheduled-update", undefined, "ask_account() { return 1; }");
+  expect(outage.status).not.toBe(0);
+  writeFileSync(join(home, "last-update.json"), JSON.stringify({ result: "failed" }));
+  expect(readFileSync(join(home, "current", "feed.etag"), "utf8").trim()).toBe(tag);
   const unchanged = update(same);
   expect(unchanged.status, unchanged.stderr).toBe(0);
   expect(unchanged.stdout).not.toContain("Already on this release");
+  expect(lastUpdate()).toMatchObject({ result: "updated", toVersion: same.version });
   const old = new Date(Date.now() - 61 * 60_000);
   utimesSync(join(home, "current", "feed.etag"), old, old);
   expect(update(same).stdout).toContain("Already on this release");

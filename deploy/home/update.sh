@@ -71,6 +71,7 @@ update_home() (
   fi
   old_suffix=$(configured_app_host_suffix 2>/dev/null || :)
   from=$(current_release) || fail 'This Home has no current release.'
+  old_version=$(sed -n 's/^OPENSTEER_HOME_VERSION=//p' "$from/images.env")
   # One switch at a time: a switch the last start could not finish is finished first.
   [[ ! -e "$home_dir/update.pending" ]] ||
     fail 'The last switch of releases is not finished yet; the next start finishes it. Nothing was changed.'
@@ -87,10 +88,13 @@ update_home() (
     local tag='' feed_status=0
     if [[ $1 == scheduled-update ]]; then tag="$from/feed.etag"; fi
     managed_release "$manifest" "$manifest.recipe" "$tag" || feed_status=$?
-    if ((feed_status == 3)); then return 0; fi
-    rm -f -- "$from/feed.etag"
+    if ((feed_status == 3)); then
+      settled "$old_version"
+      return 0
+    fi
     ((feed_status == 0)) ||
       fail 'The Opensteer account named no release for this Home: not updating now; the next check tries again.'
+    rm -f -- "$from/feed.etag"
   else
     feed=$(configured_feed) || fail "This Home's update feed could not be read from config.env."
     if [[ -z $feed ]]; then
@@ -105,7 +109,6 @@ update_home() (
   fi
   if ! $pinned; then release_recipe "$manifest" "$manifest.recipe"; fi
   release_to_env "$manifest" "$manifest.env" "$pinned"
-  old_version=$(sed -n 's/^OPENSTEER_HOME_VERSION=//p' "$from/images.env")
   new_version=$(sed -n 's/^OPENSTEER_HOME_VERSION=//p' "$manifest.env")
   # A release is its version, its image digests and its recipe together.
   change=$(release_change "$(release_named "$from")" "$manifest.env")

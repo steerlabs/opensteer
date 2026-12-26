@@ -275,17 +275,29 @@ export function registerCloudComputerRoutes(
         .send({
           error: { code: "rate_limited", message: "Too many Cloud Computer release feed requests" },
         });
-    // Reserve a place until the Home proves its credentials. Only failed attempts share a
-    // minute's quota behind the same NAT. A valid Home spends its own, even if it changes IP.
-    const verified = feedSources.reserve(source);
-    if (!verified) return limited();
-    const unchanged = await store.releaseFeedUnchanged(id, authorization, tag);
-    verified();
+    // Refuse an exhausted Home before any database work. Only a verified request can
+    // spend its quota, so a stranger cannot silence it. Recheck after concurrent requests.
+    if (feedHomes.exhausted(id)) return limited();
+    const refund = feedSources.reserve(source);
+    if (!refund) return limited();
+    let answer;
+    try {
+      answer =
+        tag && (await store.releaseFeedUnchanged(id, authorization, tag))
+          ? undefined
+          : await store.releaseFeedForHome(id, authorization);
+    } catch (error) {
+      // A database outage must not lock out every Home sharing this address.
+      if (error instanceof ControlPlaneError && error.code === "unauthorized") throw error;
+      refund();
+      // A valid Home can also get "unavailable" when every release is held.
+      if (error instanceof ControlPlaneError && error.code === "unavailable") feedHomes.allow(id);
+      throw error;
+    }
+    refund();
     if (!feedHomes.allow(id)) return limited();
-    if (unchanged && tag) return reply.header("etag", tag).code(304).send();
-    const feed = CloudComputerReleaseFeedResponseSchema.parse(
-      await store.releaseFeedForHome(id, authorization),
-    );
+    if (!answer && tag) return reply.header("etag", tag).code(304).send();
+    const feed = CloudComputerReleaseFeedResponseSchema.parse(answer);
     return reply.header("etag", releaseFeedTag(feed)).send(feed);
   });
 
@@ -702,14 +714,18 @@ class MinuteCounters {
     };
   }
 
-  allow(key: string): boolean {
+  exhausted(key: string): boolean {
     const now = Date.now();
     if (now >= this.#resetAt) {
       this.#counts.clear();
       this.#resetAt = now + 60_000;
     }
+    return (this.#counts.get(key) ?? 0) >= this.#maxPerMinute;
+  }
+
+  allow(key: string): boolean {
+    if (this.exhausted(key)) return false;
     const count = this.#counts.get(key) ?? 0;
-    if (count >= this.#maxPerMinute) return false;
     if (!count && this.#counts.size >= 20_000)
       this.#counts.delete(this.#counts.keys().next().value!);
     this.#counts.set(key, count + 1);

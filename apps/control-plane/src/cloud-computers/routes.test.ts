@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { BootRateLimit } from "./routes.js";
+import Fastify from "fastify";
+import type { CloudComputerStore } from "./store.js";
+import { BootRateLimit, registerCloudComputerRoutes } from "./routes.js";
 
 function request(source: string, ip = "10.20.0.1") {
   return { ip, headers: { "x-forwarded-for": source } };
@@ -30,4 +32,37 @@ describe("computer callback limits", () => {
     expect(allow(2)).toBe(false);
     expect(allow(1)).toBe(true);
   });
+});
+
+it("does not spend a shared address's quota on a database outage", async () => {
+  const app = Fastify();
+  let offline = true;
+  registerCloudComputerRoutes(app, {
+    store: {
+      releaseFeedUnchanged: async () => {
+        if (offline) throw new Error("database offline");
+        return true;
+      },
+    } as unknown as CloudComputerStore,
+    authenticator: {
+      authenticate: async () => {
+        throw new Error("not used");
+      },
+    },
+    verifyProvisioner: async () => undefined,
+    stripeWebhookSecret: "whsec_test",
+  });
+  const read = () =>
+    app.inject({
+      method: "GET",
+      url: "/v1/cloud-computers/cc_00000000-0000-4000-8000-000000000001/release-feed",
+      headers: { "if-none-match": '"same"' },
+    });
+  try {
+    for (let i = 0; i < 1200; i++) expect((await read()).statusCode).toBe(500);
+    offline = false;
+    expect((await read()).statusCode).toBe(304);
+  } finally {
+    await app.close();
+  }
 });

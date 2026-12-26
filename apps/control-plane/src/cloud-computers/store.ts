@@ -2771,20 +2771,16 @@ export class CloudComputerStore {
 
   // A cached decision may save a check, never authorize an update. Share that one read across
   // Homes for a second. Each still proves its own credentials, without a transaction or row lock.
-  #feedCheck?: { until: number; release: Promise<HomeRelease | undefined> };
-  async releaseFeedUnchanged(
-    id: CloudComputerId,
-    authorization: string | undefined,
-    tag: string | undefined,
-  ) {
+  #feedCheck: { until: number; release: Promise<HomeRelease | undefined> } | undefined;
+  async releaseFeedUnchanged(id: CloudComputerId, authorization: string | undefined, tag: string) {
     const row = await this.#requireBootedHome(this.#db, id, authorization, "read");
-    if (!tag) return false;
     const now = this.#now().getTime();
     if (!this.#feedCheck || this.#feedCheck.until <= now) {
-      this.#feedCheck = {
-        until: now + 1_000,
-        release: findHomeRelease(this.#db, this.#options.config),
-      };
+      const release = findHomeRelease(this.#db, this.#options.config).catch((error: unknown) => {
+        if (this.#feedCheck?.release === release) this.#feedCheck = undefined;
+        throw error;
+      });
+      this.#feedCheck = { until: now + 1_000, release };
     }
     const release = await this.#feedCheck.release;
     return !!release && releaseFeedTag(this.#homeFeed(row, release)) === tag;

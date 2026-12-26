@@ -72,6 +72,7 @@ import {
   sourceArchive,
   testHost,
 } from "../main-computer/main-computer.test-support.js";
+import * as homeReleases from "./home-releases.js";
 import { billingErrorDetails } from "./billing-error.js";
 import { cloudComputerBillingSettledMigration } from "./migration.js";
 import { cloudComputerOperatorUsage, runCloudComputerOperator } from "./operator.js";
@@ -711,7 +712,9 @@ integration("Cloud Computer Account service", () => {
         url: cloudComputerReleaseFeedPath(id),
         headers: { authorization: credential, ...(tag && { "if-none-match": tag }) },
       });
+    const opens = vi.spyOn(cipher, "open");
     const first = await read();
+    expect(opens).toHaveBeenCalledOnce();
     const tag = first.headers.etag!;
     expect(tag).toMatch(/^"[a-f0-9]{64}"$/u);
     expect(await read(tag, "Basic invalid")).toMatchObject({ statusCode: 401 });
@@ -721,6 +724,22 @@ integration("Cloud Computer Account service", () => {
     expect((await read()).statusCode).toBe(503);
     fixture.now = new Date(fixture.now.getTime() + 1_001);
     expect((await read(tag)).statusCode).toBe(503);
+  });
+
+  it("immediately retries a failed shared decision on the next conditional check", async () => {
+    const { id } = await buy();
+    const computer = (await getDesired(id))!;
+    const { clientId, clientSecret } = (await bootable(computer)).managedHome!.oidc;
+    const authorization = `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString("base64")}`;
+    expect((await complete(computer)).statusCode).toBe(200);
+    const store = new CloudComputerStore(database, fixture.cloudOptions);
+    const look = vi
+      .spyOn(homeReleases, "findHomeRelease")
+      .mockRejectedValueOnce(new Error("offline"));
+    await expect(store.releaseFeedUnchanged(id, authorization, '"old"')).rejects.toThrow("offline");
+    expect(await store.releaseFeedUnchanged(id, authorization, '"old"')).toBe(false);
+    expect(await store.releaseFeedUnchanged(id, authorization, '"old"')).toBe(false);
+    expect(look).toHaveBeenCalledTimes(2);
   });
 
   it("counts authenticated feed checks separately from failed attempts at the same address", async () => {
@@ -741,6 +760,14 @@ integration("Cloud Computer Account service", () => {
         expect((await read("Basic invalid")).statusCode).toBe(401);
       for (let attempt = 0; attempt < 20; attempt++)
         expect((await read(authorization)).statusCode).toBe(200);
+      const opens = vi.spyOn(cipher, "open");
+      expect((await read(authorization)).statusCode).toBe(429);
+      expect(opens).not.toHaveBeenCalled();
+      vi.setSystemTime(Date.now() + 60_000);
+      // A Home still spends its own quota when all releases are held.
+      await cloud.holdHomeRelease(config.release.version, "stop");
+      for (let attempt = 0; attempt < 20; attempt++)
+        expect((await read(authorization)).statusCode).toBe(503);
       expect((await read(authorization)).statusCode).toBe(429);
     } finally {
       vi.useRealTimers();
