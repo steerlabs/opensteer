@@ -251,6 +251,42 @@ export async function rebindPersonalAgentHome(
     .forNoKeyUpdate()
     .executeTakeFirst();
   if (!settings) return false;
+  await transaction
+    .updateTable("personalSettings")
+    .set({
+      agentHomeComputerId: agentHome.computerId,
+      agentHomePath: agentHome.path,
+      agentHomeRebind: false,
+    })
+    .where("singletonKey", "=", "personal")
+    .execute();
+  // Its files are open as they were on the computer Opensteer came from, no less and no more. Only
+  // a computer nobody decided about yet: one the owner already had keeps its own rule, which its
+  // promotion wrote out (`completeDeploymentAdoption`).
+  const home = await mainComputerDevice(transaction, agentHome.computerId);
+  if (
+    home &&
+    home.accessPolicyRevision === 1 &&
+    deviceRules(home.accessPolicy).files === undefined
+  ) {
+    const former = await transaction
+      .selectFrom("devices")
+      .innerJoin("deviceDrivers", "deviceDrivers.deviceId", "devices.id")
+      .select("devices.accessPolicy")
+      .where("deviceDrivers.runnerId", "=", settings.agentHomeComputerId)
+      .where("deviceDrivers.role", "=", "self")
+      .executeTakeFirst();
+    if (former) {
+      const was = ruledDevice(former.accessPolicy);
+      const share = former.accessPolicy.shares.find(({ path }) => path === settings.agentHomePath);
+      await openMainComputerFiles(transaction, home, {
+        share: share && { mode: share.mode, path: agentHome.path },
+        files: deviceReachRule(was, "files"),
+        forwarding: was.rules.kept.forwarding,
+      });
+    }
+  }
+  // Lock plugin versions after the device, even when its file rule was already set.
   // This is the last reliable pairing of the former computer and its Agent home. Older live
   // server versions named both in their source. Leave snapshots and programs on a device alone.
   const versions = await transaction
@@ -277,39 +313,5 @@ export async function rebindPersonalAgentHome(
       .where("version", "=", version)
       .execute();
   }
-  await transaction
-    .updateTable("personalSettings")
-    .set({
-      agentHomeComputerId: agentHome.computerId,
-      agentHomePath: agentHome.path,
-      agentHomeRebind: false,
-    })
-    .where("singletonKey", "=", "personal")
-    .execute();
-  // Its files are open as they were on the computer Opensteer came from, no less and no more. Only
-  // a computer nobody decided about yet: one the owner already had keeps its own rule, which its
-  // promotion wrote out (`completeDeploymentAdoption`).
-  const home = await mainComputerDevice(transaction, agentHome.computerId);
-  if (
-    !home ||
-    home.accessPolicyRevision !== 1 ||
-    deviceRules(home.accessPolicy).files !== undefined
-  )
-    return true;
-  const former = await transaction
-    .selectFrom("devices")
-    .innerJoin("deviceDrivers", "deviceDrivers.deviceId", "devices.id")
-    .select("devices.accessPolicy")
-    .where("deviceDrivers.runnerId", "=", settings.agentHomeComputerId)
-    .where("deviceDrivers.role", "=", "self")
-    .executeTakeFirst();
-  if (!former) return true;
-  const was = ruledDevice(former.accessPolicy);
-  const share = former.accessPolicy.shares.find(({ path }) => path === settings.agentHomePath);
-  await openMainComputerFiles(transaction, home, {
-    share: share && { mode: share.mode, path: agentHome.path },
-    files: deviceReachRule(was, "files"),
-    forwarding: was.rules.kept.forwarding,
-  });
   return true;
 }
