@@ -37,6 +37,8 @@ interface FollowingWorkOptions {
   readonly accountsKnown: (environmentId: EnvironmentId) => boolean;
   /** The computer has an account its Runner doesn't know yet. */
   readonly onAccountAdded: (environmentId: EnvironmentId) => void;
+  /** `takingOver` ended. */
+  readonly onTakenOver: () => void;
   readonly onError: (error: unknown) => void;
 }
 
@@ -52,6 +54,8 @@ export class FollowingWork {
   readonly #matching = new MutationQueue();
   /** Nothing waits any more; only a Host's start finds more. */
   #settled = false;
+  /** Tasks may wait that had no chance yet to be placed: they go on here without anybody's word. */
+  #takingOver = true;
 
   constructor(options: FollowingWorkOptions) {
     this.#options = options;
@@ -68,6 +72,10 @@ export class FollowingWork {
       },
       onError: options.onError,
     });
+  }
+
+  get takingOver(): boolean {
+    return this.#takingOver;
   }
 
   /** The main computer connected, or its accounts are known now. */
@@ -128,6 +136,7 @@ export class FollowingWork {
     const followed = await followedAccounts(store.database);
     if (followed.length === 0) {
       this.#settled = true;
+      this.#tookOver();
       return;
     }
     const environmentId = await this.#mainEnvironment();
@@ -144,6 +153,13 @@ export class FollowingWork {
       after = page.last;
     } while (after !== null);
     await store.requests.withdrawEndedWaits();
+    this.#tookOver();
+  }
+
+  #tookOver(): void {
+    if (!this.#takingOver) return;
+    this.#takingOver = false;
+    this.#options.onTakenOver();
   }
 
   /** The main computer's place for tasks, once it holds Agent home and has connected. */

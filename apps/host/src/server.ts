@@ -514,6 +514,8 @@ export interface HostServerDependencies {
     ownerId: UserId,
     threadId: import("@opensteer/core").ThreadId,
   ) => Promise<void>;
+  /** The main computer is about to take over what followed it (`FollowingWork.takingOver`). */
+  readonly takingOver?: () => boolean;
   /**
    * Moving Opensteer to another computer: the person's alone. Absent on a Home without an
    * Opensteer account's main computer (development, `deploy/home`).

@@ -17,7 +17,7 @@ export interface ContinueOnMainOffer {
 /**
  * A task that can't start on its computer now, because that is offline, has tasks turned off or
  * never confirmed that the last Run stopped, can go on at the main computer. Null while it can
- * start, and on the main computer itself.
+ * start, on the main computer itself, and while that one takes over.
  */
 export function continueOnMainOffer(input: {
   readonly environments: readonly EnvironmentSummary[];
@@ -34,6 +34,8 @@ export function continueOnMainOffer(input: {
   const main = environments.find(({ kind }) => kind === "main");
   // One that wakes for its work needs no other computer.
   if (!here || !main || here.id === main.id || environmentWakesForTask(here)) return null;
+  // Right after a switch the task goes on there by itself.
+  if (main.takingOver) return null;
   const wait = threadStartWait(input);
   const waiting =
     wait && wait.kind !== "account-preparing" && wait.kind !== "account-signed-out"
