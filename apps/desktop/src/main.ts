@@ -2116,14 +2116,18 @@ async function runDesktop(
    * carries on as that device, never added again. The shelf wrote the handoff down before the
    * Home's record went, so a quit anywhere in it is finished at the next launch.
    */
-  const finishHandoff = async () => {
+  const finishHandoff = async (onSessionCleared?: () => void) => {
     // Preserve this device's enrollment even while its Runner must wait for a restart.
     if (!personalShelf) return;
     await finishFormerMainHandoff({
       shelf: personalShelf,
       retire: (home) => personal.retireMoved(home),
       continueAsDevice: async (input) =>
-        localRunner.continueAsDevice({ ...input, runnerName: await computerName() }),
+        localRunner.continueAsDevice({
+          ...input,
+          runnerName: await computerName(),
+          ...(onSessionCleared ? { onSessionCleared } : {}),
+        }),
     });
   };
   /** Opensteer moved to another computer: this Mac's own copy stops and is set aside. */
@@ -2362,6 +2366,18 @@ async function runDesktop(
         },
     signOutIntent,
   });
+  const handoffFailed = (error: unknown) =>
+    reportNonFatal("desktop.main-computer.handoff-failed", error);
+  const pending = await personalShelf?.pendingHandoff().catch(handoffFailed);
+  if (pending) {
+    // Every client of the Home can open a session at startup. Wait for the stale
+    // one to be cleared, leaving the copy itself to run while the window opens.
+    const cleared = Promise.withResolvers<void>();
+    const done = access
+      .handoff(pending.deploymentId, () => finishHandoff(cleared.resolve))
+      .catch(handoffFailed);
+    await Promise.race([cleared.promise, done]);
+  }
   await access.initialize({ awaitStartupRefresh: false });
   shutdown.signal.throwIfAborted();
   // Kick off Personal stack boot immediately after local catalog initialization
@@ -2384,10 +2400,6 @@ async function runDesktop(
     if (state.account.status !== "signed-in") return;
     mainComputerMove.signedIn();
   });
-  const handoffFailed = (error: unknown) =>
-    reportNonFatal("desktop.main-computer.handoff-failed", error);
-  const pending = await personalShelf?.pendingHandoff().catch(handoffFailed);
-  if (pending) void access.handoff(pending.deploymentId, finishHandoff).catch(handoffFailed);
   void mainComputerMove
     .resume()
     .catch((error: unknown) => reportNonFatal("desktop.main-computer-move.resume-failed", error))
