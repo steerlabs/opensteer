@@ -3064,6 +3064,11 @@ export class HttpHostClient {
             engineProfiles,
             (row) => row.id,
           ),
+          browserSignInCopies: mergeResourceRows(
+            append ? (snapshot.browserSignInCopies ?? []) : [],
+            data.signInCopies ?? [],
+            (copy) => copy.to,
+          ),
           browserProfileDeletions: mergeResourceRows(
             append ? (snapshot.browserProfileDeletions ?? []) : [],
             data.deletions ?? [],
