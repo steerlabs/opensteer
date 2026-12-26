@@ -2502,11 +2502,12 @@ async function runDesktop(
             },
             computerName: () => computerName(),
             isSignedIn: async () => (await nativeAuth.state()).account.status === "signed-in",
-            pair: async ({ deploymentId, idempotencyKey }) => {
+            pair: async ({ deploymentId, idempotencyKey, replaceSourceId }) => {
               const output = hostApiData(
                 await ownerHost(deploymentId)["commands.dispatch"]({
                   idempotencyKey,
                   type: "browser.source.pair",
+                  ...(replaceSourceId ? { replaceSourceId } : {}),
                 }),
               );
               if (output.type !== "browser.source.pair") {
