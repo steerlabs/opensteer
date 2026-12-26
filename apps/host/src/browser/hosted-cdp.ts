@@ -7,6 +7,10 @@ import {
 } from "@opensteer/browser-runtime-core";
 import { browserCookiesFromCdp, type BrowserCookie } from "@opensteer/browser-profile/cookies";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
+import {
+  connectionBrokeDuringCommand,
+  tabClosedDuringCommand,
+} from "../../../runner/browser-harness/browser-command.mjs";
 import { readsBrowserCommand } from "../browser-use/reads-browser-command.js";
 import { pinnedTabRefusal } from "../tabs/pinned-tabs.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -141,8 +145,10 @@ const siteCookieTimeout = () =>
   });
 type Budget = { maxBytes: number; maxDepth: number; maxEntries: number };
 type Pending = PromiseWithResolvers<unknown> & {
+  sessionId: string | undefined;
+  target: string | undefined;
   mayHaveEffect: boolean;
-  inputTarget?: string;
+  input: boolean;
   departure?: NodeJS.Timeout;
 };
 type Listener = (method: string, params: CdpParameters) => void;
@@ -185,6 +191,25 @@ export class HostedCdp {
     this.#options = options;
     this.#abandoned = options.abandonedContexts ?? new Set();
   }
+  #endPending(matches: (call: Pending) => boolean, cause: "tab" | "connection" | "detach") {
+    for (const [id, call] of this.#pending) {
+      if (!matches(call)) continue;
+      this.#pending.delete(id);
+      if (cause === "tab") {
+        call.reject(
+          call.mayHaveEffect
+            ? new OperationOutcomeUnknown(tabClosedDuringCommand)
+            : new OpensteerError({ code: "conflict", message: tabClosedDuringCommand }),
+        );
+      } else if (!call.mayHaveEffect) call.reject(lost());
+      else
+        call.reject(
+          cause === "connection"
+            ? new OperationOutcomeUnknown(connectionBrokeDuringCommand)
+            : unconfirmed(),
+        );
+    }
+  }
   #disconnect(socket: WebSocket) {
     if (socket !== this.#socket) return;
     this.#socket = undefined;
@@ -193,10 +218,7 @@ export class HostedCdp {
     if (this.#context) this.#abandoned.add(this.#context);
     this.#context = undefined;
     this.#opening = undefined;
-    for (const pending of this.#pending.values()) {
-      pending.reject(pending.mayHaveEffect ? unconfirmed() : lost());
-    }
-    this.#pending.clear();
+    this.#endPending(() => true, this.#closed ? "detach" : "connection");
     this.#staged.clear();
     this.#events.clear();
     this.#inventory = [];
@@ -248,12 +270,13 @@ export class HostedCdp {
     const frame = JSON.stringify({ id, method, params, sessionId });
     if (Buffer.byteLength(frame) + socket.bufferedAmount > standardCdpBufferedMaxBytes)
       throw lost();
-    const pending: Pending = { ...Promise.withResolvers<unknown>(), mayHaveEffect };
-    if (
-      attachedTarget &&
-      (method === "Input.dispatchKeyEvent" || method === "Input.dispatchMouseEvent")
-    )
-      pending.inputTarget = attachedTarget;
+    const pending: Pending = {
+      ...Promise.withResolvers<unknown>(),
+      mayHaveEffect,
+      sessionId,
+      target: attachedTarget,
+      input: method === "Input.dispatchKeyEvent" || method === "Input.dispatchMouseEvent",
+    };
     // Only a submitted command can be uncertain. Setup and inventory requests stay ordinary failures.
     this.#pending.set(id, pending);
     try {
@@ -270,7 +293,7 @@ export class HostedCdp {
   // the frame event, so give only the input already on its way a second to answer.
   #frameLeft(target: string) {
     for (const pending of this.#pending.values()) {
-      if (pending.inputTarget !== target || pending.departure) continue;
+      if (!pending.input || pending.target !== target || pending.departure) continue;
       pending.departure = setTimeout(() => pending.reject(unconfirmed()), 1000);
       pending.departure.unref();
     }
@@ -364,6 +387,7 @@ export class HostedCdp {
     }
     await this.#options.authorize();
     if (this.#closed || this.#socket !== socket) throw lost();
+    if (sessionId && !this.#events.has(sessionId)) throw lost();
     const command = this.#command.getStore();
     command?.signal?.throwIfAborted();
     if (method === "Target.getBrowserContexts") return { browserContextIds: [] };
@@ -484,6 +508,7 @@ export class HostedCdp {
         const msg = JSON.parse(data.toString());
         if (msg.id !== undefined) {
           const pending = this.#pending.get(msg.id);
+          this.#pending.delete(msg.id);
           if (msg.error) pending?.reject(cdpError(msg.error.code, msg.error.message));
           else pending?.resolve(msg.result);
           return;
@@ -504,6 +529,8 @@ export class HostedCdp {
           const created = msg.method === "Target.targetCreated";
           const changed = msg.method === "Target.targetInfoChanged";
           const destroyed = msg.method === "Target.targetDestroyed";
+          if (destroyed && typeof id === "string")
+            this.#endPending((call) => call.target === id, "tab");
           if ((created || changed) && info?.type === "iframe") {
             const parent = info.parentId ?? info.parentFrameId;
             if (parent) parents.set(id, parent);
@@ -594,6 +621,10 @@ export class HostedCdp {
           );
           return {
             send: (method, params) => this.#send(method, params, sessionId, targetId),
+            endPending: () => {
+              if (this.#socket === socket)
+                this.#endPending((call) => call.sessionId === sessionId, "detach");
+            },
             onEvent: (listener) =>
               listen(sessionId, (method, params) => {
                 // When the client enabled Page, the channel identifies the page directly.

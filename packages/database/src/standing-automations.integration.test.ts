@@ -1,4 +1,8 @@
-import { harnessUsageLimitFailureCode, threadReportBatchMaxEntries } from "@opensteer/core";
+import {
+  createId,
+  harnessUsageLimitFailureCode,
+  threadReportBatchMaxEntries,
+} from "@opensteer/core";
 import { createDatabase } from "./connection.js";
 import { settleRestoredWork } from "./deployment-adoption.js";
 import { expect } from "vitest";
@@ -28,39 +32,59 @@ async function standingTask({ store, database, createRunFixture }: StoreFixture)
   });
   const threadId = trigger.anchorThreadId;
   const runner = { runnerBootId: "fixture-boot", runnerId: parent.runnerId };
-  const wake = async () => {
+  const firing = async () => {
     const next = await triggers.nextScheduleAt();
     const [occurrence] = (await triggers.claimDueSchedules(next!)).occurrences;
     const { id, commandId } = occurrence!;
     await store.claimCommand(commandId, id);
     const { executionGeneration } = await triggers.startExecution({ commandId, ...runner });
-    const input = await store.enqueueThreadInput({
-      threadId,
-      requestedBy: parent.userId,
-      content: [{ type: "text", text: "Prepare the brief" }],
-      idempotencyKey: id,
-      policy: "queue",
-      source: { kind: "trigger", occurrenceId: id },
-    });
-    await triggers.completeExecution({
-      executionGeneration,
-      ...runner,
-      output: {
-        occurrenceId: id,
-        completedAt: new Date().toISOString(),
-        error: null,
-        exitCode: 0,
-        result: null,
-        status: "succeeded",
-        stderr: "",
-        stdout: "",
-      },
-    });
+    const send = (text = "Prepare the brief") =>
+      store.enqueueThreadInput({
+        threadId,
+        requestedBy: parent.userId,
+        content: [{ type: "text", text }],
+        idempotencyKey: id,
+        policy: "queue",
+        source: { kind: "trigger", occurrenceId: id },
+      });
+    const complete = () =>
+      triggers.completeExecution({
+        executionGeneration,
+        ...runner,
+        output: {
+          occurrenceId: id,
+          completedAt: new Date().toISOString(),
+          error: null,
+          exitCode: 0,
+          result: null,
+          status: "succeeded",
+          stderr: "",
+          stdout: "",
+        },
+      });
+    return { send, complete };
+  };
+  const wake = async () => {
+    const check = await firing();
+    const input = await check.send();
+    await check.complete();
     return input;
   };
+  const followUp = () =>
+    store.enqueueThreadInput({
+      threadId,
+      requestedBy: parent.userId,
+      source: { kind: "human" },
+      policy: "queue",
+      content: [{ type: "text", text: "A follow-up" }],
+      idempotencyKey: "follow-up",
+    });
   const first = await wake();
-  const { runId, bindingGeneration } = await startPersonalQueuedRunFixture(store, first.run!.id);
-  const finish = (event: Pick<Parameters<typeof pendingEvent>[0], "type" | "data">) =>
+  const started = await startPersonalQueuedRunFixture(store, first.run!.id);
+  const finish = (
+    event: Pick<Parameters<typeof pendingEvent>[0], "type" | "data">,
+    { runId, bindingGeneration } = started,
+  ) =>
     store.commitRunnerEvent({
       ...runner,
       environmentId: parent.environmentId,
@@ -80,7 +104,7 @@ async function standingTask({ store, database, createRunFixture }: StoreFixture)
       .where("threadId", "=", threadId)
       .orderBy("runOrdinal")
       .execute();
-  return { first, finish, runs, wake, threadId, owner: parent.userId };
+  return { first, finish, firing, followUp, runs, wake, threadId, owner: parent.userId };
 }
 
 describeStore("an automation's own task", (it) => {
@@ -112,12 +136,60 @@ describeStore("an automation's own task", (it) => {
     },
   );
 
-  it.for(["retired engine", "limit", "limit with a full report batch"] as const)(
+  it("replays a lost receipt for a merged wake after the next Run hits the limit again", async ({
+    storeFixture: f,
+  }) => {
+    const task = await standingTask(f);
+    const limit = {
+      type: "run.failed",
+      data: {
+        status: "failed",
+        code: harnessUsageLimitFailureCode,
+        message: "Usage limit reached",
+        retryable: false,
+      },
+    } as const;
+    const waiting = await task.wake();
+    await task.finish(limit);
+    const check = await task.firing();
+    const merged = await check.send();
+    expect(merged.message.id).toBe(waiting.message.id);
+    const second = await startPersonalQueuedRunFixture(f.store, merged.run!.id);
+    await task.followUp();
+    await task.finish(limit, second);
+    expect(await task.runs()).toHaveLength(2);
+    const replay = await check.send();
+    expect(replay.message.id).toBe(waiting.message.id);
+    expect(await task.runs()).toHaveLength(2);
+    await expect(check.send("Different work")).rejects.toMatchObject({ code: "conflict" });
+    await check.complete();
+    await task.wake();
+    expect(await task.runs()).toHaveLength(3);
+  });
+
+  it.for([
+    "retired engine",
+    "limit",
+    "limit with a full report batch",
+    "limit, full batch and live edit lease",
+  ] as const)(
     "warns the next Run or keeps its hold after restoring from a backup (%s)",
     async (cause, { storeFixture: f }) => {
       const task = await standingTask(f);
+      const leased = cause === "limit, full batch and live edit lease";
       if (cause !== "retired engine") {
-        await task.wake();
+        if (leased) {
+          const { message } = await task.followUp();
+          await f.store.takeThreadInputLease({
+            threadId: task.threadId,
+            requestedBy: task.owner,
+            messageId: message.id,
+            deviceLabel: "Phone",
+            sessionId: createId("authSession"),
+            leaseId: "before-backup",
+            takeOver: false,
+          });
+        } else await task.wake();
         await task.finish({
           type: "run.failed",
           data: {
@@ -139,7 +211,7 @@ describeStore("an automation's own task", (it) => {
           .execute();
         await task.wake();
       }
-      const crowded = cause === "limit with a full report batch";
+      const crowded = leased || cause === "limit with a full report batch";
       if (crowded) {
         for (let i = 0; i < threadReportBatchMaxEntries; i++) {
           await f.store.enqueueThreadInput({
@@ -157,6 +229,16 @@ describeStore("an automation's own task", (it) => {
         await settleRestoredWork(db, new Date());
       } finally {
         await db.destroy();
+      }
+      if (leased) {
+        expect(
+          await f.database
+            .selectFrom("threadInputs")
+            .select("messageId")
+            .where("threadId", "=", task.threadId)
+            .where("editLeaseId", "is not", null)
+            .execute(),
+        ).toEqual([]);
       }
       await f.store.recoverThreadWorkQueues();
       if (cause !== "retired engine") {
