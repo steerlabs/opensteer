@@ -217,6 +217,28 @@ export class FleetEgress {
     return new Set(rows.map((row) => row.computerId));
   }
 
+  /** Whether a browser of the computer could get out: by its exit, or by a free one that its first
+   * opening would take. */
+  async hasWayOut(tx: Tx, computerId: CloudComputerId) {
+    const way = await tx
+      .selectFrom(table)
+      .select("id")
+      .where("sealedUsername", "is not", null)
+      .where((eb) =>
+        eb.or([
+          eb("computerId", "=", computerId),
+          eb.and([
+            eb("computerId", "is", null),
+            eb("needsRotation", "=", false),
+            eb("retired", "=", false),
+          ]),
+        ]),
+      )
+      .limit(1)
+      .executeTakeFirst();
+    return way !== undefined;
+  }
+
   #assigned(tx: Tx, computerId: CloudComputerId) {
     return tx
       .selectFrom(table)
