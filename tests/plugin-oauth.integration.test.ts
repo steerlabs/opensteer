@@ -1232,18 +1232,38 @@ test.each(["activating", "relinked", "starting", "early"] as const)(
           demand.mockRestore();
         }
         await service.health({}, ownerContext);
-      } else {
-        expect(await use()).toMatchObject({ ok: false });
-        expect(providerRefreshes).toBe(asked);
-        const after = await saved();
-        expect(after.ready).toBe(true);
-        expect(after.encrypted.equals(before.encrypted)).toBe(true);
-        expect(after.credentials.equals(before.credentials)).toBe(true);
       }
+      expect(await use()).toMatchObject({
+        ok: false,
+        error: { response: { code: "OAuthRenewalFailed" } },
+      });
+      expect(providerRefreshes).toBe(asked);
+      const after = await saved();
+      expect(after.ready).toBe(true);
+      expect(after.encrypted.equals(before.encrypted)).toBe(true);
+      expect(after.credentials.equals(before.credentials)).toBe(true);
     } finally {
       renewedFor = 3600;
       if (during === "relinked") await link();
       else await setState("active");
+    }
+    if (during === "starting") {
+      const configuration = vi.spyOn(oauth, "configuration");
+      try {
+        configuration.mockRejectedValue(new Error("metadata unavailable"));
+        expect(await use()).toMatchObject({
+          ok: false,
+          error: { response: { code: "OAuthRenewalFailed" } },
+        });
+        configuration.mockResolvedValue({ clients: [] });
+        expect(await use()).toMatchObject({
+          ok: false,
+          error: { response: { code: "OAuthReconnectRequired" } },
+        });
+        expect(providerRefreshes).toBe(asked);
+      } finally {
+        configuration.mockRestore();
+      }
     }
     expect(await use()).toMatchObject({ ok: true });
     expect(providerRefreshes).toBe(asked + 1);

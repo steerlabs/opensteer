@@ -762,8 +762,8 @@ export const makeOAuth = (
       let clients = firstPartyClients();
       // A Home can start before its Account link is active. Re-read an empty configuration
       // on demand, never from the transaction that checks a result before committing it.
-      if (!clients.size && options?.broker?.loadClients && !(yield* inTransaction)) {
-        yield* options.broker.loadClients();
+      if (!clients.size && options?.broker?.loadClients) {
+        if ((yield* inTransaction) || !(yield* options.broker.loadClients())) return undefined;
         clients = firstPartyClients();
       }
       const client = clients.get(id);
@@ -2849,8 +2849,13 @@ export const makeOAuth = (
         const abandoned = claimed;
         const grant = yield* decrypt(account.id, row.encrypted, OAuthGrant);
         if (isFirstPartyGrant(grant) && grant.broker !== undefined) {
-          if (!options?.broker || !(yield* brokerCurrent(grant.firstParty, grant.broker)))
-            return yield* reconnect("grant_unusable");
+          const current = yield* brokerCurrent(grant.firstParty, grant.broker);
+          if (current === undefined)
+            return yield* new OAuthRenewalFailed({
+              account: account.id,
+              reason: "service_unavailable",
+            });
+          if (!options?.broker || !current) return yield* reconnect("grant_unusable");
           // The same client can serve different Account links. Check the local link on every
           // resolution, including a caller that waited for another renewal to release its claim.
           yield* options.broker.validate(grant.broker.binding).pipe(
@@ -3386,7 +3391,8 @@ export const makeOAuth = (
         if (
           isFirstPartyGrant(grant) &&
           grant.broker !== undefined &&
-          !(yield* brokerCurrent(grant.firstParty, grant.broker))
+          // Only a known mismatch requires reconnecting. Live resolution checks again before use.
+          (yield* brokerCurrent(grant.firstParty, grant.broker)) === false
         )
           return yield* reconnect("grant_unusable");
         const renewable = grant.grant === "client_credentials" || grant.refreshToken !== undefined;
