@@ -800,6 +800,32 @@ test("eight Homes reserve first-page space for an Insider until a newer Beta arr
   assert.equal(prepare().superseded, undefined);
 });
 
+test("a Home cannot report updateFailure before the serving Account accepts it", (t) => {
+  const f = fixture({ publishedInsider: false });
+  t.after(f.close);
+  const dir = path.join(f.root, "deploy/home");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, "common.sh"), readFileSync("deploy/home/common.sh"));
+  // Only the compact health report changes. No protocol lock or Account source
+  // change can mask a missing check of the shell sender.
+  const report = (body) => {
+    writeFileSync(path.join(dir, "machine-status.sh"), `ask_account health /dev/null '${body}'\n`);
+    f.git("add", ".");
+    f.git("commit", "-m", "report");
+    return f.git("rev-parse", "HEAD");
+  };
+  const old = report("{lastUpdate: .}");
+  const sha = report("{lastUpdate: ., updateFailure: $cause}");
+  f.git("update-ref", "refs/remotes/origin/main", sha);
+  f.state.runs.push({ ...f.state.runs[0], id: 44, run_number: 8, head_sha: sha });
+  for (const prepare of [true, false]) {
+    const home = (live) =>
+      preflight({ ...f.automatic(), sourceSha: sha, home: true, prepare, live }, f.run);
+    assert.equal(home(old).supersededBy, "waiting for desktop Account");
+    assert.equal(home(sha).sha, sha);
+  }
+});
+
 test("an Account wire change waits for an immutable desktop release of that exact source", (t) => {
   const f = fixture({ publishedInsider: false });
   t.after(f.close);
