@@ -106,7 +106,8 @@ export async function publishThreadSummaryValues(
     ])
     .select(threadRunQueued.as("runQueued"))
     .select(threadPersonWaiting.as("personWaiting"))
-    .select(threadLatestRunStatus.as("latestRunStatus"))
+    // Older migrations publish summaries before 0256 adds the rewind boundary.
+    .select((schema === "current" ? threadLatestRunStatus : sql<null>`null`).as("latestRunStatus"))
     .select(threadProviderRetry.as("retry"))
     // Schemas before 0250 have no queued execution choice.
     .select((schema === "current" ? queuedExecutions : sql<null>`null`).as("queuedExecutions"))
