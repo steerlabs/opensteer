@@ -317,9 +317,12 @@ if (process.argv.includes("--survive-parent")) {
   });
 }
 
+// An engine that was asked only about the account holds no work to survive with: it ends when it is
+// closed, as Codex does. Otherwise each inspection at a Runner's start waits out its whole stop time.
+let accountRead = false;
 lines.on("close", () => {
-  if (scenario === "ignore-termination") setInterval(() => undefined, 1_000);
-  else if (process.argv.includes("--survive-parent")) setInterval(() => undefined, 1_000);
+  const survives = process.argv.includes("--survive-parent") && (threads.size > 0 || !accountRead);
+  if (scenario === "ignore-termination" || survives) setInterval(() => undefined, 1_000);
   else process.exit(0);
 });
 
@@ -489,6 +492,7 @@ function handleClientMethod(message) {
       });
       break;
     case "account/read": {
+      accountRead = true;
       requireInitialized(message);
       // The computer's own Codex renews its file sign-in in place.
       if (
@@ -1016,50 +1020,68 @@ function handleClientMethod(message) {
         const managedNames = ["opensteer", "opensteer-direct"].filter(
           (name) => configValue(current().config, `mcp_servers.${name}.enabled`) === true,
         );
+        const data = [
+          ...managedNames.map((name) => ({
+            name,
+            resourceTemplates: [],
+            resources: [],
+            // A server Codex's policy does not allow stays listed, never connected.
+            ...(scenario === "mcp-old-paged"
+              ? {}
+              : {
+                  serverInfo:
+                    scenario === `${name}-not-allowed` ? null : { name, version: "1.0.0" },
+                  toolsError: scenario === `${name}-tools-error` ? "tools/list failed" : null,
+                }),
+            tools: Object.fromEntries(
+              [
+                ...(
+                  configValue(current().config, `mcp_servers.${name}.enabled_tools`) ?? []
+                ).filter(
+                  (tool) =>
+                    (name !== "opensteer" ||
+                      ((scenario !== "previous-host" || tool !== "computer_use") &&
+                        (scenario !== "mcp-missing-required-tool" || tool !== "plugin_search"))) &&
+                    (scenario !== "mcp-direct-missing-required-tool" ||
+                      name !== "opensteer-direct" ||
+                      tool !== "saved_login_request"),
+                ),
+                ...((scenario === "mcp-extra-tool" && name === "opensteer") ||
+                (scenario === "mcp-direct-extra-tool" && name === "opensteer-direct")
+                  ? ["unexpected_tool"]
+                  : []),
+              ].map((tool) => [tool, { inputSchema: { type: "object" }, name: tool }]),
+            ),
+          })),
+          // The person's own servers, one of them connected with a tool of its own.
+          ...ambientNames.map((name) => ({
+            name,
+            resourceTemplates: [],
+            resources: [],
+            serverInfo: name === "github" ? { name, version: "1.0.0" } : null,
+            tools:
+              name === "github"
+                ? { search: { inputSchema: { type: "object" }, name: "search" } }
+                : {},
+          })),
+        ];
+        // A Codex from before `serverName` ignores it and pages through every server, the
+        // person's own first.
+        const { cursor, serverName } = message.params;
+        const at = Number(cursor ?? 0);
+        const pages = [
+          { name: "theirs", resourceTemplates: [], resources: [], tools: {} },
+          ...data,
+        ];
         send({
           id: message.id,
-          result: {
-            data: [
-              ...managedNames.map((name) => ({
-                name,
-                resourceTemplates: [],
-                resources: [],
-                serverInfo: { name, version: "1.0.0" },
-                tools: Object.fromEntries(
-                  [
-                    ...(
-                      configValue(current().config, `mcp_servers.${name}.enabled_tools`) ?? []
-                    ).filter(
-                      (tool) =>
-                        (name !== "opensteer" ||
-                          ((scenario !== "previous-host" || tool !== "computer_use") &&
-                            (scenario !== "mcp-missing-required-tool" ||
-                              tool !== "plugin_search"))) &&
-                        (scenario !== "mcp-direct-missing-required-tool" ||
-                          name !== "opensteer-direct" ||
-                          tool !== "saved_login_request"),
-                    ),
-                    ...((scenario === "mcp-extra-tool" && name === "opensteer") ||
-                    (scenario === "mcp-direct-extra-tool" && name === "opensteer-direct")
-                      ? ["unexpected_tool"]
-                      : []),
-                  ].map((tool) => [tool, { inputSchema: { type: "object" }, name: tool }]),
-                ),
-              })),
-              // The person's own servers, one of them connected with a tool of its own.
-              ...ambientNames.map((name) => ({
-                name,
-                resourceTemplates: [],
-                resources: [],
-                serverInfo: name === "github" ? { name, version: "1.0.0" } : null,
-                tools:
-                  name === "github"
-                    ? { search: { inputSchema: { type: "object" }, name: "search" } }
-                    : {},
-              })),
-            ],
-            nextCursor: null,
-          },
+          result:
+            scenario === "mcp-old-paged"
+              ? { data: [pages[at]], nextCursor: at + 1 < pages.length ? String(at + 1) : null }
+              : {
+                  data: data.filter(({ name }) => !serverName || name === serverName),
+                  nextCursor: null,
+                },
         });
       };
       if (holdMcpStatusFile && current().resumed && !existsSync(holdMcpStatusFile)) {

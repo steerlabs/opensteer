@@ -129,13 +129,22 @@ export function advertisedToolInputSchema(tool: {
   return structuredClone(frozenAdvertisedInputSchema(tool)) as Record<string, unknown>;
 }
 
-function deriveAdvertisedInputSchema(tool: {
-  readonly input: Parameters<typeof toJsonSchemaCompat>[0];
-  readonly advertisedInputSchema?: Readonly<Record<string, unknown>>;
-}): Record<string, unknown> {
-  if (tool.advertisedInputSchema) return advertisedJsonSchema(tool.advertisedInputSchema);
+/** The advertised schema with every literal in it, to tell a refused caller what was expected. */
+export const expectedToolInputSchema = (
+  tool: Parameters<typeof deriveAdvertisedInputSchema>[0],
+): Record<string, unknown> => deriveAdvertisedInputSchema(tool, { allLiterals: true });
+
+function deriveAdvertisedInputSchema(
+  tool: {
+    readonly input: Parameters<typeof toJsonSchemaCompat>[0];
+    readonly advertisedInputSchema?: Readonly<Record<string, unknown>>;
+  },
+  options?: Parameters<typeof advertisedJsonSchema>[1],
+): Record<string, unknown> {
+  if (tool.advertisedInputSchema) return advertisedJsonSchema(tool.advertisedInputSchema, options);
   const schema = advertisedJsonSchema(
     toJsonSchemaCompat(tool.input, { strictUnions: true, pipeStrategy: "input" }),
+    options,
   );
   const properties = schema.properties;
   // A receipt ID continues a connection's own work, outside the Run and program contract.

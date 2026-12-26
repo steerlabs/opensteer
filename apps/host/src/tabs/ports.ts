@@ -117,6 +117,12 @@ export interface PluginTabPort {
     readonly name: string;
     readonly state: "open" | "off" | "stopped" | "failed" | "offline";
   } | null>;
+  /** `page` of every plugin asked about, null included. */
+  pages(
+    ownerId: UserId,
+    pluginIds: readonly string[],
+    database?: TabDatabase,
+  ): Promise<ReadonlyMap<string, Awaited<ReturnType<PluginTabPort["page"]>>>>;
 }
 export interface PageTabsPort {
   /** A hosted browser can be reached even while its computer is offline. */

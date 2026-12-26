@@ -27,7 +27,7 @@ import type { OpensteerStore } from "./store.js";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, it, expect, TestRunner, vi } from "vitest";
+import { afterAll, beforeAll, describe, it, expect, TestRunner, vi } from "vitest";
 import {
   ModelSelectionSchema,
   ProviderContinuationIdentitySchema,
@@ -44,6 +44,7 @@ import {
   cloneTestDatabase,
   ownTestDatabaseProducer,
   recordTestDatabaseSetup,
+  type TestDatabase,
 } from "./test-database.test-support.js";
 import { seedPersonalFixture } from "./personal-fixture.test-support.js";
 
@@ -80,8 +81,9 @@ export interface PersonalRunFixturePort {
 }
 export async function createStoreFixture(
   initialize?: (database: Kysely<DatabaseSchema>) => Promise<void>,
+  fromSnapshotOf?: TestDatabase,
 ) {
-  const clone = await cloneTestDatabase("host");
+  const clone = await cloneTestDatabase("host", fromSnapshotOf ? { fromSnapshotOf } : {});
   try {
     const { database } = await ownTestDatabaseProducer(clone.url, async () => {
       const database = createDatabase({
@@ -815,25 +817,39 @@ const storeTest = it.extend<{ storeFixture: StoreFixture }>({
     await use(fixture);
   },
 });
+/**
+ * `initialize` prepares one database for the whole suite, such as one at an older schema, and each
+ * test starts from its own copy. Migrating it again for every test took seconds of CPU each.
+ */
 export function describeStore(
   name: string,
   body: (test: typeof storeTest) => void,
   initialize?: (database: Kysely<DatabaseSchema>) => Promise<void>,
 ): void {
-  describe(name, () =>
+  describe(name, () => {
+    if (!initialize) return body(storeTest);
+    let prepared: TestDatabase | undefined;
+    beforeAll(async () => {
+      prepared = await cloneTestDatabase("host");
+      const database = createDatabase({ connectionString: prepared.url });
+      try {
+        await initialize(database);
+      } finally {
+        await database.destroy();
+      }
+    });
+    afterAll(() => prepared?.drop());
     body(
-      initialize
-        ? storeTest.extend({
-            storeFixture: async ({ task }, use) => {
-              const started = performance.now();
-              const fixture = await createStoreFixture(initialize);
-              recordTestDatabaseSetup(task, started);
-              await use(fixture);
-            },
-          })
-        : storeTest,
-    ),
-  );
+      storeTest.extend({
+        storeFixture: async ({ task }, use) => {
+          const started = performance.now();
+          const fixture = await createStoreFixture(undefined, prepared);
+          recordTestDatabaseSetup(task, started);
+          await use(fixture);
+        },
+      }),
+    );
+  });
 }
 
 export function testReadyHarnessCatalog(harnessInstanceId: HarnessInstanceId) {

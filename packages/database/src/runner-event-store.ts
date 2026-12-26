@@ -1503,6 +1503,7 @@ export async function commitRunnerEvent(
             .where("runId", "=", run.id)
             .where("bindingGeneration", "=", event.bindingGeneration)
             .execute();
+          mutation.ownWorkChanged(run.threadId);
           await projectThreadState(tx, run.threadId, confirmedAt, true);
           await publishTranscriptRun(tx, mutation, run.id);
           await publishRunQueue(tx, run.threadId);

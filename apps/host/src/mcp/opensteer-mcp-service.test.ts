@@ -1279,6 +1279,46 @@ describe("Opensteer MCP spine", () => {
     await f.service.close();
   });
 
+  it("names the input it expected as this caller's own tool list gives it", async () => {
+    const f = fixture();
+    const next = async (bearer: string, name: string, args: object, caller?: AgentCaller) => {
+      const result = await f.service.callToolResult(bearer, name, args, {
+        operationKey: createId("agentOperation"),
+        ...(caller ? { caller } : {}),
+      });
+      expect(result).toMatchObject({ isError: true });
+      return (result.structuredContent as { error: { next: string | null } }).error.next;
+    };
+    expect(await next("run", "tab_close", { tabId: "one" })).toMatch(
+      /^Expected \{ tabIds: string\[\]/u,
+    );
+    // Only true is a guest: the hint never gives back what was refused.
+    const page = { kind: "page", url: "https://example.com" };
+    const guest = await next("run", "tab_open", { target: { ...page, guest: false } });
+    expect(guest).toContain("profileId: string");
+    expect(guest).not.toContain("guest");
+    expect(await next("run", "tab_open", { target: page })).toContain("guest: true");
+    // Nor when only the address was wrong, which no shape can say.
+    const target = { ...page, url: "nonsense", profileId: createId("browserProfile") };
+    expect(await next("run", "tab_open", { target })).toBeNull();
+    // A program is offered this tool without places, and is not told of them.
+    const delegate = await next("program", "opensteer_task_delegate", {});
+    expect(delegate).toMatch(/^Expected \{.*message: string/u);
+    expect(delegate).not.toContain("places");
+    // Nothing is said of a tool the caller is not offered, nor to work under a connection's grant.
+    expect(await next("program", "saved_login_request", {})).toBeNull();
+    expect(await next("connection", "opensteer_task_queue", { wrong: true })).toBeNull();
+    const connection = f.callers.get("connection")!;
+    if (connection.kind !== "connection") throw new Error("Expected a connection");
+    const grant = { scope: "selected", tasks: true, resources: [] } as const;
+    const lent = {
+      ...f.callers.get("run")!,
+      agentConnection: { ...connection.agentConnection!, grant },
+    } as AgentCaller;
+    expect(await next("run", "opensteer_state", { area: "nonsense" }, lent)).toBeNull();
+    await f.service.close();
+  });
+
   it("names what replaced a tool 0.1.808 had only when offered, and never leaks to narrow callers (kept for 0.1.808)", async () => {
     // What a saved automation script, a skill or a connected agent written against 0.1.808 calls.
     const f = fixture();

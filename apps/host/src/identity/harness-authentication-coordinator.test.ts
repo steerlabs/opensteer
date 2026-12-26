@@ -557,6 +557,35 @@ describe("HarnessAuthenticationCoordinator", () => {
     expect(ended).toHaveBeenCalledOnce();
   });
 
+  it("remembers for agents why the account's sign-in failed, until the next one or its time is over", async () => {
+    const fixture = coordinatorFixture({ connected: true, maximumLifetimeMs: 1_000, now: 0 });
+    const { coordinator } = fixture;
+    const failure = () => coordinator.failure(environmentId, harnessInstanceId);
+    const fail = async (
+      selected: Parameters<HarnessAuthenticationCoordinator["ensure"]>[2],
+      detail: string,
+    ) => {
+      fixture.setState(pending);
+      await coordinator.ensure(target, signal, selected);
+      fixture.setState({ detail, status: "failed" });
+      await coordinator.read(target, signal);
+    };
+    await fail({ mcpServer: "natural" }, "The server said no");
+    expect(failure()).toBeNull();
+    await fail(selection, "The service said no");
+    // The person closes the dialog that showed it.
+    await coordinator.cancel(target, signal);
+    expect(failure()).toBe("The service said no");
+    fixture.setState(pending);
+    await coordinator.ensure(target, signal, selection);
+    expect(failure()).toBeNull();
+    fixture.setState({ detail: "No again", status: "failed" });
+    await coordinator.read(target, signal);
+    expect(failure()).toBe("No again");
+    fixture.setNow(1_000);
+    expect(failure()).toBeNull();
+  });
+
   it("starts over for another server or for the account itself, and rejoins the same one", async () => {
     const { coordinator, manageHarnessAuthentication } = coordinatorFixture({ connected: true });
     const ended = vi.fn();

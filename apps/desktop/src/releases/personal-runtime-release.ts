@@ -28,6 +28,8 @@ const StableVersionSchema = z
 const maximumArtifactBytes = 1 * 1_024 * 1_024 * 1_024;
 const maximumArchitectureHeaderBytes = 64 * 1_024;
 const maximumReleaseEntries = 8_192;
+// Three times what the 4,096 files the manifest may name take today, at about 160 bytes each.
+const maximumManifestBytes = 2 * 1_024 * 1_024;
 const artifactVerificationConcurrency = 24;
 
 const releaseVerifications = new Map<string, Promise<VerifiedPersonalRuntimeRelease>>();
@@ -382,7 +384,7 @@ async function verifyPersonalRuntimeRelease(
     realDirectory,
     manifestPath,
     "Personal runtime release manifest",
-    512 * 1_024,
+    maximumManifestBytes,
   );
   let decoded: unknown;
   try {

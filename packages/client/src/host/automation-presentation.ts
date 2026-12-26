@@ -48,8 +48,9 @@ export interface AutomationPlacement {
 
 /**
  * Where one automation belongs. Something needs its owner when Opensteer
- * paused it, or when a one-time automation's moment came and went without a
- * successful run — a successful one finishes it and it leaves the list.
+ * paused it, when its last run failed, or when a one-time automation's moment
+ * came and went without a successful run — a successful one finishes it and it
+ * leaves the list.
  */
 export function placeAutomation(summary: PlaceableAutomation, now: number): AutomationPlacement {
   const shape = automationShape(summary.source);
@@ -82,6 +83,11 @@ export function placeAutomation(summary: PlaceableAutomation, now: number): Auto
       `Computer out of contact since ${formatMoment(summary.watch.contactLostAt, now, true)} — the script may still be running there.`,
     );
   }
+  // Its task hears once that it started failing; the list says so for as long as it fails.
+  if (shape !== "once" && summary.latestOccurrence?.status === "failed")
+    return attention(
+      `It failed the last time it ran${exitCodeSuffix(summary.latestOccurrence.exitCode)}.`,
+    );
   if (shape === "repeating") return { group: "repeating", problem: null };
   if (shape === "webhook" || shape === "watch") return { group: "events", problem: null };
   if (summary.nextFireAt) return { group: "upcoming", problem: null };
@@ -257,12 +263,17 @@ const viewerTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const viewerUses24Hours =
   new Intl.DateTimeFormat(undefined, { hour: "numeric" }).resolvedOptions().hour12 === false;
 
+/** The name people know it by; as it is written while it is still being typed, or unknown here. */
 function timeZoneName(timeZone: string): string {
-  return (
-    new Intl.DateTimeFormat(undefined, { timeZone, timeZoneName: "longGeneric" })
-      .formatToParts()
-      .find(({ type }) => type === "timeZoneName")?.value ?? timeZone
-  );
+  try {
+    return (
+      new Intl.DateTimeFormat(undefined, { timeZone, timeZoneName: "longGeneric" })
+        .formatToParts()
+        .find(({ type }) => type === "timeZoneName")?.value ?? timeZone
+    );
+  } catch {
+    return timeZone;
+  }
 }
 
 /**

@@ -32,7 +32,7 @@ import {
   withLegacyRunCdpDrain,
 } from "../browser/trigger-cdp-bridge.js";
 import { BrowserProfileSeeder } from "./browser-profile-seeder.js";
-import { ResourceRevisions } from "./personal-resource-revisions.js";
+import { ResourceRevisions, runnerResources } from "./personal-resource-revisions.js";
 import { PersonalLiveText } from "./personal-live-text.js";
 import {
   commitPersonalMutation,
@@ -164,6 +164,7 @@ import { requireDeviceAccess, requireRunnerDeviceAccess } from "../administratio
 import { DeviceAskReconciler } from "../devices/device-ask-reconciler.js";
 import { digestSecret } from "@opensteer/shared/secretDigest";
 import { DeadlineDrain } from "./deadline-drain.js";
+import { fetchUntil } from "./fetch-until.js";
 import { assignmentReturnPass } from "./assignment-return-pass.js";
 import { executionLeaseDrain } from "./execution-leases.js";
 import { initializePersonalState } from "./personal-state.js";
@@ -782,7 +783,8 @@ export async function createHostRuntime(
   let localProviders: HostProviders | undefined;
   let pluginChangeNotices: PluginChangeNotices | undefined;
   let hostedHome: HostedHome | undefined;
-  const placementStop = new AbortController();
+  /** Ends the calls to other servers that something closing would wait for. */
+  const stopping = new AbortController();
   let questions: PlacementQuestions | undefined;
   let deviceAskReconciler: DeviceAskReconciler | undefined;
   let closeTemporaryComputers: (() => Promise<void>) | undefined;
@@ -889,7 +891,7 @@ export async function createHostRuntime(
     // Host that teaches the store how to name a Thread in a channel message.
     let tabs: TabService | undefined;
     /** The plugin side of tabs: built after tabs, read only when a plugin tab is shown. */
-    let pluginTabPages: Pick<PluginCatalogue, "pageState"> | undefined;
+    let pluginTabPages: Pick<PluginCatalogue, "pageState" | "pageStates"> | undefined;
     /** The connected agents' sessions, once made: the tab service, made first, tells them of closes. */
     let agentWorkLate: AgentWorkService | undefined;
     let agentToolsLate: OpensteerMcpService | undefined;
@@ -1277,7 +1279,7 @@ export async function createHostRuntime(
             disconnectBrowserSources();
           },
           ...(accountGrantVerifier ? { grantVerifier: accountGrantVerifier } : {}),
-          ...(options.accountDirectoryFetch ? { fetch: options.accountDirectoryFetch } : {}),
+          fetch: fetchUntil(stopping.signal, options.accountDirectoryFetch),
           identity,
           keys,
           onAccountLinkChanged: () => {
@@ -1695,16 +1697,16 @@ export async function createHostRuntime(
       },
       machineOwners: (ids) =>
         store.effectiveDeviceOwners(ids.map((id) => DeviceIdSchema.parse(id))),
-      // A live session is a row on the machines list and a card in its Thread,
-      // so opening, closing, gaining an app or acting is a change to publish.
       onError: (error) => reportComputerUseSweepError(error),
+      // A live session is a row on the machines list and a card in its Thread, so opening,
+      // closing, or changing what it holds is a change to publish, and so is a phone's count.
       onSessionsChanged: () => {
         nativeMedia?.sourcesChanged();
         announceResources("machine");
         tabs?.changed();
       },
       onPresenceChanged: (ownerUserId, sessions) =>
-        notifyComputerPresence(realtime, ownerUserId, sessions),
+        notifyComputerPresence(realtime, resourceRevisions, ownerUserId, sessions),
       authorizer: store,
       stops: {
         clear: (runId) => store.clearComputerUseStops(runId),
@@ -1962,8 +1964,9 @@ export async function createHostRuntime(
       },
       onSessionsChanged: (_sessionIds, options) =>
         announceResources(
-          "browser-placement",
-          "browser-availability",
+          ...(options?.placement === false
+            ? []
+            : (["browser-placement", "browser-availability"] as const)),
           ...(options?.tabs === false ? [] : (["tab"] as const)),
         ),
       onUsageChanged: (credits) => announceBrowserUsage(realtime, credits),
@@ -2368,6 +2371,8 @@ export async function createHostRuntime(
       plugins: {
         page: (owner, id, db) =>
           requiredService(pluginTabPages, "Plugins").pageState(owner, id, db),
+        pages: (owner, ids, db) =>
+          requiredService(pluginTabPages, "Plugins").pageStates(owner, ids, db),
       },
       computer: async (owner, id, db) => {
         const computer = await tabComputer(owner, id, db);
@@ -3226,7 +3231,7 @@ export async function createHostRuntime(
       questions = new PlacementQuestions(async () => {
         const runnerId = await readManagedMainRunner();
         if (!runnerId) return;
-        const placement = await hostedAccount.placement(runnerId, placementStop.signal);
+        const placement = await hostedAccount.placement(runnerId, stopping.signal);
         // The computer may have changed while the Account answered.
         if (hostClosing || (await readManagedMainRunner()) !== runnerId)
           return { changed: true, settled: false };
@@ -3362,18 +3367,7 @@ export async function createHostRuntime(
     };
     // What a Runner's connection, modules and readiness change, read live from the registry.
     const runnerChanged = (readinessOnly = false) =>
-      resourceRevisions.bump(
-        ...(readinessOnly
-          ? (["machine", "environment", "tab"] as const)
-          : ([
-              "machine",
-              "environment",
-              "harness-catalog",
-              "browser-availability",
-              "browser-placement",
-              "tab",
-            ] as const)),
-      );
+      resourceRevisions.bump(...runnerResources[readinessOnly ? "readiness" : "connection"]);
     let renewProxyToken:
       | NonNullable<ConstructorParameters<typeof RunnerRegistry>[0]["hooks"]["onRenewProxyToken"]>
       | undefined;
@@ -4927,21 +4921,14 @@ export async function createHostRuntime(
       ...(messagingDemand
         ? {
             ensureRuntime: async () => {
-              const controller = new AbortController();
-              const timeout = setTimeout(() => controller.abort(), 30_000);
-              timeout.unref?.();
-              try {
-                await fetch(messagingDemand.url, {
-                  headers: {
-                    authorization: `Bearer ${messagingDemand.token}`,
-                  },
-                  method: "POST",
-                  redirect: "error",
-                  signal: controller.signal,
-                });
-              } finally {
-                clearTimeout(timeout);
-              }
+              await fetchUntil(stopping.signal)(messagingDemand.url, {
+                headers: {
+                  authorization: `Bearer ${messagingDemand.token}`,
+                },
+                method: "POST",
+                redirect: "error",
+                signal: AbortSignal.timeout(30_000),
+              });
             },
           }
         : {}),
@@ -5148,9 +5135,10 @@ export async function createHostRuntime(
       readsMachineStatus: config.machineStatus === "root-maintenance",
       version: process.env.OPENSTEER_RELEASE_VERSION ?? "0.0.0",
       destination: problemReportDestination(config),
-      ...(config.managedHome && options.accountControlFetch
-        ? { fetch: options.accountControlFetch }
-        : {}),
+      fetch: fetchUntil(
+        stopping.signal,
+        config.managedHome ? options.accountControlFetch : undefined,
+      ),
     });
     const administration = new AdministrationToolHandlers(
       new AdministrationService(
@@ -6326,6 +6314,7 @@ export async function createHostRuntime(
             ...(options.managedConnectorBinary
               ? { binaryPath: options.managedConnectorBinary }
               : {}),
+            onEnded: (ending) => app.log.warn(ending, "The Cloud Computer's connector ended"),
             onError: (error) =>
               app.log.warn({ err: error }, "The Cloud Computer's Connect route is not up yet"),
           })
@@ -6513,7 +6502,7 @@ export async function createHostRuntime(
         if (closed) return;
         closed = true;
         hostClosing = true;
-        placementStop.abort();
+        stopping.abort();
         await questions?.close();
         // Each awaited step names itself, so a shutdown that hangs says where.
         const failures: unknown[] = [];
@@ -6622,7 +6611,7 @@ export async function createHostRuntime(
     };
   } catch (error) {
     hostClosing = true;
-    placementStop.abort();
+    stopping.abort();
     await questions?.close();
     exportCredentialKey?.fill(0);
     exportCredentialKey = undefined;

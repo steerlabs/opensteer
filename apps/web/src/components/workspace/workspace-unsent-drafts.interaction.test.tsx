@@ -138,9 +138,10 @@ describe("what a person has written and not sent", () => {
     await newTask();
     expect(composerText(field())).toBe("");
 
-    await click(element(".side-section--tasks summary"));
+    // A row like the list's other quiet ones, not a browser's own disclosure.
+    expect(document.querySelector(".side-section--tasks details")).toBeNull();
     const reopen = [
-      ...document.querySelectorAll<HTMLButtonElement>(".side-section--tasks details button"),
+      ...document.querySelectorAll<HTMLButtonElement>(".side-list .side-link__main"),
     ].find((button) => button.textContent === "Plan the workshop");
     expect(reopen).toBeDefined();
     await click(reopen!);

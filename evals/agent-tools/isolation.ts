@@ -1,12 +1,23 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { copyFile, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { setPrivateFileMode } from "@opensteer/shared/privateFiles";
 import { homedir, userInfo } from "node:os";
 import { delimiter, join } from "node:path";
 import type { HarnessProcessLaunchWrapper, HarnessProviderState } from "@opensteer/harness";
 
 const exec = promisify(execFile);
+
+/**
+ * The person's login, unable to renew itself. Renewing uses its token up, so copies that renew at
+ * the same time sign the person out everywhere. Blank, not left out: Codex reads no login without it.
+ */
+const withoutRenewal = (login: string) =>
+  JSON.stringify(
+    JSON.parse(login, (key, value: unknown) =>
+      key === "refreshToken" || key === "refresh_token" ? "" : value,
+    ),
+  );
 
 /**
  * One sample's disposable engine environment: a private HOME and engine
@@ -30,7 +41,11 @@ export async function isolate(root: string, engine: "claude" | "codex", signal: 
   // hooks, history or provider routing, into this sample's own directory.
   if (engine === "codex") {
     const source = join(process.env.CODEX_HOME ?? join(homedir(), ".codex"), "auth.json");
-    await copyFile(source, join(providerHome, "auth.json"));
+    await writeFile(
+      join(providerHome, "auth.json"),
+      withoutRenewal(await readFile(source, "utf8")),
+      { mode: 0o600 },
+    );
     await setPrivateFileMode(join(providerHome, "auth.json"));
   } else {
     const originalHome = process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude");
@@ -56,7 +71,14 @@ export async function isolate(root: string, engine: "claude" | "codex", signal: 
         )
       ).stdout.trim();
     }
-    await writeFile(join(providerHome, ".credentials.json"), credentials, { mode: 0o600 });
+    const login = JSON.parse(credentials) as { claudeAiOauth?: { expiresAt?: number } };
+    if ((login.claudeAiOauth?.expiresAt ?? Infinity) <= Date.now())
+      throw new Error(
+        "Your Claude login has run out, and an eval never renews it. Send Claude Code one message, then start again.",
+      );
+    await writeFile(join(providerHome, ".credentials.json"), withoutRenewal(credentials), {
+      mode: 0o600,
+    });
   }
   const providerState: HarnessProviderState = {
     continuationKey: `eval:${root}`,

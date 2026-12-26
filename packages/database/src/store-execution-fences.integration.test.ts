@@ -1095,6 +1095,16 @@ describeStore("PostgreSQL store", (it) => {
         .where(sql<boolean>`payload->'batchedInExecute' is null`)
         .execute(),
     ).toEqual([{ type: "run.execute" }]);
+    // The task goes to the other while the Run is being started on the first, which it still needs.
+    const inUse = () =>
+      Promise.all(
+        [first, other.id].map((id) => store.hasActiveRunForHarness(fixture.environmentId, id)),
+      );
+    await store.claimCommand(command.id, "claimed-then-moved");
+    await choose(other.id, "while-it-starts");
+    expect(await inUse()).toEqual([true, false]);
+    await store.retryCommand(command.id, new Error("Sign in"), { provenNotStarted: true });
+    expect(await inUse()).toEqual([false, true]);
   });
   it("refuses idempotent Thread and execution-selection replays after the personal owner is disabled", async ({
     storeFixture,

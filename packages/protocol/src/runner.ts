@@ -920,9 +920,9 @@ export type HarnessCatalogCompleteness = z.infer<typeof HarnessCatalogCompletene
 export const HarnessModelDescriptorSchema = z.strictObject({
   /**
    * Whether this model reads images. Absent means the engine's own catalog
-   * does not say, and the Host treats unknown as false: a picture sent to a
-   * model that cannot see it is a picture nobody saw and nobody can report,
-   * so a tool that has one describes it in words instead.
+   * does not say. A picture a person sends then goes to the engine, which takes
+   * it or says it cannot. A tool's picture does not: nobody would see it and
+   * nobody could report it, so the tool describes it in words instead.
    */
   acceptsImages: z.boolean().optional(),
   /** Search aliases (e.g., short lab slugs like "opus", "sonnet", "spark"). */
@@ -975,6 +975,8 @@ export const HarnessModelSettingsSchema = z
 export type HarnessModelSettings = z.infer<typeof HarnessModelSettingsSchema>;
 /** One account catalog cannot exceed this many native model ids. */
 export const maxHarnessModelsPerCatalog = 8_192;
+/** A person can add this many models to an account, listed after the engine's own. */
+export const maxExtraHarnessModels = 64;
 export const HarnessModelSettingsMapSchema = z
   .record(z.string().min(1).max(255), HarnessModelSettingsSchema)
   .refine(

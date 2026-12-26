@@ -23,6 +23,7 @@ import {
   scopeKey,
   type PersonalResourcePort,
 } from "./scoped-personal-stream.js";
+import { FencedReads } from "./fenced-reads.js";
 import { ScopedThreadReader, TranscriptBodies } from "./scoped-thread-reader.js";
 import { nodeTranscriptCard } from "./transcript-item-view.js";
 import { detailThread } from "../test-support/scoped-transcript-fixture.js";
@@ -1148,6 +1149,263 @@ describe("backward history extension and deferred work", () => {
     const hydratedAnchor = state.items.get(anchor.id);
     expect(hydratedAnchor?.kind === "tool" && hydratedAnchor.deferredWork).toBeUndefined();
     expect(state.expanded).toBe(true);
+    reader.dispose();
+  });
+});
+
+describe("deferred work asked for again while it is read", () => {
+  const { messageId: _messageId, ...base } = item;
+  const step = (id: string, position: string, folded = false): TranscriptItem => ({
+    ...base,
+    kind: "tool",
+    id,
+    position,
+    toolCallId: id,
+    step: { kind: "other", effect: "write" },
+    view: { status: "done" },
+    ...(folded ? { deferredWork: { itemCount: 1, startedAt: time, endedAt: time } } : {}),
+  });
+  /** Each stretch's first step, which stands for the whole stretch, and the step it folds away. */
+  const stretches = ["1", "4", "7"].map((position) => ({
+    anchor: step(`tool:${position}`, position, true),
+    hidden: step(`tool:${position}:hidden`, String(Number(position) + 1)),
+    note: { ...item, id: `note:${position}`, position: String(Number(position) + 2) },
+  }));
+  const [first, second, third] = stretches as [
+    (typeof stretches)[number],
+    (typeof stretches)[number],
+    (typeof stretches)[number],
+  ];
+
+  /** A task with three folded stretches, and every read of them held until the test answers it. */
+  function folded() {
+    const f = fixture();
+    f.syncShell();
+    const cut = f.detailSnapshot(stretches.flatMap(({ anchor, note }) => [anchor, note]));
+    f.stream.receive(cut);
+    f.stream.receive({ ...f.address, type: "host.synchronized", throughSequence: "1" });
+    const reads: {
+      anchorId: string;
+      signal: AbortSignal | undefined;
+      answer(...items: TranscriptItem[]): void;
+      fail(error: unknown): void;
+    }[] = [];
+    const readAgain = Promise.withResolvers<void>();
+    const page = (
+      input: { workAnchorId: string },
+      options?: { signal?: AbortSignal },
+    ): Promise<unknown> =>
+      new Promise((resolve, reject) => {
+        reads.push({
+          anchorId: input.workAnchorId,
+          signal: options?.signal,
+          answer: (...items) =>
+            resolve({
+              ok: true,
+              data: {
+                kind: "page",
+                threadId,
+                nodeId: null,
+                revision: "1",
+                hasMore: false,
+                nextBefore: null,
+                items,
+              },
+            }),
+          fail: reject,
+        });
+        if (reads.length === 2) readAgain.resolve();
+      });
+    const reader = new ScopedThreadReader(
+      f.detail,
+      { "thread.items.page": page } as unknown as import("@opensteer/protocol").HostApiClient,
+      new TranscriptBodies(),
+    );
+    const holds = (id: string) => f.detail.transcript.getSnapshot().items.has(id);
+    const change = (sequence: number, ...changes: object[]) =>
+      expect(
+        f.stream.receive({
+          ...f.address,
+          type: "host.changes",
+          fromSequence: String(sequence - 1),
+          throughSequence: String(sequence),
+          changes: changes.map((value, ordinal) => ({
+            entityKind: "item",
+            sequence: String(sequence),
+            ordinal,
+            ...value,
+          })),
+        } as never),
+      ).toBe(true);
+    return { ...f, cut, reads, readAgain: readAgain.promise, reader, holds, change };
+  }
+
+  it("reads every stretch once and side by side, though each answer asks for the rest again", async () => {
+    const { reads, reader, holds } = folded();
+    const asked = stretches.map(({ anchor }) => reader.loadDeferredWork(anchor.id));
+    expect(reads.map(({ anchorId }) => anchorId)).toEqual(stretches.map(({ anchor }) => anchor.id));
+    const waiting = new Set(stretches.keys());
+    // The second answers first: no stretch waits for another.
+    for (const index of [1, 0, 2]) {
+      const { anchor, hidden } = stretches[index]!;
+      reads[index]!.answer(anchor, hidden);
+      await expect(asked[index]).resolves.toBe(true);
+      expect(holds(hidden.id)).toBe(true);
+      waiting.delete(index);
+      for (const rest of waiting) {
+        expect(holds(stretches[rest]!.hidden.id)).toBe(false);
+        asked.push(reader.loadDeferredWork(stretches[rest]!.anchor.id));
+      }
+      expect(reads).toHaveLength(3);
+    }
+    expect(await Promise.all(asked)).toEqual([true, true, true, true, true, true]);
+    expect(reads).toHaveLength(3);
+    reader.dispose();
+  });
+
+  it("reads anew for a cut that folds the stretch again just as its read has ended", async () => {
+    const { reads, reader, holds, stream, cut } = folded();
+    const request = vi.spyOn(FencedReads.prototype, "request");
+    const old = reader.loadDeferredWork(first.anchor.id);
+    const ended = request.mock.results[0]!.value as Promise<void>;
+    request.mockRestore();
+    reads[0]!.answer(first.anchor, first.hidden);
+    await ended;
+    expect(holds(first.hidden.id)).toBe(true);
+    expect(stream.receive({ ...cut, throughSequence: "2" })).toBe(true);
+    expect(holds(first.hidden.id)).toBe(false);
+    const fresh = reader.loadDeferredWork(first.anchor.id);
+    expect(reads).toHaveLength(2);
+    // The old read's entry goes now, and must not take the new one with it.
+    await expect(old).resolves.toBe(true);
+    const joined = reader.loadDeferredWork(first.anchor.id);
+    expect(reads).toHaveLength(2);
+    reads[1]!.answer(first.anchor, first.hidden);
+    await expect(Promise.all([fresh, joined])).resolves.toEqual([true, true]);
+    expect(holds(first.hidden.id)).toBe(true);
+    reader.dispose();
+  });
+
+  it("tells everyone who asked that it failed, and reads anew on a retry", async () => {
+    const { reads, reader, holds } = folded();
+    const asked = [first, first, second].map(({ anchor }) => reader.loadDeferredWork(anchor.id));
+    expect(reads).toHaveLength(2);
+    reads[0]!.fail(new TypeError("connection lost"));
+    await expect(asked[0]).rejects.toThrow("connection lost");
+    await expect(asked[1]).rejects.toThrow("connection lost");
+    const retried = [first, second].map(({ anchor }) => reader.loadDeferredWork(anchor.id));
+    expect(reads.map(({ anchorId }) => anchorId)).toEqual([
+      first.anchor.id,
+      second.anchor.id,
+      first.anchor.id,
+    ]);
+    reads[1]!.answer(second.anchor, second.hidden);
+    reads[2]!.answer(first.anchor, first.hidden);
+    await expect(Promise.all([asked[2], ...retried])).resolves.toEqual([true, true, true]);
+    expect(holds(first.hidden.id) && holds(second.hidden.id)).toBe(true);
+    reader.dispose();
+  });
+
+  it("reads anew for a task left and opened again at once, and keeps the old read's page out", async () => {
+    const { reads, reader, holds } = folded();
+    const left = reader.loadDeferredWork(first.anchor.id);
+    reader.park();
+    const opened = reader.loadDeferredWork(first.anchor.id);
+    await expect(left).resolves.toBe(false);
+    expect(reads).toHaveLength(2);
+    expect(reads[0]!.signal?.aborted).toBe(true);
+    reads[0]!.answer(first.anchor, third.hidden);
+    // The old read has ended by now, which must not make the new one forgotten.
+    const again = reader.loadDeferredWork(first.anchor.id);
+    expect(reads).toHaveLength(2);
+    reads[1]!.answer(first.anchor, first.hidden);
+    await expect(Promise.all([opened, again])).resolves.toEqual([true, true]);
+    expect(holds(first.hidden.id)).toBe(true);
+    expect(holds(third.hidden.id)).toBe(false);
+    const ended = reader.loadDeferredWork(second.anchor.id);
+    reader.dispose();
+    await expect(ended).resolves.toBe(false);
+    await expect(reader.loadDeferredWork(second.anchor.id)).resolves.toBe(false);
+    expect(reads).toHaveLength(3);
+  });
+
+  it("reads a stretch again whose page a burst of changes made stale, for everyone who asked", async () => {
+    const { reads, readAgain, reader, holds, change } = folded();
+    const asked = [reader.loadDeferredWork(first.anchor.id)];
+    // More changes than the store keeps for a read under way.
+    for (let frame = 0; frame < 16; frame++)
+      change(
+        2 + frame,
+        ...Array.from({ length: 128 }, (_, index) => {
+          const id = `busy:${frame}:${index}`;
+          const position = String(20 + frame * 128 + index);
+          return {
+            entityId: id,
+            operation: "upsert",
+            value: { ...item, id, messageId: createId("message"), position },
+          };
+        }),
+      );
+    asked.push(reader.loadDeferredWork(first.anchor.id));
+    reads[0]!.answer(first.anchor, third.hidden);
+    await readAgain;
+    expect(holds(third.hidden.id)).toBe(false);
+    asked.push(reader.loadDeferredWork(first.anchor.id));
+    reads[1]!.answer(first.anchor, first.hidden);
+    await expect(Promise.all(asked)).resolves.toEqual([true, true, true]);
+    expect(reads).toHaveLength(2);
+    expect(holds(first.hidden.id)).toBe(true);
+    reader.dispose();
+  });
+
+  it("reads again after a repair and installs only the page of the new cut", async () => {
+    const { reads, readAgain, reader, holds, stream, cut } = folded();
+    const asked = [reader.loadDeferredWork(first.anchor.id)];
+    expect(stream.receive({ ...cut, throughSequence: "2" })).toBe(true);
+    asked.push(reader.loadDeferredWork(first.anchor.id));
+    reads[0]!.answer(first.anchor, third.hidden);
+    await readAgain;
+    reads[1]!.answer(first.anchor, first.hidden);
+    await expect(Promise.all(asked)).resolves.toEqual([true, true]);
+    expect(holds(first.hidden.id)).toBe(true);
+    expect(holds(third.hidden.id)).toBe(false);
+    reader.dispose();
+  });
+
+  it("installs nothing for a stretch removed meanwhile, and leaves the others alone", async () => {
+    const { reads, reader, holds, change } = folded();
+    const removed = [first, first].map(({ anchor }) => reader.loadDeferredWork(anchor.id));
+    const kept = reader.loadDeferredWork(second.anchor.id);
+    change(2, { entityId: first.anchor.id, operation: "remove" });
+    reads[0]!.answer(first.anchor, first.hidden);
+    reads[1]!.answer(second.anchor, second.hidden);
+    await expect(Promise.all([...removed, kept])).resolves.toEqual([false, false, true]);
+    expect(holds(first.anchor.id) || holds(first.hidden.id)).toBe(false);
+    await expect(reader.loadDeferredWork(first.anchor.id)).resolves.toBe(false);
+    expect(reads).toHaveLength(2);
+    reader.dispose();
+  });
+
+  it("keeps the words that arrive while it is read", async () => {
+    const { reads, reader, detail, change } = folded();
+    const asked = [reader.loadDeferredWork(first.anchor.id)];
+    const words = { ...item, id: "words", messageId: createId("message"), position: "12" };
+    const upsert = (sequence: number, preview: string) =>
+      change(sequence, {
+        entityId: words.id,
+        operation: "upsert",
+        value: { ...words, revision: String(sequence), view: { preview } },
+      });
+    upsert(2, "The next");
+    asked.push(reader.loadDeferredWork(first.anchor.id));
+    upsert(3, "The next answer");
+    reads[0]!.answer(first.anchor, first.hidden);
+    await expect(Promise.all(asked)).resolves.toEqual([true, true]);
+    const { items, historyIds } = detail.transcript.getSnapshot();
+    expect(items.get(words.id)?.view.preview).toBe("The next answer");
+    expect(historyIds.slice(0, 2)).toEqual([first.anchor.id, first.hidden.id]);
+    expect(historyIds.at(-1)).toBe(words.id);
+    expect(reads).toHaveLength(1);
     reader.dispose();
   });
 });
@@ -4458,6 +4716,274 @@ describe("task lists from the shell and its pages", () => {
       client.dispose();
     }
   });
+  describe("marking tasks Done while the Done list is slow", () => {
+    const refusal = (retryable: boolean) =>
+      Response.json({
+        ok: false,
+        error: { code: "internal", message: "Unavailable", retryable },
+      });
+
+    /**
+     * A Home with five open tasks and more in Done than one page, whose answers to Done and to its
+     * list wait. The open tasks are the shell's own rows, or known from a page read past them.
+     */
+    async function slowDone(known: "the shell" | "a page" = "the shell") {
+      const tasks = Array.from({ length: 5 }, (_, index) => ({
+        ...task,
+        id: createId("thread"),
+        status: "idle" as const,
+        askedAt: minutesBefore(100 + index),
+        doneAt: null as string | null,
+      }));
+      const older = Array.from({ length: 50 }, (_, index) => ({
+        id: createId("thread"),
+        askedAt: minutesBefore(900 + index),
+        doneAt: minutesBefore(400 + index),
+      }));
+      const inShell = known === "the shell";
+      const lists = {
+        recentTaskIds: inShell ? tasks.map(({ id }) => id) : [],
+        nextBefore: inShell ? null : "open-1",
+      };
+      const host = scriptedHost({ tasks: inShell ? tasks : [], lists });
+      const reads: ((response: Response) => void)[] = [];
+      const commands: ((response: Response) => void)[] = [];
+      const rows = () => tasks.map(({ id, askedAt, doneAt }) => ({ id, askedAt, doneAt }));
+      /** The Done list as the Home holds it now. */
+      const page = () =>
+        taskPageResponse(host, [...rows().filter(({ doneAt }) => doneAt), ...older], {
+          nextBefore: "done-1",
+          totalItems: older.length,
+        });
+      const client = scriptedClient(host, async (input) => {
+        const { pathname, searchParams } = new URL(String(input));
+        if (pathname.endsWith("/commands.dispatch"))
+          return new Promise<Response>((resolve) => commands.push(resolve));
+        if (!pathname.endsWith("/tasks.page")) return new Response(null, { status: 404 });
+        const query = JSON.parse(searchParams.get("input") ?? "{}");
+        if (!query.done) return taskPageResponse(host, rows(), { nextBefore: null });
+        if (query.limit === 1) return page();
+        return new Promise<Response>((resolve) => reads.push(resolve));
+      });
+      const upserted = (at: number) =>
+        upsert("task", tasks[at]!.id, {
+          ...tasks[at]!,
+          revision: String(Number(host.head()) + 1),
+        });
+      const push = (at: number, doneAt: string | null) => {
+        tasks[at]!.doneAt = doneAt;
+        host.commit([upserted(at)]);
+      };
+      /** The Home's answer to the Done or Reopen it has waited longest with. */
+      const confirm = (at: number, doneAt: string | null, asOfSequence: string) => {
+        tasks[at]!.doneAt = doneAt;
+        commands.shift()!(
+          Response.json({
+            ok: true,
+            data: {
+              type: "thread.done.set",
+              thread: detailThread({ ...tasks[at]!, doneAt: doneAt as null }).thread,
+              asOfSequence,
+              wasDuplicate: false,
+            },
+          }),
+        );
+      };
+      /** How often each of the five is in the open list and in Done. */
+      const listed = () => {
+        const snapshot = { ...client.getSnapshot(), quietTasksAvailable: true };
+        const open = snapshot.tasks!.entries.filter(({ thread }) => !thread.doneAt);
+        const done = doneTaskList(snapshot)!.rows;
+        return {
+          open: tasks.map(({ id }) => open.filter(({ thread }) => thread.id === id).length),
+          done: tasks.map(({ id }) => done.filter(({ threadId }) => threadId === id).length),
+        };
+      };
+      await client.load();
+      const opening = client.loadDoneTasks();
+      await vi.waitFor(() => expect(reads).toHaveLength(1));
+      reads.shift()!(page());
+      await opening;
+      await vi.waitFor(() =>
+        expect(listed()).toEqual({ open: [1, 1, 1, 1, 1], done: [0, 0, 0, 0, 0] }),
+      );
+      const repair = () => host.repairShell(tasks, lists);
+      return {
+        client,
+        commands,
+        confirm,
+        host,
+        id: tasks[0]!.id,
+        listed,
+        older,
+        page,
+        push,
+        reads,
+        repair,
+        tasks,
+      };
+    }
+
+    it.each(["the shell", "a page"] as const)(
+      "lists each of five known from %s once, though the one list read they share is refused",
+      async (known) => {
+        const home = await slowDone(known);
+        vi.useFakeTimers();
+        try {
+          const before = home.page();
+          // The last two are Done in the same instant.
+          const doneAt = [5, 4, 3, 2, 2].map(minutesBefore);
+          for (const { id } of home.tasks)
+            void home.client.setTaskDone(id, true).catch(() => undefined);
+          await vi.advanceTimersByTimeAsync(0);
+          doneAt.forEach((at, index) => home.confirm(index, at, String(index + 2)));
+          await vi.advanceTimersByTimeAsync(0);
+          doneAt.forEach((at, index) => home.push(index, at));
+          // The read under way began before the pushes: what it brings is not shown, and the one
+          // after it is refused for good.
+          expect(home.reads).toHaveLength(1);
+          home.reads.shift()!(before);
+          await vi.advanceTimersByTimeAsync(0);
+          expect(home.reads).toHaveLength(1);
+          home.reads.shift()!(refusal(false));
+          await vi.advanceTimersByTimeAsync(60_000);
+          expect(home.reads, "a refused read was asked for again").toHaveLength(0);
+          expect(home.listed()).toEqual({ open: [0, 0, 0, 0, 0], done: [1, 1, 1, 1, 1] });
+        } finally {
+          home.client.dispose();
+          vi.useRealTimers();
+        }
+      },
+    );
+
+    it.each(["the answer", "the push"] as const)(
+      "is over with the Home's answer, and lists the task once, when %s comes first",
+      async (first) => {
+        const home = await slowDone();
+        vi.useFakeTimers();
+        try {
+          const over = vi.fn();
+          void home.client.setTaskDone(home.id, true).then(over);
+          await vi.advanceTimersByTimeAsync(0);
+          expect(home.listed().open[0], "the task left before the Home agreed").toBe(1);
+          if (first === "the push") home.push(0, time);
+          expect(over, "Done was over before the Home agreed").not.toHaveBeenCalled();
+          home.confirm(0, time, "2");
+          await vi.advanceTimersByTimeAsync(0);
+          expect(over, "Done waited for the Done list").toHaveBeenCalledOnce();
+          if (first === "the answer") home.push(0, time);
+          for (let read = 0; read < 3; read++) {
+            expect(home.listed()).toEqual({ open: [0, 1, 1, 1, 1], done: [1, 0, 0, 0, 0] });
+            home.reads.splice(0).forEach((answer) => answer(home.page()));
+            await vi.advanceTimersByTimeAsync(2_000);
+          }
+          expect(home.reads).toHaveLength(0);
+        } finally {
+          home.client.dispose();
+          vi.useRealTimers();
+        }
+      },
+    );
+
+    it("is over though the list cannot be read just now, and reads it again by itself", async () => {
+      const home = await slowDone();
+      vi.useFakeTimers();
+      try {
+        const over = vi.fn();
+        void home.client.setTaskDone(home.id, true).then(over);
+        await vi.advanceTimersByTimeAsync(0);
+        home.confirm(0, time, "2");
+        await vi.advanceTimersByTimeAsync(0);
+        home.push(0, time);
+        const elsewhere = { id: createId("thread"), askedAt: time, doneAt: time };
+        // The push had this read start over once; the one after it fails.
+        home.reads.shift()!(home.page());
+        await vi.advanceTimersByTimeAsync(0);
+        home.reads.shift()!(refusal(true));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(over).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(home.reads).toHaveLength(1);
+        home.older.unshift(elsewhere);
+        home.reads.shift()!(home.page());
+        await vi.advanceTimersByTimeAsync(0);
+        expect(home.listed().done).toEqual([1, 0, 0, 0, 0]);
+        const done = home.client.getSnapshot().doneTasks[mainDoneTasks]!.entries;
+        expect(done.map(({ thread }) => thread.id)).toContain(elsewhere.id);
+      } finally {
+        home.client.dispose();
+        vi.useRealTimers();
+      }
+    });
+
+    it.each(["reopened at once", "reopened by an agent's report"] as const)(
+      "leaves the task open, not in Done, when it is %s before the list answers",
+      async (how) => {
+        const home = await slowDone();
+        vi.useFakeTimers();
+        const open = { open: [1, 1, 1, 1, 1], done: [0, 0, 0, 0, 0] };
+        try {
+          const over = vi.fn();
+          void home.client.setTaskDone(home.id, true).then(over);
+          await vi.advanceTimersByTimeAsync(0);
+          home.confirm(0, time, "2");
+          await vi.advanceTimersByTimeAsync(0);
+          expect(over).toHaveBeenCalledOnce();
+          // The Home read the list for this answer before the task was reopened.
+          const stale = home.page();
+          home.push(0, time);
+          if (how === "reopened at once") {
+            void home.client.setTaskDone(home.id, false).then(over);
+            await vi.advanceTimersByTimeAsync(0);
+            home.confirm(0, null, "3");
+            await vi.advanceTimersByTimeAsync(0);
+            expect(over).toHaveBeenCalledTimes(2);
+          }
+          home.push(0, null);
+          expect(home.listed()).toEqual(open);
+          home.reads.shift()!(stale);
+          for (let read = 0; read < 3; read++) {
+            await vi.advanceTimersByTimeAsync(2_000);
+            expect(home.listed()).toEqual(open);
+            home.reads.splice(0).forEach((answer) => answer(home.page()));
+          }
+        } finally {
+          home.client.dispose();
+          vi.useRealTimers();
+        }
+      },
+    );
+
+    it("keeps a Done task listed once through a second push and a repair, until it is reopened", async () => {
+      const home = await slowDone();
+      vi.useFakeTimers();
+      const once = { open: [0, 1, 1, 1, 1], done: [1, 0, 0, 0, 0] };
+      try {
+        void home.client.setTaskDone(home.id, true).catch(() => undefined);
+        await vi.advanceTimersByTimeAsync(0);
+        home.confirm(0, time, "2");
+        await vi.advanceTimersByTimeAsync(0);
+        home.push(0, time);
+        expect(home.listed()).toEqual(once);
+        home.push(0, time);
+        expect(home.listed()).toEqual(once);
+        home.repair();
+        expect(home.listed()).toEqual(once);
+        for (let read = 0; read < 3; read++) {
+          home.reads.splice(0).forEach((answer) => answer(home.page()));
+          await vi.advanceTimersByTimeAsync(2_000);
+          expect(home.listed()).toEqual(once);
+        }
+        expect(home.reads).toHaveLength(0);
+        home.push(0, null);
+        expect(home.listed()).toEqual({ open: [1, 1, 1, 1, 1], done: [0, 0, 0, 0, 0] });
+      } finally {
+        home.client.dispose();
+        vi.useRealTimers();
+      }
+    });
+  });
+
   it("follows off-page moves in and out of Done in its count, reading the count once the pushes rest", async () => {
     const held = Array.from({ length: 50 }, (_, index) => ({
       id: createId("thread"),

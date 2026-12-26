@@ -253,7 +253,7 @@ integration("a Cloud Computer an operator gives, with nothing for sale", () => {
     // A second living Mac, and one that sleeps: its lease ran out, but it kept one.
     const second = await insertMacDeployment(database, person.id);
     await expect(give(...beside(second))).rejects.toMatchObject(refused);
-    await endLease(database, second.host.deploymentId);
+    await endLease(database, second.host.deploymentId, f.now);
     await expect(give(...beside(second))).rejects.toMatchObject(refused);
     await drop(second);
     // One whose first time still runs: it may only just have been set up.

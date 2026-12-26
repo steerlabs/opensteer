@@ -554,7 +554,7 @@ describeStore("a selected connection reads only its own lineage", (it) => {
         closeOwnerViews: async () => {},
         onTargetAcquired: () => () => {},
       },
-      plugins: { page: unused },
+      plugins: { page: unused, pages: unused },
       computer: async (owner, id, db) => ({
         ...(await tabComputer(owner, id, db)),
         connected: true,
@@ -737,7 +737,7 @@ describeStore("a selected connection reads only its own lineage", (it) => {
         closeOwnerViews: async () => {},
         onTargetAcquired: () => () => {},
       },
-      plugins: { page: unused },
+      plugins: { page: unused, pages: unused },
       computer: async (owner, id, db) => ({
         ...(await tabComputer(owner, id, db)),
         connected: true,

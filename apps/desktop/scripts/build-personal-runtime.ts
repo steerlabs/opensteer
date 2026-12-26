@@ -2226,7 +2226,7 @@ async function capture(
       output += chunk;
     });
     child.once("error", rejectPromise);
-    child.once("exit", (code, signal) => {
+    child.once("close", (code, signal) => {
       if (code === 0) resolvePromise(output.trim());
       else rejectPromise(new Error(`${executable} failed (${signal ?? `exit ${code}`}).`));
     });

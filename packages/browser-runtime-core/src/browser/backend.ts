@@ -376,6 +376,8 @@ export interface BrowserPage {
   /** Trusted input delivered to a native view, after application shortcut interception. */
   observePasskeyInput?(listener: () => void): () => void;
   observeHumanInput?(listener: (observation: HumanInputObservation) => void): () => void;
+  /** Whether the pointer that last moved over this page is its own window's, not one sent to it. */
+  ownPointerHovers?(): boolean;
   /** Opened behind its opener, as a ⌘-click opens a tab: nobody asked to look at it yet. */
   readonly openedInBackground?: boolean;
   /** A wake could not bring its tab back: a fresh page the ledger navigates to the tab's address. */

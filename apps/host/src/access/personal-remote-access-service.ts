@@ -1354,8 +1354,14 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
         });
       }
       const sameOrigin = credential.routeOrigin === admission.committedOrigin;
+      // The Account names the old address, or it made its entry anew and knows none.
       const rehomeFromCommitted =
-        credential.legacyRouteOrigins?.includes(admission.committedOrigin) ?? false;
+        credential.legacyRouteOrigins?.includes(admission.committedOrigin) ||
+        onlyDomainMoved(
+          this.#authority.deploymentId,
+          admission.committedOrigin,
+          credential.routeOrigin,
+        );
       if (!sameOrigin && !rehomeFromCommitted) {
         throw new OpensteerError({
           code: "conflict",
@@ -1838,6 +1844,15 @@ export type RemoteAccessStepAdmission =
       readonly action: "repair";
       readonly committedOrigin: string;
     };
+
+/** Whether both are this Deployment's own Connect address, `connect-<its id>.<domain>`. */
+function onlyDomainMoved(deploymentId: string, from: string, to: string): boolean {
+  const own = `connect-${deploymentId.slice("dep_".length).toLowerCase()}.`;
+  return [from, to].every((origin) => {
+    const { hostname, port } = new URL(origin);
+    return port === "" && hostname.startsWith(own);
+  });
+}
 
 /**
  * The one check every executor step makes (AD10): the step stands only while the latest Remote

@@ -1200,13 +1200,17 @@ export class RequestStore {
     bumpWriteSeq();
     const created = await commitPersonalMutation(this.#database, async (transaction, mutation) => {
       // The account's row comes before the task's, whether or not the refusal is written below.
-      if (input.authReason === "signed-out")
-        await transaction
+      if (input.authReason === "signed-out") {
+        const account = await transaction
           .selectFrom("harnessInstances")
-          .select("id")
+          .select(["enabled", "removedAt"])
           .where(sql<string>`id`, "=", input.harnessInstanceId)
           .forNoKeyUpdate()
-          .execute();
+          .executeTakeFirst();
+        // A delayed failure can arrive after the person turned off or removed the account.
+        if (account && (!account.enabled || account.removedAt))
+          return { result: null, refused: false };
+      }
       // A task moved off the account its refused Run ran on is not waiting for that account: the
       // move settles its asks, and one written after the move would wake the task again later.
       // Read under the task's lock, which the move also takes. The account's refusal stands.
@@ -2793,18 +2797,33 @@ export class RequestStore {
       });
     }
     const attemptedAt = new Date();
-    const result = await this.#database
-      .updateTable("requestContinuations")
-      .set({
-        attemptedAt,
-        reason: input.status === "undeliverable" ? input.reason!.trim().slice(0, 2_000) : null,
-        status: input.status,
-        updatedAt: attemptedAt,
-      })
-      .where("requestId", "=", input.requestId)
-      .where("status", "=", "waiting")
-      .executeTakeFirst();
-    return result.numUpdatedRows === 1n;
+    const write = async (database: Kysely<DatabaseSchema>) => {
+      const result = await database
+        .updateTable("requestContinuations")
+        .set({
+          attemptedAt,
+          reason: input.status === "undeliverable" ? input.reason!.trim().slice(0, 2_000) : null,
+          status: input.status,
+          updatedAt: attemptedAt,
+        })
+        .where("requestId", "=", input.requestId)
+        .where("status", "=", "waiting")
+        .executeTakeFirst();
+      return result.numUpdatedRows === 1n;
+    };
+    if (input.status === "waiting") return write(this.#database);
+    // An answer that will not arrive may be the last thing its task waited for.
+    return commitPersonalMutation(this.#database, async (transaction, mutation) => {
+      const recorded = await write(transaction);
+      const request = await transaction
+        .selectFrom("requests")
+        .select("originatingThreadId")
+        .where("id", "=", input.requestId)
+        .executeTakeFirst();
+      if (recorded && request?.originatingThreadId)
+        mutation.ownWorkChanged(request.originatingThreadId);
+      return recorded;
+    });
   }
 }
 

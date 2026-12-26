@@ -109,7 +109,8 @@ export class SavedLoginService {
     this.#offers = new PasswordsOffers({
       now: this.#now,
       onError: options.onError ?? (() => {}),
-      probe: (offer) => this.#passwords.probe(offer.ownerId, offer.vaultRunnerId, offer.site),
+      probe: (offer) =>
+        this.#passwords.probe(offer.ownerId, offer.vaultRunnerId, offer.site, "background"),
       wake: (offer) => this.#wake(offer),
     });
   }
@@ -407,7 +408,7 @@ function unavailable(site: string, reason: SavedLoginUnavailableReason): SavedLo
 }
 
 function availabilityReason(
-  availability: Exclude<PasswordSignInAvailability, "has-login">,
+  availability: Exclude<PasswordSignInAvailability | "unsupported", "has-login">,
 ): SavedLoginUnavailableReason {
   switch (availability) {
     case "no-login":
@@ -417,6 +418,8 @@ function availabilityReason(
     case "not-set-up":
       return "passwords-not-set-up";
     case "unavailable":
+      return "passwords-not-responding";
+    case "unsupported":
       return "unsupported";
   }
 }

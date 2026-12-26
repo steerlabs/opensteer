@@ -2,7 +2,7 @@ import { DeviceIdSchema } from "@opensteer/core";
 // @vitest-environment happy-dom
 import { tabFixture, tabStoreFixture } from "@opensteer/client/test-support";
 
-import { act, Profiler } from "react";
+import { act, Profiler, useSyncExternalStore } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -48,7 +48,11 @@ import {
   disposeMessageOutbox,
   initializeMessageOutbox,
 } from "@opensteer/client/host";
-import { mcpPresentationScenarios, mcpPresentationTool } from "@opensteer/client/test-support";
+import {
+  foldedWorkFixture,
+  mcpPresentationScenarios,
+  mcpPresentationTool,
+} from "@opensteer/client/test-support";
 import { AgentTranscript, ConversationActivity, SubagentSteps } from "./agent-activity.js";
 import type { TranscriptTabSource } from "./transcript-context.js";
 import type { WorkspaceNavigation } from "./workspace/navigation.js";
@@ -2461,6 +2465,62 @@ describe("deferred turn work hydration", () => {
       retry!.click();
     });
     expect(loadDeferredWork).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("a turn whose work folds into several stretches", () => {
+  async function opened() {
+    const work = await foldedWorkFixture();
+    function Turn() {
+      const { entries } = useSyncExternalStore(work.source.subscribe, work.source.getSnapshot);
+      return (
+        <AgentTranscript
+          attachmentReader={work.client}
+          entries={entries}
+          threadId={work.threadId}
+        />
+      );
+    }
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <Turn />
+        </MemoryRouter>,
+      );
+      await import("./markdown.js");
+    });
+    await act(async () => click(status(container)));
+    return { ...work, container };
+  }
+
+  it("reads each stretch once, and again only the one that failed when asked to retry", async () => {
+    const { anchorIds, container, dispose, landed, reads } = await opened();
+    const answer = async (index: number) => {
+      await act(async () => reads[index]!.answer());
+      expect(landed(index)).toBe(true);
+    };
+    try {
+      expect(reads.map(({ anchorId }) => anchorId)).toEqual(anchorIds);
+      await answer(0);
+      expect(reads).toHaveLength(3);
+      expect(container.textContent).toContain("Loading steps…");
+      await act(async () => reads[1]!.fail());
+      expect(container.textContent).toContain("Couldn’t load steps");
+      await act(async () => click(button(container, "Try again")));
+      expect(reads.map(({ anchorId }) => anchorId)).toEqual([...anchorIds, anchorIds[1]]);
+      await answer(2);
+      expect(container.textContent).toContain("Loading steps…");
+      await answer(3);
+      expect(reads).toHaveLength(4);
+      expect(container.textContent).not.toContain("Loading steps…");
+      expect(container.textContent).not.toContain("Couldn’t load steps");
+    } finally {
+      await act(async () => dispose());
+    }
   });
 });
 
