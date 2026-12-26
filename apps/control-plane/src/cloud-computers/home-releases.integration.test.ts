@@ -237,15 +237,14 @@ integration("the release a Cloud Computer is given", () => {
 
   it("holds one that two Homes went back from, and none for what one computer had of its own", async () => {
     const [first, second] = [await reporter(), await reporter()];
+    // A Home from before it could say why says nothing, and counts like one that only went back.
     const wentBack = (home: typeof first, at: Date, version = "1.2.9") =>
-      home("1.2.2", at, version, "unconfirmed");
+      home("1.2.2", at, version, home === first ? null : "unconfirmed");
     await noteConfiguredRelease(database, config.release, f.now);
     await name("1.2.9");
     const failure = minutes(5);
-    // An older Home says nothing of the reason.
-    for (const own of ["local", null])
-      for (const home of [first, second])
-        expect(await home("1.2.2", failure, "1.2.9", own)).toEqual([]);
+    for (const home of [first, second])
+      expect(await home("1.2.2", failure, "1.2.9", "local")).toEqual([]);
     for (let time = 0; time < 2; time++) expect(await wentBack(first, failure)).toEqual([]);
     expect(await given()).toBe("1.2.9");
     expect(await operator("home-releases")).toMatchObject({

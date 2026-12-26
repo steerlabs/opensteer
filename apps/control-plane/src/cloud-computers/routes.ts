@@ -404,7 +404,7 @@ export function registerCloudComputerRoutes(
       lastUpdate: HomeHealthReportSchema.shape.lastUpdate.unwrap().extend({
         result: z.enum(["rolled-back", "failed", "not-retried"]),
       }),
-      // Without it, as from an older Home, the failure holds nothing.
+      // An older Home sends none.
       updateFailure: HomeUpdateFailureSchema.optional(),
     }),
   );
