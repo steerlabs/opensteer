@@ -225,7 +225,7 @@ it("restores the last used computer directly from pre-populated executionPrefere
   expect(create.mock.calls[0]![0]).toMatchObject({ environmentId: macBookEnv.id });
 });
 
-it("starts a sleeping Cloud Computer with the first words, and sends the task at once", async () => {
+it("starts a sleeping Cloud Computer on a click in the box and sends the task at once", async () => {
   const press = (isActive: boolean) =>
     Object.defineProperty(navigator, "userActivation", { configurable: true, value: { isActive } });
   press(false);
@@ -263,10 +263,12 @@ it("starts a sleeping Cloud Computer with the first words, and sends the task at
   const create = watchStarts();
   const field = await until("no composer", () => composerField(document.body));
   expect(document.body.textContent).toContain(
-    "Your Cloud Computer is asleep. It wakes when you start a task, which can incur charges.",
+    "Your Cloud Computer is asleep. Using the message box wakes it and can incur charges.",
   );
   // The app's first page starts nothing.
   expect(wake).not.toHaveBeenCalled();
+  await click(field);
+  expect(document.body.textContent).toContain("Waking your computer…");
   await write(field, "Compile");
   expect(wake.mock.calls).toEqual([[{ environmentId: main.id }]]);
   await write(field, "Compile the app");

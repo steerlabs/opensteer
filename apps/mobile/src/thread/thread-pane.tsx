@@ -723,7 +723,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
         : null,
     [environment, snapshot.environments, snapshot.machines, snapshot.voiceHistory],
   );
-  const wakeComputer = useWakeForPerson(
+  const { wakeComputer, waking } = useWakeForPerson(
     props.hostClient,
     taskComputer,
     // A task stays under the screens opened over it. Coming back to it opens it again.
@@ -763,7 +763,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
       : canRespond && taskComputer?.agentsStopped
         ? taskComputer.detail
         : canRespond && environment?.status === "disconnected" && !computerPending
-          ? `${taskComputer?.name ?? environment.name} ${taskComputer && wakesForTask(taskComputer) ? (startHold ? "waking" : "asleep") : "offline"}`
+          ? `${taskComputer?.name ?? environment.name} ${taskComputer && wakesForTask(taskComputer) ? (startHold || waking ? "waking" : "asleep") : "offline"}`
           : null;
 
   const hold = mainComputerHold(snapshot.mainComputer);

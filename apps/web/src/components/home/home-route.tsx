@@ -290,12 +290,13 @@ function NewTaskComposer({
     selection,
   } = execution;
   const activeComputer = execution.computers.selected;
+  const { wakeComputer, waking } = useWakeForPerson(hostClient, activeComputer, "new");
   const wake = useWorkspaceWake(hostClient, activeComputer, chosenEnvironmentId, scopeKey, {
+    waking,
     target,
     home: execution.computers.options.find((item) => item.home),
     select: pickComputer,
   });
-  const wakeComputer = useWakeForPerson(hostClient, activeComputer, "new");
   const startingSelection = wake && !wake.sends ? null : selection;
   const canCreateThread = canCreate && startingSelection !== null;
   const inputRef = useRef<HTMLElement | null>(null);

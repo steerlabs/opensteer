@@ -6922,6 +6922,7 @@ it("says nothing of the main computer while it is there, and its offline status 
   await type(container, "Message", "A");
   await type(container, "Message", "And");
   expect(wake.mock.calls).toEqual([[{ environmentId: id }]]);
+  expect(container.querySelector("header")?.textContent).toContain(`${name} waking`);
   // Sent, it says what the task waits for, not "Starting" on a computer that is asleep.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const asleep = host.client.getSnapshot() as typeof initial;

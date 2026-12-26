@@ -285,12 +285,14 @@ function NewTask(
   const hold = mainComputerHold(snapshot.mainComputer);
   const cloudReady = waitingCloudComputer(snapshot.mainComputer);
   // Until the socket confirms a scope, we cannot judge the saved workspace owner.
+  const { wakeComputer, waking } = useWakeForPerson(hostClient, selectedComputer);
   const wake = useWorkspaceWake(
     scopeKey === null ? null : hostClient,
     selectedComputer,
     chosenEnvironmentId,
     scopeKey,
     {
+      waking,
       target,
       home: computers.options.find((item) => item.home),
       select: selectComputer,
@@ -307,7 +309,6 @@ function NewTask(
             execution,
           });
 
-  const wakeComputer = useWakeForPerson(hostClient, selectedComputer);
   const changeText = (next: string): void => {
     setLine(null);
     if (next !== text) wakeComputer();

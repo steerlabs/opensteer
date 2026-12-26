@@ -424,7 +424,11 @@ const ThreadView = memo(function ThreadView({
     startingEnvironmentIds,
   } = shell;
   const archived = thread.status === "archived";
-  const wakeComputer = useWakeForPerson(hostClient, taskComputer, archived ? undefined : thread.id);
+  const { wakeComputer, waking } = useWakeForPerson(
+    hostClient,
+    taskComputer,
+    archived ? undefined : thread.id,
+  );
   const pickerActions = useModelPickerActions(hostClient, reportFailure);
   // This task's handed-out work, its questions and its browsers, and nothing of anyone else's.
   const scope = useThreadScope(hostClient, thread.id, entries);
@@ -1289,7 +1293,11 @@ const ThreadView = memo(function ThreadView({
     const name = taskComputer?.name ?? thread.runnerLabel;
     taskLabel = (
       <>
-        {taskComputer && wakesForTask(taskComputer) ? (startHold ? "Waking" : "Asleep") : "Offline"}
+        {taskComputer && wakesForTask(taskComputer)
+          ? startHold || waking
+            ? "Waking"
+            : "Asleep"
+          : "Offline"}
         <span className="thread__connection-name">{` · ${name}`}</span>
       </>
     );

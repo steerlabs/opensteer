@@ -483,6 +483,7 @@ describe("what the open task shows of itself", () => {
     await act(async () => rewrite(field, "A"));
     await act(async () => rewrite(field, "And"));
     expect(wake.mock.calls).toEqual([[{ environmentId }]]);
+    expect(element(".thread__connection-label").textContent).toBe("Waking · Mac mini");
     // Sent, the computer that is asleep is what the task waits for.
     const transcript = fixture.source.getThreadTranscript(expenses)!;
     const run = { id: "run_1", runOrdinal: 1, createdAt: new Date().toISOString() };

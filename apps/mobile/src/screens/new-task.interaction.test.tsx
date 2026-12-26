@@ -1582,9 +1582,7 @@ it("starts a sleeping Cloud Computer with the first words, and sends the task at
   expect(wake.mock.calls).toEqual([[{ environmentId: main.id }]]);
   await act(async () => harness.composerProps!.onChangeText("Run the tests"));
   await vi.waitFor(async () => expect((await saved())?.text).toBe("Run the tests"));
-  expect(container.textContent).toContain(
-    "Your Cloud Computer is asleep. It wakes when you start a task, which can incur charges.",
-  );
+  expect(container.textContent).toContain("Waking your computer…");
   expect(wake.mock.calls).toEqual([[{ environmentId: main.id }]]);
   await act(async () => harness.composerProps!.onChangeText("Run the tests"));
   expect(harness.composerProps?.blocker).toBeNull();
