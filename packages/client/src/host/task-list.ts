@@ -997,6 +997,7 @@ export type TaskWaitingReasonKind =
   | "account-preparing"
   | "computer-offline"
   | "computer-waking"
+  | "computer-starting"
   | "open-helper"
   | "stop-unconfirmed"
   | "tasks-off";

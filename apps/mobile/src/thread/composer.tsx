@@ -644,6 +644,7 @@ export const Composer = memo(function Composer(props: {
       disabledReason={props.settingsDisabledReason}
       blockedReason={executionBlockedReason}
       missing={placement && accountNote(placement)}
+      returning={placement?.returning}
       pending={executionPending}
       driverKind={placement?.driverKind}
       engineName={placement?.engineName ?? "AI"}

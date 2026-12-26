@@ -622,6 +622,7 @@ export function FirstMessageComposer(props: {
         (props.execution.blocked === null || executionPending ? null : props.blocker?.reason)
       }
       missing={placement && accountNote(placement)}
+      returning={placement?.returning}
       pending={executionPending}
       driverKind={placement?.driverKind}
       engineName={

@@ -1,4 +1,9 @@
-import { deviceAccess, type MachineSummary, type RemovedDeviceSummary } from "@opensteer/protocol";
+import {
+  workspaceReturnLabel,
+  deviceAccess,
+  type MachineSummary,
+  type RemovedDeviceSummary,
+} from "@opensteer/protocol";
 import { z } from "zod";
 import {
   computerGlyph,
@@ -51,6 +56,7 @@ export interface ExecutionComputer {
   /** The owner can request wake. This alone never permits a task (`canExecuteTasks`). */
   readonly canWakeWorkspace?: true;
   readonly managedWorkspace?: true;
+  readonly returning?: string;
   readonly detail: string;
   readonly environmentId: string;
   readonly glyph: ComputerGlyph;
@@ -408,6 +414,9 @@ export function toExecutionComputer(
     agentsStopped,
     canExecuteTasks: environment.can.executeTasks,
     ...(environment.managedWorkspace ? { managedWorkspace: true } : {}),
+    ...(!environment.connected && environment.workspaceReturn
+      ? { returning: workspaceReturnLabel(environment.workspaceReturn) }
+      : {}),
     ...(environment.can.wakeWorkspace &&
     !environment.connected &&
     (environment.kind !== "main" || environment.managedWorkspace) &&

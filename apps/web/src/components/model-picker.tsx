@@ -151,9 +151,11 @@ export function ModelPicker({
       selectionEnvironmentId: blocked.environmentId,
       startingEnvironmentIds,
     });
-  const unavailable = blocked !== null && route === null && !pending;
-  const mark = markOnly && !required && !unavailable;
-  const missing = unavailable ? ((placement && accountNote(placement)) ?? "Unavailable") : null;
+  const returning = placement?.returning;
+  const unavailable = blocked !== null && route === null && !pending && returning === undefined;
+  const mark = markOnly && !required && !unavailable && !returning;
+  const missing =
+    returning ?? (unavailable ? ((placement && accountNote(placement)) ?? "Unavailable") : null);
   const level =
     route && selection ? reasoningLevel(route.model, selection.modelSelection.options) : null;
   const close = () => {

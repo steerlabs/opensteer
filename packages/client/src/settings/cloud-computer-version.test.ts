@@ -16,10 +16,10 @@ describe("the version shown in About", () => {
   it("names the running release and dates a real switch in the viewer’s calendar", () => {
     expect(cloudComputerVersion(report(switchResult), now)).toEqual({
       title: "Cloud Computer · 0.2.236",
-      detail: "Updated today",
+      detail: `Updated today, ${new Date(switchResult.at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`,
     });
-    expect(cloudComputerVersion(report(switchResult), new Date(2026, 11, 27, 8))?.detail).toBe(
-      "Updated yesterday",
+    expect(cloudComputerVersion(report(switchResult), new Date(2026, 11, 27, 8))?.detail).toContain(
+      "Updated yesterday,",
     );
     expect(
       cloudComputerVersion(report(switchResult), new Date("2027-01-03T12:00:00Z"))?.detail,

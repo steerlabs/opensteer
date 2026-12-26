@@ -161,6 +161,7 @@ export const RunnerCapabilitySchema = z.enum([
   "runner-power-state-v1",
   // Says it was asked to stop (update, quit, restart) before it starts stopping.
   "runner-planned-stop-v1",
+  "runner-update-stop-v1",
   "trigger-stop-generation-v1",
   "attempt-stop-state-v1",
   // Tells the Home when the person stopped agents on its computer, and when they resume.

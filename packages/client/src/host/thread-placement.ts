@@ -1,3 +1,4 @@
+import { workspaceReturnLabel } from "@opensteer/protocol";
 import type { EnvironmentSummary, HarnessSummary, ThreadSummary } from "./client.js";
 import { accountDisplayName, addressBefore } from "./account-name.js";
 import type { WithheldAccessModes } from "./access-modes.js";
@@ -56,6 +57,8 @@ export interface ThreadPlacementOption {
   readonly accountName: string;
   readonly available: boolean;
   readonly availability: ThreadPlacementAvailability;
+  /** Empty during a brief interruption, absent on a genuine disconnect. */
+  readonly returning?: string;
   /** ISO timestamp when this account's catalog was last observed by the Host, if ever. */
   readonly capturedAt?: string | null | undefined;
   /** The Home rules it out, for the reason in `detail`: checking again changes nothing. */
@@ -313,7 +316,12 @@ function placementOption(
       : [];
   const withheld =
     advertised?.readiness === "unavailable" ? undefined : advertised?.withheldAccessModes;
+  const returning =
+    !environment.connected && environment.workspaceReturn
+      ? workspaceReturnLabel(environment.workspaceReturn)
+      : undefined;
   const base = {
+    ...(returning !== undefined ? { returning } : {}),
     accentColor: harness.accentColor ?? null,
     accessModes:
       advertised && advertised.readiness !== "unavailable" ? advertised.accessModes : null,
@@ -381,7 +389,7 @@ function placementOption(
       ...base,
       availability: "disconnected",
       available: false,
-      detail: "This work location is not connected",
+      detail: returning ?? "This work location is not connected",
       models: [],
       modelSelection: unavailableSelection,
     };

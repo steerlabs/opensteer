@@ -58,7 +58,7 @@ function makeIdentity(
     bootId,
     capabilities: [
       ...(options.powerCapable === false ? [] : [runnerPowerStateCapability]),
-      ...(options.plannedStopCapable ? [runnerPlannedStopCapability] : []),
+      ...(options.plannedStopCapable ? [runnerPlannedStopCapability, "runner-update-stop-v1"] : []),
     ],
     connectionGeneration: generation,
     connectionId,
@@ -396,13 +396,15 @@ describe("RunnerRegistry asleep state machine", () => {
 describe("RunnerRegistry planned stops", () => {
   it("records runner.stopping only from a Runner that advertised it, then answers", async () => {
     const recorded: RunnerIdentity[] = [];
+    let update = false;
     let answeredBeforeRecord = false;
     let capablePeer!: MemoryPeer;
     const registry = new RunnerRegistry({
       hooks: {
         authorize: async () => undefined,
         onEvent: async (_identity, event) => event.ordinal,
-        onPlannedStop: async (identity) => {
+        onPlannedStop: async (identity, updating) => {
+          update = updating;
           answeredBeforeRecord = capablePeer.sent.some(
             (message) => message.type === "host.stopping.recorded",
           );
@@ -416,9 +418,16 @@ describe("RunnerRegistry planned stops", () => {
       await registry.register(capable, capablePeer);
       expect(capablePeer.sent.find((message) => message.type === "host.welcome")).toMatchObject({
         acceptsPlannedStop: true,
+        acceptsUpdateStop: true,
       });
       const requestId = randomUUID() as RunnerStopping["requestId"];
-      await registry.handle(capablePeer, { ...capable.fence, requestId, type: "runner.stopping" });
+      await registry.handle(capablePeer, {
+        ...capable.fence,
+        requestId,
+        type: "runner.stopping",
+        updating: true,
+      });
+      expect(update).toBe(true);
       expect(recorded).toEqual([capable]);
       // The Runner hears back only once the stop is recorded.
       expect(answeredBeforeRecord).toBe(false);

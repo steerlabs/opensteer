@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ThreadAccessModeSchema, type ThreadAccessMode } from "@opensteer/core";
 import { HarnessInstanceCatalogSchema } from "@opensteer/protocol";
+import { accountNote } from "./execution-menu.js";
 import type { EnvironmentSummary, HarnessSummary } from "./client.js";
 import {
   compatibleThreadPlacements,
@@ -174,6 +175,36 @@ describe("Thread placement", () => {
       const options = threadPlacementOptions([computer], [{ ...harnesses[0]!, name: name! }]);
       expect(options[0]?.accountName).toBe(expected);
     }
+  });
+
+  it.each([
+    ["restarting", "Restarting, about 2 min"],
+    ["checking", "Checking…"],
+    ["updating", "Updating, about 2 min"],
+    ["starting", "Starting, about 2 min"],
+    ["waking", "Waking, about 15 sec"],
+    [undefined, "Offline"],
+  ] as const)("keeps the selected model unavailable but explains %s", (workspaceReturn, label) => {
+    const computer = environment("environment-main", "main", "Cloud Computer", []);
+    const [account] = threadPlacementOptions(
+      [
+        {
+          ...computer,
+          managedWorkspace: true,
+          workspaceReturn: workspaceReturn && {
+            reason: workspaceReturn,
+            expectedAt: "2026-12-26T12:02:00.000Z",
+            expiresAt: "2026-12-26T12:04:00.000Z",
+          },
+          connected: false,
+          status: "disconnected",
+          can: { executeTasks: false, wakeWorkspace: true },
+        },
+      ],
+      harnesses,
+    );
+    expect(account?.available).toBe(false);
+    expect(accountNote(account!)).toBe(label);
   });
 
   it("offers the accounts of a computer that sleeps only where a task wakes it, and no sign-in there", () => {

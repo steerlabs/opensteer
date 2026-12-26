@@ -695,7 +695,7 @@ export interface HostServerDependencies {
   readonly managedWorkspace?: Pick<
     ReturnType<typeof managedWorkspaceComputer>,
     "identify" | "request"
-  >;
+  > & { readonly workspaceFor?: import("./identity/managed-workspace.js").WorkspaceFor };
   /** Refuse any local Runner browser auxiliary stream for the main computer on a managed Home. */
   readonly refuseLocalMainBrowserRelay?: boolean;
   /** The Opensteer Account link, on every Personal Host whether or not it has Remote access. */
@@ -1966,6 +1966,7 @@ export async function createHostServer(
 
   const listMachines = async (owner: UserId) => {
     const summaries = await machineSummaries(owner);
+    const workspace = await dependencies.managedWorkspace?.workspaceFor?.(owner);
     const exits = dependencies.browser.hosted?.exits;
     return hostApi["machines.list"].success.parse({
       ...(exits?.view ? { browserExit: exits.view } : {}),
@@ -1974,6 +1975,12 @@ export async function createHostServer(
         const live = machine.selfRunnerId
           ? dependencies.runners.liveMachineFacts?.(machine.selfRunnerId)
           : undefined;
+        if (
+          workspace &&
+          workspace.runnerId === machine.selfRunnerId &&
+          machine.status === "offline"
+        )
+          return { ...machine, workspaceReturn: workspace.workspaceReturn };
         return live ? { ...machine, live } : machine;
       }),
     });

@@ -1342,17 +1342,19 @@ const ThreadView = memo(function ThreadView({
     taskLabel = taskComputer.detail;
   } else if (
     environmentStatus === "disconnected" &&
+    taskComputer?.returning !== "" &&
     (executionResourcesLoaded || executionResourcesUnreadable)
   ) {
     // Not read yet is not an outage: a task opened from what was saved has no computer to name.
     const name = taskComputer?.name ?? thread.runnerLabel;
     taskLabel = (
       <>
-        {taskComputer && wakesForTask(taskComputer)
-          ? startHold || waking
-            ? "Waking"
-            : "Asleep"
-          : "Offline"}
+        {taskComputer?.returning ??
+          (taskComputer && wakesForTask(taskComputer)
+            ? startHold || waking
+              ? "Waking"
+              : "Asleep"
+            : "Offline")}
         <span className="thread__connection-name">{` · ${name}`}</span>
       </>
     );

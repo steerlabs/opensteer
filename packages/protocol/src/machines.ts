@@ -95,6 +95,32 @@ export type MachineDevice = z.infer<typeof MachineDeviceSchema>;
 export const MachineKindSchema = DeviceKindSchema;
 export type MachineKind = z.infer<typeof MachineKindSchema>;
 
+export const WorkspaceReturnSchema = z.object({
+  reason: z.enum(["checking", "restarting", "updating", "starting", "waking"]),
+  expectedAt: z.iso.datetime(),
+  expiresAt: z.iso.datetime(),
+  /** A short interruption need not appear in the message box. */
+  quiet: z.literal(true).optional(),
+});
+export type WorkspaceReturn = z.infer<typeof WorkspaceReturnSchema>;
+
+/** The message box, task header and agent see the same estimate. */
+export function workspaceReturnLabel(notice: WorkspaceReturn): string {
+  if (notice.quiet) return "";
+  switch (notice.reason) {
+    case "checking":
+      return "Checking…";
+    case "waking":
+      return "Waking, about 15 sec";
+    case "starting":
+      return "Starting, about 2 min";
+    case "updating":
+      return "Updating, about 2 min";
+    case "restarting":
+      return "Restarting, about 2 min";
+  }
+}
+
 export const MachineSummarySchema = z.object({
   selfRunnerId: DeviceViewSchema.shape.selfRunnerId.optional(),
   drivers: DeviceViewSchema.shape.drivers.optional(),
@@ -242,6 +268,7 @@ const LiveMachineFactsViewSchema = z.object({
  * neither task writes nor heartbeats move its revision.
  */
 export const MachineListSummarySchema = MachineSummarySchema.extend({
+  workspaceReturn: WorkspaceReturnSchema.optional(),
   /** Threads placed here, which lose the computer they run on with it. */
   pinnedThreads: z.number().int().nonnegative().max(1_000_000),
   /** Live memory, CPU, power and running-task facts from the Runner's last heartbeat. */

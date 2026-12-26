@@ -72,7 +72,12 @@ async function startMockPowerHost(acceptsPowerState: boolean, acceptsPlannedStop
                 : {}),
               ...(acceptsPlannedStop &&
               parsed.descriptor.capabilities.includes(runnerPlannedStopCapability)
-                ? { acceptsPlannedStop: true }
+                ? {
+                    acceptsPlannedStop: true,
+                    ...(parsed.descriptor.capabilities.includes("runner-update-stop-v1")
+                      ? { acceptsUpdateStop: true }
+                      : {}),
+                  }
                 : {}),
               allowedModules: ["shell"],
               bootId: parsed.descriptor.bootId,
@@ -108,7 +113,8 @@ async function startMockPowerHost(acceptsPowerState: boolean, acceptsPlannedStop
       for (const { socket, frame } of stops.splice(0)) {
         if (frame.type !== "runner.stopping") continue;
         const { type: _type, ...fenced } = frame;
-        socket.send(JSON.stringify({ ...fenced, type: "host.stopping.recorded" }));
+        const { updating: _updating, ...reply } = fenced;
+        socket.send(JSON.stringify({ ...reply, type: "host.stopping.recorded" }));
       }
     },
     descriptors,
@@ -313,6 +319,9 @@ describe("ReconnectingHostConnection planned stop notification", () => {
       host.answerStops();
       await stopping;
       expect(said()).toEqual(says);
+      const stop = host.received.find((frame) => frame.type === "runner.stopping");
+      if (updating) expect(host.descriptors[0]?.capabilities).toContain("runner-update-stop-v1");
+      expect(stop?.updating).toBe(updating);
     } finally {
       abort.abort();
       await running;

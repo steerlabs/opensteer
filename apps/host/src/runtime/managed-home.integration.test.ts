@@ -839,6 +839,20 @@ it.each([true, false])(
           expect.objectContaining({ type: "run.execute", threadId: taskId, environmentId }),
         );
         await expect.poll(() => wakes.length, { timeout: 10_000 }).toBe(1);
+        const waiting = await careful("opensteer_state", { area: "devices" });
+        expect(waiting.structuredContent).toMatchObject({
+          view: {
+            machines: [
+              {
+                workspaceReturn: {
+                  reason: "waking",
+                  expectedAt: expect.any(String),
+                  expiresAt: expect.any(String),
+                },
+              },
+            ],
+          },
+        });
       }
       const turn = await host.store.enqueueThreadInput({
         threadId: thread.id,

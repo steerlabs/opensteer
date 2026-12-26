@@ -762,7 +762,8 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
       : canRespond && taskComputer?.agentsStopped
         ? taskComputer.detail
         : canRespond && environment?.status === "disconnected" && !computerPending
-          ? `${taskComputer?.name ?? environment.name} ${taskComputer && wakesForTask(taskComputer) ? (startHold || waking ? "waking" : "asleep") : "offline"}`
+          ? (taskComputer?.returning ??
+            `${taskComputer?.name ?? environment.name} ${taskComputer && wakesForTask(taskComputer) ? (startHold || waking ? "waking" : "asleep") : "offline"}`)
           : null;
 
   const mainComputerLine = useMainComputerNotice(hostClient);

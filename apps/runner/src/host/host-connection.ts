@@ -47,6 +47,7 @@ import {
   runFileTransferProofPayload,
   runnerDeviceFactsCapability,
   runnerPlannedStopCapability,
+  runnerUpdateStopCapability,
   runnerPowerStateCapability,
   triggerStopGenerationCapability,
   attemptStopStateCapability,
@@ -473,6 +474,7 @@ export class ReconnectingHostConnection {
   #activeSink:
     | {
         readonly acceptsPlannedStop: boolean;
+        readonly acceptsUpdateStop: boolean;
         readonly acceptsPowerState: boolean;
         readonly sink: CausallyOrderedRunnerSink;
         readonly socket: WebSocket;
@@ -813,7 +815,13 @@ export class ReconnectingHostConnection {
     try {
       // A send stalled behind queued data counts against the same deadline.
       await withTimeout(
-        active.sink.send({ requestId, type: "runner.stopping" }).then(() => recorded),
+        active.sink
+          .send({
+            requestId,
+            type: "runner.stopping",
+            ...(updating && active.acceptsUpdateStop ? { updating: true as const } : {}),
+          })
+          .then(() => recorded),
         stoppingRecordTimeoutMs,
         { timeoutError: () => new Error("The Home did not record the planned stop") },
       );
@@ -1113,6 +1121,7 @@ export class ReconnectingHostConnection {
       }
       this.#activeSink = {
         acceptsPlannedStop: welcome.acceptsPlannedStop === true,
+        acceptsUpdateStop: welcome.acceptsUpdateStop === true,
         acceptsPowerState: welcome.acceptsPowerState === true && this.#supportsPowerState(),
         sink,
         sleepingSent: false,
@@ -1369,6 +1378,7 @@ export class ReconnectingHostConnection {
         ...(this.#supportsPowerState() ? [runnerPowerStateCapability] : []),
         ...(this.#integrationsModule?.macApps ? [macPluginAppsCapability] : []),
         runnerPlannedStopCapability,
+        ...(this.#sleepsWhenIdle ? [runnerUpdateStopCapability] : []),
         ...(this.#agentsStoppedSince === undefined ? [] : [runnerAgentStopCapability]),
         ...(agents
           ? ([

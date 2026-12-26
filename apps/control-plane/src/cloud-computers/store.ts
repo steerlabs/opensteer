@@ -3738,6 +3738,19 @@ export class CloudComputerStore {
     return { subject: row.accountId, generation: row.generation, personalLinux: row.personalLinux };
   }
 
+  /** Only a positive power observation, never keys, addresses, workers or a wake. */
+  async workspacePower(
+    id: CloudComputerId,
+    authorization: string | undefined,
+    input: WorkspaceWake,
+  ) {
+    await this.#db.transaction().execute((tx) => this.#workspaceHome(tx, id, authorization, input));
+    const workspace = (await this.#options.workspaces?.views([id]))?.get(id);
+    return workspace?.state === "running" || workspace?.state === "starting"
+      ? workspace.state
+      : undefined;
+  }
+
   async wakeWorkspace(
     id: CloudComputerId,
     authorization: string | undefined,
