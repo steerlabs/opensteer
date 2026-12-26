@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DeploymentIdSchema } from "@opensteer/core";
 import {
+  ChromeNativeRequestSchema,
   opensteerChromeExtensionOrigin,
   opensteerChromeNativeHostName,
 } from "@opensteer/protocol/browser-sources";
@@ -197,6 +198,56 @@ describe("createChromeNativeConnectHandler", () => {
     expect(bindDeviceSession.mock.invocationCallOrder[0]!).toBeLessThan(
       pair.mock.invocationCallOrder[0]!,
     );
+  });
+
+  it("targets only an existing profile on this signed-in desktop's Opensteer after a move", async () => {
+    const pair = vi.fn(async () => ({ invitation: "replacement" }));
+    const handler = createChromeNativeConnectHandler({
+      bindDeviceSession,
+      computerName: async () => "Mac",
+      isSignedIn: async () => true,
+      pair,
+      resolveLocalTarget: async () => ({ deploymentId, place: "device" }),
+    });
+    const sourceId = "bsr_11111111-1111-4111-8111-111111111111";
+    const request = (id: string) =>
+      ChromeNativeRequestSchema.parse({
+        type: "connect",
+        version: 1,
+        profiles: [{ deploymentId: id, sourceId }],
+      });
+    await expect(
+      handler(request("dep_22222222-2222-4222-8222-222222222222")),
+    ).resolves.not.toHaveProperty("replaces");
+    expect(pair).toHaveBeenCalledWith({ deploymentId, idempotencyKey: expect.any(String) });
+    await expect(handler(request(deploymentId))).resolves.toMatchObject({
+      ok: true,
+      replaces: sourceId,
+    });
+    expect(pair).toHaveBeenCalledWith(
+      expect.objectContaining({
+        deploymentId,
+        replaceSourceId: "bsr_11111111-1111-4111-8111-111111111111",
+      }),
+    );
+  });
+
+  it("never falls back to a fresh invitation when the Home refuses a replacement", async () => {
+    const handler = createChromeNativeConnectHandler({
+      bindDeviceSession,
+      computerName: async () => "Mac",
+      isSignedIn: async () => true,
+      pair: async () => {
+        throw new Error("No longer live");
+      },
+      resolveLocalTarget: async () => ({ deploymentId, place: "device" }),
+    });
+    const request = ChromeNativeRequestSchema.parse({
+      type: "connect",
+      version: 1,
+      profiles: [{ deploymentId, sourceId: "bsr_11111111-1111-4111-8111-111111111111" }],
+    });
+    await expect(handler(request)).resolves.toEqual({ ok: false, reason: "not-connected" });
   });
 
   it("asks the main computer's Home without binding: it is on this Mac", async () => {
