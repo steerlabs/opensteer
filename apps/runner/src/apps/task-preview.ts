@@ -14,6 +14,24 @@ export class PreviewOffline extends Error {
 
 type Owner = { pid: number; user: number };
 
+/** ss can spell both ends of an IPv4 connection as IPv4-mapped addresses
+ * when the listener accepts both families. Require exactly one matching owner. */
+export function linuxPeerPid(
+  output: string,
+  host: "127.0.0.1" | "::1",
+  port: number,
+  client: number,
+): number | undefined {
+  const ips = host === "::1" ? ["[::1]"] : ["127.0.0.1", "[::ffff:127.0.0.1]"];
+  const rows = output.split("\n").filter((line) => {
+    const pair = /^\s*(?:ESTAB\s+)?\d+\s+\d+\s+(\S+)\s+(\S+)/u.exec(line);
+    return pair && ips.some((ip) => pair[1] === ip + ":" + port && pair[2] === ip + ":" + client);
+  });
+  if (rows.length !== 1) return undefined;
+  const matches = [...rows[0]!.matchAll(/\("[^"]+",pid=(\d+),/gu)];
+  return matches.length === 1 ? Number(matches[0]![1]) : undefined;
+}
+
 // Inspect the accepted end of this connection, never a cached port owner. A listener can
 // change between requests. No HTTP bytes travel until this exact peer has been checked.
 async function peer(socket: Socket, signal: AbortSignal): Promise<Owner | undefined> {
@@ -40,12 +58,11 @@ async function peer(socket: Socket, signal: AbortSignal): Promise<Owner | undefi
   if (process.platform === "linux") {
     const { stdout } = await run(
       "/usr/bin/ss",
-      ["-Htnp", "state", "established", `( src ${ip}:${port} and dst ${ip}:${client} )`],
+      ["-Htnp", "state", "established", `( sport = :${port} and dport = :${client} )`],
       options,
     );
-    const matches = [...stdout.matchAll(/\("([^"]+)",pid=(\d+),/gu)];
-    if (matches.length !== 1) return;
-    const pid = Number(matches[0]![2]);
+    const pid = linuxPeerPid(stdout, host, port, client);
+    if (!pid) return;
     const { uid } = await stat("/proc/" + pid);
     return { pid, user: uid };
   }

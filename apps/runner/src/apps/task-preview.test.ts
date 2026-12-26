@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { once } from "node:events";
 import { createServer } from "node:net";
 import { expect, it } from "vitest";
-import { connectTaskPreview } from "./task-preview.js";
+import { connectTaskPreview, linuxPeerPid } from "./task-preview.js";
 import { ExecutionContainment, executionScopeVariable } from "../runtime/execution-containment.js";
 
 it("requires this task's live containment proof, even for same-user processes", async () => {
@@ -119,3 +119,15 @@ it.runIf(process.platform === "darwin" || process.platform === "linux")(
     }
   },
 );
+
+it("recognizes the exact Linux loopback pair including a dual-stack listener", () => {
+  const row = (ip: string) => `0 0 ${ip}:5173 ${ip}:43117 users:(("node",pid=123,fd=10))`;
+  const pid = (line: string) => linuxPeerPid(line, "127.0.0.1", 5173, 43117);
+  expect(pid(row("127.0.0.1"))).toBe(123);
+  expect(pid(row("[::ffff:127.0.0.1]"))).toBe(123);
+  expect(linuxPeerPid(row("[::1]"), "::1", 5173, 43117)).toBe(123);
+  expect(pid(row("127.0.0.2"))).toBeUndefined();
+  expect(pid(row("127.0.0.1").replace("43117", "44117"))).toBeUndefined();
+  expect(pid(row("127.0.0.1") + "\n" + row("127.0.0.1"))).toBeUndefined();
+  expect(pid(row("127.0.0.1").split("users:")[0]!)).toBeUndefined();
+});
