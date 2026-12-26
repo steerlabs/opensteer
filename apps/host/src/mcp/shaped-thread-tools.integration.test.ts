@@ -3427,6 +3427,51 @@ describeStore("shaped agent task tools", (it) => {
     );
     expect(followed.items.length).toBeGreaterThan(0);
 
+    // The activity around a message has what came before and after it, and goes on from there.
+    const around = async (input: object) =>
+      ThreadReadOutputSchema.parse(
+        productToolOutput(
+          await s.product.opensteer_task_read({
+            caller: s.caller,
+            input: opensteer_task_read.input.parse({
+              taskId: f.thread.id,
+              view: "activity",
+              ...input,
+            }),
+            operationKey: randomUUID(),
+          }),
+        ),
+      );
+    const whole = (await around({ limit: 100 })).items.map((item) => item.itemId);
+    const at = whole.indexOf(msgIds[2]!);
+    const window = await around({ aroundMessageId: msgIds[2], limit: 3 });
+    expect(window.items.map((item) => item.itemId)).toEqual(whole.slice(at - 1, at + 2));
+    const earlier = await around({ cursor: window.nextCursor!, limit: 100 });
+    expect(earlier.items.map((item) => item.itemId)).toEqual(whole.slice(at + 2));
+    await expect(around({ aroundMessageId: createId("message") })).rejects.toMatchObject({
+      code: "not_found",
+    });
+    await expect(
+      around({ aroundMessageId: msgIds[2], cursor: window.nextCursor! }),
+    ).rejects.toThrow("excludes query and cursor");
+    // However long what came after it is, the message itself is there.
+    for (let i = 1; i <= 8; i++)
+      await storeFixture.store.enqueueThreadInput({
+        threadId: f.thread.id,
+        requestedBy: f.userId,
+        policy: "report",
+        content: [{ type: "text", text: `Long ${i} ${"x".repeat(49_000)}` }],
+        source: { kind: "human" },
+        idempotencyKey: `long-after-${i}`,
+      });
+    const crowded = await around({
+      aroundMessageId: msgIds[3],
+      limit: 20,
+      maxCharsPerItem: 50_000,
+    });
+    expect(crowded.items.map((item) => item.itemId)).toContain(msgIds[3]);
+    expect(crowded.items.length).toBeGreaterThan(2);
+
     // Pre-upgrade legacy message-sequence cursor also pages cleanly.
     const latestRow = await storeFixture.database
       .selectFrom("messages")

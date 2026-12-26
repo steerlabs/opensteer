@@ -3,14 +3,14 @@ import { existsSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createId } from "@opensteer/core";
 import { AutomationFixture } from "./automations.js";
-import { isolate, lendSignIn } from "./isolation.js";
+import { isolate, lendAntigravitySignIn, lendSignIn } from "./isolation.js";
 
 const exec = promisify(execFile);
 const folders: string[] = [];
@@ -87,6 +87,17 @@ it("lends a Codex subscription that cannot be renewed, and never an API key", as
     await expect(
       lent("codex", { ...mode, last_refresh: login.last_refresh, tokens }),
     ).rejects.toThrow("not signed in with a subscription");
+});
+
+it("lends Gemini the sign-in made for evals, and nothing else of its profile", async () => {
+  onTestFinished(clear);
+  const [profile, sample] = [await folder(), await folder()];
+  await expect(lendAntigravitySignIn(sample, profile)).rejects.toThrow("--sign-in");
+  await mkdir(join(profile, "antigravity-acp"));
+  await writeFile(join(profile, "antigravity-acp/antigravity-oauth-token"), "for evals");
+  await writeFile(join(profile, "antigravity-acp/conversations.db"), "private");
+  await lendAntigravitySignIn(sample, profile);
+  expect(await readdir(join(sample, "antigravity-acp"))).toEqual(["antigravity-oauth-token"]);
 });
 
 it("reads no login where nothing can hide the person's files", async () => {

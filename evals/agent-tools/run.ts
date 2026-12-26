@@ -54,6 +54,7 @@ const parsed = parseArgs({
     cause: { type: "string", multiple: true },
     set: { type: "string", default: "all" },
     validate: { type: "boolean", default: false },
+    "sign-in": { type: "boolean", default: false },
     case: { type: "string", multiple: true },
     samples: { type: "string", default: "3" },
     concurrency: { type: "string", default: "2" },
@@ -65,7 +66,7 @@ const parsed = parseArgs({
   },
 });
 if (parsed.values.help) {
-  console.log(`Usage: pnpm eval:agent-tools --engine claude|codex [options]
+  console.log(`Usage: pnpm eval:agent-tools --engine claude|codex|antigravity [options]
 
 Behavioral evals of how real engines use Opensteer's tools, guide and bundled skills.
 Uses an existing local subscription login (no API keys; spends local subscription capacity).
@@ -74,7 +75,8 @@ reach"): a computer and a subscription kept for this are safest.
 Run credential-free harness tests first: pnpm exec vitest run evals/agent-tools
 
 Options:
-  --engine NAME             claude (default) or codex
+  --engine NAME             claude (default), codex or antigravity (Gemini)
+  --sign-in                 With antigravity: sign in with Google once, for evals alone
   --model ID                Model ID from engine catalog
   --effort VALUE            Reasoning effort value
   --area AREA               Filter by case area (e.g. memory)
@@ -101,6 +103,7 @@ See evals/agent-tools/README.md for case format and scoring details.`);
 /** What judges a sample and the world it works in: a score from another one is not comparable. */
 async function evalCode(): Promise<string> {
   const files = [
+    "antigravity.ts",
     "automations.ts",
     "browser-harness.ts",
     "cases.ts",
@@ -121,7 +124,14 @@ async function evalCode(): Promise<string> {
 }
 
 async function main() {
-  const engine: Engine = z.enum(["claude", "codex"]).parse(parsed.values.engine);
+  const engine: Engine = z.enum(["antigravity", "claude", "codex"]).parse(parsed.values.engine);
+  if (parsed.values["sign-in"]) {
+    if (engine !== "antigravity")
+      throw new Error("Only Gemini needs a sign-in of its own for evals");
+    provideBuiltProcessSupervisor(process.env, checkout);
+    await (await import("./antigravity.js")).signInToAntigravity();
+    return;
+  }
   const concurrency = integer.max(16).parse(parsed.values.concurrency);
   const samples = integer
     .refine((count) => count % 2 === 1, "Take an odd number of samples: a case passes by majority")

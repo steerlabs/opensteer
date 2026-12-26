@@ -37,6 +37,29 @@ export async function disposableFolder(): Promise<string> {
   return path;
 }
 
+/**
+ * The one sign-in evals use for Gemini, made for them alone (`--sign-in`). Google's engine only takes
+ * a login it can renew, and the one a person works with is never lent.
+ */
+export const antigravityProfile = join(
+  homedir(),
+  ".local/state/opensteer/evals/antigravity-profile",
+);
+
+export async function lendAntigravitySignIn(
+  providerHome: string,
+  profile = antigravityProfile,
+): Promise<void> {
+  const login = join("antigravity-acp", "antigravity-oauth-token");
+  const text = await readFile(join(profile, login), "utf8").catch(() => {
+    throw new Error(
+      "Gemini needs a sign-in of its own for evals. Make it once: pnpm eval:agent-tools --engine antigravity --sign-in",
+    );
+  });
+  await mkdir(join(providerHome, "antigravity-acp"), { recursive: true, mode: 0o700 });
+  await writeFile(join(providerHome, login), text, { mode: 0o600 });
+}
+
 /** Claude Code renews its own sign-in once less than this is left of it. */
 const claudeRenewalMs = 5 * 60_000;
 
@@ -70,8 +93,9 @@ export async function isolate(root: string, engine: Engine, signal: AbortSignal)
   await symlink(realpathSync(process.execPath), join(commands, "node"));
   const providerState: HarnessProviderState = {
     continuationKey: `eval:${root}`,
-    kind: "ambient",
-    providerHomeDirectory: undefined,
+    ...(engine === "antigravity"
+      ? { kind: "isolated", providerHomeDirectory: providerHome }
+      : { kind: "ambient", providerHomeDirectory: undefined }),
     privateStateRoot: privateRoot,
     store: { directory: providerHome, id: `eval:${root}` },
   };
@@ -109,13 +133,14 @@ export async function isolate(root: string, engine: Engine, signal: AbortSignal)
  * Gives a sample the use of the person's login. Claude's and Codex's refresh
  * tokens work once: a second holder renewing makes the provider sign the
  * person out everywhere, so a sample only ever gets the short-lived access
- * token. Nothing else is copied: no MCP logins, plugins, instructions, hooks,
- * history or provider routing.
+ * token. Gemini's is a sign-in made for evals alone. Nothing else is copied: no MCP logins,
+ * plugins, instructions, hooks, history or provider routing.
  */
 export const lendSignIn: Record<
   Engine,
   (providerHome: string, signal: AbortSignal) => Promise<void>
 > = {
+  antigravity: (providerHome) => lendAntigravitySignIn(providerHome),
   claude: async (providerHome, signal) => {
     for (;;) {
       const login = await readClaudeLogin(signal);

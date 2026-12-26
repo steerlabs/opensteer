@@ -1501,6 +1501,9 @@ importers:
       '@opensteer/harness':
         specifier: workspace:*
         version: link:../../packages/harness
+      '@opensteer/harness-antigravity':
+        specifier: workspace:*
+        version: link:../../packages/harness-antigravity
       '@opensteer/harness-claude':
         specifier: workspace:*
         version: link:../../packages/harness-claude

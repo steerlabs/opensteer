@@ -143,7 +143,7 @@ describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
       const open = async () => {
         const result = await client.callTool({
           name: "tab_open",
-          arguments: { target: { kind: "page", url: "about:blank", guest: true } },
+          arguments: { url: "about:blank" },
         });
         expect(result.isError, JSON.stringify(result)).not.toBe(true);
         const tabId = z
@@ -438,7 +438,7 @@ describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
         expect((await pending).structuredContent).toMatchObject({ status: "declined", site });
         const closed = await client.callTool({
           name: "tab_close",
-          arguments: { tabIds: [exact.tabId] },
+          arguments: { tabId: exact.tabId },
         });
         expect(closed.isError, JSON.stringify(closed)).not.toBe(true);
         const starts = authority.commands.filter((c) => c.type === "login.authorize").length;

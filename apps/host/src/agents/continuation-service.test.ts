@@ -620,7 +620,7 @@ describe("continuationMessage", () => {
       });
       expect(continuationMessage(request)).toBe(
         kind === "browser.access"
-          ? String.raw`Request ${request.id} was fulfilled. The person chose browser profile "Owner \"renamed\" work" (${profile.id}). Open a page with tab_open({target:{kind:"page",url,profileId:"${profile.id}"}}).`
+          ? String.raw`Request ${request.id} was fulfilled. The person chose browser profile "Owner \"renamed\" work" (${profile.id}). Open a page with tab_open({url,profileId:"${profile.id}"}).`
           : `Request ${request.id} is historical. Open a named browser profile before signing in, or ask for one with access_request; Guest sign-ins cannot be saved.`,
       );
     },

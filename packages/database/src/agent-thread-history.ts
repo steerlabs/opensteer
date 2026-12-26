@@ -6,6 +6,7 @@ import {
   type ExecutionNodeId,
   type IntegrationCallSubject,
   type Message,
+  type MessageId,
   type PersonQuestionRecord,
   type Request,
   type RequestId,
@@ -431,6 +432,8 @@ export async function readAgentThreadActivity(
     messagesOnly?: boolean;
     limit: number;
     before?: string;
+    /** What happened around this message, before and after it. */
+    aroundMessageId?: MessageId;
     itemId?: string;
     connectionAuthority?: Extract<ThreadCallerAuthority, { kind: "connection" }>;
   },
@@ -477,6 +480,33 @@ export async function readAgentThreadActivity(
       query = query.where(
         sql<boolean>`(item.position,item.id)<(${before.beforePosition}::bigint,${before.beforeId})`,
       );
+    else if (input.aroundMessageId) {
+      const message = await query
+        .where("item.messageId", "=", input.aroundMessageId)
+        .executeTakeFirst();
+      if (!message?.position)
+        throw new OpensteerError({
+          code: "not_found",
+          message: "Message is unavailable in this conversation",
+        });
+      const later = await query
+        .where(sql<boolean>`(item.position,item.id)>=(${message.position}::bigint,${message.id})`)
+        .orderBy("item.position", "asc")
+        .orderBy("item.id", "asc")
+        .limit(Math.ceil((limit + 1) / 2))
+        .execute();
+      // A page is cut at its old end: what came after the message gets half of what it leaves.
+      let newest = later[0]!;
+      let room = (activityPageBytes - newest.messageBytes) / 2 - 4096;
+      for (const item of later.slice(1)) {
+        room -= item.messageBytes + 4096;
+        if (room < 0) break;
+        newest = item;
+      }
+      query = query.where(
+        sql<boolean>`(item.position,item.id)<=(${newest.position}::bigint,${newest.id})`,
+      );
+    }
     const candidates = await query
       .orderBy("item.position", "desc")
       .orderBy("item.id", "desc")
