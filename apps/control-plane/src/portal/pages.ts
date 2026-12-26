@@ -691,8 +691,51 @@ export function openingBody(input: {
   )}`;
 }
 
+/**
+ * A computer that just took over can be listed before its route is ready. Stay on the
+ * explanation, asking only for its status. The usual handoff opens it in this same tab.
+ */
+function retryOpening(deploymentId: string): string {
+  const url = `${statePath}?deploymentId=${encodeURIComponent(deploymentId)}`;
+  return `
+    const delays = [3000, 5000, 10000, 15000, 25000];
+    let timer, pending;
+    function schedule() {
+      clearTimeout(timer);
+      pending?.abort();
+      pending = undefined;
+      if (!document.hidden && delays.length) timer = setTimeout(check, delays[0]);
+    }
+    async function check() {
+      if (document.hidden) return;
+      delays.shift();
+      const request = pending = new AbortController();
+      timer = setTimeout(() => request.abort(), 8000);
+      let opening;
+      try {
+        const response = await fetch(${JSON.stringify(url)}, {
+          cache: "no-store", credentials: "same-origin", signal: request.signal
+        });
+        if (response.ok) opening = (await response.json()).opening;
+      } catch {}
+      if (pending !== request) return;
+      clearTimeout(timer);
+      pending = undefined;
+      if (opening === "open" || opening === "stop" || !delays.length) {
+        document.removeEventListener("visibilitychange", schedule);
+        if (opening === "open" && !document.hidden) location.replace("/");
+        return;
+      }
+      schedule();
+    }
+    document.addEventListener("visibilitychange", schedule);
+    schedule();
+  `;
+}
+
 /** Why Opensteer can't be opened right now, and what fixes it, in every app's words. */
 export function cantOpenBody(input: {
+  readonly retry?: { readonly deploymentId: string; readonly nonce: string };
   readonly account: SignedInAccount;
   readonly accountHref: string;
   /** The Cloud Computer page, when this service has Cloud Computers. */
@@ -719,7 +762,7 @@ export function cantOpenBody(input: {
     words.case === "cloud-stopped" && input.cloudHref
       ? `<a class="btn btn--primary btn--large" href="${escapeHtml(input.cloudHref)}">Go to Cloud Computer</a>`
       : `<a class="btn btn--primary btn--large" href="/">Try again</a>`;
-  return frame({
+  const page = frame({
     art: cantOpenArt[words.case],
     title: words.title,
     description: words.detail,
@@ -731,6 +774,9 @@ export function cantOpenBody(input: {
       `<a class="btn btn--ghost" href="${escapeHtml(input.accountHref)}">Account</a>`,
     ),
   });
+  return input.retry
+    ? page + script(input.retry.nonce, retryOpening(input.retry.deploymentId))
+    : page;
 }
 
 /** What each can't-open page shows of the computer, and how it is. */

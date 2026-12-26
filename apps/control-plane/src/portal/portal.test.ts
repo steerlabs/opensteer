@@ -308,6 +308,90 @@ describe("where the website takes a signed-in person", () => {
     await app.close();
   });
 
+  it("checks briefly for the same computer after a switch, only in a visible tab", async () => {
+    const ready = personalDeployment("ready");
+    if (ready.reachability !== "routed") throw new Error("Expected a computer with a route");
+    const waiting = directoryDeployment(
+      { ...ready, connectRoute: null, lastSeenAt: null, connectResourceState: "disabled" },
+      studio,
+    );
+    const deployments = [waiting];
+    const { app, headers, issueSessionGrant } = await signedInPortal({ deployments });
+    try {
+      const page = await app.inject({ headers, url: "/" });
+      expect(page.body).toContain("Studio can’t be reached");
+      expect(page.body).toContain('href="/">Try again');
+      const script = page.body.match(/<script nonce="([^"]+)">([\s\S]*?)<\/script>/u);
+      expect(script).not.toBeNull();
+      expect(page.headers["content-security-policy"]).toContain(`script-src 'nonce-${script![1]}'`);
+      expect(page.headers["content-security-policy"]).toContain("connect-src 'self'");
+
+      const document = Object.assign(new EventTarget(), { hidden: false });
+      const hide = (hidden: boolean) => {
+        document.hidden = hidden;
+        document.dispatchEvent(new Event("visibilitychange"));
+      };
+      const replace = vi.fn();
+      const fetch = vi.fn(async (url: string, _options: RequestInit) => {
+        const state = await app.inject({ headers, url });
+        return { ok: true, json: () => state.json() };
+      });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const start = () =>
+        runInNewContext(script![2]!, {
+          document,
+          fetch,
+          location: { replace },
+          setTimeout,
+          clearTimeout,
+          AbortController,
+        });
+      start();
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(replace).not.toHaveBeenCalled();
+      hide(true);
+      deployments[0] = directoryDeployment(ready, studio);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(replace).not.toHaveBeenCalled();
+      hide(false);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(replace).toHaveBeenCalledExactlyOnceWith("/");
+      expect(issueSessionGrant).not.toHaveBeenCalled();
+
+      // Another computer taking its place isn't permission to open that one.
+      deployments[0] = directoryDeployment(personalDeployment("ready"));
+      start();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(fetch).toHaveBeenCalledTimes(3);
+      expect(replace).toHaveBeenCalledOnce();
+
+      // A tab hidden during the check must ignore even an answer already on its way.
+      fetch.mockClear().mockImplementationOnce(async () => {
+        hide(true);
+        return { ok: true, json: () => ({ opening: "open" }) };
+      });
+      start();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(fetch.mock.calls[0]?.[1].signal?.aborted).toBe(true);
+      expect(replace).toHaveBeenCalledOnce();
+
+      // No route ever appears. The remaining checks run out and leave Try again alone.
+      deployments[0] = waiting;
+      hide(false);
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(fetch).toHaveBeenCalledTimes(5);
+      expect(replace).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      await app.close();
+    }
+  });
+
   it("says why it can't open, minting nothing", async () => {
     const { app, headers, issueSessionGrant } = await signedInPortal({
       deployments: [directoryDeployment(personalDeployment("offline"), studio)],
