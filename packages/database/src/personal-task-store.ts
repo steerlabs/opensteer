@@ -136,13 +136,15 @@ export const threadRunQueued = sql<boolean>`(exists (select 1 from runs where ru
  */
 export const threadPersonWaiting = sql<boolean>`(threads.status in ('running','waiting') and coalesce((select runs.person_waited and runs.phase = 'turn' from runs where runs.thread_id = threads.id and runs.maintenance is null and runs.status in ('queued','starting','running','waiting') order by runs.run_ordinal asc limit 1), false))`;
 
-/** The newest user-visible Run since rewind, independent of whether it produced unread news. */
-export const threadLatestRunStatus = sql<import("@opensteer/core").Run["status"] | null>`(
-  select runs.status from runs
-  where runs.thread_id = threads.id and runs.run_ordinal >= threads.rewind_ordinal
-    and runs.maintenance is null
-  order by runs.run_ordinal desc limit 1
-)`;
+/** A settled task's latest non-maintenance Run since rewind. Live tasks show their work instead. */
+export const threadLatestRunStatus = sql<
+  import("@opensteer/core").Run["status"] | null
+>`(case when threads.status not in ('running','waiting') then (
+    select runs.status from runs
+    where runs.thread_id = threads.id and runs.run_ordinal >= threads.rewind_ordinal
+      and runs.maintenance is null
+    order by runs.run_ordinal desc limit 1
+  ) end)`;
 
 /** Active provider retry on the earliest executing Run, or null (short-circuited for settled tasks). */
 export const threadProviderRetry = sql<
