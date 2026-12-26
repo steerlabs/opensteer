@@ -1,5 +1,6 @@
 import { billingErrorDetails, billingEvent } from "../cloud-computers/billing-error.js";
 import { appsDomainTrialWarningMessage } from "@opensteer/control-plane-protocol/app-host-domain";
+import { followHomeReleases } from "../cloud-computers/home-release-follower.js";
 import { logAccountEvent } from "./events.js";
 import { sendHeartbeat } from "@opensteer/shared/heartbeat";
 import { AgentDirectoryStore } from "../agent-directory/store.js";
@@ -443,6 +444,31 @@ export async function startControlPlane(
     backupTimer?.unref();
     runBackupErasure();
 
+    // The Home's updates come from the public list; see home-release-follower.ts.
+    let releasePass: Promise<void> | undefined;
+    const runReleasePass = () => {
+      if (!cloud?.restoreRead || releasePass) return;
+      const { release: configured, restoreRead } = cloud;
+      releasePass = followHomeReleases({ database, configured, restoreRead })
+        .then((news) => {
+          if (!news) return;
+          const { state, version, why } = news;
+          logAccountEvent(
+            server.log,
+            `account.home_release.${state}`,
+            { version, ...(why ? { message: why } : {}) },
+            why ?? `Every Cloud Computer is given ${version} now`,
+          );
+        })
+        .catch((error) => server.log.error({ err: error }, "The public releases could not be read"))
+        .finally(() => {
+          releasePass = undefined;
+        });
+    };
+    const releaseTimer = cloud?.restoreRead ? setInterval(runReleasePass, 300_000) : undefined;
+    releaseTimer?.unref();
+    runReleasePass();
+
     // Cancels moves nobody completed in time and settles the Connect revoke a move left owed.
     let transferPass: Promise<void> | undefined;
     const runTransferSweep = () => {
@@ -513,6 +539,7 @@ export async function startControlPlane(
           await cloudComputers?.browsers.shutdown();
           clearInterval(backupTimer);
           clearInterval(transferTimer);
+          clearInterval(releaseTimer);
           await billingPass;
           await backupPass;
           await transferPass;

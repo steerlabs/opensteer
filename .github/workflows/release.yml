@@ -937,6 +937,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      list: ${{ steps.list.outputs.sha256 }}
     steps:
       # An Insider is drafted by the commit that built and recorded it. A Stable's commit may be
       # weeks old, and its stricter manifest schema must not refuse fields newer checks record.
@@ -985,6 +987,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: pnpm desktop:public-release draft --dir "$RUNNER_TEMP/prepared" --repo steerlabs/opensteer
+      # What publish-insider signs has to be this very list: anybody who may write here can edit a draft.
+      - id: list
+        if: needs.preflight.outputs.preview != 'true'
+        run: echo "sha256=$(shasum -a 256 "$RUNNER_TEMP/prepared/release.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Draft preview release
         if: needs.preflight.outputs.preview == 'true'
         env:
@@ -997,6 +1003,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       # Publishing tooling comes from preflight's verified main commit so a
       # source that predates a publisher flag can still be published. The publisher
@@ -1009,6 +1017,38 @@ jobs:
       - uses: ./.github/actions/ci-setup
         with:
           go: "false"
+      # The Account gives Cloud Computers a Beta only with GitHub's signature that this workflow, on
+      # main, drafted its list. Without one the Beta goes out all the same and they wait for the next:
+      # when this fails, or when an earlier run made the draft (its list is not known here).
+      - name: Take the list this run drafted
+        id: drafted
+        if: needs.draft.outputs.list != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+          LIST: ${{ needs.draft.outputs.list }}
+        run: |
+          gh release download "$TAG" --repo steerlabs/opensteer --pattern release.json --dir "$RUNNER_TEMP/list"
+          echo "$LIST  $RUNNER_TEMP/list/release.json" | shasum -a 256 --check --strict
+      - name: Sign where the list comes from
+        id: proof
+        if: steps.drafted.outcome == 'success'
+        continue-on-error: true
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: ${{ runner.temp }}/list/release.json
+          create-storage-record: false
+      - name: Put the signature beside the list
+        if: steps.proof.outcome == 'success'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+          BUNDLE: ${{ steps.proof.outputs.bundle-path }}
+        run: |
+          cp "$BUNDLE" "$RUNNER_TEMP/list/release.json.sigstore.json"
+          gh release upload "$TAG" "$RUNNER_TEMP/list/release.json.sigstore.json" --repo steerlabs/opensteer --clobber
       - env:
           GITHUB_TOKEN: ${{ github.token }}
           TAG: ${{ needs.preflight.outputs.tag }}

@@ -1,0 +1,192 @@
+import { beforeEach, expect, it, vi } from "vitest";
+import { cloudComputerFixture, integration } from "./cloud-computers.test-support.js";
+import { followHomeReleases } from "./home-release-follower.js";
+import { currentHomeRelease, holdHomeRelease } from "./home-releases.js";
+
+const releases = "https://github.com/steerlabs/opensteer/releases";
+const digest = (letter: string) => `sha256:${letter.repeat(64)}`;
+const postgres = `postgres:18-alpine@${digest("e")}`;
+const restoreRead = { database: "0270_read_so_far", postgres };
+
+integration("following the public list of releases", () => {
+  const f = cloudComputerFixture();
+  const { config, database } = f;
+  const image = (name: string, version: string, letter = "a") =>
+    `ghcr.io/steerlabs/opensteer-home-${name}:${version}@${digest(letter)}`;
+  const listOf = (version: string) => ({
+    channel: "beta",
+    version,
+    sourceSha: "c".repeat(40),
+    assets: { "opensteer-home.sh": "d".repeat(64), "Opensteer-mac-arm64.zip": "f".repeat(64) },
+    home: {
+      images: {
+        host: image("host", version),
+        gateway: image("gateway", version),
+        "channel-runtime": image("channel-runtime", version),
+      },
+      restore: { database: "0270_read_so_far", postgres },
+    },
+  });
+  /** What the Internet answers. A missing entry is a 404. */
+  let answers: Record<string, string>;
+  const publish = (version: string, list: unknown = listOf(version)) => {
+    const files = `${releases}/download/v${version}-insider`;
+    answers[`${files}/release.json`] = JSON.stringify(list);
+    answers[`${files}/release.json.sigstore.json`] = "{}";
+    answers[`${releases}.atom`] =
+      `<link href="${releases}/tag/v${version}-insider"/><link href="${releases}/tag/v9.9.9"/>` +
+      (answers[`${releases}.atom`] ?? "");
+  };
+  const requireProof = vi.fn();
+  const look = () =>
+    followHomeReleases({
+      database,
+      configured: config.release,
+      restoreRead,
+      now: () => f.now,
+      requireProof,
+      fetch: async (input, init) => {
+        const url = String(input);
+        if (url.startsWith("https://ghcr.io/v2/"))
+          expect(new Headers(init?.headers).get("authorization")).toBe("Bearer anybody");
+        const body = url.startsWith("https://ghcr.io/token?")
+          ? JSON.stringify({ token: "anybody" })
+          : answers[url];
+        return new Response(body ?? "none", { status: body === undefined ? 404 : 200 });
+      },
+    });
+  const given = async () => (await currentHomeRelease(database, config.release)).version;
+
+  beforeEach(() => {
+    requireProof.mockReset();
+    answers = {
+      [`${releases}.atom`]: "",
+      ...Object.fromEntries(
+        ["host", "gateway", "channel-runtime"].map((name) => [
+          `https://ghcr.io/v2/steerlabs/opensteer-home-${name}/manifests/${digest("a")}`,
+          "{}",
+        ]),
+      ),
+    };
+  });
+
+  it("names the newest Beta by the digests of its proven list", async () => {
+    expect(await look()).toBeUndefined();
+    publish("1.2.9");
+    publish("1.2.10");
+    expect(await look()).toEqual({ version: "1.2.10", state: "named", why: null });
+    const [list] = requireProof.mock.calls[0]!;
+    expect(JSON.parse(new TextDecoder().decode(list))).toEqual(listOf("1.2.10"));
+    expect(await currentHomeRelease(database, config.release)).toEqual({
+      version: "1.2.10",
+      installerUrl: `${releases}/download/v1.2.10-insider/opensteer-home.sh`,
+      installerSha256: "d".repeat(64),
+      images: { ...config.release.images, ...listOf("1.2.10").home.images },
+    });
+    // Nothing new, nothing older, nothing asked twice.
+    answers[`${releases}.atom`] = `"${releases}/tag/v1.2.9-insider"`;
+    expect(await look()).toBeUndefined();
+    expect(requireProof).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    [
+      "without a proof",
+      "no proof",
+      (v: string) => {
+        delete answers[`${releases}/download/v${v}-insider/release.json.sigstore.json`];
+      },
+    ],
+    [
+      "with a proof that fails",
+      "our own release workflow",
+      () => {
+        requireProof.mockImplementation(() => {
+          throw new Error("untrusted");
+        });
+      },
+    ],
+    ["with the list of another one", "another version", (v: string) => publish(v, listOf("1.2.4"))],
+    [
+      "of another channel",
+      "could not be read",
+      (v: string) => publish(v, { ...listOf(v), channel: "stable" }),
+    ],
+    [
+      "whose database nobody read",
+      "0271_unread",
+      (v: string) =>
+        publish(v, {
+          ...listOf(v),
+          home: { ...listOf(v).home, restore: { database: "0271_unread", postgres } },
+        }),
+    ],
+    [
+      "with another PostgreSQL",
+      "PostgreSQL",
+      (v: string) =>
+        publish(v, {
+          ...listOf(v),
+          home: {
+            ...listOf(v).home,
+            restore: {
+              database: "0270_read_so_far",
+              postgres: postgres.replace("18", "19"),
+            },
+          },
+        }),
+    ],
+    [
+      "with an image from elsewhere",
+      "not one of ours",
+      (v: string) => {
+        const list = listOf(v);
+        list.home.images.host = `ghcr.io/somebody/opensteer-home-host:${v}@${digest("a")}`;
+        publish(v, list);
+      },
+    ],
+    [
+      "whose images are not there yet",
+      "not there yet",
+      (v: string) => {
+        const list = listOf(v);
+        list.home.images.gateway = image("gateway", v, "b");
+        publish(v, list);
+      },
+    ],
+  ])("gives nobody a release %s, says why once, and tries again", async (_, why, spoil) => {
+    publish("1.2.9");
+    spoil("1.2.9");
+    expect(await look()).toMatchObject({
+      version: "1.2.9",
+      state: "refused",
+      why: expect.stringContaining(why),
+    });
+    expect(await given()).toBe("1.2.3");
+    expect(await look()).toBeUndefined();
+
+    requireProof.mockReset();
+    publish("1.2.9");
+    expect(await look()).toMatchObject({ state: "named" });
+    expect(await given()).toBe("1.2.9");
+  });
+
+  it("never names one that is held, also when the hold comes during the look", async () => {
+    publish("1.2.9");
+    await holdHomeRelease(database, "1.2.9", "tasks stop", f.now);
+    expect(await look()).toBeUndefined();
+    expect(requireProof).not.toHaveBeenCalled();
+
+    publish("1.2.10");
+    const files = `${releases}/download/v1.2.10-insider`;
+    const held = holdHomeRelease.bind(undefined, database, "1.2.10", "seen just now", f.now);
+    let holding: Promise<void> | undefined;
+    requireProof.mockImplementation(() => {
+      holding = held();
+    });
+    expect(answers[`${files}/release.json`]).toBeDefined();
+    await look();
+    await holding;
+    expect(await given()).toBe("1.2.3");
+  });
+});

@@ -368,6 +368,8 @@ export const databaseLockOrder = [
   "control-plane:cloud_computer_backup_namespaces",
   // A health report is written under a share lock on its Cloud Computer.
   "control-plane:cloud_computer_health",
+  // Read while a Cloud Computer's row is locked, written alone.
+  "control-plane:home_releases",
   "control-plane:cloud_deployment_operations",
   "control-plane:oauth_refresh_token",
   "control-plane:oauth_consents",
