@@ -91,17 +91,21 @@ it("links the right rollout trees with private SQLite and never transfers a Code
         ?.store,
     ).toBe(home);
     await writeFile(join(home, ".opensteer-source-api-key"), "custom-key", { mode: 0o600 });
-    const compatible = await codexWorkerLaunch(
-      {
-        ...context,
-        providerState: { ...providerState, kind: "isolated", providerHomeDirectory: home },
-      },
-      { sourceId: "openai-compatible", baseUrl: "https://models.example.com" },
-      engine,
-      renewal,
-    );
+    const compatibleAt = (baseUrl: string) =>
+      codexWorkerLaunch(
+        {
+          ...context,
+          providerState: { ...providerState, kind: "isolated", providerHomeDirectory: home },
+        },
+        { sourceId: "openai-compatible", baseUrl },
+        engine,
+        renewal,
+      );
+    const compatible = await compatibleAt("https://models.example.com");
     expect(compatible?.credentials).toEqual({ OPENSTEER_SOURCE_API_KEY: "custom-key" });
     expect(compatible?.files?.["config.toml"]).toContain('env_key = "OPENSTEER_SOURCE_API_KEY"');
+    // An endpoint on this computer is not on the worker.
+    expect(await compatibleAt("http://localhost:11434/v1")).toBeUndefined();
   } finally {
     await rm(home, { recursive: true, force: true });
   }

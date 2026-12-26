@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { isLoopbackHostname } from "@opensteer/core";
 import { isRecord } from "@opensteer/shared/isRecord";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
 
@@ -12,7 +13,7 @@ import { nodeErrorCode } from "@opensteer/shared/nodeError";
  *
  * Undefined, and the Run stays on the computer, when the person's
  * `config.toml` cannot be read, keeps the sign-in outside a file, or reaches
- * the active provider through a local credential program.
+ * the active provider on this computer or through a local credential program.
  */
 export async function codexWorkerConfigToml(codexHome: string): Promise<string | undefined> {
   let parsed: Record<string, unknown> = {};
@@ -65,6 +66,14 @@ const safeProviderStringMapKeys = ["query_params", "http_headers", "env_http_hea
 
 const builtInBedrockProviderIds = new Set(["amazon-bedrock", "amazon-bedrock-runtime"]);
 const amazonBedrockProviderNames = new Set(["Amazon Bedrock", "Amazon Bedrock Runtime"]);
+
+/** Codex's own names for the model servers it looks for on the computer it runs on. */
+const localProviderIds = new Set(["lmstudio", "ollama"]);
+
+/** Whether an address is this computer's own, where a worker finds nothing. */
+export function onlyOnThisComputer(url: unknown): boolean {
+  return typeof url === "string" && URL.canParse(url) && isLoopbackHostname(new URL(url).hostname);
+}
 
 /**
  * Whether a Codex model provider can execute a local program to obtain
@@ -147,7 +156,10 @@ function codexModelConfig(parsed: Record<string, unknown>): CodexModelConfig | u
         : undefined;
 
   const activeProviderId = model_provider ?? "openai";
-  if (runsCredentialProgram(activeProviderId)) return undefined;
+  if (runsCredentialProgram(activeProviderId) || localProviderIds.has(activeProviderId))
+    return undefined;
+  if (onlyOnThisComputer(chatgpt_base_url)) return undefined;
+  if (activeProviderId === "openai" && onlyOnThisComputer(openai_base_url)) return undefined;
   const model_providers: Record<string, Record<string, TomlValue>> = {};
   if (isRecord(parsed.model_providers)) {
     for (const [providerId, rawProvider] of Object.entries(parsed.model_providers)) {
@@ -156,6 +168,8 @@ function codexModelConfig(parsed: Record<string, unknown>): CodexModelConfig | u
         if (providerId === activeProviderId) return undefined;
         continue;
       }
+      if (providerId === activeProviderId && onlyOnThisComputer(rawProvider.base_url))
+        return undefined;
       const clean: Record<string, TomlValue> = {};
       for (const key of safeProviderStringKeys) {
         if (typeof rawProvider[key] === "string") clean[key] = rawProvider[key];

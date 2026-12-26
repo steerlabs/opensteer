@@ -159,3 +159,23 @@ it("drops an inactive AWS provider completely", async () => {
   expect(serialized).not.toContain("corp-sso");
   expect(serialized).not.toContain("aws");
 });
+
+it.each([
+  ["a provider of the person's own", 'model_provider = "mine"', "http://127.0.0.1:11434/v1"],
+  ["OpenAI's address", 'openai_base_url = "http://localhost:8080/v1"', undefined],
+  ["Codex's own local provider", 'model_provider = "ollama"', undefined],
+])("keeps a Run here when %s is on this computer", async (_name, setting, base) => {
+  const config = await workerConfig([
+    setting,
+    ...(base ? ["[model_providers.mine]", `base_url = "${base}"`] : []),
+  ]);
+  expect(config).toBeUndefined();
+});
+
+it("starts a worker beside a local provider the person does not use", async () => {
+  const config = await workerConfig([
+    "[model_providers.mine]",
+    'base_url = "http://127.0.0.1:11434/v1"',
+  ]);
+  expect(config).toBeDefined();
+});

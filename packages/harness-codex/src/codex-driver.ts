@@ -28,7 +28,7 @@ import {
   type CodexRenewal,
 } from "./worker-sign-in.js";
 import { examineCodexHostTokens, noLongerTakesTokens } from "./worker-check.js";
-import { codexWorkerConfigToml } from "./worker-config.js";
+import { codexWorkerConfigToml, onlyOnThisComputer } from "./worker-config.js";
 import {
   readPrivateFileText,
   replacePrivateFileAtomically,
@@ -6738,6 +6738,7 @@ export async function codexWorkerLaunch(
     if (ambient === undefined) return undefined;
     config = ambient;
   } else if (source.sourceId === codexCompatibleSourceId && source.baseUrl) {
+    if (onlyOnThisComputer(source.baseUrl)) return undefined;
     config = codexCompatibleConfigToml(source.baseUrl);
   }
   return {

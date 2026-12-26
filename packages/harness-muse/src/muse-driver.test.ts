@@ -2084,7 +2084,7 @@ describe("Muse Code MSP lifecycle, approvals, and userInput parity", () => {
     }
   });
 
-  it("refreshes pending approval choices on same-stage approval/updated while ignoring untracked updates", async () => {
+  it("asks again when same-stage approval/updated changes the choices, ignoring untracked updates", async () => {
     const fixture = await setup("approval-updated-same-stage");
     const adapter = await fixture.driver.create({
       config: {},
@@ -2098,10 +2098,20 @@ describe("Muse Code MSP lifecycle, approvals, and userInput parity", () => {
     const observer = observe(session.events);
     const running = session.execute(fixture.turn("update approval"));
     try {
-      const opened = await observer.waitFor("request.opened");
       await observer.waitFor("reasoning.completed");
-      expect(observer.events.filter((event) => event.type === "request.opened")).toHaveLength(1);
-      await session.resolveRequest(opened.data.request.id, {
+      const [first, second, ...more] = observer.events.flatMap((event) =>
+        event.type === "request.opened" ? [event.data.request] : [],
+      );
+      expect(more).toEqual([]);
+      expect(observer.events).toContainEqual(
+        expect.objectContaining({
+          type: "request.cancelled",
+          data: { reason: "source-closed", requestId: first!.id },
+        }),
+      );
+      // The choice Muse takes now is one the person can see.
+      expect(second!.presentation).toMatchObject({ options: [{ id: "refreshed-choice" }] });
+      await session.resolveRequest(second!.id, {
         kind: "choice",
         optionId: "refreshed-choice",
       });

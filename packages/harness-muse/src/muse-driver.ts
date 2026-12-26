@@ -94,6 +94,7 @@ import { withTimeout } from "@opensteer/shared/withTimeout";
 import { copyFile, mkdir, realpath, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { MuseHarnessConfigSchema } from "./config.js";
 import { resolveMuseExecutable } from "./executable.js";
 import { museModelDescriptors, museSelectedEffort } from "./model-catalog.js";
@@ -2380,17 +2381,18 @@ class MuseHarnessSession implements HarnessSession {
 
     const existingId = this.#pendingByNativeId.get(nativeKey);
     const existing = existingId ? this.#pending.get(existingId) : undefined;
+    const presentation = approvalPresentation(request);
     if (existing?.kind === "approval" && existingId) {
-      const sameStage =
-        existing.request.currentRequirementId.sourceIndex ===
-        request.currentRequirementId.sourceIndex;
-      if (sameStage) {
+      const { sourceIndex } = existing.request.currentRequirementId;
+      const wasAnswered = existing.stageDecided || this.#answering.get(nativeKey) === sourceIndex;
+      if (
+        sourceIndex === request.currentRequirementId.sourceIndex &&
+        // The person answers what they see: anything else at this stage is asked anew.
+        (wasAnswered || isDeepStrictEqual(approvalPresentation(existing.request), presentation))
+      ) {
         existing.request = request;
         return;
       }
-      const wasAnswered =
-        existing.stageDecided ||
-        this.#answering.get(nativeKey) === existing.request.currentRequirementId.sourceIndex;
       this.#deletePending(existingId);
       if (!wasAnswered) {
         this.#publish({
@@ -2421,24 +2423,7 @@ class MuseHarnessSession implements HarnessSession {
           id,
           request.toolCallId,
           "harness.approval",
-          {
-            detail: approvalDetail(request),
-            kind: "choice",
-            options: request.availableChoices.map((choice) => ({
-              hint:
-                choice.scope === "session" && choice.decision === "approved"
-                  ? "allow-for-run"
-                  : choice.scope !== "once"
-                    ? "other"
-                    : choice.decision === "approved"
-                      ? "allow-once"
-                      : "reject-once",
-              id: choice.choiceId,
-              label: choice.label,
-            })),
-            risk: "medium",
-            title: `Allow ${request.toolName}?`,
-          },
+          presentation,
           nodeId,
         ),
       },
@@ -3196,17 +3181,34 @@ function normalizeResumeError(error: unknown, resume: boolean): unknown {
   });
 }
 
-function approvalDetail(request: ApprovalRequestParams): string {
-  return [
-    request.subject.command,
-    request.subject.path,
-    request.subject.host,
-    request.subject.target,
-    request.rawArgs,
-  ]
-    .filter((value): value is string => Boolean(value))
-    .join("\n")
-    .slice(0, 20_000);
+function approvalPresentation(request: ApprovalRequestParams): PendingRequest["presentation"] {
+  return {
+    detail: [
+      request.subject.command,
+      request.subject.path,
+      request.subject.host,
+      request.subject.target,
+      request.rawArgs,
+    ]
+      .filter((value): value is string => Boolean(value))
+      .join("\n")
+      .slice(0, 20_000),
+    kind: "choice",
+    options: request.availableChoices.map((choice) => ({
+      hint:
+        choice.scope === "session" && choice.decision === "approved"
+          ? "allow-for-run"
+          : choice.scope !== "once"
+            ? "other"
+            : choice.decision === "approved"
+              ? "allow-once"
+              : "reject-once",
+      id: choice.choiceId,
+      label: choice.label,
+    })),
+    risk: "medium",
+    title: `Allow ${request.toolName}?`,
+  };
 }
 
 function invalidResponse(): OpensteerError {
