@@ -2967,7 +2967,14 @@ export class CloudComputerStore {
       .executeTakeFirst();
     if (!given) return;
     if (given.wentBack === id) return;
-    const reason = failure === "release" ? ", and says that the release itself is at fault" : "";
+    // A Home that goes back says so. This one took the release and could not start it.
+    const down = update.result === "failed" && failure === "unconfirmed";
+    const reason =
+      failure === "release"
+        ? ", and says that the release itself is at fault"
+        : down
+          ? ", and may still be down"
+          : "";
     const change = tx.updateTable("homeReleases").where("version", "=", version);
     if (!given.wentBack) {
       await change

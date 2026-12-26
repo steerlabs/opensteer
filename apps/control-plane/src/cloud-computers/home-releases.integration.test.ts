@@ -165,6 +165,26 @@ integration("the release a Cloud Computer is given", () => {
     expect(await given()).toBe("1.2.10");
   });
 
+  it.each([
+    ["failed", "unconfirmed", true],
+    // The old script says no more than that.
+    ["failed", undefined, true],
+    // Its images did not fit, so nothing was stopped.
+    ["failed", "release", false],
+    ["rolled-back", "unconfirmed", false],
+  ])("says when a Home may still be down (%s, %s)", async (result, updateFailure, down) => {
+    const { post } = await sold();
+    await name("1.2.9");
+    const at = reportTime(f.now);
+    await post({
+      lastUpdate: { result, at, fromVersion: "1.2.3", toVersion: "1.2.9" },
+      ...(updateFailure ? { updateFailure } : {}),
+    });
+    const [told, ...more] = said("account.cloud_computer.unhealthy");
+    expect(told?.includes("may still be down")).toBe(down);
+    expect(more).toEqual([]);
+  });
+
   /** A running Home that reports a failed update, and whether our operator hears of a hold. */
   const reporter = async () => {
     const { id, post } = await sold();

@@ -73,10 +73,11 @@ was given, tells its owner to contact support. Nothing ever goes back by itself.
 
 Two different Cloud Computers whose update fails hold the release they were given in the same way, also the one in the
 settings. No single one can, whatever reason it gives: its word is all there is, and a held release also keeps a security
-fix from everybody. The operator is told of the first one, which `home-releases` shows as `wentBack`, and can hold the
-release by hand at once. A Home too old to give a reason counts too. What was one computer's own trouble, such as a full
-disk, does not: that Home reports `update.failed`. `home-release-unhold <x.y.z>` gives the release out again, and no old
-report counts against it. Another build of the same number in the settings is another release.
+fix from everybody. The operator is told of the first one, and whether it may still be down. `home-releases` shows it as
+`wentBack`, and the release can be held by hand at once. A Home too old to give a reason counts too. What was one
+computer's own trouble, such as a full disk, does not: that Home reports `update.failed`. `home-release-unhold <x.y.z>`
+gives the release out again, and no old report counts against it. Another build of the same number in the settings is
+another release.
 
 ## Keeping devices in sync
 
