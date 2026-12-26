@@ -1524,11 +1524,7 @@ export async function createHostRuntime(
         nativeTabs?.forgetComputer(computerApps.selfTarget(runnerId));
         tabs?.changed();
         announceResources("tab");
-        void serverPart
-          ?.reconcile(runnerId)
-          .catch((error: unknown) =>
-            app.log.warn({ err: error }, "Plugin server reconcile failed"),
-          );
+        void serverPart?.connected(runnerId);
       },
     });
     const builtins = new BuiltinMcp(computerApps);
@@ -2923,7 +2919,7 @@ export async function createHostRuntime(
       realtime.broadcast({ type: "host.connections-changed" });
       tabs?.changed();
       announceResources("machine", "tab");
-      void channelService?.syncRuntimes();
+      channelService?.syncRuntimes();
       // A bridge whose source is gone ends. A temporary loss of access pauses it.
       connectionMaintenance?.wake();
     };
@@ -2993,7 +2989,7 @@ export async function createHostRuntime(
       runnerActivity,
       look: (runnerId) => runnerRegistry?.lookAtDevices(runnerId, { force: true }),
       // The iMessage channel goes to the version its Mac is on.
-      tookOver: () => void channelService?.syncRuntimes(),
+      tookOver: () => channelService?.syncRuntimes(),
       outdated: () => pluginUpdates?.check(),
       restorePending,
     });
@@ -4048,9 +4044,7 @@ export async function createHostRuntime(
               reportMutationFailure,
             );
             tabs?.changed();
-            void servers
-              .reconcile(identity.runnerId)
-              .catch((error) => app.log.warn({ err: error }, "App reconciliation failed"));
+            void servers.connected(identity.runnerId);
             notices.notify({ runnerId: identity.runnerId });
             void deviceAskReconciler
               ?.reconcileRunner(identity.runnerId)
@@ -6006,7 +6000,7 @@ export async function createHostRuntime(
     });
     if (restorePending())
       void afterRestore(async () => {
-        await channels.syncRuntimes();
+        channels.syncRuntimes();
         const owner = await personalDeploymentOwner(database);
         if (owner) await publisher.finishRemovals(owner);
         await servers.resume();
@@ -6588,8 +6582,9 @@ export async function createHostRuntime(
         await step("automation failures", () => automationFailures.close());
         await step("host authority publisher", () => hostAuthorityPublisher?.close());
         await step("notifications", () => notificationsClosed);
-        await step("channels", () => channels.close());
+        // First the relay: what the channels still wait for from a computer ends with it.
         messagingRelay.close();
+        await step("channels", () => channels.close());
         // Before the hub, so every live session is told to end rather than
         // finding its stream gone and being dropped in silence.
         computerViews?.shutdown();

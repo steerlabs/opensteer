@@ -73,6 +73,7 @@ import {
 } from "./computer-apps/prepare.js";
 import { prepareMessagingModule, type PreparedMessagingModule } from "./messaging/prepare.js";
 import { shutdownSignals } from "@opensteer/shared/processControl";
+import { outliveUnheardFailures } from "@opensteer/shared/unheardFailures";
 import {
   protocolLogDirectory,
   pruneProtocolLogs,
@@ -302,6 +303,9 @@ export async function runRunnerDaemon(
   });
   let startupCache: RunnerStartupCache | undefined;
   const failures: unknown[] = [];
+  const endWithUnheardFailures = outliveUnheardFailures(({ at, ...failure }) =>
+    logger.error("A failure nobody waited for", { ...failure, at: at?.join("\n") }),
+  );
   try {
     const identityStore = new FileRunnerIdentityStore({
       dataDirectory: config.dataDirectory,
@@ -502,6 +506,7 @@ export async function runRunnerDaemon(
         await cleanup(() => readiness?.settle());
       } finally {
         await cleanup(() => lock.release());
+        endWithUnheardFailures();
       }
     }
   }

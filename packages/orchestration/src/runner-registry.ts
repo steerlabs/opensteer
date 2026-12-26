@@ -2514,6 +2514,7 @@ export class RunnerRegistry {
         bootId: string;
         signal: AbortSignal;
         phone?: true;
+        withoutApps?: true;
         withoutPluginServers?: string;
       }
     | undefined {
@@ -2526,6 +2527,7 @@ export class RunnerRegistry {
       bootId: connection.identity.bootId,
       signal: connection.disconnected.controller.signal,
       ...(phone ? { phone: true as const } : {}),
+      ...(connection.identity.environmentIds.length ? {} : { withoutApps: true as const }),
       // Kept for 0.1.808: a Runner that cannot run the plugin servers this tree places.
       ...(!phone && !connection.identity.capabilities.includes(pluginServersCapability)
         ? { withoutPluginServers: pluginServersUpdateReason }
@@ -4734,6 +4736,8 @@ function deferred<T>(): {
     resolve = resolvePromise;
     reject = rejectPromise;
   });
+  // It can fail before anybody waits for it, such as when the computer goes away during the send.
+  promise.catch(() => undefined);
   return {
     promise,
     reject,

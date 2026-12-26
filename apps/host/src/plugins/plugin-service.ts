@@ -1212,6 +1212,9 @@ export class PluginService {
     try {
       while (true) {
         signal?.throwIfAborted();
+        // An engine that ended between two reads answers no more; a new one knows nothing of it.
+        if (this.#child !== child || !child.connected)
+          throw new PluginServiceError("interrupted", "Plugin engine stopped during the reply");
         this.#touch();
         const chunk = await new Promise<{
           done: boolean;

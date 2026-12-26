@@ -135,6 +135,31 @@ it("contains the Runner, reports shutdown proof, and releases the lock when plug
   expect(await readdir(directory)).not.toContain(".runner.lock");
 });
 
+it("writes down a failure nobody waited for and goes on with its work", async () => {
+  const directory = await temporaryDirectory();
+  const written = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  const before = process.listeners("unhandledRejection");
+  const added = () =>
+    process.listeners("unhandledRejection").filter((listener) => !before.includes(listener));
+  vi.spyOn(ReconnectingHostConnection.prototype, "run").mockImplementationOnce(async () => {
+    const [heard] = added();
+    heard?.(new TypeError("os_secret_in_its_words"), Promise.resolve());
+  });
+  await runRunnerDaemon({
+    ...configEnvironment(),
+    OPENSTEER_COMPUTER_USE_BRIDGE_URL: undefined,
+    OPENSTEER_NODE_EXECUTABLE: process.execPath,
+    OPENSTEER_RUNNER_DATA_DIR: directory,
+    OPENSTEER_RUNNER_ENROLLMENT_TOKEN: "s".repeat(32),
+    OPENSTEER_RUNNER_MODULES: "agents",
+  });
+  const log = written.mock.calls.join("\n");
+  expect(log).toContain("A failure nobody waited for");
+  expect(log).toMatch(/TypeError.*main\.test\.ts/u);
+  expect(log).not.toContain("in_its_words");
+  expect(added()).toEqual([]);
+});
+
 it("stops work at once but stays connected until the Home records a planned stop", async () => {
   const directory = await temporaryDirectory();
   const order: string[] = [];

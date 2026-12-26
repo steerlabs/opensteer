@@ -1,4 +1,4 @@
-import { createId } from "@opensteer/core";
+import { createId, OpensteerError } from "@opensteer/core";
 import type { ChannelStore } from "@opensteer/database";
 import { createIntegrationId } from "@opensteer/integration-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -111,7 +111,7 @@ describe("ChannelService", () => {
       } as never,
       credentials: {} as never,
       bridgeTools: () => ({ callTool: async () => ({}) }),
-      relay: { isConnected: () => true, request } as never,
+      relay: { connectedRunnerIds: () => [], isConnected: () => true, request } as never,
       store: {} as never,
     });
     const actual = [];
@@ -153,24 +153,79 @@ describe("ChannelService", () => {
     let restorePending = true;
     const service = new ChannelService({
       bridgeTools: () => ({ callTool: async () => ({}) }),
-      channels: { assignedRuntimeConnections: async () => [slack, iMessage] } as never,
+      channels: {
+        assignedRuntimeConnections: async () => [slack, iMessage],
+        reassignDisconnectedRuntimeConnections: async () => undefined,
+      } as never,
       credentials: {} as never,
-      relay: { connectedRunnerIds: () => [runnerId], request } as never,
+      relay: {
+        assignableRunnerIds: () => [runnerId],
+        capabilities: () => [],
+        connectedRunnerIds: () => [runnerId],
+        request,
+      } as never,
       restorePending: () => restorePending,
       store: {} as never,
     });
     try {
-      await service.syncRuntimes();
-      expect(request).toHaveBeenLastCalledWith(runnerId, "connections.sync", {
-        connections: [slack],
-      });
+      const told = (connections: unknown[]) =>
+        vi.waitFor(() =>
+          expect(request).toHaveBeenLastCalledWith(runnerId, "connections.sync", { connections }),
+        );
+      service.syncRuntimes();
+      await told([slack]);
       restorePending = false;
-      await service.syncRuntimes();
-      expect(request).toHaveBeenLastCalledWith(runnerId, "connections.sync", {
-        connections: [slack, iMessage],
-      });
+      service.syncRuntimes();
+      await told([slack, iMessage]);
     } finally {
       await service.close();
+    }
+  });
+
+  it("tells a computer its chat accounts again when it did not hear, on the same connection", async () => {
+    vi.useFakeTimers();
+    const [slow, healthy] = [createId("runner"), createId("runner")];
+    const failure = new OpensteerError({
+      code: "timeout",
+      message: "Messaging service did not answer in time",
+      retryable: true,
+    });
+    const answers = [failure];
+    const request = vi.fn(async (runnerId: string) => {
+      const error = runnerId === slow ? answers.shift() : undefined;
+      if (error) throw error;
+      return {};
+    });
+    const told = (runnerId: string) => request.mock.calls.filter(([id]) => id === runnerId).length;
+    const onError = vi.fn();
+    const service = new ChannelService({
+      bridgeTools: () => ({ callTool: async () => ({}) }),
+      channels: {
+        assignedRuntimeConnections: async () => [{ provider: "slack" }],
+        reassignDisconnectedRuntimeConnections: async () => undefined,
+      } as never,
+      credentials: {} as never,
+      onError,
+      relay: {
+        assignableRunnerIds: () => [slow, healthy],
+        capabilities: () => [],
+        connectedRunnerIds: () => [slow, healthy],
+        request,
+      } as never,
+      store: {} as never,
+    });
+    try {
+      service.syncRuntimes();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onError).toHaveBeenCalledExactlyOnceWith(failure);
+      await vi.advanceTimersByTimeAsync(5_000);
+      // One that heard is left alone.
+      expect([told(slow), told(healthy)]).toEqual([2, 1]);
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect([told(slow), told(healthy)]).toEqual([2, 1]);
+    } finally {
+      await service.close();
+      vi.useRealTimers();
     }
   });
 
