@@ -216,6 +216,7 @@ function signingInput(config: BuildConfig) {
     mode.mode !== "signed" ||
     mode.signing.identity !== config.signingIdentity ||
     (mode.signing.notarizationProfile !== undefined &&
+      config.keychainProfile !== undefined &&
       mode.signing.notarizationProfile !== config.keychainProfile)
   ) {
     throw Error("Release configuration must match OPENSTEER_DESKTOP_SIGNING_FILE.");

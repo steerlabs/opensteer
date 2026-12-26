@@ -32,6 +32,8 @@ public final class IPCServer: @unchecked Sendable {
   private let acceptQueue = DispatchQueue(label: "com.opensteer.computer-use.accept")
   private let lock = NSLock()
   private var listenDescriptor: Int32 = -1
+  /// The socket file this server made. A newer helper may have put its own there since.
+  private var socketFile: SocketFile?
   private var acceptSource: DispatchSourceRead?
   private var nextConnectionID = 1
   private var connections: [Int: IPCConnection] = [:]
@@ -90,6 +92,7 @@ public final class IPCServer: @unchecked Sendable {
     guard descriptor >= 0 else {
       throw HelperError(.failed, "The helper could not open its local socket.")
     }
+    closeInChildren(descriptor)
     var one: Int32 = 1
     setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
 
@@ -111,6 +114,7 @@ public final class IPCServer: @unchecked Sendable {
     }
 
     listenDescriptor = descriptor
+    socketFile = SocketFile(path: path)
     let source = DispatchSource.makeReadSource(fileDescriptor: descriptor, queue: acceptQueue)
     source.setEventHandler { [weak self] in self?.acceptPending() }
     acceptSource = source
@@ -125,7 +129,8 @@ public final class IPCServer: @unchecked Sendable {
       Darwin.close(listenDescriptor)
       listenDescriptor = -1
     }
-    unlink(socketURL.path)
+    if let socketFile, SocketFile(path: socketURL.path) == socketFile { unlink(socketURL.path) }
+    socketFile = nil
     lock.lock()
     let open = Array(connections.values)
     lock.unlock()
@@ -136,6 +141,7 @@ public final class IPCServer: @unchecked Sendable {
     while true {
       let accepted = Darwin.accept(listenDescriptor, nil, nil)
       if accepted < 0 { return }
+      closeInChildren(accepted)
 
       var one: Int32 = 1
       setsockopt(accepted, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
@@ -171,4 +177,22 @@ public final class IPCServer: @unchecked Sendable {
       Log.ipc.notice("Accepted connection \(id, privacy: .public).")
     }
   }
+}
+
+/// Which file is at a path, whatever its name.
+private struct SocketFile: Equatable {
+  let device: dev_t
+  let inode: ino_t
+
+  init?(path: String) {
+    var info = stat()
+    guard lstat(path, &info) == 0 else { return nil }
+    device = info.st_dev
+    inode = info.st_ino
+  }
+}
+
+/// The Locked Use guardian outlives this helper. A socket it held too would never read as closed.
+private func closeInChildren(_ descriptor: Int32) {
+  _ = fcntl(descriptor, F_SETFD, FD_CLOEXEC)
 }

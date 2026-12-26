@@ -47,7 +47,7 @@ export async function readHome(
     readonly deploymentId: string;
     readonly runnerId: string | null;
     readonly hosted: boolean;
-    readonly machines?: ReturnType<typeof readHomeMachines>;
+    readonly machines?: ReturnType<typeof readHomeMachines> | undefined;
   },
 ): Promise<HomeRead> {
   const signal = () => AbortSignal.timeout(homeReadTimeoutMs);

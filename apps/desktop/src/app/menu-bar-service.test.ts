@@ -181,6 +181,7 @@ function service(
     selected?: string;
     local?: Local;
     phase?: MenuBarInput["stop"]["phase"];
+    keepAwake?: (on: boolean) => void;
   } = {},
 ) {
   const local: Local = input.local ?? { apps: [], tabs: [] };
@@ -192,6 +193,7 @@ function service(
     local: () => local,
     stop: () => ({ phase: input.phase ?? "running", stoppedAt: null, problem: null }),
     openAtLogin: async () => ({ on: true, available: true }),
+    onPowerStateObserved: (state) => input.keepAwake?.(state.keepAwakeWhilePluggedIn),
     log: vi.fn(),
   });
 }
@@ -434,6 +436,49 @@ describe("menu bar service", () => {
     const status = await menu.status();
     expect(status.thisMac?.machineId).toBe(runnerId);
     expect(status.rightNow.length).toBeGreaterThan(0);
+  });
+
+  it("stays awake while any Home wants it to, whichever one is shown or answers", async () => {
+    const wishes: Record<string, boolean | "silent"> = { dep_office: true, dep_lab: false };
+    const { host } = fakeHost();
+    const hostFor = (deploymentId: string): HomeHost => ({
+      ...host,
+      "machines.list": vi.fn(async () => {
+        const wish = wishes[deploymentId];
+        if (wish === "silent") throw new Error("Host unreachable");
+        const row = machine(runnerId, 1);
+        return {
+          ok: true as const,
+          data: {
+            machines: [
+              {
+                ...row,
+                access: {
+                  ...row.access!,
+                  policy: { ...row.access!.policy, keepAwakeWhilePluggedIn: wish },
+                },
+              },
+            ],
+          },
+        };
+      }) as unknown as HomeHost["machines.list"],
+    });
+    const devices = [office(), { ...office(), deploymentId: "dep_lab", name: "Lab" }];
+    const observed: boolean[] = [];
+    const menu = service(hostFor, {
+      hosted: null,
+      devices,
+      selected: "dep_lab",
+      keepAwake: (on) => observed.push(on),
+    });
+    await menu.refresh();
+    wishes.dep_office = "silent";
+    await menu.refresh();
+    expect(observed).toEqual([true, true]);
+    // A Home this Mac left no longer has a say.
+    devices.shift();
+    await menu.refresh();
+    expect(observed).toEqual([true, true, false]);
   });
 
   it("keeps shown Home switches populated when personal.shell.get fails while machines.list succeeds", async () => {

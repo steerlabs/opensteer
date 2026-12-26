@@ -17,6 +17,7 @@ import type { z } from "zod";
 import { hostApiData } from "../connections/desktop-host-api.js";
 import {
   homeReadTimeoutMs,
+  isThisMac,
   readHome,
   readHomeMachines,
   type HomeHost,
@@ -43,6 +44,9 @@ export interface MenuBarDeviceHome {
   readonly runnerId: string | null;
 }
 
+/** Each Home's answer to one `machines.list`. */
+type HomesMachines = ReadonlyMap<string, ReturnType<typeof readHomeMachines>>;
+
 export interface DesktopMenuBarServiceOptions {
   readonly hostedHome: () => Promise<MenuBarHostedHome | null>;
   readonly deviceHomes: () => Promise<readonly MenuBarDeviceHome[]>;
@@ -54,10 +58,8 @@ export interface DesktopMenuBarServiceOptions {
   readonly local: () => MenuBarInput["local"];
   readonly stop: () => MenuBarInput["stop"];
   readonly openAtLogin: () => Promise<MenuBarInput["openAtLogin"]>;
-  /** Notifies desktop main when a Home's keep-awake policy or active work changes. */
-  readonly onPowerStateObserved?: (state: {
-    readonly keepAwakeWhilePluggedIn: boolean | null;
-  }) => void;
+  /** Tells desktop main whether any of this Mac's Homes wants it awake while plugged in. */
+  readonly onPowerStateObserved?: (state: { readonly keepAwakeWhilePluggedIn: boolean }) => void;
   readonly log: ShutdownLog;
 }
 
@@ -85,6 +87,8 @@ export class DesktopMenuBarService {
   #openAtLogin: MenuBarInput["openAtLogin"] = { on: false, available: false };
   #read: HomeRead | null = null;
   #hostedRead: HomeRead | null = null;
+  /** Whether each Home wants this Mac awake, as it last said: silence is no change of mind. */
+  readonly #keepAwake = new Map<string, boolean>();
   /** Whether every Home was out of reach when status was last worked out. */
   #unreachable = false;
   #reading: Promise<void> | null = null;
@@ -265,32 +269,41 @@ export class DesktopMenuBarService {
     const published = <T>(work: Promise<T>) =>
       work.finally(() => {
         this.#syncUnreachable();
-        this.#emitPowerState();
         this.changed();
       });
-    const selected = this.#options.selected();
-    const sharedHostedMachines =
-      hostedHome && selected && hostedHome.deploymentId === selected.deploymentId
-        ? readHomeMachines(this.#options.host(hostedHome.deploymentId))
-        : undefined;
+    // Read once for everything below that asks about this Mac in a Home.
+    const read = async (id: string) => readHomeMachines(this.#options.host(id));
+    const machines = new Map([...homes].map((id) => [id, read(id)] as const));
     await Promise.allSettled([
-      published(this.#readShown(hostedHome, deviceHomes, selected, sharedHostedMachines)),
-      published(this.#readHosted(hostedHome, sharedHostedMachines)),
+      published(this.#readShown(hostedHome, deviceHomes, this.#options.selected(), machines)),
+      published(this.#readHosted(hostedHome, machines)),
       ...[...homes].map((deploymentId) => published(this.#readName(deploymentId))),
+      this.#readKeepAwake([...deviceHomes, ...(hostedHome ? [hostedHome] : [])], machines),
     ]);
   }
 
-  #emitPowerState(): void {
-    const reads = [this.#hostedRead, this.#read].filter(
-      (entry): entry is HomeRead => entry !== null,
+  /** This Mac stays awake while any Home wants it to, whichever one the window shows. */
+  async #readKeepAwake(
+    homes: readonly (MenuBarDeviceHome | MenuBarHostedHome)[],
+    machines: HomesMachines,
+  ): Promise<void> {
+    const staying = new Set(
+      homes.flatMap((home) => ("signedOut" in home && home.signedOut ? [] : [home.deploymentId])),
     );
-    const keepAwakePolicies = reads
-      .map((entry) => entry.machine?.access?.policy.keepAwakeWhilePluggedIn)
-      .filter((value): value is boolean => value !== undefined);
-    if (keepAwakePolicies.length === 0) return;
-    this.#options.onPowerStateObserved?.({
-      keepAwakeWhilePluggedIn: keepAwakePolicies.some(Boolean),
-    });
+    for (const id of this.#keepAwake.keys()) if (!staying.has(id)) this.#keepAwake.delete(id);
+    await Promise.allSettled(
+      homes.map(async ({ deploymentId, runnerId }) => {
+        const read = await machines.get(deploymentId);
+        const row = runnerId && read?.machines.find((entry) => isThisMac(entry, runnerId));
+        const wanted = row ? row.access?.policy.keepAwakeWhilePluggedIn : undefined;
+        if (wanted !== undefined && staying.has(deploymentId))
+          this.#keepAwake.set(deploymentId, wanted);
+      }),
+    );
+    if (this.#keepAwake.size > 0)
+      this.#options.onPowerStateObserved?.({
+        keepAwakeWhilePluggedIn: [...this.#keepAwake.values()].some(Boolean),
+      });
   }
 
   #syncUnreachable(): void {
@@ -339,10 +352,7 @@ export class DesktopMenuBarService {
   }
 
   /** This Mac's own Home: the tasks running here, whichever Home the window shows. */
-  async #readHosted(
-    hostedHome: MenuBarHostedHome | null,
-    machines?: ReturnType<typeof readHomeMachines>,
-  ): Promise<void> {
+  async #readHosted(hostedHome: MenuBarHostedHome | null, machines: HomesMachines): Promise<void> {
     if (!hostedHome) {
       this.#hostedRead = null;
       return;
@@ -352,7 +362,7 @@ export class DesktopMenuBarService {
         deploymentId: hostedHome.deploymentId,
         runnerId: hostedHome.runnerId,
         hosted: true,
-        ...(machines ? { machines } : {}),
+        machines: machines.get(hostedHome.deploymentId),
       });
     } catch {
       this.#options.log("desktop.menu-bar.host-read-failed", {});
@@ -364,7 +374,7 @@ export class DesktopMenuBarService {
     hostedHome: MenuBarHostedHome | null,
     deviceHomes: readonly MenuBarDeviceHome[],
     selected: ReturnType<DesktopMenuBarServiceOptions["selected"]>,
-    sharedHostedMachines?: ReturnType<typeof readHomeMachines>,
+    machines: HomesMachines,
   ): Promise<void> {
     const hosted = hostedHome?.deploymentId === selected?.deploymentId ? hostedHome : null;
     const device = deviceHomes.find((home) => home.deploymentId === selected?.deploymentId);
@@ -377,7 +387,7 @@ export class DesktopMenuBarService {
         deploymentId: selected.deploymentId,
         runnerId: hosted ? hosted.runnerId : (device?.runnerId ?? null),
         hosted: false,
-        ...(hosted && sharedHostedMachines ? { machines: sharedHostedMachines } : {}),
+        machines: machines.get(selected.deploymentId),
       });
       this.#read = read;
     } catch {
