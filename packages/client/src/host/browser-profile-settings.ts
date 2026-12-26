@@ -26,7 +26,7 @@ export interface BrowserProfileSettingsRow {
   readonly identity: PlaceBrowserIdentity;
   /** Its tabs, waiting ones included: deleting the profile closes them. */
   readonly tabs: number;
-  /** The device it lives on, named only when that is not the one the reader is at. */
+  /** The assigned computer, including this one for a person’s profile. */
   readonly device: DeviceElsewhere | null;
   /** Why its cloud browser cannot open, while it cannot. */
   readonly missing: string | null;
@@ -53,14 +53,7 @@ function buildSettingsRow(
   return {
     profile,
     identity: browserIdentity(profile.id, catalog),
-    device: deviceElsewhere(
-      snapshot.machines,
-      snapshot.machines.find(
-        (machine) =>
-          profile.homeRunnerId !== null && machineSelfRunnerId(machine) === profile.homeRunnerId,
-      )?.id ?? null,
-      hereId,
-    ),
+    device: deviceElsewhere(snapshot.machines, profile.homeRunnerId, hereId),
     missing: missing ? hostedMissingWords(missing) : null,
     unopened,
     tabs: places.filter(
@@ -71,7 +64,6 @@ function buildSettingsRow(
 
 export function browserProfileSettingsRows(
   snapshot: BrowserProfileSettingsSource,
-  hereId: string | null,
 ): BrowserProfileSettingsRow[] {
   const places = placeList(snapshot);
   return [...snapshot.browserProfiles]
@@ -82,7 +74,7 @@ export function browserProfileSettingsRows(
         snapshot.browserProfiles,
         snapshot,
         places,
-        hereId,
+        null,
         profile.homeRunnerId === null,
       ),
     );
@@ -246,14 +238,7 @@ export function profileRoomRefusal(
     : "This Cloud Computer has room for one browser profile.";
 }
 
-/**
- * The devices a new profile can be kept on, in the one device order, or null
- * when there is nothing to choose: one device, a Host that does not say, or
- * no room anywhere, which `profileRoomRefusal` tells apart.
- * It starts on the device the reader is at, else the Deployment's main
- * computer, else the first. One an agent asked for starts where the Host
- * would put it instead: the computer that agent works on, else the main one.
- */
+/** Show even a sole destination. Start on the Home unless an agent requested its own computer. */
 export function profileHomeChoice(
   snapshot: Pick<HostSnapshot, "browserProfileHomes" | "machines"> &
     Partial<Pick<HostSnapshot, "browserPlacements" | "identityConfig">>,
@@ -283,12 +268,9 @@ export function profileHomeChoice(
     }),
     hereRunnerId,
   );
-  // Show the remaining device when the Cloud Computer cannot keep this profile.
-  if (options.length < (absent || homes.length < eligible.length ? 1 : 2)) return null;
+  if (!options.length) return null;
   const initial =
-    (asking
-      ? options.find(({ id }) => id === asking.runnerId)
-      : options.find(({ here }) => here)) ??
+    options.find(({ id }) => id === asking?.runnerId) ??
     options.find(({ main }) => main) ??
     options[0]!;
   return {

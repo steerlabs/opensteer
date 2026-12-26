@@ -33,7 +33,6 @@ import {
   type ScrollViewInstance,
 } from "react-native";
 import { useHereDeviceId } from "../computers/here-device.js";
-import { HomeMenu } from "./profile-home-menu.js";
 import { color, material, space, touchTarget } from "../theme.js";
 import { Symbol } from "../ui/symbol.js";
 import { computerSymbols } from "./settings-model.js";
@@ -103,7 +102,7 @@ function BrowserProfilesSettings({
   const snapshot = useHostSelector(hostClient, selectSnapshot);
   const profilesRead = useUnreadableResources(hostClient, profileKinds);
   const hereId = useHereDeviceId(deploymentId);
-  const rows = browserProfileSettingsRows(snapshot, hereId);
+  const rows = browserProfileSettingsRows(snapshot);
   const engineRows = engineSignInSettingsRows(snapshot, hereId);
   const homes = profileHomeChoice(snapshot, hereId);
   const noRoom = profileRoomRefusal(snapshot);
@@ -123,9 +122,9 @@ function BrowserProfilesSettings({
   const scroll = useRef<ScrollViewInstance>(null);
   const [chosenHome, setHome] = useState<string | null>(null);
   // The person's pick stands while it is still on offer; the default follows the list.
-  const home = homes
-    ? (homes.options.find(({ id }) => id === chosenHome)?.id ?? homes.initial)
-    : null;
+  const home =
+    homes?.options.find(({ id }) => id === chosenHome) ??
+    homes?.options.find(({ id }) => id === homes.initial);
   const createSpec = {
     label: "create the profile",
     done: "created",
@@ -134,7 +133,7 @@ function BrowserProfilesSettings({
   const creation = useScreenAction<string, void>(hostClient, "browser-profile-create", {
     ...createSpec,
     execute: async (name, signal) => {
-      await signIns.create(name, home, signal);
+      await signIns.create(name, home?.id ?? null, signal);
       setDraft(null);
     },
     // Profiles are part of the Host's own state, reread on every reconnection.
@@ -267,6 +266,7 @@ function BrowserProfilesSettings({
               disabled={signIns.pending}
               onPress={() => {
                 signIns.choose("");
+                setHome(null);
                 setDraft("");
                 creation.dismiss();
               }}
@@ -284,14 +284,19 @@ function BrowserProfilesSettings({
                   onSubmitEditing: create,
                   returnKeyType: "done",
                 }}
-                {...(homes && home
-                  ? {
-                      trailing: (
-                        <HomeMenu disabled={busy} home={home} homes={homes} onChoose={setHome} />
-                      ),
-                    }
-                  : {})}
               />
+              {homes && home ? (
+                <View style={styles.source}>
+                  <AppText role="secondary">Create on</AppText>
+                  <ChoiceMenu
+                    accessibilityLabel={`Create on ${home.name}`}
+                    choices={homes.options.map(({ id, name }) => ({ id, title: name }))}
+                    disabled={busy || homes.options.length === 1}
+                    label={home.name}
+                    onChoose={setHome}
+                  />
+                </View>
+              ) : null}
               {signIns.choices.length > 1 || signIns.unavailable ? (
                 <View style={styles.source}>
                   <AppText role="secondary">With sign-ins from</AppText>
@@ -337,11 +342,7 @@ function BrowserProfilesSettings({
   );
 }
 
-/**
- * Where a profile lives, said only when that is not this phone. At the
- * accessibility text sizes it stands under the name, as a system list's value
- * does, rather than squeeze it.
- */
+/** At larger text sizes, show the computer under the profile name. */
 function ProfileHome({
   row,
   stacked,
@@ -501,15 +502,11 @@ function ProfileRow({
         ) : null}
         <View style={styles.rowText}>
           <AppText role="bodyMedium">{name}</AppText>
-          {engineSignIn && !row.device ? null : (
+          {!engineSignIn && !row.device && !row.unopened ? (
             <AppText role="caption" tone="muted">
-              {row.device
-                ? `On ${row.device.name}${row.device.online ? "" : " · offline"}`
-                : row.unopened
-                  ? "Not opened yet"
-                  : "Your agent's profile"}
+              Your agent's profile
             </AppText>
-          )}
+          ) : null}
           {row.missing ? (
             <AppText role="caption" tone="muted">
               {row.missing}

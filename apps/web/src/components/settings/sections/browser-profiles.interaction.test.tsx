@@ -8,6 +8,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Outlet, Route, Routes } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as here from "../../computers/here.js";
 import { ShellContext } from "../../app-shell.js";
 import { settingsGroups } from "../copy.js";
 import { BrowserProfilesSection } from "./browser-profiles.js";
@@ -187,7 +188,7 @@ describe("Settings → Browser profiles", () => {
       await click(button(page, "Copy sign-ins " + side));
     }
     await click(button(page, "New profile"));
-    expect(page.querySelector(".profile-name-field")?.textContent).toBe("Studio Mac");
+    expect(button(page, "Create on").textContent).toBe("Studio Mac");
     await click(button(page, "With sign-ins from"));
     expect(document.querySelector('[role="menu"]')?.textContent).not.toContain("Earlier");
     const { page: alone } = await mount({ cloud: true, homes: [], placements: [] });
@@ -198,8 +199,9 @@ describe("Settings → Browser profiles", () => {
   });
 
   it("creates an empty profile by default, including on older Homes", async () => {
+    const home = RunnerIdSchema.parse("rnr_99999999-9999-4999-8999-999999999999");
     for (const canCopy of [true, false]) {
-      const { page, dispatch } = await mount({ canCopy });
+      const { page, dispatch } = await mount({ canCopy, homes: canCopy ? [home] : undefined });
       dispatch.mockResolvedValueOnce({
         type: "browser.profile.create",
         profile: { id: "bpr_new", name: "Cloud" },
@@ -208,12 +210,59 @@ describe("Settings → Browser profiles", () => {
       expect(page.querySelector('[aria-label="With sign-ins from"]')?.textContent).toBe(
         canCopy ? "None" : undefined,
       );
+      expect(page.querySelector('[aria-label="Create on"]')?.textContent).toBe(
+        canCopy ? "Desk Mac" : undefined,
+      );
       await type(page.querySelector("input")!, "Cloud");
       await click(button(page, "Create profile"));
       expect(dispatch).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ type: "browser.profile.create", input: { name: "Cloud" } }),
+        expect.objectContaining({
+          type: "browser.profile.create",
+          input: canCopy ? { name: "Cloud", homeRunnerId: home } : { name: "Cloud" },
+        }),
       );
       expect(page.querySelector('input[aria-label="New profile name"]')).toBeNull();
+    }
+  });
+
+  it("shows the local profile’s computer and starts on the Home with room", async () => {
+    const cloud = RunnerIdSchema.parse("rnr_99999999-9999-4999-8999-999999999999");
+    const mac = RunnerIdSchema.parse("rnr_88888888-8888-4888-8888-888888888888");
+    const local = vi.spyOn(here, "useHereId").mockReturnValue("computer-delete");
+    try {
+      const { page, dispatch } = await mount({
+        cloud: true,
+        homes: [mac, cloud],
+        profiles: [{ homeRunnerId: mac, id: "bpr_work", name: "Work" }],
+        placements: [
+          {
+            kind: "runner",
+            runnerId: cloud,
+            label: "Cloud Computer",
+            runtimeId: null,
+            available: true,
+            environmentIds: [],
+            hostedRoom: 1,
+            hosted: { browserId: "main", computerId: cloud, profileId: "bpr_cloud" },
+          },
+        ],
+      });
+      expect(button(page, "Manage Work").closest(".settings-item")?.textContent).toContain(
+        "Studio Mac",
+      );
+      await click(button(page, "New profile"));
+      expect(button(page, "Create on").textContent).toBe("Cloud Computer");
+      expect(button(page, "With sign-ins from").textContent).toBe("None");
+      await type(page.querySelector("input")!, "Travel");
+      await click(button(page, "Create profile"));
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          type: "browser.profile.create",
+          input: { name: "Travel", homeRunnerId: cloud },
+        }),
+      );
+    } finally {
+      local.mockRestore();
     }
   });
 
@@ -224,7 +273,7 @@ describe("Settings → Browser profiles", () => {
     const profile = { id: "bpr_new", name: "Cloud", homeRunnerId: home };
     await click(button(page, "New profile"));
     await type(page.querySelector("input")!, profile.name);
-    await click(page.querySelector<HTMLButtonElement>(".profile-name-field__home")!);
+    await click(button(page, "Create on"));
     await click(radioMenuItem("Desk Mac"));
     await click(button(page, "With sign-ins from"));
     await click(radioMenuItem("Work"));
@@ -871,7 +920,7 @@ async function mount(
     engineSignInProfiles: input.engineSignIns,
     browserExit: input.browserExit,
     browserPlacements: input.placements ?? base.browserPlacements,
-    browserProfileHomes: input.homes ?? base.browserProfileHomes,
+    browserProfileHomes: input.homes,
     machines: [
       {
         ...base.machines[0]!,

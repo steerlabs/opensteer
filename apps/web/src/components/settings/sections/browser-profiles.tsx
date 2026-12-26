@@ -24,7 +24,6 @@ import { useShell } from "../../app-shell.js";
 import { DeviceLabel } from "../../computers/device-label.js";
 import { useHereId } from "../../computers/here.js";
 import { Popover } from "../../popover.js";
-import { ProfileHomeControl } from "../../profile-home-control.js";
 import { Icon } from "../../icon.js";
 import { ProfileAvatar } from "../../workspace/identity.js";
 import { InlineFailure } from "../../notice.js";
@@ -40,7 +39,7 @@ export function BrowserProfilesSection() {
   // A profile list that could not be read says so, rather than showing none or an old list.
   const profilesRead = useUnreadableResources(hostClient, profileKinds);
   const hereId = useHereId();
-  const rows = browserProfileSettingsRows(snapshot, hereId);
+  const rows = browserProfileSettingsRows(snapshot);
   const copyRows = rows.filter((row) => !row.missing);
   const engineRows = engineSignInSettingsRows(snapshot, hereId);
   const deletions = browserProfileDeletionRows({
@@ -137,7 +136,7 @@ function NewProfileForm({
   noRoom,
   onDone,
 }: {
-  /** Null when there is nothing to choose, and the Host keeps it where it can. */
+  /** Null when the Home provides no eligible destination. */
   readonly homes: ProfileHomeChoice | null;
   readonly signIns: ReturnType<typeof useNewProfileSignIns>;
   /** Why none can be made, while there is room nowhere. */
@@ -175,38 +174,38 @@ function NewProfileForm({
   return (
     <>
       <form className="settings-item__rename browser-profile-settings__create" onSubmit={create}>
-        <span className="text-input profile-name-field">
-          <input
-            aria-label="New profile name"
-            disabled={pending}
-            maxLength={120}
-            onChange={(event) => setName(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                event.preventDefault();
-                onDone();
-              }
-            }}
-            placeholder="Work, Personal, Shopping…"
-            ref={inputRef}
-            value={name}
-          />
-          {homes && home ? (
-            <ProfileHomeControl
-              disabled={pending}
-              home={home}
-              homes={homes}
-              onChoose={(id) => {
-                setHome(id);
-                inputRef.current?.focus();
-              }}
+        <input
+          className="text-input"
+          aria-label="New profile name"
+          disabled={pending}
+          maxLength={120}
+          onChange={(event) => setName(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              onDone();
+            }
+          }}
+          placeholder="Work, Personal, Shopping…"
+          ref={inputRef}
+          value={name}
+        />
+        {homes && home ? (
+          <div className="browser-profile-settings__copy-field">
+            <span>Create on</span>
+            <ProfileSelect
+              ariaLabel="Create on"
+              disabled={pending || homes.options.length === 1}
+              onChoose={setHome}
+              options={homes.options.map(({ id, name }) => ({ id, label: name }))}
+              value={home}
             />
-          ) : null}
-        </span>
+          </div>
+        ) : null}
         {signIns.choices.length > 1 || signIns.unavailable ? (
           <div className="browser-profile-settings__copy-field">
             <span>With sign-ins from</span>
-            <CopySignInSelect
+            <ProfileSelect
               ariaLabel="With sign-ins from"
               disabled={pending}
               onChoose={signIns.choose}
@@ -493,13 +492,13 @@ function BrowserProfileRow({
   );
 }
 
-interface CopySignInOption {
+interface ProfileOption {
   readonly disabled?: boolean;
   readonly id: string;
   readonly label: string;
 }
 
-function CopySignInSelect({
+function ProfileSelect({
   ariaLabel,
   buttonRef,
   disabled,
@@ -511,7 +510,7 @@ function CopySignInSelect({
   readonly buttonRef?: React.RefObject<HTMLButtonElement | null>;
   readonly disabled: boolean;
   readonly onChoose: (id: string) => void;
-  readonly options: readonly CopySignInOption[];
+  readonly options: readonly ProfileOption[];
   readonly value: string;
 }) {
   const [open, setOpen] = useState(false);
@@ -641,7 +640,7 @@ function CopySignInsForm({
       <div className="browser-profile-settings__copy-fields">
         <div className="browser-profile-settings__copy-field">
           <span>From</span>
-          <CopySignInSelect
+          <ProfileSelect
             ariaLabel="Copy sign-ins from"
             buttonRef={fromRef}
             disabled={pending}
@@ -656,7 +655,7 @@ function CopySignInsForm({
         </div>
         <div className="browser-profile-settings__copy-field">
           <span>To</span>
-          <CopySignInSelect
+          <ProfileSelect
             ariaLabel="Copy sign-ins to"
             disabled={pending}
             onChoose={(nextTo) => {
