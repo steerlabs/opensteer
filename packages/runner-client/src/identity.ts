@@ -15,7 +15,7 @@ import {
   verify,
   type KeyObject,
 } from "node:crypto";
-import { open, rm, stat, utimes } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, rm, rmdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
@@ -27,6 +27,7 @@ import {
   type RunnerId,
 } from "@opensteer/core";
 import { z } from "zod";
+import { processNamespace } from "@opensteer/shared/processNamespace";
 
 const maximumIdentityBytes = 48 * 1_024;
 const IdentityFileSchema = z.strictObject({
@@ -255,13 +256,7 @@ export async function loadOrCreateRunnerIdentity(
  */
 const lockRenewalIntervalMs = 2_000;
 
-/**
- * A lease untouched for this long is presumed abandoned. Seven missed renewals
- * is long enough that a stop-the-world pause, a slow volume, or a suspended
- * laptop never costs a live Runner its lock, and short enough that a container
- * whose predecessor was killed without releasing starts within seconds instead
- * of crash-looping forever.
- */
+/** Fallback for a lease from an unknown process namespace or an earlier release. */
 const lockStaleAfterMs = 15_000;
 
 /**
@@ -273,20 +268,108 @@ export interface RunnerDataDirectoryLockTimings {
   readonly staleAfterMs?: number;
 }
 
+async function leaseStat(path: string) {
+  try {
+    return await lstat(path);
+  } catch (error) {
+    if (isNodeError(error) && error.code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+const LockOwnerSchema = z.object({
+  startedAt: z.iso.datetime(),
+  namespace: z.string(),
+  pid: z.number().int().positive().max(0x7fffffff),
+});
+
+/** Only a missing process in the same namespace proves death. PID reuse tells us nothing. */
+function ownerIsDead(content: string | undefined, namespace: string | null): boolean {
+  if (!namespace) return false;
+  let owner;
+  try {
+    owner = LockOwnerSchema.parse(JSON.parse(content ?? ""));
+  } catch {
+    return false;
+  }
+  if (owner.namespace !== namespace) return false;
+  try {
+    process.kill(owner.pid, 0);
+    return false;
+  } catch (error) {
+    return isNodeError(error) && error.code === "ESRCH";
+  }
+}
+
+function claim(namespace: string | null, nonce: string): string {
+  const startedAt = new Date(performance.timeOrigin).toISOString();
+  return JSON.stringify({ nonce, namespace, pid: process.pid, startedAt }) + "\n";
+}
+
 /**
- * Exclusive ownership of a Runner data directory, held as a renewed lease.
- *
- * The recorded pid is informational only. Process liveness cannot decide
- * ownership here: every container restart is a fresh PID namespace, so a
- * successor lands on the same low pid its dead predecessor wrote and would read
- * its own abandoned lock as held by a living process. What a successor can
- * trust is that nobody has touched the file — a lease nothing has renewed for a
- * whole staleness window has no owner, whatever it claims about itself.
+ * Exclusive mkdir serializes the last check and unlink, including release.
+ * A crashed reclaimer leaves a uniquely named owner record. Remove only that
+ * name and then the empty directory: a delayed cleanup cannot unlink a newer
+ * reclaimer's record. No advisory file locks are needed across hosts.
  */
+async function removeLease(
+  path: string,
+  namespace: string | null,
+  stillOurs: () => Promise<boolean>,
+): Promise<boolean> {
+  const turn = path + ".reclaim";
+  try {
+    await mkdir(turn, { mode: 0o700 });
+  } catch (error) {
+    if (!isNodeError(error) || (error.code !== "EEXIST" && error.code !== "EPERM")) throw error;
+    const prior = await leaseStat(turn);
+    if (!prior) return false;
+    const expired = Date.now() - prior.mtimeMs >= lockStaleAfterMs;
+    if (prior.isFile()) {
+      // An older Runner used an empty file for this same critical section.
+      if (expired) await rm(turn, { force: true });
+      return false;
+    }
+    if (!prior.isDirectory()) return false;
+    const names = await readdir(turn).catch(() => []);
+    for (const name of names) {
+      if (!z.uuid().safeParse(name).success) continue;
+      const record = join(turn, name);
+      const current = await leaseStat(record);
+      if (
+        current &&
+        (Date.now() - current.mtimeMs >= lockStaleAfterMs ||
+          ownerIsDead(await readIdentityFile(record).catch(() => undefined), namespace))
+      ) {
+        await rm(record, { force: true });
+      }
+    }
+    if (expired || names.length) await rmdir(turn).catch(() => undefined);
+    return false;
+  }
+  const nonce = randomUUID();
+  const record = join(turn, nonce);
+  try {
+    await writeFile(record, claim(namespace, nonce), { flag: "wx", mode: 0o600 });
+    // An old cleanup can race mkdir while the directory is still empty.
+    const names = await readdir(turn);
+    if (names.length !== 1 || names[0] !== nonce) return false;
+    if ((await stillOurs()) && (await leaseStat(record))) await rm(path, { force: true });
+    return true;
+  } catch (error) {
+    if (isNodeError(error) && error.code === "ENOENT") return false;
+    throw error;
+  } finally {
+    await rm(record, { force: true });
+    await rmdir(turn).catch(() => undefined);
+  }
+}
+
 export class RunnerDataDirectoryLock {
   readonly #directory: string;
   readonly #path: string;
   readonly #nonce: string;
+  readonly #namespace: string | null;
   readonly #renewalIntervalMs: number;
   #handle: Awaited<ReturnType<typeof open>> | undefined;
   #timer: ReturnType<typeof setInterval> | undefined;
@@ -294,10 +377,17 @@ export class RunnerDataDirectoryLock {
   #lostReason: Error | undefined;
   #onLost: ((reason: Error) => void) | undefined;
 
-  private constructor(directory: string, path: string, nonce: string, renewalIntervalMs: number) {
+  private constructor(
+    directory: string,
+    path: string,
+    nonce: string,
+    renewalIntervalMs: number,
+    namespace: string | null,
+  ) {
     this.#directory = directory;
     this.#path = path;
     this.#nonce = nonce;
+    this.#namespace = namespace;
     this.#renewalIntervalMs = renewalIntervalMs;
   }
 
@@ -310,52 +400,60 @@ export class RunnerDataDirectoryLock {
     const directory = resolve(runtimeDirectory);
     await securePrivateDirectory(directory);
     const path = join(directory, ".runner.lock");
-    const held = (): Error => new Error(`Another Opensteer Runner is already using ${directory}`);
-    // The whole contest is bounded: one window to prove the lease is dead, plus
-    // a renewal interval of slack for the owner's next tick to land.
-    const giveUpAt = Date.now() + staleAfterMs + renewalIntervalMs;
-    let firstSeenAt: number | undefined;
-    let firstSeenMtimeMs: number | undefined;
-
+    const held = new Error(`Another Opensteer Runner is already using ${directory}`);
+    const namespace = await processNamespace();
+    const deadline = performance.now() + staleAfterMs + renewalIntervalMs;
+    let firstSeen: number | undefined;
+    const retryMs = Math.max(25, Math.floor(renewalIntervalMs / 4));
+    let observed: Awaited<ReturnType<typeof leaseStat>>;
     for (;;) {
-      const lock = await RunnerDataDirectoryLock.#create(directory, path, renewalIntervalMs);
-      if (lock) return lock;
-
-      const now = Date.now();
-      if (now > giveUpAt) throw held();
-      const existing = await stat(path).catch(() => undefined);
-      // The owner released it between our create and our stat; race again.
-      if (!existing) continue;
-
-      if (firstSeenMtimeMs === undefined) {
-        firstSeenAt = now;
-        firstSeenMtimeMs = existing.mtimeMs;
-      } else if (existing.mtimeMs !== firstSeenMtimeMs) {
-        // The lease moved while we watched, so somebody is renewing it and no
-        // amount of further waiting will make this directory ours.
-        throw held();
-      }
-
-      // Staleness comes from mtime, which the kernel stamps on the renewal
-      // write, rather than from a timestamp the owner writes into the file: the
-      // owner cannot misreport it and a renewal stays a single cheap syscall.
-      // Two rules, because the two clocks involved need not agree. The absolute
-      // one is the fast path and covers the case that matters — a container
-      // whose predecessor died finds an ancient lock and starts at once. The
-      // second compares nothing across clocks, only that this mtime value never
-      // changed while we waited out a full window, so a volume carrying another
-      // node's clock still recovers instead of hanging.
-      const stale =
-        now - existing.mtimeMs >= staleAfterMs || now - (firstSeenAt ?? now) >= staleAfterMs;
-      if (!stale) {
-        await sleep(Math.max(25, Math.floor(renewalIntervalMs / 4)));
+      const existing = await leaseStat(path);
+      if (!existing) {
+        // Never publish an empty lease, even if killed midway through the write.
+        const nonce = randomUUID();
+        if (await createPrivateFileAtomically(path, claim(namespace, nonce))) {
+          const lock = new RunnerDataDirectoryLock(
+            directory,
+            path,
+            nonce,
+            renewalIntervalMs,
+            namespace,
+          );
+          lock.#handle = await open(path, "r+");
+          // A delayed directory sync can outlast the lease we just linked.
+          if (!(await lock.#ownsLockFile().catch(() => false))) {
+            await lock.#handle.close();
+            throw held;
+          }
+          lock.#startRenewing();
+          return lock;
+        }
         continue;
       }
-
-      // An unreadable or unparseable lock is reclaimed on exactly these terms:
-      // its content was never the evidence of ownership, and a file nothing has
-      // renewed for a full window is abandoned whatever it happens to contain.
-      await rm(path, { force: true });
+      firstSeen ??= performance.now();
+      if (performance.now() > deadline) throw held;
+      if (observed && (observed.ino !== existing.ino || observed.mtimeMs !== existing.mtimeMs))
+        throw held;
+      observed = existing;
+      const content = await readIdentityFile(path).catch(() => undefined);
+      // PID reuse, older leases, unreadable files and other namespaces retain
+      // the normal expiry, including a full observation window for clock skew.
+      if (
+        ownerIsDead(content, namespace) ||
+        Date.now() - existing.mtimeMs >= staleAfterMs ||
+        performance.now() - firstSeen >= staleAfterMs
+      ) {
+        const removed = await removeLease(path, namespace, async () => {
+          const now = await leaseStat(path);
+          return (
+            now?.ino === existing.ino &&
+            now.mtimeMs === existing.mtimeMs &&
+            (await readIdentityFile(path).catch(() => undefined)) === content
+          );
+        });
+        if (removed) continue;
+      }
+      await sleep(retryMs);
     }
   }
 
@@ -375,38 +473,11 @@ export class RunnerDataDirectoryLock {
     if (!handle) return;
     this.#handle = undefined;
     await handle.close();
-    const current = await readIdentityFile(this.#path).catch(() => undefined);
-    if (!current) return;
-    try {
-      const parsed = JSON.parse(current) as { nonce?: unknown };
-      if (parsed.nonce === this.#nonce) await rm(this.#path, { force: true });
-    } catch {
-      // Do not remove a lock whose ownership cannot be proven.
-    }
-  }
-
-  static async #create(
-    directory: string,
-    path: string,
-    renewalIntervalMs: number,
-  ): Promise<RunnerDataDirectoryLock | undefined> {
-    const nonce = randomUUID();
-    const lock = new RunnerDataDirectoryLock(directory, path, nonce, renewalIntervalMs);
-    try {
-      lock.#handle = await open(path, "wx", 0o600);
-      await lock.#handle.writeFile(
-        `${JSON.stringify({ nonce, pid: process.pid, startedAt: new Date().toISOString() })}\n`,
-        "utf8",
-      );
-      await lock.#handle.sync();
-    } catch (error) {
-      await lock.#handle?.close().catch(() => undefined);
-      lock.#handle = undefined;
-      if (isNodeError(error) && error.code === "EEXIST") return undefined;
-      throw error;
-    }
-    lock.#startRenewing();
-    return lock;
+    // The first attempt may have cleared a dead reclaimer that had already
+    // unlinked the previous lease. Retry once, still checking our own nonce.
+    const remove = () =>
+      removeLease(this.#path, this.#namespace, () => this.#ownsLockFile().catch(() => false));
+    if (!(await remove())) await remove();
   }
 
   #startRenewing(): void {
@@ -431,7 +502,7 @@ export class RunnerDataDirectoryLock {
         return;
       }
       const now = new Date();
-      await utimes(this.#path, now, now);
+      await this.#handle?.utimes(now, now);
     } catch {
       // A transient filesystem error is not proof the lease was taken.
     } finally {

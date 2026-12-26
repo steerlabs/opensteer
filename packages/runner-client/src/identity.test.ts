@@ -1,4 +1,6 @@
-import { mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createId, HarnessIdSchema, type EnvironmentId } from "@opensteer/core";
@@ -10,6 +12,26 @@ import {
   loadOrCreateRunnerIdentity,
   providerContinuationIdentityProjector,
 } from "./identity.js";
+
+// Hold up a single unlink after a contender has decided to reclaim a lease.
+const slowDisk = vi.hoisted(() => ({
+  afterLink: undefined as ((path: string) => Promise<void>) | undefined,
+  beforeRemove: undefined as ((path: string) => Promise<void>) | undefined,
+}));
+vi.mock("node:fs/promises", async (original) => {
+  const real = await original<typeof import("node:fs/promises")>();
+  return {
+    ...real,
+    link: async (...args: Parameters<typeof real.link>) => {
+      await real.link(...args);
+      await slowDisk.afterLink?.(String(args[1]));
+    },
+    rm: async (...args: Parameters<typeof real.rm>) => {
+      await slowDisk.beforeRemove?.(String(args[0]));
+      return real.rm(...args);
+    },
+  };
+});
 
 const directories: string[] = [];
 
@@ -343,6 +365,114 @@ describe("Runner data directory lease", () => {
     // directory is usable.
     expect(Date.now() - started).toBeGreaterThanOrEqual(timings.staleAfterMs - 50);
     await lock.release();
+  });
+
+  // Windows has no process namespace to compare, so there every lease is waited out.
+  it.skipIf(process.platform === "win32")(
+    "starts at once after an owner that died here, and waits for one it cannot see",
+    async () => {
+      const window = { ...timings, staleAfterMs: 2_000 };
+      const child = spawn(process.execPath, ["-e", ""]);
+      await once(child, "exit");
+      const waited = async (change: object) => {
+        const directory = await temporaryDirectory();
+        const path = lockPath(directory);
+        const own = await RunnerDataDirectoryLock.acquire(directory, window);
+        const record = JSON.parse(await readFile(path, "utf8")) as object;
+        await own.release();
+        await writeFile(path, JSON.stringify({ ...record, nonce: "gone", ...change }), {
+          mode: 0o600,
+        });
+        const started = Date.now();
+        await (await RunnerDataDirectoryLock.acquire(directory, window)).release();
+        return Date.now() - started;
+      };
+      const [dead, elsewhere, reused] = await Promise.all([
+        waited({ pid: child.pid }),
+        waited({ pid: child.pid, namespace: "another container" }),
+        waited({}),
+      ]);
+      expect(dead).toBeLessThan(window.staleAfterMs / 2);
+      expect(elsewhere).toBeGreaterThanOrEqual(window.staleAfterMs - 50);
+      expect(reused).toBeGreaterThanOrEqual(window.staleAfterMs - 50);
+    },
+  );
+
+  it("keeps the lease window for an owner paused beyond its renewal deadline", async () => {
+    const directory = await temporaryDirectory();
+    const owner = await RunnerDataDirectoryLock.acquire(directory, { renewalIntervalMs: 60_000 });
+    const path = lockPath(directory);
+    const started = Date.now();
+    const successor = await RunnerDataDirectoryLock.acquire(directory, timings);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(timings.staleAfterMs - 50);
+    const replacement = await readFile(path, "utf8");
+    await owner.release();
+    expect(await readFile(path, "utf8")).toBe(replacement);
+    await successor.release();
+  });
+
+  it("does not start on a successor's lease when publishing ours took too long", async () => {
+    const directory = await temporaryDirectory();
+    const path = lockPath(directory);
+    let successor: RunnerDataDirectoryLock | undefined;
+    slowDisk.afterLink = async (file) => {
+      if (file !== path) return;
+      slowDisk.afterLink = undefined;
+      await utimes(path, new Date(0), new Date(0));
+      successor = await RunnerDataDirectoryLock.acquire(directory, timings);
+    };
+    try {
+      await expect(RunnerDataDirectoryLock.acquire(directory, timings)).rejects.toThrow(
+        "already using",
+      );
+      expect(successor).toBeDefined();
+    } finally {
+      await successor?.release();
+    }
+  });
+
+  it("recovers an abandoned reclaim file from an earlier Runner", async () => {
+    const directory = await temporaryDirectory();
+    const path = lockPath(directory);
+    await writeAbandonedLock(path, 60_000);
+    await writeAbandonedLock(path + ".reclaim", 60_000);
+    const successor = await RunnerDataDirectoryLock.acquire(directory, timings);
+    await successor.release();
+  });
+
+  it("releases cleanly if a reclaimer died just after unlinking the prior lease", async () => {
+    const directory = await temporaryDirectory();
+    const path = lockPath(directory);
+    const turn = path + ".reclaim";
+    await mkdir(turn);
+    await writeAbandonedLock(join(turn, "7805149d-b6ac-43fd-a8cd-64d0801b6fec"), 60_000);
+    const successor = await RunnerDataDirectoryLock.acquire(directory, timings);
+    await successor.release();
+    await expect(stat(path)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("does not let a second successor replace the lease while the first is removing it", async () => {
+    const directory = await temporaryDirectory();
+    const path = lockPath(directory);
+    await writeAbandonedLock(path, timings.staleAfterMs * 4);
+    const removing = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    slowDisk.beforeRemove = async (file) => {
+      if (file !== path) return;
+      slowDisk.beforeRemove = undefined;
+      removing.resolve();
+      await resume.promise;
+    };
+    const first = RunnerDataDirectoryLock.acquire(directory, timings);
+    try {
+      await removing.promise;
+      await expect(RunnerDataDirectoryLock.acquire(directory, timings)).rejects.toThrow(
+        "already using",
+      );
+    } finally {
+      resume.resolve();
+      await (await first).release();
+    }
   });
 
   it("reclaims an unreadable lock on exactly the same terms", async () => {

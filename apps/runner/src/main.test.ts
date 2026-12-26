@@ -4,7 +4,7 @@ import { inspectRunnerIdentity } from "@opensteer/runner-client";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { closeSync, openSync } from "node:fs";
-import { chmod, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
@@ -103,6 +103,36 @@ describe("Runner machine access wiring", () => {
     expect(options.validationHook).toBe(harnessLaunchValidationHook);
     expect(options.helperBinary).toBe("/opt/opensteer/opensteer-native-fs");
   });
+});
+
+it("leaves an older Runner's readiness alone when its lease is renewing", async () => {
+  const directory = await temporaryDirectory();
+  const path = join(directory, ".runner.lock");
+  const readiness = join(directory, "ready");
+  const owner = JSON.stringify({ nonce: randomUUID(), pid: process.pid, startedAt: new Date() });
+  await writeFile(path, owner, { mode: 0o600 });
+  await writeFile(readiness, "connected", { mode: 0o600 });
+  const renew = setInterval(() => {
+    const now = new Date();
+    void utimes(path, now, now);
+  }, 100);
+  try {
+    await expect(
+      runRunnerDaemon({
+        ...configEnvironment(),
+        OPENSTEER_COMPUTER_USE_BRIDGE_URL: undefined,
+        OPENSTEER_NODE_EXECUTABLE: process.execPath,
+        OPENSTEER_RUNNER_MODULES: "agents",
+        OPENSTEER_RUNNER_DATA_DIR: directory,
+        OPENSTEER_RUNNER_ENROLLMENT_TOKEN: "s".repeat(32),
+        OPENSTEER_RUNNER_READINESS_PATH: readiness,
+      }),
+    ).rejects.toThrow("already using");
+    expect(await readFile(readiness, "utf8")).toBe("connected");
+    expect(await readFile(path, "utf8")).toBe(owner);
+  } finally {
+    clearInterval(renew);
+  }
 });
 
 it("contains the Runner, reports shutdown proof, and releases the lock when plugin cleanup fails", async () => {
