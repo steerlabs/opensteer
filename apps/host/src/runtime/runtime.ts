@@ -1697,16 +1697,16 @@ export async function createHostRuntime(
       },
       machineOwners: (ids) =>
         store.effectiveDeviceOwners(ids.map((id) => DeviceIdSchema.parse(id))),
-      // A live session is a row on the machines list and a card in its Thread,
-      // so opening, closing, gaining an app or acting is a change to publish.
       onError: (error) => reportComputerUseSweepError(error),
+      // A live session is a row on the machines list and a card in its Thread, so opening,
+      // closing, or changing what it holds is a change to publish, and so is a phone's count.
       onSessionsChanged: () => {
         nativeMedia?.sourcesChanged();
         announceResources("machine");
         tabs?.changed();
       },
       onPresenceChanged: (ownerUserId, sessions) =>
-        notifyComputerPresence(realtime, ownerUserId, sessions),
+        notifyComputerPresence(realtime, resourceRevisions, ownerUserId, sessions),
       authorizer: store,
       stops: {
         clear: (runId) => store.clearComputerUseStops(runId),

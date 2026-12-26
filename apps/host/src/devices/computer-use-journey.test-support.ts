@@ -85,6 +85,7 @@ import { NativeTabTargets } from "../computer-use/native-tab-targets.js";
 import { ComputerViewService } from "../computer-use/computer-view-service.js";
 import { TabService } from "../tabs/tab-service.js";
 import { authorizeTabActor, canReadTab, tabComputer } from "../tabs/tab-authority.js";
+import { ResourceRevisions } from "../runtime/personal-resource-revisions.js";
 import { notifyComputerPresence } from "../shell/machine-access-events.js";
 import { mcp, type ToolResult } from "./computer-use-mcp.test-support.js";
 
@@ -1292,7 +1293,13 @@ export async function createWorld(
               readonly actingAppKeys: readonly string[];
               readonly sessionId: ComputerUseSessionId;
             }[],
-          ) => notifyComputerPresence(options.realtime!, ownerUserId, sessions),
+          ) =>
+            notifyComputerPresence(
+              options.realtime!,
+              new ResourceRevisions(() => undefined),
+              ownerUserId,
+              sessions,
+            ),
         }
       : {}),
     authorizer: store,

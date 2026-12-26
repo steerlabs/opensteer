@@ -475,13 +475,6 @@ export class HttpHostClient {
    * changes none of it, so it is not walked again for each word.
    */
   readonly #browserUsageRunSources = new Map<string, readonly unknown[]>();
-  /**
-   * When each Mac session last had its presence patched, against a
-   * counter a bootstrap notes before it reads: a bootstrap answer older than a
-   * patch keeps the patch rather than putting the older page back.
-   */
-  readonly #presenceMarks = new Map<string, number>();
-  #presenceCounter = 0;
   readonly #savedTabsOption: HttpHostClientOptions["savedTabs"];
   readonly #tabs = new TabStore();
   /** The page session each tab's viewer is bound to (from activation or open tab resource). */
@@ -3643,7 +3636,10 @@ export class HttpHostClient {
     });
   }
 
-  /** Which apps an agent is acting in on the reader's Macs; patched in place. */
+  /**
+   * Which apps an agent is acting in on the reader's Macs; patched in place. A list of the machines
+   * that is still on its way may say what was before.
+   */
   #applyComputerPresence(
     sessions: readonly {
       readonly actingAppKeys: readonly string[];
@@ -3652,8 +3648,7 @@ export class HttpHostClient {
     }[],
   ): void {
     const byId = new Map(sessions.map((session) => [session.sessionId, session]));
-    for (const sessionId of byId.keys())
-      this.#presenceMarks.set(sessionId, ++this.#presenceCounter);
+    this.#resources.overtaken("machine");
     let changed = false;
     const machines = this.#snapshot.machines.map((machine) => {
       const computerUse = machine.computerUse;
