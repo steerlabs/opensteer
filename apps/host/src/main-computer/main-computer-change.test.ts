@@ -752,7 +752,9 @@ describe("a move whose files travel first", () => {
     await vi.waitFor(() => expect(state.row!.change).toBeNull());
     expect(steps).not.toContain("seal:trf_1");
     expect(steps.some((step) => step.startsWith("write"))).toBe(false);
-    expect(mainComputerStatus(await state.read())?.stayed?.reason).toBe("write-failed");
+    // Nobody knows why: nothing is said of its version.
+    const { stayed } = mainComputerStatus(await state.read())!;
+    expect(stayed).toEqual({ reason: "write-failed", at: expect.any(String) });
   });
 
   it("ends at once, and nobody ever paused, when the other Opensteer is too old for this one's data", async () => {
@@ -763,7 +765,8 @@ describe("a move whose files travel first", () => {
     expect(steps).not.toContain("seal:trf_1");
     expect(steps.some((step) => step.startsWith("write"))).toBe(false);
     expect(account.transfer?.state).toBe("cancelled");
-    expect(mainComputerStatus(await state.read())?.stayed?.reason).toBe("write-failed");
+    const { stayed } = mainComputerStatus(await state.read())!;
+    expect(stayed).toMatchObject({ reason: "write-failed", cloudComputerIsOlder: true });
   });
 
   it("keeps what a Cloud Computer has when this computer started again and the other is late", async () => {
