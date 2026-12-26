@@ -974,6 +974,20 @@ describeStore("restoring a backup", (test) => {
     await restore(f);
     await expect(remoteAccessChanges(f)).resolves.toEqual([{ state: "succeeded" }]);
   });
+  test("restoring a copy in progress forgets the preparation and never resumes it as a move", async ({
+    storeFixture: f,
+  }) => {
+    await f.createRunFixture("restore-preparation");
+    await ensureMainComputerRow(f.database);
+    const target = { kind: "cloud-computer", computerId: "cc_1" };
+    await writeMainComputerChange(f.database, { step: "copying", ahead: "copying", target });
+    await expect(restore(f)).rejects.toThrow(/Home in a move/u);
+    await writeMainComputerChange(f.database, { step: "waiting", ahead: "copying", target });
+    const id = await restore(f);
+    expect(await readMainComputer(f.database)).toMatchObject({ change: null, restoreId: id });
+    await resumeAfterRestore(f.database, id);
+    expect((await readMainComputer(f.database))!.change).toBeNull();
+  });
   test("takes a backup made after a move that ended by itself, and none of an open move", async ({
     storeFixture: f,
   }) => {

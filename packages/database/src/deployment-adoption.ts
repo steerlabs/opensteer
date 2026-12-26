@@ -837,7 +837,13 @@ export async function holdAfterRestore(
       main?.sealedAt ||
       main?.supersededEpoch ||
       main?.pendingCompletionTransferId ||
-      (main?.change && !("ahead" in main.change))
+      (main?.change &&
+        !(
+          (main.change.step === "waiting" || main.change.step === "cancelling") &&
+          (main.change.ahead === "beginning" ||
+            main.change.ahead === "copying" ||
+            main.change.ahead === "copied")
+        ))
     )
       throw new Error(
         "This backup belongs to a Home in a move. Resolve the move before restoring.",
@@ -846,7 +852,7 @@ export async function holdAfterRestore(
       restoreId: sql<string>`gen_random_uuid()`,
       pausedAt: now,
       leaseUntil: null,
-      // Files that went ahead to a Cloud Computer are no move, and go again.
+      // Restoring a backup never restarts a copy to the cloud.
       change: null,
       stayed: null,
       updatedAt: now,
