@@ -117,6 +117,23 @@ it("renders the Caddyfile byte-for-byte identical to today when OPENSTEER_HOME_A
   expect(statSync(join(home, "Caddyfile")).mode & 0o777).toBe(0o444);
 });
 
+it("keeps the previous Caddyfile if the first part could not be written", () => {
+  for (const lines of [[], [`OPENSTEER_HOME_APP_HOST_SUFFIX='${separateSuffix}'`]]) {
+    writeConfig(lines);
+    writeFileSync(join(home, "Caddyfile"), "previous");
+    const written = runCommon(`
+      first=yes
+      cat() {
+        if [[ $first == yes ]]; then first=no; printf partial; return 1; fi
+        command cat "$@"
+      }
+      write_caddyfile
+    `);
+    expect(written.status).not.toBe(0);
+    expect(readFileSync(join(home, "Caddyfile"), "utf8")).toBe("previous");
+  }
+});
+
 it("renders on-demand TLS, strict SNI/Host, the certificate question withheld, X-Opensteer-App-Origin stripping, and ticket redaction when suffix is set", () => {
   writeConfig([`OPENSTEER_HOME_APP_HOST_SUFFIX='${separateSuffix}'`]);
   writeFileSync(join(home, "tls.caddy"), "# Automatic public TLS\n");
