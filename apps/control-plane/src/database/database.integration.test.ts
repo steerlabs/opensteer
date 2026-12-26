@@ -5,6 +5,7 @@ import type { ControlPlaneDatabaseSchema } from "./schema.js";
 
 const url = process.env.OPENSTEER_CONTROL_PLANE_TEST_DATABASE_URL;
 
+// Runs where a PostgreSQL server for the Account's tests is given.
 (url ? describe : describe.skip)("a database that ends its connections", () => {
   const connect = () => createControlPlaneDatabase({ connectionString: url!, maxConnections: 1 });
   const account = connect();
