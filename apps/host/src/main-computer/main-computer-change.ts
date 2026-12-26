@@ -364,21 +364,22 @@ export class MainComputerChange {
   }
 
   async start(target: MainComputerChangeTarget, press?: string): Promise<MainComputerStatus> {
-    // What goes ahead to another computer, or was just stopped, ends first: `stopForNarrowing`
-    // resolves once the Account confirmed that. If it cannot say, the press may be sent again.
+    // What goes ahead to another computer, or was just stopped, ends first. It is stopped in the
+    // same turn that saw it, so no other window's move can take its place meanwhile. If the Account
+    // cannot say that it ended, the press may be sent again.
     for (let stopped = false; ; stopped = true) {
-      const status = await this.#exclusive(async () => {
+      const next = await this.#exclusive(async () => {
         const current = await this.#read();
         const matches =
           current?.ahead &&
           current.step !== "cancelling" &&
           isDeepStrictEqual(current.target, target);
-        if (!current?.ahead || matches) return this.#startNow(target, press);
+        if (!current?.ahead || matches) return { status: await this.#startNow(target, press) };
         if (stopped) throw couldNotStopTheMove();
-        return null;
+        return { copy: await this.#stopping(current) };
       });
-      if (status) return status;
-      await this.stopForNarrowing("copy");
+      if (next.status) return next.status;
+      await this.#untilStopped(next.copy);
     }
   }
 
@@ -497,17 +498,25 @@ export class MainComputerChange {
    * Opensteer is now. If the Account cannot say, the change is refused retryably; the move stays
    * cancelling, and the driver keeps asking. The move is the person's to start again.
    */
-  async stopForNarrowing(only?: "copy"): Promise<void> {
-    const change = await this.#exclusive(async () => {
-      const current = await this.#read();
-      // Another window may have turned the copy into a move since start looked.
-      if (only === "copy" && !current?.ahead) return null;
-      if (!current || current.step === "cancelling") return current;
-      const cancelling: StoredChange = { ...current, step: "cancelling" };
-      await this.#ports.state.writeChange({ ...cancelling });
-      this.#interrupt();
-      return cancelling;
-    });
+  async stopForNarrowing(): Promise<void> {
+    await this.#untilStopped(
+      await this.#exclusive(async () => {
+        const current = await this.#read();
+        return current && this.#stopping(current);
+      }),
+    );
+  }
+
+  /** In the caller's turn. */
+  async #stopping(current: StoredChange): Promise<StoredChange> {
+    if (current.step === "cancelling") return current;
+    const cancelling: StoredChange = { ...current, step: "cancelling" };
+    await this.#ports.state.writeChange({ ...cancelling });
+    this.#interrupt();
+    return cancelling;
+  }
+
+  async #untilStopped(change: StoredChange | null): Promise<void> {
     let failure: unknown;
     if (change) {
       try {
