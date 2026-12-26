@@ -2,6 +2,7 @@ import { rememberExecutionChoice } from "./harness-store.js";
 import { outsideName } from "@opensteer/shared/outsideName";
 import {
   commitPersonalMutation,
+  markOwnWorkChanged,
   wakeExecutionCommands,
   wakeTriggerSchedules,
 } from "./personal-mutation.js";
@@ -1969,6 +1970,8 @@ export async function updateThreadExecutionSelection(
           .where("id", "=", thread.id)
           .executeTakeFirstOrThrow();
       } else if (leavesLimit) {
+        // Nothing goes on by itself any more: what waits for this task's result gets it now.
+        markOwnWorkChanged(transaction, thread.id);
         await projectThreadState(transaction, thread.id, now, true);
         row = await transaction
           .selectFrom("threads")

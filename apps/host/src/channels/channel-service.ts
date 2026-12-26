@@ -594,8 +594,9 @@ export class ChannelService {
 
   async #tellRuntimes(): Promise<typeof retryWithBackoff | null> {
     const connected = new Set(this.#relay.connectedRunnerIds());
+    const told = [...this.#untold];
     await Promise.all(
-      [...this.#untold].map(async (runnerId) => {
+      told.map(async (runnerId) => {
         this.#untold.delete(runnerId);
         // One that went away is told as it connects again.
         if (!connected.has(runnerId)) return;
@@ -616,7 +617,7 @@ export class ChannelService {
       }),
     );
     // What waits to go out may be another computer's now.
-    this.wakeDeliveries();
+    if (told.length) this.wakeDeliveries();
     return this.#untold.size ? retryWithBackoff : null;
   }
 
