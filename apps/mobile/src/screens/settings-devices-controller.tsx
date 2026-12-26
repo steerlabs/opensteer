@@ -4,6 +4,7 @@ import { HostSettingsPage } from "./host-settings-page.js";
 import { AddDeviceGuide, addDeviceGuideSections } from "./add-device-guide.js";
 import {
   mutationIdempotencyKey,
+  signInsAfterSwitch,
   unwrapRpcResult,
   type HostClient,
   type HostSnapshot,
@@ -315,6 +316,7 @@ export function DevicesSettingsController(): ReactNode {
           rows: mainComputerRows({
             status: mainComputer,
             computer: section.rows[0],
+            signIns: host && signInsAfterSwitch(host.getSnapshot(), null),
             live,
             onSwitch: (target) => void switchTo.run(target),
             onStop: (stops) => void stop.run(stops),

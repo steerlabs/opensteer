@@ -16,6 +16,8 @@ import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings
 export function mainComputerRows(input: {
   readonly status: MainComputerStatus | undefined;
   readonly computer: NativeSettingsRow;
+  /** What to sign in to after a switch to the Cloud Computer that waits (`signInsAfterSwitch`). */
+  readonly signIns?: string | null;
   /** False while the Home can't be reached, which would have to answer Switch and Stop. */
   readonly live: boolean;
   readonly onSwitch: (target: NonNullable<MainComputerSwitchView["target"]>) => void;
@@ -48,6 +50,7 @@ export function mainComputerRows(input: {
   // A Cloud Computer that waits says it on its own row.
   const stayed = view ? null : mainComputerStayedLine(input.status, input.computer.label);
   const { stops, target } = view ?? {};
+  const detail = view?.line ?? (target ? input.signIns : null);
   const { live } = input;
   return [
     input.computer,
@@ -61,7 +64,7 @@ export function mainComputerRows(input: {
             kind: "status" as const,
             tone: view.now ? ("attention" as const) : ("neutral" as const),
             label: view.name,
-            ...(view.line ? { detail: view.line } : {}),
+            ...(detail ? { detail } : {}),
           },
         ]
       : []),
@@ -91,6 +94,7 @@ export function mainComputerRows(input: {
 /** On another computer's own page: the agents can run there. Null for the one they run on. */
 export function runAgentsHereSection(
   view: RunAgentsHereView | null,
+  signIns: string | null,
   onSwitch: (target: RunAgentsHereView["target"]) => void,
 ): NativeSettingsSection | null {
   if (!view) return null;
@@ -102,7 +106,13 @@ export function runAgentsHereSection(
     rows: [
       line
         ? { key: "run-agents-here", kind: "text", label, detail: line }
-        : { key: "run-agents-here", kind: "button", label, onPress: () => onSwitch(target) },
+        : {
+            key: "run-agents-here",
+            kind: "button",
+            label,
+            ...(signIns ? { detail: signIns } : {}),
+            onPress: () => onSwitch(target),
+          },
     ],
   };
 }

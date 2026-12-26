@@ -48,6 +48,24 @@ describe("the phone's main computer rows", () => {
     );
   });
 
+  it("says before the press what has to be signed in to there, and nothing of it after", () => {
+    const signIns = "After the switch, sign in to Codex again";
+    const first = (scene: Parameters<typeof mockMainComputerStatus>[0]) =>
+      words(
+        mainComputerRows({
+          status: status(scene),
+          computer,
+          live: true,
+          onStop: vi.fn(),
+          onSwitch: vi.fn(),
+          signIns,
+        }),
+      )[1];
+    expect(first("cloud-ready")).toBe(`Cloud Computer · ${signIns}`);
+    expect(first("cloud-copying")).toBe("Cloud Computer · Copying your files");
+    expect(first("moving-copying")).toContain("Switches in about 20 minutes");
+  });
+
   it("keeps the computer's own row while it switches, with Stop until it is stopping", () => {
     const to = "Alex's MacBook Pro";
     expect(words(rows("moving-copying"))).toEqual([
@@ -120,15 +138,20 @@ describe("Run your agents here, on a computer's own page", () => {
     const target = { kind: "device", deviceId: "dev_air" } as const;
     const onSwitch = vi.fn();
     const rows = (line: string | null) =>
-      runAgentsHereSection({ line, question: null, target }, onSwitch)!.rows;
+      runAgentsHereSection(
+        { line, question: null, target },
+        "After the switch, sign in to Codex again",
+        onSwitch,
+      )!.rows;
     const [ready] = rows(null);
+    expect(ready).toMatchObject({ detail: "After the switch, sign in to Codex again" });
     expect(ready?.label).toBe("Run your agents here");
     if (ready?.kind === "button") ready.onPress();
     expect(onSwitch).toHaveBeenCalledExactlyOnceWith(target);
     expect(rows("Wake it to switch")).toEqual([
       expect.objectContaining({ kind: "text", detail: "Wake it to switch" }),
     ]);
-    expect(runAgentsHereSection(null, onSwitch)).toBeNull();
+    expect(runAgentsHereSection(null, null, onSwitch)).toBeNull();
   });
 });
 

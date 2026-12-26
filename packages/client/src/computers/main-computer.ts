@@ -33,6 +33,7 @@ export const mainComputerCopy = {
   "switch.unmeasured": "Switches when your files are there",
   "switch.measured": "Switches in about {time}",
   "switch.signIn": "Sign in on {computer} to go on",
+  "switch.thenSignIn": "After the switch, sign in to {engines} again",
   "switch.now": "Switching now",
   "switch.stopping": "Stopping…",
   "switch.full": "Couldn’t switch. {computer} is out of space.",
@@ -42,7 +43,7 @@ export const mainComputerCopy = {
   "switch.done": "Your agents run on {computer} now.",
   "switch.here": "Run your agents here",
   "switch.asleep": "Wake it to switch",
-  "switch.away": "Open Opensteer on it to switch",
+  "switch.away": "Wake it and open Opensteer on it to switch",
   "switch.update": "Update Opensteer on it to switch",
   "switch.leavesCloud": "Switch to {computer}?",
   "switch.leavesCloudDetail":
