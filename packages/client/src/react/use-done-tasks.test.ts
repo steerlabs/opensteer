@@ -4,6 +4,7 @@ import type { ScopedClientMessage } from "@opensteer/protocol/personal-sync";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
+import { mainDoneTasks } from "../host/client.js";
 import { HttpHostClient } from "../host/host-session-client.js";
 import { createPersonalStreamCache } from "../host/personal-stream-cache.js";
 import { ScopedPersonalStream } from "../host/scoped-personal-stream.js";
@@ -63,7 +64,20 @@ function cut({ generation }: { readonly generation: number }, epoch: string) {
   ];
 }
 
-it("reads Done once the Home is here after a saved start, and again for a restored Home", async () => {
+const empty = {
+  asOfSequence: "1",
+  tasks: [],
+  window: { nextBefore: null, hasMore: false, totalItems: 0, byteCount: 0, itemCount: 0 },
+};
+const page = () => Response.json({ ok: true, data: empty });
+const unreadable = () =>
+  Response.json(
+    { ok: false, error: { code: "not_found", message: "Unavailable", retryable: false } },
+    { status: 404 },
+  );
+
+/** A client started from a saved list, and every read of Done it makes. */
+async function savedStart(reply: () => Response) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const storage = memoryCheckpointStorage();
   const streamCache = createPersonalStreamCache(storage);
@@ -78,7 +92,7 @@ it("reads Done once the Home is here after a saved start, and again for a restor
   await vi.waitFor(() => expect(storage.values.size).toBe(1));
   before.clear(false);
 
-  const done = vi.fn();
+  const done = vi.fn((_connection: string) => reply());
   const attached = Promise.withResolvers<Attach>();
   let socket!: MockPersonalSocket;
   const client = new HttpHostClient({
@@ -87,15 +101,10 @@ it("reads Done once the Home is here after a saved start, and again for a restor
     capabilities: [],
     fetch: async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
-      if (
-        url.pathname.endsWith("/tasks.page") &&
+      return url.pathname.endsWith("/tasks.page") &&
         JSON.parse(url.searchParams.get("input") ?? String(init?.body)).done
-      )
-        done(client.getSnapshot().connection);
-      return Response.json(
-        { ok: false, error: { code: "not_found", message: "Unavailable", retryable: false } },
-        { status: 404 },
-      );
+        ? done(client.getSnapshot().connection)
+        : unreadable();
     },
     savedStart: "immediate",
     streamCache,
@@ -110,25 +119,65 @@ it("reads Done once the Home is here after a saved start, and again for a restor
     useDoneTasks(client);
     return null;
   }
-  try {
-    await vi.waitFor(() => expect(client.getSnapshot().session).toBe("authenticated"));
-    await act(async () => root.render(createElement(Tasks)));
-    const ready = client.load();
-    const attach = await attached.promise;
-    expect(done).not.toHaveBeenCalled();
-    // The Home came back with another history while the app was closed, and again while it is open.
-    const restore = () =>
-      act(async () => {
+  await vi.waitFor(() => expect(client.getSnapshot().session).toBe("authenticated"));
+  return {
+    client,
+    done,
+    /** As many screens as show Done. */
+    show: (screens: number) =>
+      act(async () =>
+        root.render(Array.from({ length: screens }, (_, key) => createElement(Tasks, { key }))),
+      ),
+    /** The Home, back with another history. */
+    restore: async () => {
+      const attach = await attached.promise;
+      await act(async () => {
         for (const message of cut(attach, crypto.randomUUID())) socket.deliver(message);
       });
-    await restore();
+    },
+    end() {
+      act(() => root.unmount());
+      client.dispose();
+      vi.unstubAllGlobals();
+    },
+  };
+}
+
+it("reads Done once the Home is here after a saved start, and again for a restored Home", async () => {
+  const f = await savedStart(unreadable);
+  try {
+    await f.show(1);
+    const ready = f.client.load();
+    expect(f.done).not.toHaveBeenCalled();
+    // The Home came back with another history while the app was closed, and again while it is open.
+    await f.restore();
     await ready;
-    expect(done.mock.calls).toEqual([["connected"]]);
-    await restore();
-    expect(done).toHaveBeenCalledTimes(2);
+    expect(f.done.mock.calls).toEqual([["connected"]]);
+    await f.restore();
+    expect(f.done).toHaveBeenCalledTimes(2);
   } finally {
-    act(() => root.unmount());
-    client.dispose();
-    vi.unstubAllGlobals();
+    f.end();
+  }
+});
+
+it("reads Done once for two screens that show it, and keeps the page that came", async () => {
+  const f = await savedStart(page);
+  try {
+    const ready = f.client.load();
+    await f.show(1);
+    await f.restore();
+    await ready;
+    await f.show(2);
+    f.done.mockClear();
+    // Only one answer is to be had: a second question would lose it.
+    f.done.mockImplementation(unreadable).mockImplementationOnce(page);
+    await f.restore();
+    expect(f.done).toHaveBeenCalledOnce();
+    expect(f.client.getSnapshot().doneTasks[mainDoneTasks]).toBeDefined();
+    // Opened later, it is read again.
+    await act(async () => f.client.loadDoneTasks().catch(() => undefined));
+    expect(f.done).toHaveBeenCalledTimes(2);
+  } finally {
+    f.end();
   }
 });

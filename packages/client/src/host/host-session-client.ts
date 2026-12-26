@@ -4604,6 +4604,9 @@ export class HttpHostClient {
   /** Opens Done: a person opening it sees it read again from its first page. */
   loadDoneTasks(): Promise<void> {
     this.#doneDepth = Math.max(this.#doneDepth, taskPageSize);
+    // Its first page on the way answers every screen that asks: asked again, it would be discarded.
+    const first = this.#donePages?.stamp !== this.#doneStamp() && this.#taskReads.join("done");
+    if (first) return first;
     this.#doneOpens++;
     return this.#requestDone();
   }
