@@ -1,4 +1,4 @@
-import { NewProfileForm, ProfileSelect, CopyResult } from "../../new-profile.js";
+import { NewProfileForm, useNewProfile, ProfileSelect, CopyResult } from "../../new-profile.js";
 import { BrowserExitChoice } from "../browser-exit.js";
 import {
   useBrowserSignInCopy,
@@ -62,6 +62,7 @@ export function BrowserProfilesSection() {
     copyRows,
     creating && snapshot.browserSignInCopyAvailable === true,
   );
+  const creation = useNewProfile(hostClient, signIns, () => setCreating(false));
   return (
     <>
       <BrowserExitChoice client={hostClient} machines={snapshot.machines} />
@@ -110,18 +111,18 @@ export function BrowserProfilesSection() {
               </div>
             ))}
             <div className="card__form">
+              {!creating && <InlineFailure>{creation.error}</InlineFailure>}
               {creating ? (
                 <NewProfileForm
-                  hostClient={hostClient}
+                  creation={creation}
                   homes={profileHomeChoice(snapshot, hereId)}
                   noRoom={noRoom}
-                  signIns={signIns}
-                  onDone={() => {
-                    signIns.choose("");
+                  onClose={() => {
+                    creation.cancel();
                     setCreating(false);
                   }}
                 />
-              ) : noRoom && !signIns.pending ? (
+              ) : noRoom && !creation.pending && !signIns.pending ? (
                 <span className="card__row-detail" role="status">
                   {noRoom}
                 </span>

@@ -81,7 +81,8 @@ import { Popover } from "../popover.js";
 import { SiteMark } from "../site-mark.js";
 import { usePopUpToolbar } from "../pop-up.js";
 import { TaskMark, WorkingRing } from "./task-mark.js";
-import { NewProfileForm, CopyResult } from "../new-profile.js";
+import { InlineFailure } from "../notice.js";
+import { NewProfileForm, useNewProfile, CopyResult } from "../new-profile.js";
 import { ProfileAvatar } from "./identity.js";
 import {
   beginLocalPage,
@@ -306,18 +307,12 @@ export const StartPage = memo(function StartPage({
   const [pending, setPending] = useState<string | null>(null);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const [pickerOpen, setPickerOpen] = useState<boolean | "new">(false);
-  const profileDraft = useMemo(() => ({ current: "" }), [scopeKey]);
   const adding = pickerOpen === "new";
   const signIns = useNewProfileSignIns(
     hostClient,
     adding ? browserProfileSettingsRows(snapshot, hereId).filter((row) => !row.missing) : [],
     adding && snapshot.browserSignInCopyAvailable === true,
   );
-  const cancelProfile = () => {
-    profileDraft.current = "";
-    signIns.choose("");
-    setPickerOpen(true);
-  };
   const [menu, setMenu] = useState<TileMenu | null>(null);
   const pickerRef = useRef<HTMLButtonElement | null>(null);
   const cancelPreconnect = useRef<(() => void) | undefined>(undefined);
@@ -534,6 +529,20 @@ export const StartPage = memo(function StartPage({
     browsingWith.pick(identity);
     setRefusal(null);
     inputRef.current?.focus();
+  };
+
+  // Each explicit pick, even of the same profile, gets its own preference object.
+  const preference = hostClient.browserPreferences.browserChoice;
+  const creation = useNewProfile(hostClient, signIns, (id) => {
+    setPickerOpen(false);
+    if (hostClient.browserPreferences.browserChoice === preference) {
+      pick({ kind: "profile", profileId: id });
+    }
+  });
+
+  const cancelProfile = () => {
+    creation.cancel();
+    setPickerOpen(true);
   };
 
   const fail = (error: unknown, result: StartPageResult) => {
@@ -805,7 +814,7 @@ export const StartPage = memo(function StartPage({
                 aria-label={`Browse with ${selected.presentation.name}. Change`}
                 className={pickerOpen ? "start-page__pill is-open" : "start-page__pill"}
                 onClick={() => {
-                  signIns.choose("");
+                  if (!creation.pending) signIns.choose("");
                   setPickerOpen((open) => !open);
                 }}
                 ref={pickerRef}
@@ -819,7 +828,13 @@ export const StartPage = memo(function StartPage({
             </div>
           </div>
           {/* One quiet line at most: a browser of this computer's own first, then Chrome's sign-ins. */}
-          {signIns.pending ? (
+          {!pickerOpen && creation.error ? (
+            <InlineFailure>{creation.error}</InlineFailure>
+          ) : !adding && creation.pending ? (
+            <span className="card__row-detail" role="status">
+              Creating profile…
+            </span>
+          ) : signIns.pending ? (
             <span className="card__row-detail" role="status">
               Copying sign-ins…
             </span>
@@ -832,7 +847,7 @@ export const StartPage = memo(function StartPage({
           ) : typed ? null : offer ? (
             <button
               className="start-page__link start-page__sign-ins"
-              disabled={localProfile.pending}
+              disabled={localProfile.pending || creation.pending}
               onClick={localProfile.create}
               type="button"
             >
@@ -959,36 +974,30 @@ export const StartPage = memo(function StartPage({
           label="New profile"
           role="dialog"
           onClose={() => {
-            signIns.choose("");
+            if (!creation.pending) signIns.choose("");
             setPickerOpen(false);
           }}
           onEscape={cancelProfile}
         >
           <NewProfileForm
-            hostClient={hostClient}
-            draft={profileDraft}
+            creation={creation}
             homes={profileHomeChoice(snapshot, hereId)}
             noRoom={profileRoomRefusal(snapshot)}
-            signIns={signIns}
-            onDone={(id) => {
-              if (!id) return cancelProfile();
-              profileDraft.current = "";
-              setPickerOpen(false);
-              pick({ kind: "profile", profileId: id });
-            }}
+            onClose={cancelProfile}
           />
         </Popover>
       ) : pickerOpen && pickerRef.current ? (
         <BrowseWithMenu
           anchor={pickerRef.current}
-          noRoom={profileRoomRefusal(snapshot)}
+          noRoom={creation.pending ? null : profileRoomRefusal(snapshot)}
+          creationError={creation.error}
           choice={choice}
           firstRun={firstRun}
           creating={localProfile.pending || signIns.pending}
           hereIcon={computerIcon(computer ? computerGlyph(computer) : "computer")}
           onAddProfile={() => setPickerOpen("new")}
           onCreateLocal={
-            offer
+            offer && !creation.pending
               ? () => {
                   setPickerOpen(false);
                   localProfile.create();
@@ -1467,6 +1476,7 @@ function moveBetweenTiles(from: HTMLElement, key: string, root: HTMLElement | nu
 function BrowseWithMenu({
   anchor,
   noRoom,
+  creationError,
   choice,
   creating,
   firstRun,
@@ -1481,6 +1491,7 @@ function BrowseWithMenu({
   readonly anchor: HTMLElement;
   readonly choice: BrowserIdentityChoice;
   readonly creating: boolean;
+  readonly creationError: string | undefined;
   readonly firstRun: boolean;
   readonly hereIcon: IconName;
   readonly onAddProfile: () => void;
@@ -1547,6 +1558,7 @@ function BrowseWithMenu({
             {noRoom && <span className="picker__detail">{noRoom}</span>}
           </span>
         </button>
+        <InlineFailure>{creationError}</InlineFailure>
         {onCreateLocal ? (
           <button
             className="picker__row"

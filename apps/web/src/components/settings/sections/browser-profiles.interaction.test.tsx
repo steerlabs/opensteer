@@ -436,6 +436,32 @@ describe("Settings → Browser profiles", () => {
     expect(button(page, "With sign-ins from").textContent).toBe("None");
   });
 
+  it("keeps a creation running across Close and shows a refusal beside New profile", async () => {
+    const { page, dispatch } = await mount();
+    const reply = Promise.withResolvers<never>();
+    dispatch.mockReturnValueOnce(reply.promise);
+    await click(button(page, "New profile"));
+    await type(page.querySelector("input")!, "Cloud");
+    await click(button(page, "Create"));
+    await click(button(page, "Close"));
+    await click(button(page, "New profile"));
+    expect(page.querySelector("input")!.value).toBe("Cloud");
+    expect(button(page, "Creating…").disabled).toBe(true);
+    await click(button(page, "Close"));
+    await act(async () =>
+      reply.reject(
+        new HostClientRequestError({
+          code: "conflict",
+          reason: "browser-profile-home-unavailable",
+          status: 409,
+          message: "private",
+        }),
+      ),
+    );
+    expect(page.querySelector("[role=alert]")?.textContent).toContain("computer is online");
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
   it("never substitutes a different source or guesses a destination after a lost create", async () => {
     const { page, dispatch, setProfiles, snapshot } = await mount();
     await click(button(page, "New profile"));
