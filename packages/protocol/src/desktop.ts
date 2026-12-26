@@ -115,6 +115,8 @@ export const DesktopDeviceMembershipSchema = z.strictObject({
   runnerId: RunnerIdSchema.nullable(),
   generation: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   leaveUnconfirmed: z.boolean().optional(),
+  /** The removal left the passwords saved on this computer; the Runner's detail says so. */
+  passwordsKept: z.boolean().optional(),
   enrolled: z.boolean().optional(),
   sessionState: z.enum(["ready", "confirming", "sign-in-again", "bind-failed"]).optional(),
   sessionDetail: z.string().min(1).max(2_000).optional(),

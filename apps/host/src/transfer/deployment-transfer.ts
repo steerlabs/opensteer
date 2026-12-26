@@ -249,6 +249,7 @@ export async function exportDeployment(
     : await loadCredentialKey({
         dataDirectory,
         ...(config.credentialKeyPath ? { keyPath: config.credentialKeyPath } : {}),
+        ...(config.credentialKey ? { key: config.credentialKey } : {}),
       });
   const work = await mkdtemp(join(tmpdir(), "opensteer-export-"));
   const database = openDatabase(config);

@@ -358,6 +358,14 @@ export async function attachIntegrations(
   };
 }
 
+/** A request of the `messaging` module, as it is on the wire. */
+interface MessagingRequest {
+  readonly operation: string;
+  readonly payload: Readonly<Record<string, unknown>>;
+  readonly requestId: string;
+  readonly type: string;
+}
+
 /**
  * A Runner's `messaging` module on its own stream, attached the way the
  * Runner's host connection attaches it: every frame but a lease renewal goes
@@ -369,11 +377,22 @@ export async function attachMessaging(
   module: MessagingModule,
 ) {
   const { fence, socket, welcome } = await openAuxiliaryStream(hostPort, primary, "messaging");
+  let alter: ((request: MessagingRequest) => MessagingRequest) | null = null;
+  let losing: { requestId?: string; readonly lost: () => void; readonly operation: string } | null =
+    null;
   socket.on("message", (raw: WebSocket.RawData, isBinary: boolean) => {
     const frame = Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer);
     if (!isBinary) {
-      const parsed = JSON.parse(frame.toString("utf8")) as { readonly type: string };
+      const parsed = JSON.parse(frame.toString("utf8")) as {
+        readonly requestId?: string;
+        readonly type: string;
+      };
       if (parsed.type === "host.auxiliary.lease-renewed") return;
+      if (losing?.requestId && losing.requestId === parsed.requestId) {
+        losing.lost();
+        losing = null;
+        return;
+      }
     }
     void module.handleFrame(frame, isBinary).catch(() => undefined);
   });
@@ -388,10 +407,25 @@ export async function attachMessaging(
     fence,
     send: (frame, binary) =>
       new Promise<void>((resolve, reject) => {
-        socket.send(frame, { binary }, (error) => (error ? reject(error) : resolve()));
+        let sent = frame;
+        const request = binary ? null : (JSON.parse(String(frame)) as MessagingRequest);
+        if (request?.type === "runtime.request") {
+          if (losing?.operation === request.operation) losing.requestId ??= request.requestId;
+          if (alter) sent = JSON.stringify(alter(request));
+        }
+        socket.send(sent, { binary }, (error) => (error ? reject(error) : resolve()));
       }),
   });
   return {
+    /** From here on the module's requests reach the Host as another version might make them. */
+    alterRequests: (next: typeof alter) => {
+      alter = next;
+    },
+    /** Settles once the Host answered the next `operation`: an answer the module never hears. */
+    loseAnswer: (operation: string) =>
+      new Promise<void>((lost) => {
+        losing = { lost, operation };
+      }),
     close: async () => {
       if (socket.readyState !== WebSocket.CLOSED) {
         socket.close();

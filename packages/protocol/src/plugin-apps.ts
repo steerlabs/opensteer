@@ -116,11 +116,15 @@ export const IMessageAccountSchema = z.strictObject({
 });
 export type IMessageAccount = z.infer<typeof IMessageAccountSchema>;
 
-export const IMessageRowSchema = z.strictObject({
-  guid: z.string().max(256),
-  /** Null for a row that is not a person texting the bot one to one over iMessage. */
+export const IMessageRowSchema = z.object({
+  /** As long as a message's id may be, more than a position holds; empty where Messages gave none. */
+  guid: z.string().max(512).catch(""),
+  /**
+   * Null for a row that is not a person texting the bot one to one over iMessage; `unreadable` for
+   * a text outside these bounds, so that the rows after it are still read.
+   */
   message: z
-    .strictObject({
+    .object({
       handle: z.string().min(1).max(320),
       sentAt: z.iso.datetime({ offset: true }),
       text: z
@@ -128,7 +132,9 @@ export const IMessageRowSchema = z.strictObject({
         .min(1)
         .max(64 * 1_024),
     })
-    .nullable(),
+    .nullable()
+    .or(z.literal("unreadable"))
+    .catch("unreadable"),
   rowId: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
 });
 export type IMessageRow = z.infer<typeof IMessageRowSchema>;

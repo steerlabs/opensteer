@@ -15,11 +15,7 @@ import {
 import type { OpensteerStore } from "@opensteer/database";
 import type { IntegrationConnectionId } from "@opensteer/integration-core/ids";
 import { createPrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
-import {
-  personalCredentialKeySecret,
-  personalCredentialKeySource,
-  readProcessSecrets,
-} from "@opensteer/shared/processSecrets";
+import { personalCredentialKeySource } from "@opensteer/shared/processSecrets";
 import {
   openPrivateFileForRead,
   setPrivateHandleMode,
@@ -32,7 +28,7 @@ import { dirname, join, resolve } from "node:path";
 export function loadCredentialKey(options: {
   readonly dataDirectory: string;
   readonly keyPath?: string;
-  readonly environment?: NodeJS.ProcessEnv;
+  readonly key?: string;
 }): Promise<Buffer> {
   return loadOrCreateCredentialKey({ ...options, create: false });
 }
@@ -40,17 +36,15 @@ export function loadCredentialKey(options: {
 export async function loadOrCreateCredentialKey(options: {
   readonly dataDirectory: string;
   readonly keyPath?: string;
-  readonly environment?: NodeJS.ProcessEnv;
+  /** The key the desktop handed over, for `personalCredentialKeySource`. */
+  readonly key?: string;
   readonly create?: boolean;
 }): Promise<Buffer> {
   if (options.keyPath === personalCredentialKeySource) {
-    const encoded = readProcessSecrets(options.environment ?? process.env)[
-      personalCredentialKeySecret
-    ];
-    if (encoded === undefined || !/^[A-Za-z0-9_-]{43}$/u.test(encoded)) {
+    if (options.key === undefined || !/^[A-Za-z0-9_-]{43}$/u.test(options.key)) {
       throw new Error("The Desktop did not supply a valid Personal Host credential key.");
     }
-    return Buffer.from(encoded, "base64url");
+    return Buffer.from(options.key, "base64url");
   }
   return loadOrCreateHostEncryptionKey({
     dataDirectory: options.dataDirectory,

@@ -6,7 +6,7 @@ import {
   type ChannelDelivery,
   type NormalizedChannelEvent,
 } from "@opensteer/channel-core";
-import type { IMessageResult, IMessageRow } from "@opensteer/protocol";
+import { imessageResults, type IMessageResult, type IMessageRow } from "@opensteer/protocol";
 import {
   IMessageAppError,
   createIMessageAdapter,
@@ -71,12 +71,18 @@ async function run(
   options: {
     readonly initialCursor?: string | null;
     readonly onEvent?: (event: NormalizedChannelEvent) => Promise<void>;
+    readonly pollIntervalMs?: number;
     readonly until: () => boolean;
   },
 ) {
-  const adapter = createIMessageAdapter({ cursors, messages: port, pollIntervalMs: 1 });
+  const adapter = createIMessageAdapter({
+    cursors,
+    messages: port,
+    pollIntervalMs: options.pollIntervalMs ?? 1,
+  });
   const stop = new AbortController();
   const events: NormalizedChannelEvent[] = [];
+  const passedOver: string[] = [];
   const ready = vi.fn(async () => undefined);
   const running = adapter.connection.run({
     accountId,
@@ -87,6 +93,7 @@ async function run(
       await options.onEvent?.(event);
       events.push(event);
     },
+    onPassedOver: (providerMessageId) => void passedOver.push(providerMessageId),
     onReady: ready,
     signal: stop.signal,
     transportKind: "computer",
@@ -94,7 +101,7 @@ async function run(
   await vi.waitFor(() => expect(options.until()).toBe(true), { interval: 2, timeout: 2_000 });
   stop.abort();
   await running;
-  return { events, ready };
+  return { events, passedOver, ready };
 }
 
 async function failure(
@@ -109,6 +116,7 @@ async function failure(
       expectedAccountExternalId: bot.id,
       initialCursor: null,
       onEvent: async () => undefined,
+      onPassedOver: () => undefined,
       onReady: async () => undefined,
       signal: new AbortController().signal,
       transportKind: "computer",
@@ -240,6 +248,24 @@ describe("the iMessage adapter", () => {
       });
     });
 
+    it("says which text it cannot read, and reads the ones after it", async () => {
+      const answer = {
+        ...page([]),
+        rows: [
+          { ...row(41, "hi"), message: { handle: "x".repeat(321), text: "hi" } },
+          { ...row(42, "And this one?"), readAt: "a field of a later app" },
+        ],
+      };
+      const cursors = store();
+      const { events, passedOver } = await run(
+        app([imessageResults["imessage/poll"].parse(answer)]),
+        cursors,
+        { until: () => cursors.kept.get(accountId) === "42:guid-42" },
+      );
+      expect(passedOver).toEqual(["guid-41"]);
+      expect(events.map(({ eventId }) => eventId)).toEqual(["guid-42"]);
+    });
+
     it("never moves past a text the Host did not record, and hands it on again", async () => {
       const port = app([page([row(41, "first"), row(42, "second")]), page([row(42, "second")])]);
       const cursors = store();
@@ -255,6 +281,96 @@ describe("the iMessage adapter", () => {
       });
       expect(events.map(({ eventId }) => eventId)).toEqual(["guid-41", "guid-42"]);
       expect(port.polls[1]?.after).toEqual({ guid: "guid-41", rowId: 41 });
+    });
+
+    it("asks for a text the Host does not take in less and less often", async () => {
+      const asked: number[] = [];
+      const port = app();
+      vi.mocked(port.poll).mockImplementation(async ({ after }) =>
+        page(after.rowId === 40 ? [row(41, "hi")] : []),
+      );
+      const cursors = store();
+      await run(port, cursors, {
+        onEvent: async () => {
+          asked.push(performance.now());
+          if (asked.length < 5) throw new Error("Request is invalid");
+        },
+        pollIntervalMs: 5,
+        until: () => cursors.kept.get(accountId) === "41:guid-41",
+      });
+      const pauses = asked.slice(1).map((at, index) => at - asked[index]!);
+      // A timer may fire a moment early.
+      [10, 20, 40, 80].forEach((least, index) =>
+        expect(pauses[index]).toBeGreaterThanOrEqual(least - 2),
+      );
+    });
+
+    /** A Mac's history, and what the app says of a position in it. */
+    function history(rows: IMessageRow[]) {
+      const port = app();
+      vi.mocked(port.poll).mockImplementation(async ({ after, limit }) => {
+        port.polls.push({ after, owner: accountId });
+        const there = rows.find(({ rowId }) => rowId === after.rowId);
+        const rebuilt = after.guid !== null && there !== undefined && there.guid !== after.guid;
+        return rebuilt
+          ? page([], { cursor: "rebuilt" })
+          : page(rows.filter(({ rowId }) => rowId > after.rowId).slice(0, limit));
+      });
+      return port;
+    }
+
+    it("comes back to the last row with a guid, so that it notices a history rebuilt since", async () => {
+      const rows = [row(41, "first"), { ...row(42, null), guid: "" }];
+      const port = history(rows);
+      const cursors = store();
+      const first = await run(port, cursors, { until: () => port.polls.length > 2 });
+      expect(first.events.map(({ eventId }) => eventId)).toEqual(["guid-41"]);
+      expect(cursors.kept.get(accountId)).toBe("41:guid-41");
+      const error = await failure(
+        history(rows.map((kept) => ({ ...kept, guid: `new-${kept.rowId}` }))),
+        cursors,
+      );
+      expect((error as Error).message).toContain("rebuilt");
+    });
+
+    it("hands on a text whose id no position holds, and comes back to the row before it", async () => {
+      const ids = [256, 257, 512].map((length) => "g".repeat(length));
+      const rows = ids.map((guid, index) => ({ ...row(41 + index, "hi"), guid }));
+      const answer = imessageResults["imessage/poll"].parse(page(rows));
+      const cursors = store();
+      let seen = 0;
+      const { events, passedOver } = await run(history([...answer.rows]), cursors, {
+        onEvent: async () => void (seen += 1),
+        until: () => seen === ids.length && cursors.kept.get(accountId) !== "40:guid-40",
+      });
+      expect(events.map(({ eventId }) => eventId)).toEqual(ids);
+      expect(passedOver).toEqual([]);
+      expect(cursors.kept.get(accountId)).toBe(`41:${ids[0]}`);
+    });
+
+    it("names no sender by more than an earlier Home takes", async () => {
+      const address = `${"a".repeat(200)}@example.com`;
+      const cursors = store();
+      const { events } = await run(app([page([row(41, "hi", address)])]), cursors, {
+        until: () => cursors.kept.get(accountId) === "41:guid-41",
+      });
+      expect(events[0]!.actor).toEqual({
+        displayName: address.slice(0, 160),
+        externalUserId: address,
+      });
+    });
+
+    it("goes on after rows without a guid, each read once, however many there are", async () => {
+      const rows = [
+        row(41, "first"),
+        ...Array.from({ length: 150 }, (_, index) => ({ ...row(42 + index, null), guid: "" })),
+        row(192, "last"),
+      ];
+      const cursors = store();
+      const { events } = await run(history(rows), cursors, {
+        until: () => cursors.kept.get(accountId) === "192:guid-192",
+      });
+      expect(events.map(({ eventId }) => eventId)).toEqual(["guid-41", "guid-192"]);
     });
 
     it("waits for a person to fix the Mac, and stops for good when its history was rebuilt", async () => {

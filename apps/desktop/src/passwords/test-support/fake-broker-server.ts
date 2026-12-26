@@ -439,6 +439,9 @@ export class FakePasswordsBroker {
         });
         return;
       }
+      case "vault.current":
+        this.#write(socket, connection, { id, result: { vault: "vault-1" } });
+        return;
       case "status":
         this.#write(socket, connection, { id, result: this.#status });
         return;

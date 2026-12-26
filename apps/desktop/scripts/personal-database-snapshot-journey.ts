@@ -14,13 +14,14 @@ import { freePort } from "@opensteer/shared/test-support/loopbackPort";
  */
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createId } from "@opensteer/core";
 import { createDatabase } from "../../../packages/database/src/connection.js";
 import { migrateToLatest, migrationProvider } from "../../../packages/database/src/migrations.js";
+import { createEngineSchema } from "../../host/src/plugins/engine-schema.test-support.js";
 import {
   NativePersonalDeploymentFilesystem,
   PersonalDeploymentManifestSchema,
@@ -42,11 +43,7 @@ Environment variables:
 
 Manual restore of a complete snapshot (<deploymentRoot>/snapshots/<UTC>-<fromVersion>/
 containing snapshot.json; newest three retained):
-  1. Quit Opensteer so PostgreSQL stops.
-  2. Rename the PostgreSQL data directory to <data>.before-restore.
-  3. cp -cRp <snapshot>/postgres <data>
-  4. Set the Personal deployment manifest's release to fromRelease from snapshot.json.
-  5. Start the older release.
+Follow docs/security/casa-key-custody-and-verification.md#restore-a-personal-database.
 Snapshots exclude native browser storage and are not a complete plugin backup (which must
 back up PostgreSQL, the Host plugins directory and Host credential key together while stopped).
 `;
@@ -148,17 +145,22 @@ try {
   const oauthRecoveryScript = fileURLToPath(
     new URL("../../../scripts/security/reset-restored-personal-oauth.sql", import.meta.url),
   );
+  await createEngineSchema(url);
   psql(
     "--command",
     `
-    CREATE TABLE plugin_engine_accounts (id text PRIMARY KEY, encrypted_credentials bytea NOT NULL);
-    CREATE TABLE plugin_engine_oauth_grants (id text PRIMARY KEY);
-    CREATE TABLE plugin_engine_oauth_attempts (id text PRIMARY KEY);
-    CREATE TABLE plugin_engine_account_connections (id text PRIMARY KEY);
-    INSERT INTO plugin_engine_accounts VALUES ('oauth-account', '\\x01'), ('unrelated-api-key', '\\x02');
-    INSERT INTO plugin_engine_oauth_grants VALUES ('oauth-account');
-    INSERT INTO plugin_engine_oauth_attempts VALUES ('old-attempt');
-    INSERT INTO plugin_engine_account_connections VALUES ('old-connection');
+    INSERT INTO plugin_engine.plugin_engine_providers (id, definition) VALUES ('service', '{}');
+    INSERT INTO plugin_engine.plugin_engine_accounts
+        (id, owner, provider, method, label, encrypted_credentials, created_at)
+      VALUES ('oauth-account', 'personal', 'service', 'oauth', 'Work', '\\x01', now()),
+        ('unrelated-api-key', 'personal', 'service', 'key', 'Key', '\\x02', now());
+    INSERT INTO plugin_engine.plugin_engine_oauth_grants (id, encrypted, status, updated_at)
+      VALUES ('oauth-account', '\\x01', 'ready_1', now());
+    INSERT INTO plugin_engine.plugin_engine_oauth_attempts (id, encrypted, expires_at, status)
+      VALUES ('old-attempt', '\\x01', now(), 'pending');
+    INSERT INTO plugin_engine.plugin_engine_account_connections
+        (id, owner, provider, state, revision, created_at, expires_at, target)
+      VALUES ('old-connection', 'personal', 'service', '{}', '1', now(), now(), '{}');
   `,
   );
   assert.throws(() => psql("--file", oauthRecoveryScript), /requires a restore marker/u);
@@ -200,7 +202,10 @@ try {
   postgres = await startPostgres(paths.postgresDataDirectory, postgresPort);
   database = createDatabase({ connectionString: url, maxConnections: 2 });
   await migrateToLatest(database);
-  psql("--command", "DELETE FROM plugin_engine_oauth_grants WHERE id = 'oauth-account'");
+  psql(
+    "--command",
+    "DELETE FROM plugin_engine.plugin_engine_oauth_grants WHERE id = 'oauth-account'",
+  );
   const appliedB = await applied(database);
   assert.equal(appliedB.at(-1), pendingInB);
   // Work done under B, which the restore must set aside.
@@ -216,36 +221,52 @@ try {
   // The manual restore a person performs.
   await stopPostgres(postgres); // 1. Quit Opensteer.
   postgres = undefined;
-  await rename(paths.postgresDataDirectory, `${paths.postgresDataDirectory}.before-restore`); // 2.
-  run("/bin/cp", ["-cRp", path.join(snapshotDirectory, "postgres"), paths.postgresDataDirectory]); // 3.
+  const chosen = path.join(root, "chosen-snapshot"); // 2. Out of the reach of retention.
+  run("/bin/cp", ["-cRp", snapshotDirectory, chosen]);
+  run("/usr/bin/diff", ["-r", snapshotDirectory, chosen]);
+  const found = await readdir(paths.rootDirectory); // 3. No upgrade is unfinished.
+  assert.ok(!found.some((name) => name.startsWith("postgres-upgrade")));
+  const manifestAside = `${files.manifestPath}.before-restore`; // 4.
+  await cp(files.manifestPath, manifestAside);
+  await rename(paths.postgresDataDirectory, `${paths.postgresDataDirectory}.before-restore`);
+  run("/bin/cp", ["-cRp", path.join(chosen, "postgres"), paths.postgresDataDirectory]); // 5.
   const saved = JSON.parse(await readFile(files.manifestPath, "utf8"));
-  await writeFile(
-    files.manifestPath,
-    `${JSON.stringify({ ...saved, release: metadata.fromRelease }, null, 2)}\n`,
-  ); // 4.
-  const restoredManifest = await files.load();
-  assert.deepEqual(restoredManifest?.release, releaseA);
-  const validatedRestore = PersonalDeploymentManifestSchema.parse(restoredManifest);
+  const validatedRestore = PersonalDeploymentManifestSchema.parse({
+    ...saved,
+    release: metadata.fromRelease,
+  });
   // A copied pre-revocation grant is present on disk. Desktop refuses to start this cluster.
   await assert.rejects(files.prepare(validatedRestore), PersonalSnapshotRestorePendingError);
-  postgres = await startPostgres(paths.postgresDataDirectory, postgresPort); // Offline maintenance only.
+  postgres = await startPostgres(paths.postgresDataDirectory, postgresPort); // 6 and 7. Offline maintenance only.
   psql("--file", oauthRecoveryScript);
   psql(
     "--command",
     `
     DO $$ BEGIN
-      IF EXISTS (SELECT FROM plugin_engine_oauth_grants)
-        OR EXISTS (SELECT FROM plugin_engine_oauth_attempts)
-        OR EXISTS (SELECT FROM plugin_engine_account_connections)
-        OR NOT EXISTS (SELECT FROM plugin_engine_accounts WHERE id = 'oauth-account' AND encrypted_credentials = ''::bytea)
-        OR NOT EXISTS (SELECT FROM plugin_engine_accounts WHERE id = 'unrelated-api-key' AND encrypted_credentials = '\\x02')
+      IF EXISTS (SELECT FROM plugin_engine.plugin_engine_oauth_grants)
+        OR EXISTS (SELECT FROM plugin_engine.plugin_engine_oauth_attempts)
+        OR EXISTS (SELECT FROM plugin_engine.plugin_engine_account_connections)
+        OR NOT EXISTS (SELECT FROM plugin_engine.plugin_engine_accounts WHERE id = 'oauth-account' AND encrypted_credentials = ''::bytea)
+        OR NOT EXISTS (SELECT FROM plugin_engine.plugin_engine_accounts WHERE id = 'unrelated-api-key' AND encrypted_credentials = '\\x02')
       THEN RAISE EXCEPTION 'Restore OAuth recovery did not preserve the expected state'; END IF;
     END $$;
   `,
   );
   await stopPostgres(postgres);
   postgres = undefined;
-  await rm(path.join(paths.postgresDataDirectory, "opensteer-oauth-restore-required"));
+  // 9. Until then the older release refuses this Home.
+  await assert.rejects(
+    files.commitCompatibleRelease(manifest, releaseA, new Date().toISOString()),
+    /cannot move backward/u,
+  );
+  await writeFile(files.manifestPath, `${JSON.stringify(validatedRestore, null, 2)}\n`);
+  assert.deepEqual((await files.load())?.release, releaseA);
+  assert.equal(
+    (await readFile(path.join(paths.postgresDataDirectory, "PG_VERSION"), "utf8")).trim(),
+    String(metadata.fromRelease.postgresMajor),
+  );
+  await assert.rejects(files.prepare(validatedRestore), PersonalSnapshotRestorePendingError);
+  await rm(path.join(paths.postgresDataDirectory, "opensteer-oauth-restore-required")); // 10.
   await files.prepare(validatedRestore);
   step("restore-oauth-recovery", { grantPresentAfterRecovery: false, unrelatedKeyPreserved: true });
 
@@ -268,6 +289,29 @@ try {
   await stopPostgres(postgres);
   postgres = undefined;
   step("manual-restore", { applied: appliedRestored.length, rows });
+
+  // Going back: the database and the release that were set aside, together.
+  await rename(paths.postgresDataDirectory, `${paths.postgresDataDirectory}.restored`);
+  await rename(`${paths.postgresDataDirectory}.before-restore`, paths.postgresDataDirectory);
+  await cp(manifestAside, files.manifestPath);
+  assert.deepEqual((await files.load())?.release, releaseB);
+  postgres = await startPostgres(paths.postgresDataDirectory, postgresPort);
+  database = createDatabase({ connectionString: url, maxConnections: 2 });
+  assert.deepEqual(await applied(database), appliedB);
+  const setAside = await database
+    .withTables<{ journey_sentinel: { id: string } }>()
+    .selectFrom("journey_sentinel")
+    .select("id")
+    .orderBy("id")
+    .execute();
+  await database.destroy();
+  assert.deepEqual(
+    setAside.map(({ id }) => id),
+    ["a2", "b1"],
+  );
+  await stopPostgres(postgres);
+  postgres = undefined;
+  step("went-back", { rows: setAside });
 
   // Retention: an unfinished copy is removed, and the newest three survive.
   const snapshots = path.join(paths.rootDirectory, "snapshots");

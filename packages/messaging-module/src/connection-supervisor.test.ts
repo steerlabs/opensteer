@@ -4,7 +4,7 @@ import {
   type ChannelAdapter,
   type ChannelConnectionInspection,
 } from "@opensteer/channel-core";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { RunnerAuxiliaryFrameFenceSchema } from "@opensteer/protocol";
 import { ChannelAdapterRegistry } from "./adapter-registry.js";
 import { ChannelConnectionSupervisor, reconnectDelayMs } from "./connection-supervisor.js";
@@ -139,6 +139,165 @@ it("forgets earlier failures once a connection proves itself", async () => {
   // 500 + 1000 before readiness, then ~500 twice more; an un-reset backoff
   // would have spent 2000 + 4000 on those last two waits alone.
   expect(runs[4]! - runs[0]!).toBeLessThan(3_500);
+});
+
+describe("a message", () => {
+  const event = {
+    accountExternalId: "T123",
+    actor: { displayName: "Ada", externalUserId: "U1" },
+    content: [{ text: "hi", type: "text" as const }],
+    conversation: {
+      displayName: null,
+      externalConversationId: "D1",
+      externalScopeId: "T123",
+      externalThreadId: null,
+      type: "dm" as const,
+    },
+    eventId: "E1",
+    occurredAt: "2026-09-22T10:00:00Z",
+    provider: "slack",
+    providerMessageId: "1.1",
+    trigger: "direct-message" as const,
+  };
+  type RunInput = Parameters<ChannelAdapter["connection"]["run"]>[0];
+
+  /** A connected session whose transport does what `transport` does. */
+  async function connected(
+    client: ChannelHostClient,
+    transport: (input: RunInput) => Promise<void>,
+  ) {
+    const adapter: ChannelAdapter = {
+      connection: {
+        inspect: vi.fn(async () => inspection),
+        async run(input) {
+          await input.onReady();
+          await transport(input);
+          await new Promise<void>((resolve) => {
+            input.signal.addEventListener("abort", () => resolve(), { once: true });
+          });
+        },
+      },
+      manifest: slackChannelProviderManifest,
+      outbound: { send: vi.fn() },
+    };
+    const supervisor = new ChannelConnectionSupervisor(
+      client,
+      new ChannelAdapterRegistry([adapter]),
+    );
+    await supervisor.opened(1);
+    await supervisor.handle(syncRequest(), context(1));
+    return supervisor;
+  }
+  const said = (client: ChannelHostClient) =>
+    vi.mocked(client.reportConnectionHealth).mock.calls.map(([{ detail }]) => detail);
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it("waits whatever the Host answers, and only one nobody can read is passed over; both are said", async () => {
+    const outcomes: string[] = [];
+    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const client = host();
+    // What a Host of an earlier version says of a message it cannot take in.
+    vi.mocked(client.commitIngress).mockRejectedValueOnce(new Error("Request is invalid"));
+    const next = Promise.withResolvers<void>();
+    const supervisor = await connected(client, async (input) => {
+      const hand = (message: typeof event) =>
+        input.onEvent(message).then(
+          () => outcomes.push("went on"),
+          () => outcomes.push("repeats"),
+        );
+      await hand(event);
+      await next.promise;
+      await hand(event);
+      await hand({ ...event, eventId: "", providerMessageId: "2.2" });
+    });
+    await vi.waitFor(() =>
+      expect(said(client).at(-1)).toContain("could not take in a message from Slack yet"),
+    );
+    expect(outcomes).toEqual(["repeats"]);
+    next.resolve();
+    await vi.waitFor(() =>
+      expect(said(client).at(-1)).toBe(
+        "Opensteer could not take in every message from Slack. Look in Slack for what is missing.",
+      ),
+    );
+    expect(outcomes).toEqual(["repeats", "went on", "went on"]);
+    expect(client.commitIngress).toHaveBeenCalledTimes(2);
+    expect(stderr).toHaveBeenCalledWith(expect.stringContaining('"providerMessageId":"2.2"'));
+    await supervisor.close();
+  });
+
+  it("is taken in once the Host hears that its connection stands, however often it missed it", async () => {
+    const client = host();
+    let known = false;
+    const supervisor = await connected(client, async (input) => {
+      while (!known) {
+        await input.onEvent(event).catch(() => undefined);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      await input.onEvent(event);
+    });
+    let missed = 0;
+    vi.mocked(client.reportConnectionHealth).mockImplementation(async ({ status }) => {
+      if ((missed += 1) <= 3) throw new Error("The Host could not save this");
+      known = status === "connected";
+    });
+    vi.mocked(client.commitIngress).mockImplementation(async () => {
+      if (!known) throw new Error("Channel account not found");
+    });
+    await vi.waitFor(() => expect(said(client).at(-1)).toBeNull());
+    expect(known).toBe(true);
+    await supervisor.close();
+  });
+
+  it("does not wait for the reports about those before it, which are told as one", async () => {
+    vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const client = host();
+    const slow = Promise.withResolvers<void>();
+    const supervisor = await connected(client, async (input) => {
+      vi.mocked(client.reportConnectionHealth).mockClear().mockReturnValue(slow.promise);
+      for (let row = 0; row < 10; row += 1) {
+        input.onPassedOver(`${row}`, "unreadable");
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      await input.onEvent(event);
+    });
+    await vi.waitFor(() => expect(client.commitIngress).toHaveBeenCalledTimes(1));
+    expect(said(client)).toHaveLength(1);
+    slow.resolve();
+    await vi.waitFor(() => expect(said(client)).toHaveLength(2));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(said(client)).toHaveLength(2);
+    await supervisor.close();
+  });
+
+  it("no longer waits once the provider stops offering it, and is said to be missing", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const client = host();
+    vi.mocked(client.commitIngress).mockRejectedValue(new Error("Request is invalid"));
+    const again = Promise.withResolvers<void>();
+    const supervisor = await connected(client, async (input) => {
+      await input.onEvent(event).catch(() => undefined);
+      await again.promise;
+      await input.onEvent(event).catch(() => undefined);
+    });
+    await vi.waitFor(() => expect(said(client).at(-1)).toContain("will try again"));
+    await vi.advanceTimersByTimeAsync(9 * 60_000);
+    again.resolve();
+    await vi.waitFor(() => expect(client.commitIngress).toHaveBeenCalledTimes(2));
+    await vi.advanceTimersByTimeAsync(9 * 60_000);
+    expect(said(client).at(-1)).toContain("will try again");
+    await vi.advanceTimersByTimeAsync(60_000);
+    // Enough to find it and send it again.
+    expect(said(client).at(-1)).toMatch(
+      /^Opensteer could not take in every message from Slack\. The last one was from “Ada”, Sep 2[123], .+\. Look in Slack/u,
+    );
+    await supervisor.close();
+  });
 });
 
 /**

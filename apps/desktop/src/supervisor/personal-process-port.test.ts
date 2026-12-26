@@ -80,6 +80,22 @@ describe("BoundedPersonalLog", () => {
     }
   });
 
+  it("redacts the password inside an address handed over on the startup pipe", () => {
+    const log = new BoundedPersonalLog(
+      undefined,
+      processSensitiveValues({
+        arguments: [],
+        component: "host",
+        cwd: desktopDirectory,
+        environment: {},
+        executable: process.execPath,
+        secretInput: { OPENSTEER_DATABASE_URL: "postgresql://opensteer:p%40ssword@127.0.0.1/db" },
+      }),
+    );
+    log.append("login failed with p@ssword and p%40ssword\n");
+    expect(log.text).not.toContain("ssword");
+  });
+
   it("redacts credentials and retains only a bounded UTF-8 tail", () => {
     const log = new BoundedPersonalLog(90, ["raw-capability-value"]);
     log.append("authorization=Bearer abc password=hunter2 token=runner-token secret=host-secret\n");

@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -190,6 +191,35 @@ describe("container entrypoint", () => {
     // The service runs as this process: its exit is the container's, and tini signals it directly.
     expect(after).toBe(`${before} started`);
     expect(result.status).toBe(7);
+  });
+
+  it("runs a service with the image's own Node, whatever PATH says", () => {
+    const folder = mkdtempSync(join(tmpdir(), "entrypoint-path-"));
+    try {
+      writeFileSync(join(folder, "node"), "#!/bin/sh\n", { mode: 0o755 });
+      const calls: unknown[][] = [];
+      const environment = { PATH: `${folder}:/usr/bin:/bin` };
+      handOver("node", ["dist/main.js"], environment, (...call) => calls.push(call));
+      expect(calls).toEqual([[process.execPath, ["node", "dist/main.js"], environment]]);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+    // Every image takes the start of the one it is made from, and the health checks name their shell.
+    const containerfile = readFileSync(
+      join(import.meta.dirname, "../deploy/container/Containerfile"),
+      "utf8",
+    );
+    const stages = containerfile.split(/^FROM /mu);
+    const writable = stages.filter((stage) => /^\s*PATH="\/home\//mu.test(stage));
+    expect(writable).toHaveLength(1);
+    expect(writable[0]).toMatch(/^node-runtime AS /u);
+    expect(writable[0]).not.toMatch(/^ENTRYPOINT/mu);
+    expect(stages.find((stage) => /^\S+ AS node-runtime$/mu.test(stage))).toContain(
+      'ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/node", "/usr/local/bin/opensteer-entrypoint.mjs"]',
+    );
+    const compose = readFileSync(join(import.meta.dirname, "../deploy/home/compose.yaml"), "utf8");
+    expect(compose).not.toMatch(/^\s+bash,\s*$/mu);
+    expect(compose).toContain("/bin/bash,");
   });
 
   it("names a service it cannot find instead of handing over to nothing", () => {

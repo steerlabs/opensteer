@@ -1578,7 +1578,7 @@ async function runDesktop(
     // This Mac as the main computer proves presence with its own Runner's key.
     mainComputer: (deploymentId) => personal.mainComputerKey(deploymentId),
     profileErasure,
-    erasePasswords: () => passwords.eraseVault(),
+    passwords,
     log: reportEvent,
     browser: (input) =>
       startThisMacBrowser({

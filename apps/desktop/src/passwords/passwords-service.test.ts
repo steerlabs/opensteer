@@ -700,10 +700,24 @@ describe.runIf(process.platform === "darwin")("PasswordsService end to end", () 
   it("erases saved passwords and cards through the broker when this Mac is removed", async () => {
     const harness = await serviceHarness("erase vault");
 
-    await harness.service.eraseVault();
+    const vault = await harness.service.currentVault();
+    await harness.service.eraseVault(vault);
     expect(harness.broker.received("vault.erase")).toEqual([
-      expect.objectContaining({ params: {} }),
+      expect.objectContaining({ params: { vault: "vault-1" } }),
     ]);
+    harness.record();
+  });
+
+  it("says that Passwords needs an update when it knows no vault by name, and erases nothing", async () => {
+    const harness = await serviceHarness("erase vault with an earlier broker");
+    const unknown = { code: "invalid", message: "Opensteer Passwords has no method by that name." };
+    harness.broker.fail("vault.current", unknown);
+    await expect(harness.service.currentVault()).rejects.toMatchObject({
+      code: "incompatible",
+      message:
+        "Opensteer Passwords on this Mac needs an update before it can erase saved passwords.",
+    });
+    expect(harness.broker.received("vault.erase")).toEqual([]);
     harness.record();
   });
 

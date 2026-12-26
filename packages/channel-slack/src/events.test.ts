@@ -17,6 +17,12 @@ describe("normalizeSlackEvent", () => {
     ).resolves.toMatchObject({ content: [{ text: "go", type: "text" }], trigger: "mention" });
   });
 
+  it("takes a message whose time is no time as sent when it arrived", async () => {
+    await expect(
+      normalize({ channel: "D1", channel_type: "im", event_ts: "9e20", text: "hi", ts: "1.1" }),
+    ).resolves.toMatchObject({ content: [{ text: "hi", type: "text" }] });
+  });
+
   it("keeps the Slack thread of a direct message when one is open", async () => {
     await expect(
       normalize({
