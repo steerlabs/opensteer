@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import * as Clipboard from "expo-clipboard";
+import { Alert } from "react-native";
 import { act, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
@@ -47,6 +49,8 @@ vi.mock("../navigation-header.js", () => ({
   },
 }));
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() }, Platform: { OS: "ios" } }));
+vi.mock("expo-haptics", () => ({ selectionAsync: vi.fn() }));
+vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn(async () => true) }));
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => navigation,
@@ -150,6 +154,17 @@ async function press(sheet: string | undefined, label: string) {
     throw new Error(`No button ${label}`);
   if (found.disabled) throw new Error(`${label} is disabled`);
   await act(async () => found.onPress());
+}
+async function retryCopy(sheet: string | undefined, label: string, copied: string) {
+  vi.mocked(Alert.alert).mockClear();
+  vi.mocked(Clipboard.setStringAsync).mockRejectedValueOnce(new Error("blocked"));
+  await press(sheet, label);
+  await press(sheet, label);
+  expect(has(sheet, copied)).toBe(true);
+  expect(
+    page(sheet).sections.some(({ footer }) => footer?.text.startsWith("Copy was blocked")),
+  ).toBe(false);
+  expect(Alert.alert).toHaveBeenCalledWith("Copy unavailable", expect.any(String));
 }
 async function enter(sheet: string, label: string, value: string) {
   const found = row(page(sheet), (candidate) => candidate.label === label);
@@ -290,6 +305,7 @@ it("finishes a manual webhook setup with the secret and field the service gave",
   expect(row(page(sheet), (candidate) => candidate.label === "Done")).toMatchObject({
     disabled: true,
   });
+  await retryCopy(sheet, "Copy the address to give the service", "Address copied");
   await enter(sheet, "Signing secret from the service", "whsec_from_linear");
   await enter(sheet, "Workspace ID", "acme");
   await press(sheet, "Done");
@@ -638,6 +654,7 @@ it("manages one plugin's name, sharing, cloud copy and versions, and offers no a
   const dispatch = vi.spyOn(client, "dispatch").mockResolvedValue({ type: "ok" } as never);
   await render(detail("plg_linear"));
   await until(() => has(undefined, "Copy link"), "the plugin loaded with its sharing");
+  await retryCopy(undefined, "Copy link", "Link copied");
   // Schedules run under whoever turned them on: no "ask me" mode to choose.
   expect(rows(page()).some((candidate) => candidate.label === "When it runs")).toBe(false);
   expect(has(undefined, "Sync assigned issues")).toBe(true);

@@ -11,9 +11,9 @@ import {
 } from "@opensteer/client/host";
 import type { AppHostedBlocker } from "@opensteer/core";
 import type { InstalledPluginView } from "@opensteer/protocol";
-import * as Clipboard from "expo-clipboard";
 import { useEffect, useState, type ReactNode } from "react";
 import { Platform, Share } from "react-native";
+import { useCopy } from "../ui/copy-mark.js";
 import { confirmDestructive } from "./confirm.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
@@ -39,7 +39,7 @@ export function usePluginShareSections(input: {
   const { id: pluginId, name } = plugin.plugin;
   const action = usePluginAction(host, `share:${pluginId}`, "change sharing", "changed");
   const cloud = usePluginAction(host, `hosted:${pluginId}`, "change the cloud copy", "changed");
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopy();
   const [logs, setLogs] = useState(false);
   const view = appShareView(plugin);
   // The choice shows at once, until the app's next read says the same or the change fails.
@@ -117,11 +117,7 @@ export function usePluginShareSections(input: {
           kind: "button",
           label: copied ? "Link copied" : "Copy link",
           symbol: "link",
-          onPress: () =>
-            void Clipboard.setStringAsync(link).then(
-              () => setCopied(true),
-              () => action.setError("Copy was blocked."),
-            ),
+          onPress: () => void copy(link),
         },
       );
     sections.push({
