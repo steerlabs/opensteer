@@ -18,6 +18,11 @@ import {
 } from "./cloud-browser.js";
 import { billingLapseKeptMilliseconds, CloudComputerStore } from "./store.js";
 
+/** The fleet's own record of an exit that waits for nothing, every empty field said as null. */
+const exitRecord = fixture.examples.find(
+  (e) => e.path === "/exit/read" && e.answer.waiting === null,
+)!.answer;
+
 function bodyOf<P extends ControllerRequest["path"]>(
   path: P,
   request: ControllerRequest | undefined,
@@ -801,7 +806,7 @@ integration("Cloud browser lifetime", () => {
     expect(bodyOf("/exit", controller.mock.calls[0]?.[0]).ifVersion).toBe(1);
     controller
       .mockResolvedValueOnce({ exitVersionChanged: true })
-      .mockResolvedValueOnce({ version: 6, exit: null });
+      .mockResolvedValueOnce({ ...exitRecord, version: 6, exit: null });
     expect(await open()).toEqual({ waiting: "opening" });
     expect(controller.mock.calls.map(([call]) => call.path)).toEqual([
       "/exit",

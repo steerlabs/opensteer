@@ -143,7 +143,8 @@ export const browserOpenInput = z.union([
 type Person = z.infer<typeof browserOpenInput>;
 const response = z.object({
   url: z.string().optional(),
-  waiting: z.string().optional(),
+  // Null in every exit record that waits for nothing.
+  waiting: z.string().nullish(),
   reason: z.string().optional(),
   asleep: z.literal(true).optional(),
   stopped: z.literal(true).optional(),
