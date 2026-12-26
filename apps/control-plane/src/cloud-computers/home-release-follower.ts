@@ -86,13 +86,12 @@ export async function followHomeReleases(options: FollowerOptions) {
   const { numInsertedOrUpdatedRows } = await database
     .insertInto("homeReleases")
     .values({ version, lookedAt: now, ...outcome })
-    // Meanwhile an operator may have held it, or another replica named it: what kept this one from
-    // reading it takes it from nobody.
+    // Meanwhile an operator may have held it, or another replica named it. Both stay.
     .onConflict((conflict) =>
       conflict
         .column("version")
         .doUpdateSet({ lookedAt: now, ...outcome })
-        .where("homeReleases.state", "in", outcome.release ? ["named", "refused"] : ["refused"]),
+        .where("homeReleases.state", "=", "refused"),
     )
     .executeTakeFirstOrThrow();
   if (!numInsertedOrUpdatedRows) return undefined;

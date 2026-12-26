@@ -441,6 +441,9 @@ export class CloudComputerStore {
         });
       if (!replay) {
         if (!existing && !canPlace) throw noComputerCapacity();
+        // It could not be made after the payment either.
+        if ((!existing || existing.leftAt) && !(await findHomeRelease(tx, this.#options.config)))
+          throw noComputerCapacity();
         const open = await attempts.where("status", "=", "open").executeTakeFirst();
         if (open)
           throw new ControlPlaneError("conflict", "You already have a checkout in progress.", {
@@ -863,17 +866,20 @@ export class CloudComputerStore {
         // Its last Home was superseded when Opensteer left. A new one takes Opensteer back; the
         // Linux computer and the browser are still this computer's.
         const returning = existing.leftAt !== null;
-        if (returning && !existing.diskSnapshots && !(await replaceBackupTarget(tx, existing.id))) {
+        const release = returning ? await findHomeRelease(tx, this.#options.config) : undefined;
+        if (
+          returning &&
+          (!release || (!existing.diskSnapshots && !(await replaceBackupTarget(tx, existing.id))))
+        ) {
           if (expired) await refund();
           else await defer();
           return;
         }
-        const release = await currentHomeRelease(tx, this.#options.config);
         await tx
           .updateTable("cloudComputers")
           .where("id", "=", existing.id)
           .set({
-            ...(returning
+            ...(release
               ? {
                   ...this.#nextGeneration(existing, now, release),
                   backupKeyVersion: null,
@@ -907,6 +913,12 @@ export class CloudComputerStore {
         await refund();
         return;
       }
+      const release = await findHomeRelease(tx, this.#options.config);
+      if (!release) {
+        if (expired) await refund();
+        else await defer();
+        return;
+      }
       const id = CloudComputerIdSchema.parse(`cc_${randomUUID()}`);
       const billing = billingStatus(subscription);
       let target: { id: string } | undefined;
@@ -932,6 +944,7 @@ export class CloudComputerStore {
       }
       await this.#createComputer(tx, {
         id,
+        release,
         personalLinux: attempt.personalLinux,
         timeZone: attempt.timeZone,
         diskSnapshots: attempt.diskSnapshots,
@@ -988,6 +1001,7 @@ export class CloudComputerStore {
     tx: TransactionDb,
     paid: {
       id: CloudComputerId;
+      release: HomeRelease;
       personalLinux: boolean;
       timeZone: string | null;
       diskSnapshots: boolean;
@@ -1025,7 +1039,7 @@ export class CloudComputerStore {
         hostname: `${paid.id.replace("_", "-")}.${config.domain}`,
         region: config.region,
         serverType: config.serverType,
-        release: JSON.stringify(await currentHomeRelease(tx, config)),
+        release: JSON.stringify(paid.release),
         setupCodeDigest: digestSecret(setupCode),
         sealedSetupCode: cipher.seal(paid.id, 1, setupCode),
         bootstrapDigest: null,
@@ -1129,6 +1143,7 @@ export class CloudComputerStore {
         await this.#createComputer(tx, {
           ...billing,
           id,
+          release: await currentHomeRelease(tx, config),
           accountId,
           personalLinux: config.personalLinux === true,
           timeZone: null,
@@ -1138,15 +1153,13 @@ export class CloudComputerStore {
         });
         return { id, given: true };
       }
-      const release = await currentHomeRelease(tx, config);
+      const release = existing.leftAt ? await currentHomeRelease(tx, config) : undefined;
       await tx
         .updateTable("cloudComputers")
         .where("id", "=", existing.id)
         .set({
           ...billing,
-          ...(existing.leftAt
-            ? { ...this.#nextGeneration(existing, now, release), leftAt: null }
-            : {}),
+          ...(release ? { ...this.#nextGeneration(existing, now, release), leftAt: null } : {}),
           ...(adopts && !existing.adoptDeploymentId ? { adoptDeploymentId: adopts } : {}),
           billingStatus: "active",
           billingLapsedAt: null,

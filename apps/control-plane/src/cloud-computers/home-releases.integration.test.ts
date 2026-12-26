@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import {
+  accountCloudComputerCheckoutPath,
   CloudComputerReleaseFeedResponseSchema,
   cloudComputerReleaseFeedPath,
 } from "@opensteer/control-plane-protocol";
@@ -109,5 +111,58 @@ integration("the release a Cloud Computer is given", () => {
     // Rebuilt, it starts on what is given out then.
     await operator("reissue-bootstrap", id);
     expect((await f.getDesired(id))!.release.version).toBe("1.3.0");
+  });
+});
+
+integration("what a person has or pays for while every release is held", () => {
+  const f = cloudComputerFixture({ snapshotCapacity: 20 });
+  const { cloud } = f;
+  const operator = (...args: string[]) => runCloudComputerOperator(cloud, args);
+  const hold = () => operator("home-release-hold", "1.2.3", "tasks stop");
+  const start = (account: Awaited<ReturnType<typeof f.createAccount>>, requestId: string) =>
+    f.requestAs(account, "POST", accountCloudComputerCheckoutPath, { requestId });
+  const settle = () => operator("billing-reconcile");
+
+  it("is a computer as soon as there is a release again, and nobody else is asked to pay", async () => {
+    const account = await f.createAccount();
+    const order = f.purchase(account.id);
+    expect((await start(account, order.requestId)).statusCode).toBe(200);
+    await hold();
+    const paid = await f.webhook("checkout.session.completed", order.session);
+    expect(paid.statusCode).toBe(200);
+    expect(await settle()).toEqual({ ran: true, errors: [] });
+    expect(await cloud.listForAccount(account.id)).toEqual([]);
+    expect(await operator("checkout-list")).toMatchObject({
+      paidAttempts: [{ accountId: account.id, paidAt: expect.any(Date) }],
+      deferredEvents: [{ stripeSessionId: order.session.id }],
+    });
+    const other = await start(await f.createAccount(), randomUUID());
+    expect(other.json()).toMatchObject({ error: { reason: "cloud-computer-no-capacity" } });
+
+    await operator("home-release-unhold", "1.2.3");
+    expect(await settle()).toEqual({ ran: true, errors: [] });
+    expect(await cloud.listForAccount(account.id)).toHaveLength(1);
+    expect(f.stripe.refundCheckout).not.toHaveBeenCalled();
+  });
+
+  it("is theirs again when they pay again for a computer that needs no release", async () => {
+    const { account, id, order } = await f.buy();
+    f.subscriptions.set(order.subscription, { ...order.details, status: "canceled" });
+    expect(await settle()).toEqual({ ran: true, errors: [] });
+    expect(await cloud.show(id)).toMatchObject({ status: "suspended" });
+    await hold();
+    expect((await f.buy(account)).id).toBe(id);
+    expect((await f.getDesired(id))!.state).toBe("active");
+  });
+
+  it("is theirs again when it is given again", async () => {
+    const account = await f.createAccount();
+    const { id } = (await operator("give", account.id)) as { id: string };
+    await hold();
+    await operator("take-back", id);
+    expect(await operator("give", account.id)).toEqual({ id, given: true });
+    await expect(operator("give", (await f.createAccount()).id)).rejects.toMatchObject({
+      code: "unavailable",
+    });
   });
 });
