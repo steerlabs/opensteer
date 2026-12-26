@@ -25,6 +25,7 @@ export * from "./use-search-suggestions.js";
 export * from "./use-app-cover.js";
 export * from "./use-app-icon.js";
 export * from "./use-task-menu.js";
+export * from "./use-done-tasks.js";
 export * from "./use-following-work.js";
 export * from "./use-host-read.js";
 export * from "./use-problem-report.js";

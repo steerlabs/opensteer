@@ -17,6 +17,7 @@ import {
   type DeploymentAccessDeployment,
   type OpensteerDesktopBridge,
 } from "@opensteer/protocol/desktop";
+import { deploymentStatusFromPersonalStack } from "@opensteer/protocol/deployment-status";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
@@ -1260,7 +1261,7 @@ it("keeps a verified local owner client connecting while the browser reports off
 });
 
 it.each([
-  ["listed", () => ({ deployments: [{ ...accessDeployment("idle"), name: "Studio" }] })],
+  ["listed", () => ({ deployments: [{ ...accessDeployment("idle"), computer: "Studio" }] })],
   [
     "listed but unavailable",
     () => ({
@@ -1268,7 +1269,8 @@ it.each([
       unavailable: [
         {
           deploymentId: createId("deployment"),
-          name: "Studio",
+          computer: "Studio",
+          name: "Its first computer",
           reason: "host-too-old" as const,
         },
       ],
@@ -1673,7 +1675,7 @@ describe("the main computer's entry screens", () => {
       ...overrides,
     }) as Standing;
 
-  async function app(first: DeploymentAccessSnapshot) {
+  async function app(first: DeploymentAccessSnapshot, more: Partial<OpensteerDesktopBridge> = {}) {
     localStorage.clear();
     let access = first;
     const listeners = new Set<(next: DeploymentAccessSnapshot) => void>();
@@ -1722,7 +1724,9 @@ describe("the main computer's entry screens", () => {
     document.body.append(container);
     const root = createRoot(container);
     await act(async () =>
-      root.render(<DesktopApp bridge={bridge as unknown as OpensteerDesktopBridge} />),
+      root.render(
+        <DesktopApp bridge={{ ...bridge, ...more } as unknown as OpensteerDesktopBridge} />,
+      ),
     );
     for (let flush = 0; flush < 3; flush += 1) await act(async () => undefined);
     const text = () => document.body.textContent ?? "";
@@ -1745,6 +1749,212 @@ describe("the main computer's entry screens", () => {
     };
     return { bridge, button, close, container, emit, text };
   }
+
+  describe("what a step's own button failed with", () => {
+    const openable = (name: string): DeploymentAccessDeployment => ({
+      ...accessDeployment("idle"),
+      availableActions: ["select"],
+      id: createId("deployment"),
+      name,
+    });
+    const failure = "That didn’t work. Try again.";
+    const noAccount = {
+      account: { available: false, status: "signed-out" } as const,
+      personalSetup: personalStatus({ canStart: true, state: "stopped", step: null }),
+    };
+
+    it("goes with the step, and no longer keeps another place from opening", async () => {
+      const connecting = accessDeployment("connecting");
+      const other = openable("Studio");
+      const mac = await app(
+        snapshot({ deployments: [connecting, other], selectedDeploymentId: connecting.id }),
+      );
+      mac.bridge.cancel.mockRejectedValueOnce(new Error("Refused."));
+      await act(async () => mac.button("Back").click());
+      expect(mac.text()).toContain(failure);
+      await mac.emit(snapshot({ deployments: [other], revision: 2 }));
+      expect(mac.text()).not.toContain(failure);
+      expect(mac.bridge.select).toHaveBeenCalledWith({ deploymentId: other.id });
+      // The same place again is another try, not the old one.
+      await mac.emit(
+        snapshot({ deployments: [connecting], revision: 3, selectedDeploymentId: connecting.id }),
+      );
+      expect(mac.text()).not.toContain(failure);
+      await mac.close();
+    });
+
+    it("leaves a notification's own failure to a pop-up over whatever is shown", async () => {
+      let notify!: (target: never) => void;
+      const connecting = accessDeployment("connecting");
+      const other = openable("Studio");
+      const mac = await app(
+        snapshot({ deployments: [connecting, other], selectedDeploymentId: connecting.id }),
+        {
+          onNotificationActivated: (listener) => {
+            notify = listener as typeof notify;
+            return () => undefined;
+          },
+        },
+      );
+      mac.bridge.select.mockRejectedValueOnce(new Error("Refused."));
+      await act(async () => notify({ deploymentId: other.id } as never));
+      expect(document.querySelector(".pop-up--failed")?.textContent).toContain(
+        "Opensteer on that computer couldn’t be opened.",
+      );
+      await mac.close();
+    });
+
+    it("says that a choice was refused where it was made", async () => {
+      const here = { ...accessDeployment("needs-sign-in"), name: "Here" };
+      const other = openable("Studio");
+      const mac = await app(
+        snapshot({ deployments: [here, other], selectedDeploymentId: here.id }),
+        {
+          getLocalExecutionStatus: async () =>
+            ({
+              deploymentId: here.id,
+              membership: {
+                generation: 3,
+                runnerId: createId("runner"),
+                sessionState: "sign-in-again",
+                state: "active",
+              },
+              runner: {
+                detail: null,
+                enrolled: true,
+                environmentId: null,
+                runnerId: null,
+                state: "ready",
+              },
+            }) as never,
+        },
+      );
+      await act(async () => mac.button("Choose which Opensteer to open").click());
+      mac.bridge.select.mockRejectedValueOnce(new Error("Refused."));
+      const row = [...document.querySelectorAll<HTMLButtonElement>(".place-row")].find((found) =>
+        found.textContent?.includes("Studio"),
+      )!;
+      await act(async () => row.click());
+      // Still the list, not the sign-in it was opened from.
+      expect(document.querySelector("h1")?.textContent).toBe("Choose which Opensteer to open");
+      expect(document.querySelector('[role="alert"]')?.textContent).toBe(
+        "Couldn't confirm this change.",
+      );
+      await mac.close();
+    });
+
+    it("goes with the place it is about, so the one that is left opens", async () => {
+      const [gone, left] = [openable("Gone"), openable("Left")];
+      const mac = await app(snapshot({ deployments: [gone, left] }));
+      mac.bridge.select.mockRejectedValueOnce(new Error("Refused."));
+      const row = [...document.querySelectorAll<HTMLButtonElement>(".place-row")].find((found) =>
+        found.textContent?.includes("Gone"),
+      )!;
+      await act(async () => row.click());
+      expect(document.querySelector('[role="alert"]')).not.toBeNull();
+      await mac.emit(snapshot({ deployments: [left], revision: 2 }));
+      expect(mac.bridge.select).toHaveBeenLastCalledWith({ deploymentId: left.id });
+      await mac.close();
+    });
+
+    it("keeps the list waiting for its own place while another one goes", async () => {
+      const [asked, other, gone] = [openable("Asked"), openable("Other"), openable("Gone")];
+      const mac = await app(snapshot({ deployments: [asked, other, gone] }));
+      const answer = Promise.withResolvers<never>();
+      mac.bridge.select.mockReturnValueOnce(answer.promise);
+      const row = (name: string) =>
+        [...document.querySelectorAll<HTMLButtonElement>(".place-row")].find((found) =>
+          found.textContent?.includes(name),
+        )!;
+      await act(async () => row("Asked").click());
+      await mac.emit(snapshot({ deployments: [asked, other], revision: 2 }));
+      expect(row("Asked").disabled).toBe(true);
+      await act(async () => answer.reject(new Error("Refused.")));
+      expect(document.querySelector('[role="alert"]')).not.toBeNull();
+      await mac.close();
+    });
+
+    it("of a first start stays on the welcome, so a place that comes opens", async () => {
+      const mac = await app(snapshot(noAccount));
+      mac.bridge.createPersonalDeployment.mockRejectedValueOnce(new Error("Refused."));
+      await act(async () => mac.button("Start Opensteer on this computer").click());
+      expect(mac.text()).toContain(failure);
+      const come = openable("Studio");
+      await mac.emit(snapshot({ ...noAccount, deployments: [come], revision: 2 }));
+      expect(mac.bridge.select).toHaveBeenCalledWith({ deploymentId: come.id });
+      await mac.close();
+    });
+
+    it("stands beside why the place doesn't open", async () => {
+      const place = accessDeployment("needs-sign-in");
+      const mac = await app(snapshot({ deployments: [place], selectedDeploymentId: place.id }), {
+        retry: vi.fn(() => Promise.reject(new Error("Refused."))),
+      });
+      await act(async () => mac.button("Try sign-in again").click());
+      expect(mac.text()).toContain(`${place.failure!.detail} ${failure}`);
+      await mac.close();
+    });
+
+    it("never reaches an address form opened again", async () => {
+      const first = Promise.withResolvers<never>();
+      const mac = await app(snapshot(noAccount), { connectPrivate: vi.fn(() => first.promise) });
+      await act(async () => mac.button("Open a computer by address").click());
+      const address = document.querySelector("input")!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+          address,
+          "https://server.example.test",
+        );
+        address.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => mac.button("Connect").click());
+      expect(mac.button("Verifying…").disabled).toBe(true);
+      await act(async () => mac.button("Back").click());
+      await act(async () => mac.button("Open a computer by address").click());
+      await act(async () => first.reject(new Error("late")));
+      expect(mac.text()).not.toContain("That couldn’t be connected.");
+      expect(mac.button("Connect").disabled).toBe(false);
+      await mac.close();
+    });
+
+    it("gives way to what main says of a setup that failed after its place was listed", async () => {
+      const mac = await app(snapshot(noAccount), { personalDataReset: undefined as never });
+      const started = Promise.withResolvers<undefined>();
+      mac.bridge.createPersonalDeployment.mockReturnValueOnce(started.promise);
+      await act(async () => mac.button("Start Opensteer on this computer").click());
+      const deploymentId = createId("deployment");
+      const personalSetup = personalStatus({
+        canStart: true,
+        deploymentId,
+        issue: {
+          code: "database-unavailable",
+          component: "postgresql",
+          detail: "Another app is using port 5432. Quit it, then try again.",
+          repairAction: "restart-opensteer",
+        },
+        state: "repair-required",
+        step: null,
+      });
+      await mac.emit(
+        snapshot({
+          ...noAccount,
+          deployments: [
+            {
+              ...accessDeployment("idle"),
+              ...personalSummary(deploymentId),
+              statusInfo: deploymentStatusFromPersonalStack(personalSetup),
+            },
+          ],
+          personalSetup,
+          revision: 2,
+          selectedDeploymentId: deploymentId,
+        }),
+      );
+      await act(async () => started.reject(new Error("late")));
+      expect(mac.text()).toContain("Another app is using port 5432.");
+      await mac.close();
+    });
+  });
 
   const cloudRow = (status: "idle" | "offline" = "idle"): DeploymentAccessDeployment => ({
     ...accessDeployment(status),
@@ -2897,14 +3107,19 @@ it("wires mainComputerAsleep into the remote Host connection (true vs false)", a
       { kind: "direct", origin: "https://studio.connect.opensteer.test", selected: true },
     ],
   });
-  const remoteRow = (asleep: boolean): DeploymentAccessDeployment => ({
+  const remoteRow = (
+    asleep: boolean,
+    computer: string | null = "Studio Mac",
+  ): DeploymentAccessDeployment => ({
     ...accessDeployment("connected"),
+    computer,
     ...remoteSummary,
     ...(asleep ? { mainComputerAsleep: true } : {}),
     source: "account",
   });
+  // Opened before the account's list said which computer it is.
   let access = snapshot({
-    deployments: [remoteRow(false)],
+    deployments: [remoteRow(false, null)],
     selectedDeploymentId: remoteId,
   });
   const listeners = new Set<(next: DeploymentAccessSnapshot) => void>();
@@ -2941,20 +3156,21 @@ it("wires mainComputerAsleep into the remote Host connection (true vs false)", a
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5_500);
     });
+    expect(container.textContent).toContain("Can't reach your computer");
+    const listed = async (row: DeploymentAccessDeployment, revision: number) => {
+      access = snapshot({ deployments: [row], revision, selectedDeploymentId: remoteId });
+      await act(async () => {
+        for (const listener of listeners) listener(access);
+        await vi.advanceTimersByTimeAsync(100);
+      });
+    };
+    await listed(remoteRow(false), 2);
     // Awake in the directory -> unreachable is a network outage, not asleep.
     expect(container.textContent).toContain("Can't reach Studio Mac");
     expect(container.textContent).not.toContain("Studio Mac is asleep");
 
     // Directory reports mainComputerAsleep: true -> connection switches to asleep.
-    access = snapshot({
-      deployments: [remoteRow(true)],
-      revision: 2,
-      selectedDeploymentId: remoteId,
-    });
-    await act(async () => {
-      for (const listener of listeners) listener(access);
-      await vi.advanceTimersByTimeAsync(100);
-    });
+    await listed(remoteRow(true), 3);
     expect(container.textContent).toContain("Studio Mac is asleep");
     expect(container.textContent).toContain("Wake it to use your agents.");
   } finally {

@@ -4118,7 +4118,7 @@ describe("task lists from the shell and its pages", () => {
     const client = new HttpHostClient({
       baseUrl: "http://scoped-host",
       webSocketFactory: host.connect,
-      capabilities: ["quiet-tasks-v1"],
+      capabilities: [],
       fetch: async (input) => {
         const url = new URL(String(input));
         if (!url.pathname.endsWith("/tasks.page")) return new Response(null, { status: 404 });
@@ -4737,7 +4737,7 @@ describe("task lists from the shell and its pages", () => {
       };
       /** How often each of the five is in the open list and in Done. */
       const listed = () => {
-        const snapshot = { ...client.getSnapshot(), quietTasksAvailable: true };
+        const snapshot = client.getSnapshot();
         const open = snapshot.tasks!.entries.filter(({ thread }) => !thread.doneAt);
         const done = doneTaskList(snapshot)!.rows;
         return {
@@ -6742,7 +6742,7 @@ test("shell snapshot and live task changes carry icon and color into unopened ta
   let failIconSet = false;
   const client = new HttpHostClient({
     baseUrl: "http://scoped-host",
-    capabilities: ["task-marks-v1"],
+    capabilities: [],
     fetch: (input, init) => {
       const requestUrl =
         typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
@@ -6819,7 +6819,7 @@ test("a person's placement shows at once, never steps back as the Home answers, 
   let placing: PromiseWithResolvers<void> | null = null;
   const client = new HttpHostClient({
     baseUrl: "http://scoped-host",
-    capabilities: ["task-arrangement-v1"],
+    capabilities: [],
     fetch: async (input, init) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       const placeCommand =
@@ -6845,7 +6845,6 @@ test("a person's placement shows at once, never steps back as the Home answers, 
   };
   try {
     await client.load();
-    expect(client.getSnapshot().taskArrangementAvailable).toBe(true);
     const before = order().open.filter(
       (id) => !taskList(client.getSnapshot()).open.find((row) => row.threadId === id)?.done,
     );
@@ -6909,7 +6908,7 @@ test("a person's moves reach the Home one at a time, in the order they made them
   let holdFirst: PromiseWithResolvers<void> | null = null;
   const client = new HttpHostClient({
     baseUrl: "http://scoped-host",
-    capabilities: ["task-arrangement-v1"],
+    capabilities: [],
     fetch: async (input, init) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       if (
@@ -6952,14 +6951,6 @@ test("a person's moves reach the Home one at a time, in the order they made them
   }
 });
 
-/** A Home whose person can arrange their tasks, group them, and pin the groups. */
-const groupCapabilities = [
-  "task-arrangement-v1",
-  "task-groups-v1",
-  "task-group-order-v1",
-  "task-group-pins-v1",
-] as const;
-
 test("a restart restores every root task and its group even after an app that dropped membership", async () => {
   const mock = new MockHostClient({ latencyMs: 0 });
   const [member, pinned] = taskList(mock.getSnapshot()).open.filter((row) => !row.done);
@@ -6990,7 +6981,7 @@ test("a restart restores every root task and its group even after an app that dr
   const start = () =>
     new HttpHostClient({
       baseUrl: "http://scoped-host",
-      capabilities: groupCapabilities,
+      capabilities: [],
       streamCache: cache,
       fetch: host.fetch,
       webSocketFactory: host.connect,
@@ -7053,10 +7044,9 @@ test("a person's groups change at once, go to the Home in turn, and step back wh
   let refuse = false;
   let holding: PromiseWithResolvers<void> | null = null;
   const sent: string[] = [];
-  let lastBody = "";
   const client = new HttpHostClient({
     baseUrl: "http://scoped-host",
-    capabilities: ["task-arrangement-v1", "task-groups-v1", "task-group-order-v1"],
+    capabilities: [],
     fetch: async (input, init) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       const command =
@@ -7065,7 +7055,6 @@ test("a person's groups change at once, go to the Home in turn, and step back wh
           : null;
       if (command) {
         sent.push(command);
-        lastBody = init!.body as string;
         if (holding) await holding.promise;
         if (refuse)
           return Response.json(
@@ -7084,7 +7073,6 @@ test("a person's groups change at once, go to the Home in turn, and step back wh
       ?.rows.map(({ threadId }) => threadId);
   try {
     await client.load();
-    expect(client.getSnapshot().taskGroupsAvailable).toBe(true);
     await vi.waitFor(() => expect(client.getSnapshot().taskGroups).toEqual([]));
     const hiring = await client.createTaskGroup("Hiring");
     const sales = await client.createTaskGroup("  Sales  ");
@@ -7114,15 +7102,6 @@ test("a person's groups change at once, go to the Home in turn, and step back wh
     expect(sent).toEqual(["task.group.rename", "task.group.move"]);
     expect(names()).toEqual(["Hiring", "Deals"]);
 
-    // This Home pins no group: it is never told of Pinned, and a pin is refused before it is sent.
-    expect(client.getSnapshot().taskGroupPinsAvailable).toBe(false);
-    expect(lastBody).not.toContain("pinned");
-    await expect(client.moveTaskGroup(hiring, { pinned: true, after: null })).rejects.toThrow(
-      "does not support pinning",
-    );
-    expect(sent).toHaveLength(2);
-    expect(taskList(client.getSnapshot()).pinned).toEqual([]);
-
     // Refused, the group is back, with its task still in it.
     refuse = true;
     const refused = client.deleteTaskGroup(sales);
@@ -7150,7 +7129,7 @@ test("a group is made, moved and deleted in place, with nothing ever drawn out o
   let placing: Promise<void> | undefined;
   const client = new HttpHostClient({
     baseUrl: "http://scoped-host",
-    capabilities: groupCapabilities,
+    capabilities: [],
     fetch: async (input, init) => {
       const body = typeof init?.body === "string" ? init.body : "";
       if (refuse && body.includes('"task.group.'))
@@ -7311,75 +7290,6 @@ test("a group is made, moved and deleted in place, with nothing ever drawn out o
     });
     for (const list of moved) expect(list[0]).toBe(c);
     expect(moved.at(-1)).toEqual([c, ...unmoved.map((item) => (item === c ? [] : item))]);
-  } finally {
-    client.dispose();
-    host.dispose();
-  }
-});
-
-test("a Home that kept groups last reads as one without them", async () => {
-  const mock = new MockHostClient({ latencyMs: 0 });
-  const host = new MockPersonalHost(mock);
-  const places: string[] = [];
-  const client = new HttpHostClient({
-    baseUrl: "http://scoped-host",
-    capabilities: ["task-arrangement-v1", "task-groups-v1"],
-    fetch: async (input, init) => {
-      if (typeof init?.body === "string" && init.body.includes('"thread.place"'))
-        places.push(init.body);
-      const response = await host.fetch(input, init);
-      const body = await response.text();
-      // Its groups carry no place.
-      return new Response(body.replaceAll(/,"orderKey":"[0-9a-f]+"(?=\}\])/gu, ""), response);
-    },
-    webSocketFactory: host.connect,
-  });
-  try {
-    const [task] = taskList(mock.getSnapshot()).open;
-    await mock.createTaskGroup("Sales", task!.threadId);
-    await client.load();
-    expect(client.getSnapshot().taskGroupsAvailable).toBe(false);
-    const list = taskList(client.getSnapshot());
-    expect(list.groups).toEqual([]);
-    expect(list.open[0]).toMatchObject({ threadId: task!.threadId, groupId: null });
-    // A move keeps the group the task has there, which this list does not show.
-    await client.placeTask(list.open.at(-1)!.threadId, {
-      pinned: false,
-      groupId: null,
-      after: null,
-    });
-    expect(places).toHaveLength(1);
-    expect(places[0]).not.toContain("groupId");
-  } finally {
-    client.dispose();
-    host.dispose();
-  }
-});
-
-test("a Home from before groups is never sent one", async () => {
-  const mock = new MockHostClient({ latencyMs: 0 });
-  const host = new MockPersonalHost(mock);
-  const places: string[] = [];
-  const client = new HttpHostClient({
-    baseUrl: "http://scoped-host",
-    capabilities: ["task-arrangement-v1"],
-    fetch: async (input, init) => {
-      if (typeof init?.body === "string" && init.body.includes('"thread.place"'))
-        places.push(init.body);
-      return host.fetch(input, init);
-    },
-    webSocketFactory: host.connect,
-  });
-  try {
-    await client.load();
-    expect(client.getSnapshot().taskGroupsAvailable).toBe(false);
-    const last = taskList(client.getSnapshot()).open.at(-1)!.threadId;
-    await client.placeTask(last, { pinned: false, groupId: null, after: null });
-    expect(places).toHaveLength(1);
-    expect(places[0]).not.toContain("groupId");
-    await expect(client.createTaskGroup("Sales")).rejects.toThrow(
-      "This Home does not support groups",
-    );
   } finally {
     client.dispose();
     host.dispose();

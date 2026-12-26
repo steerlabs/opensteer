@@ -1083,7 +1083,7 @@ describe("LocalRunnerService", () => {
     await start;
     const sessionState = async () =>
       (await running.service.status(target.deploymentId)).membership?.sessionState;
-    const none = async () => false;
+    const none = { holdsSession: async () => false };
     try {
       // The menu bar asks before the session is made, and is refused.
       await running.service.sessionLost(target.deploymentId, none);
@@ -1122,7 +1122,12 @@ describe("LocalRunnerService", () => {
 
       // The new session is one that can be lost again: it is confirmed, not asked for at once.
       const again = childAt(running.children, running.children.length - 1);
-      const lost = running.service.sessionLost(target.deploymentId, async () => true);
+      const lost = running.service.sessionLost(target.deploymentId, {
+        holdsSession: async () => true,
+        stillSignedIn: async () => {
+          throw new Error("Unreachable");
+        },
+      });
       await eventually(() => hasStopMessage(again));
       again.emit("exit", 0);
       await lost;
@@ -1465,7 +1470,7 @@ describe("LocalRunnerService", () => {
       const { child, close, deploymentId, running, state, switched } = await device();
       try {
         // As it is for real: the answer comes from the new computer, and this Mac knows only the old.
-        await running.service.sessionLost(deploymentId, undefined, async () => true);
+        await running.service.sessionLost(deploymentId, { runsElsewhere: async () => true });
         expect(hasStopMessage(child)).toBe(false);
         expect(await state()).toBe("ready");
         switched();
@@ -1870,6 +1875,29 @@ describe("LocalRunnerService", () => {
       expect(running.children).toHaveLength(0);
       expect(status.runner.detail).toBe("Restart Opensteer to run tasks here.");
       expect(restartDelay).not.toHaveBeenCalled();
+
+      // A request left before sign-in. By the time its 401 arrives, the Home
+      // accepts the new session, even though the Mac has yet to bind it.
+      const holdsSession = async () => true;
+      const stillSignedIn = vi.fn(async () => true);
+      await running.service.sessionLost(target.deploymentId, { holdsSession, stillSignedIn });
+      await expect(
+        running.service.assertSessionAllowed(target.deploymentId),
+      ).resolves.toBeUndefined();
+      expect(clearDeploymentSession).toHaveBeenCalledOnce();
+      expect(running.children).toHaveLength(0);
+      expect((await running.service.status(target.deploymentId)).runner.detail).toBe(
+        "Restart Opensteer to run tasks here.",
+      );
+
+      // Once bound, its loss requires confirmation even if a cookie is present.
+      await running.service.bindDeviceSession(target.deploymentId);
+      await running.service.sessionLost(target.deploymentId, { holdsSession, stillSignedIn });
+      expect(stillSignedIn).toHaveBeenCalledOnce();
+      await expect(running.service.assertSessionAllowed(target.deploymentId)).rejects.toThrow(
+        "Waiting for this Mac",
+      );
+      expect(running.children).toHaveLength(0);
     } finally {
       await running.service.shutdown();
       running.service.dispose();
@@ -1915,7 +1943,9 @@ describe("LocalRunnerService", () => {
         sessionState: "ready",
       });
       // The new Home refuses the first requests, sent before this Mac has a session there.
-      await running.service.sessionLost(target.deploymentId, async () => holdsSession);
+      await running.service.sessionLost(target.deploymentId, {
+        holdsSession: async () => holdsSession,
+      });
       expect((await running.service.status(target.deploymentId)).membership).toMatchObject({
         sessionState: "ready",
       });

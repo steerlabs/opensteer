@@ -16,6 +16,8 @@ public enum Wire {
     case fillAccounts = "fill.accounts"
     case fillBegin = "fill.begin"
     case hello
+    case phonePasscode = "phone.passcode"
+    case phonePasscodeRefused = "phone.passcode-refused"
     case saveBegin = "save.begin"
     case saveCommit = "save.commit"
     case saveCancel = "save.cancel"
@@ -343,9 +345,68 @@ public enum Wire {
     }
   }
 
-  /// `status` and `window.open` take `{}` and nothing else.
+  /// `status` takes `{}` and nothing else.
   static func empty(_ json: JSONValue) throws {
     _ = try strict(json, [])
+  }
+
+  /// An iPhone this Mac drives.
+  public struct Phone: Equatable, Sendable {
+    public let id: String
+    public let name: String
+
+    public init(id: String, name: String) {
+      self.id = id
+      self.name = name
+    }
+
+    var json: JSONValue { .object(["id": .string(id), "name": .string(name)]) }
+  }
+
+  /// `{}` opens the window with no iPhone to save a passcode for.
+  public struct WindowOpenParams: Equatable, Sendable {
+    public let phones: [Phone]
+
+    public init(json: JSONValue) throws {
+      if json == .object([:]) {
+        phones = []
+        return
+      }
+      guard case .array(let values)? = try strict(json, ["phones"]).fields["phones"], values.count <= 64 else {
+        throw Failure.invalid("window.open has invalid iPhones.")
+      }
+      phones = try values.map { value in
+        let object = try strict(value, ["id", "name"])
+        let name = try string(object, "name")
+        guard WireRules.length(name, within: 1...120) else { throw Failure.invalid("Invalid iPhone name.") }
+        return Phone(id: try phone(object, "id"), name: name)
+      }
+    }
+
+    public var json: JSONValue { .object(["phones": .array(phones.map(\.json))]) }
+  }
+
+  public struct PhonePasscodeParams: Equatable, Sendable {
+    public let phone: String
+
+    public init(json: JSONValue) throws {
+      phone = try Wire.phone(try strict(json, ["phone"]), "phone")
+    }
+
+    public var json: JSONValue { .object(["phone": .string(phone)]) }
+  }
+
+  public struct PhonePasscodeRefusedParams: Equatable, Sendable {
+    public let phone: String
+    public let saved: String
+
+    public init(json: JSONValue) throws {
+      let object = try strict(json, ["phone", "saved"])
+      phone = try Wire.phone(object, "phone")
+      saved = try string(object, "saved")
+    }
+
+    public var json: JSONValue { .object(["phone": .string(phone), "saved": .string(saved)]) }
   }
 
   public struct FillAccountsParams: Equatable, Sendable {
@@ -577,6 +638,28 @@ public enum Wire {
     }
   }
 
+  /// The passcode saved for one iPhone, or why there is none to type.
+  public enum PhonePasscode: Equatable, Sendable {
+    public enum Reason: String, CaseIterable, Sendable {
+      case notSaved = "not-saved"
+      case refused
+      case passwordsOff = "passwords-off"
+      case unavailable
+    }
+    /// `saved` names the entry at its revision.
+    case released(String, saved: String)
+    case kept(Reason)
+
+    public var json: JSONValue {
+      switch self {
+      case .released(let value, let saved):
+        return .object(["released": .bool(true), "saved": .string(saved), "value": .string(value)])
+      case .kept(let reason):
+        return .object(["released": .bool(false), "reason": .string(reason.rawValue)])
+      }
+    }
+  }
+
   /// A saved login the person can choose; never its password.
   public struct Account: Equatable, Sendable {
     public let host: String
@@ -760,6 +843,12 @@ public enum Wire {
       throw Failure.invalid("A parameter is not a boolean.")
     }
     return value
+  }
+
+  private static func phone(_ object: StrictObject, _ key: String) throws -> String {
+    let id = try string(object, key)
+    guard PhoneDraft.isIdentifier(id) else { throw Failure.invalid("Invalid iPhone.") }
+    return id
   }
 
   private static func transaction(_ object: StrictObject) throws -> String {

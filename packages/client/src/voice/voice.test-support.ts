@@ -23,11 +23,11 @@ export function voiceHost(_initialHome: "seeded" | "absent" = "seeded") {
   });
   const original = host.getSnapshot;
   const voiceThreadId = createId("thread");
-  let snapshot: TranscriptFixtureSnapshot = { ...original(), voiceAvailable: true, voiceThreadId };
+  let snapshot: TranscriptFixtureSnapshot = { ...original(), voiceThreadId };
   const listeners = new Set<() => void>();
   vi.spyOn(host, "getSnapshot").mockImplementation(() => snapshot);
   host.subscribe(() => {
-    snapshot = { ...original(), voiceAvailable: true, voiceThreadId };
+    snapshot = { ...original(), voiceThreadId };
     for (const listener of listeners) listener();
   });
   vi.spyOn(host, "subscribe").mockImplementation((listener) => {
@@ -47,7 +47,7 @@ export function voiceHost(_initialHome: "seeded" | "absent" = "seeded") {
       for (const listener of listeners) listener();
     },
     sync() {
-      this.publish({ ...original(), voiceAvailable: true, voiceThreadId });
+      this.publish({ ...original(), voiceThreadId });
     },
   };
 }

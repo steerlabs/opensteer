@@ -797,8 +797,7 @@ describe("an engine's status line", () => {
   ) =>
     engineStatus({
       engine: group,
-      environment: here,
-      hostTakesUpdates: options.allowed ?? true,
+      environment: { ...here, harnessAuthenticationAllowed: options.allowed ?? true },
       pending: options.pending ?? null,
     });
 
@@ -983,18 +982,15 @@ describe("an engine's status line", () => {
         engineStatus({
           engine: missing({ manualCommand: "curl x | bash", status: "available" }, "cursor"),
           environment: { connected: false, harnessAuthenticationAllowed: true },
-          hostTakesUpdates: true,
         }),
       ).toMatchObject({
         action: null,
         manual: { command: "curl x | bash", label: "How to install", url: null },
       });
-      // Installing doesn't need the Host's update capability, only the computer and the person.
       expect(
         engineStatus({
           engine: missing({ detail: "Install Grok from its website.", status: "manual" }),
           environment: { connected: true, harnessAuthenticationAllowed: false },
-          hostTakesUpdates: true,
         }),
       ).toMatchObject({
         detail: "Install it yourself. Opensteer finds it within a minute.",
@@ -1156,14 +1152,11 @@ describe("automatic engine updates", () => {
 });
 
 describe("engineUpdatesAllowed", () => {
-  it("needs the Host's update capability, a connected computer and a person who manages it", () => {
+  it("needs a connected computer and a person who manages it", () => {
     const here = { connected: true, harnessAuthenticationAllowed: true };
-    expect(engineUpdatesAllowed(here, true)).toBe(true);
-    expect(engineUpdatesAllowed(here, false)).toBe(false);
-    expect(engineUpdatesAllowed({ ...here, connected: false }, true)).toBe(false);
-    expect(engineUpdatesAllowed({ ...here, harnessAuthenticationAllowed: false }, true)).toBe(
-      false,
-    );
+    expect(engineUpdatesAllowed(here)).toBe(true);
+    expect(engineUpdatesAllowed({ ...here, connected: false })).toBe(false);
+    expect(engineUpdatesAllowed({ ...here, harnessAuthenticationAllowed: false })).toBe(false);
   });
 });
 

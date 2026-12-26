@@ -69,7 +69,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
-          node-version-file: package.json
+          node-version: "24.24.0"
       - id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
@@ -96,7 +96,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
-          node-version-file: package.json
+          node-version: "24.24.0"
       - name: Check the plugins and catalog keys every Host carries
         run: node .github/scripts/release-plugins.mjs
       - id: discover
@@ -763,10 +763,44 @@ jobs:
             throw "Azure CLI state remains in $config ($remaining)."
           }
           $global:LASTEXITCODE = 0
-  account:
-    # The hosted Account service ships before the Beta that may depend on it.
+  # The Account's image, built beside the apps so that only the switch to it comes after them.
+  # When this fails, `account` builds the image itself.
+  account-image:
     needs: preflight
     if: needs.preflight.outputs.superseded != 'true' && needs.preflight.outputs.channel == 'beta' && needs.preflight.outputs.preview != 'true'
+    runs-on: ubuntu-latest
+    environment: account
+    timeout-minutes: 20
+    continue-on-error: true
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      ACCOUNT_ARTIFACT_IMAGE: ${{ vars.ACCOUNT_ARTIFACT_IMAGE }}
+      SHA: ${{ needs.preflight.outputs.sha }}
+      VERSION: ${{ needs.preflight.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.preflight.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: "24.24.0"
+      - run: node -e 'require("./scripts/release-version.cjs").stampReleaseVersion(process.cwd(), process.env.SHA, process.env.VERSION)'
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
+        with:
+          workload_identity_provider: ${{ vars.ACCOUNT_WIF_PROVIDER }}
+          service_account: ${{ vars.ACCOUNT_DEPLOYER_SA }}
+      - run: bash .github/scripts/deploy-account.sh --build "$SHA"
+  account:
+    # The hosted Account service ships before the Beta that may depend on it, and only once that
+    # Beta is built, checked and drafted: one that fails before then leaves the live Account alone.
+    # A run that has nothing to draft still brings the Account to its commit. Waiting for the image
+    # job, however it ends, keeps the two from pushing the same tag at once.
+    needs: [preflight, discover, draft, account-image]
+    if: ${{ !cancelled() && needs.discover.result == 'success' && needs.preflight.outputs.channel == 'beta' && needs.preflight.outputs.preview != 'true' && (needs.draft.result == 'success' || needs.discover.outputs.skip == 'true' || needs.discover.outputs.reuse == 'true') }}
     runs-on: ubuntu-latest
     environment: account
     timeout-minutes: 45
@@ -823,7 +857,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
-          node-version-file: package.json
+          node-version: "24.24.0"
       # The image records its release identity, which requires the derived version stamp.
       - run: node -e 'require("./scripts/release-version.cjs").stampReleaseVersion(process.cwd(), process.env.SHA, process.env.VERSION)'
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
@@ -867,7 +901,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
-          node-version-file: package.json
+          node-version: "24.24.0"
       # Images and installer record their release identity, which requires the derived version stamp.
       - if: needs.preflight.outputs.channel == 'beta'
         run: node -e 'require("./scripts/release-version.cjs").stampReleaseVersion(process.cwd(), process.env.SHA, process.env.VERSION)'

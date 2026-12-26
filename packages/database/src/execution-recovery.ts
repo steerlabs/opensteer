@@ -8,7 +8,6 @@ import { recordPersonWaited } from "./run-visibility.js";
 import { recoverLostRunTransaction } from "./run-recovery.js";
 import { attemptForBinding } from "./run-attempts.js";
 import { lockRunProjectionRows, lockThreadProviderSession } from "./run-projection-locks.js";
-import "./connection.js";
 import * as commandStore from "./command-store.js";
 import { resendableControlCommandTypes } from "./command-delivery.js";
 import {

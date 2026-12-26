@@ -96,13 +96,12 @@ export async function pluginSignInFinish(
   bridge: Pick<OpensteerDesktopBridge, "prepareIntegrationAuthorizationReturn"> | null,
   client: Pick<HostClient, "getSnapshot">,
 ): Promise<{ readonly finish: PluginSignInFinish; readonly preparation?: string }> {
-  const snapshot = client.getSnapshot();
-  if (!bridge || !snapshot.integrationAppFinishAvailable) return { finish: {} };
-  if (!snapshot.integrationAppReturnPortAvailable || !snapshot.deploymentId)
-    return { finish: { finish: "app" } };
+  if (!bridge) return { finish: {} };
+  const { deploymentId } = client.getSnapshot();
+  if (!deploymentId) return { finish: { finish: "app" } };
   const prepared = await bridge
     .prepareIntegrationAuthorizationReturn({
-      deploymentId: DeploymentIdSchema.parse(snapshot.deploymentId),
+      deploymentId: DeploymentIdSchema.parse(deploymentId),
     })
     .catch(() => ({ port: null }));
   return prepared.port === null

@@ -2,10 +2,7 @@ import { agentHomeSettingsErrorText, type AutomaticModelsView } from "@opensteer
 import type { HostClient } from "./client.js";
 import { unwrapRpcResult } from "./host-session-client.js";
 
-export async function getAutomaticModels(
-  client: Pick<HostClient, "rpc" | "automaticModelsAvailable">,
-) {
-  if (!client.automaticModelsAvailable?.()) return null;
+export async function getAutomaticModels(client: Pick<HostClient, "rpc">) {
   return unwrapRpcResult(await client.rpc["automaticModels.get"]({}));
 }
 export const backgroundModelsTitle = "Background models";

@@ -172,19 +172,6 @@ function requireToolAdmission(run: Awaited<ReturnType<typeof lockToolScope>>) {
     });
 }
 
-async function allocatePosition(tx: Transaction, key: ToolKey, revision: string) {
-  const thread = await tx
-    .updateTable("threads")
-    .set({
-      nextTranscriptPosition: sql<string>`next_transcript_position + 1`,
-      revision,
-    })
-    .where("id", "=", key.threadId)
-    .returning("nextTranscriptPosition")
-    .executeTakeFirstOrThrow();
-  return thread.nextTranscriptPosition;
-}
-
 /** `position` is a new card's place; null for a card that has one. */
 async function storeToolCard(
   tx: Transaction,
@@ -375,7 +362,7 @@ export async function startPersonalToolCall(
       message: "Only a Runner can report a provisional tool call",
     });
   requireToolAdmission(run);
-  const position = await allocatePosition(tx, input, mutation.sequence);
+  const position = await mutation.allocateTranscriptPosition(tx, input.threadId);
   const call = await tx
     .insertInto("toolCalls")
     .values({
@@ -481,7 +468,7 @@ async function completeToolCall(
     });
   requireToolAdmission(run);
   const output = ToolOutputSchema.parse(input.output);
-  const order = await allocatePosition(tx, input, mutation.sequence);
+  const order = await mutation.allocateTranscriptPosition(tx, input.threadId);
   // A result whose start never arrived has no identity to read a step from.
   const started = call
     ? call.step

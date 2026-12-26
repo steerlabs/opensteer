@@ -5649,12 +5649,11 @@ describe("paging back through a long task", () => {
 
 describe("a finished task's title", () => {
   it.each([
-    ["a menu to mark Done", false, false],
-    ["a menu to rename it", true, false],
-    ["a menu to open who asked", false, true],
+    ["a menu to rename it", false],
+    ["a menu to open who asked", true],
   ] as const)(
     "says Finished when opened before its ending with %s",
-    async (_, capable, readableRequester) => {
+    async (_, readableRequester) => {
       const earlierRun = createId("run");
       const endingRun = createId("run");
       const ask = said("Plan the Tokyo trip", earlierRun);
@@ -5694,8 +5693,6 @@ describe("a finished task's title", () => {
       const host = fakeHost({
         ...snapshotFor({ entries, run: null, threadId: workId }),
         assignments: { [assignment.id]: assignment },
-        taskMarksAvailable: capable,
-        threadRenameAvailable: capable,
       });
       const { container } = await mount(host, workId, { header: true, messageId: ask.id });
       expect(host.loadEarlierTranscript).toHaveBeenCalledWith(workId, { throughItemId: ask.id });
@@ -5706,7 +5703,7 @@ describe("a finished task's title", () => {
       expect(trigger?.getAttribute("aria-label")).toMatch(/, Finished\. Actions$/);
       expect(bar.textContent).not.toContain("Finished");
       expect(hasButton(container, "Mark Done")).toBe(true);
-      expect(hasButton(container, "Rename…")).toBe(capable);
+      expect(hasButton(container, "Rename…")).toBe(true);
     },
   );
 });
@@ -5810,15 +5807,6 @@ describe("renaming a task on a phone", () => {
       }
     },
   );
-
-  it("hides rename on a Host without the capability", async () => {
-    const host = fakeHost({
-      ...snapshotFor({ entries: [], run: null, threadId: workId }),
-      threadRenameAvailable: false,
-    });
-    const { container } = await mount(host, workId, { header: true });
-    expect(hasButton(container, "Rename…")).toBe(false);
-  });
 });
 
 describe("task marks on a phone", () => {
@@ -5978,40 +5966,20 @@ describe("a conversation in a pane that changes shape", () => {
   });
 });
 
-it.each([false, true])(
-  "a shared Done update respects quiet-task capability %s",
-  async (quietTasksAvailable) => {
-    const initial = {
-      ...snapshotFor({ entries: [], run: null, threadId: workId }),
-      quietTasksAvailable,
-    };
-    const host = fakeHost(initial);
-    const reopen = vi.fn(async () => undefined);
-    Object.assign(host.client, { setTaskDone: reopen });
-    const { container } = await mount(host, workId);
-    const completed = {
-      ...initial,
-      threads: initial.threads.map((thread) =>
-        thread.id === workId ? { ...thread, doneAt: at } : thread,
-      ),
-    };
-    host.move(completed);
-    await settle();
-    if (quietTasksAvailable) {
-      expect(text(container)).toContain("Done · Sending reopens it");
-      expect(container.querySelector("textarea, input")).not.toBeNull();
-      return;
-    }
-    expect(text(container)).toContain("This task is Done");
-    expect(container.querySelector("textarea, input")).toBeNull();
-    await press(container, "Reopen");
-    expect(reopen).toHaveBeenCalledExactlyOnceWith(workId, false);
-    host.move(initial);
-    await settle();
-    expect(text(container)).not.toContain("This task is Done");
-    expect(container.querySelector("textarea, input")).not.toBeNull();
-  },
-);
+it("goes on taking words once the task is Done elsewhere", async () => {
+  const initial = snapshotFor({ entries: [], run: null, threadId: workId });
+  const host = fakeHost(initial);
+  const { container } = await mount(host, workId);
+  host.move({
+    ...initial,
+    threads: initial.threads.map((thread) =>
+      thread.id === workId ? { ...thread, doneAt: at } : thread,
+    ),
+  });
+  await settle();
+  expect(text(container)).toContain("Done · Sending reopens it");
+  expect(container.querySelector("textarea, input")).not.toBeNull();
+});
 
 // Ways a task's page can fail on a phone: it gives no way back to the
 // conversation it works for, or offers a way into one the reader cannot open.
@@ -6764,6 +6732,25 @@ describe("the Voice Thread", () => {
     expect(harness.paneRenders).toBe(renders);
   });
 });
+
+it.each(["voice", "task"] as const)(
+  "edits and forks what was said in a task, never in a Voice conversation: %s",
+  async (purpose) => {
+    // Opened from a saved start, before the settings that name it as Voice are read.
+    const snapshot = snapshotFor({ entries: [said("Hello", null)], run: null, threadId: workId });
+    const host = fakeHost({
+      ...snapshot,
+      voiceThreadId: null,
+      threads: snapshot.threads.map((thread) =>
+        thread.id === workId ? { ...thread, purpose } : thread,
+      ),
+    });
+    const { container } = await mount(host, workId);
+    expect(text(container)).toContain("Hello");
+    for (const action of ["Edit from here", "Fork from here"])
+      expect(text(container).includes(action)).toBe(purpose === "task");
+  },
+);
 
 it("offers voice on Home's composer but not on a new task's", async () => {
   const { FirstMessageComposer } = await import("./first-message.js");

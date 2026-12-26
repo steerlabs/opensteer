@@ -2833,9 +2833,36 @@ describe("iPhone agent readiness", () => {
         dispatch((lease) =>
           host.service.sendAct(lease, target, { observationId: "phone-obs-1", actions }, false),
         ),
+      unlock: () =>
+        dispatch((lease) =>
+          host.service.sendAct(
+            lease,
+            target,
+            { observationId: null, actions: [{ type: "unlock" }] },
+            false,
+          ),
+        ),
       observe: () => dispatch((lease) => host.service.sendObserve(lease, target, false)),
     };
   }
+
+  it("asks for an update when an older Mac cannot read the unlock", async () => {
+    const f = iphone();
+    try {
+      f.host.outcomes.push({
+        kind: "error",
+        code: "failed",
+        message: "The phone action parameters are invalid.",
+        retryable: false,
+      });
+      await expect(f.unlock()).rejects.toMatchObject({
+        code: "unsupported",
+        message: expect.stringContaining("update Opensteer on the Mac that drives it"),
+      });
+    } finally {
+      await f.host.service.shutdown();
+    }
+  });
 
   it("taps, navigates and launches with production capabilities and no owner input stream", async () => {
     const f = iphone();

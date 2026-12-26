@@ -224,6 +224,10 @@ public struct CredentialReplacement: Sendable {
 public struct VaultChanges: Sendable {
   public var addCards: [CardDraft]
   public var updateCards: [CardItem]
+  /// The passcode for one iPhone, in place of the one saved for it.
+  public var savePhone: PhoneDraft?
+  /// The ID of an iPhone passcode that the iPhone refused.
+  public var refusePhone: String?
   public var add: [ItemDraft]
   /// Items with edited fields. Their `createdAt` is kept and `updatedAt` set
   /// by the vault; an item whose fields did not change is left as it was.
@@ -239,10 +243,13 @@ public struct VaultChanges: Sendable {
   public init(
     add: [ItemDraft] = [], update: [Item] = [], replace: [CredentialReplacement] = [], delete: [String] = [],
     grant: [GrantChange] = [], revoke: [GrantKey] = [],
-    addCards: [CardDraft] = [], updateCards: [CardItem] = []
+    addCards: [CardDraft] = [], updateCards: [CardItem] = [],
+    savePhone: PhoneDraft? = nil, refusePhone: String? = nil
   ) {
     self.addCards = addCards
     self.updateCards = updateCards
+    self.savePhone = savePhone
+    self.refusePhone = refusePhone
     self.add = add
     self.update = update
     self.replace = replace

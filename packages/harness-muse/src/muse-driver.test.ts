@@ -1,6 +1,6 @@
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { collisionSkills } from "@opensteer/shared/test-support/agentSkills";
-import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -621,10 +621,23 @@ describe("Muse Code sessions", () => {
       const session = await adapter.startSession(fixture.context);
       const observer = observe(session.events);
       const controller = new AbortController();
-      setTimeout(() => controller.abort(), 25);
+      const abortInFlight = async () => {
+        await vi.waitFor(
+          async () =>
+            expect(
+              (await fixture.messages()).some((entry) => entry.message?.method === "turn/start"),
+            ).toBe(true),
+          { interval: 5, timeout: 2_000 },
+        );
+        controller.abort();
+        await writeFile(join(fixture.directory, "answer-turn-start"), "");
+      };
       try {
         await withTimeout(
-          session.execute({ ...fixture.turn("hello"), signal: controller.signal }),
+          Promise.all([
+            session.execute({ ...fixture.turn("hello"), signal: controller.signal }),
+            abortInFlight(),
+          ]),
           2_000,
           { timeoutError: () => new Error(`Muse hung on abort during ${scenario}`) },
         );

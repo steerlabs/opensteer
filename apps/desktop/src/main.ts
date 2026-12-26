@@ -877,6 +877,10 @@ async function runDesktop(
     store: new IphoneStore(privateFiles, iphoneFiles),
     supported: process.platform === "darwin",
     mac: iphoneMacSupport,
+    passcodes: {
+      read: (phone, signal) => passwords.phonePasscode(phone, signal),
+      refused: (phone, saved) => passwords.phonePasscodeRefused(phone, saved),
+    },
     log: (event, fields) => reportEvent(event, fields),
     startNative: async () => {
       const binary = await verifyIphoneBridge({
@@ -1075,6 +1079,7 @@ async function runDesktop(
     development: !app.isPackaged,
     enabled: nativeHelpers,
     protocolVersion: passwordsBrokerProtocolVersion,
+    phones: () => iphone.phones(),
     log: (event, fields) => reportEvent(event, fields),
   });
   const ownOrigins = new OpensteerOwnOrigins({
@@ -1349,13 +1354,16 @@ async function runDesktop(
   });
   const sessionLost = async ({
     connection,
-    resolved: { access, deploymentId, origin },
+    resolved,
   }: import("@opensteer/client/auth").SelectedAttachment) => {
+    const { access, deploymentId, origin } = resolved;
     if (access !== "owner")
-      await deviceLifecycle?.sessionLost(
-        deploymentId,
-        () => hostNetwork.hasDeploymentCookies(deploymentId, origin),
-        async () => {
+      await deviceLifecycle?.sessionLost(deploymentId, {
+        holdsSession: () => hostNetwork.hasDeploymentCookies(deploymentId, origin),
+        stillSignedIn: async () =>
+          hostSessionExchange.supports(resolved) &&
+          (await hostSessionExchange.probe(resolved, { fresh: true })) === "authenticated",
+        runsElsewhere: async () => {
           if (
             connection.source.kind !== "account" ||
             (await deploymentProbe.reverifyHome(deploymentId)) !== "identity-mismatch"
@@ -1365,7 +1373,7 @@ async function runDesktop(
           await accountDirectoryRefresh.refreshNow("host-moved").catch(() => undefined);
           return true;
         },
-      );
+      });
   };
   const deviceSessionOptions = {
     assertSessionAllowed: async (deploymentId: string) => {
@@ -1954,12 +1962,15 @@ async function runDesktop(
       sync.mainComputers.map(({ deploymentId, kind }) => [deploymentId, kind]),
     );
     observeMainComputers(sync.mainComputers);
-    lastDirectoryUnavailable = sync.unavailable.map(({ deploymentId, kind, name, reason }) => ({
-      deploymentId,
-      kind,
-      name,
-      reason,
-    }));
+    lastDirectoryUnavailable = sync.unavailable.map(
+      ({ computer, deploymentId, kind, name, reason }) => ({
+        computer,
+        deploymentId,
+        kind,
+        name,
+        reason,
+      }),
+    );
     await nativeAuth.reconcileCatalog();
     return hostTransport.selection();
   });
@@ -2111,7 +2122,7 @@ async function runDesktop(
         localRunner.runnerIdFor(DeploymentIdSchema.parse(deploymentId)),
     },
     opened: (deploymentId) => {
-      access.movedHere(deploymentId);
+      access.openMoved(deploymentId);
       // Brought up as the Home became ready, which can be before the Account has confirmed that it
       // runs here: only now is its address sure to be this computer's.
       void personalRemote

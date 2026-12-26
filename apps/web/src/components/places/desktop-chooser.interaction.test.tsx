@@ -52,43 +52,57 @@ async function mount(
   options: {
     readonly select?: () => Promise<undefined>;
     readonly opensItself?: (deploymentId: string) => boolean;
+    readonly selected?: string;
+    readonly mainComputer?: object;
   } = {},
 ) {
-  const snapshot = DeploymentAccessSnapshotSchema.parse({
-    account: {
-      available: account.available ?? true,
-      status: account.status ?? "signed-in",
-      detail: account.detail,
-    },
-    deployments,
-    directoryFailure: null,
-    personalAccountLink: {
-      account: null,
-      deploymentId: null,
-      displayName: null,
-      status: "unavailable",
-      unlinkStep: null,
-    },
-    personalSetup: null,
-    revision: 1,
-    selectedDeploymentId: deployments.find(({ status }) => status === "connected")?.id ?? null,
-    unavailable: [],
-  });
+  const snapshotOf = (deployments: readonly ReturnType<typeof place>[]) =>
+    DeploymentAccessSnapshotSchema.parse({
+      account: {
+        available: account.available ?? true,
+        status: account.status ?? "signed-in",
+        detail: account.detail,
+      },
+      deployments,
+      directoryFailure: null,
+      personalAccountLink: {
+        account: null,
+        deploymentId: null,
+        displayName: null,
+        status: "unavailable",
+        unlinkStep: null,
+      },
+      personalSetup: null,
+      revision: 1,
+      selectedDeploymentId:
+        deployments.find(({ id, status }) => status === "connected" || id === options.selected)
+          ?.id ?? null,
+      unavailable: [],
+      ...(options.mainComputer ? { mainComputer: options.mainComputer } : {}),
+    });
   const select = vi.fn(options.select ?? (async () => undefined));
   const checkDeployments = vi.fn(async () => undefined);
   const signIn = vi.fn(async () => undefined);
-  const bridge = { select, checkDeployments, signIn } as unknown as OpensteerDesktopBridge;
+  const retry = vi.fn(async () => undefined);
+  const bridge = { select, checkDeployments, signIn, retry } as unknown as OpensteerDesktopBridge;
   root = createRoot(document.body.appendChild(document.createElement("div")));
   const places = {
     bridge,
     facts: new ComputerFactsStore(unanswered),
-    snapshot,
     onAddPlace: vi.fn(),
   };
-  await act(async () =>
-    root?.render(<DesktopChooser error={null} opensItself={options.opensItself} places={places} />),
-  );
-  return { select, checkDeployments, signIn };
+  const show = (deployments: readonly ReturnType<typeof place>[]) =>
+    act(async () =>
+      root?.render(
+        <DesktopChooser
+          error={null}
+          opensItself={options.opensItself}
+          places={{ ...places, snapshot: snapshotOf(deployments) }}
+        />,
+      ),
+    );
+  await show(deployments);
+  return { select, checkDeployments, signIn, retry, show };
 }
 
 const buttons = () =>
@@ -127,26 +141,44 @@ describe("a saved sign-in that can't be read", () => {
 
 describe("an account with one Opensteer", () => {
   it("is never a list: a place that is ready opens by itself, with nothing to press", async () => {
-    const lab = place();
+    const lab = place({ computer: "Studio Mac" });
     const fixture = await mount([lab], {}, { select: unanswered });
     expect(fixture.select).toHaveBeenCalledExactlyOnceWith({ deploymentId: lab.id });
     expect(document.querySelector("h1")?.textContent).toBe("Opening Opensteer…");
-    expect(document.body.textContent).toContain("Your agents run on Lab server.");
+    expect(document.body.textContent).toContain("Your agents run on Studio Mac.");
     expect(buttons()).toEqual([]);
     expect(document.querySelector("ul.place-list")).toBeNull();
     expect(document.body.textContent).not.toMatch(/Choose|Switch|Your Opensteers/u);
   });
 
   it("opens by itself only once: after that failed, Open tries again", async () => {
-    const lab = place();
+    const lab = place({ computer: "Studio Mac" });
     const fixture = await mount([lab], {}, { select: () => Promise.reject(new Error("private")) });
     expect(fixture.select).toHaveBeenCalledOnce();
     expect(document.querySelector("h1")?.textContent).toBe("Open Opensteer");
-    expect(document.body.textContent).toContain("Your agents run on Lab server.");
+    expect(document.body.textContent).toContain("Your agents run on Studio Mac.");
     expect(document.body.textContent).not.toContain("private");
     expect(buttons()).toEqual(["Open"]);
     await act(async () => button("Open")!.click());
     expect(fixture.select).toHaveBeenCalledTimes(2);
+  });
+
+  it("never says the Opensteer's own name of the computer it runs on, which stays after a move", async () => {
+    const moved = place({ name: "Alex’s MacBook Pro (2)", source: "account" });
+    const elsewhere = { deploymentId: moved.id, kind: "cloud", name: "Cloud Computer" } as const;
+    for (const [known, says] of [
+      [{ elsewhere }, "Your agents run on your Cloud Computer."],
+      [{ elsewhere: null }, null],
+    ] as const) {
+      const main = { accountKnown: true, here: "none", hereName: null, online: true } as const;
+      await mount([moved], {}, { mainComputer: { ...main, ...known }, opensItself: () => false });
+      const text = document.body.textContent!;
+      expect(text).not.toContain("Alex’s MacBook Pro");
+      if (says) expect(text).toContain(says);
+      else expect(text).not.toContain("Your agents run on");
+      act(() => root?.unmount());
+      document.body.replaceChildren();
+    }
   });
 
   it("waits to be asked when the window says this place doesn't open by itself", async () => {
@@ -163,7 +195,7 @@ describe("an account with one Opensteer", () => {
       statusInfo: { status: "attention", reason: "This server did not answer." },
     });
     const fixture = await mount([lab]);
-    expect(document.querySelector("h1")?.textContent).toBe("Lab server isn’t available right now");
+    expect(document.querySelector("h1")?.textContent).toBe("Opensteer isn’t available right now");
     expect(document.body.textContent).toContain("This server did not answer.");
     expect(buttons()).toEqual(["Try again", "Open anyway"]);
     await act(async () => button("Try again")!.click());
@@ -176,7 +208,7 @@ describe("an account with one Opensteer", () => {
     const fixture = await mount(
       [
         place({
-          name: "Alex’s MacBook Pro",
+          computer: "Alex’s MacBook Pro",
           source: "account",
           statusInfo: { status: "attention", reason: "Sign in to see this computer." },
         }),
@@ -228,6 +260,32 @@ describe("a legacy account with two or more Opensteers that can open", () => {
     ).toEqual(["Open anyway", "Try again"]);
     await click(".place-row__actions button");
     expect(fixture.select).toHaveBeenCalledWith({ deploymentId: lab.id });
+  });
+
+  it("asks once for the one that was picked, also when it is the only one left by then", async () => {
+    const [lab, studio] = [place(), place({ name: "Studio server" })];
+    const answer = Promise.withResolvers<undefined>();
+    const fixture = await mount([lab, studio], {}, { select: () => answer.promise });
+    await click("ul.place-list .place-row");
+    await fixture.show([lab]);
+    expect(fixture.select).toHaveBeenCalledExactlyOnceWith({ deploymentId: lab.id });
+    await act(async () => answer.reject(new Error("private")));
+    // A second question would have been answered in place of the first, and its refusal lost.
+    expect(document.querySelector('[role="alert"]')).not.toBeNull();
+    expect(fixture.select).toHaveBeenCalledOnce();
+    expect(buttons()).toEqual(["Open"]);
+  });
+
+  it("lets go of a refused try at one that is gone, so the one that is left opens", async () => {
+    const lab = place({ availableActions: ["select", "retry"] });
+    const studio = place({ name: "Studio server" });
+    const fixture = await mount([lab, studio], {}, { selected: lab.id });
+    fixture.retry.mockRejectedValueOnce(new Error("private"));
+    await click("ul.place-list .place-row.is-current");
+    expect(fixture.retry).toHaveBeenCalledOnce();
+    expect(document.querySelector('[role="alert"]')).not.toBeNull();
+    await fixture.show([studio]);
+    expect(fixture.select).toHaveBeenCalledExactlyOnceWith({ deploymentId: studio.id });
   });
 
   describe("what opening one says when it can't", () => {

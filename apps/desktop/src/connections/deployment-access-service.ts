@@ -1,5 +1,6 @@
 import type { AccountSignInProvider } from "@opensteer/core";
-import { presentActionFailure } from "@opensteer/client/feedback";
+import { presentReadFailure } from "@opensteer/client/feedback";
+import { runsOnName } from "@opensteer/control-plane-protocol";
 import {
   deploymentStatusFromPersonalStack,
   deploymentStatusSelectable,
@@ -484,7 +485,7 @@ export class DeploymentAccessService {
       this.#ports.account.currentState().catch((error: unknown): DesktopAccountAuthState => ({
         account: {
           available: this.#ports.account.available,
-          detail: presentActionFailure(error, "read your account sign-in"),
+          detail: presentReadFailure(error, "your account sign-in"),
           identity: null,
           status: "error",
         },
@@ -586,6 +587,9 @@ export class DeploymentAccessService {
           } = deployment;
           return {
             ...publicDeployment,
+            ...(deployment.source === "account"
+              ? { computer: this.#runsOn(deployment.id)?.computer ?? null }
+              : {}),
             attachmentKey: deployment.key,
             heldAccount: this.#heldAccount(deployment),
             availableActions: this.#connectionActions(deployment.id, info),
@@ -1234,6 +1238,18 @@ export class DeploymentAccessService {
     );
   }
 
+  /** What one of the account's Opensteers runs on, as its list says. */
+  #runsOn(deploymentId: string) {
+    const destination = this.#destination;
+    const listed =
+      destination?.kind === "choose"
+        ? destination.opensteers
+        : destination?.kind === "open" || destination?.kind === "cant-open"
+          ? [destination.opensteer]
+          : [];
+    return [...listed, ...this.#unavailable].find((entry) => entry.deploymentId === deploymentId);
+  }
+
   /** The Home's own name while this Mac still lists it, as a person last saw it. */
   #nameOf(deploymentId: string): string | null {
     return (
@@ -1709,6 +1725,7 @@ export class DeploymentAccessService {
           this.#handoffs.set(deploymentId, "failed");
         else this.#handoffs.delete(deploymentId);
         this.#publish();
+        if (!failed && this.#joined.has(deploymentId)) this.openMoved(deploymentId);
       }
     });
     this.#handoffs.set(deploymentId, done);
@@ -1717,10 +1734,10 @@ export class DeploymentAccessService {
   }
 
   /**
-   * A move onto this computer went through: the window opens the place it brought, whatever became
-   * of its connection on the way there. Another place the person chose meanwhile stays.
+   * A move here or away went through: the window opens that place again, whatever became of its
+   * connection on the way there. Another place the person chose meanwhile stays.
    */
-  movedHere(deploymentId: string): void {
+  openMoved(deploymentId: string): void {
     if (this.#disposed || this.#selecting || this.#attachment?.attached) return;
     if (deploymentId !== this.#catalog.selectedDeploymentId) return;
     this.#pendingAttachmentDeploymentId = deploymentId;
@@ -1933,10 +1950,15 @@ export class DeploymentAccessService {
       return placeStatus.ready();
     }
     if (!this.#ports.places.online()) return placeStatus.noInternet();
-    const name = deployment.name;
+    // How it is, is said of the computer it runs on now, never by the Opensteer's own name.
+    const runsOn = this.#runsOn(deployment.id);
+    const name =
+      deployment.source === "account"
+        ? runsOnName(runsOn?.kind ?? "computer", runsOn?.computer).start
+        : deployment.name;
     if (deployment.source === "account") {
-      if (this.#account.status === "authorizing") return placeStatus.signingIn(name);
-      if (this.#account.status !== "signed-in") return placeStatus.signInAgain(name);
+      if (this.#account.status === "authorizing") return placeStatus.signingIn(deployment.name);
+      if (this.#account.status !== "signed-in") return placeStatus.signInAgain(deployment.name);
       const now = this.#now();
       // What the last read found about this place is only as fresh as the read.
       if (
@@ -2480,11 +2502,10 @@ function freezeSnapshot(snapshot: DeploymentAccessSnapshot): DeploymentAccessSna
 
 export type DeploymentAccessPort = "catalog" | "devices" | "directory";
 
-/** What each port was doing, as "Couldn’t …" says it. */
-const portActions: Readonly<Record<DeploymentAccessPort, string>> = {
-  catalog: "read your computers",
-  devices: "read your devices",
-  directory: "read your account",
+const portResources: Readonly<Record<DeploymentAccessPort, string>> = {
+  catalog: "your computers",
+  devices: "your devices",
+  directory: "your account",
 };
 
 export function classifyPortFailure(
@@ -2495,7 +2516,7 @@ export function classifyPortFailure(
   return {
     classification: failure.classification,
     code: `${port}-${machineCode(failure.reason)}`,
-    detail: presentActionFailure(error, portActions[port]),
+    detail: presentReadFailure(error, portResources[port]),
   };
 }
 

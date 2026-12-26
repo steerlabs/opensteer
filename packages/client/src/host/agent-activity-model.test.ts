@@ -1049,6 +1049,13 @@ describe("a task's turn", () => {
     expect(retired.icon).toBe("stop");
     expect(retired.marker).toBe("stopped");
 
+    const lost = activityFeedPresentation(
+      run({ status: "interrupted", interruptedCause: "lease-lost" }),
+    );
+    expect(lost.label).toBe("Run interrupted");
+    expect(lost.detail).toContain("Send a message to continue.");
+    expect(lost.marker).toBe("stopped");
+
     const stopped = activityFeedPresentation(run({ status: "interrupted" }));
     expect(stopped.label).toBe("Run stopped.");
     expect(stopped.detail).toBe("");

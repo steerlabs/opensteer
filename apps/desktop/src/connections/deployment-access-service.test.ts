@@ -835,7 +835,7 @@ describe("DeploymentAccessService", () => {
       await settle();
       const before = fixture.establish.mock.calls.length;
 
-      service.movedHere(here.id);
+      service.openMoved(here.id);
       await settle();
       expect(fixture.establish).toHaveBeenCalledTimes(before + (choosesOther ? 0 : 1));
       expect(status()).toBe(choosesOther ? "idle" : "connected");
@@ -1523,7 +1523,7 @@ describe("DeploymentAccessService", () => {
     expect(snapshot.personalSetup).toMatchObject({
       canStart: false,
       issue: {
-        detail: "Couldn't confirm this change.",
+        detail: "Couldn't load your computers.",
       },
       state: "repair-required",
     });
@@ -1629,35 +1629,33 @@ describe("DeploymentAccessService", () => {
     }
   });
 
-  it("projects Account directory failures instead of presenting a silent empty list", async () => {
-    const fixture = fakePorts();
-    vi.spyOn(fixture.ports.account, "currentState").mockResolvedValueOnce({
-      account: {
-        available: true,
-        detail: null,
-        identity: {
-          issuer: "https://accounts.opensteer.test",
-          subject: `acct_${crypto.randomUUID()}`,
-        },
-        status: "signed-in",
-      },
-      schemaVersion: 2,
-    });
-    vi.mocked(fixture.ports.directory.syncAccountDeployments).mockRejectedValueOnce(
-      new ClientOperationError("PRIVATE discovery detail", "blocked", {
+  it.each([
+    {
+      error: new ClientOperationError("PRIVATE discovery detail", "blocked", {
         reason: "rejected",
         provenance: "host",
       }),
-    );
+      code: "directory-rejected",
+      retryable: false,
+    },
+    {
+      error: new ClientOperationError("PRIVATE network detail", "transient"),
+      code: "directory-unexpected",
+      retryable: true,
+    },
+  ])("reports $code as a failed account read", async ({ error, code, retryable }) => {
+    const fixture = fakePorts();
+    fixture.currentState.mockResolvedValueOnce(signedInAccount());
+    vi.mocked(fixture.ports.directory.syncAccountDeployments).mockRejectedValueOnce(error);
     const service = new DeploymentAccessService(fixture.ports);
 
     await service.initialize();
     await settle();
 
     expect(service.snapshot().directoryFailure).toEqual({
-      code: "directory-rejected",
-      detail: "Couldn't read your account.",
-      retryable: false,
+      code,
+      detail: "Couldn't load your account.",
+      retryable,
     });
     service.dispose();
   });
@@ -1743,7 +1741,7 @@ describe("DeploymentAccessService", () => {
       account: { available: true, status: "signed-out" },
       deployments: [],
       personalSetup: {
-        issue: { detail: "Couldn't confirm this change." },
+        issue: { detail: "Couldn't load your computers." },
         state: "repair-required",
       },
     });
@@ -1761,7 +1759,7 @@ describe("DeploymentAccessService", () => {
 
     expect(service.snapshot().account).toMatchObject({
       available: true,
-      detail: "Couldn't confirm this change.",
+      detail: "Couldn't load your account sign-in.",
       status: "error",
     });
     expect(service.snapshot().account.available).toBe(true);
@@ -2736,7 +2734,7 @@ describe("DeploymentAccessService", () => {
         },
         {
           label: "Can’t verify",
-          reason: "Something other than Moved server answered at its address.",
+          reason: "Moved server didn’t answer at its address. Something else did.",
           status: "attention",
         },
         {
@@ -3303,17 +3301,19 @@ function listedDestination(
                   Date.parse(row.accountLivenessExpiresAt) <= now)
               ? ("asleep" as const)
               : null,
+        computer: row.name,
         deploymentId: DeploymentIdSchema.parse(row.id),
         kind: "computer" as const,
-        name: row.name,
+        name: "Its first computer",
       })),
     ...unavailable
       .filter(({ deploymentId }) => !rows.some(({ id }) => id === deploymentId))
       .map(({ deploymentId, kind, name }) => ({
         cantOpen: kind === "cloud" ? ("not-responding" as const) : ("asleep" as const),
+        computer: name,
         deploymentId,
         kind: kind ?? ("computer" as const),
-        name,
+        name: "Its first computer",
       })),
   ];
   const reachable = listed.filter(({ cantOpen }) => cantOpen !== "unreachable");
@@ -4037,6 +4037,45 @@ describe("the main computer", () => {
     expect(mac.service.snapshot().mainComputer?.joined).toBe(true);
     expect(seen).not.toContain(false);
     mac.service.dispose();
+  });
+
+  it("opens the window again on the computer Opensteer moved away from", async () => {
+    const elsewhere = deployment({ source: "account" });
+    const here = {
+      ...deployment({ id: elsewhere.id, onThisComputer: true, source: "this-device" }),
+      key: "owner:here",
+    };
+    const other = deployment({ source: "account" });
+    const ready = { ...readyPersonalStatus, deploymentId: here.id };
+    for (const meanwhile of ["nothing", "chose another", "kept apart"] as const) {
+      const mac = mainComputer({
+        deployments: [here, other],
+        personal: ready,
+      });
+      await mac.start();
+      await mac.service.select(here.id);
+      await settle();
+      const status = () =>
+        mac.service.snapshot().deployments.find(({ id }) => id === here.id)?.status;
+      expect(status()).toBe("connected");
+      await mac.service.handoff(here.id, async () => {
+        // Its Host stops, and only then the account lists the place where it runs now.
+        for (const place of [{ ...here, access: null, key: null }, elsewhere]) {
+          mac.fixture.replaceCatalog({
+            deployments: [place, other],
+            selectedDeploymentId: here.id,
+          });
+          mac.fixture.emitPersonal({ ...ready, canStart: true, state: "stopped", step: null });
+          await settle();
+        }
+        expect(status()).toBe("idle");
+        if (meanwhile === "chose another") await mac.service.select(other.id);
+        if (meanwhile !== "kept apart") mac.fixture.emitJoined([here.id]);
+      });
+      await settle();
+      expect(status()).toBe(meanwhile === "nothing" ? "connected" : "idle");
+      mac.service.dispose();
+    }
   });
 
   it("keeps Add away when a newer membership read overtakes the handoff", async () => {

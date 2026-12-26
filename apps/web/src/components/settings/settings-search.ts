@@ -17,7 +17,6 @@ interface SearchTarget {
 interface SearchAvailability {
   readonly quietTasks: boolean;
   readonly manager: boolean;
-  readonly suggestions: boolean;
   readonly privacy: boolean;
   readonly point: boolean;
   readonly export: boolean;
@@ -124,7 +123,6 @@ const destinations: readonly SearchTarget[] = [
     label: "Search suggestions",
     suffix: "#settings-suggestions",
     keywords: "Google",
-    requires: "suggestions",
   },
   {
     section: "general",

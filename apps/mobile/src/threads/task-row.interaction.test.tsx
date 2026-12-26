@@ -669,7 +669,7 @@ it("hears the task after the one marked Done once the Host agrees, whatever its 
   let sent = 0;
   const client = new HttpHostClient({
     baseUrl: "http://scoped-host",
-    capabilities: ["quiet-tasks-v1"],
+    capabilities: [],
     webSocketFactory: host.connect,
     fetch: async (input, init) => {
       if (holding && String(input).includes("/tasks.page")) await listRead.promise;

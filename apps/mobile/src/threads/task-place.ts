@@ -1,11 +1,9 @@
 import type { ActionOutcome } from "@opensteer/client/actions";
 import {
-  sameTaskListSource,
   taskGroupOffer,
   taskList,
   taskStep,
   type TaskList,
-  type HostSnapshot,
   type HostClient,
   type TaskGroupPlacement,
   type TaskPlacement,
@@ -17,14 +15,6 @@ import { AccessibilityInfo, Alert } from "react-native";
 import { actOnce, outcomeLine } from "../ui/client-feedback.js";
 import { arrangeable, arrangeLines } from "./task-arrangement.js";
 import type { TaskMenuItem } from "./task-row.js";
-
-export function sameMobileTaskList(left: HostSnapshot, right: HostSnapshot): boolean {
-  return (
-    left.taskGroupsAvailable === right.taskGroupsAvailable &&
-    left.taskGroupPinsAvailable === right.taskGroupPinsAvailable &&
-    sameTaskListSource(left, right)
-  );
-}
 
 export function taskGroupItem(
   { groupId, threadId }: Pick<TaskRow, "groupId" | "threadId">,
@@ -86,12 +76,16 @@ function step(host: HostClient, threadId: string, direction: -1 | 1): void {
     );
 }
 
-/** A row compares its menu by identity, so keep it while its actions stay the same. */
+/**
+ * What a row's menu can do about its place, once `arranges`: until the groups are read, nothing
+ * says which one a task is in. A row compares its menu by identity, so keep it while its actions
+ * stay the same.
+ */
 export function useTaskPlaceMenus(
   hostClient: HostClient | null,
   arranges: boolean,
   onArrange: (() => void) | null,
-  onMove: ((threadId: string) => void) | null,
+  onMove: (threadId: string) => void,
   list?: TaskList | null,
 ): (row: TaskRow) => readonly TaskMenuItem[] | undefined {
   // Compute the same boundaries as Arrange Tasks once per list, not per row.
@@ -117,7 +111,7 @@ export function useTaskPlaceMenus(
     (row: TaskRow) => {
       const { hostClient, onArrange, onMove, arranges, menus } = held;
       // A chat stands above the tasks, so it has no place among them to change.
-      if (hostClient === null || row.done || row.chat || (!arranges && !onMove)) return undefined;
+      if (hostClient === null || !arranges || row.done || row.chat) return undefined;
       const position = positions.get(row.threadId);
       const up = position && position.index > 0;
       const down = position && position.index + 1 < position.size;
@@ -125,14 +119,13 @@ export function useTaskPlaceMenus(
       const kept = menus.get(key);
       if (kept !== undefined) return kept;
       const menu: TaskMenuItem[] = [];
-      if (arranges)
-        menu.push({
-          title: row.pinned ? "Unpin" : "Pin",
-          icon: row.pinned ? "pin.slash" : "pin",
-          onPress: () => pin(hostClient, row),
-        });
-      if (onMove) menu.push(taskGroupItem(row, onMove));
-      if (arranges && onArrange)
+      menu.push({
+        title: row.pinned ? "Unpin" : "Pin",
+        icon: row.pinned ? "pin.slash" : "pin",
+        onPress: () => pin(hostClient, row),
+      });
+      menu.push(taskGroupItem(row, onMove));
+      if (onArrange)
         menu.push({ title: "Arrange Tasks…", icon: "arrow.up.arrow.down", onPress: onArrange });
       if (up)
         menu.push({

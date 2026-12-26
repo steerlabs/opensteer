@@ -29,7 +29,7 @@ afterEach(() => {
 
 /** Fills and submits the real "Add a Home by address" form; answers what it sends. */
 async function submitAddress(origin: string): Promise<DesktopConnectPrivateDeploymentInput> {
-  const onConnect = vi.fn<(input: DesktopConnectPrivateDeploymentInput) => void>();
+  const onConnect = vi.fn(async (_input: DesktopConnectPrivateDeploymentInput) => undefined);
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);

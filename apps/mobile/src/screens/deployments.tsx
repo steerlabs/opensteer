@@ -787,7 +787,7 @@ export function DeploymentsScreen(): ReactNode {
           ? "stopped"
           : null;
     // The computer the agents run on, as the Account names it.
-    const computer = cantOpen?.name ?? directory.unavailable[0]?.name ?? null;
+    const computer = cantOpen?.computer ?? directory.unavailable[0]?.computer ?? null;
     return (
       <SignedInWaiting onRefresh={refresh}>
         <Welcome

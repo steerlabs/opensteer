@@ -235,7 +235,7 @@ export function welcomePresentation(props: WelcomeProps): WelcomePresentation {
     const why =
       (props.cloudComputer === "stopped"
         ? {
-            name: null,
+            computer: null,
             kind: "cloud" as const,
             cantOpen: "cloud-stopped" as const,
             cloudReason: props.cloudReason ?? null,
@@ -243,10 +243,10 @@ export function welcomePresentation(props: WelcomeProps): WelcomePresentation {
         : null) ??
       props.cantOpen ??
       (first?.reason === "host-unavailable"
-        ? { name: first.name, kind: first.kind, signedOut: first.signedOut }
+        ? { computer: first.computer, kind: first.kind, signedOut: first.signedOut }
         : null);
     if (why) {
-      const away = cantOpenWords(why.name, why);
+      const away = cantOpenWords(why.computer, why);
       return {
         ...quiet,
         asleep: away.case === "asleep",

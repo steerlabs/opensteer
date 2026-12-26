@@ -8,7 +8,7 @@ import type { ReplContent } from "../computer-use/computer-repl/messages.js";
 
 const iphoneStatusMessages = {
   locked:
-    "The iPhone is locked. If this phone advertises unlock and the person supplied its passcode, call unlock(passcode); otherwise ask the person to unlock it physically.",
+    "The iPhone is locked. If it offers unlock, call unlock(); otherwise ask the person to unlock it.",
   "lock-state-unknown": "The iPhone's lock state could not be confirmed.",
   "screen-off": "The iPhone display is off.",
   "screen-state-unknown": "The iPhone display state could not be confirmed.",
@@ -82,7 +82,7 @@ export function computerObservationContent(
             : "screenshotUnavailable" in observation &&
                 observation.screenshotUnavailable === "locked"
               ? [
-                  'The phone is locked. If this phone advertises unlock and the person supplied its passcode, act with {"type":"unlock","passcode":"..."} (or unlock(passcode)); otherwise ask the person to unlock it physically.',
+                  "The phone is locked. If it offers unlock, call unlock(); otherwise ask the person to unlock it.",
                 ]
               : "screenshotUnavailable" in observation &&
                   observation.screenshotUnavailable === "protected"

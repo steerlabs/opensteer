@@ -695,7 +695,7 @@ describe("computer REPL worker boundary", () => {
     expect(output(result)).toBe('"on"');
     expect(calls).toEqual([{ operation: "act", observationId: null, actions: [{ type: "wake" }] }]);
   });
-  it("runs iPhone unlock(passcode) without a prior observation", async () => {
+  it("runs iPhone unlock() without a prior observation, and sends nothing when given a passcode", async () => {
     const calls: unknown[] = [];
     const { run } = setup(async (request) => {
       if (request.operation === "phones")
@@ -729,12 +729,19 @@ describe("computer REPL worker boundary", () => {
       return { value: null };
     });
     const result = await run(
-      'const p = await phone("Work iPhone"); const res = await p.unlock("123456"); return res.locked',
+      'const p = await phone("Work iPhone"); const res = await p.unlock(); return res.locked',
     );
     expect(output(result)).toBe("false");
     expect(calls).toEqual([
-      { operation: "act", observationId: null, actions: [{ type: "unlock", passcode: "123456" }] },
+      { operation: "act", observationId: null, actions: [{ type: "unlock" }] },
     ]);
+    const given = await run(
+      'const p = await phone("Work iPhone"); return p.unlock("123456").catch((error) => error.message)',
+    );
+    expect(output(given)).toBe(
+      '"unlock() takes no passcode, and nothing was sent to Work iPhone. Call it without one."',
+    );
+    expect(calls).toHaveLength(1);
   });
   it("requires a new observation after explicitly reacquiring a native target", async () => {
     const snapshots: unknown[] = [];

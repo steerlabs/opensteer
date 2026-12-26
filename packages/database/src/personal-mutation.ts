@@ -233,6 +233,8 @@ interface PersonalMutationHooks {
 const writesAtTheRow = 2;
 interface WriteLine {
   atTheRow: number;
+  /** Writes a person waits for, in the line or at the row. */
+  peopleWaiting: number;
   reportsTurn: boolean;
   readonly persons: PromiseWithResolvers<void>[];
   readonly reports: PromiseWithResolvers<void>[];
@@ -240,18 +242,42 @@ interface WriteLine {
 }
 const lines = new WeakMap<TargetDb, WriteLine>();
 
+function lineOf(database: TargetDb): WriteLine {
+  let line = lines.get(database);
+  if (!line) {
+    line = {
+      atTheRow: 0,
+      peopleWaiting: 0,
+      reportsTurn: false,
+      persons: [],
+      reports: [],
+      others: [],
+    };
+    lines.set(database, line);
+  }
+  return line;
+}
+
 async function inLine<Result>(
   database: TargetDb,
   report: boolean,
   write: () => Promise<Result>,
 ): Promise<Result> {
-  let line = lines.get(database);
-  if (!line)
-    lines.set(
-      database,
-      (line = { atTheRow: 0, reportsTurn: false, persons: [], reports: [], others: [] }),
-    );
-  const waiting = report ? line.reports : aPersonWaits() ? line.persons : line.others;
+  const line = lineOf(database);
+  if (report || !aPersonWaits()) return inTurn(line, report ? line.reports : line.others, write);
+  line.peopleWaiting += 1;
+  try {
+    return await inTurn(line, line.persons, write);
+  } finally {
+    line.peopleWaiting -= 1;
+  }
+}
+
+async function inTurn<Result>(
+  line: WriteLine,
+  waiting: PromiseWithResolvers<void>[],
+  write: () => Promise<Result>,
+): Promise<Result> {
   if (line.atTheRow < writesAtTheRow) line.atTheRow += 1;
   else {
     const turn = Promise.withResolvers<void>();
@@ -678,6 +704,51 @@ class Mutation {
     this.touchedThreads.add(threadId);
   }
 
+  #positions: Map<ThreadId, { first: string; last: string }> | undefined;
+
+  /** The reports already hold these task rows in ID order. Take places only when an item needs one. */
+  holdTranscriptPosition(threadId: ThreadId, position: string) {
+    (this.#positions ??= new Map()).set(threadId, { first: position, last: position });
+  }
+
+  async allocateTranscriptPosition(tx: PersonalMutationTransaction, threadId: ThreadId) {
+    const held = this.#positions?.get(threadId);
+    if (held) {
+      held.last = (BigInt(held.last) + 1n).toString();
+      return held.last;
+    }
+    const thread = await tx
+      .updateTable("threads")
+      .set({
+        nextTranscriptPosition: sql<string>`next_transcript_position + 1`,
+        revision: this.sequence,
+      })
+      .where("id", "=", threadId)
+      .returning("nextTranscriptPosition")
+      .executeTakeFirstOrThrow();
+    return thread.nextTranscriptPosition;
+  }
+
+  async writeTranscriptPositions(tx: PersonalMutationTransaction) {
+    if (!this.#positions) return;
+    const changed = [...this.#positions].filter(([, position]) => position.first !== position.last);
+    this.#positions = undefined;
+    if (!changed.length) return;
+    // If another kind of write took a place too, roll back and record these Runs separately.
+    const { rows } = await sql`
+      update threads set next_transcript_position = places.last, revision = ${this.sequence}
+      from unnest(
+        ${changed.map(([id]) => id)}::text[],
+        ${changed.map(([, p]) => p.first)}::bigint[],
+        ${changed.map(([, p]) => p.last)}::bigint[]
+      ) as places(id, first, last)
+      where threads.id = places.id and threads.next_transcript_position = places.first
+      returning threads.id
+    `.execute(tx);
+    if (rows.length !== changed.length)
+      throw new Error("Transcript position changed during reports");
+  }
+
   transcriptPlacement(id: string) {
     return this.#transcript.get(id)?.placement;
   }
@@ -879,6 +950,9 @@ export type PersonalMutation = Pick<
   | "summaryWritten"
   | "reaction"
   | "react"
+  | "holdTranscriptPosition"
+  | "allocateTranscriptPosition"
+  | "writeTranscriptPositions"
   | "transcriptPlacement"
   | "stageTranscript"
   | "attentionKind"
@@ -988,6 +1062,44 @@ export async function commitPersonalMutation<Result>(
     if (!mutation) throw new Error("Personal mutation was called outside its deployment fence");
     return action(tx, mutation);
   }
+  return publishCommitted(
+    database,
+    await inLine(database, mode === "run-report", () =>
+      commitAtTheRow(database, action, retryDiscovery, mode),
+    ),
+  );
+}
+
+/**
+ * A turn at the row for reports. Whoever has one writes what waits beside it as well, so a turn can
+ * come when nothing is left to write: `written` says so, and then no transaction opens. With the
+ * row taken `action` learns whether a person waits behind it.
+ */
+export async function commitReportsInTurn<Result>(
+  database: TargetDb,
+  written: () => boolean,
+  action: (
+    tx: PersonalMutationTransaction,
+    mutation: PersonalMutation,
+    aPersonIsWaiting: boolean,
+  ) => Promise<Result>,
+): Promise<Result | undefined> {
+  const committed = await inLine(database, true, async () =>
+    written()
+      ? undefined
+      : commitAtTheRow(database, (tx, mutation) =>
+          action(tx, mutation, lineOf(database).peopleWaiting > 0),
+        ),
+  );
+  return committed && publishCommitted(database, committed);
+}
+
+function commitAtTheRow<Result>(
+  database: TargetDb,
+  action: (tx: PersonalMutationTransaction, mutation: PersonalMutation) => Promise<Result>,
+  retryDiscovery?: (error: unknown) => boolean,
+  mode?: "non-retrying" | "run-report",
+) {
   const actionUnderFence = async (tx: PersonalMutationTransaction) => {
     inheritExecutionClock(database, tx);
     const state = await lockMutationState(tx);
@@ -996,11 +1108,15 @@ export async function commitPersonalMutation<Result>(
     // A kept plan can turn out outdated, which only running the write again cures.
     return mode === "non-retrying" ? write() : namingFrequentStatements(write);
   };
-  const committed = await inLine(database, mode === "run-report", () =>
-    mode === "non-retrying"
-      ? database.transaction().execute(actionUnderFence)
-      : withDatabaseTransaction(database, actionUnderFence, undefined, retryDiscovery),
-  );
+  return mode === "non-retrying"
+    ? database.transaction().execute(actionUnderFence)
+    : withDatabaseTransaction(database, actionUnderFence, undefined, retryDiscovery);
+}
+
+function publishCommitted<Result>(
+  database: TargetDb,
+  committed: { result: Result; notice: CommitNotice; mutation: Mutation },
+): Result {
   // What a commit sets off is no longer what the person waits for.
   personFirst(false, () => committed.mutation.publish(hooks.get(database), committed.notice));
   return committed.result;

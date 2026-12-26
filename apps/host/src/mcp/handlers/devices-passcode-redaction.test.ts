@@ -36,8 +36,16 @@ describe("redactPhonePasscodes", () => {
     );
   });
 
-  it("leaves unrelated scripts intact", () => {
-    const script = 'const p = await target; await p.tap(3); await p.type("hello");';
-    expect(redactPhonePasscodes(script)).toBe(script);
+  it("leaves unrelated scripts and unlocks without a passcode intact", () => {
+    for (const script of [
+      'const p = await target; await p.tap(3); await p.type("hello");',
+      "const p = await target; await p.unlock(); await p.tap(3);",
+      'await p.act([{ type: "unlock" }]);',
+    ])
+      expect(redactPhonePasscodes(script)).toBe(script);
+    // One of each: the rest of the script still counts.
+    expect(redactPhonePasscodes("await p.unlock(); await p.unlock(pin);")).toBe(
+      "[redacted phone unlock script]",
+    );
   });
 });

@@ -292,14 +292,13 @@ export function engineGroups(
 
 /**
  * Whether this person can change an engine's installation on this work
- * location: the Host takes updates, the computer is online, and the person
- * manages its engines. Anything less shows the state with no control.
+ * location: the computer is online, and the person manages its engines. Anything less shows the
+ * state with no control.
  */
 export function engineUpdatesAllowed(
   environment: Pick<EnvironmentSummary, "connected" | "harnessAuthenticationAllowed">,
-  hostTakesUpdates: boolean,
 ): boolean {
-  return hostTakesUpdates && environment.connected && environment.harnessAuthenticationAllowed;
+  return environment.connected && environment.harnessAuthenticationAllowed;
 }
 
 /**
@@ -388,12 +387,10 @@ const runInTerminal = "Run this in Terminal";
 export function engineStatus({
   engine,
   environment,
-  hostTakesUpdates,
   pending = null,
 }: {
   readonly engine: EngineGroup;
   readonly environment: Pick<EnvironmentSummary, "connected" | "harnessAuthenticationAllowed">;
-  readonly hostTakesUpdates: boolean;
   readonly pending?: "install" | "update" | null;
 }): EngineStatus {
   const name = engine.engineName;
@@ -401,7 +398,7 @@ export function engineStatus({
   const managed = engine.managedRuntime;
   if (installation) {
     const { latestVersion, update, version } = installation;
-    const allowed = engineUpdatesAllowed(environment, hostTakesUpdates);
+    const allowed = engineUpdatesAllowed(environment);
     const current = shortEngineVersion(version);
     const newer =
       latestVersion !== null && compareEngineRevisions(latestVersion, version) > 0

@@ -928,14 +928,16 @@ async function runTurn(prompt) {
     });
   }
 
-  if (scenario === "long-tool") {
+  // `long-tool` runs until Pi is aborted; `steered-tool` ends once a steer is queued.
+  if (scenario === "long-tool" || scenario === "steered-tool") {
     send({
       args: { command: "sleep 60" },
       toolCallId: "call_3",
       toolName: "bash",
       type: "tool_execution_start",
     });
-    for (let tick = 0; tick < 200 && !aborted; tick += 1) await delay(20);
+    const steered = () => scenario === "steered-tool" && queue.length > 0;
+    for (let tick = 0; tick < 200 && !aborted && !steered(); tick += 1) await delay(20);
     send({
       isError: true,
       result: { content: [{ text: "Command aborted", type: "text" }] },

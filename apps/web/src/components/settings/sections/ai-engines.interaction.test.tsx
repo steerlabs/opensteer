@@ -580,7 +580,6 @@ describe("an account's own settings", () => {
               onError={onError}
               placements={threadPlacementOptions(environments, harnesses)}
               preferences={{ ...snapshot.executionPreferences, ...preferences }}
-              updatesAvailable
             />
           </MemoryRouter>,
         ),
@@ -1094,7 +1093,6 @@ describe("an account's own settings", () => {
             onError={vi.fn()}
             placements={threadPlacementOptions(environments, snapshot.harnesses)}
             preferences={snapshot.executionPreferences}
-            updatesAvailable
           />
         </MemoryRouter>,
       ),
@@ -1104,16 +1102,6 @@ describe("an account's own settings", () => {
     expect(connected?.querySelector(`[id="ai-row-${codex.id}"]`)).toBeNull();
     expect(needsSignIn.querySelector(`[id="ai-row-${codex.id}"]`)).not.toBeNull();
   });
-});
-
-it("hides model restrictions when the connected Home cannot apply them", async () => {
-  const client = new MockHostClient({ modelAccessAvailable: false });
-  clients.push(client);
-  const node = document.createElement("div");
-  const root = createRoot(node);
-  roots.push(root);
-  await act(async () => root.render(<ModelAccessSettings client={client} />));
-  expect(node.childElementCount).toBe(0);
 });
 
 it("saves one provider or one model, and can restore unrestricted selection", async () => {

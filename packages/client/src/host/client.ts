@@ -259,16 +259,13 @@ export interface ThreadSummary {
   latestDirectMessageAt?: string | null | undefined;
   /** When a person last asked for work. */
   askedAt: string;
-  /** In the person's Pinned list. Absent from a Home without `task-arrangement-v1`. */
+  /** In the person's Pinned list. */
   pinned?: boolean | undefined;
-  /**
-   * Where it stands in its list (`taskPlaceOf`). Absent from a Home without
-   * `task-arrangement-v1`, whose lists stand newest asked first.
-   */
+  /** Where it stands in its list (`taskPlaceOf`). */
   orderKey?: string | undefined;
   /**
    * The person's group it is in, or null for none. Read it against `HostSnapshot.taskGroups`: one
-   * that no longer lists it was deleted. Absent from a Home without `task-groups-v1`.
+   * that no longer lists it was deleted.
    */
   groupId?: string | null | undefined;
   /**
@@ -1120,40 +1117,10 @@ export interface HostSnapshot {
   triggerRevision: number;
   /** Resolution state for Threads referenced (e.g. by URL) but not yet loaded. */
   threadLookups: Record<string, ThreadLookupState>;
-  /**
-   * The Host serves `thread-titles-v1`: a person can rename a Thread, and a new
-   * Thread started from a message is named by background work.
-   */
-  threadRenameAvailable: boolean;
-  /**
-   * The Host serves `work-follows-main-computer-v1`: it counts what moves along with the main
-   * computer, and a task that stayed can go on there.
-   */
-  workFollowsMainComputerAvailable?: boolean;
-  /** The Host serves `task-marks-v1`: task icons and colours can be chosen. */
-  taskMarksAvailable: boolean;
   /** The Home serves `chat-tasks-v1`: a task can be a chat, a personal manager for one. */
   chatTasksAvailable?: boolean;
-  /**
-   * The Home serves `message-execution-v1`: a message carries the AI picked for it, and a task can
-   * be forked, edited from an earlier message, marked unread, put off and searched.
-   */
-  messageExecutionAvailable: boolean;
   /** The Home serves `task-id-v1`: this app names the task it starts, and opens it at once. */
   taskIdAvailable?: boolean;
-  integrationAppFinishAvailable?: boolean;
-  /** The Host accepts a desktop app's return port on integration sign-in. */
-  integrationAppReturnPortAvailable?: boolean;
-  /**
-   * The Host serves `quiet-tasks-v1`: it moves quiet tasks to Done, lists Done
-   * newest Done first, and reopens a Done task when its writer may reopen it.
-   */
-  quietTasksAvailable?: boolean;
-  /**
-   * The Home serves `task-arrangement-v1`: a person pins tasks and puts them where they like in
-   * their list (`placeTask`), and nothing else moves them.
-   */
-  taskArrangementAvailable?: boolean;
   /**
    * Where the person has just put tasks and groups, by ID and in the order they did, until the
    * Home answers each (`placeTask`, `moveTaskGroup`): the task list shows each directly below its
@@ -1161,32 +1128,12 @@ export interface HostSnapshot {
    * placement leaves, and what it moved goes back.
    */
   taskPlacements?: ReadonlyMap<string, TaskPlacement> | undefined;
-  /**
-   * The Home serves `task-group-order-v1`: a person sorts their open tasks into named groups,
-   * which stand in their list among the tasks. A Home that kept groups last (`task-groups-v1`
-   * alone) reads as one without them until it updates, its tasks in one list.
-   */
-  taskGroupsAvailable?: boolean;
-  /** The Home serves `task-group-pins-v1`: a group can stand in Pinned, as a task can. */
-  taskGroupPinsAvailable?: boolean;
-  /** The Host accepts installed-engine update commands. */
-  harnessUpdateAvailable?: boolean;
   /** The Host serves `agent-images-v1`: transcript images load from the hosting computer. */
   /** Undefined until the Host has said what it can do. */
   agentImagesAvailable?: boolean | undefined;
   transcriptMediaAvailable?: boolean;
-  tabReopenAvailable?: boolean;
-  /** This Host keeps pinned tabs. An older one lists tabs without pins, so apps offer none. */
-  tabPinsAvailable?: boolean;
-  tabCloseGenerationAvailable?: boolean;
-  /** The Host serves `browser-profile-manage-v1`: a person can rename and delete profiles. */
-  browserProfileManageAvailable?: boolean;
   /** The Host serves `browser-sign-in-copy-v1`: a person can copy sign-ins between browsers. */
   browserSignInCopyAvailable?: boolean;
-  searchSuggestionsAvailable?: boolean;
-  ownerViewWindowsAvailable?: boolean;
-  /** The Host advertises voice-run-v1: a call's agent runs as a Run with Opensteer's tools. */
-  voiceAvailable?: boolean;
   threads: ThreadSummary[];
   user: AuthenticatedUser | null;
   /** The signed-in person's relation to this Home, as the Home says it. Absent from older Homes. */
@@ -1450,10 +1397,7 @@ export interface HostClient extends TabsClient {
   /** Starts a local checkpoint read for a likely navigation without observing the Thread. */
   warmThreadCheckpoint?(threadId: string): void;
   watchNode(threadId: string, nodeId: string): import("./node-detail.js").NodeDetailSubscription;
-  /**
-   * Names a Thread for good; its engine never renames it afterwards. Only
-   * while `threadRenameAvailable`.
-   */
+  /** Names a Thread for good; its engine never renames it afterwards. */
   renameThread(threadId: string, title: string): Promise<ThreadSummary>;
   /** Has a task that waits for another computer go on at the main one. */
   continueOnMainComputer(threadId: string): Promise<void>;
@@ -1481,7 +1425,6 @@ export interface HostClient extends TabsClient {
   /** Told when this person approves or revokes a connected agent on any device. */
   subscribeConnectionsChanged(listener: () => void): () => void;
   /** The Home reads this app's window live, so a call's agent can see and change what is on it. */
-  readonly workspaceAvailable?: boolean;
   /** Answers agents for what is on this window until released (`AppScreen`). One at a time. */
   bindScreen?(
     answer: (
@@ -1508,7 +1451,7 @@ export interface HostClient extends TabsClient {
   renameTaskGroup(groupId: string, name: string): Promise<void>;
   /**
    * Puts a group and its tasks into Pinned or out of it, directly below `after` in that section, or
-   * at its top when `after` is null. Into Pinned only while `taskGroupPinsAvailable`.
+   * at its top when `after` is null.
    */
   moveTaskGroup(groupId: string, place: TaskGroupPlacement): Promise<void>;
   /**
@@ -1637,15 +1580,11 @@ export interface HostClient extends TabsClient {
       readonly connect?: boolean;
     },
   ) => () => void;
-  readonly automaticModelsAvailable?: () => boolean;
   getAccess(signal?: AbortSignal): Promise<import("@opensteer/protocol").AccessView>;
   setAccess(
     change: import("@opensteer/protocol").AccessChange,
     expectedRevision?: string,
   ): Promise<import("../access/client.js").AccessSaveResult>;
-  readonly modelAccessAvailable?: () => boolean;
-  /** Reads the verified Host descriptor's optional target-control capability. */
-  readonly browserTargetControlAvailable?: () => Promise<boolean | null>;
   readonly retainBrowserWatch: (sessionId: string, surfaceId: string) => () => void;
   /** Authenticated WebSocket URL for the dedicated binary `/v1/media` plane. */
   readonly mediaWebSocketUrl?: () => string;

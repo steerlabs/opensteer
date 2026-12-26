@@ -1562,10 +1562,9 @@ const ThreadView = memo(function ThreadView({
   const historyActions = useTaskHistory(
     hostClient,
     thread.id,
-    !thread.originConnectionId,
+    thread,
     (id) => nav.openConversation(nav.threadPath(id)),
     popUps.failed,
-    thread.revision,
     (accept) => {
       if (window.confirm(`${rewindQuestion}\n\n${rewindDescription}`)) accept();
     },

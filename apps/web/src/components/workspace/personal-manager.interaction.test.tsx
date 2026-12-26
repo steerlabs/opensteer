@@ -581,7 +581,6 @@ async function openChat(
         if (!cache.has(next))
           cache.set(next, {
             ...next,
-            messageExecutionAvailable: true,
             requests: { ...next.requests, [threadId]: [] },
             runQueue: next.runQueue.filter((item) => item.threadId !== threadId),
             threads: next.threads.map(chat),

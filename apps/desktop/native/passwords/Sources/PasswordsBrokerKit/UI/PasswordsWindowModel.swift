@@ -26,6 +26,7 @@ public final class PasswordsWindowModel: ObservableObject {
   public enum Sheet: Identifiable, Equatable {
     case addCard
     case editCard(Wire.CardChoice)
+    case passcode(PhoneRow)
     case add
     case edit(LoginSummary)
     case importing
@@ -34,6 +35,7 @@ public final class PasswordsWindowModel: ObservableObject {
       switch self {
       case .addCard: return "add-card"
       case .editCard(let card): return "card-\(card.id)"
+      case .passcode(let phone): return "passcode-\(phone.id)"
       case .add: return "add"
       case .edit(let login): return "edit-\(login.id)"
       case .importing: return "import"
@@ -49,6 +51,8 @@ public final class PasswordsWindowModel: ObservableObject {
   @Published public private(set) var activity: [RecentSignIn] = []
   @Published public private(set) var logins: Logins = .loading
   @Published public private(set) var cards: [Wire.CardChoice] = []
+  /// The iPhones this Mac drives, and any other with a saved passcode.
+  @Published public private(set) var phones: [PhoneRow] = []
   @Published public var search = ""
   @Published public var sheet: Sheet?
   @Published public private(set) var importFlow: ImportFlow?
@@ -138,6 +142,7 @@ public final class PasswordsWindowModel: ObservableObject {
     passwordRead = nil
     logins = .loading
     cards = []
+    phones = []
     search = ""
     sheet = nil
     importFlow = nil
@@ -233,9 +238,11 @@ public final class PasswordsWindowModel: ObservableObject {
         let revision = passwordRevision
         let list = try await broker.listLogins()
         let choices = try await broker.listCards()
+        let rows = try await broker.listPhones()
         guard generation == self.generation else { return }
         guard revision == passwordRevision else { continue }
         cards = choices
+        phones = rows
         logins = .shown(list)
         return
       }
@@ -388,6 +395,38 @@ public final class PasswordsWindowModel: ObservableObject {
       }
     } catch {
       if generation == self.generation { message = Self.sentence(for: error) }
+    }
+  }
+
+  public func savePasscode(_ passcode: String, for phone: PhoneRow) async -> FormOutcome {
+    let outcome = await changePhones { try await self.broker.savePasscode(passcode, for: phone) }
+    if outcome == .saved { sheet = nil }
+    return outcome
+  }
+
+  public func deletePasscode(of phone: PhoneRow) async {
+    if case .stays(let problem) = await changePhones({ try await self.broker.deletePasscode(of: phone) }) {
+      message = problem
+    }
+  }
+
+  private func changePhones(_ change: () async throws -> Void) async -> FormOutcome {
+    let generation = self.generation
+    working = true
+    defer { if generation == self.generation { working = false } }
+    do {
+      try await change()
+      let rows = try await broker.listPhones()
+      guard generation == self.generation, case .shown = logins else { return .stays(nil) }
+      passwordRevision += 1
+      phones = rows
+      return .saved
+    } catch VaultServiceError.windowClosed {
+      return .stays(nil)
+    } catch VaultError.invalidItem {
+      return .stays(Copy.badPasscode)
+    } catch {
+      return .stays(Self.sentence(for: error))
     }
   }
 
