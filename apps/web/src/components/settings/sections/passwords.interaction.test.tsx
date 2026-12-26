@@ -287,9 +287,7 @@ async function mount(input: {
   const render = () => root.render(page(hostClient, input));
   hostClient.subscribe(render);
   await act(async () => render());
-  await act(async () => {
-    await import("../settings-sections.js");
-  });
+  await act(async () => undefined);
   // Settings is a dialog, drawn after the app at the end of the document: the page is the body.
   return document.body;
 }
