@@ -129,7 +129,7 @@ describe("a Thread's activity on the web", () => {
       const stopRun = vi.spyOn(client!, "stopRun");
       const row = node.querySelector(`li[data-thread-id="${thread.id}"]`);
       expect(row?.querySelector(".side-task__work")?.textContent).toBe("Waiting on 2 tasks");
-      expect(row?.querySelector(".side-task__work-count")?.textContent).toBe("2");
+      expect(row?.textContent?.match(/2/gu)).toHaveLength(1);
 
       const composer = node.querySelector<HTMLButtonElement>(".composer__stop")!;
       expect(composer.getAttribute("aria-label")).toBe("Stop the task");

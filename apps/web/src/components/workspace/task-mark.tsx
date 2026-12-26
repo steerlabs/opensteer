@@ -80,17 +80,28 @@ function sameTaskMarkProps(
 /** A stable trailing slot; unread does not change a task's lifecycle. */
 export function TaskState({
   state,
+  sidebar = false,
   unread = false,
 }: {
   readonly state: TaskTone;
+  readonly sidebar?: boolean;
   readonly unread?: boolean;
 }) {
+  // The list stays still while the ring in the open conversation turns.
   return (
     <span aria-hidden="true" className={`task-state task-state--${state}`} data-state={state}>
       {state === "working" ? (
-        <WorkingRing />
+        sidebar ? (
+          <span className="task-state__arc" />
+        ) : (
+          <WorkingRing />
+        )
       ) : state === "asking" ? (
-        <span className="task-state__dot" />
+        sidebar ? (
+          "Your turn"
+        ) : (
+          <span className="task-state__dot" />
+        )
       ) : state === "failed" ? (
         <span className="task-state__disc">
           <svg viewBox="0 0 12 12">

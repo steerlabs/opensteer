@@ -1836,15 +1836,9 @@ const TaskRowItem = memo(function TaskRowItem({
             {work ? <span className="side-task__work">{work}</span> : null}
           </span>
           {unsent ? <UnsentMark /> : null}
-          {row.badge ? (
-            <span aria-hidden="true" className="side-task__work-count">
-              <Icon name="users" />
-              {row.badge}
-            </span>
-          ) : null}
           {settled && !row.unread && !row.done ? <ChatSign chat={chat} /> : null}
           {/* A limit passes by itself: the work waits, it did not break. */}
-          <TaskState state={limit ? "waiting" : tone} unread={row.unread} />
+          <TaskState sidebar state={limit ? "waiting" : tone} unread={row.unread} />
         </Link>
       )}
       {changingIcon && mainRef.current && canChangeIcon ? (
