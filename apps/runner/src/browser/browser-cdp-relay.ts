@@ -517,6 +517,8 @@ export class BrowserCdpRelay {
   }
 
   #attach(downstream: WebSocket, path: string): void {
+    // Nobody reads it until the token is here, and what nobody reads is lost.
+    downstream.pause();
     const generation = this.#generation;
     void Promise.resolve()
       .then(this.#upstreamToken)
@@ -570,6 +572,7 @@ class RelayedConnection {
     downstream.on("message", (raw, isBinary) => this.#receiveDownstream(raw, isBinary));
     downstream.once("close", () => this.close(1000, "CDP client disconnected"));
     downstream.once("error", () => this.close(1011, "CDP client failed"));
+    downstream.resume();
     upstream.once("open", () => {
       for (const frame of this.#pending.splice(0)) {
         sendBounded(this.#upstream, frame.data, frame.isBinary, (code, reason) =>

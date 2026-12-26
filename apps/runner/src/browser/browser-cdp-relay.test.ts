@@ -1512,6 +1512,40 @@ it("awaits async upstream token providers for browser-only renewals (Z6 / Findin
   }
 });
 
+it("keeps what a client sends while its token is still being renewed", async () => {
+  const upstream = await fakeCdpServer(() => ({}));
+  const asked = Promise.withResolvers<void>();
+  const renewed = Promise.withResolvers<string>();
+  const relay = new BrowserCdpRelay({
+    mode: "watch",
+    token: () => {
+      asked.resolve();
+      return renewed.promise;
+    },
+    hostTransport: createHostTransport({
+      ...developmentTransport,
+      hostOrigin: new URL(new URL(upstream.url).origin),
+    }),
+  });
+  try {
+    const url = await relay.start();
+    const client = new WebSocket(url);
+    await once(client, "open");
+    await asked.promise;
+    await new Promise<void>((resolve) =>
+      client.send(JSON.stringify({ id: 1, method: "Runtime.enable" }), () => resolve()),
+    );
+    // Answered after the relay had its chance to read that command.
+    await fetch(url.replace(/^ws/u, "http"));
+    renewed.resolve("renewed-browser-token");
+    const [reply] = (await once(client, "message")) as [Buffer];
+    expect(JSON.parse(reply.toString())).toEqual({ id: 1, result: {} });
+    client.close();
+  } finally {
+    await relay.close();
+  }
+});
+
 it("answers every one of many tool calls a script starts at once, and frees those still waiting on Stop", async () => {
   let open = 0;
   let most = 0;
