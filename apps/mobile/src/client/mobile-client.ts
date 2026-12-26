@@ -2651,10 +2651,13 @@ export class MobileClient {
     await this.#replaceCredentialAttachment(id);
   }
 
-  async #replaceCredentialAttachment(id: DeploymentId): Promise<void> {
+  async #replaceCredentialAttachment(
+    id: DeploymentId,
+    previous = this.#attachmentAttempt,
+  ): Promise<void> {
     try {
       const attempt = await this.#operations.run(async () => {
-        if (this.#disposed || id !== this.#attachedDeploymentId) return null;
+        if (!this.#isCurrentSelection(id, previous)) return null;
         return this.#selectLocallyNow(id, true);
       });
       if (attempt !== null) await this.#attachSelection(id, attempt);
@@ -2811,6 +2814,7 @@ export class MobileClient {
    */
   async #refusedThroughAccount(id: DeploymentId, refused: SelectedAttachment): Promise<void> {
     if (this.#signedOut.has(id)) return;
+    const attempt = this.#attachmentAttempt;
     this.#refused.add(id);
     await this.directoryRefresh.refreshNow("host-moved").catch(noop);
     const known = this.#state.catalog.deployments.find(
@@ -2818,7 +2822,7 @@ export class MobileClient {
     );
     // Another one's address attaches by itself.
     if (known && isSameHost(refused.connection.authority, known.authority))
-      await this.#replaceCredentialAttachment(id);
+      await this.#replaceCredentialAttachment(id, attempt);
   }
 
   #markSignedOut(id: DeploymentId): void {

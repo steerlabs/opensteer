@@ -4651,6 +4651,21 @@ describe("MobileClient and this iPhone's apps", () => {
       }
     });
 
+    it("keeps the new sign-in when the old refusal's directory refresh finishes", async () => {
+      const { client, refuse, establish, status } = await signedIn(true);
+      const refresh = deferred<void>();
+      vi.spyOn(client.directoryRefresh, "refreshNow").mockReturnValueOnce(refresh.promise);
+      refuse();
+      await client.signIn(serverId);
+      await vi.waitFor(() => expect(status()).toBe("connected"));
+      const signedInClient = client.getSnapshot().selection.hostClient;
+      refresh.resolve();
+      await settle();
+      expect(establish).toHaveBeenCalledOnce();
+      expect(client.getSnapshot().selection.hostClient).toBe(signedInClient);
+      client.dispose();
+    });
+
     it("stays signed out when the person signs out before the new session is there", async () => {
       const { client, establish, status } = await signedIn(true);
       establish.mockRejectedValue(new HostSessionExchangeError("unavailable", "Not yet"));
