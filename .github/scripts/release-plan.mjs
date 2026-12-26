@@ -127,6 +127,7 @@ export function preflight(
     sourceSha = "",
     mainSha = "",
     publish = false,
+    home = false,
   },
   run = execute,
 ) {
@@ -150,11 +151,17 @@ export function preflight(
   // stays a Mac-only Stable.
   let windows = true;
   let preview = false;
+  if (home && event !== "workflow_run") throw Error("A cloud Home requires a main CI completion");
   if (event === "workflow_run") {
     channel = "beta";
     if (!exactSha.test(sourceSha))
       throw Error("Expected the exact SHA of the CI run that succeeded");
-    sha = newestGreen(sourceSha, toolingSha, github);
+    // Home builds have no shared desktop queue. Never replace one CI completion with another.
+    if (home) {
+      if (!git("rev-list", "--first-parent", toolingSha).split("\n").includes(sourceSha))
+        throw Error("Home source must be on first-parent main");
+      sha = sourceSha;
+    } else sha = newestGreen(sourceSha, toolingSha, github);
     version = deriveReleaseVersion({ repositoryRoot: root, revision: sha });
   } else if (channel === "insider") {
     channel = "beta";
@@ -197,7 +204,11 @@ export function preflight(
     !git("rev-list", "--first-parent", "refs/remotes/origin/main").split("\n").includes(sha)
   )
     throw Error("Insider must be on first-parent main");
-  const tag = channel === "beta" ? `v${version}-insider` : `desktop-v${version}`;
+  const tag = home
+    ? `home-v${version}`
+    : channel === "beta"
+      ? `v${version}-insider`
+      : `desktop-v${version}`;
   if (!preview && git("tag", "--list", tag) && git("rev-parse", `${tag}^{commit}`) !== sha)
     throw Error("Existing tag points to another source");
   if (!windows) requireWindowsKept(channel, github);
@@ -208,6 +219,7 @@ export function preflight(
     channel,
     tag,
     windows: String(windows),
+    ...(home ? { home: "true" } : {}),
     ...(preview ? { preview: "true" } : {}),
   };
   return qualify(source, github, event);
@@ -231,11 +243,15 @@ function requireWindowsKept(channel, { publishedVersions, manifest }) {
     throw Error(`${tag} already ships Windows x64; this ${channel} release would drop it`);
 }
 function qualify(source, github, event) {
-  return (
-    requireSourceChecks(source, github) ??
-    (event === "workflow_run" ? coveredElsewhere(source, github) : undefined) ??
-    source
-  );
+  const skipped = requireSourceChecks(source, github);
+  if (skipped) return skipped;
+  if (source.home === "true") {
+    // A draft has no tag. A retry rebuilds it, but never replaces a published Home.
+    return github.git("tag", "--list", source.tag)
+      ? { ...source, superseded: true, supersededBy: source.tag }
+      : source;
+  }
+  return (event === "workflow_run" ? coveredElsewhere(source, github) : undefined) ?? source;
 }
 /**
  * Automatic releases run one at a time, and GitHub keeps only the newest of the runs waiting
@@ -407,6 +423,7 @@ export async function qualifiedPreflight(
 export function discover(source, run = execute, root = process.cwd()) {
   if (!["true", "false"].includes(source.windows))
     throw Error("Discovery needs preflight's windows output");
+  if (source.home === "true") return { skip: true, reuse: false }; // Nothing to draft for desktop.
   if (source.preview === "true") return { skip: false, reuse: false };
   const { findRelease, publishedVersions, manifest } = client(root, run);
   const platforms = source.windows === "true" ? COMBINED_PLATFORMS : LEGACY_PLATFORMS;
@@ -458,6 +475,7 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
       process.argv[2] === "preflight"
         ? await qualifiedPreflight({
             channel: process.env.CHANNEL,
+            home: process.env.HOME_RELEASE === "true",
             event: process.env.EVENT,
             insiderTag: process.env.INSIDER_TAG,
             sourceSha: process.env.SOURCE_SHA,
@@ -472,6 +490,7 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
               tag: process.env.TAG,
               windows: process.env.WINDOWS,
               preview: process.env.PREVIEW,
+              home: process.env.HOME_RELEASE,
             })
           : (() => {
               throw Error("Expected preflight or discover");
@@ -479,7 +498,10 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
     // Catch a blocked promotion before building. The publisher checks the manifest SHA
     // again before making a draft public, including reused drafts.
     if (process.argv[2] === "preflight" && !result.superseded && process.env.PUBLISH === "true")
-      checkCandidate(`desktop-${result.channel}`, result.sha);
+      checkCandidate(
+        result.home === "true" ? "cloud-home" : `desktop-${result.channel}`,
+        result.sha,
+      );
     if (result.superseded)
       console.log(`::notice::Release source ${result.sha} superseded by ${result.supersededBy}`);
     appendFileSync(

@@ -741,6 +741,28 @@ test("CI completing red, rerun green, or out of order releases main's newest gre
     f.close();
   }
 });
+test("each green Home gets its own source even when the desktop or next Home is already out", (t) => {
+  const f = fixture();
+  t.after(f.close);
+  const older = f.source.sha;
+  writeFileSync(path.join(f.root, "change"), "second");
+  f.git("commit", "-am", "second");
+  const newer = f.git("rev-parse", "HEAD");
+  f.git("update-ref", "refs/remotes/origin/main", newer);
+  f.state.runs.push({ ...f.state.runs[0], id: 44, run_number: 8, head_sha: newer });
+  const home = (sourceSha) => preflight({ ...f.automatic(), sourceSha, home: true }, f.run);
+  assert.equal(home(newer).tag, "home-v1.2.5");
+  f.git("tag", "--no-sign", "home-v1.2.5", newer);
+  assert.equal(home(older).tag, "home-v1.2.4");
+  assert.equal(home(older).sha, older);
+  assert.equal(home(older).superseded, undefined);
+  assert.equal(home(newer).superseded, true);
+  f.state.runs[0].conclusion = "failure";
+  assert.throws(() => home(older), /must succeed/);
+  f.state.runs[0].conclusion = "cancelled";
+  assert.equal(home(older).superseded, true);
+});
+
 test("the run that replaced a newer commit's waiting release releases that newer commit", () => {
   const f = fixture({ publishedInsider: false });
   try {
