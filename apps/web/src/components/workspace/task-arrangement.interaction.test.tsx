@@ -280,7 +280,7 @@ describe("arranging tasks", () => {
     expect(drawn()).toEqual(before);
   });
 
-  it("starts arranging when the Home says it can, though nothing in the list changed", async () => {
+  it("starts arranging when the Home says which groups there are, though nothing in the list changed", async () => {
     let arranges = false;
     const listeners = new Set<() => void>();
     let last: { readonly source: HostSnapshot; readonly arranges: boolean } | null = null;
@@ -294,7 +294,7 @@ describe("arranging tasks", () => {
                 const current = target.getSnapshot();
                 if (last?.source !== current || last.arranges !== arranges) {
                   last = { source: current, arranges };
-                  shown = { ...current, taskArrangementAvailable: arranges };
+                  shown = arranges ? current : { ...current, taskGroups: null };
                 }
                 return shown!;
               };
@@ -314,7 +314,7 @@ describe("arranging tasks", () => {
     });
     const [first, second] = openIds();
     const link = () => element<HTMLElement>(".side-task__main", row(first!));
-    // A Home that keeps no order: its links drag out as links, and ⌘↓ moves nothing.
+    // Until then its links drag out as links, and ⌘↓ moves nothing.
     expect(link().getAttribute("draggable")).toBeNull();
     const before = drawn();
     await step(first!, "ArrowDown");

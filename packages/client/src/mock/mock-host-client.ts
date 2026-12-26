@@ -6091,8 +6091,6 @@ export class MockHostClient implements HostClient {
   }
 
   async placeTask(threadId: string, place: TaskPlacement): Promise<void> {
-    if (!this.#state.getSnapshot().taskArrangementAvailable)
-      throw new Error("This Home does not support arranging tasks.");
     // As a Home client does: shown where the person put it at once, until the Home answers.
     const token = this.#state.showTaskPlacement(threadId, place);
     try {
@@ -16988,8 +16986,6 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
     chatTasksAvailable: true,
     messageExecutionAvailable: true,
     taskIdAvailable: true,
-    taskArrangementAvailable: true,
-    taskGroupPinsAvailable: true,
     harnessUpdateAvailable: true,
 
     tabReopenAvailable: true,

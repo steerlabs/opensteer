@@ -1554,12 +1554,10 @@ describe("arranging the list", () => {
     });
   });
 
-  it("is arranged on a Home that arranges lists, once it says which groups there are", () => {
-    const home = { taskArrangementAvailable: true, taskGroups: [] };
-    expect(tasksArrangeable(home)).toBe(true);
-    expect(tasksArrangeable({ ...home, taskArrangementAvailable: false })).toBe(false);
+  it("is arranged once the Home says which groups there are", () => {
+    expect(tasksArrangeable({ taskGroups: [] })).toBe(true);
     // Before they arrive every task looks like it is in none, and a drop would take it out of its own.
-    expect(tasksArrangeable({ ...home, taskGroups: null })).toBe(false);
+    expect(tasksArrangeable({ taskGroups: null })).toBe(false);
   });
 
   it("lists a Done task outside Pinned, whatever a stale copy says", () => {

@@ -5237,8 +5237,6 @@ export class HttpHostClient {
   }
 
   async placeTask(threadId: string, placement: TaskPlacement): Promise<void> {
-    if (!this.#snapshot.taskArrangementAvailable)
-      throw new Error("This Home does not support arranging tasks.");
     // Shown where the person put it at once, and kept there until the Home's keys arrive.
     const answer = this.#showPlacements([[threadId, placement]]);
     this.#update(this.#snapshot);
@@ -5328,14 +5326,11 @@ export class HttpHostClient {
 
   async moveTaskGroup(groupId: string, place: TaskGroupPlacement): Promise<void> {
     const { pinned, after } = place;
-    const pinsAvailable = this.#snapshot.taskGroupPinsAvailable === true;
-    if (pinned && !pinsAvailable)
-      throw new Error("This Home does not support pinning groups of tasks.");
     await this.#changeTaskGroups(
       {
         type: "task.group.move",
         groupId: TaskGroupIdSchema.parse(groupId),
-        ...(pinsAvailable ? { pinned } : {}),
+        pinned,
         after: after === null ? null : listRowId(after),
         idempotencyKey: mutationIdempotencyKey(`task-group:${groupId}`),
       },
@@ -6529,8 +6524,6 @@ function capabilityFlags(capabilities: readonly HostCapability[] | null) {
       chatTasksAvailable: available.has("chat-tasks-v1"),
       messageExecutionAvailable: available.has("message-execution-v1"),
       taskIdAvailable: available.has("task-id-v1"),
-      taskArrangementAvailable: available.has("task-arrangement-v1"),
-      taskGroupPinsAvailable: available.has("task-group-pins-v1"),
       harnessUpdateAvailable: available.has("harness-update-v1"),
       agentImagesAvailable: capabilities ? available.has("agent-images-v1") : undefined,
       transcriptMediaAvailable: available.has("transcript-media-v1"),
@@ -6605,8 +6598,6 @@ function emptySnapshot(tabs: TabStore): HostSnapshot {
     chatTasksAvailable: false,
     messageExecutionAvailable: false,
 
-    taskArrangementAvailable: false,
-    taskGroupPinsAvailable: false,
     harnessUpdateAvailable: false,
     agentImagesAvailable: undefined,
     assignments: {},

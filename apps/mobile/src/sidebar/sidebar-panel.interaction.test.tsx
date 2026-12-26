@@ -1664,6 +1664,24 @@ describe("task groups", () => {
     expect(container.textContent).not.toContain("Couldn't confirm this task moved.");
   });
 
+  it("offers no group for a task until the groups are read, which say whether it is in one", async () => {
+    const host = await start();
+    const task = taskList(host.getSnapshot()).open.find((row) => !row.done)!;
+    await host.createTaskGroup("Sales", task.threadId);
+    const read = host.getSnapshot.bind(host);
+    const unread = { ...read(), taskGroups: null };
+    const snapshot = vi.spyOn(host, "getSnapshot").mockReturnValue(unread);
+    const { container } = await panel({ host });
+    const offers = () => controls(container).filter((name) => name.endsWith(" to group"));
+    expect(controls(container).some((name) => name.startsWith(task.title))).toBe(true);
+    expect(offers()).toEqual([]);
+    snapshot.mockRestore();
+    await act(async () => host.createTaskGroup("Hiring"));
+    expect(offers()).toContain(`${task.title}: Move to group`);
+    await press(container, new RegExp(`^${task.title}: Move to group$`));
+    expect(controls(container)).toContain("Remove from group");
+  });
+
   it("keeps the move sheet's words while its move is made, though the list shows it at once", async () => {
     const host = await start();
     const [task, other] = taskList(host.getSnapshot()).open.filter((row) => !row.done);
@@ -1763,19 +1781,6 @@ describe("task groups", () => {
         row.getAttribute("data-branch"),
       ),
     ).toEqual(["middle", "last"]);
-  });
-
-  it("offers a group no Pin on a Home that pins none", async () => {
-    const host = await start();
-    await host.createTaskGroup("Sales");
-    vi.spyOn(host, "getSnapshot").mockReturnValue({
-      ...host.getSnapshot(),
-      taskGroupPinsAvailable: false,
-    });
-    const { container } = await panel({ host });
-    await press(container, /^More actions for Sales$/);
-    expect(container.querySelector('[data-choice="rename"]')).not.toBeNull();
-    expect(container.querySelector('[data-choice="pin"]')).toBeNull();
   });
 });
 

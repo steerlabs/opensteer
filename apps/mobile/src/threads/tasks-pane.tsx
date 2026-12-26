@@ -3,6 +3,7 @@ import { presentClientIssue } from "@opensteer/client/feedback";
 import Animated from "react-native-reanimated";
 import { move } from "../ui/motion.js";
 import {
+  sameTaskListSource,
   doneDays,
   doneTaskList,
   doneTime,
@@ -56,7 +57,7 @@ import {
   useTaskGroups,
   type GroupSection,
 } from "./task-groups.js";
-import { sameMobileTaskList, useTaskPlaceMenus } from "./task-place.js";
+import { useTaskPlaceMenus } from "./task-place.js";
 
 /**
  * The reader's tasks as a full screen: every one on the Deployment, for
@@ -127,7 +128,7 @@ export function TasksPane(props: {
   const { hostClient, query } = props;
   const doneOnly = props.done === true;
   const insets = useListContentInsets(space[32]);
-  const { snapshot } = useHostSnapshot(hostClient, sameMobileTaskList);
+  const { snapshot } = useHostSnapshot(hostClient, sameTaskListSource);
   const { width } = useSafeAreaFrame();
   const paddingLeft = Math.max(0, insets.paddingLeft - space[12]);
   const paddingRight = Math.max(0, insets.paddingRight - space[12]);
@@ -151,7 +152,6 @@ export function TasksPane(props: {
   const read = snapshot.tasks;
   const searching = query.trim() !== "";
   const list = useMemo(() => taskList(snapshot), [snapshot]);
-  const groupsPinnable = snapshot.taskGroupPinsAvailable === true;
   const {
     collapsed,
     toggle,
@@ -317,15 +317,7 @@ export function TasksPane(props: {
             </View>
           );
         case "group":
-          return (
-            <TaskGroupHeader
-              {...item.header}
-              live={live}
-              pinnable={groupsPinnable}
-              toggle={toggle}
-              select={select}
-            />
-          );
+          return <TaskGroupHeader {...item.header} live={live} toggle={toggle} select={select} />;
         case "section":
           return (
             <View style={styles.section}>
@@ -359,19 +351,7 @@ export function TasksPane(props: {
         }
       }
     },
-    [
-      groupsPinnable,
-      hostClient,
-      live,
-      select,
-      toggle,
-      menuFor,
-      moveTask,
-      onOpenTask,
-      origins,
-      rowWidth,
-      warmTask,
-    ],
+    [hostClient, live, select, toggle, menuFor, moveTask, onOpenTask, origins, rowWidth, warmTask],
   );
 
   return (

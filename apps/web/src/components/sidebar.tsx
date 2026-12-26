@@ -450,7 +450,6 @@ export function Sidebar({
       }).then(popUpOutcome(popUps)),
     [hostClient, popUps],
   );
-  const groupsPinnable = directory.snapshot.taskGroupPinsAvailable === true;
   const [collapsedGroups, collapseGroup] = useCollapsedTaskGroups(
     quietSeenScope(directory.snapshot),
     list.groups,
@@ -483,21 +482,11 @@ export function Sidebar({
       taskSortRows(list, {
         collapsed: collapsedGroups,
         draft: draftShown ? { groupId: writingIn } : null,
-        groupsPinnable,
         omit: inDone,
         openThreadId: openRowThreadId,
         showPinned: arranging,
       }),
-    [
-      arranging,
-      collapsedGroups,
-      draftShown,
-      groupsPinnable,
-      inDone,
-      list,
-      openRowThreadId,
-      writingIn,
-    ],
+    [arranging, collapsedGroups, draftShown, inDone, list, openRowThreadId, writingIn],
   );
   const [madeGroup, setMadeGroup] = useState<string | null>(null);
   /** Makes a group, with a task in it when one is named, and shows it. */
@@ -1022,7 +1011,6 @@ export function Sidebar({
             name={row.name}
             onCollapse={collapseGroup}
             onNewTask={newTaskIn}
-            pinnable={row.pinnable}
             pinned={row.pinned}
             quiet={row.quiet}
             sort={taskSort.handle}

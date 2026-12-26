@@ -145,7 +145,6 @@ export interface TaskList {
 
 /** Everything a task list is drawn from, and nothing else. */
 const taskListSourceKeys = [
-  "taskArrangementAvailable",
   "doneTasks",
   "activeTasks",
   "assignments",
@@ -285,9 +284,7 @@ export function requesterLink(snapshot: TaskListSource, threadId: string): Reque
   return held === null ? null : { threadId, title: held.title };
 }
 
-export function taskCanBeDone(
-  thread: Pick<ThreadSummary, "purpose">,
-): boolean {
+export function taskCanBeDone(thread: Pick<ThreadSummary, "purpose">): boolean {
   return thread.purpose === "task";
 }
 
@@ -485,13 +482,11 @@ function newestDone(left: TaskRow, right: TaskRow): number {
 }
 
 /**
- * Whether a person may put their open tasks in order: on a Home that arranges lists, once their
- * groups have arrived. Before then the list cannot say which group a task is in.
+ * Whether a person may put their open tasks in order: once their groups have arrived. Before then
+ * the list cannot say which group a task is in.
  */
-export function tasksArrangeable(
-  snapshot: Pick<HostSnapshot, "taskArrangementAvailable" | "taskGroups">,
-): boolean {
-  return snapshot.taskArrangementAvailable === true && snapshot.taskGroups !== null;
+export function tasksArrangeable(snapshot: Pick<HostSnapshot, "taskGroups">): boolean {
+  return snapshot.taskGroups !== null;
 }
 
 /** The rows of Pinned or of the rest that something can stand beside: all but the Done ones. */

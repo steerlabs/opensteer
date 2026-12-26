@@ -445,7 +445,7 @@ describe("where a new task goes", () => {
 
 /** The mock Home, saying this of the person's groups. */
 const saying =
-  (groups: Partial<Pick<HostSnapshot, "taskGroups" | "taskGroupPinsAvailable">>) =>
+  (groups: Pick<HostSnapshot, "taskGroups">) =>
   (source: MockHostClient): HostClient => {
     const shown = new WeakMap<HostSnapshot, HostSnapshot>();
     return new Proxy<HostClient>(source, {
@@ -560,23 +560,6 @@ describe("a pinned group", () => {
     await step(toggle("Hiring"), "ArrowDown");
     expect(drawn().slice(0, 4)).toEqual(["Pinned", first, "Tasks", "# Hiring"]);
     expect(announced()).toMatch(/^In Tasks, 1 of \d+$/u);
-  });
-
-  it("is not offered by a Home that pins none", async () => {
-    await mount("/", { hostClient: saying({ taskGroupPinsAvailable: false }) });
-    let groups!: Awaited<ReturnType<typeof grouped>>;
-    await act(async () => void (groups = await grouped(client)));
-    await act(async () => client.placeTask(groups.tasks[0]!, { pinned: true, after: null }));
-    await settle();
-    const before = drawn();
-    expect(before.slice(0, 4)).toEqual(["Pinned", groups.tasks[0], "Tasks", "# Hiring"]);
-    const move = vi.spyOn(client, "moveTaskGroup");
-    await step(toggle("Hiring"), "ArrowUp");
-    expect(move).not.toHaveBeenCalled();
-    expect(drawn()).toEqual(before);
-    await click(element('[aria-label="Hiring actions"]', heading("Hiring")!));
-    expect(inMenu("Rename…")).toBeDefined();
-    expect(inMenu("Pin")).toBeUndefined();
   });
 });
 

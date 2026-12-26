@@ -111,7 +111,6 @@ function sameTaskDirectory(left: TaskDirectory, right: TaskDirectory): boolean {
     a.taskMarksAvailable === b.taskMarksAvailable &&
     a.chatTasksAvailable === b.chatTasksAvailable &&
     tasksArrangeable(a) === tasksArrangeable(b) &&
-    a.taskGroupPinsAvailable === b.taskGroupPinsAvailable &&
     a.voiceThreadId === b.voiceThreadId &&
     sameRecordKeys(a.assignments, b.assignments) &&
     sameTaskList(left.list, right.list) &&

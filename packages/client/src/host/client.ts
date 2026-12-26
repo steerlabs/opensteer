@@ -259,16 +259,13 @@ export interface ThreadSummary {
   latestDirectMessageAt?: string | null | undefined;
   /** When a person last asked for work. */
   askedAt: string;
-  /** In the person's Pinned list. Absent from a Home without `task-arrangement-v1`. */
+  /** In the person's Pinned list. */
   pinned?: boolean | undefined;
-  /**
-   * Where it stands in its list (`taskPlaceOf`). Absent from a Home without
-   * `task-arrangement-v1`, whose lists stand newest asked first.
-   */
+  /** Where it stands in its list (`taskPlaceOf`). */
   orderKey?: string | undefined;
   /**
    * The person's group it is in, or null for none. Read it against `HostSnapshot.taskGroups`: one
-   * that no longer lists it was deleted. Absent from a Home without `task-groups-v1`.
+   * that no longer lists it was deleted.
    */
   groupId?: string | null | undefined;
   /**
@@ -1138,19 +1135,12 @@ export interface HostSnapshot {
   /** The Home serves `task-id-v1`: this app names the task it starts, and opens it at once. */
   taskIdAvailable?: boolean;
   /**
-   * The Home serves `task-arrangement-v1`: a person pins tasks and puts them where they like in
-   * their list (`placeTask`), and nothing else moves them.
-   */
-  taskArrangementAvailable?: boolean;
-  /**
    * Where the person has just put tasks and groups, by ID and in the order they did, until the
    * Home answers each (`placeTask`, `moveTaskGroup`): the task list shows each directly below its
    * `after`, or atop its section, at once, whatever keys the Home then gives it. A refused
    * placement leaves, and what it moved goes back.
    */
   taskPlacements?: ReadonlyMap<string, TaskPlacement> | undefined;
-  /** The Home serves `task-group-pins-v1`: a group can stand in Pinned, as a task can. */
-  taskGroupPinsAvailable?: boolean;
   /** The Host accepts installed-engine update commands. */
   harnessUpdateAvailable?: boolean;
   /** The Host serves `agent-images-v1`: transcript images load from the hosting computer. */
@@ -1488,7 +1478,7 @@ export interface HostClient extends TabsClient {
   renameTaskGroup(groupId: string, name: string): Promise<void>;
   /**
    * Puts a group and its tasks into Pinned or out of it, directly below `after` in that section, or
-   * at its top when `after` is null. Into Pinned only while `taskGroupPinsAvailable`.
+   * at its top when `after` is null.
    */
   moveTaskGroup(groupId: string, place: TaskGroupPlacement): Promise<void>;
   /**

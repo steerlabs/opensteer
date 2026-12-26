@@ -70,7 +70,7 @@ type Panel =
 
 /** What a group's menu offers, in its sections. */
 function choices(
-  group: Pick<GroupSection["header"], "pinned" | "up" | "down"> & { readonly pinnable: boolean },
+  group: Pick<GroupSection["header"], "pinned" | "up" | "down">,
   choose: (action: GroupAction) => void,
   arrange?: (() => void) | undefined,
 ): readonly (readonly NativeMenuOption[])[] {
@@ -83,11 +83,7 @@ function choices(
     [
       option("new", "New task", "square.and.pencil"),
       option("rename", "Rename", "pencil"),
-      ...(!group.pinnable
-        ? []
-        : group.pinned
-          ? [option("unpin", "Unpin", "pin.slash")]
-          : [option("pin", "Pin", "pin")]),
+      group.pinned ? option("unpin", "Unpin", "pin.slash") : option("pin", "Pin", "pin"),
     ],
     [
       ...(arrange ? [arrangeOption(arrange)] : []),
@@ -312,8 +308,6 @@ export const TaskGroupHeader = memo(function TaskGroupHeader(
       live: boolean;
       /** Match the plain task rows in the sidebar. */
       plain?: boolean;
-      /** The Home takes it into Pinned. */
-      pinnable: boolean;
       rowWidth?: number | undefined;
       onArrange?: (() => void) | undefined;
     },

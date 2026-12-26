@@ -28,6 +28,7 @@ import { useTaskOrigins } from "../threads/use-task-origins.js";
 import { deploymentStatusDetail } from "../client/deployment-rows.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
 import {
+  sameTaskListSource,
   doneTaskList,
   listedRowThreadId,
   managerOfferWords,
@@ -126,7 +127,7 @@ import {
   useTaskGroups,
   type TaskEntry,
 } from "../threads/task-groups.js";
-import { sameMobileTaskList, taskGroupItem, useTaskPlaceMenus } from "../threads/task-place.js";
+import { taskGroupItem, useTaskPlaceMenus } from "../threads/task-place.js";
 import { useContentInsets, usePaneClearance, useTopBand } from "../ui/pane.js";
 import { physicalPadding, physicalSide } from "../ui/physical-edges.js";
 import { useRetainedScroll, type ScrollMemory } from "../ui/retained-scroll.js";
@@ -195,8 +196,6 @@ interface SidebarModel {
   readonly loaded: boolean;
   /** The Home keeps the person's own order, so a row can be pinned and arranged. */
   readonly arranges: boolean;
-  /** The Home takes a whole group into Pinned. */
-  readonly groupsPinnable: boolean;
   /** There is a manager to offer, where this phone suggests one: see `offersManager`. */
   readonly offersManager: boolean;
   readonly quietScope: string | null;
@@ -241,10 +240,9 @@ function useSidebarModel(
     if (
       current !== null &&
       current.openThreadId === openThreadId &&
-      sameMobileTaskList(current.snapshot, snapshot) &&
+      sameTaskListSource(current.snapshot, snapshot) &&
       current.snapshot.user === snapshot.user &&
-      current.snapshot.chatTasksAvailable === snapshot.chatTasksAvailable &&
-      tasksArrangeable(current.snapshot) === tasksArrangeable(snapshot)
+      current.snapshot.chatTasksAvailable === snapshot.chatTasksAvailable
     ) {
       return current.model;
     }
@@ -255,7 +253,6 @@ function useSidebarModel(
     });
     const model = {
       arranges: tasksArrangeable(snapshot),
-      groupsPinnable: snapshot.taskGroupPinsAvailable === true,
       done: doneTaskList(snapshot),
       list,
       loaded: snapshot.tasks !== null,
@@ -664,7 +661,6 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     },
     [groupViews, retained.ref],
   );
-  const groupsPinnable = model?.groupsPinnable === true;
   const arranges = model?.arranges === true;
   const {
     collapsed,
@@ -939,7 +935,6 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
               <TaskGroupHeader
                 {...entry.header}
                 plain
-                pinnable={groupsPinnable}
                 rowWidth={width}
                 onArrange={arranges ? arrange : undefined}
                 live={rowLive}
@@ -1062,7 +1057,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
               title === undefined ? task : { ...task, title },
               open === undefined ? "done" : "open",
               nested ? undefined : rowWidth,
-              open && !task.done && !task.chat
+              arranges && open && !task.done && !task.chat
                 ? [...(menu ?? []), taskGroupItem(task, moveGroup)]
                 : menu,
             )}
@@ -1088,7 +1083,6 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
       arrange,
       arranges,
       createGroup,
-      groupsPinnable,
       toggle,
       select,
       selectedRowId,

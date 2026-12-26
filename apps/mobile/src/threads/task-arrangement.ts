@@ -222,14 +222,10 @@ export interface ArrangeLayout {
   readonly takesGroup: readonly boolean[];
 }
 
-/**
- * The layout of a sheet's lines, each kind its own height and a group's end none. A group goes
- * into Pinned only where the Home pins groups.
- */
+/** The layout of a sheet's lines, each kind its own height and a group's end none. */
 export function arrangeLayout(
   lines: readonly ArrangeLine[],
   heights: { readonly task: number; readonly heading: number },
-  groupsPinnable: boolean,
 ): ArrangeLayout {
   return {
     keys: lines.map((line) => line.key),
@@ -238,7 +234,7 @@ export function arrangeLayout(
     ),
     grouped: lines.map(landsInGroup),
     ends: lines.map((line) => line.kind === "end"),
-    takesGroup: lines.map((line) => !landsInGroup(line) && (groupsPinnable || !line.pinned)),
+    takesGroup: lines.map((line) => !landsInGroup(line)),
   };
 }
 
