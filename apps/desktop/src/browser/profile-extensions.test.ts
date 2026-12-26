@@ -149,7 +149,12 @@ describe("profile extension lifecycle", () => {
     return profile;
   }
 
-  async function writeManifest(folder: string, version: string, permissions: string[] = []) {
+  async function writeManifest(
+    folder: string,
+    version: string,
+    permissions: string[] = [],
+    key = "fixture",
+  ) {
     await mkdir(folder, { recursive: true, mode: 0o700 });
     await writeFile(
       path.join(folder, "manifest.json"),
@@ -158,7 +163,7 @@ describe("profile extension lifecycle", () => {
         name: "Fixture",
         version,
         permissions,
-        key: "fixture",
+        key,
       }),
     );
   }
@@ -287,6 +292,40 @@ describe("profile extension lifecycle", () => {
     ]);
     expect(installed).not.toHaveBeenCalled();
   });
+
+  it.each(["store.json", "unpacked.json"])(
+    "loads the other extensions when %s can't be read, and never writes over it",
+    async (unreadable) => {
+      const { session } = fakeSession();
+      const extensions = path.join(directory, "Extensions");
+      const folder = path.join(directory, "unpacked");
+      await writeManifest(folder, "1.0");
+      await writeManifest(path.join(extensions, id, "1.0_0"), "1.0");
+      const lists = {
+        "store.json": JSON.stringify({ [id]: { version: "1.0", dirName: "1.0_0" } }),
+        "unpacked.json": JSON.stringify([folder]),
+        [unreadable]: "{ cut off",
+      };
+      for (const [name, text] of Object.entries(lists))
+        await writeFile(path.join(extensions, name), text, { mode: 0o600 });
+      const profile = open(session);
+      await profile.ready();
+      expect(profile.describe()).toMatchObject([{ id }]);
+
+      const other = path.join(directory, "other");
+      await writeManifest(other, "1.0", [], "changed-key");
+      vi.mocked(store.stageCrx3FromUrl).mockResolvedValue({
+        ...stage("1.0"),
+        extensionId: changedId,
+      });
+      const added =
+        unreadable === "store.json"
+          ? profile.installFromStore(changedId)
+          : profile.loadUnpacked(other);
+      await expect(added).rejects.toThrow();
+      expect(await readFile(path.join(extensions, unreadable), "utf8")).toBe("{ cut off");
+    },
+  );
 
   it("dispatches Store install and update only after the persisted ledger commits", async () => {
     vi.useFakeTimers();

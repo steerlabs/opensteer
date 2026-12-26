@@ -134,6 +134,8 @@ export class ProfileExtensions {
   #active: ManagedTab | null = null;
   #openingWindow: BaseWindow | null = null;
   #unpacked = new Map<string, UnpackedIdentity | undefined>();
+  /** Why a list could not be read. It is never written over then: what it names would be lost. */
+  readonly #unreadable = new Map<"store" | "unpacked", unknown>();
   /** Every load, Store install, update, uninstall and close runs through one queue. */
   #mutation: Promise<unknown> = Promise.resolve();
   #closed = false;
@@ -599,11 +601,18 @@ export class ProfileExtensions {
     await retiring?.catch(() => undefined);
     if (this.#closed) return;
 
+    const unreadable = (list: "store" | "unpacked") => (error: unknown) => {
+      this.#unreadable.set(list, error);
+      reportFailure(this.#directory, error);
+      return null;
+    };
     // Load Store installs and unpacked folders in parallel so startup stays fast.
     const [existingLedger, storeCandidates, unpackedFolders] = await Promise.all([
-      readStoreLedger(this.#directory).catch(() => null),
+      readStoreLedger(this.#directory).catch(unreadable("store")),
       discoverStoreExtensions(this.#directory),
-      this.#readUnpacked(),
+      this.#readUnpacked()
+        .catch(unreadable("unpacked"))
+        .then((folders) => folders ?? new Map<string, UnpackedIdentity | undefined>()),
     ]);
     if (this.#closed) return;
     this.#unpacked = unpackedFolders;
@@ -835,6 +844,7 @@ export class ProfileExtensions {
   }
 
   async #saveStoreLedger(next: StoreLedger): Promise<void> {
+    if (this.#unreadable.has("store")) throw this.#unreadable.get("store");
     await writeStoreLedger(this.#directory, next);
     this.#storeLedger = next;
   }
@@ -863,6 +873,7 @@ export class ProfileExtensions {
   }
 
   async #saveUnpacked(next: Map<string, UnpackedIdentity | undefined>): Promise<void> {
+    if (this.#unreadable.has("unpacked")) throw this.#unreadable.get("unpacked");
     const entries = Array.from(next, ([folder, entry]) =>
       entry ? { path: folder, ...entry } : folder,
     );
