@@ -108,7 +108,7 @@ import {
 } from "./main-computer/move-copies.js";
 import { registerTransferArchiveDownload } from "./main-computer/transfer-archive.js";
 import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
-import { followingWork, requirePersonalOwner } from "@opensteer/database";
+import { followingWork, leftCloudComputers, requirePersonalOwner } from "@opensteer/database";
 
 import { readAutomaticModelPreview } from "./agents/automatic-models.js";
 import { registerDesktopUpdateMaintenance } from "./access/personal-desktop-update-routes.js";
@@ -1587,7 +1587,8 @@ export async function createHostServer(
   ): Promise<Omit<MachineProjectionInput, "deploymentOwnsMainComputer">> => {
     await requirePersonalOwner(store.database, ownerId);
     const includeDeployment = true;
-    const [runnerPage, pendingRunners] = await Promise.all([
+    const [left, runnerPage, pendingRunners] = await Promise.all([
+      leftCloudComputers(store.database, ownerId),
       store.listRunners({
         includeDeployment,
         includeOtherOwners: includeDeployment,
@@ -1714,6 +1715,7 @@ export async function createHostServer(
         return {
           updateRequired: runner.updateRequired,
           signInRequired: runner.signInRequiredAt !== null,
+          leftBehind: left.has(runner.id),
           phoneUpdate: phoneUpdates.projection(runner.id, runner.connectionGeneration, !!live),
           allowedModules: runner.allowedModules,
           capabilities: runner.capabilities,

@@ -209,6 +209,11 @@ export const MachineSummarySchema = z.object({
    * is connected.
    */
   signInRequired: z.literal(true).optional(),
+  /**
+   * The Linux computer of a Cloud Computer that Opensteer left: turned off, and deleted with it
+   * unless Opensteer moves back. Settings, Cloud Computer says until when. Absent while connected.
+   */
+  leftBehind: z.literal(true).optional(),
 });
 export type MachineSummary = z.infer<typeof MachineSummarySchema>;
 

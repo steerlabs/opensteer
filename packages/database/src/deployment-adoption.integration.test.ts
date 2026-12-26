@@ -20,6 +20,7 @@ import {
   clearRestoredMainComputer,
   holdAfterRestore,
   installRestoreFence,
+  leftCloudComputers,
   type RestoreFence,
   settleRestoredWork,
   settleSealedHomeWork,
@@ -37,7 +38,7 @@ import {
   writeMainComputerChange,
 } from "./main-computer-store.js";
 import { environmentAgentsOff } from "./device-store.js";
-import { personalComputerGrant } from "./runner-store.js";
+import { managedWorkspaceEnrollmentPrefix, personalComputerGrant } from "./runner-store.js";
 import { testRunnerDescriptor } from "./runner-fixture.test-support.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { beginPersonalRunFinish } from "./personal-run-state.js";
@@ -628,6 +629,41 @@ describeStore("adopting a Deployment", (test) => {
       ownerUserId: task.userId,
       kind: expect.any(String),
     });
+  });
+
+  test("after a change, knows the computer it left in the cloud, and never a computer of the person's", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.createRunFixture("adopt-left-cloud");
+    const main = await mainComputer(f);
+    const left = async () => [...(await leftCloudComputers(f.database, task.userId))];
+    const now = new Date();
+    await f.database
+      .insertInto("runnerEnrollments")
+      .values({
+        id: `ren_${randomUUID()}`,
+        name: "Cloud Computer",
+        tokenHash: randomUUID(),
+        allowedModules: jsonValue(personalComputerGrant),
+        createdBy: task.userId,
+        ownerKind: "deployment",
+        ownerUserId: null,
+        idempotencyKey: `${managedWorkspaceEnrollmentPrefix}cc_1`,
+        requestFingerprint: randomUUID(),
+        runnerKind: "main",
+        expiresAt: now,
+        consumedAt: now,
+        runnerId: main.runnerId,
+        createdAt: now,
+      })
+      .execute();
+    // Opensteer still runs on it.
+    expect(await left()).toEqual([]);
+    await adopt(f);
+    expect(await left()).toEqual([main.runnerId]);
+    // One of the person's own enrolls under a key of its own.
+    await f.database.updateTable("runnerEnrollments").set({ idempotencyKey: "a-mac" }).execute();
+    expect(await left()).toEqual([]);
   });
 
   for (const [files, tasks] of [

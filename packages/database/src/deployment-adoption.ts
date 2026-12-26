@@ -1450,15 +1450,13 @@ async function keepComputerChoices(
 }
 
 /**
- * The Linux machine a Cloud Computer's Home had as its main computer when Opensteer last ran
- * there: one of the owner's devices since it moved away, unless they removed it.
+ * The Linux machines a Cloud Computer's Home had as its main computer: devices of the owner's since
+ * Opensteer moved away, unless they removed them.
  */
-async function formerLinuxMain(transaction: Transaction<DatabaseSchema>, ownerId: UserId) {
-  return transaction
+function formerLinuxMains(database: Kysely<DatabaseSchema>, ownerId: UserId) {
+  return database
     .selectFrom("runnerEnrollments")
     .innerJoin("runners", "runners.id", "runnerEnrollments.runnerId")
-    .innerJoin("executionEnvironments", "executionEnvironments.runnerId", "runners.id")
-    .select(["runners.id as runnerId", "executionEnvironments.id as environmentId"])
     .where("runnerEnrollments.runnerKind", "=", "main")
     .where("runnerEnrollments.idempotencyKey", "like", `${managedWorkspaceEnrollmentPrefix}%`)
     .where("runnerEnrollments.consumedAt", "is not", null)
@@ -1466,10 +1464,16 @@ async function formerLinuxMain(transaction: Transaction<DatabaseSchema>, ownerId
     .where("runners.ownerKind", "=", "user")
     .where("runners.ownerUserId", "=", ownerId)
     .where("runners.revokedAt", "is", null)
-    .where("runners.ephemeral", "=", false)
-    .orderBy("runnerEnrollments.consumedAt", "desc")
-    .limit(1)
-    .executeTakeFirst();
+    .where("runners.ephemeral", "=", false);
+}
+
+/** The computers of `ownerId` that Opensteer left in the cloud. */
+export async function leftCloudComputers(
+  database: Kysely<DatabaseSchema>,
+  ownerId: UserId,
+): Promise<ReadonlySet<RunnerId>> {
+  const rows = await formerLinuxMains(database, ownerId).select("runners.id").execute();
+  return new Set(rows.map(({ id }) => id));
 }
 
 /**
@@ -1533,7 +1537,15 @@ async function rebindMainComputer(
       .execute();
 
   const returning =
-    input.linuxMain && settings ? await formerLinuxMain(transaction, settings.ownerId) : undefined;
+    input.linuxMain && settings
+      ? // Where Opensteer last ran.
+        await formerLinuxMains(transaction, settings.ownerId)
+          .innerJoin("executionEnvironments", "executionEnvironments.runnerId", "runners.id")
+          .select(["runners.id as runnerId", "executionEnvironments.id as environmentId"])
+          .orderBy("runnerEnrollments.consumedAt", "desc")
+          .limit(1)
+          .executeTakeFirst()
+      : undefined;
   const promoteRunnerId = input.promoteRunnerId ?? returning?.runnerId;
   const runners = await transaction
     .selectFrom("runners")
