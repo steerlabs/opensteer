@@ -3,9 +3,10 @@ import {
   commandAgentStatus,
   commandStartedWork,
   formatAnswerAttachments,
-  messageTextPartMaxLength,
+  MessageContentSchema,
   requestFormAttachmentParts,
   type ArtifactContentPart,
+  type ContentPart,
 } from "@opensteer/core";
 import { createHash } from "node:crypto";
 import {
@@ -205,17 +206,21 @@ export class ContinuationService {
             publishing = true;
             break;
           }
-          const text = [shownWithAnsweredQuestion(outcome.request), outcome.text]
-            .filter((part) => part !== null)
-            .join("\n\n");
-          outcomes.push({
+          const answer = {
             request,
-            text:
-              text.length <= messageTextPartMaxLength
-                ? text
-                : `The person answered Request ${request.id} with more text than a message can hold, so none of it is here. Ask for it as a file.`,
+            text: [shownWithAnsweredQuestion(outcome.request), outcome.text]
+              .filter((part) => part !== null)
+              .join("\n\n"),
             files: answerAttachments(outcome.request),
-          });
+          };
+          outcomes.push(
+            fitsOneMessage([answer])
+              ? answer
+              : {
+                  ...answer,
+                  text: `The person answered Request ${request.id} with more text than a message can hold, so none of it is here. Ask for it as a file.`,
+                },
+          );
         } catch (error) {
           this.#onError(error);
           outcomes.push({
@@ -260,15 +265,7 @@ export class ContinuationService {
     let disposition: ThreadInputDisposition;
     try {
       const delivered = await this.#commands.enqueueThreadInput({
-        // The person's files ride the continuation as a message's do, so the
-        // engine reads them as it reads any file the person sends.
-        content: [
-          {
-            text: wordsOf(outcomes),
-            type: "text",
-          },
-          ...outcomes.flatMap((outcome) => outcome.files),
-        ],
+        content: continuationContent(outcomes),
         idempotencyKey: `request-continuation:${key}`,
         policy: "queue",
         requestedBy: request.requestedBy,
@@ -334,13 +331,22 @@ export function continuationBatches(
   }
   return [first, ...rest]
     .filter((batch) => batch.length > 0)
-    .flatMap((batch) =>
-      wordsOf(batch).length <= messageTextPartMaxLength ? [batch] : batch.map((one) => [one]),
-    );
+    .flatMap((batch) => (fitsOneMessage(batch) ? [batch] : batch.map((one) => [one])));
 }
 
-function wordsOf(outcomes: readonly ContinuationOutcome[]): string {
-  return outcomes.map(({ text }) => text).join("\n\n");
+/**
+ * The person's files ride the continuation as a message's do, so the engine reads them as it reads
+ * any file the person sends.
+ */
+function continuationContent(outcomes: readonly ContinuationOutcome[]): ContentPart[] {
+  return [
+    { text: outcomes.map(({ text }) => text).join("\n\n"), type: "text" },
+    ...outcomes.flatMap(({ files }) => files),
+  ];
+}
+
+function fitsOneMessage(outcomes: readonly ContinuationOutcome[]): boolean {
+  return MessageContentSchema.safeParse(continuationContent(outcomes)).success;
 }
 
 export function continuationMessage(request: Request, loginRef?: string): string {

@@ -2,8 +2,8 @@ import type { BrowserSignInRequestResponse } from "@opensteer/protocol/browser-s
 import { createBrowserSessionId } from "@opensteer/protocol";
 import { createHash } from "node:crypto";
 import {
-  ContentPartSchema,
   DeviceIdSchema,
+  MessageContentSchema,
   OpensteerError,
   PendingRequestSchema,
   RequestSchema,
@@ -360,7 +360,7 @@ describe("continuationMessage", () => {
   });
   it("gives long answers a message each, and says when one alone is too long for any", async () => {
     const originatingRunId = createId("run");
-    const answered = (lengths: readonly number[]) =>
+    const answered = (lengths: readonly number[], character = "x") =>
       RequestSchema.parse({
         ...fulfilledRequest("person.question"),
         originatingRunId,
@@ -379,7 +379,7 @@ describe("continuationMessage", () => {
         response: {
           kind: "form",
           answers: Object.fromEntries(
-            lengths.map((length, index) => [`log_${index}`, ["x".repeat(length)]]),
+            lengths.map((length, index) => [`log_${index}`, [character.repeat(length)]]),
           ),
         },
       });
@@ -389,7 +389,7 @@ describe("continuationMessage", () => {
       await fixture.service.close();
       expect(fixture.errors).toEqual([]);
       return fixture.enqueueThreadInput.mock.calls.map(([input]) => {
-        const [part] = ContentPartSchema.array().parse(input.content);
+        const [part] = MessageContentSchema.parse(input.content);
         return part!.type === "text" ? part!.text : "";
       });
     };
@@ -399,6 +399,11 @@ describe("continuationMessage", () => {
     expect(
       (await texts(answered([90_000, 90_000]), answered([90_000, 90_000]))).map(written),
     ).toEqual([180_000, 180_000]);
+    // A message is also held to its bytes, of which these take three each.
+    const wide = [answered([90_000], "日"), answered([90_000], "日")];
+    expect((await texts(...wide)).map((text) => text.split("日").length - 1)).toEqual([
+      90_000, 90_000,
+    ]);
     const tooLong = answered([90_000, 90_000, 90_000]);
     expect(await texts(tooLong)).toEqual([
       `The person answered Request ${tooLong.id} with more text than a message can hold, so none of it is here. Ask for it as a file.`,
