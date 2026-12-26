@@ -86,6 +86,7 @@ import { UsageLimitRecoveryService } from "../agents/usage-limit-recovery-servic
 import { FollowingWork } from "../main-computer/following-work.js";
 import { UiBuildService } from "../ui/ui-build-service.js";
 import { createHostRuntime } from "../runtime/runtime.js";
+import * as power from "../main-computer/spare-network.js";
 import { archivedTreeDeletions } from "./archived-tree-deletions.js";
 import { ensureArchivedHostTrees } from "./archived-trees.js";
 import { receiveHostCopy } from "./arrived-copies.js";
@@ -1629,7 +1630,11 @@ it(
         return new Response(JSON.stringify({ error: "unexpected" }), { status: 404 });
       };
 
-      const runtime = await createHostRuntime(config, { accountControlFetch });
+      // Do not depend on whether the Mac running this test is plugged in.
+      const monitor = vi.spyOn(power, "copyPauseMonitor").mockReturnValue(async () => null);
+      const runtime = await createHostRuntime(config, { accountControlFetch }).finally(() =>
+        monitor.mockRestore(),
+      );
       try {
         // 1. Owner archive download (POST /maintenance/v1/archive) exports with the in-memory key.
         const ownerHeaders = await claimPrivateMachineOwner(runtime, config);
@@ -1654,6 +1659,7 @@ it(
         const move = {
           type: "mainComputer.change.start",
           idempotencyKey: "move-to-cloud",
+          ifReady: true,
           target: { kind: "cloud-computer", computerId: "cc_1" },
         };
         const token = {
@@ -1738,15 +1744,6 @@ it(
         });
         await vi.waitFor(() => expect(offered).not.toBeNull(), { timeout: 10_000 });
         expect((await readMainComputer(runtime.store.database))?.sealedAt).toBeNull();
-        const started = await runtime.app.inject({
-          method: "POST",
-          url: "/v1/rpc/commands.dispatch",
-          headers: { ...ownerHeaders, "content-type": "application/json" },
-          payload: move,
-        });
-        expect(started.statusCode, started.body).toBe(200);
-        await vi.waitFor(() => expect(offered).not.toBeNull(), { timeout: 60_000 });
-        expect(ready).toBeNull();
         const { archiveId, dataKey, downloadToken } = offered!;
         const copy = (name: TransferCopyName) => ({
           name,
@@ -1755,14 +1752,33 @@ it(
         });
         const offer = { transferId, deploymentId, archiveId };
         const linuxHome = join(scratch, "linux", "Opensteer");
-        await expect(
+        const fetchBoth = () =>
           Promise.all([
             receiveHostCopy(join(scratch, "arrived"), { ...offer, copies: [copy("host")] }),
             arriveAgentHome(linuxHome, { ...offer, ...copy("agent-home") }),
-          ]),
-        ).resolves.toEqual([0, 0]);
+          ]);
+        // Both receivers go away when the first copy rests. No handover or installation.
+        await expect(fetchBoth()).resolves.toEqual([8, 8]);
+        expect(offered).toMatchObject({ resting: true });
+        expect(ready).toBeNull();
+        expect((await readMainComputer(runtime.store.database))?.sealedAt).toBeNull();
         const there = agentHomeArrival(linuxHome, archiveId).directories["agent-home"];
         expect(await readFile(join(there, "NOTE.md"), "utf8")).toBe("mac note\n");
+        await writeFile(join(agentHome, "NOTE.md"), "changed after the first copy\n");
+
+        const started = await runtime.app.inject({
+          method: "POST",
+          url: "/v1/rpc/commands.dispatch",
+          headers: { ...ownerHeaders, "content-type": "application/json" },
+          payload: move,
+        });
+        expect(started.statusCode, started.body).toBe(200);
+        await vi.waitFor(() => expect(offered).not.toHaveProperty("resting"), { timeout: 60_000 });
+        expect(ready).toBeNull();
+        await expect(fetchBoth()).resolves.toEqual([0, 0]);
+        expect(await readFile(join(there, "NOTE.md"), "utf8")).toBe(
+          "changed after the first copy\n",
+        );
         await vi.waitFor(() => expect(ready).not.toBeNull(), { timeout: 60_000 });
         expect(begun).toMatchObject({ archive: "source" });
         const moved = ready!;
