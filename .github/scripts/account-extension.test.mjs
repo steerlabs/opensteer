@@ -237,6 +237,20 @@ function refused(inputs) {
   return result;
 }
 
+test("an image built ahead touches no cluster, and nothing builds it twice", () => {
+  const push = "docker push " + registry + "/account:" + source;
+  const built = release({ ref: "--build" });
+  assert.equal(built.status, 0, built.output);
+  assert.match(built.calls, /docker build .*--target control-plane/);
+  assert.ok(built.calls.includes(push));
+  assert.doesNotMatch(built.calls, /kubectl/);
+  for (const ref of ["--build", "--release"]) {
+    const later = release({ ref, env: { HAS_IMAGE: "1" } });
+    assert.equal(later.status, 0, later.output);
+    assert.doesNotMatch(later.calls, /docker (?:build|push)/);
+  }
+});
+
 test("release keeps the public Account and stages only the read-only, pinned provider", () => {
   const result = release();
   assert.equal(result.status, 0, result.output);
