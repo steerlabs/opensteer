@@ -1973,20 +1973,25 @@ export async function admitServerPlacement(
   return execution.mode === "full-access" ? { answer: "now" } : { answer: "ask", reason: "mode" };
 }
 
+async function pluginHomeComputer(database: Kysely<DatabaseSchema>, owner: UserId) {
+  const home = await database
+    .selectFrom("personalSettings")
+    .select("agentHomeComputerId")
+    .where("ownerId", "=", owner)
+    .executeTakeFirst();
+  return home?.agentHomeComputerId;
+}
+
 export async function admitPluginHomeSource(
   database: Kysely<DatabaseSchema>,
   execution: Pick<ExecutionAuthority, "actor" | "ownerUserId" | "agentConnection" | "mode">,
   activity?: (runnerId: RunnerId) => ServerComputerActivity | undefined,
 ): Promise<CommandRuleAnswer> {
-  const home = await database
-    .selectFrom("personalSettings")
-    .select("agentHomeComputerId")
-    .where("ownerId", "=", execution.ownerUserId)
-    .executeTakeFirst();
+  const home = await pluginHomeComputer(database, execution.ownerUserId);
   return home
-    ? admitServerPlacement(database, execution, home.agentHomeComputerId, {
+    ? admitServerPlacement(database, execution, home, {
         purpose: "files",
-        activity: activity?.(home.agentHomeComputerId),
+        activity: activity?.(home),
       })
     : { answer: "not_found" };
 }
@@ -3426,9 +3431,12 @@ async function commandReach(
       if (
         installing &&
         source?.kind === "start" &&
-        target !== source.spec.folder.computerId &&
         !source.spec.sourceOnTarget &&
         !source.spec.snapshotDigest &&
+        target !==
+          (typeof source.spec.folder === "string"
+            ? await pluginHomeComputer(database, execution.ownerUserId)
+            : source.spec.folder.computerId) &&
         (await admitPluginHomeSource(database, execution)).answer === "not_found"
       )
         return outOfReach;

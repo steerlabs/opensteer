@@ -29,6 +29,7 @@ import {
   PluginAgentStore,
   PluginServerStore,
   PluginStore,
+  rebindPersonalAgentHome,
   pluginListLimit,
   withPersonalTransaction,
 } from "@opensteer/database";
@@ -1185,6 +1186,118 @@ it("records a crash against the new installation after uninstall and reinstall e
   expect(await f.store.get(owner, pluginId)).toMatchObject({ lastError: null, retired: true });
 });
 
+it("takes a server's source from the new Agent home only when asked to install it there", async (test) => {
+  const f = await fixture(test);
+  const owner = f.home.userId;
+  const publisher = publisherOver(f, f.part, {});
+  const { pluginId } = await publisher.publish(
+    { owner },
+    {
+      type: "plugins.publish",
+      idempotencyKey: "live",
+      name: "Live server",
+      pageSource: "server",
+      parts: {
+        server: {
+          kind: "start",
+          source: f.home.agentHome.path + "/apps/notes",
+          page: true,
+          targetDeviceId: f.deviceId,
+          start: "start",
+        },
+      },
+    },
+  );
+  const original = await f.store.get(owner, pluginId);
+  expect(original?.descriptor).toMatchObject({ kind: "start", spec: { folder: "apps/notes" } });
+  const { otherRunnerId, otherDeviceId } = await otherComputer(f, f.deviceId);
+  const current = { computerId: otherRunnerId, path: "/workspace" };
+  await f.database.updateTable("personalSettings").set({ agentHomeRebind: true }).execute();
+  await commitPersonalMutation(f.database, (tx) => rebindPersonalAgentHome(tx, current));
+  f.home.agentHome = current;
+  expect((await f.store.get(owner, pluginId))?.computerId).toBe(f.home.runnerId);
+  await expect(
+    f.part.start({
+      owner,
+      pluginId,
+      command: {
+        type: "plugins.server.start",
+        pluginId,
+        idempotencyKey: "restart",
+      },
+    }),
+  ).rejects.toThrow("Install this server on the new main computer");
+  const snapshot = vi.spyOn(f.sources, "snapshot").mockResolvedValue("a".repeat(64));
+  await f.part.reconcile(otherRunnerId);
+  await f.part.install({
+    owner,
+    pluginId,
+    deviceId: otherDeviceId,
+    command: {
+      type: "plugins.server.install",
+      pluginId,
+      deviceId: otherDeviceId,
+      idempotencyKey: "install",
+    },
+  });
+  expect(snapshot).toHaveBeenCalledWith(
+    expect.objectContaining({
+      agentHome: current,
+      folder: { ...current, path: "/workspace/apps/notes" },
+    }),
+  );
+  expect((await f.store.get(owner, pluginId))?.computerId).toBe(otherRunnerId);
+});
+
+it("carries a legacy Agent home source but leaves a computer's own program and unrelated paths alone", async (test) => {
+  const f = await fixture(test);
+  const { otherRunnerId } = await otherComputer(f, f.deviceId);
+  const root = f.home.agentHome;
+  const folder = { ...root, path: root.path + "/apps/notes" };
+  const start = { kind: "start", spec: { folder, command: "start" } };
+  const local = { ...start, spec: { ...start.spec, sourceOnTarget: true } };
+  const outside = {
+    ...start,
+    spec: { ...start.spec, folder: { ...root, path: root.path + "-other/app" } },
+  };
+  const pluginId = await versioned(f, [start, local, outside]);
+  const current = { computerId: otherRunnerId, path: "/workspace" };
+  await f.database.updateTable("personalSettings").set({ agentHomeRebind: true }).execute();
+  await commitPersonalMutation(f.database, (tx) => rebindPersonalAgentHome(tx, current));
+  const versions = await f.database
+    .selectFrom("pluginVersions")
+    .select("server")
+    .where("pluginId", "=", pluginId)
+    .orderBy("version")
+    .execute();
+  expect(versions.map((v) => v.server)).toEqual([
+    { ...start, spec: { ...start.spec, folder: "apps/notes" } },
+    local,
+    outside,
+  ]);
+});
+
+it("reinstalls a relative source in place when this is still the main computer", async (test) => {
+  const { f, owner, pluginId } = await retiredStart(test, { folder: "apps/notes" });
+  const snapshot = vi.spyOn(f.sources, "snapshot");
+  await f.part.install({
+    owner,
+    pluginId,
+    deviceId: f.deviceId,
+    command: {
+      type: "plugins.server.install",
+      pluginId,
+      deviceId: f.deviceId,
+      idempotencyKey: "here",
+    },
+  });
+  expect(snapshot).not.toHaveBeenCalled();
+  expect(await f.store.get(owner, pluginId)).toMatchObject({
+    descriptor: { spec: { folder: "apps/notes" } },
+    desiredState: "running",
+  });
+});
+
 it("snapshots Agent home for a start server reinstalled on another computer", async (test) => {
   const { f, owner, pluginId, install, otherRunnerId } = await retiredStart(test, {});
   const digest = "b".repeat(64);
@@ -1201,9 +1314,7 @@ it("snapshots Agent home for a start server reinstalled on another computer", as
 
 it("refuses to reinstall source on target on a different computer", async (test) => {
   const { install } = await retiredStart(test, { sourceOnTarget: true });
-  await expect(install()).rejects.toThrow(
-    "Publish a snapshot from Agent home to move this server.",
-  );
+  await expect(install()).rejects.toThrow("This server uses a program on its original computer");
 });
 
 /** No iPhone is in these fixtures. */

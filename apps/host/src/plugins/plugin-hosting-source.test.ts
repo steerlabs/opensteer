@@ -14,7 +14,7 @@ import { PluginHosting } from "./plugin-hosting.js";
 
 function fixture(input: {
   readonly agentHome: ComputerFolder;
-  readonly folder: ComputerFolder;
+  readonly folder: ComputerFolder | string;
   readonly sourceOnTarget: boolean;
 }) {
   const ownerId = createId("user");
@@ -74,6 +74,23 @@ describe("PluginHosting in-place server source sharing", () => {
   const otherComputer = createId("runner");
   const agentHome: ComputerFolder = { computerId: mainComputer, path: "/Users/person/Opensteer" };
 
+  it("previews a relative source on the present computer using its path rules", async () => {
+    const current = { computerId: otherComputer, path: "C:\\Home" };
+    const { hosting, ownerId, pluginId, collectSources } = fixture({
+      agentHome: current,
+      folder: "apps/notes",
+      sourceOnTarget: false,
+    });
+    await hosting.inspect(
+      { kind: "person", ownerId },
+      { type: "plugins.hosted.inspect", idempotencyKey: "inspect", pluginId, previewVersion: 1 },
+    );
+    expect(collectSources).toHaveBeenCalledWith({
+      agentHome: current,
+      folder: { ...current, path: "C:\\Home\\apps\\notes" },
+    });
+  });
+
   it("snapshots a sourceOnTarget server whose folder lives inside Agent home", async () => {
     const folder: ComputerFolder = {
       computerId: mainComputer,
@@ -97,28 +114,31 @@ describe("PluginHosting in-place server source sharing", () => {
     expect(inspected.preview?.archiveBytes).toBeGreaterThan(0);
   });
 
-  it("refuses with source-required when a sourceOnTarget server lives outside Agent home", async () => {
-    for (const folder of [
-      { computerId: mainComputer, path: "/Users/person/Developer/outside-app" },
-      { computerId: otherComputer, path: "/Users/person/Opensteer/Workspaces/main/todo-app" },
-    ]) {
-      const { hosting, ownerId, pluginId, collectSources } = fixture({
-        agentHome,
-        folder,
-        sourceOnTarget: true,
-      });
-      await expect(
-        hosting.inspect(
-          { kind: "person", ownerId },
-          {
-            type: "plugins.hosted.inspect",
-            idempotencyKey: "inspect",
-            pluginId,
-            previewVersion: 1,
-          },
-        ),
-      ).rejects.toMatchObject({ code: "conflict", reason: "source-required" });
-      expect(collectSources).not.toHaveBeenCalled();
-    }
-  });
+  it.each([true, false])(
+    "asks for a fresh source outside Agent home (sourceOnTarget %s)",
+    async (sourceOnTarget) => {
+      for (const folder of [
+        { computerId: mainComputer, path: "/Users/person/Developer/outside-app" },
+        { computerId: otherComputer, path: "/Users/person/Opensteer/Workspaces/main/todo-app" },
+      ]) {
+        const { hosting, ownerId, pluginId, collectSources } = fixture({
+          agentHome,
+          folder,
+          sourceOnTarget,
+        });
+        await expect(
+          hosting.inspect(
+            { kind: "person", ownerId },
+            {
+              type: "plugins.hosted.inspect",
+              idempotencyKey: "inspect",
+              pluginId,
+              previewVersion: 1,
+            },
+          ),
+        ).rejects.toMatchObject({ code: "conflict", reason: "source-required" });
+        expect(collectSources).not.toHaveBeenCalled();
+      }
+    },
+  );
 });

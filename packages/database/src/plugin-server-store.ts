@@ -47,7 +47,13 @@ export type PluginServerDescriptor = {
       /** The macOS permissions its document says this version asks for, by name. */
       readonly permissions: readonly string[];
     }
-  | { readonly kind: "start"; readonly spec: AppServerSpec }
+  | {
+      readonly kind: "start";
+      /** Agent home sources are relative. A program on a specific computer keeps its own folder. */
+      readonly spec: Omit<AppServerSpec, "folder"> & {
+        readonly folder: string | AppServerSpec["folder"];
+      };
+    }
   | {
       readonly kind: "launch";
       readonly launch: Extract<LocalMcpLaunch, { type: "stdio" }>;
