@@ -1,6 +1,7 @@
 import type { BrowserTabResidency } from "@opensteer/core";
 import { deviceDriverKey } from "./device-projection.js";
 import type { MachineSummary, TabViewer } from "@opensteer/protocol";
+import { classifyClientFailure } from "../connections/operation-error.js";
 
 /**
  * This device's viewer of each tab, as its own activation bound it. A window
@@ -224,3 +225,37 @@ export const slowPictureWords = "Taking longer than usual…";
 
 /** The words for a tab still asleep after its answer; it is shown with Try again. */
 export const tabAsleepAfterAnswer = "This tab went back to sleep before it opened.";
+
+/** How long each next ask waits after a refusal that will pass; the last wait repeats. */
+export const tabViewerWaitsMs: readonly number[] = [1_000, 2_000, 4_000, 8_000, 15_000];
+
+/** Refusals that only say the device or its link is away for now, never that the tab cannot open. */
+const transientCodes = new Set([
+  "runner_offline",
+  "runner-unavailable",
+  "transport-disconnected",
+  "transport-unreachable",
+  "transport-timed-out",
+  "outcome-unknown",
+  "primary-lost",
+  "target-suspended",
+]);
+
+/** Whether a failed Open only waits on the connection or the device coming back. */
+export function tabOpenWaits(error: unknown): boolean {
+  const failure = classifyClientFailure(error);
+  // Activation reconciles an existing tab ID. Only the first ask may spend a wake intent.
+  if (failure.kind === "cancelled" || failure.outcomeUnknown) return true;
+  if (transientCodes.has(failure.code) || transientCodes.has(failure.reason)) return true;
+  if (
+    failure.kind === "service" &&
+    error &&
+    typeof error === "object" &&
+    "status" in error &&
+    typeof error.status === "number" &&
+    error.status >= 500
+  )
+    return true;
+  // The Home says so itself of a refusal that will pass, such as while a profile's computer is away.
+  return ["service", "transport", "rejection"].includes(failure.kind) && failure.retryable;
+}

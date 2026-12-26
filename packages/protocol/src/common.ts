@@ -31,24 +31,62 @@ export const ProtocolErrorSchema = z.strictObject({
 });
 export type ProtocolError = z.infer<typeof ProtocolErrorSchema>;
 
-/** All a client may record of a realtime frame it could not read: never its contents. */
+/** A place in one of our own bundles: the file Vite built, named with its hash, its line and column. */
+const bundlePlace = /^[\w.-]{1,64}-[\w-]{8}\.js:\d{1,7}:\d{1,7}$/;
+const CodeFramesSchema = z.array(z.string().regex(bundlePlace)).max(32);
+const ErrorNameSchema = z.string().regex(/^[A-Za-z][A-Za-z0-9]{0,63}$/);
+
+/** Where in our code an error came from, never its words: they can carry what no log may keep. */
+export function errorOrigin(error: unknown): {
+  readonly errorFrames: string[];
+  readonly errorName: string;
+} {
+  if (!(error instanceof Error)) return { errorFrames: [], errorName: "Error" };
+  const stack = typeof error.stack === "string" ? error.stack : "";
+  // The name and the words stand before the stack, and a line of the words can look just like it.
+  // Only what follows exactly these words is the stack; where they differ, nothing is.
+  const name = /^[A-Za-z0-9]*/.exec(stack)![0];
+  const words = error.message === "" ? "\n" : `: ${error.message}\n`;
+  return {
+    errorFrames: stack.startsWith(words, name.length)
+      ? codeFrames(stack.slice(name.length + words.length))
+      : [],
+    errorName: ErrorNameSchema.safeParse(error.name).success ? error.name : "Error",
+  };
+}
+
+/** The places in our own bundles that a stack names. Every other part of it is left out. */
+export function codeFrames(stack: string | null | undefined): string[] {
+  return (stack ?? "")
+    .split("\n")
+    .flatMap((line) => {
+      const place = /^ {4}at (?:async |.* \()?\w+:\/\/[^\s()]+\/assets\/([^\s()/]+)\)?$/.exec(
+        line,
+      )?.[1];
+      return place !== undefined && bundlePlace.test(place) ? [place] : [];
+    })
+    .slice(0, 32);
+}
+
+/** All a client may record of a realtime frame it dropped its connection over: never its contents. */
 export const RealtimeFrameDiagnosticSchema = z.strictObject({
   apiEpoch: z.number().int().positive(),
   bytes: z.number().int().nonnegative(),
-  category: z.enum(["frame", "json", "schema"]),
+  /** `apply`: the frame read well, and this app failed on it at `errorFrames`. */
+  category: z.enum(["frame", "json", "schema", "apply"]),
   envelopeType: z.string().min(1).max(120),
+  errorFrames: CodeFramesSchema.optional(),
+  errorName: ErrorNameSchema.optional(),
   event: z.enum(["host.realtime.frame-ignored", "host.realtime.frame-rejected"]),
   issuePaths: z.array(z.string().min(1).max(1_024)).max(8),
 });
 export type RealtimeFrameDiagnostic = z.infer<typeof RealtimeFrameDiagnosticSchema>;
 
-const CodeFramesSchema = z.array(z.string().min(1).max(512)).max(32);
-
 /** All a page may record of what took it down: where in the code, never the error's words. */
 export const RendererFailureDiagnosticSchema = z.strictObject({
   componentFrames: CodeFramesSchema,
   errorFrames: CodeFramesSchema,
-  errorName: z.string().regex(/^[A-Za-z][A-Za-z0-9]{0,63}$/),
+  errorName: ErrorNameSchema,
 });
 export type RendererFailureDiagnostic = z.infer<typeof RendererFailureDiagnosticSchema>;
 

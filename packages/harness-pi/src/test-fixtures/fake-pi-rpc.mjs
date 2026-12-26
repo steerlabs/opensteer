@@ -80,7 +80,10 @@ const instructionsPath = extensionPath
       /const CONFIG = (\{[\s\S]*?\n\});/u.exec(readFileSync(extensionPath, "utf8"))?.[1] ?? "{}",
     ).instructionsPath
   : undefined;
-const sessionDirectory = process.env.FAKE_PI_SESSION_DIR ?? join(process.cwd(), ".fake-pi");
+// Without a directory of the test's own, history goes where Pi keeps it.
+const sessionDirectory =
+  process.env.FAKE_PI_SESSION_DIR ??
+  join(process.env.PI_CODING_AGENT_DIR ?? join(process.cwd(), ".fake-pi"), "sessions");
 const sessionPath = sessionArgument ?? join(sessionDirectory, "session.jsonl");
 let sessionId = process.env.FAKE_PI_SESSION_ID ?? "01a0ae39-e96f-70ab-b1c9-0faf62275432";
 

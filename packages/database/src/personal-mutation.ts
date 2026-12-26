@@ -48,7 +48,7 @@ import {
 import { readTaskWorkClosure } from "./task-work.js";
 import { writeThreadQueues } from "./personal-queue-view.js";
 
-import { refreshAssignmentWorkerSummaries } from "./assignment-store.js";
+import { refreshAssignmentWorkerSummaries, settleIdleAssignments } from "./assignment-store.js";
 
 const retainedRows = 4_096;
 const retainedBytes = 32 * 1024 * 1024;
@@ -926,6 +926,13 @@ async function writePersonalMutation<Result>(
       await publishThreadSummary(tx, id);
       await refreshAssignmentWorkerSummaries(tx, id);
     }
+  const changed = new Set([
+    ...mutation.touchedThreads,
+    ...mutation.ownWorkDirty,
+    ...mutation.subtreeWorkDirty,
+  ]);
+  if (schema === "current" && !isOfflineSettlement(tx))
+    await settleIdleAssignments(tx, [...changed]);
   // Each task's queue and summary are published once, from the commit's final rows.
   for (;;) {
     const queues = mutation.takeQueues();

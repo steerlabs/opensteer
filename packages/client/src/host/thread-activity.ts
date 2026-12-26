@@ -147,6 +147,11 @@ export type ThreadStartWaitKind =
   | "account-preparing"
   | "account-signed-out";
 
+export interface ThreadStartWait {
+  readonly kind: ThreadStartWaitKind;
+  readonly label: string;
+}
+
 /**
  * Why a task's next Run waits, for the web and the phone alike. What holds it now comes before
  * what held it last: an unconfirmed stop, then the computer offline, its agents stopped or their
@@ -160,7 +165,7 @@ export function threadStartWait(
       "environmentId" | "harnessInstanceId" | "harnessLabel" | "runStartHoldReason"
     >;
   },
-): { readonly kind: ThreadStartWaitKind; readonly label: string } | null {
+): ThreadStartWait | null {
   const queued = nextQueuedRun(input);
   if (queued === null) return null;
   const environment = input.environments.find(({ id }) => id === input.thread.environmentId);
@@ -221,9 +226,8 @@ export function threadStartWait(
   }
 }
 
-/** The words of `threadStartWait`, which the transcript shows in place of "Starting". */
-export function threadStartHold(input: Parameters<typeof threadStartWait>[0]): string | null {
-  return threadStartWait(input)?.label ?? null;
+export function sameThreadStartWait(a: ThreadStartWait | null, b: ThreadStartWait | null): boolean {
+  return a?.kind === b?.kind && a?.label === b?.label;
 }
 
 /**
@@ -317,7 +321,7 @@ export type ThreadActivityIndicator =
  * latest turn already says what it is doing while it is live, so the line
  * stands in only until there is one. A conversation shows Opensteer typing
  * instead, and nothing while it waits: the question is docked in the composer.
- * Work held back from starting says why, as `threadStartHold` words it:
+ * Work held back from starting says why, as `threadStartWait` words it:
  * typing would claim a reply nobody is writing yet.
  */
 export function threadActivityIndicator(

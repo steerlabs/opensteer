@@ -169,6 +169,7 @@ let root: Root | undefined;
 let host: MockHostClient | undefined;
 afterEach(() => {
   act(() => root?.unmount());
+  vi.useRealTimers();
   host?.dispose();
   document.body.replaceChildren();
   state.host = null;
@@ -443,6 +444,8 @@ describe("a connected agent's one view on the phone", () => {
   });
 
   it("shows its history one day after another, and pages earlier", async () => {
+    // At noon: just after midnight, what this scene did minutes ago was yesterday.
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 9, 30, 12) });
     const client = scene({ livePanel: "one-history" });
     const original = client.rpc["connections.activity"];
     const all = await original({ connectionId: mockAgentWorkAgents.quiet });

@@ -6,6 +6,7 @@ import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import type { PluginService } from "../../apps/host/src/plugins/plugin-service.js";
 
 const usage = `Usage:
@@ -86,7 +87,9 @@ if (!process.argv.includes("--payload-only")) {
     origin: "https://fixture.invalid",
     npmRegistry: registry.origin,
     processEntry: new URL("../../apps/host/dist/plugin-engine.js", import.meta.url),
-    bridge: new URL("../../apps/host/dist/plugin-engine-bridge.json", import.meta.url).pathname,
+    bridge: fileURLToPath(
+      new URL("../../apps/host/dist/plugin-engine-bridge.json", import.meta.url),
+    ),
   } as const;
   const mib = (kib: number) => Math.round(kib / 1024);
   const footprint = (pid: number) => {

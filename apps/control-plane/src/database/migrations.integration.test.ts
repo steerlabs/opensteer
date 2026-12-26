@@ -877,53 +877,58 @@ integration("browser pool expand-only migration (0036_browser_pool)", () => {
 });
 
 integration("hosted browsers from 0073 (0074_cloud_browsers)", () => {
-  it.each(["auth_sessions", "cloud_computers", "cloud_computer_egress_endpoints"])(
-    "rolls back and can retry when a writer holds %s",
-    async (table) => {
-      const name = `opensteer_browser_upgrade_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
-      const url = new URL(databaseUrl!);
-      url.pathname = "/postgres";
-      const maintenance = new Pool({ connectionString: url.toString() });
-      url.pathname = `/${name}`;
-      const options = { connectionString: url.toString(), maxConnections: 1 };
-      const database = createControlPlaneDatabase(options);
-      const other = createControlPlaneDatabase(options);
-      try {
-        await maintenance.query(`create database ${name}`);
-        await migrateControlPlaneTo(database, "0073_browser_grants");
-        await other.transaction().execute(async (writer) => {
-          await sql`lock table ${sql.table(table)} in row exclusive mode`.execute(writer);
-          await database.connection().execute(async (migrator) => {
-            // A missing lock timeout must fail as statement cancellation (57014), not hang CI.
-            await sql`set statement_timeout = '15s'`.execute(migrator);
-            await expect(migrateControlPlaneToLatest(migrator)).rejects.toMatchObject({
-              message: expect.stringMatching(/0074_cloud_browsers.*lock.*retry/i),
-              cause: { code: "55P03" },
-            });
+  // Each waits out the migration's own ten-second lock timeout: side by side, on databases of their own.
+  it("rolls back and can retry when a writer holds a table it changes", async () => {
+    const outcomes = await Promise.allSettled(
+      ["auth_sessions", "cloud_computers", "cloud_computer_egress_endpoints"].map(retriesAfter),
+    );
+    for (const outcome of outcomes) if (outcome.status === "rejected") throw outcome.reason;
+  });
+  async function retriesAfter(table: string): Promise<void> {
+    const name = `opensteer_browser_upgrade_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
+    const url = new URL(databaseUrl!);
+    url.pathname = "/postgres";
+    const maintenance = new Pool({ connectionString: url.toString() });
+    url.pathname = `/${name}`;
+    const options = { connectionString: url.toString(), maxConnections: 1 };
+    const database = createControlPlaneDatabase(options);
+    const other = createControlPlaneDatabase(options);
+    try {
+      await maintenance.query(`create database ${name}`);
+      await migrateControlPlaneTo(database, "0073_browser_grants");
+      await other.transaction().execute(async (writer) => {
+        await sql`lock table ${sql.table(table)} in row exclusive mode`.execute(writer);
+        await database.connection().execute(async (migrator) => {
+          // A missing lock timeout must fail as statement cancellation (57014), not hang CI.
+          await sql`set statement_timeout = '15s'`.execute(migrator);
+          await expect(migrateControlPlaneToLatest(migrator), table).rejects.toMatchObject({
+            message: expect.stringMatching(/0074_cloud_browsers.*lock.*retry/i),
+            cause: { code: "55P03" },
           });
         });
-        const state = await sql`
-          select max(name) as latest, to_regclass('public.cloud_computer_browsers') as browsers,
-            exists(select from information_schema.columns where table_schema='public'
-              and table_name='cloud_computer_egress_endpoints' and column_name='country') as country
-          from public.kysely_migration
-        `.execute(database);
-        expect(state.rows).toEqual([
-          { latest: "0073_browser_grants", browsers: null, country: false },
-        ]);
-        const upgraded = await migrateControlPlaneToLatest(database);
-        expect(upgraded.results?.map((step) => step.migrationName)).toContain(
-          "0074_cloud_browsers",
-        );
-        expect((await migrateControlPlaneToLatest(database)).results).toEqual([]);
-      } finally {
-        await other.destroy();
-        await database.destroy();
-        await maintenance.query(`drop database if exists ${name}`);
-        await maintenance.end();
-      }
-    },
-  );
+      });
+      const state = await sql`
+        select max(name) as latest, to_regclass('public.cloud_computer_browsers') as browsers,
+          exists(select from information_schema.columns where table_schema='public'
+            and table_name='cloud_computer_egress_endpoints' and column_name='country') as country
+        from public.kysely_migration
+      `.execute(database);
+      expect(state.rows, table).toEqual([
+        { latest: "0073_browser_grants", browsers: null, country: false },
+      ]);
+      const upgraded = await migrateControlPlaneToLatest(database);
+      expect(
+        upgraded.results?.map((step) => step.migrationName),
+        table,
+      ).toContain("0074_cloud_browsers");
+      expect((await migrateControlPlaneToLatest(database)).results, table).toEqual([]);
+    } finally {
+      await other.destroy();
+      await database.destroy();
+      await maintenance.query(`drop database if exists ${name}`);
+      await maintenance.end();
+    }
+  }
 });
 
 integration("every Cloud Computer's browser in the pool (0040_browser_always_pooled)", () => {

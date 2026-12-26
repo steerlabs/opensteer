@@ -97,6 +97,7 @@ for an optional workspace) in **Settings → Account → Cloud Computer**.
 ## Connect from a terminal or T3 Code
 
 This is for an optional Linux workspace. A personal computer takes no SSH key.
+There, see [Use T3 Code on your Cloud Computer](#use-t3-code-on-your-cloud-computer).
 
 1. On the desktop, add an Ed25519 SSH **public** key. The contents of
    `~/.ssh/id_ed25519.pub` are suitable. Keep the private key on your device.
@@ -222,6 +223,57 @@ install a private network such as [Tailscale](https://tailscale.com/kb/1193/tail
 and open the sign-in link it gives you. An open connection keeps the computer
 awake.
 
+### Use T3 Code on your Cloud Computer
+
+T3 Code runs beside Opensteer on your Cloud Computer, without SSH or a public
+address. It uses the Claude Code and Codex installed there, and the same
+sign-ins. Ask an agent on your Cloud Computer to do these steps, or run them in
+a terminal page there.
+
+```sh
+curl -fsSL https://t3.codes/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH" XDG_RUNTIME_DIR="/run/user/$(id -u)"
+t3 service install
+t3 service protect --yes
+t3 service restart
+pcc sleep allow t3code.service
+```
+
+Without the last command the computer never sleeps. Then connect it to your
+[T3 account](https://t3.codes/docs/remote-access). Use your own address there:
+
+```sh
+t3 connect --for you@example.com
+```
+
+It prints a code. On a device where you use T3 Code, choose **Add machine** only
+if it shows the same code.
+
+To open web pages in T3 Code on this computer, open one tab there first. Then
+run the setup once:
+
+```sh
+sudo "$(command -v t3)" browser setup --base-dir ~/.t3
+```
+
+- **While T3 Code's agents work, the computer stays awake.** It can sleep a few
+  minutes after the last one is done.
+- **An open terminal in T3 Code keeps it awake.** Close terminals you no longer
+  need.
+- **T3 Code's browser keeps it awake, even after you close its last tab.** To let
+  the computer sleep with it, run these two commands once. The second one also
+  covers any other Chromium you start there. While T3 Code's agents work, the
+  computer stays awake all the same.
+
+  ```sh
+  pcc sleep allow 't3code-preview-browser-*.scope'
+  pcc sleep allow 'app-org.chromium.Chromium-*.scope'
+  ```
+
+- **T3 Code can't wake the computer.** While it sleeps, T3 Code shows it as
+  reconnecting. Choose **Wake computer** in Opensteer. T3 Code then reconnects
+  by itself.
+
 ## Leave work running
 
 Closing a laptop leaves Opensteer online. Run long terminal commands in
@@ -234,8 +286,9 @@ under another account. Running time can incur charges.
 If Linux stays on longer than you expect, check the power settings
 or check the Account website. Supported workspaces can report an open SSH
 connection, a running program or a Docker container. Disconnect any unused
-T3 Code and terminal sessions. Linux sends only a category for this status.
-Command lines, program names and project paths stay on the machine.
+T3 Code and terminal sessions. Linux sends only a category for this status, and
+for a program its plain name, such as `node` or “T3 Code’s terminal”.
+Command lines and project paths stay on the machine.
 If Opensteer cannot confirm Linux is idle, it leaves the machine running.
 Save your work before stopping it manually.
 
@@ -262,8 +315,10 @@ to keep it awake for two hours.
 Run `pcc sleep allow <unit>` for an installed service that can be interrupted
 at any time, such as `pcc sleep allow my-app.service`. The service can still
 hold a sleep inhibitor while it works. A request to its port cannot wake
-the computer. Check your choices with `pcc sleep status` and use
-`pcc sleep keep <unit>` to withdraw permission.
+the computer. If a program names its units anew each time, give a beginning of
+at least 8 characters and one `*` before the suffix, in quotes:
+`pcc sleep allow 'my-editor-*.scope'`. Check your choices with
+`pcc sleep status` and use `pcc sleep keep <unit>` to withdraw permission.
 
 A service that sleeps with the computer goes on where it was. Its own timers
 stand still meanwhile, so a ten minute wait inside the program ends later by

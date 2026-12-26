@@ -77,6 +77,7 @@ import {
   type RunWorkspace,
   type RunAttachmentPlan,
   runAttachmentInventoryMaxEntries,
+  codeSkillCapability,
   managerSkillCapability,
   taskTitleCapability,
 } from "@opensteer/protocol";
@@ -669,6 +670,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
       chat: context.thread.chat,
       personalContext: context.personalContext,
       accessMode: runAccessMode,
+      withoutCodeSkill: !identity.capabilities.includes(codeSkillCapability),
       managerSkill: identity.capabilities.includes(managerSkillCapability),
       ...(toolExposure ? { toolExposure } : {}),
     });

@@ -71,6 +71,7 @@ import { confirmedCommandFailure } from "../commands/command-effect.js";
 import type { CommandAuthority } from "../commands/dispatch.js";
 import { hostedAppsBlocked, type HostedAppsClientPort } from "./hosted-apps-client.js";
 import type { PagesPart } from "./parts/pages-part.js";
+import { serverFolderRelativeSegments } from "./parts/server-source.js";
 
 /**
  * Who asks for a cloud copy or a share link: the person on their session, or an agent the door
@@ -604,7 +605,11 @@ export class PluginHosting {
     } else {
       let entries: AppArchiveEntry[];
       if (server) {
-        if (server.sourceOnTarget || version !== app.version.version)
+        const agentHome = await this.#options.agentHome();
+        if (
+          version !== app.version.version ||
+          (server.sourceOnTarget && !folderInAgentHome(agentHome, server.folder))
+        )
           throw new OpensteerError({
             code: "conflict",
             reason: "source-required",
@@ -614,7 +619,7 @@ export class PluginHosting {
         // Its folder in Agent home is read now: admitted again, as a publish is, just before.
         await this.#admitHomeSource(actor, ownerId, command);
         entries = await this.#options.collectSources({
-          agentHome: await this.#options.agentHome(),
+          agentHome,
           folder: server.folder,
         });
       } else entries = await this.#options.pages.entries(record.pages!);
@@ -1845,6 +1850,15 @@ function failureWords(error: unknown): string {
 
 function accessOwner(actor: HostingActor): UserId {
   return actor.kind === "person" ? actor.ownerId : actor.authority.caller.userId;
+}
+
+function folderInAgentHome(agentHome: ComputerFolder, folder: ComputerFolder): boolean {
+  try {
+    serverFolderRelativeSegments(agentHome, folder);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // Apply the same boundary to fresh folders and stored package snapshots. A server's

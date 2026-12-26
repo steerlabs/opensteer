@@ -1642,6 +1642,35 @@ describe("PersonalDeploymentSupervisor", () => {
     expect(fixture.files.markPersonalStateConverted).not.toHaveBeenCalled();
   });
 
+  it("asks for an update, and never offers to start fresh, when a newer Opensteer updated the data", async () => {
+    const plan = vi.fn();
+    const fixture = supervisorFixture(null, undefined, undefined, undefined, {
+      dataReset: { plan, pending: async () => null } as unknown as PersonalDataReset,
+    });
+    fixture.host.waitForHost.mockImplementationOnce(() => new Promise(() => undefined));
+    const starting = fixture.supervisor.start();
+    await vi.waitFor(() => {
+      expect(
+        fixture.processes.children.find(({ component }) => component === "host"),
+      ).toBeDefined();
+    });
+    const host = fixture.processes.children.find(({ component }) => component === "host")!;
+    host.stderr.write(
+      "NewerDatabaseError: A newer Opensteer updated this database (9999_future). Use that release or a later one to open it.\n",
+    );
+    host.stderr.end();
+    host.emit("exit", 1, null);
+
+    await expect(starting).rejects.toThrow("update Opensteer to open it");
+    expect(fixture.supervisor.status).toMatchObject({
+      canStart: false,
+      issue: { code: "update-incompatible", repairAction: "update-opensteer" },
+      state: "update-required",
+    });
+    expect(plan).not.toHaveBeenCalled();
+    expect(fixture.supervisor.oldData).toBeNull();
+  });
+
   it("includes redacted service diagnostics when readiness times out", async () => {
     const fixture = supervisorFixture(null);
     fixture.host.waitForRunner.mockImplementationOnce(() => new Promise(() => undefined));

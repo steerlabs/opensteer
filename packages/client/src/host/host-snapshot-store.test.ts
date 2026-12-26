@@ -17,17 +17,20 @@ describe("Host snapshot selectors", () => {
     );
   });
 
-  it("publishes a move of the main computer, which changes nothing else", () => {
+  it("keeps the move visible as copying gives way to a pause and then ends", () => {
     const harness = clientHarness();
     const store = hostSnapshotStore(harness.client);
     const selection = createHostSelection(store, (snapshot) => snapshot, sameStableHostSnapshot);
     const observer = observeSelection(selection);
-    for (const scene of ["moving", "moving-packing", "ok"] as const) {
-      const mainComputer = mockMainComputerStatus(scene);
-      harness.publish({ ...harness.snapshot(), mainComputer });
-      expect(observer.value().mainComputer).toEqual(mainComputer);
+    try {
+      for (const step of ["moving-copying", "moving-packing", "moving-waiting", "ok"] as const) {
+        const mainComputer = mockMainComputerStatus(step);
+        harness.publish({ ...harness.snapshot(), mainComputer });
+        expect(observer.value().mainComputer).toEqual(mainComputer);
+      }
+    } finally {
+      observer.unsubscribe();
     }
-    observer.unsubscribe();
   });
 
   it("publishes platform reachability changes even when Host connection state is unchanged", () => {

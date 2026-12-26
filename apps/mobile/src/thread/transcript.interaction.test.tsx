@@ -35,7 +35,7 @@ import {
 import { ActiveUsageLimitContext, type ActiveUsageLimit } from "@opensteer/client/react";
 import { mockComputerUseToolRefs, mockComputerUseTurn, withToolStep } from "@opensteer/client/mock";
 import { MockHostClient } from "@opensteer/client/mock";
-import { scopedTranscriptFixture } from "@opensteer/client/test-support";
+import { foldedWorkFixture, scopedTranscriptFixture } from "@opensteer/client/test-support";
 import { TabIdSchema, ThreadIdSchema } from "@opensteer/core";
 import { visualMediaType } from "@opensteer/shared/transcriptMedia";
 import {
@@ -1302,6 +1302,61 @@ describe("a turn's subagents", () => {
       container.querySelector<HTMLButtonElement>('button[aria-label^="2 subagents"]')!.click(),
     );
     expect(cards(container)).toEqual(["Map the parser", "Read the protocol", "Check the tests"]);
+  });
+});
+
+describe("a turn whose work folds into several stretches", () => {
+  async function opened() {
+    const work = await foldedWorkFixture();
+    const { container, render } = setup();
+    const draw = () =>
+      render(work.source.getSnapshot().entries.slice(), {}, true, (row) => (
+        <TaskScopeContext
+          value={{
+            focused: true,
+            hostClient: work.client,
+            onOpenSubagent: () => undefined,
+            onViewWork: () => undefined,
+            threadId: work.threadId,
+          }}
+        >
+          {row}
+        </TaskScopeContext>
+      ));
+    draw();
+    const release = work.source.subscribe(draw);
+    await act(async () => statusLine(container).click());
+    const dispose = () => {
+      release();
+      work.dispose();
+    };
+    return { ...work, container, dispose };
+  }
+
+  it("reads each stretch once, and again only the one that failed when asked to retry", async () => {
+    const { anchorIds, container, dispose, landed, reads } = await opened();
+    const answer = async (index: number) => {
+      await act(async () => reads[index]!.answer());
+      expect(landed(index)).toBe(true);
+    };
+    try {
+      expect(reads.map(({ anchorId }) => anchorId)).toEqual(anchorIds);
+      await answer(0);
+      expect(reads).toHaveLength(3);
+      expect(container.textContent).toContain("Loading steps…");
+      await act(async () => reads[1]!.fail());
+      expect(container.textContent).toContain("Couldn’t load steps");
+      await act(async () => press(container, "Tap to retry"));
+      expect(reads.map(({ anchorId }) => anchorId)).toEqual([...anchorIds, anchorIds[1]]);
+      await answer(2);
+      expect(container.textContent).toContain("Loading steps…");
+      await answer(3);
+      expect(reads).toHaveLength(4);
+      expect(container.textContent).not.toContain("Loading steps…");
+      expect(container.textContent).not.toContain("Couldn’t load steps");
+    } finally {
+      await act(async () => dispose());
+    }
   });
 });
 

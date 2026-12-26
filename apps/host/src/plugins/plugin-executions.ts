@@ -89,6 +89,10 @@ export function pluginInputNext(executionId: string) {
   return `Waiting for the person's input in the task. Call plugin_resume(${JSON.stringify({ executionId })}) to wait up to ${agentOperationHoldMs / 1_000} seconds. Avoid polling in a tight loop.`;
 }
 
+/** Whether an agent reads the answer. A program or a plugin computes with it, and needs it whole. */
+export const readsAnswers = (caller: AgentCaller) =>
+  caller.kind === "run" ||
+  (caller.kind === "connection" && caller.agentConnection?.principalKind !== "plugin");
 /** A connected agent's direct plugin run: its scoped caller key ends with its operation's id. */
 export function directPluginOperation(caller: string): AgentOperationId | undefined {
   return AgentOperationIdSchema.safeParse(caller.slice(caller.lastIndexOf(":") + 1)).data;
@@ -833,7 +837,11 @@ export class PluginExecutions {
       .parse(input);
     const call =
       operation === "call"
-        ? operations.call.input.parse({ calls: args.calls, executionId: id })
+        ? operations.call.input.parse({
+            calls: args.calls,
+            executionId: id,
+            ...(readsAnswers(caller) ? { preview: true } : {}),
+          })
         : undefined;
     const program =
       operation === "execute"
@@ -1415,6 +1423,7 @@ export class PluginExecutions {
               calls: { path: reviewed.path, input: reviewed.input },
               reviewed,
               executionId: row.id,
+              ...(readsAnswers(caller) ? { preview: true } : {}),
             },
             this.#context(row),
             signal,

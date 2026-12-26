@@ -449,7 +449,7 @@ export const AgentTranscript = memo(function AgentTranscript({
   /** A request waiting on the reader is on screen, so "Waiting for you" is not said again. */
   requestShown?: boolean;
   revealMessage?: { readonly id: string } | null;
-  /** Why the Thread's queued work has not started, from `threadStartHold`. */
+  /** Why the Thread's queued work has not started, from `threadStartWait`. */
   startHold?: string | null;
   /** The Thread this transcript is, so only other agents need attribution. */
   threadId?: string | null;
@@ -2473,6 +2473,8 @@ function OwnMessage({
     reveal !== null,
   );
   const message = useTranscriptMessage(client, threadId, previewMessage, open);
+  // A waiting preview has no transcript body to expand until its turn.
+  const clippedQueue = queued && !previewMessage.itemId && previewMessage.previewTruncated;
   const outbox = client ? hostMessageOutbox(client) : null;
   const computer = useClientConnectionName(client?.connection ?? null);
   const away = useMainComputerAway(client?.connection ?? null);
@@ -2617,11 +2619,11 @@ function OwnMessage({
             <div className="msg--user">
               <MessageFold
                 lines={messageFoldLines(message, viewerUserId)}
-                more={previewMessage.previewTruncated === true}
+                more={!clippedQueue && previewMessage.previewTruncated === true}
                 onOpenChange={setOpen}
                 open={open}
               >
-                <PersonWords text={message.body} />
+                <PersonWords text={clippedQueue ? `${message.body}…` : message.body} />
               </MessageFold>
             </div>
           </div>

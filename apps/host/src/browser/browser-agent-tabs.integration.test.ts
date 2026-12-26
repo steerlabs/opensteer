@@ -548,6 +548,9 @@ integration("page tab adapter", () => {
         page: async () => {
           throw new Error("unexpected");
         },
+        pages: async () => {
+          throw new Error("unexpected");
+        },
       },
       computer: async () => ({
         name: "Computer",

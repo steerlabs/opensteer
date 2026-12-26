@@ -160,6 +160,15 @@ it
           async () => expect(await thread()).toMatchObject({ unconfirmedStopRunId: first.runId }),
           { timeout: 5000 },
         );
+        // The Runner looks for the missing agent every two seconds, and finding none proves nothing.
+        await expect(
+          vi.waitFor(
+            async () => expect((await thread()).unconfirmedStopRunId).not.toBe(first.runId),
+            { timeout: 3000 },
+          ),
+          "the worker's stop was confirmed without proof",
+        ).rejects.toThrow();
+        expect(await thread()).toMatchObject({ unconfirmedStopRunId: first.runId });
         expect(await thread(other)).toMatchObject({ unconfirmedStopRunId: prior.runId });
         expect(runtime.runner!.activeRunIds()).toEqual([]);
         await listen();

@@ -8,12 +8,14 @@ import {
   continueAtMainComputer,
   followedAccounts,
   placeChoices,
+  placeFollowingTasks,
   type AccountOrigin,
   type FollowedAccount,
   type OpensteerStore,
 } from "@opensteer/database";
 import type { HarnessObservedConnection } from "@opensteer/protocol";
 import { beforeEach, expect, it, vi } from "vitest";
+import { agentHomeReady } from "../runtime/runtime.js";
 import { FollowingWork } from "./following-work.js";
 
 vi.mock("@opensteer/database", async (original) => ({
@@ -77,9 +79,15 @@ const as = (one: Account, accountLabel: string, billingLabel?: string) => {
 const on = (environmentId: EnvironmentId) =>
   known.filter((one) => one.environmentId === environmentId && one.removedAt === null);
 /** The Home with these accounts, whose main computer is `main`. */
-const home = (main: EnvironmentId, now = { connected: true, known: true }) => {
+const home = (
+  main: EnvironmentId,
+  now: { connected: boolean; known: boolean; arriving?: boolean } = {
+    connected: true,
+    known: true,
+  },
+) => {
   const row = {
-    executeTakeFirst: async () => ({ id: main }),
+    executeTakeFirst: async () => (now.arriving ? undefined : { id: main }),
     innerJoin: () => row,
     select: () => row,
     selectFrom: () => row,
@@ -141,6 +149,40 @@ const move = async (followed: readonly Account[], to = cloud) => {
     ]),
   );
 };
+
+it.each(["Agent home", "account catalog"])(
+  "places waiting tasks and automations as soon as %s arrives last",
+  async (last) => {
+    vi.mocked(followedAccounts).mockResolvedValue([account("ambient")]);
+    account("ambient", cloud);
+    const now = { connected: true, known: false, arriving: true };
+    const { work } = home(cloud, now);
+    const homeArrives = () => {
+      now.arriving = false;
+      agentHomeReady({ bump: vi.fn() }, { wake: vi.fn() }, work);
+    };
+    const catalogArrives = () => {
+      now.known = true;
+      work.wake();
+    };
+    try {
+      const [first, second] =
+        last === "Agent home"
+          ? ([catalogArrives, homeArrives] as const)
+          : ([homeArrives, catalogArrives] as const);
+      first();
+      await work.idle();
+      expect(placeFollowingTasks).not.toHaveBeenCalled();
+
+      // No later catalog update or schedule tick to wake placement.
+      second();
+      await work.idle();
+      expect(placeFollowingTasks).toHaveBeenCalledOnce();
+    } finally {
+      await work.close();
+    }
+  },
+);
 
 it("keeps every account apart on the way there and back, whatever is signed in meanwhile", async () => {
   const first = as(account("ambient"), "me@example.test", "Plus");

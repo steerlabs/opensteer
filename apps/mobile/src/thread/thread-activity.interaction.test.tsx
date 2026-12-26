@@ -8,7 +8,7 @@ import {
   taskWorkView,
   threadActivity,
   threadActivityIndicator,
-  threadStartHold,
+  threadStartWait,
   threadStopTarget,
   transcriptVoice,
   type MessageEntry,
@@ -231,7 +231,8 @@ describe("a Thread's activity on the phone", () => {
         runQueue: scenario.runQueue,
         thread,
       });
-      const startHold = threadStartHold({ environments, runQueue: scenario.runQueue, thread });
+      const startHold =
+        threadStartWait({ environments, runQueue: scenario.runQueue, thread })?.label ?? null;
       const indicator = threadActivityIndicator(activity, {
         conversation: false,
         groups: groupTranscriptEntries(scenario.entries, { startHold }),

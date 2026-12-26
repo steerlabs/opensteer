@@ -3,7 +3,7 @@ import type { MediaSubscribeTarget } from "@opensteer/media";
 import type { FixtureInputQueue, HostSnapshot, NamedPlace } from "@opensteer/client/host";
 import { placeWords } from "./place-row.js";
 import { mockInputQueue, withToolStep } from "@opensteer/client/mock";
-import { DeviceIdSchema } from "@opensteer/core";
+import { DeviceIdSchema, messageTextPartMaxLength } from "@opensteer/core";
 // @vitest-environment happy-dom
 
 import { aiSharingTestPermission } from "../../test-support/ai-sharing.js";
@@ -2822,11 +2822,15 @@ describe("a chat", () => {
       chatFor({ earlier: true, entries: [...talk, ...older, ...quiet], run: null }),
     ];
     let empty = false;
-    host.loadEarlierTranscript.mockImplementation(async () => {
+    // The pane asks from an effect. Let the current act finish the page instead of
+    // starting another act with host.move while React is committing.
+    const loadEarlier = host.loadEarlierTranscript.getMockImplementation()!;
+    host.loadEarlierTranscript.mockImplementation(async (...args) => {
       empty ||= text(document.body).includes("What would you like to do?");
       const next = pages.shift();
-      if (next) host.move(next);
-      return next !== undefined;
+      if (!next) return false;
+      host.holdEarlier(next);
+      return loadEarlier(...args);
     });
     const { container } = await mount(host, chatId);
     await settle();
@@ -6235,7 +6239,7 @@ it("recovers dictation that finished after leaving a full reply draft", async ()
   const host = fakeHost(snapshotFor({ entries: [], run: null, threadId: workId }));
   const files = new MemoryPrivateFilesystem();
   const { container } = await mount(host, workId, { files });
-  const saved = "x".repeat(15_990);
+  const saved = "x".repeat(messageTextPartMaxLength - 10);
   const dictated = "These words must all survive.";
   await type(container, "Message", saved);
   await act(async () => composerEditorFake.select?.({ start: saved.length, end: saved.length }));
@@ -6901,6 +6905,7 @@ it("says nothing of the main computer while it is there, and its offline status 
   await type(container, "Message", "And");
   expect(wake.mock.calls).toEqual([[{ environmentId: id }]]);
   // Sent, it says what the task waits for, not "Starting" on a computer that is asleep.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const asleep = host.client.getSnapshot() as typeof initial;
   const run = { createdAt: at, id: "run_1", runOrdinal: 1, threadId: workId };
   host.move({
@@ -6910,11 +6915,16 @@ it("says nothing of the main computer while it is there, and its offline status 
       thread.id === workId ? { ...thread, status: "running" } : thread,
     ),
   });
-  await settle();
+  await act(async () => vi.advanceTimersByTimeAsync(0));
   expect(container.textContent).toContain(
     `Waking ${environment.name}. This starts once it connects.`,
   );
   expect(container.querySelector("header")?.textContent).toContain(`${name} waking`);
+  // After 20 seconds it says that this is long.
+  expect(container.textContent).not.toContain("longer than usual");
+  await act(async () => vi.advanceTimersByTimeAsync(20_000));
+  expect(container.textContent).toContain("once it connects. This is taking longer than usual.");
+  vi.useRealTimers();
   // Opened while it sleeps, the task starts it at once.
   await mount(host, workId, {});
   expect(wake).toHaveBeenCalledTimes(2);

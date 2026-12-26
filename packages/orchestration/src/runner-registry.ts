@@ -755,7 +755,7 @@ interface RunnerSleep {
   readonly generation: number;
   /** The Home can wake it: it is asleep for as long as nothing does. */
   readonly wakeable: boolean;
-  /** There was no room to wake it, so it comes back without what was open. */
+  /** Its memory is gone or could not be woken, so it comes back without what was open. */
   readonly startsAnew?: true;
   /** What it said of its tasks and engines when it was last connected. */
   readonly agents: RunnerDescriptor["modules"]["agents"];
@@ -1703,13 +1703,9 @@ export class RunnerRegistry {
       return "The selected AI engine's image input capability is unverified";
     }
     const model = findModel(catalog.models, input.modelSelection);
-    // An id nobody lists: the engine takes the picture or says it cannot.
-    if (!model) return null;
-    if (model.acceptsImages === undefined) {
-      return "The selected model's image input capability is unverified";
-    }
-    if (!model.acceptsImages) return "The selected model does not accept images";
-    return null;
+    // Only a list that says no refuses. An id nobody lists, or one whose list does not say, such as
+    // a new model or one on a person's own server: the engine takes the picture or says it cannot.
+    return model?.acceptsImages === false ? "The selected model does not accept images" : null;
   }
   supportsLongRequestHold(environmentId: EnvironmentId, driverKind: HarnessId): boolean {
     const driver = this.#byEnvironment

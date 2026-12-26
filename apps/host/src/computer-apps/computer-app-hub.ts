@@ -2263,6 +2263,7 @@ export class ComputerAppHub {
   async sendPasswordSignIn(
     runnerId: RunnerId,
     command: PasswordSignInAuthorityCommand,
+    priority: "interactive" | "background" = "interactive",
   ): Promise<PasswordSignInAuthorityResult> {
     const entry = this.#byRunner.get(runnerId);
     if (!entry || !this.passwordSignInSupported(runnerId) || entry.pendingPasswords.size >= 128)
@@ -2275,7 +2276,8 @@ export class ComputerAppHub {
       return { type: "unavailable" };
     const parsed = PasswordSignInAuthorityCommandSchema.parse(command);
     const requestId = RunnerAuxiliaryRequestIdSchema.parse(`cai:${randomUUID()}`);
-    const timeoutMs = command.type === "signin.probe" ? 5_000 : 60_000;
+    // A person can wait for a cold helper. Background offers share a serial sweep and try again.
+    const timeoutMs = priority === "background" ? 5_000 : 60_000;
     return new Promise((resolve) => {
       const finish = (result: PasswordSignInAuthorityResult) => {
         if (!entry.pendingPasswords.delete(requestId)) return;

@@ -712,12 +712,23 @@ export class PluginService {
       );
     };
     child.once(supervisor ? "close" : "exit", ended);
-    const initialize = (pid: number | undefined) => {
+    const initialize = (pid: number | undefined, tree?: string) => {
       if (child !== this.#child || this.#closed) return;
       // Apply memory policy and record the engine's process group, never the wrapper's.
       firstToGoUnderMemoryPressure(pid);
+      // A call needs to know its engine also when Windows could not say which one it is; then
+      // that engine is never proven gone.
+      const place = namespace ?? (process.platform === "win32" ? "unknown" : null);
       this.#engine =
-        namespace && pid ? { namespace, pid, launchId, ...(machineId ? { machineId } : {}) } : null;
+        place && pid
+          ? {
+              namespace: place,
+              pid,
+              launchId,
+              ...(machineId ? { machineId } : {}),
+              ...(tree ? { tree } : {}),
+            }
+          : null;
       this.#send(child, {
         type: "init",
         config: {
@@ -729,7 +740,8 @@ export class PluginService {
         },
       });
     };
-    if (supervisor) void supervisor.pid.then(initialize).catch(rejectReady);
+    if (supervisor)
+      void supervisor.target.then(({ pid, tree }) => initialize(pid, tree)).catch(rejectReady);
     else initialize(child.pid);
     try {
       await withTimeout(started, 30_000, {
@@ -776,7 +788,7 @@ export class PluginService {
       (this.#namespace ??= engineProcessNamespace()),
       (this.#machineId ??= engineProcessMachineId()),
     ]);
-    if (!engineProcessGroupGone(engine, namespace, machineId)) return false;
+    if (!(await engineProcessGroupGone(engine, namespace, machineId))) return false;
     // Unscoped callbacks from this engine can also be in the middle of work for this call.
     const callbacks = this.#engineCallbacks.get(engine.launchId);
     return (

@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import Fastify from "fastify";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -733,7 +734,9 @@ async function readBody(req: IncomingMessage): Promise<string> {
         npmRegistry: hookReg.origin,
         selfOrigin: { origin: "https://api.fixture.invalid", address: hookReg.address },
         processEntry: new URL("../apps/host/dist/plugin-engine.js", import.meta.url),
-        bridge: new URL("../apps/host/dist/plugin-engine-bridge.json", import.meta.url).pathname,
+        bridge: fileURLToPath(
+          new URL("../apps/host/dist/plugin-engine-bridge.json", import.meta.url),
+        ),
         authorize: (input, signal) => authority.authorize(input, signal),
         schedules: {
           admit: (input, process) => admitPluginSchedule(db, personal.userId, input, process),
@@ -1138,18 +1141,15 @@ export default defineApp({ user: { accounts: { service } }, events: { received }
       await soon(() => agentAuto.connected.call("discover", { id: `tools.${mailboxes.slug}` }));
 
       const c1 = agentAuto.call(mailboxes.slug, "named.read", named(mailboxes.work), randomUUID());
-      const req1 = await agentAuto.asked();
       const c2 = agentAuto.call(mailboxes.slug, "named.read", named(mailboxes.work), randomUUID());
-      await agentAuto.approveCommand(req1.id);
+      // Each asks for itself. The yes to one is a rule for the account, so it answers the other too.
+      const [req1] = await waitForValue(async () => {
+        const list = await agentAuto.pendingRequests();
+        return list.length === 2 ? list : undefined;
+      }, 15_000);
+      await agentAuto.approveCommand(req1!.id);
       const [res1, res2] = await Promise.all([c1, c2]);
-      // One question, and its yes serves both.
-      const questions = await env.host.store.database
-        .selectFrom("requests")
-        .select(["id", "command"])
-        .execute();
-      expect(
-        questions.filter(({ command }) => JSON.stringify(command).includes(mailboxes.work)).length,
-      ).toBe(1);
+      expect(await agentAuto.pendingRequests()).toEqual([]);
       expect([res1, res2].map(({ isError }) => isError ?? false)).toEqual([false, false]);
       expect(agentAuto.ran()).toEqual([`read/${mailboxes.work}`, `read/${mailboxes.work}`]);
 

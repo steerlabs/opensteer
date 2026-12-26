@@ -283,6 +283,7 @@ import {
   McpServerNameSchema,
   McpServerViewSchema,
   ModelServerViewSchema,
+  maxExtraHarnessModels,
   maxMcpServers,
   maxModelServers,
 } from "./runner.js";
@@ -1138,7 +1139,7 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     environmentId: EnvironmentIdSchema,
     harnessInstanceId: HarnessInstanceIdSchema,
     idempotencyKey: idempotencyKeySchema,
-    modelIds: z.array(ModelIdSchema).max(64),
+    modelIds: z.array(ModelIdSchema).max(maxExtraHarnessModels),
     type: z.literal("harness.extraModels.set"),
   }),
   z.strictObject({

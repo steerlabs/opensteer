@@ -318,7 +318,7 @@ export function Composer({
   const [resuming, setResuming] = useState(false);
   const [error, setError] = useState<string | null>(saved?.refusal ?? null);
   const [staleDraft, setStaleDraft] = useState(false);
-  const [draftUnsaved, setDraftUnsaved] = useState(false);
+  const [draftUnsaved, setDraftUnsaved] = useState<boolean | "changed">(false);
   const sending = nothingSending;
   const [dropping, setDropping] = useState(false);
   const submittingRef = useRef(false);
@@ -556,12 +556,16 @@ export function Composer({
     draftSave.current = draftSave.current.then(async () => {
       const kept = await composerDrafts
         .transaction((store) => {
+          // Two windows can open the same edit, even before it has an ID.
+          // Compare the words inside the transaction that would replace them.
+          const held = store.read(draftKey)?.text ?? "";
+          if (held !== before.text && held !== shown.text) return "changed" as const;
           if (!store.update(draftKey, change, editorEditId.current)) return false;
           editorEditId.current = store.read(draftKey)?.editId;
           return true;
         })
         .catch(() => false);
-      if (mounted.current) setDraftUnsaved((unsaved) => (unsaved === !kept ? unsaved : !kept));
+      if (mounted.current) setDraftUnsaved(kept === "changed" ? "changed" : !kept);
     });
   }, [chips, context, draft, draftKey, followingPlace, keepDraft, quote, workspaceTarget]);
 
@@ -1160,7 +1164,11 @@ export function Composer({
       {draftUnsaved ? (
         <ComposerNotice
           about="unsaved"
-          detail="It stays here until this window closes."
+          detail={
+            draftUnsaved === "changed"
+              ? "The saved draft changed. Copy your edits before leaving."
+              : "It stays here until this window closes."
+          }
           title="This draft is not being saved."
           tone="waiting"
         />

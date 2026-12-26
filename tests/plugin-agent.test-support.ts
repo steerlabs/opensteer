@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import {
   createId,
@@ -59,6 +60,7 @@ import { exportPluginSource } from "../apps/host/src/plugins/plugin-source.js";
 import type { AgentCaller, RunCaller } from "../apps/host/src/mcp/agent-caller.js";
 import { fixtureConnectionCaller } from "./connection-caller.test-support.js";
 import { pluginFixtureFiles, pluginFixtureRegistry } from "../scripts/plugin-engine/fixture.js";
+import { processSupervisorExecutableVariable } from "@opensteer/shared/processControl";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 
 /** What a test replaces, or a hook puts in place anew: an import cannot be assigned to. */
@@ -235,10 +237,14 @@ export function createPluginService(dataDirectory = directory) {
     owner: "personal",
     credentialKey: new Uint8Array(32).fill(2),
     origin: "https://fixture.invalid",
+    // Windows says what became of an engine only when its supervisor started it, as in the app.
+    ...(process.platform === "win32"
+      ? { processSupervisorPath: process.env[processSupervisorExecutableVariable]! }
+      : {}),
     npmRegistry: registry.origin,
     selfOrigin: { origin: "https://api.fixture.invalid", address: registry.address },
     processEntry: new URL("../apps/host/dist/plugin-engine.js", import.meta.url),
-    bridge: new URL("../apps/host/dist/plugin-engine-bridge.json", import.meta.url).pathname,
+    bridge: fileURLToPath(new URL("../apps/host/dist/plugin-engine-bridge.json", import.meta.url)),
     authorize: async (input, signal) => {
       const result = await wired.authority.authorize(input, signal);
       await wired.authorizationWait?.(input);
@@ -571,7 +577,8 @@ export const ruleFor = (
 // SIGUSR2 terminates the test engine without its shutdown handler. These cases
 // need crash recovery. SIGKILL has its own test for suppressing a restart.
 export function crashEngine(pid: number) {
-  process.kill(pid, "SIGUSR2");
+  // Windows knows no such signal: there an engine that was ended just exits.
+  process.kill(pid, process.platform === "win32" ? "SIGKILL" : "SIGUSR2");
 }
 /** Gives a test file its own Home with the fixture plugin installed. */
 export function usePluginAgentHome() {

@@ -113,6 +113,7 @@ export class PluginListings {
   readonly #options: PluginListingsOptions;
   readonly #clock: Clock;
   readonly #drain: DeadlineDrain;
+  readonly #closing = new AbortController();
   /** When each listing was last there, by its key. */
   #kept: Promise<Map<string, number>> | undefined;
   /** A listing that could not be prepared is tried again later each time. */
@@ -152,7 +153,9 @@ export class PluginListings {
     await this.#drain.settled();
   }
 
+  /** A plugin may take its whole time to list: a Home that stops waits for none of them. */
   close(): Promise<void> {
+    this.#closing.abort();
     return this.#drain.close();
   }
 
@@ -183,13 +186,16 @@ export class PluginListings {
   }
 
   async #prepare(plugin: string, listings: readonly WantedListing[], kept: Map<string, number>) {
+    const { signal } = this.#closing;
     // The engine gives a plugin five seconds. One that needs longer goes on there meanwhile.
     const there = await this.#options.service
       .prepareTools(
         { plugin, accounts: listings.map(({ accounts }) => [...accounts]) },
         { caller: pluginOwnerId, mode: "automatic" },
+        signal,
       )
       .catch(() => []);
+    if (signal.aborted) return;
     const now = this.#clock.now();
     for (const [index, { key }] of listings.entries())
       if (there[index]) {

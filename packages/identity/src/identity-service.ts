@@ -857,6 +857,24 @@ export class IdentityService {
    * route's chain.
    */
   async authenticate(headers: Headers): Promise<AuthenticatedSession | null> {
+    // The ordinary case in one statement: the Home's own session, live, with nothing due. All
+    // else (a renewal, an ended session, a disabled person, a remote session, an ID or a cookie
+    // this doesn't read) is left untouched for the path below, which alone renews, cleans up and
+    // refuses.
+    const signedValue = readSignedCookieValue(headers.get("cookie"), this.#sessionCookieName());
+    const row = signedValue ? await this.#findSignedTokenRow(signedValue) : null;
+    const now = new Date();
+    if (
+      row &&
+      row.remoteSessionId === null &&
+      !row.disabledAt &&
+      row.absoluteExpiresAt > now &&
+      // Due well before it expires, so an expired session never passes here either.
+      !sessionRenewalDue(row.expiresAt, now) &&
+      AuthSessionIdSchema.safeParse(row.id).success &&
+      UserIdSchema.safeParse(row.userId).success
+    )
+      return this.#admitSessionRow(row, now);
     const session = await this.#authenticateSessionCookie(headers);
     if (!session) return null;
     const remote = await this.#database
@@ -944,30 +962,11 @@ export class IdentityService {
   }
 
   /**
-   * Single-query lookup for a Better Auth signed session token (`<token>.<hmac-sha256-base64>`),
-   * joining user, personal-remote session binding, and current remote access route in one round
-   * trip while preserving Better Auth's HMAC signature, expiry cleanup, 24h sliding refresh, and
-   * 5m `lastSeenAt` semantics.
+   * The session a signed token (`<token>.<hmac-sha256-base64>`) names, with its person, its remote
+   * binding and the current remote access route, in one statement. Reads only: what the row admits
+   * is the caller's to decide.
    */
-  async #readSignedTokenSession(
-    signedValue: string,
-    sourceHeaders?: Headers,
-  ): Promise<{
-    readonly access: {
-      readonly generation: string | number;
-      readonly mode: string;
-      readonly routeOrigin: string | null;
-    } | null;
-    readonly remote: {
-      readonly delivery: PersonalRemoteSessionDelivery;
-      readonly routeGeneration: string | number;
-      readonly routeKind: string;
-      readonly routeOrigin: string;
-      readonly accountGrantId: string | null;
-      readonly accountGrantConfirmedAt: Date | null;
-    } | null;
-    readonly session: AuthenticatedSession;
-  } | null> {
+  async #findSignedTokenRow(signedValue: string) {
     const token = verifySignedSessionToken(signedValue, this.#options.secret);
     if (!token) return null;
     const row = await this.#database
@@ -1002,6 +1001,33 @@ export class IdentityService {
       ])
       .where("authSessions.token", "=", token)
       .executeTakeFirst();
+    return row ?? null;
+  }
+
+  /**
+   * Single-query authentication of a Better Auth signed session token, preserving Better Auth's
+   * HMAC signature, expiry cleanup, 24h sliding refresh, and 5m `lastSeenAt` semantics.
+   */
+  async #readSignedTokenSession(
+    signedValue: string,
+    sourceHeaders?: Headers,
+  ): Promise<{
+    readonly access: {
+      readonly generation: string | number;
+      readonly mode: string;
+      readonly routeOrigin: string | null;
+    } | null;
+    readonly remote: {
+      readonly delivery: PersonalRemoteSessionDelivery;
+      readonly routeGeneration: string | number;
+      readonly routeKind: string;
+      readonly routeOrigin: string;
+      readonly accountGrantId: string | null;
+      readonly accountGrantConfirmedAt: Date | null;
+    } | null;
+    readonly session: AuthenticatedSession;
+  } | null> {
+    const row = await this.#findSignedTokenRow(signedValue);
     const now = new Date();
     if (!row || row.disabledAt || row.expiresAt <= now || row.absoluteExpiresAt <= now) {
       if (row) {
@@ -1039,7 +1065,7 @@ export class IdentityService {
     let expiresAt = row.expiresAt;
     // Better Auth refreshes a sliding session once its remaining lifetime drops past updateAge (24h).
     // Delegate that once-per-day refresh to Better Auth so sliding expiry and `dont_remember` match exactly.
-    if (expiresAt.getTime() - idleSessionSeconds * 1_000 + 24 * 60 * 60 * 1_000 <= now.getTime()) {
+    if (sessionRenewalDue(expiresAt, now)) {
       const cookieName = this.#sessionCookieName();
       let refreshHeaders: Headers;
       if (sourceHeaders) {
@@ -1067,28 +1093,7 @@ export class IdentityService {
       if (!refreshed) return null;
       expiresAt = new Date(refreshed.session.expiresAt);
     }
-    if (now.getTime() - row.lastSeenAt.getTime() >= 5 * 60 * 1_000) {
-      await this.#database
-        .updateTable("authSessions")
-        .set({ lastSeenAt: now })
-        .where("id", "=", row.id)
-        .where("lastSeenAt", "=", row.lastSeenAt)
-        .execute();
-    }
-    const session = AuthenticatedSessionSchema.parse({
-      absoluteExpiresAt: row.absoluteExpiresAt.toISOString(),
-      createdAt: row.createdAt.toISOString(),
-      expiresAt: expiresAt.toISOString(),
-      id: row.id,
-      user: {
-        disabledAt: null,
-        displayName: row.displayName,
-        email: row.email,
-        emailVerified: row.emailVerified,
-        id: row.userId,
-        image: row.image,
-      },
-    });
+    const session = await this.#admitSessionRow({ ...row, expiresAt }, now);
     const access =
       row.accessMode !== null && row.accessGeneration !== null
         ? {
@@ -1162,6 +1167,25 @@ export class IdentityService {
       }
       return null;
     }
+    return this.#admitSessionRow(row, now);
+  }
+
+  /** Advances `lastSeenAt`, at most every five minutes, and describes a session just admitted. */
+  async #admitSessionRow(
+    row: {
+      readonly absoluteExpiresAt: Date;
+      readonly createdAt: Date;
+      readonly displayName: string;
+      readonly email: string;
+      readonly emailVerified: boolean;
+      readonly expiresAt: Date;
+      readonly id: AuthSessionId;
+      readonly image: string | null;
+      readonly lastSeenAt: Date;
+      readonly userId: UserId;
+    },
+    now: Date,
+  ): Promise<AuthenticatedSession> {
     if (now.getTime() - row.lastSeenAt.getTime() >= 5 * 60 * 1_000) {
       await this.#database
         .updateTable("authSessions")
@@ -3510,6 +3534,11 @@ function readSignedCookieValue(header: string | null, name: string): string | nu
     index = endIdx + 1;
   }
   return null;
+}
+
+/** Better Auth renews a sliding session once less than its lifetime minus `updateAge` (24h) is left. */
+function sessionRenewalDue(expiresAt: Date, now: Date): boolean {
+  return expiresAt.getTime() - idleSessionSeconds * 1_000 + 24 * 60 * 60 * 1_000 <= now.getTime();
 }
 
 /** Constant-time HMAC-SHA256 verification matching `better-call`'s signed cookie format. */

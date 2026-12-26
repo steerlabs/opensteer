@@ -6,6 +6,7 @@ import {
   createId,
   ModelSelectionSchema,
   PlaceContentPartSchema,
+  messageTextPartMaxLength,
 } from "@opensteer/core";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -612,12 +613,19 @@ describe("createThreadDraftStore", () => {
     expect(relaunched.readDraft(deploymentId, userId, "one-more")).toBeNull();
   });
 
-  it("bounds one draft rather than refusing to store it", async () => {
-    const { drafts } = open();
+  it("keeps a long paste whole, up to what a message can hold", async () => {
+    const { drafts, privateFiles } = open();
     await drafts.load();
-    await drafts.writeDraft(deploymentId, userId, threadId, "x".repeat(20_000));
+    const paste = `${"word ".repeat(messageTextPartMaxLength / 5 - 1)}end`;
+    await drafts.writeDraft(deploymentId, userId, threadId, paste);
+    const relaunched = open(privateFiles).drafts;
+    await relaunched.load();
+    expect(relaunched.readDraft(deploymentId, userId, threadId)?.text === paste).toBe(true);
 
-    expect(drafts.readDraft(deploymentId, userId, threadId)?.text).toHaveLength(16_000);
+    await drafts.writeDraft(deploymentId, userId, threadId, paste.repeat(2));
+    expect(drafts.readDraft(deploymentId, userId, threadId)?.text).toHaveLength(
+      messageTextPartMaxLength,
+    );
   });
 
   it("loses drafts rather than the app when the file cannot be read", async () => {
@@ -829,7 +837,7 @@ describe("new-task drafts", () => {
     const { drafts } = open();
     await drafts.load();
     const key = newTaskDraftKey("home");
-    const full = "a".repeat(50_000);
+    const full = "a".repeat(messageTextPartMaxLength);
     await drafts.writeDraft(deploymentId, userId, key, full);
     const changed = vi.fn();
     const subscribedKey = threadDraftKey(deploymentId, userId, key);
@@ -1178,7 +1186,9 @@ it("skips disk writes and resolves earlier unchanged edits when completeEdit rej
   const target = drafts.captureEdit(deploymentId, userId, threadId);
   const writes = vi.spyOn(privateFiles, "writeFileAtomic");
   const unchanged = drafts.writeDraft(deploymentId, userId, threadId, "same");
-  const rejected = drafts.completeEdit(target, () => ({ text: "a".repeat(16_001) }));
+  const rejected = drafts.completeEdit(target, () => ({
+    text: "a".repeat(messageTextPartMaxLength + 1),
+  }));
   await expect(rejected).rejects.toThrow("The combined draft exceeds its limit.");
   await expect(unchanged).resolves.toBeUndefined();
   await expect(drafts.flush()).resolves.toBeUndefined();

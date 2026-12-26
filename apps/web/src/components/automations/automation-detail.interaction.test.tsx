@@ -92,6 +92,17 @@ it("opens the code editor once the connection returns, after a read the outage i
   reachable = true;
   await act(async () => client.connection.start());
   await vi.waitFor(() => expect(node.querySelector("form")).not.toBeNull(), { timeout: 2000 });
+
+  // A time zone is no name until its last letter is typed: the page has to stand that.
+  const zone = [...node.querySelectorAll("label")]
+    .find((label) => label.textContent === "Time zone")!
+    .querySelector("input")!;
+  await act(async () => {
+    const { set } = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!;
+    set!.call(zone, "America/Los_Angele");
+    zone.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(node.querySelector("form")?.textContent).toContain("(America/Los_Angele)");
 });
 
 it("offers every control", async () => {

@@ -260,7 +260,8 @@ it.skipIf(Boolean(reportPath))(
       // computer's row, which the shell shows (paused, moving, moved). Post-handler session
       // revalidation uses single-query `isSessionCurrent` instead of re-running 4-query
       // `requireSession` (20 -> 17). The shell no longer reads an attention list (17 -> 16).
-      expect(shellSql).toHaveLength(16);
+      // An ordinary cookie is admitted with one statement instead of four (16 -> 13).
+      expect(shellSql).toHaveLength(13);
 
       const project = () =>
         personal.runtime.tabs.project({ kind: "person", ownerId: personal.ownerId });
@@ -344,6 +345,8 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * A chat lists with the active tasks and is never tidied away: the task windows read each task's
  * `chat` and whether the person waits for its Run, and they and the quiet-task read ask for `chat`.
  * No count changes.
+ * An ordinary sign-in cookie is admitted with one statement instead of four ("home startup": 293 -> 287,
+ * "person tab open": 63 -> 60, "workspace activation": 17 -> 14).
  * Chat replies going out have a drain of their own, which the Host's start runs once: a send whose
  * lease ran out while the Host was down has nothing else to wake it. It asks whether this Home may start
  * work, as the drain of incoming messages does, and then whether any reply is open; only then does it

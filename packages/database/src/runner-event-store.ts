@@ -1,4 +1,9 @@
-import { runLiveAssignment } from "./work-predicates.js";
+import {
+  askedByItsAgent,
+  bringsAnswer,
+  runLiveAssignment,
+  toldWithNote,
+} from "./work-predicates.js";
 import { lockRunProjectionRows } from "./run-projection-locks.js";
 import { redactToolArgumentsForStorage } from "@opensteer/protocol/command-table";
 import { outsideName } from "@opensteer/shared/outsideName";
@@ -53,6 +58,7 @@ import {
   runTerminationUnprovenCode,
 } from "@opensteer/core";
 import { storableJson } from "./storable-json.js";
+import { isRecord } from "@opensteer/shared/isRecord";
 export { storableText } from "./storable-json.js";
 import { isConstraintViolation } from "./connection.js";
 import { type RunRow, type DatabaseSchema } from "./schema.js";
@@ -65,6 +71,7 @@ import {
 import {
   type EnvironmentId,
   type RunnerId,
+  type RunId,
   type ThreadId,
   OpensteerError,
   MessageAuthorSchema,
@@ -1194,6 +1201,8 @@ interface RunnerEventInput {
 
 interface EventsInOneCommit extends ReportsInOneCommit {
   readonly events: readonly PendingAgentEvent[];
+  /** Lost answers of all these reports are released once, before the first one locks the task. */
+  answersReleased?: true;
   thread?: StatementThread;
   /** The attempt they were all made under, locked and found current. */
   currentAttemptId?: RunnerStatementAttempt["id"];
@@ -1262,6 +1271,74 @@ async function lockReportedRows(
       .forNoKeyUpdate()
       .execute();
   together.rowsLocked = true;
+}
+
+/** How a tool's output calls a Request pending: as JSON, or as JSON in the text of a result. */
+const pendingInOutput = String.raw`status\\*"\s*:\s*\\*"pending`;
+
+/**
+ * An engine reports a call as failed that was to bring an answer, although the answer had left this
+ * Home: the line between them broke. The answer is not delivered then. The next call that asks the
+ * same gets it, or it comes as a message once the Run is over.
+ */
+async function releaseLostAnswers(
+  tx: Transaction<DatabaseSchema>,
+  runId: RunId,
+  events: readonly PendingAgentEvent[],
+) {
+  const failed = events.flatMap((event) =>
+    event.type === "tool.completed" && event.data.isError ? [event.data.callId] : [],
+  );
+  if (failed.length === 0) return;
+  // A call that began and failed while its computer could not report has no row yet.
+  const begun = (name: string, argument: string) =>
+    events.flatMap((event) => {
+      if (event.type !== "tool.started" || !isRecord(event.data.arguments)) return [];
+      const { callId, tool, arguments: given } = event.data;
+      const value = given[argument];
+      return tool.namespace === "opensteer" && tool.name === name && typeof value === "string"
+        ? [{ failed: failed.includes(callId), value }]
+        : [];
+    });
+  const asked = begun("ask_person", "title");
+  const values = (calls: typeof asked) =>
+    calls.flatMap((call) => (call.failed ? [call.value] : []));
+  const titles = values(asked);
+  const reads = values(begun("opensteer_request_read", "requestId"));
+  const lost = await tx
+    .selectFrom("requestContinuations")
+    .innerJoin("requests", "requests.id", "requestContinuations.requestId")
+    .select("requestContinuations.requestId")
+    .where("requests.originatingRunId", "=", runId)
+    .where(askedByItsAgent(asked.map(({ value }) => value)))
+    .where("requestContinuations.status", "=", "delivered")
+    .where(
+      sql<boolean>`(requests.presentation->>'title' = any(${titles})
+        or exists (select 1 from unnest(${reads}::text[]) read(given)
+          where position(requests.id in read.given) > 0)
+        or exists (select 1 from tool_calls lost where lost.run_id = ${runId}
+          and lost.call_id = any(${failed}) and ${bringsAnswer()}))`,
+    )
+    .where(({ not }) =>
+      not(toldWithNote(sql.ref("requests.id"), sql.ref("requests.originatingRunId"))),
+    )
+    // Asked twice in the same words, and one of them came through. One that came back before the
+    // person had answered names the Request, too, and calls it pending.
+    .where(
+      sql<boolean>`not exists (select 1 from tool_calls heard where heard.run_id = ${runId}
+        and heard.status = 'completed' and not heard.is_error
+        and position(requests.id in heard.output::text) > 0
+        and heard.output::text !~ ${pendingInOutput})`,
+    )
+    .orderBy("requestContinuations.requestId")
+    .forNoKeyUpdate("requestContinuations")
+    .execute();
+  for (const { requestId } of lost)
+    await tx
+      .updateTable("requestContinuations")
+      .set({ status: "waiting", attemptedAt: null, updatedAt: new Date() })
+      .where("requestId", "=", requestId)
+      .execute();
 }
 
 /**
@@ -1426,6 +1503,7 @@ export async function commitRunnerEvent(
             .where("runId", "=", run.id)
             .where("bindingGeneration", "=", event.bindingGeneration)
             .execute();
+          mutation.ownWorkChanged(run.threadId);
           await projectThreadState(tx, run.threadId, confirmedAt, true);
           await publishTranscriptRun(tx, mutation, run.id);
           await publishRunQueue(tx, run.threadId);
@@ -1452,6 +1530,10 @@ export async function commitRunnerEvent(
           (!lostExecution && !context.threadAdmitted)
         )
           refuseExecutionBinding();
+        // Before the task is locked, for all that is recorded with this report.
+        if (!together?.answersReleased)
+          await releaseLostAnswers(tx, run.id, together?.events ?? [event]);
+        if (together) together.answersReleased = true;
         const thread = together?.thread ?? (await lockStatementThread(tx, event.threadId));
         if (lostExecution) {
           assertRunnerEventTransition(run, event);

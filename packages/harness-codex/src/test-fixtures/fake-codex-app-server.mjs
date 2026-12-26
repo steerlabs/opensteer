@@ -317,9 +317,12 @@ if (process.argv.includes("--survive-parent")) {
   });
 }
 
+// An engine that was asked only about the account holds no work to survive with: it ends when it is
+// closed, as Codex does. Otherwise each inspection at a Runner's start waits out its whole stop time.
+let accountRead = false;
 lines.on("close", () => {
-  if (scenario === "ignore-termination") setInterval(() => undefined, 1_000);
-  else if (process.argv.includes("--survive-parent")) setInterval(() => undefined, 1_000);
+  const survives = process.argv.includes("--survive-parent") && (threads.size > 0 || !accountRead);
+  if (scenario === "ignore-termination" || survives) setInterval(() => undefined, 1_000);
   else process.exit(0);
 });
 
@@ -489,6 +492,7 @@ function handleClientMethod(message) {
       });
       break;
     case "account/read": {
+      accountRead = true;
       requireInitialized(message);
       // The computer's own Codex renews its file sign-in in place.
       if (

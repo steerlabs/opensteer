@@ -521,6 +521,11 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL).each(["same Runtime boot", "
       const currentBootId = await entered.promise;
       if (boot === "new Runtime boot") expect(currentBootId).not.toBe(oldBoot);
       else expect(currentBootId).toBe(oldBoot);
+      // Only the acknowledgement gives the lease back, never the time that passes without it.
+      await expect(
+        vi.waitFor(async () => expect(await leases()).not.toEqual([original]), { timeout: 3_000 }),
+        "the lease was given back without its acknowledgement",
+      ).rejects.toThrow();
       expect(await leases()).toEqual([original]);
       await expect(competingOpen()).rejects.toThrow("exclusive access");
       acknowledge.resolve();
@@ -685,8 +690,17 @@ it
         dropDetach.mockRestore();
       }
       expect(client.isConnected()).toBe(false);
-      expect((await witnesses())[id!]).toHaveProperty("contactLostAt");
-      expect((await witnesses())[id!]).not.toHaveProperty("terminalEvidenceAt");
+      const lost = (await witnesses())[id!];
+      expect(lost).toHaveProperty("contactLostAt");
+      expect(lost).not.toHaveProperty("terminalEvidenceAt");
+      // Nobody has proven its end yet, and the time that passes is no proof.
+      await expect(
+        vi.waitFor(async () => expect((await witnesses())[id!]).not.toEqual(lost), {
+          timeout: 3_000,
+        }),
+        "the attempt was settled without proof",
+      ).rejects.toThrow();
+      expect((await witnesses())[id!]).toEqual(lost);
       await disconnect();
     } else {
       const disconnected = Promise.withResolvers<void>();

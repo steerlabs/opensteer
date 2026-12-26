@@ -262,6 +262,175 @@ it("reserves one physical phone across Deployments and restarts, without exposin
   expect(a.phase).toBe("reserved");
 });
 
+const moved = { ...ownerA, hostInstanceId: createId("hostInstance") };
+const movedAgain = { ...ownerA, hostInstanceId: createId("hostInstance") };
+const screen = (deviceId: string) => ({
+  deviceId,
+  generation: 1,
+  role: "screen" as const,
+  definitionId: "iphone-screen" as const,
+});
+
+it("keeps its iPhone when the same Opensteer moves to another main computer and back", async () => {
+  const f = await fixture();
+  cleanups.push(f.cleanup);
+  await f.bind();
+  const [before] = await f.store.records();
+  for (const owner of [moved, movedAgain]) {
+    // The Mac app stops the slot of the main computer before, then starts one for the new one.
+    await f.service.stopForSlot(ownerA.deploymentId);
+    f.native.calls.length = 0;
+    const connection = f.service.forSlot(owner).connect(() => undefined);
+    const { targets } = await connection.request(
+      "iphone.targets",
+      { assignments: [screen(f.deviceId)], retainedDeviceIds: [f.deviceId] },
+      f.options(),
+    );
+    expect(targets).toMatchObject([{ deviceId: f.deviceId, driverGeneration: 1 }]);
+    expect(await f.store.records()).toEqual([{ ...before, hostInstanceId: owner.hostInstanceId }]);
+
+    // The helper gives up the claim of the main computer before, then takes the new one's.
+    const session = { deviceId: f.deviceId, driverGeneration: 1, sessionId: "s", runId: "run" };
+    await connection.request("iphone.session.open", { ...session, access: "control" }, f.options());
+    await connection.request("iphone.session.close", session, f.options());
+    const claims = f.native.calls.filter(({ method }) =>
+      ["binding.forget", "binding.acquire"].includes(method),
+    );
+    expect(claims.map(({ method }) => method)).toEqual(["binding.forget", "binding.acquire"]);
+    expect(claims[1]?.params).toMatchObject(owner);
+  }
+
+  // Another Opensteer sees nothing of it and can't take it, here or from a second app on this Mac.
+  const other = f.service.forSlot(ownerB).connect(() => undefined);
+  const seen = await other.request(
+    "iphone.targets",
+    { assignments: [screen(f.deviceId)] },
+    f.options(),
+  );
+  expect(seen.targets).toEqual([]);
+  const peer = await f.peer();
+  for (const service of [f.service, peer])
+    await expect(service.reserve(ownerB, "candidate", "setup-b")).rejects.toMatchObject({
+      code: "owned-by-another-deployment",
+    });
+  // The person can still remove it, and then it is free.
+  await f.service.detach(movedAgain, f.deviceId);
+  await f.service.confirmDetach(movedAgain, f.deviceId);
+  await expect(peer.reserve(ownerB, "candidate", "setup-b")).resolves.toMatchObject(ownerB);
+});
+
+it.each([
+  ["the same main computer", moved, true],
+  ["the one before", ownerA, true],
+  ["yet another one", movedAgain, true],
+  ["one that added this Mac anew", { ...moved, runnerId: createId("runner") }, false],
+])("recovers from a crash in the middle of a move, with %s next", async (_next, owner, keeps) => {
+  const f = await fixture();
+  cleanups.push(f.cleanup);
+  await f.bind();
+  const targets = { assignments: [screen(f.deviceId)] };
+  f.failWrite();
+  await expect(
+    f.service
+      .forSlot(moved)
+      .connect(() => undefined)
+      .request("iphone.targets", targets, f.options()),
+  ).rejects.toThrow("synthetic write failed");
+  await f.service.stop();
+  const next = f.restart();
+  await next.start();
+  await next
+    .forSlot(owner)
+    .connect(() => undefined)
+    .request("iphone.targets", targets, f.options());
+  expect(await f.store.records()).toMatchObject(keeps ? [owner] : []);
+  // It can be removed, and nothing keeps it reserved for ever.
+  if (keeps) {
+    await next.detach(owner, f.deviceId);
+    await next.confirmDetach(owner, f.deviceId);
+  }
+  await expect(next.reserve(ownerB, "candidate", "setup-b")).resolves.toMatchObject(ownerB);
+});
+
+it("lets nothing that began before a move write the main computer before back", async () => {
+  const f = await fixture();
+  cleanups.push(f.cleanup);
+  await f.bind();
+  const [before] = await f.store.records();
+  await f.service
+    .forSlot(moved)
+    .connect(() => undefined)
+    .request("iphone.targets", { assignments: [screen(f.deviceId)] }, f.options());
+  await expect(f.store.save({ ...before!, phase: "pending-detach" })).rejects.toMatchObject({
+    code: "candidate-gone",
+  });
+  await f.store.remove(before!);
+  expect(await f.store.follow(before!, movedAgain.hostInstanceId)).toBe(false);
+  expect(await f.store.records()).toEqual([{ ...before, hostInstanceId: moved.hostInstanceId }]);
+});
+
+it("starts an unfinished iPhone setup over after a move", async () => {
+  const f = await fixture();
+  cleanups.push(f.cleanup);
+  await f.service.reserve(ownerA, "candidate", "setup-a");
+  await f.service
+    .forSlot(moved)
+    .connect(() => undefined)
+    .request("iphone.targets", { assignments: [] }, f.options());
+  expect(await f.store.records()).toEqual([]);
+  await expect(f.service.reserve(moved, "candidate", "setup-b")).resolves.toMatchObject(moved);
+});
+
+it("undoes a failed Wi-Fi change before its iPhone follows a move, never after", async () => {
+  const f = await fixture();
+  cleanups.push(f.cleanup);
+  await f.bind();
+  f.native.calls.length = 0;
+  const held = Promise.withResolvers<void>();
+  f.native.held.set("setup.enableWifi", held.promise);
+  f.native.failures.set("setup.enableWifi", new IphoneServiceError("wifi-pairing-failed"));
+  const enabling = f.service.configureWifi(ownerA, f.deviceId, "enable");
+  const at = (name: string) => f.native.calls.findIndex(({ method }) => method === name);
+  await vi.waitFor(() => expect(at("setup.enableWifi")).toBeGreaterThan(-1));
+  const moving = f.service
+    .forSlot(moved)
+    .connect(() => undefined)
+    .request("iphone.targets", { assignments: [screen(f.deviceId)] }, f.options());
+  // A move that did not wait would give the claim up while this reads the disk.
+  expect(await f.store.records()).toMatchObject([ownerA]);
+  held.resolve();
+  await Promise.all([enabling, moving]);
+  // Undoing it claims the iPhone for the main computer before. After this Mac gave that claim up,
+  // it would lock the new one out for good.
+  expect(at("setup.withdrawWifi")).toBeGreaterThan(-1);
+  expect(at("binding.forget")).toBeGreaterThan(at("setup.withdrawWifi"));
+  expect(await f.store.records()).toMatchObject([moved]);
+});
+
+it.each([
+  ["this Mac was added anew", { ...moved, runnerId: createId("runner") }, true],
+  ["the moved Opensteer no longer has it", moved, false],
+])("lets its iPhone go when %s", async (_why, owner, listed) => {
+  const f = await fixture();
+  cleanups.push(f.cleanup);
+  await f.bind();
+  const { targets } = await f.service
+    .forSlot(owner)
+    .connect(() => undefined)
+    .request(
+      "iphone.targets",
+      {
+        assignments: listed ? [screen(f.deviceId)] : [],
+        retainedDeviceIds: listed ? [f.deviceId] : [],
+      },
+      f.options(),
+    );
+  expect(targets).toEqual([]);
+  expect(await f.store.records()).toEqual([]);
+  // Nothing of it is left, so any Opensteer may set it up.
+  await expect(f.service.reserve(ownerB, "candidate", "setup-b")).resolves.toMatchObject(ownerB);
+});
+
 it("invalidates old sessions on helper loss and generation replacement, never replaying effects", async () => {
   const f = await fixture();
   cleanups.push(f.cleanup);

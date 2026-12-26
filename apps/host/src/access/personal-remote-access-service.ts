@@ -49,6 +49,7 @@ import {
   ConsumePersonalHostAccountLinkRequestSchema,
   PersonalRemoteAccessStatusSchema,
   PublishPersonalConnectProjectionRequestSchema,
+  type PublishPersonalConnectProjectionRequest,
   sessionExchangeDeliveryForClientSurface,
   ResumePersonalHostAccountLinkRequestSchema,
   type ConfigurePersonalRemoteAccessRequest,
@@ -90,6 +91,11 @@ type AccountOperationInput = AccountOperation extends infer Operation
     : never
   : never;
 
+/** Says whether this Home can be reached right now. It changes nothing, so only the newest counts. */
+function isReachReport(operation: AccountOperationInput): boolean {
+  return operation.kind === "projection" && operation.projection.state !== "disabled";
+}
+
 const sessionGrantReplayRetentionMilliseconds = 10 * 60 * 1_000;
 const maximumSessionExchangesPerAccount = 30;
 const maximumSessionExchangesPerIp = 60;
@@ -124,6 +130,9 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
   readonly #now: () => Date;
   readonly #fetch: typeof globalThis.fetch;
   readonly #accountOperations = new Map<string, Promise<RevokeConnectResponse | undefined>>();
+  #lastReport: Promise<void> = Promise.resolve();
+  #waitingReport:
+    { send: () => Promise<void>; readonly sender: string; sent: Promise<void> } | undefined;
   readonly #disconnectRunners: () => Promise<void>;
   readonly #accountLinkChanged: () => void;
   readonly #routeChanged: (routeOrigin: string | null) => void;
@@ -545,6 +554,10 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
    */
   async publishManagedProjection(state: "ready" | "offline"): Promise<void> {
     if (!this.#managed) throw new Error("Only a Cloud Computer's Home keeps its own Connect route");
+    await this.#reportReach("connector", () => this.#publishManagedProjection(state));
+  }
+
+  async #publishManagedProjection(state: "ready" | "offline"): Promise<void> {
     await this.#resumeAccountOperation();
     const admitted = await this.#database.transaction().execute(async (transaction) => {
       await lockRemoteAccess(transaction);
@@ -1062,8 +1075,18 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     caller: { readonly session: AuthenticatedSession },
     input: unknown,
   ): Promise<void> {
-    await requirePersonalAdministrator(this.#database, caller.session);
     const request = PublishPersonalConnectProjectionRequestSchema.parse(input);
+    const publish = () => this.#publishConnectProjection(caller, request);
+    if (request.state === "disabled") return publish();
+    const sender = JSON.stringify([caller.session.id, request.expectedAccessRoute]);
+    await this.#reportReach(sender, publish);
+  }
+
+  async #publishConnectProjection(
+    caller: { readonly session: AuthenticatedSession },
+    request: PublishPersonalConnectProjectionRequest,
+  ): Promise<void> {
+    await requirePersonalAdministrator(this.#database, caller.session);
     const admitted = await this.#database.transaction().execute(async (transaction) => {
       await lockRemoteAccess(transaction);
       const status = await this.#readStatus(transaction);
@@ -1331,8 +1354,14 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
         });
       }
       const sameOrigin = credential.routeOrigin === admission.committedOrigin;
+      // The Account names the old address, or it made its entry anew and knows none.
       const rehomeFromCommitted =
-        credential.legacyRouteOrigins?.includes(admission.committedOrigin) ?? false;
+        credential.legacyRouteOrigins?.includes(admission.committedOrigin) ||
+        onlyDomainMoved(
+          this.#authority.deploymentId,
+          admission.committedOrigin,
+          credential.routeOrigin,
+        );
       if (!sameOrigin && !rehomeFromCommitted) {
         throw new OpensteerError({
           code: "conflict",
@@ -1413,10 +1442,12 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       if (isDeepStrictEqual(pending, input)) return link;
       // Unlink may cancel an activation whose response was lost, and turning Connect
       // off or unlinking may replace a projection the Account will never accept.
+      // A newer report of the Home's reach replaces one that never got through.
       // A replaced step's finalizer is fenced by its id, so it cannot land later.
       const replaces =
         (input.kind === "unlink" && pending.kind === "activate") ||
-        ((input.kind === "unlink" || input.kind === "revoke") && pending.kind === "projection");
+        ((input.kind === "unlink" || input.kind === "revoke") && pending.kind === "projection") ||
+        (input.kind === "projection" && isReachReport(pending));
       if (!replaces)
         throw new OpensteerError({
           code: "conflict",
@@ -1433,14 +1464,41 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     return { ...link, accountOperation };
   }
 
+  /**
+   * Sends one report of the Home's reach at a time, so the newest is also the last one sent. While
+   * one waits, a newer one from the same `sender` takes its place, and both hear how that went.
+   * Any other waits for a turn of its own, since each is checked for itself.
+   */
+  #reportReach(sender: string, send: () => Promise<void>): Promise<void> {
+    if (this.#waitingReport?.sender === sender) {
+      this.#waitingReport.send = send;
+      return this.#waitingReport.sent;
+    }
+    const waiting = { send, sender, sent: Promise.resolve() };
+    waiting.sent = this.#lastReport
+      .catch(() => undefined)
+      .then(() => {
+        if (this.#waitingReport === waiting) this.#waitingReport = undefined;
+        return waiting.send();
+      });
+    this.#waitingReport = waiting;
+    this.#lastReport = waiting.sent;
+    return waiting.sent;
+  }
+
   async #resumeAccountOperation(cancellingActivation = false): Promise<void> {
     const linked = await this.#database
       .selectFrom("personalRemoteAccountLink")
       .selectAll()
       .where("singletonKey", "=", "opensteer-account")
       .executeTakeFirst();
-    if (cancellingActivation && linked?.accountOperation?.kind === "activate") return;
-    if (linked?.accountOperation) await this.#executeAccountOperation(linked);
+    if (!linked?.accountOperation) return;
+    const pending = linked.accountOperation;
+    if (cancellingActivation && pending.kind === "activate") return;
+    // Nothing waits for an old report: the next one says how it is now. Its address may even be
+    // one the Account no longer takes.
+    if (isReachReport(pending)) return;
+    await this.#executeAccountOperation(linked);
   }
 
   async #executeAccountOperation(
@@ -1786,6 +1844,15 @@ export type RemoteAccessStepAdmission =
       readonly action: "repair";
       readonly committedOrigin: string;
     };
+
+/** Whether both are this Deployment's own Connect address, `connect-<its id>.<domain>`. */
+function onlyDomainMoved(deploymentId: string, from: string, to: string): boolean {
+  const own = `connect-${deploymentId.slice("dep_".length).toLowerCase()}.`;
+  return [from, to].every((origin) => {
+    const { hostname, port } = new URL(origin);
+    return port === "" && hostname.startsWith(own);
+  });
+}
 
 /**
  * The one check every executor step makes (AD10): the step stands only while the latest Remote

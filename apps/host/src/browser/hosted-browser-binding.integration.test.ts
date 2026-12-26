@@ -1231,6 +1231,18 @@ describeStore("Hosted Home", (it) => {
       for (const socket of door.clients) socket.terminate();
       await vi.waitFor(() => expect(automation).toHaveBeenCalledTimes(1));
       expect(program.signal.aborted).toBe(true);
+      // A connection closed while the browser still opens asks for its address no longer.
+      const asked = Promise.withResolvers<AbortSignal | undefined>();
+      grant.mockImplementationOnce((signal) => {
+        asked.resolve(signal);
+        return new Promise(() => {});
+      });
+      const early = await browser.attachCdpForAgent(again, () => {});
+      void early.request({ method: "Target.getTargets" }).catch(() => {});
+      const opening = await asked.promise;
+      expect(opening?.aborted).toBe(false);
+      early.close();
+      expect(opening?.aborted).toBe(true);
     } finally {
       for (const socket of door.clients) socket.terminate();
       door.close();

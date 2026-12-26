@@ -31,6 +31,8 @@ export function agentToolsPlanForRun(input: {
   readonly settingsError?: AgentHomeSettingsError | undefined;
   /** The grant of the connection whose lineage this Run is in. */
   readonly grant?: AgentGrant;
+  /** The Runner is from before `codeSkillCapability`. */
+  readonly withoutCodeSkill?: boolean;
   /** False for a Runner without the skill (`managerSkillCapability`), which refuses its name. */
   readonly managerSkill?: boolean;
   /** How this Run's MCP server advertises its tools (e.g. `deferred-proxy` for Antigravity). */
@@ -69,7 +71,11 @@ export function agentToolsPlanForRun(input: {
     ui: !input.grant || connectionStateAreas(input.grant).includes("ui"),
     personalContext: input.personalContext !== false,
     capabilities: input.capabilities,
-  }).filter((name) => name !== "opensteer:manager" || input.managerSkill !== false);
+  }).filter(
+    (name) =>
+      (name !== "opensteer:manager" || input.managerSkill !== false) &&
+      (name !== "opensteer:code" || !input.withoutCodeSkill),
+  );
   const toolsRevision = createHash("sha256")
     .update(
       JSON.stringify({
@@ -123,13 +129,22 @@ export function advertisedToolInputSchema(tool: {
   return structuredClone(frozenAdvertisedInputSchema(tool)) as Record<string, unknown>;
 }
 
-function deriveAdvertisedInputSchema(tool: {
-  readonly input: Parameters<typeof toJsonSchemaCompat>[0];
-  readonly advertisedInputSchema?: Readonly<Record<string, unknown>>;
-}): Record<string, unknown> {
-  if (tool.advertisedInputSchema) return advertisedJsonSchema(tool.advertisedInputSchema);
+/** The advertised schema with every literal in it, to tell a refused caller what was expected. */
+export const expectedToolInputSchema = (
+  tool: Parameters<typeof deriveAdvertisedInputSchema>[0],
+): Record<string, unknown> => deriveAdvertisedInputSchema(tool, { allLiterals: true });
+
+function deriveAdvertisedInputSchema(
+  tool: {
+    readonly input: Parameters<typeof toJsonSchemaCompat>[0];
+    readonly advertisedInputSchema?: Readonly<Record<string, unknown>>;
+  },
+  options?: Parameters<typeof advertisedJsonSchema>[1],
+): Record<string, unknown> {
+  if (tool.advertisedInputSchema) return advertisedJsonSchema(tool.advertisedInputSchema, options);
   const schema = advertisedJsonSchema(
     toJsonSchemaCompat(tool.input, { strictUnions: true, pipeStrategy: "input" }),
+    options,
   );
   const properties = schema.properties;
   // A receipt ID continues a connection's own work, outside the Run and program contract.

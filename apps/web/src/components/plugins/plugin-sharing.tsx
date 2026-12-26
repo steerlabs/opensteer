@@ -200,14 +200,14 @@ function CloudSettings({
                 <input
                   aria-label="Name"
                   autoFocus
-                  className="field__input"
+                  className="text-input"
                   onChange={(event) => setKey(event.target.value.toUpperCase())}
                   placeholder="NAME"
                   value={key}
                 />
                 <input
                   aria-label="Value"
-                  className="field__input"
+                  className="text-input"
                   onChange={(event) => setValue(event.target.value)}
                   placeholder="Value"
                   type="password"

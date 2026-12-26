@@ -126,7 +126,7 @@ export function ProblemsGroup() {
               {reporting.destination === "operator"
                 ? "Opensteer runs this Cloud Computer and receives its health report every 15 minutes."
                 : "This Opensteer sends its health report every 15 minutes to the address the person who runs it set."}{" "}
-              <button className="link" type="button" onClick={() => setShowing(true)}>
+              <button className="link-button" type="button" onClick={() => setShowing(true)}>
                 See what is sent
               </button>
             </>

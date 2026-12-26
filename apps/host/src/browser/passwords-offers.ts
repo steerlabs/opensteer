@@ -67,7 +67,7 @@ export class PasswordsOffers {
   readonly #offers = new Map<string, Offer>();
   readonly #now: () => number;
   readonly #onError: (error: unknown) => void;
-  readonly #probe: (offer: PasswordsOffer) => Promise<PasswordSignInAvailability>;
+  readonly #probe: (offer: PasswordsOffer) => Promise<PasswordSignInAvailability | "unsupported">;
   readonly #wake: (offer: PasswordsOffer) => Promise<PasswordsOfferOutcome>;
   #sweeping = false;
   #timer: NodeJS.Timeout | undefined;
@@ -75,7 +75,7 @@ export class PasswordsOffers {
   constructor(options: {
     readonly now: () => number;
     readonly onError: (error: unknown) => void;
-    readonly probe: (offer: PasswordsOffer) => Promise<PasswordSignInAvailability>;
+    readonly probe: (offer: PasswordsOffer) => Promise<PasswordSignInAvailability | "unsupported">;
     readonly wake: (offer: PasswordsOffer) => Promise<PasswordsOfferOutcome>;
   }) {
     this.#now = options.now;

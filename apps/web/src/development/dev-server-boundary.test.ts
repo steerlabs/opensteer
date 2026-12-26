@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import {
   localHostProxyRoutes,
@@ -220,8 +221,8 @@ it("proxies App and plugin page requests to the Host while keeping the main Vite
     const address = upstream.address();
     if (!address || typeof address === "string") throw new Error("Missing upstream listener");
     vite = await createViteServer({
-      root: new URL("../../", import.meta.url).pathname,
-      configFile: new URL("../../vite.config.ts", import.meta.url).pathname,
+      root: fileURLToPath(new URL("../../", import.meta.url)),
+      configFile: fileURLToPath(new URL("../../vite.config.ts", import.meta.url)),
       server: {
         host: "127.0.0.1",
         port: 0,

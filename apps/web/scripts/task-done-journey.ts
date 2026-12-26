@@ -4,7 +4,8 @@
  * Done; reading failing to regroup; a Done composer that does not say sending
  * reopens the task; Reopen restarting work or leaving it in Done; unnecessary
  * stopped confirmation, or staying on the task Done moved away; a missing
- * Done view.
+ * Done view; many working tasks leaving at once laying the page out for each;
+ * a ring that stands still in view, or turns on out of it.
  * Runs the production web app against MockHostClient in headless Chromium.
  */
 import { execFileSync } from "node:child_process";
@@ -81,6 +82,82 @@ async function step(page: Page, name: string, run: () => Promise<Record<string, 
 async function sidebarDone(page: Page, id: string) {
   await sideRow(page, id).locator(".side-task__main").click({ button: "right" });
   await page.getByRole("menuitem", { name: "Mark Done", exact: true }).click();
+}
+
+/** Adds copies of a running task to every snapshot the page reads. */
+function crowdTasks({ copies, of }: { copies: number; of: string }) {
+  let client: MockHostClient | undefined;
+  Object.defineProperty(window, "opensteerMock", {
+    configurable: true,
+    get: () => client,
+    set(value: MockHostClient) {
+      client = value;
+      type Snapshot = ReturnType<MockHostClient["getSnapshot"]>;
+      const read = value.getSnapshot;
+      let base: Snapshot | undefined;
+      let shown: Snapshot | undefined;
+      Object.defineProperty(value, "getSnapshot", {
+        value: (): Snapshot => {
+          const next = read();
+          if (next === base && shown) return shown;
+          base = next;
+          const entry = next.tasks?.entries.find(({ thread }) => thread.id === of);
+          shown =
+            next.tasks && entry
+              ? {
+                  ...next,
+                  tasks: {
+                    ...next.tasks,
+                    entries: [
+                      ...next.tasks.entries,
+                      ...Array.from({ length: copies }, (_, index) => ({
+                        ...entry,
+                        thread: {
+                          ...entry.thread,
+                          id: `thr_00000000-0000-4000-9000-${String(index).padStart(12, "0")}`,
+                          title: `Working task ${index + 1}`,
+                        },
+                      })),
+                    ],
+                  },
+                }
+              : next;
+          return shown;
+        },
+      });
+    },
+  });
+}
+/** How often the page was laid out so far; only Chromium says, so elsewhere it stays 0. */
+async function layoutCounter(page: Page): Promise<() => Promise<number>> {
+  if (page.context().browser()?.browserType().name() !== "chromium") return async () => 0;
+  const session = await page.context().newCDPSession(page);
+  await session.send("Performance.enable");
+  return async () => {
+    const { metrics } = await session.send("Performance.getMetrics");
+    return metrics.find(({ name }) => name === "LayoutCount")!.value;
+  };
+}
+/**
+ * Waits until the list holds rings in view, all turning, and out of it, all resting; says how
+ * many there are of each.
+ */
+async function ringsAtRest(page: Page): Promise<{ shown: number; away: number }> {
+  const counted = await page.waitForFunction(() => {
+    const list = document.querySelector(".side-section--tasks .side-list")!.getBoundingClientRect();
+    const counts = { shown: 0, away: 0 };
+    for (const ring of document.querySelectorAll(".side-section--tasks .side-list .working-ring")) {
+      const { top, bottom } = ring.getBoundingClientRect();
+      const inView = bottom > list.top && top < list.bottom;
+      const turning = ring
+        .getAnimations({ subtree: true })
+        .some(({ playState }) => playState === "running");
+      if (turning !== inView) return false;
+      counts[inView ? "shown" : "away"]++;
+    }
+    return counts.shown > 0 && counts.away > 0 ? counts : false;
+  });
+  return counted.jsonValue() as Promise<{ shown: number; away: number }>;
 }
 
 let web: Awaited<ReturnType<typeof openMockWeb>> | undefined;
@@ -339,6 +416,50 @@ try {
     return { errors };
   });
   await context.close();
+
+  const crowd = await web.browser.newContext({ viewport: { width: 1440, height: 1000 } });
+  crowd.setDefaultTimeout(5000);
+  await crowd.route(
+    (url) => url.origin !== web!.origin,
+    (route) => route.fulfill({ status: 204, body: "" }),
+  );
+  await crowd.addInitScript("globalThis.__name = (value) => value;");
+  await crowd.addInitScript(crowdTasks, { copies: 30, of: running });
+  const many = await crowd.newPage();
+  await many.goto(`${web.origin}/tasks`);
+  const rings = many.locator(".side-section--tasks .side-list .working-ring");
+  await many.waitForFunction(
+    () => document.querySelectorAll(".side-section--tasks .side-list .working-ring").length > 30,
+  );
+  await step(many, "13-working-rings-turn-only-in-view", async () => {
+    const list = many.locator(".side-section--tasks .side-list");
+    const top = await ringsAtRest(many);
+    await list.evaluate((el) => (el.scrollTop = el.scrollHeight));
+    const foot = await ringsAtRest(many);
+    await list.evaluate((el) => (el.scrollTop = 0));
+    const again = await ringsAtRest(many);
+    return { top, foot, again };
+  });
+  await step(many, "14-thirty-leave-in-one-pass", async () => {
+    await many.getByRole("button", { name: /^Show tasks:/u }).click();
+    const before = await rings.count();
+    const layouts = await layoutCounter(many);
+    const start = await layouts();
+    // Not Playwright's own click, which lays the page out to find the choice.
+    await viewChoice(many, "Done").evaluate((choice: HTMLElement) => choice.click());
+    await doneList(many).waitFor();
+    const laidOut = (await layouts()) - start;
+    const after = await rings.count();
+    expectThat(
+      { before, after, laidOut },
+      before > 30 && after === 0 && laidOut < before / 2,
+      "the page was laid out again for the rings that left",
+    );
+    await showView(many, "Active");
+    await tasksList(many).waitFor();
+    return { before, laidOut, back: await ringsAtRest(many) };
+  });
+  await crowd.close();
 } catch (error) {
   abort(error);
 } finally {

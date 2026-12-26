@@ -26,6 +26,7 @@ import {
   createId,
   ModelSelectionSchema,
   type AuthSessionId,
+  messageTextPartMaxLength,
 } from "../packages/core/src/index.js";
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { insertDictationText } from "../packages/client/src/dictation/index.js";
@@ -639,7 +640,7 @@ it("preserves stored and incoming mobile input when their merge would exceed a d
     async (events) => {
       const { files, drafts } = mobile();
       const args = [original.deploymentId, original.viewerId, createId("thread")] as const;
-      const fullText = "x".repeat(15_990);
+      const fullText = "x".repeat(messageTextPartMaxLength - 10);
       const transcript = "All the spoken words must survive.";
       const attachment = (name: string) => ({
         attachmentId: createId("attachment"),

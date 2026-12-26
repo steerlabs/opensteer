@@ -279,7 +279,7 @@ export function wakingWords({
   startsAnew,
 }: Pick<EnvironmentSummary, "name" | "startsAnew">): string {
   return startsAnew
-    ? `There was no room to wake ${name}, so it starts anew. Your files are there, programs that were open are not.`
+    ? `${name} starts anew this time. Your files are there, programs that were open are not.`
     : `Waking ${name}.`;
 }
 
@@ -435,7 +435,7 @@ function placementOption(
         asleep && catalog?.status === "authentication-required"
           ? "Asleep. Wake this computer to sign in"
           : catalog?.status === "authentication-required"
-            ? [catalog.detail, addressBefore(harness, null)].filter(Boolean).join(" · ")
+            ? [catalog.detail, addressBefore(harness)].filter(Boolean).join(" · ")
             : (catalog?.detail ?? "Checking models on this work location"),
       models: [],
       modelSelection: unavailableSelection,

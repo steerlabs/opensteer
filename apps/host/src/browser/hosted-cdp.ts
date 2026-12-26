@@ -36,8 +36,21 @@ import { browserNotOpened, isBrowserNotOpened } from "./browser-not-opened.js";
 import type { HostedCatalog, GuestTarget } from "./hosted-catalog.js";
 import { RawCdpRequestSchema, type StandardCdpTransport } from "./standard-cdp-transport.js";
 
+/** Ends one caller's wait when that caller stops. The work goes on for whoever else waits for it. */
+async function untilStopped<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return work;
+  const stopped = Promise.withResolvers<never>();
+  const stop = () => stopped.reject(signal.reason);
+  signal.addEventListener("abort", stop, { once: true });
+  try {
+    return await Promise.race([work, stopped.promise]);
+  } finally {
+    signal.removeEventListener("abort", stop);
+  }
+}
+
 type Options = {
-  grant(signal?: AbortSignal): Promise<string>;
+  grant(signal: AbortSignal): Promise<string>;
   authorize(): Promise<void>;
   connect?: (url: string) => WebSocket;
   onEvent: (event: CdpEvent) => void;
@@ -164,6 +177,7 @@ export class HostedCdp {
   #context: string | undefined;
   #eventBudget = { maxBytes: 1024 * 1024 - 4096, maxEntries: 16384, maxDepth: 32 };
   #closed = false;
+  readonly #ending = new AbortController();
   #next = 0;
   constructor(options: Options) {
     this.#options = options;
@@ -196,6 +210,7 @@ export class HostedCdp {
   }
   close() {
     this.#closed = true;
+    this.#ending.abort();
     const socket = this.#socket;
     if (!socket) return;
     // The browser also disposes the context on transport loss.
@@ -438,9 +453,10 @@ export class HostedCdp {
       throw lost();
     return targetId;
   }
-  async #open(signal?: AbortSignal) {
+  async #open() {
     const options = this.#options;
-    const url = await options.grant(signal).catch(async (error: unknown) => {
+    const url = await options.grant(this.#ending.signal).catch(async (error: unknown) => {
+      if (this.#closed) throw lost();
       // Whoever lost access while waiting hears of that, and nothing of the browser.
       await options.authorize();
       throw error;
@@ -625,11 +641,11 @@ export class HostedCdp {
       );
     } else router.onEvent(this.#id, options.onEvent);
   }
-  async #ready(signal?: AbortSignal) {
+  async #ready() {
     if (this.#closed) throw lost();
     await this.#options.authorize();
     if (!this.#opening) {
-      const opening = this.#open(signal).catch((error) => {
+      const opening = this.#open().catch((error) => {
         if (this.#opening === opening) {
           if (this.#socket) this.#disconnect(this.#socket);
           this.#opening = undefined;
@@ -679,7 +695,7 @@ export class HostedCdp {
   ): Promise<unknown> {
     if (eventBudget) this.#eventBudget = eventBudget;
     signal?.throwIfAborted();
-    const router = await this.#ready();
+    const router = await untilStopped(this.#ready(), signal);
     signal?.throwIfAborted();
     const { method, parameters } = command;
     const { catalog, script, seed } = this.#options;
@@ -789,7 +805,7 @@ export class HostedCdp {
     });
     onAbort.catch(() => {});
     try {
-      const ready = this.#ready(deadline.signal);
+      const ready = this.#ready();
       ready.catch(() => {});
       await Promise.race([ready, onAbort]);
       return await run(deadline.signal);

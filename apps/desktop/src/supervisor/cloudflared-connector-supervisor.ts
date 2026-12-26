@@ -1,5 +1,5 @@
 import { delay } from "@opensteer/shared/delay";
-import { MutationQueue } from "@opensteer/shared/mutationQueue";
+import { KeyedMutationQueue, MutationQueue } from "@opensteer/shared/mutationQueue";
 import { RestartPolicy } from "@opensteer/shared/restartPolicy";
 import type { SpawnOptions } from "node:child_process";
 import {
@@ -141,6 +141,10 @@ interface RunningConnector {
   expectedExit: boolean;
   rejected: boolean;
 }
+
+/** Who wrote each token file last: a connector that was replaced leaves the file of the next one. */
+const tokenWriters = new Map<string, CloudflaredConnectorSupervisor>();
+const tokenFiles = new KeyedMutationQueue();
 
 /**
  * Owns exactly one remotely-managed Cloudflare Tunnel connector for one local
@@ -376,14 +380,14 @@ export class CloudflaredConnectorSupervisor {
     );
     // A stable token pathname makes crash recovery complete: the native
     // authority atomically replaces any token left by an interrupted Desktop
-    // process, while every supervised exit removes the same file.
+    // process, while every supervised exit removes the file it wrote last.
     const tokenFilePath = path.join(runtimeDirectory, "token.v1");
-    await this.#privateFiles.writeFileAtomic(tokenFilePath, configuration.parsed.tunnelToken);
+    await this.#writeToken(tokenFilePath, configuration.parsed.tunnelToken);
     let metricsPort: number;
     try {
       metricsPort = validPort(await this.#allocateMetricsPort());
     } catch (error) {
-      await this.#privateFiles.removeFile(tokenFilePath);
+      await this.#removeToken(tokenFilePath);
       throw error;
     }
     const arguments_ = [
@@ -416,7 +420,7 @@ export class CloudflaredConnectorSupervisor {
       });
     } catch (error) {
       this.#attemptAbort = undefined;
-      await this.#privateFiles.removeFile(tokenFilePath);
+      await this.#removeToken(tokenFilePath);
       throw error;
     }
     const exit = childExit(child);
@@ -428,7 +432,9 @@ export class CloudflaredConnectorSupervisor {
         attemptAbort.abort(credentialRejectedError());
         return;
       }
-      void this.#rejectRunningConnector(running);
+      void this.#rejectRunningConnector(running).catch((error: unknown) =>
+        this.#recordError(error),
+      );
     };
     const logCollectors = [
       collectConnectorLogs(child.stdout, this.#log, onLine),
@@ -582,9 +588,10 @@ export class CloudflaredConnectorSupervisor {
       if (this.#stopping || this.#child !== running || !this.#active || this.#state === "rejected")
         return;
       this.#cancelScheduledWork();
+      // Before it is cleaned up, which can fail: it must not pass for a healthy one meanwhile.
+      this.#setState("rejected", credentialRejectedError());
       await this.#stopConnector(running);
       if (this.#child === running) this.#child = undefined;
-      this.#setState("rejected", credentialRejectedError());
     });
   }
 
@@ -595,7 +602,7 @@ export class CloudflaredConnectorSupervisor {
       for (const collector of running.logCollectors) collector.end();
       this.#child = undefined;
       try {
-        await this.#privateFiles.removeFile(running.tokenFilePath);
+        await this.#removeToken(running.tokenFilePath);
       } catch (error) {
         this.#setState("fenced", error);
         return;
@@ -711,9 +718,26 @@ export class CloudflaredConnectorSupervisor {
       if (!stopped) throw new Error("cloudflared did not stop after forced termination.");
     } finally {
       for (const collector of running.logCollectors) collector.end();
-      await this.#privateFiles.removeFile(running.tokenFilePath);
+      await this.#removeToken(running.tokenFilePath);
       await this.#log?.flush().catch(() => undefined);
     }
+  }
+
+  #writeToken(filePath: string, token: string): Promise<void> {
+    return tokenFiles.run(filePath, async () => {
+      // One that was replaced while it prepared its start must not write over the next one's token.
+      if (this.#stopping) throw new Error("Opensteer Connect is stopping.");
+      await this.#privateFiles.writeFileAtomic(filePath, token);
+      tokenWriters.set(filePath, this);
+    });
+  }
+
+  #removeToken(filePath: string): Promise<void> {
+    return tokenFiles.run(filePath, async () => {
+      if (tokenWriters.get(filePath) !== this) return;
+      await this.#privateFiles.removeFile(filePath);
+      tokenWriters.delete(filePath);
+    });
   }
 
   #cancelScheduledWork(): void {
