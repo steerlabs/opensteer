@@ -2760,14 +2760,23 @@ export class MobileClient {
       const id = this.#attachedDeploymentId;
       void this.#clearPrivateState(id);
       const route = this.#route;
-      if (
+      const throughAccount =
         route?.selected?.resolved.access === "connect" &&
-        route.connection.source.kind === "account"
-      )
-        void this.#refusedAtAccountRoute(id, route.selected).catch(noop);
+        route.connection.source.kind === "account" &&
+        route.selected;
       // A session bound to this phone ends with removal and with expiry alike;
       // neither may sign back in on its own. Removal then arrives as 4010.
-      else if (this.#iphoneApps?.enrolledDeploymentId() === id) this.#sessionEnded(id);
+      if (
+        !this.#signedOut.has(id) &&
+        (throughAccount || this.#iphoneApps?.enrolledDeploymentId() === id)
+      ) {
+        this.#authorizationEpoch += 1;
+        this.#markSignedOut(id);
+        void this.#operations
+          .run(() => this.#signedOutFile.write(this.#signedOutIds()))
+          .catch(noop);
+        if (throughAccount) void this.#refusedThroughAccount(id, throughAccount).catch(noop);
+      }
     }
     if (state === this.#attachmentState && refused === this.#attachmentRefused) return false;
     this.#attachmentState = state;
@@ -2777,27 +2786,41 @@ export class MobileClient {
 
   /**
    * The address stays when Opensteer switches computers, so the one that refused this phone's
-   * session may be another one, which never knew it. Only the same computer ends a sign-in.
+   * session may be another one, which never knew it. Only the proof of that takes back that this
+   * phone is signed out; without an answer it stays so, until the person signs in.
    */
-  async #refusedAtAccountRoute(id: DeploymentId, selected: SelectedAttachment): Promise<void> {
-    const answer = await this.#host.verifyEpoch(selected.resolved, selected.connection);
-    if (this.#route?.selected !== selected) return;
-    if (typeof answer !== "string") {
-      this.#sessionEnded(id);
+  async #refusedThroughAccount(id: DeploymentId, refused: SelectedAttachment): Promise<void> {
+    const authorizationEpoch = this.#authorizationEpoch;
+    const answer = await this.#host
+      .verifyEpoch(refused.resolved, refused.connection)
+      .catch(() => "unreachable" as const);
+    const switched = await this.#operations.run(async () => {
+      // The person signed in or out, or this phone was removed, in the meantime.
+      if (authorizationEpoch !== this.#authorizationEpoch || !this.#signedOut.has(id)) return false;
+      if (answer === "identity-mismatch") {
+        await this.#clearSignOutSuppressionNow(id);
+        if (authorizationEpoch === this.#authorizationEpoch) {
+          this.#switched.add(id);
+          return true;
+        }
+        // It ended for good while that was written.
+        this.#markSignedOut(id);
+        await this.#signedOutFile.write(this.#signedOutIds());
+        return false;
+      }
       await this.sessions.clear(id);
       this.#credentialsGeneration += 1;
       await this.#republish();
-    } else if (answer === "identity-mismatch") {
-      if (!this.#signedOut.has(id)) this.#switched.add(id);
+      return false;
+    });
+    if (!switched) return;
+    const known = this.#state.catalog.deployments.find(
+      ({ authority }) => authority.document.deploymentId === id,
+    );
+    // Once the account names that computer, the sign-in there begins.
+    if (known && isSameHost(refused.connection.authority, known.authority))
       await this.directoryRefresh.refreshNow("host-moved");
-    }
-  }
-
-  #sessionEnded(id: DeploymentId): void {
-    if (this.#signedOut.has(id)) return;
-    this.#authorizationEpoch += 1;
-    this.#markSignedOut(id);
-    void this.#operations.run(() => this.#signedOutFile.write(this.#signedOutIds())).catch(noop);
+    else await this.#replaceCredentialAttachment(id);
   }
 
   #markSignedOut(id: DeploymentId): void {
