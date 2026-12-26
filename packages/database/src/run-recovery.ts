@@ -32,7 +32,7 @@ import { moveTranscriptMessageToTail } from "./message-visibility.js";
 import { endAttempt, type RunAttemptRow, type RunnerStatementAttempt } from "./run-attempts.js";
 import { settleFinishChildren, finalizeRunTransaction } from "./run-finalization.js";
 import { sqlPayloadFlag } from "./steer-delivery.js";
-import { runWasStopped, type RevokedRunGrant } from "./run-grants.js";
+import { runMakesWayForMove, runWasStopped, type RevokedRunGrant } from "./run-grants.js";
 import { lockRunProjectionRows, lockThreadProviderSession } from "./run-projection-locks.js";
 import type { FinishIntent } from "./personal-state-schema.js";
 import type { DatabaseSchema, RunRow } from "./schema.js";
@@ -770,6 +770,10 @@ export async function completeRunReplacement(
   now: Date,
 ) {
   const { mode, replaced, current, successorId } = replacement;
+  // Check the move's stop while this attempt still has its binding.
+  const afterPlannedStop =
+    mode === "recovery" &&
+    ((await lostToPlannedStop(tx, replaced)) || (await runMakesWayForMove(tx, run.id)));
   await tx
     .updateTable("providerSessions")
     .set((eb) => ({
@@ -846,7 +850,7 @@ export async function completeRunReplacement(
     await tx
       .insertInto("runAttempts")
       .values({
-        afterPlannedStop: await lostToPlannedStop(tx, replaced),
+        afterPlannedStop,
         id: successorId,
         ordinal: current.ordinal + 1,
         reason: "recovery",
