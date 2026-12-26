@@ -1041,7 +1041,24 @@
   justify-content: flex-end;
 }
 
-.browser-profile-settings__create:has(.browser-profile-settings__copy-field) .text-input,
+.browser-profile-settings__name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-10);
+  width: 100%;
+}
+
+.browser-profile-account {
+  overflow-wrap: anywhere;
+  text-transform: none;
+}
+
+.popover--profiles .browser-profile-settings__create {
+  padding: var(--space-10);
+}
+
+.browser-profile-settings__create > .card__row-detail,
+.browser-profile-settings__create > [role="alert"],
 .browser-profile-settings__create .browser-profile-settings__copy-field {
   flex-basis: 100%;
 }

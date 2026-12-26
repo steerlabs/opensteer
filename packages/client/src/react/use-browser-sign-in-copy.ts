@@ -24,7 +24,8 @@ export function useSignInSources(
       "browser-sign-in-sources",
       client,
     ).data ?? [];
-  const profiles = rows.map(({ profile, device }) => ({
+  const profiles = rows.map(({ profile, device, identity }) => ({
+    identity,
     id: profile.id,
     label: device ? `${profile.name} (${device.name})` : profile.name,
   }));
@@ -120,6 +121,7 @@ export function useNewProfileSignIns(
     if (signal.aborted) return;
     if (selected) void copy(selected.id, { id, name });
     choose("");
+    return id;
   };
   return { choices, choose, create, from, hint, unavailable, pending, result };
 }

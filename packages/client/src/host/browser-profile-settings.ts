@@ -21,6 +21,15 @@ import type { BrowserProfileSummary, HostSnapshot } from "./client.js";
 import { placeList, type PlaceListSource } from "./places.js";
 import { browserIdentity, type PlaceBrowserIdentity } from "./start-page-model.js";
 
+/** The account that owns the cloud browsers, never a local placeholder or a site sign-in. */
+export function browserProfileAccount(
+  snapshot: Pick<HostSnapshot, "browserPlacements" | "ownerProfile">,
+) {
+  return snapshot.ownerProfile?.accountBacked && snapshot.browserPlacements.some((p) => p.hosted)
+    ? (snapshot.ownerProfile.email ?? null)
+    : null;
+}
+
 /** One profile as Settings lists it: who may browse as it, and what deleting it closes. */
 export interface BrowserProfileSettingsRow {
   readonly profile: BrowserProfileSummary;

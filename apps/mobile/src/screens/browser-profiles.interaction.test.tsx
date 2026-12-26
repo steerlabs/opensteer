@@ -80,6 +80,31 @@ vi.mock("../ui/screen.js", () => ({
   useListContentInsets: () => ({}),
   useReadingColumn: () => ({}),
 }));
+vi.mock("../thread/composer-menu.js", () => ({
+  NativeMenu: ({
+    accessibilityLabel,
+    children,
+    options,
+  }: {
+    accessibilityLabel: string;
+    children: ReactNode;
+    options: { id: string; label: string; onPress: () => void; disabled: boolean }[];
+  }) => (
+    <div aria-label={accessibilityLabel}>
+      {children}
+      {options.map((o) => (
+        <button
+          key={o.id}
+          aria-label={`Choose ${o.label}`}
+          disabled={o.disabled}
+          onClick={o.onPress}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  ),
+}));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 vi.mock("../computers/here-device.js", () => ({ useHereDeviceId: () => null }));
 vi.mock("@expo/ui/community/menu", () => ({
@@ -294,7 +319,7 @@ describe("mobile browser profiles", () => {
     const { browserPreferences, dispatch } = host();
     browserPreferences.pickBrowser({ kind: "profile", profileId: "bpr_work" });
     await render();
-    expect(text()).toContain("Opensteer can use every profile.");
+    expect(text()).not.toContain("Opensteer can use every profile.");
     expect(text().indexOf("Personal")).toBeLessThan(text().indexOf("Work"));
     await press("Work");
     await press("Browsing history for Work");
@@ -322,7 +347,7 @@ describe("mobile browser profiles", () => {
       "Its sign-ins and site data are erased from this Opensteer. This can’t be undone.",
     );
     await act(async () =>
-      state.alert?.buttons.find((entry) => entry.text === "Delete profile")?.onPress?.(),
+      state.alert?.buttons.find((entry) => entry.text === "Delete")?.onPress?.(),
     );
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -431,13 +456,39 @@ describe("mobile browser profiles", () => {
     await typeName("Shop");
     const words = "This Cloud Computer has room for one browser profile.";
     expect(text()).toContain(words);
-    await press("Create profile");
+    await press("Create");
     expect(dispatch).not.toHaveBeenCalled();
     Object.assign(snapshot, { browserPlacements: [{ ...placement, hostedRoom: 1 }] });
     await repaint();
     expect(text()).not.toContain(words);
-    await press("Create profile");
+    await press("Create");
     expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("copies into the chosen profile only after warning about replacement and choosing a source", async () => {
+    const { dispatch, snapshot } = host();
+    Object.assign(snapshot, { browserSignInCopyAvailable: true });
+    await render();
+    await press("Work");
+    await press("Copy sign-ins to Work");
+    expect(text()).toContain("This replaces sign-ins in Work for the sites you copy.");
+    expect(button("Copy").disabled).toBe(true);
+    await press("Choose Personal");
+    expect(dispatch).not.toHaveBeenCalled();
+    dispatch.mockResolvedValueOnce({
+      type: "browser.sign-in.copy",
+      copied: 1,
+      skipped: [],
+    } as never);
+    await press("Copy");
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        type: "browser.sign-in.copy",
+        from: "bpr_personal",
+        to: "bpr_work",
+      }),
+    );
+    expect(text()).toContain("Copied sign-ins for 1 site.");
   });
 
   it("shows the computer beside the sign-in choice and respects a different selection", async () => {
@@ -460,7 +511,7 @@ describe("mobile browser profiles", () => {
       type: "browser.profile.create",
       profile: { id: "bpr_new" },
     } as never);
-    await press("Create profile");
+    await press("Create");
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ input: { name: "Travel", homeRunnerId: mac!.selfRunnerId } }),
     );
@@ -480,7 +531,7 @@ describe("mobile browser profiles", () => {
     dispatch
       .mockResolvedValueOnce({ type: "browser.profile.create", profile } as never)
       .mockRejectedValueOnce(new Error("lost reply"));
-    await press("Create profile");
+    await press("Create");
     snapshot.browserProfiles.push(profile);
     await repaint();
     expect(text()).toContain("confirm the sign-ins were copied");
@@ -511,7 +562,7 @@ describe("mobile browser profiles", () => {
     expect(text()).not.toContain("With sign-ins from");
     await typeName("Travel");
     dispatch.mockRejectedValueOnce(new Error("Try again later"));
-    await press("Create profile");
+    await press("Create");
     expect(text()).toContain("Couldn't confirm the profile was created.");
     expect(text()).not.toContain("Try again later");
     expect(dispatch).toHaveBeenCalledWith(

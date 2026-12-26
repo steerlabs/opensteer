@@ -106,12 +106,12 @@ describe("Settings → Browser profiles", () => {
     const { dispatch, hostClient, page } = await mount();
     hostClient.browserPreferences.pickBrowser({ kind: "profile", profileId: "bpr_shopping" });
     await click(button(page, "Manage Shopping"));
-    await click(menuItem("Delete profile"));
+    await click(menuItem("Delete…"));
     expect(dispatch).not.toHaveBeenCalled();
     expect(page.querySelector('[aria-label="Delete Shopping"]')?.textContent).toContain(
       "Its sign-ins and site data are erased from this Opensteer. This can’t be undone.",
     );
-    await click(button(page, "Delete profile"));
+    await click(button(page, "Delete"));
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({ profileId: "bpr_shopping", type: "browser.profile.delete" }),
     );
@@ -123,8 +123,8 @@ describe("Settings → Browser profiles", () => {
     const work = { kind: "profile", profileId: "bpr_work" } as const;
     hostClient.browserPreferences.pickBrowser(work);
     await click(button(page, "Manage Shopping"));
-    await click(menuItem("Delete profile"));
-    await click(button(page, "Delete profile"));
+    await click(menuItem("Delete…"));
+    await click(button(page, "Delete"));
     expect(hostClient.browserPreferences.browserChoice).toEqual(work);
   });
 
@@ -173,7 +173,7 @@ describe("Settings → Browser profiles", () => {
       "This Cloud Computer has no browser yet.",
     );
     await click(old);
-    expect(menuItems()).toEqual(["Rename", "Delete profile"]);
+    expect(menuItems()).toEqual(["Rename", "Delete…"]);
     await click(old);
     await click(button(page, "Manage Work"));
     await click(menuItem("Copy sign-ins…"));
@@ -183,13 +183,14 @@ describe("Settings → Browser profiles", () => {
       await click(button(page, "Copy sign-ins " + side));
     }
     await click(button(page, "New profile"));
-    expect(button(page, "Create on").textContent).toBe("Studio Mac");
+    expect(page.textContent).toContain("Create on Studio Mac");
+    expect(page.querySelector('button[aria-label="Create on"]')).toBeNull();
     await click(button(page, "With sign-ins from"));
     expect(document.querySelector('[role="menu"]')?.textContent).not.toContain("Earlier");
     const { page: alone } = await mount({ cloud: true, homes: [], placements: [] });
     await click(button(alone, "New profile"));
     await type(alone.querySelector("input")!, "Cloud");
-    expect(button(alone, "Create profile").disabled).toBe(true);
+    expect(button(alone, "Create").disabled).toBe(true);
     expect(alone.textContent).toContain("This Cloud Computer has no browser yet.");
   });
 
@@ -205,11 +206,9 @@ describe("Settings → Browser profiles", () => {
       expect(page.querySelector('[aria-label="With sign-ins from"]')?.textContent).toBe(
         canCopy ? "None" : undefined,
       );
-      expect(page.querySelector('[aria-label="Create on"]')?.textContent).toBe(
-        canCopy ? "Desk Mac" : undefined,
-      );
+      expect(page.textContent?.includes("Create on Desk Mac")).toBe(canCopy);
       await type(page.querySelector("input")!, "Cloud");
-      await click(button(page, "Create profile"));
+      await click(button(page, "Create"));
       expect(dispatch).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           type: "browser.profile.create",
@@ -249,7 +248,7 @@ describe("Settings → Browser profiles", () => {
       expect(button(page, "Create on").textContent).toBe("Cloud Computer");
       expect(button(page, "With sign-ins from").textContent).toBe("None");
       await type(page.querySelector("input")!, "Travel");
-      await click(button(page, "Create profile"));
+      await click(button(page, "Create"));
       expect(dispatch).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           type: "browser.profile.create",
@@ -283,7 +282,7 @@ describe("Settings → Browser profiles", () => {
         skipped: [],
         storage: [{ site: "https://shop.test", reason: "may-ask-again" }],
       } as never);
-    await click(button(page, "Create profile"));
+    await click(button(page, "Create"));
     expect(dispatch.mock.calls.map(([c]) => c)).toMatchObject([
       { type: "browser.profile.create", input: { name: "Cloud", homeRunnerId: home } },
       { type: "browser.sign-in.copy", from: "bpr_work", to: profile.id },
@@ -303,11 +302,11 @@ describe("Settings → Browser profiles", () => {
     await click(button(page, "With sign-ins from"));
     await click(radioMenuItem("Work"));
     await setProfiles(snapshot.browserProfiles.filter((p) => p.name !== "Work"));
-    expect(button(page, "Create profile").disabled).toBe(true);
+    expect(button(page, "Create").disabled).toBe(true);
     await click(button(page, "With sign-ins from"));
     await click(radioMenuItem("Shopping"));
     dispatch.mockResolvedValueOnce({ type: "browser.profile.delete" } as never);
-    await click(button(page, "Create profile"));
+    await click(button(page, "Create"));
     expect(dispatch).toHaveBeenCalledTimes(1);
     expect(button(page, "With sign-ins from").textContent).toBe("Shopping");
   });
@@ -336,7 +335,7 @@ describe("Settings → Browser profiles", () => {
           status: 409,
         }),
       );
-    await click(button(page, "Create profile"));
+    await click(button(page, "Create"));
     await setProfiles([profile]);
     const row = button(page, "Manage Cloud").closest<HTMLElement>(".settings-item")!;
     expect(row.querySelector('[role="alert"]')?.textContent).toBe(
@@ -634,7 +633,7 @@ describe("Settings → Browser profiles", () => {
     // A Host without browser-sign-in-copy-v1 omits "Copy sign-ins…" from the menu.
     const { page: older } = await mount({ canCopy: false });
     await click(button(older, "Manage Work"));
-    expect(menuItems()).toEqual(["Rename", "Delete profile"]);
+    expect(menuItems()).toEqual(["Rename", "Delete…"]);
   });
 });
 
@@ -698,7 +697,7 @@ it("says that there is no room, and offers to create only while there is", async
       );
       field.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    return { page, dispatch, create: button(page, "Create profile") as HTMLButtonElement };
+    return { page, dispatch, create: button(page, "Create") as HTMLButtonElement };
   };
   const none = await form(0);
   expect(none.page.textContent).toContain(words);
@@ -1009,7 +1008,7 @@ function menuItem(label: string): HTMLElement {
 
 function radioMenuItem(label: string): HTMLButtonElement {
   const items = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
-  const match = items.find((item) => item.textContent === label);
+  const match = items.find((item) => item.title === label);
   if (!match) {
     throw new Error(
       `Missing radio menu item ${label}: ${items.map((item) => item.textContent).join(", ")}`,

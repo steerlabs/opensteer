@@ -4,6 +4,7 @@ import { MockHostClient } from "../mock/mock-host-client.js";
 import { browserChoices } from "./browser-choice.js";
 import { browserAccessHomeChoice, browserAccessResponse } from "./browser-access.js";
 import {
+  browserProfileAccount,
   browserProfileDeleteConsequence,
   browserProfileDeletionRows,
   browserProfileSettingsRows,
@@ -127,6 +128,20 @@ describe("browser profile settings", () => {
           },
         ],
       };
+      const ownerProfile = {
+        name: "Test",
+        version: null,
+        email: "owner@example.test",
+        accountBacked: true,
+      };
+      expect(browserProfileAccount({ ...cloud, ownerProfile })).toBe(ownerProfile.email);
+      expect(browserProfileAccount({ browserPlacements: [], ownerProfile })).toBeNull();
+      expect(
+        browserProfileAccount({
+          ...cloud,
+          ownerProfile: { ...ownerProfile, accountBacked: false },
+        }),
+      ).toBeNull();
       const rows = browserProfileSettingsRows(cloud);
       const order = ["Main", "Gone", "Quiet", "Work"];
       expect(rows.map((row) => row.profile.name)).toEqual(order);

@@ -52,12 +52,18 @@ const profileColours = [
   "#0A7A7D",
 ];
 
-export function browserProfileMark(profileId: string, name: string, colour?: number) {
+/** Until creation returns an ID, preview only the letter on the neutral ground. */
+export function browserProfileMark(profileId: string | null, name: string, colour?: number) {
   const first = splitGraphemes(name.trim()).next().value ?? "";
   const upper = first.toUpperCase();
   return {
     initial: countGraphemes(upper) === 1 ? upper : first,
-    tint: colour === undefined ? profileTint(profileId) : (profileColours[colour] ?? "#6B7077"),
+    tint:
+      colour !== undefined
+        ? (profileColours[colour] ?? "#6B7077")
+        : profileId === null
+          ? "#6B7077"
+          : profileTint(profileId),
   };
 }
 

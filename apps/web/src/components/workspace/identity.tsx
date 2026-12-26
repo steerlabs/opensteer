@@ -4,6 +4,7 @@ import {
   profileBadgesVisible,
   type HostClient,
   type PlaceBrowserIdentity,
+  type browserProfileMark,
   type PlaceItem,
 } from "@opensteer/client/host";
 import { useHostSelector } from "@opensteer/client/react";
@@ -17,10 +18,10 @@ export function ProfileAvatar({
   identity,
   size,
 }: {
-  readonly identity: PlaceBrowserIdentity;
+  readonly identity: PlaceBrowserIdentity | ReturnType<typeof browserProfileMark>;
   readonly size: 14 | 16 | 18 | 26;
 }) {
-  if (identity.kind === "guest")
+  if ("kind" in identity && identity.kind === "guest")
     return (
       <svg aria-hidden className={`pavatar pavatar--guest pavatar--${size}`} viewBox="0 0 14 14">
         <circle className="pavatar__ground" cx="7" cy="7" r="6.4" />

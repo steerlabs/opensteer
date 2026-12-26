@@ -26,6 +26,8 @@ const optionalDetail = (detail: string | null) => (detail === null ? {} : { deta
 export function BrowseWith(props: {
   /** Offers this phone a profile of its own, under the ones it can already browse with. */
   readonly localProfile: LocalProfile;
+  readonly onNew: () => void;
+  readonly noRoom: string | null;
   readonly onPick: (identity: BrowserIdentityChoice) => void;
   readonly profiles: readonly StartPageProfileChoice[];
   readonly selected: StartPageProfileChoice;
@@ -48,14 +50,22 @@ export function BrowseWith(props: {
     <NativeMenu
       accessibilityHint="Chooses the profile new tabs browse with"
       accessibilityLabel={`Browse with ${presentation.name}`}
-      options={
-        create === null
-          ? profiles
-          : [
-              profiles,
-              [{ disabled: creating, id: "create-local", label: createLabel, onPress: create }],
-            ]
-      }
+      inOrder
+      options={[
+        profiles,
+        [
+          {
+            id: "new-profile",
+            label: "New profile",
+            onPress: props.onNew,
+            disabled: creating || !!props.noRoom,
+            ...optionalDetail(props.noRoom),
+          },
+          ...(create
+            ? [{ disabled: creating, id: "create-local", label: createLabel, onPress: create }]
+            : []),
+        ],
+      ]}
       title="Browse with"
     >
       <View style={styles.with} testID="search-browse-with">

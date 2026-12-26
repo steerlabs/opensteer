@@ -60,6 +60,43 @@ const tileNames = (scope: ParentNode = document) =>
   [...scope.querySelectorAll(".start-tile .start-tile__name")].map((node) => node.textContent);
 
 describe("New tab's library", () => {
+  it("creates and chooses a profile in Browse with without losing the search", async () => {
+    await openStartPage();
+    const query = element<HTMLInputElement>(".start-page__input");
+    await typeInto(query, "maps");
+    const start = async () => {
+      const add = [
+        ...document.querySelectorAll<HTMLElement>(".popover--profiles [role=menuitem]"),
+      ].find((item) => item.textContent === "New profile");
+      expect(add).toBeDefined();
+      await click(add!);
+      return element<HTMLInputElement>('.popover--profiles input[aria-label="New profile name"]');
+    };
+    await click(element(".start-page__pill"));
+    const first = await start();
+    expect(document.activeElement).toBe(first);
+    await typeInto(first, "👩‍💻 Studio");
+    expect(element(".popover--profiles .pavatar").textContent).toBe("👩‍💻");
+    await act(async () => {
+      first.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+    });
+    const field = await start();
+    expect(field.value).toBe("");
+    await typeInto(field, "Studio");
+    await click(element(".popover--profiles button[type=submit]"));
+    await until("New tab did not select the new profile", () =>
+      expect(element(".start-page__pill-name").textContent).toBe("Studio"),
+    );
+    expect(query.value).toBe("maps");
+    expect(document.activeElement).toBe(query);
+    expect(client.browserPreferences.browserChoice).toEqual({
+      kind: "profile",
+      profileId: client.getSnapshot().browserProfiles.find((p) => p.name === "Studio")?.id,
+    });
+  });
+
   it("keeps the profile's name accessible beside its mark in the picker and after selection", async () => {
     await openStartPage({
       hostClient: (source) => {

@@ -1,4 +1,10 @@
-import type { BrowserIdentityChoice, HostClient } from "@opensteer/client/host";
+import {
+  browserProfileSettingsRows,
+  profileRoomRefusal,
+  profileHomeChoice,
+  type BrowserIdentityChoice,
+  type HostClient,
+} from "@opensteer/client/host";
 import type { TabId } from "@opensteer/core";
 import {
   CommonActions,
@@ -19,6 +25,10 @@ import {
 import Animated, { useAnimatedStyle } from "react-native-reanimated";
 import { useOpeningViewport } from "../browser/opening-viewport.js";
 import { paramsTabId, tabRoute } from "../browser/surface-route.js";
+import { useNewProfileSignIns } from "@opensteer/client/react";
+import { useHereDeviceId } from "../computers/here-device.js";
+import { NewProfileForm, CopyResult } from "./new-profile.js";
+import { AppText } from "../ui/primitives.js";
 import { BrowseWith } from "../omnibox/browse-with.js";
 import { OmniboxField } from "../omnibox/omnibox-field.js";
 import { GuestComputers, SearchResults } from "../omnibox/search-results.js";
@@ -188,10 +198,47 @@ function BrowserSearch(props: BrowserSearchRoute & { readonly hostClient: HostCl
       dockOffset(true, lift.height.value, lift.progress.value, lift.settle),
   }));
 
+  const [creating, setCreating] = useState(false);
+  const hereId = useHereDeviceId(deploymentId);
+  const snapshot = hostClient.getSnapshot();
+  const noRoom = profileRoomRefusal(snapshot);
+  const signIns = useNewProfileSignIns(
+    hostClient,
+    creating ? browserProfileSettingsRows(snapshot, hereId).filter((row) => !row.missing) : [],
+    creating && snapshot.browserSignInCopyAvailable === true,
+  );
+  if (creating)
+    return (
+      <ScrollView
+        contentContainerStyle={[list, styles.create]}
+        automaticallyAdjustKeyboardInsets
+        keyboardShouldPersistTaps="handled"
+        style={{ marginTop: insets.top }}
+      >
+        <NewProfileForm
+          hostClient={hostClient}
+          homes={profileHomeChoice(snapshot, hereId)}
+          noRoom={noRoom}
+          signIns={signIns}
+          onDone={(id) => {
+            setCreating(false);
+            if (id) omnibox.pick({ kind: "profile", profileId: id });
+          }}
+        />
+        <Animated.View style={foot} />
+      </ScrollView>
+    );
   const browseWith =
-    browsing && address === null && (profiles.length > 1 || localProfile.create !== null) ? (
+    browsing &&
+    address === null &&
+    (profiles.length > 1 || localProfile.create !== null || !noRoom) ? (
       <BrowseWith
         localProfile={localProfile}
+        noRoom={signIns.pending ? "Copying sign-ins…" : noRoom}
+        onNew={() => {
+          signIns.choose("");
+          setCreating(true);
+        }}
         onPick={omnibox.pick}
         profiles={profiles}
         selected={omnibox.selected}
@@ -211,6 +258,13 @@ function BrowserSearch(props: BrowserSearchRoute & { readonly hostClient: HostCl
         style={{ marginTop: insets.top }}
         testID="search-list"
       >
+        {signIns.pending ? (
+          <AppText role="caption">Copying sign-ins…</AppText>
+        ) : signIns.result &&
+          omnibox.choice.kind === "profile" &&
+          signIns.result.to === omnibox.choice.profileId ? (
+          <CopyResult result={signIns.result} />
+        ) : null}
         {omnibox.guestComputers !== null ? (
           <GuestComputers
             computers={omnibox.guestComputers}
@@ -293,6 +347,7 @@ function BrowserSearch(props: BrowserSearchRoute & { readonly hostClient: HostCl
 }
 
 const styles = StyleSheet.create({
+  create: { gap: space[16], paddingTop: space[16] },
   close: {
     borderColor: color.lineStrong,
     borderWidth: bottomBarRim,
