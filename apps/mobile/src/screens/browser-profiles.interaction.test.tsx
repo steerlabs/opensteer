@@ -1,7 +1,7 @@
 import { testHostConnection } from "@opensteer/client/test-support";
 // @vitest-environment happy-dom
 import { RunnerIdSchema } from "@opensteer/core";
-import { BrowserPreferences } from "@opensteer/client/host";
+import { BrowserPreferences, HostClientRequestError } from "@opensteer/client/host";
 import { tabStoreFixture } from "@opensteer/client/test-support";
 
 import type { ReactNode } from "react";
@@ -678,6 +678,85 @@ describe("mobile browser profiles", () => {
     expect(dispatch).not.toHaveBeenCalled();
     await press("Choose None");
     expect(button("Create").disabled).toBe(false);
+  });
+
+  async function newProfileWithSavedRefusal(reason: string) {
+    const { client, dispatch, snapshot } = host();
+    Object.assign(snapshot, { browserSignInCopyAvailable: true });
+    const profile = { id: "bpr_cloud", name: "Cloud", revision: 1 };
+    const repaint = await render();
+    await press("New profile");
+    await typeName(profile.name);
+    await press("Choose Personal");
+    const reply = Promise.withResolvers<never>();
+    dispatch
+      .mockResolvedValueOnce({ type: "browser.profile.create", profile } as never)
+      .mockReturnValueOnce(reply.promise);
+    await press("Create");
+    snapshot.browserProfiles.push(profile);
+    const copy = { id: "cat_first", from: "bpr_personal", to: profile.id, state: "failed", reason };
+    Object.assign(snapshot, {
+      browserPlacements: [{ hosted: { browserId: "target", profileId: profile.id } }],
+      browserSignInCopies: [copy],
+    });
+    await repaint();
+    const dismiss = async () => {
+      await press("Done");
+      Object.assign(snapshot, { browserSignInCopies: [] });
+      await repaint();
+    };
+    const replace = async () => {
+      Object.assign(snapshot, { browserSignInCopies: [{ ...copy, id: "cat_next" }] });
+      await repaint();
+    };
+    return { client, reply, dismiss, replace };
+  }
+
+  it.each([false, true])(
+    "silences the late reply after Done on a new profile’s saved result (left %s)",
+    async (left) => {
+      const { reply, dismiss } = await newProfileWithSavedRefusal("runner_offline");
+      expect(text()).toContain("Check that both browsers are online.");
+      await dismiss();
+      if (left) act(() => roots.pop()!.unmount());
+      await act(async () => reply.reject(new Error("lost reply")));
+      expect(state.popUps.failed).not.toHaveBeenCalled();
+      expect(text()).not.toContain("Check the profile before copying again.");
+      expect(text()).not.toContain("Check that both browsers are online.");
+    },
+  );
+
+  it.each([
+    "before the reply",
+    "during the check",
+    "later refusal",
+    "leave Settings",
+    "stay in Settings",
+  ])("offers a browser update only for a refusal still on screen (%s)", async (when) => {
+    const reason = "cloud-browser-outdated-target";
+    const { client, reply, dismiss, replace } = await newProfileWithSavedRefusal(reason);
+    const offer = Promise.withResolvers<string>();
+    const check = vi.fn(async (_input: unknown, _options: { signal: AbortSignal }) => ({
+      ok: true,
+      data: { waiting: "update", update: await offer.promise },
+    }));
+    Object.assign(client.rpc, { "browser.hosted.open": check });
+    if (when === "before the reply") await dismiss();
+    await act(async () =>
+      reply.reject(
+        new HostClientRequestError({ code: "conflict", status: 409, message: "private", reason }),
+      ),
+    );
+    expect(check).toHaveBeenCalledTimes(when === "before the reply" ? 0 : 1);
+    if (when === "during the check") {
+      await dismiss();
+      expect(check.mock.calls[0]![1].signal.aborted).toBe(true);
+    }
+    if (when === "later refusal") await replace();
+    if (when === "leave Settings") act(() => roots.pop()!.unmount());
+    await act(async () => offer.resolve("a".repeat(32)));
+    expect(text().includes("To copy sign-ins, update Cloud.")).toBe(when === "stay in Settings");
+    expect(state.popUps.failed).toHaveBeenCalledTimes(when === "leave Settings" ? 1 : 0);
   });
 
   it("keeps the new profile after a lost reply and requires new consent", async () => {

@@ -140,6 +140,44 @@ describe("Settings → Browser profiles", () => {
     expect(dispatch).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps a dismissed Home receipt gone when the reply arrives during a later copy", async () => {
+    const from = createId("browserProfile");
+    const to = createId("browserProfile");
+    const { page, dispatch, setCopies } = await mount({
+      profiles: [
+        { id: from, name: "Shopping", homeRunnerId: null },
+        { id: to, name: "Work", homeRunnerId: null },
+      ],
+    });
+    const start = async () => {
+      await click(button(page, "Manage Work"));
+      await click(menuItem("Copy sign-ins here…"));
+      await click(button(page, "Copy sign-ins from"));
+      await click(radioMenuItem("Shopping"));
+      await click(button(page, "Copy"));
+    };
+    const first = Promise.withResolvers<unknown>();
+    dispatch.mockReturnValueOnce(first.promise as never);
+    await start();
+    const result = { type: "browser.sign-in.copy" as const, copied: 2, skipped: [] };
+    await setCopies([{ id: "cat_first", from, to, state: "done", result }]);
+    expect(page.textContent).toContain("for 2 sites");
+    await click(button(page, "Done"));
+    expect(dispatch).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: "browser.sign-in.copy.dismiss", attemptId: "cat_first" }),
+    );
+    await setCopies([]);
+    expect(page.textContent).not.toContain("Copying sign-ins");
+    const second = Promise.withResolvers<unknown>();
+    dispatch.mockReturnValueOnce(second.promise as never);
+    await start();
+    await act(async () => first.resolve(result));
+    expect(page.textContent).not.toContain("for 2 sites");
+    expect(page.textContent).toContain("Copying sign-ins");
+    await act(async () => second.resolve({ ...result, copied: 3 }));
+    expect(page.textContent).toContain("for 3 sites");
+  });
+
   it.each([
     ["device-stopped", "Agents are stopped on this device."],
     ["device-access-off", "Access is off on this device."],

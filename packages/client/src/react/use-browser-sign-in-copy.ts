@@ -96,6 +96,12 @@ function copyRefusal(issue: ClientIssue) {
 type CopyNotices = Pick<PopUps, "done" | "failed">;
 const settings = new WeakMap<HostClient, CopyNotices>();
 
+// The request may belong to the new-profile form or to a row that has since closed.
+// Only its first matching Home attempt can silence the reply and its completion notice.
+type CopyStatus = NonNullable<BrowserProfileSettingsRow["signInCopy"]>;
+type PendingCopy = { observe: (copy: CopyStatus) => void; dismiss: (id: string) => void };
+const pendingCopies = new WeakMap<HostClient, Set<PendingCopy>>();
+
 /** Only the window that asked, and only if its profile list has since closed. */
 export function useProfileCopyNotices(client: HostClient, notices: CopyNotices, visible = true) {
   useEffect(() => {
@@ -132,10 +138,11 @@ export function useBrowserSignInCopy(client: HostClient) {
     reason: string | undefined,
     approved: NonNullable<Awaited<ReturnType<typeof updateAfterCopyRefusal>>>,
     signal: AbortSignal,
-  ) => {
-    const attemptId = client
+    // A later refusal can have the same endpoints and reason while the check is in flight.
+    attemptId = client
       .getSnapshot()
-      .browserSignInCopies?.find((c) => c.to === to && c.from === from && c.id !== previous)?.id;
+      .browserSignInCopies?.find((c) => c.to === to && c.from === from && c.id !== previous)?.id,
+  ) => {
     const followUp = { to, previous, updateFor: { from, reason, attemptId } };
     const { name } = approved;
     let started = false;
@@ -191,12 +198,30 @@ export function useBrowserSignInCopy(client: HostClient) {
     setPendingTo(to);
     const request = (receipt.current = new AbortController());
     const { signal } = request;
+    const pending = pendingCopies.get(client) ?? new Set<PendingCopy>();
+    pendingCopies.set(client, pending);
+    const sameScope = () => scope === clientScopeKey(client.connection.getSnapshot().scope);
+    let attempt: string | undefined;
+    const waiting: PendingCopy = {
+      observe(saved) {
+        if (saved.from === from && saved.to === to && saved.id !== previous && sameScope())
+          attempt ??= saved.id;
+      },
+      dismiss(id) {
+        if (attempt !== id) return;
+        pending.delete(waiting);
+        if (receipt.current === request) clear();
+      },
+    };
+    pending.add(waiting);
+    // Closing the form aborts its UI but still allows a notice. Done retires both.
+    const canReport = () => pending.has(waiting) && sameScope();
     try {
       const answer = await action.run(undefined);
-      if (scope !== clientScopeKey(client.connection.getSnapshot().scope)) return;
-      const notify = notices && !settings.has(client);
-      if (signal.aborted && !notify) return;
+      if (!canReport()) return;
       if (answer.kind === "confirmed" && answer.value?.type === "browser.sign-in.copy") {
+        const notify = notices && !settings.has(client);
+        if (signal.aborted && !notify) return;
         const outcome = browserSignInCopyResultWords(answer.value, target.name);
         if (!signal.aborted) setResult({ to, previous, outcome });
         if (notify) {
@@ -219,12 +244,12 @@ export function useBrowserSignInCopy(client: HostClient) {
             answer.issue.reason,
             signal,
           );
-          if (signal.aborted) return;
-          if (approved)
-            return offerUpdate(to, previous, from, answer.issue.reason, approved, signal);
+          if (!canReport()) return;
+          if (approved && !signal.aborted)
+            return offerUpdate(to, previous, from, answer.issue.reason, approved, signal, attempt);
         }
         const uncertain = answer.kind === "unconfirmed" || answer.kind === "confirmed";
-        if (notify && answer.kind !== "not-sent")
+        if (notices && !settings.has(client) && answer.kind !== "not-sent")
           notices.failed(
             uncertain ? "Check the copy in Browser profiles before copying again." : error,
           );
@@ -236,6 +261,7 @@ export function useBrowserSignInCopy(client: HostClient) {
         });
       }
     } finally {
+      pending.delete(waiting);
       action.dispose();
       if (receipt.current === request) setPendingTo(null);
     }
@@ -247,7 +273,7 @@ type CopyResult = NonNullable<ReturnType<typeof useBrowserSignInCopy>["result"]>
 
 function savedCopyResult(
   target: BrowserProfileSettingsRow,
-  copy: NonNullable<BrowserProfileSettingsRow["signInCopy"]>,
+  copy: CopyStatus,
   details: boolean,
 ): CopyResult {
   const { to, state, result, reason } = copy;
@@ -294,6 +320,9 @@ export function useProfileSignIns(
 ) {
   // With a single profile only Chrome could supply another choice.
   const saved = target.signInCopy;
+  useEffect(() => {
+    if (saved) for (const request of pendingCopies.get(client) ?? []) request.observe(saved);
+  }, [client, saved]);
   const running = saved?.state === "running";
   const chrome = running && saved.from.startsWith("bsr_");
   const check = editing || (menuOpen && rows.length === 1) || chrome;
@@ -369,6 +398,7 @@ export function useProfileSignIns(
     dismiss: () => {
       clear();
       if (!showSaved) return;
+      for (const request of pendingCopies.get(client) ?? []) request.dismiss(saved.id);
       setDismissed(saved.id);
       setDismissError(undefined);
       void client
@@ -378,7 +408,7 @@ export function useProfileSignIns(
           idempotencyKey: mutationIdempotencyKey("dismiss-copy"),
         })
         .catch(() => {
-          setDismissed(undefined);
+          setDismissed((current) => (current === saved.id ? undefined : current));
           setDismissError(saved.id);
         });
     },
