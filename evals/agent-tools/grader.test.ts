@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { createId } from "@opensteer/core";
 import { resolvedInputParts } from "@opensteer/harness";
 import { casesIn, inputForCaseTurn, parseCases } from "./cases.js";
-import { grade, gradeWorkspaceFiles, majority, partialMatch } from "./grader.js";
+import { gradeSaid, grade, gradeWorkspaceFiles, majority, partialMatch } from "./grader.js";
 
 const base = {
   id: "one",
@@ -176,6 +176,13 @@ it("wants an answer told once, in the reply or with send_to_person", () => {
   expect(passes(sent, "")).toBe(true);
   expect(passes(sent, "Until 13:00.")).toBe(false);
   expect(passes([], "")).toBe(false);
+});
+
+it("judges what an agent said on the way, not its last words alone", () => {
+  const { expect: wanted } = parseCases(line({ expect: { saidMustNot: ["(?i:skill)"] } }))[0]!;
+  const passes = (...said: string[]) => gradeSaid(wanted, said).every((c) => c.pass);
+  expect(passes("I’m here, Sam.", "What’s going on?")).toBe(true);
+  expect(passes("I’ll use the manager skill.", "What’s going on?")).toBe(false);
 });
 
 it("forbids partial arguments even on invalid attempts without banning other actions", () => {
