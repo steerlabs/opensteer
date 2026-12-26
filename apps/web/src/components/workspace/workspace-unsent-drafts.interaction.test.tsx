@@ -222,7 +222,11 @@ describe("what a person has written and not sent", () => {
     await until("The task never opened", () => expect(place().path).toMatch(/^\/tasks\//u));
   });
 
-  it("brings what was written in a new task back with it when it is refused", async () => {
+  it.each([
+    ["with the person still in it", false, "Edit", "Do the thing\n\nAnd tell Ada"],
+    ["after the person left it", true, "Edit", "Do the thing\n\nAnd tell Ada"],
+    ["after the person left it, to be deleted", true, "Delete", "And tell Ada"],
+  ])("brings what was written in a refused task back, %s", async (_case, left, press, words) => {
     await mounted("/?folder=/Users/person/Clients/acme");
     const refused = deferred<void>();
     watchStarts(async () => {
@@ -248,6 +252,7 @@ describe("what a person has written and not sent", () => {
         savedDrafts().flatMap((key) => composerDrafts.read(key)?.files.map(({ name }) => name)),
       ).toEqual(["notes.txt", "budget.csv"]),
     );
+    if (left) await newTask();
     await act(async () => refused.resolve());
     const held = await until("The refused task never stood on Home", () => {
       expect(place().path).toBe("/");
@@ -255,7 +260,7 @@ describe("what a person has written and not sent", () => {
       expect(starts.textContent).toMatch(/Do the thing.*access/u);
       return starts;
     });
-    expect(place().search).toContain(encodeURIComponent("/Users/person/Clients/acme"));
+    if (!left) expect(place().search).toContain(encodeURIComponent("/Users/person/Clients/acme"));
     await until("The words never came along", () => {
       expect(composerText(field())).toBe("And tell Ada");
       expect(savedDrafts().join()).not.toContain(path.slice("/tasks/".length));
@@ -268,10 +273,12 @@ describe("what a person has written and not sent", () => {
     expect(document.body.textContent).toContain("notes.txt");
     expect(document.body.textContent).toContain("budget.csv");
     expect(document.body.textContent).toContain("This file has to be added again.");
-    await click([...held.querySelectorAll("button")].find((b) => b.textContent === "Edit")!);
-    await until("Edit never brought the first words back", () =>
-      expect(composerText(field())).toBe("Do the thing\n\nAnd tell Ada"),
-    );
+    await click([...held.querySelectorAll("button")].find((b) => b.textContent === press)!);
+    await until("The refused task never went", () => {
+      expect(document.querySelector(".tasks-home__starts")).toBeNull();
+      expect(composerText(field())).toBe(words);
+    });
+    expect(document.body.textContent).toContain("notes.txt");
   });
 
   it("asks the Home for a task whose start this window lost sight of, and never replies to none", async () => {

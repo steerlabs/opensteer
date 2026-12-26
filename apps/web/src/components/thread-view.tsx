@@ -120,7 +120,6 @@ import type { ComposerQuote } from "./composer.js";
 import {
   composerDraftKeyFor,
   composerDrafts,
-  homeDraftId,
   managerDraftId,
   useDraftPick,
 } from "./composer-drafts.js";
@@ -210,6 +209,19 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
       [threadId],
     ),
   );
+  // Refused, or never sent, it stands on New task, set to where it was to start.
+  const heldBack = start !== null && startHeldBack(start, phase);
+  const backToNewTask = useEffectEvent(() => {
+    const place = new URLSearchParams({
+      ...(thread?.chat ? { draft: managerDraftId } : {}),
+      ...(thread?.folder && !thread.chat ? { folder: thread.folder } : {}),
+      ...(thread?.groupId ? { group: thread.groupId } : {}),
+    });
+    nav.openConversation(`/?${place}`, { replace: true });
+  });
+  useEffect(() => {
+    if (heldBack) backToNewTask();
+  }, [heldBack]);
   const missing = thread === null && threadId !== null && lookup === "missing";
   useEffect(() => {
     if (!threadId) return;
@@ -293,7 +305,7 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
   const gateView = thread ? null : (
     <div className="thread">{missing ? <Unavailable onBack={back} /> : gate}</div>
   );
-  if (thread && start && startHeldBack(start, phase)) return <BackToNewTask task={thread} />;
+  if (heldBack) return null;
   return (
     <Gated gate={gateView}>
       {thread ? (
@@ -326,37 +338,6 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
     </Gated>
   );
 }
-
-/**
- * A start that was refused, or can't go out, stands on New task, where it is edited or deleted.
- * What was written in its task meanwhile goes along.
- */
-function BackToNewTask({ task }: { readonly task: ThreadSummary }) {
-  const { snapshot } = useShell();
-  const { nav } = useWorkspace();
-  const go = useEffectEvent(async () => {
-    const draftId = task.chat ? managerDraftId : homeDraftId;
-    const [from, to] = (
-      [
-        { kind: "thread", threadId: task.id },
-        { kind: "task", draftId },
-      ] as const
-    ).map((place) => composerDraftKeyFor(snapshot.deploymentId, snapshot.user?.id ?? null, place));
-    // First, so the composer there opens with all of it.
-    if (from && to) await composerDrafts.move(from, to, joinWords).catch(() => undefined);
-    const place = new URLSearchParams({
-      ...(task.chat ? { draft: draftId } : {}),
-      ...(!task.chat && task.folder ? { folder: task.folder } : {}),
-      ...(task.groupId ? { group: task.groupId } : {}),
-    });
-    nav.openConversation(`/?${place}`, { replace: true });
-  });
-  useEffect(() => void go(), []);
-  return null;
-}
-
-const joinWords = (held: string, written: string) =>
-  [held, written].filter((words) => words.trim()).join("\n\n");
 
 const noRuns: readonly import("@opensteer/client/host").RunQueueEntry[] = [];
 

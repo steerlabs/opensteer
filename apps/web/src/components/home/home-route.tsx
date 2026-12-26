@@ -9,6 +9,7 @@ import {
   managerStart,
   managerWords,
   placementForSelection,
+  startHeldBack,
   startUnderWay,
   writtenForChat,
   type NewTaskExecution,
@@ -435,6 +436,23 @@ function NewTaskComposer({
     }
     return cleared;
   };
+  // One that stands here again brings what was written in its task meanwhile.
+  const heldBack = starts.rows.filter((row) => row.command.threadId && startHeldBack(row, phase));
+  const bringWritten = useEffectEvent(() => {
+    for (const { command } of heldBack) {
+      const draftId =
+        command.type === "thread.start" && command.chat ? managerDraftId : homeDraftId;
+      const [from, to] = [
+        composerDraftKeyFor(deploymentId, userId, { kind: "thread", threadId: command.threadId! }),
+        composerDraftKeyFor(deploymentId, userId, { kind: "task", draftId }),
+      ];
+      const join = (held: string, written: string) =>
+        [held, written].filter((words) => words.trim()).join("\n\n");
+      if (from && to) void composerDrafts.move(from, to, join).catch(() => undefined);
+    }
+  });
+  useEffect(() => bringWritten(), [heldBack.map(({ localId }) => localId).join()]);
+
   // One on its way is drawn in the task it opened. The page that sets a manager up shows its own.
   const elsewhere = !manager || leaving;
   const startEntries = useMemo(

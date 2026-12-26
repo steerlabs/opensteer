@@ -81,7 +81,7 @@ export interface StagedAttachments {
   releaseSent(parts: readonly ArtifactContentPart[]): void;
   remove(localId: string): void;
   /** Hands a message's attachments back, checked against the Host before they can be sent again. */
-  restore(parts: readonly ArtifactContentPart[]): void;
+  restore(files: readonly DraftFile[]): void;
   retry(localId: string): void;
   /**
    * Uploads again any finished file the Host would no longer take, unsent past
@@ -598,16 +598,9 @@ class StagedFiles {
     for (const item of added) this.#upload(item.localId);
   };
 
-  readonly restore = (parts: readonly ArtifactContentPart[]): void => {
-    if (parts.length === 0) return;
-    const added = parts.map((part) =>
-      this.#saved({
-        mediaType: part.mediaType,
-        name: part.name,
-        part,
-        sizeBytes: part.sizeBytes ?? 0,
-      }),
-    );
+  readonly restore = (files: readonly DraftFile[]): void => {
+    if (files.length === 0) return;
+    const added = files.map((file) => this.#saved(file));
     this.#set({ items: [...added, ...this.#state.items], notice: null });
     this.#watch();
     this.begin();
