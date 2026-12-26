@@ -21,6 +21,7 @@ function client(answer: (url: URL, init: RequestInit) => Response) {
     method: string;
     auth: string | null;
     offers?: string;
+    ahead?: string | undefined;
     body: unknown;
   }[] = [];
   const fetch = (async (input: URL, init: RequestInit) => {
@@ -30,7 +31,9 @@ function client(answer: (url: URL, init: RequestInit) => Response) {
       url: input.toString(),
       method: init.method ?? "GET",
       auth: headers.get("authorization"),
-      ...(offers === null ? {} : { offers }),
+      ...(offers === null
+        ? {}
+        : { offers, ahead: headers.get("x-opensteer-copies-ahead") ?? undefined }),
       body: typeof init.body === "string" ? JSON.parse(init.body) : (init.body ?? null),
     });
     return answer(input, init);
@@ -75,6 +78,7 @@ describe("MainComputerAccountClient", () => {
         auth: `Bearer ${hostCredential}`,
         // Beside the body: an earlier Account refuses a lease whose body says more than this.
         offers: "1",
+        ahead: "1",
         body: {
           deploymentId,
           hostInstanceId,

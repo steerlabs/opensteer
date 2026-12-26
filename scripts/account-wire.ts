@@ -87,6 +87,13 @@ const wholeReleaseFeed = [
   "CloudComputerReleaseFeedResponseSchema/properties/release was added where readers refuse unknown fields",
 ];
 
+// These Homes do not send hostCopiesAheadHeader. Only a Home that asks gets the extra
+// field, as the Cloud Computer lease test checks with both requests for the same purchase.
+const beforeCopyAhead = [
+  ...wholeReleaseFeed,
+  "HostLeaseResponseSchema/oneOf[status=current]/properties/waitingCloudComputer/properties/copyAhead was added where readers refuse unknown fields",
+];
+
 /**
  * Changes one release's own readers are known to shrug off, found by reading
  * its code. Each is a fact about that release and goes when it stops being served.
@@ -108,9 +115,9 @@ const shruggedOff: Readonly<Record<string, readonly string[]>> = {
     "CloudComputerListResponseSchema/properties/computers/items/oneOf[status=waiting-for-opensteer] was added",
     ...wholeReleaseFeed,
   ],
-  "desktop-v0.1.923": wholeReleaseFeed,
-  "desktop-v0.1.977": wholeReleaseFeed,
-  "desktop-v0.2.20": wholeReleaseFeed,
+  "desktop-v0.1.923": beforeCopyAhead,
+  "desktop-v0.1.977": beforeCopyAhead,
+  "desktop-v0.2.20": beforeCopyAhead,
 };
 
 export type AccountWire = Readonly<Record<string, JsonSchema>>;

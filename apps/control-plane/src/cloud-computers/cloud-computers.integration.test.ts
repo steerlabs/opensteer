@@ -2891,7 +2891,9 @@ integration("Cloud Computer Account service", () => {
           url: hostLeasePath,
           headers: {
             authorization: bearer(macCredential),
-            ...(offers ? { [hostOffersCloudComputerHeader]: "1" } : {}),
+            ...(offers
+              ? { [hostOffersCloudComputerHeader]: "1", "x-opensteer-copies-ahead": "1" }
+              : {}),
           },
           payload: leaseBody,
         });
@@ -2984,7 +2986,7 @@ integration("Cloud Computer Account service", () => {
         account.id,
       );
       const order = purchase(account.id);
-      expect((await startCheckout(account, order.requestId)).statusCode).toBe(200);
+      await cloud.checkout(account.id, order.requestId, false, undefined, true);
       expect((await webhook("checkout.session.completed", order.session)).statusCode).toBe(200);
       const bought = await database
         .selectFrom("cloudComputers")
@@ -2996,6 +2998,30 @@ integration("Cloud Computer Account service", () => {
         `${booted.managedHome!.oidc.clientId}:${booted.managedHome!.oidc.clientSecret}`,
       ).toString("base64")}`;
       await publishConnectRoute(database, macHost.deploymentId);
+      const waiting = async (copies: boolean) => {
+        const answer = await http({
+          method: "POST",
+          url: hostLeasePath,
+          headers: {
+            authorization: bearer(macCredential),
+            [hostOffersCloudComputerHeader]: "1",
+            ...(copies ? { "x-opensteer-copies-ahead": "1" } : {}),
+          },
+          payload: {
+            deploymentId: macHost.deploymentId,
+            hostInstanceId: macHost.hostInstanceId,
+            epoch: 1,
+            mainComputer: { kind: "mac", name: "Mac" },
+          },
+        });
+        expect(answer.statusCode).toBe(200);
+        return answer.json().waitingCloudComputer;
+      };
+      const offer = { computerId: bought.id, name: "Cloud Computer" };
+      expect(await waiting(false)).toEqual(offer);
+      expect(await waiting(true)).toEqual({ ...offer, copyAhead: true });
+      // An answer lost on the way to the Home has not spent the purchase.
+      expect(await waiting(true)).toEqual({ ...offer, copyAhead: true });
       const begin = async () => {
         const begun = await http({
           method: "POST",
@@ -3036,6 +3062,8 @@ integration("Cloud Computer Account service", () => {
       // The person took authority away: the source cancelled A and began B for the same computer.
       const first = await begin();
       await cancel(first);
+      // Even a restored Home which forgot the Stop gets no second automatic copy.
+      expect(await waiting(true)).toEqual(offer);
       const second = await begin();
       const late = await notHolding(first);
       expect(late.statusCode).toBe(200);

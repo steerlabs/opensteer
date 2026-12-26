@@ -4,6 +4,7 @@ import type {
   HostTransferArchiveRequest,
   TransferTarget,
   TransferView,
+  WaitingCloudComputer,
 } from "@opensteer/control-plane-protocol/main-computer";
 import {
   OpensteerError,
@@ -48,7 +49,7 @@ export type MainComputerChangeTarget = Extract<
 export interface MainComputerChangePorts {
   readonly state: Pick<
     MainComputerState,
-    "read" | "epoch" | "writeChange" | "recordDeclinedCloudComputer"
+    "read" | "epoch" | "writeChange" | "recordDeclinedCloudComputer" | "recordWaitingCloudComputer"
   >;
   readonly account: Pick<
     MainComputerAccount,
@@ -410,6 +411,26 @@ export class MainComputerChange {
     } else await this.#beginMove(target);
     this.#startedBy = press;
     return mainComputerStatus(await this.#ports.state.read())!;
+  }
+
+  /** Only the Account can say which purchase included a copy. Stop survives a late answer. */
+  async offer(computer: WaitingCloudComputer | null): Promise<void> {
+    await this.#exclusive(async () => {
+      await this.#ports.state.recordWaitingCloudComputer(computer?.computerId ?? null);
+      if (!computer?.copyAhead || !this.#ports.copies || this.#closed) return;
+      const row = await this.#ports.state.read();
+      if (
+        !row ||
+        row.change ||
+        row.declinedCloudComputerIds.includes(computer.computerId) ||
+        mainComputerStanding(row, new Date(this.#now())) !== "ok"
+      )
+        return;
+      await this.#beginMove(
+        { kind: "cloud-computer", computerId: computer.computerId },
+        { step: "waiting", ahead: "beginning" },
+      );
+    });
   }
 
   /** Only the person's Get it ready, for the exact computer the Account offered. */

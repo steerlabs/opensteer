@@ -124,6 +124,7 @@ export interface HomeReleaseTable {
 }
 
 export interface CloudComputerCheckoutTable {
+  copyAhead: Generated<boolean>;
   personalLinux: Generated<boolean>;
   timeZone: Generated<string | null>;
   diskSnapshots: Generated<boolean>;

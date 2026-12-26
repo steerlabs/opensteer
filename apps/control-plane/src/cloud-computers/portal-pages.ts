@@ -536,6 +536,7 @@ export function cloudComputerCheckoutBody(input: {
     description: cloudWords("cloud.web.checkout.detail"),
     content: `${alert(input.refusal)}${price(input.plan)}${input.renew ? note(cloudWords(input.returns ? "cloud.plan.restartReturns" : "cloud.plan.restartDetail")) : changes(personal)}
     <form class="form" id="checkout" method="post" action="${cloudComputerCheckoutPortalPath}"><input type="hidden" name="requestId" value="${escapeHtml(input.requestId)}">
+      ${input.renew ? "" : '<input type="hidden" name="copyAhead" value="1">'}
       ${approval}${clock}
     </form>`,
     end: `<a class="btn btn--ghost" href="${cloudComputerPortalPath}">${escapeHtml(cloudWords("cloud.web.checkout.back"))}</a><button class="btn btn--primary" form="checkout" type="submit">${escapeHtml(cloudWords("cloud.checkout"))}</button>`,

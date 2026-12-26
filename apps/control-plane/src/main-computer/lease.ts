@@ -175,7 +175,9 @@ export class MainComputerLeaseStore {
     authorization: string | undefined,
     requestInput: HostLeaseRequest,
     /** What the Home said beside its request (`hostOffersCloudComputerHeader`). */
-    said: { readonly offersCloudComputer: boolean } = { offersCloudComputer: false },
+    said: { readonly offersCloudComputer: boolean; readonly copiesAhead?: boolean } = {
+      offersCloudComputer: false,
+    },
   ): Promise<HostLeaseResponse> {
     const credentialHash = presentedHostCredentialHash(authorization);
     const request = HostLeaseRequestSchema.parse(requestInput);
@@ -322,7 +324,12 @@ export class MainComputerLeaseStore {
         transfer !== null && (transfer.state === "preparing" || transfer.state === "ready");
       const waitingCloudComputer =
         said.offersCloudComputer && !transferOpen
-          ? await waitingCloudComputerFor(transaction, deployment.ownerAccountId, deployment.id)
+          ? await waitingCloudComputerFor(
+              transaction,
+              deployment.ownerAccountId,
+              deployment.id,
+              said.copiesAhead,
+            )
           : undefined;
       return HostLeaseResponseSchema.parse({
         status: "current",
@@ -464,10 +471,11 @@ async function waitingCloudComputerFor(
   transaction: Transaction<ControlPlaneDatabaseSchema>,
   accountId: ControlPlaneDatabaseSchema["deployments"]["ownerAccountId"],
   deploymentId: DeploymentId,
+  copiesAhead = false,
 ): Promise<WaitingCloudComputer | undefined> {
   const row = await transaction
     .selectFrom("cloudComputers")
-    .select("id")
+    .select(["id", "stripeCheckoutId"])
     .where("accountId", "=", accountId)
     .where("adoptDeploymentId", "=", deploymentId)
     .where("state", "=", "active")
@@ -479,5 +487,30 @@ async function waitingCloudComputerFor(
     .orderBy("createdAt", "desc")
     .limit(1)
     .executeTakeFirst();
-  return row ? { computerId: row.id, name: "Cloud Computer" } : undefined;
+  if (!row) return undefined;
+  const waiting = { computerId: row.id, name: "Cloud Computer" };
+  if (!copiesAhead) return waiting;
+
+  // A lease can be lost. The first transfer to this computer, even if later stopped or
+  // expired, is what spends the purchase. A restored Home also sees that decision.
+  const purchase = await transaction
+    .selectFrom("cloudComputerCheckouts")
+    .select("requestId")
+    .where("accountId", "=", accountId)
+    .where("stripeSessionId", "=", row.stripeCheckoutId)
+    .where("adoptDeploymentId", "=", deploymentId)
+    .where("status", "=", "completed")
+    .where("copyAhead", "=", true)
+    .where(({ not, exists, selectFrom }) =>
+      not(
+        exists(
+          selectFrom("deploymentTransfers")
+            .select("id")
+            .where("deploymentId", "=", deploymentId)
+            .where(sql<string>`target ->> 'computerId'`, "=", row.id),
+        ),
+      ),
+    )
+    .executeTakeFirst();
+  return purchase ? { ...waiting, copyAhead: true } : waiting;
 }

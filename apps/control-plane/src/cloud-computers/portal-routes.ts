@@ -38,6 +38,7 @@ export const cloudComputerPreparingRefreshSeconds = 5;
 const titles = cloudWords("cloud.web.title");
 const CheckoutFormSchema = z.strictObject({
   requestId: z.uuid(),
+  copyAhead: z.literal("1").optional(),
   personalLinux: z.literal("1").optional(),
   // An older browser can know a zone this server doesn't. It can still check out.
   timeZone: CloudComputerTimeZoneSchema.optional().catch(undefined),
@@ -151,6 +152,7 @@ export function registerCloudComputerPortal(
         requestId,
         Boolean(personalLinux),
         form.data.timeZone,
+        !current && form.data.copyAhead === "1",
       );
       return reply.redirect(url, 303);
     } catch (error) {

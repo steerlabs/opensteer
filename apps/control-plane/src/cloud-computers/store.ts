@@ -383,6 +383,7 @@ export class CloudComputerStore {
     requestId: string,
     personalLinux = false,
     timeZone?: string,
+    copyAhead = false,
   ) {
     if (!this.#offerValid) throw salesNotOpen();
     const canPlace = await this.#canPlacePersonalComputer().catch(() => false);
@@ -495,6 +496,8 @@ export class CloudComputerStore {
             lastStripeAttemptAt: now,
             targetComputerId: existing?.id ?? null,
             personalLinux: purchaseMode,
+            // Keep what the buyer saw on the original order, also across payment retries.
+            copyAhead: !existing && copyAhead,
             // Record a clock only on the original order. Retrying from a different
             // device, renewing or resuming must never change the computer's defaults.
             timeZone:
