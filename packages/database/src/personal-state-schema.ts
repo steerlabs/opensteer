@@ -560,8 +560,6 @@ const retainedStateDdl = `
 `;
 
 const transcriptOrderIndexes = {
-  transcript_root:
-    "on transcript_items(thread_id,position desc,id desc) where visible and node_id is null",
   transcript_node:
     "on transcript_items(node_id,position desc,id desc) where visible and node_id is not null",
   transcript_run_place:
@@ -578,6 +576,8 @@ export async function createNextPersonalTranscriptOrderIndex(
   database: Kysely<DatabaseSchema>,
   previous: string,
 ): Promise<string | null> {
+  // A conversion interrupted after the former first index resumes at transcript_node.
+  if (previous === "transcript_root") previous = "";
   const index = previous
     ? transcriptOrderIndexEntries.findIndex(([name]) => name === previous)
     : -1;

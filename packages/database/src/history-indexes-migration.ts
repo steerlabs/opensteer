@@ -20,3 +20,18 @@ export async function applyHistoryIndexes(database: Kysely<unknown>): Promise<vo
     create index thread_inputs_task on thread_inputs (thread_id, state);
   `.execute(database);
 }
+
+export const retainedHistoryIndexesMigrationName = "0271_retained_history_indexes";
+
+/**
+ * The ordered task index from 0264 covers every visible root item, including the same
+ * thread, position and id keys. Keep just that one. An automation needs to check only the
+ * outputs it still holds when deciding which can be pruned after each completion.
+ */
+export async function applyRetainedHistoryIndexes(database: Kysely<unknown>): Promise<void> {
+  await sql`
+    drop index if exists transcript_root;
+    create index trigger_occurrences_unpruned on trigger_occurrences (trigger_id, id)
+      where output_pruned_at is null;
+  `.execute(database);
+}

@@ -457,6 +457,7 @@ test("carries a person's work from a database the released Home last migrated th
       "0267_memory_passes_end_contract",
       retainedChangeBytesMigrationName,
       hostedBrowserLogoutNotifyMigrationName,
+      "0271_retained_history_indexes",
     ]);
     await migrateToLatest(database, {
       async getMigrations() {
