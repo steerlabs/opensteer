@@ -24,11 +24,9 @@ export const opensteerReleases: ReleaseMaker = {
 };
 
 const issuer = "https://token.actions.githubusercontent.com";
-// Fulcio's "Source Repository Identifier" and "Token Subject". Its "Deployment Environment" (23) is no
-// help: GitHub's own CLI is released from an environment, and there the field is empty.
+// Fulcio's "Source Repository Identifier" (15) and "Token Subject" (24). An environment also has a
+// field of its own (23), which is missing without one. What has to be there is the safer thing to ask.
 const fulcio = (field: number) => ({ id: [1, 3, 6, 1, 4, 1, 57264, 1, field] });
-/** A short DER UTF8String, as the certificate holds it. */
-const der = (text: string) => Buffer.concat([Buffer.from([0x0c, text.length]), Buffer.from(text)]);
 const statementSchema = z.object({
   predicateType: z.literal("https://slsa.dev/provenance/v1"),
   subject: z.array(z.object({ digest: z.object({ sha256: z.string() }) })).min(1),
@@ -52,23 +50,28 @@ export function requireReleaseProof(
   });
   const signer = verifier.verify(toSignedEntity(bundle), {
     extensions: { issuer },
-    oids: [
-      { oid: fulcio(15), value: der(maker.repositoryId) },
-      { oid: fulcio(24), value: der(maker.subject) },
-    ],
+    oids: [{ oid: fulcio(15), value: Buffer.from(maker.repositoryId) }],
   });
   // The library's own check of this name takes it as a pattern, which a branch "main-2" also fits.
   if (signer.identity?.subjectAlternativeName !== maker.workflow)
     throw new Error("Another workflow or branch made this release");
+  // Says what it found: GitHub gives a renamed repository another form of it, and our release run
+  // checks its own signature with this very function so that somebody sees it there.
+  const subject = signer.identity.oids
+    ?.find(({ oid }) => oid?.id.join(".") === fulcio(24).id.join("."))
+    // Behind the two bytes that say "text" and how long it is.
+    ?.value.subarray(2);
+  if (!subject?.equals(Buffer.from(maker.subject)))
+    throw new Error(`Signed for "${subject?.toString() ?? "nobody"}", not "${maker.subject}"`);
   if (
     bundle.content.$case !== "dsseEnvelope" ||
     bundle.content.dsseEnvelope.payloadType !== "application/vnd.in-toto+json"
   )
     throw new Error("The proof says nothing about where a file came from");
-  const { subject } = statementSchema.parse(
+  const { subject: files } = statementSchema.parse(
     JSON.parse(Buffer.from(bundle.content.dsseEnvelope.payload).toString("utf8")),
   );
   const sha256 = createHash("sha256").update(file).digest("hex");
-  if (!subject.some(({ digest }) => digest.sha256 === sha256))
+  if (!files.some(({ digest }) => digest.sha256 === sha256))
     throw new Error("The proof is about another file");
 }

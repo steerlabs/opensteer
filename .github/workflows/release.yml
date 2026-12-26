@@ -1065,8 +1065,14 @@ jobs:
             gh release upload "$TAG" "$RUNNER_TEMP/proof/$name" --clobber ||
               gh release delete-asset "$TAG" "$name" --yes || true
           fi
-          gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx "$name" ||
+          # With the Account's own rule, on what lies in the draft now.
+          mkdir "$RUNNER_TEMP/signed" && cd "$RUNNER_TEMP/signed"
+          if ! gh release download "$TAG" --pattern release.json --pattern "$name" || [[ ! -s $name ]]; then
             echo "::warning::$TAG goes out unsigned. Cloud Computers wait for the next Beta."
+          elif ! why=$(cd "$GITHUB_WORKSPACE" && pnpm exec tsx scripts/check-release-proof.ts \
+            "$RUNNER_TEMP/signed/release.json" "$RUNNER_TEMP/signed/$name" 2>&1); then
+            echo "::warning::Cloud Computers refuse $TAG and wait for the next Beta: $why"
+          fi
       - env:
           GITHUB_TOKEN: ${{ github.token }}
           TAG: ${{ needs.preflight.outputs.tag }}

@@ -48,6 +48,12 @@ describe("the proof of a release", () => {
     expect(() => requireReleaseProof(file, proof, maker)).toThrow();
   });
 
+  it("says for whom it was signed when that is somebody else", () => {
+    expect(() =>
+      requireReleaseProof(file, proof, { ...cli, subject: "repo:cli/cli:ref:refs/heads/trunk" }),
+    ).toThrow(`Signed for "${cli.subject}", not "repo:cli/cli:ref:refs/heads/trunk"`);
+  });
+
   it("is refused once a letter of it changed", () => {
     const change = (text: string) => (text.startsWith("A") ? "B" : "A") + text.slice(1);
     const { dsseEnvelope } = proof;
