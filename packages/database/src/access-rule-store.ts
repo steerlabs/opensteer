@@ -307,15 +307,16 @@ function deviceStandings(
   ];
 }
 
-/** All that a change of a rule would do. Null for one that can't be saved: saving it says why. */
+/** Comparisons treat an invalid edit as absent. A proposal must explain the refusal before asking. */
 export async function accessRuleChange(
   database: Kysely<DatabaseSchema>,
   ownerUserId: UserId,
   change: AccessChange,
+  purpose: "compare" | "propose" = "compare",
 ): Promise<AccessRuleChange | null> {
   const effect = await (change.kind === "plugin"
     ? pluginRuleChange(database, ownerUserId, change)
-    : deviceRuleChange(database, ownerUserId, change));
+    : deviceRuleChange(database, ownerUserId, change, purpose));
   if (!effect) return null;
   const { saved, ...does } = effect;
   const agents = await agentsReached(database, ownerUserId, accessChangeTarget(change), does);
@@ -328,6 +329,7 @@ async function deviceRuleChange(
   database: Kysely<DatabaseSchema>,
   ownerUserId: UserId,
   change: DeviceChange,
+  purpose: "compare" | "propose",
 ): Promise<RuleEffect | null> {
   const { deviceId } = change;
   const device = await database
@@ -342,7 +344,8 @@ async function deviceRuleChange(
   let edit: ReturnType<typeof deviceEdit>;
   try {
     edit = deviceEdit(device, rows, change);
-  } catch {
+  } catch (error) {
+    if (purpose === "propose") throw error;
     return null;
   }
   const { gives, policy, reset, things } = edit;

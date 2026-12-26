@@ -689,6 +689,7 @@ export class CommandRequestService {
             part.proposer as CommandProposer,
             actor.userId,
             transaction,
+            null,
           );
           if (
             words.compared === part.compared &&
@@ -915,18 +916,27 @@ export class CommandRequestService {
     face: number,
     proposer: CommandProposer,
     owner: UserId,
-    database: Kysely<DatabaseSchema> = this.#database,
-    automation?: {
+    database: Kysely<DatabaseSchema>,
+    proposal: {
       readonly origin?: CommandRequestOrigin | undefined;
       readonly proposerCallerKey?: string | undefined;
-    },
+    } | null,
   ) {
     // In one order: an agent sends its keys in any, and the stored command has another.
     const command = JSON.parse(canonicalJson(sent)) as HostApiCommand;
     const row = commandRow(command.type) as CommandRow;
     const governs = (row.governs as (c: HostApiCommand) => CommandResource)(command);
     const names = await this.name(governs, owner, database);
-    const access = await this.#accessWords(command, face, proposer, owner, database);
+    // A new proposal must be possible. A pending card still needs a fresh comparison
+    // and a settled outcome, including cards written by an earlier Home.
+    const access = await this.#accessWords(
+      command,
+      face,
+      proposer,
+      owner,
+      database,
+      proposal ? "propose" : "compare",
+    );
     const notes = await this.#notes(
       command,
       proposedCommand(row, command),
@@ -993,8 +1003,8 @@ export class CommandRequestService {
                   ownerUserId: owner,
                   command,
                   proposer,
-                  proposerCallerKey: automation?.proposerCallerKey,
-                  origin: automation?.origin,
+                  proposerCallerKey: proposal?.proposerCallerKey,
+                  origin: proposal?.origin,
                 },
                 database,
               ),
@@ -1016,6 +1026,7 @@ export class CommandRequestService {
     proposer: CommandProposer,
     owner: UserId,
     database: Kysely<DatabaseSchema>,
+    purpose: "propose" | "compare",
   ): Promise<
     | {
         readonly gives?: string | null;
@@ -1176,7 +1187,7 @@ export class CommandRequestService {
       }
       case "access.set": {
         const sent = new Sent(command, "");
-        const saved = await accessRuleChange(database, owner, command.change);
+        const saved = await accessRuleChange(database, owner, command.change, purpose);
         const agent = proposer.connectionId;
         const others = (saved?.agents ?? []).filter(({ id }) => id !== agent);
         const alsoCovers = [...(agent ? ["your tasks"] : []), ...namedOrShown(others, "agents")];
