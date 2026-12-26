@@ -239,9 +239,11 @@ export function InputSurface({
     if (!outbox) throw storageUnavailable();
     if (!scope || !draftKey || !draftRevision) throw storageUnavailable();
     // A reply to a task still being made goes once the Home has it, and not at all without it.
-    const start = taskStart(outbox.getSnapshot(), threadId);
-    if (start && !(await startedTask(outbox, hostClient.connection, start.localId)))
-      throw new Refusal("This task hasn’t started yet.");
+    if (!hostClient.getSnapshot().threads.some(({ id }) => id === threadId)) {
+      const start = taskStart(outbox.getSnapshot(), threadId);
+      if (!start || !(await startedTask(outbox, hostClient.connection, start.localId)))
+        throw new Refusal("This task hasn’t started yet.");
+    }
     const login = clientScopeKey(scope)!;
     const assertCurrent = () => {
       assertMessageLogin(scope, hostClient.connection.getSnapshot().scope);

@@ -299,8 +299,9 @@ describe("request surface connectivity", () => {
     const node = document.createElement("div");
     document.body.append(node);
     root = createRoot(node);
-    // A kept message is checked against its Thread, so this one is a real id.
+    // A kept message is checked against its Thread, so this one is a real id the Home lists.
     const threadId = createId("thread");
+    noPlaces.threads = [{ id: threadId }] as never;
     const approval = {
       ...request({
         kind: "choice",
@@ -1028,6 +1029,8 @@ describe("a command an agent proposed", () => {
   };
   const rerender = async (asked: Request) =>
     act(async () => {
+      const threadId = createId("thread");
+      noPlaces.threads = [{ id: threadId }] as never;
       root.render(
         <MemoryRouter>
           <InputSurface
@@ -1035,7 +1038,7 @@ describe("a command an agent proposed", () => {
             placeholder="Reply…"
             requests={[asked]}
             running={false}
-            threadId={createId("thread")}
+            threadId={threadId}
           />
         </MemoryRouter>,
       );

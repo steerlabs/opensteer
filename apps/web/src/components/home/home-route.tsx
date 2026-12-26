@@ -372,6 +372,15 @@ function NewTaskComposer({
     if (startedId !== undefined) openStarted(startedId);
   }, [startedId]);
 
+  // Someone who went elsewhere while it was saved stays there.
+  const here = useRef(true);
+  useEffect(() => {
+    here.current = true;
+    return () => {
+      here.current = false;
+    };
+  }, []);
+
   // The whole new task goes to this device's outbox, its AI included, and leaves the draft there.
   const startThread = async (
     body: string,
@@ -416,7 +425,7 @@ function NewTaskComposer({
     // Saved here, the task opens at once: its view draws it until the Home has made it.
     const threadId = outbox.getSnapshot().messages.find(({ localId }) => localId === key)
       ?.command.threadId;
-    if (threadId) openTask(threadId);
+    if (threadId && here.current) openTask(threadId);
     rememberFreePick(hostClient, startingSelection);
     const cleared = await composerDrafts.consume(draftKey, draftRevision, assertLogin, sentPick);
     if (cleared) {

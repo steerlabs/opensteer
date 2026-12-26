@@ -3,7 +3,7 @@ import { composerDrafts } from "../composer-drafts.js";
 import { act } from "react";
 
 import { describe, expect, it, vi } from "vitest";
-import { HostClientRequestError } from "@opensteer/client/host";
+import { HostClientRequestError, hostMessageOutbox } from "@opensteer/client/host";
 
 import {
   click,
@@ -238,14 +238,91 @@ describe("what a person has written and not sent", () => {
     await remount(place().path, true);
     const held = await refused();
 
+    // What was written in it meanwhile comes along.
+    const task = place().path;
+    await write(field(), "And tell Ada");
     await click([...held.querySelectorAll("button")].find((b) => b.textContent === "Edit")!);
     await until("Edit never brought the words back", () => {
       expect(place().path).toBe("/");
-      expect(composerText(field())).toBe("Start over there");
+      expect(composerText(field())).toBe("Start over there\n\nAnd tell Ada");
+      expect(savedDrafts().join()).not.toContain(task.slice("/tasks/".length));
       // The row goes once the draft that took its words is saved.
       expect(document.querySelector(".tasks-home__starts")).toBeNull();
     });
     expect(place().search).toContain(encodeURIComponent("/Users/person/Clients/acme"));
+  });
+
+  it("goes back to New task when its start is taken back in another window", async () => {
+    await mounted("/");
+    const create = watchStarts(async () => {
+      throw new HostClientRequestError({ code: "forbidden", message: "No.", status: 403 });
+    });
+    await write(field(), "Do the thing");
+    await click(element(".composer__send"));
+    await until("The refusal was never said", () =>
+      expect(element('[role="log"]').textContent).toMatch(/Do the thing.*access/u),
+    );
+    await write(field(), "And tell Ada");
+    await saved("And tell Ada");
+    const outbox = hostMessageOutbox(client)!;
+    await act(async () => outbox.discard(outbox.getSnapshot().messages[0]!.localId));
+    await until("The task never went", () => {
+      expect(place().path).toBe("/");
+      expect(composerText(field())).toBe("And tell Ada");
+    });
+    expect(create).toHaveBeenCalledOnce();
+    expect(document.body.textContent).not.toContain("Do the thing");
+  });
+
+  it("stays where the person went while a new task was still being saved", async () => {
+    await mounted("/");
+    const create = watchStarts();
+    const outbox = hostMessageOutbox(client)!;
+    const save = deferred<void>();
+    const enqueue = outbox.enqueue;
+    vi.spyOn(outbox, "enqueue").mockImplementation(async (...args) => {
+      await save.promise;
+      return enqueue(...args);
+    });
+    await write(field(), "Start this one");
+    await click(element(".composer__send"));
+    const other = firstTaskId();
+    await openTask(other);
+    await act(async () => save.resolve());
+    await until("The task was never started", () => expect(create).toHaveBeenCalledOnce());
+    await until("The draft was never consumed", () => expect(savedDrafts()).toEqual([]));
+    expect(place().path).toBe(`/tasks/${other}`);
+  });
+
+  it("hands a start back that an older Home can't read, to be sent as it can", async () => {
+    await mounted("/");
+    const dispatch = client.dispatch.bind(client);
+    const start = vi.spyOn(client, "dispatch").mockImplementation(async (...args) => {
+      // Its contract is strict: a field it does not know refuses the whole command.
+      if (args[0].type === "thread.start" && args[0].threadId)
+        throw new HostClientRequestError({ code: "bad_request", message: "Invalid", status: 400 });
+      return dispatch(...args);
+    });
+    await write(field(), "Start this one");
+    await click(element(".composer__send"));
+    const edit = await until("It was never refused", () =>
+      element("button", element('[role="log"] .delivery [role=status]')),
+    );
+    const snapshot = client.getSnapshot.bind(client);
+    vi.spyOn(client, "getSnapshot").mockImplementation(() =>
+      Object.assign(snapshot(), { taskIdAvailable: false }),
+    );
+    await click(edit);
+    await until("Edit never brought the words back", () => {
+      expect(place().path).toBe("/");
+      expect(composerText(field())).toBe("Start this one");
+    });
+    await click(element(".composer__send"));
+    await until("It never opened", () => expect(place().path).toMatch(/^\/tasks\//u));
+    const sent = start.mock.calls.flatMap(([command]) =>
+      command.type === "thread.start" ? [Boolean(command.threadId)] : [],
+    );
+    expect(sent).toEqual([true, false]);
   });
 
   it("removes the draft once it starts a task", async () => {

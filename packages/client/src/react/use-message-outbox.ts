@@ -1,9 +1,10 @@
-import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { UserId } from "@opensteer/core";
 import type { HostSnapshot, ThreadSummary, TranscriptEntry } from "../host/client.js";
 import {
   projectMessageOutbox,
   sameTranscript,
+  startTakenBack,
   taskStart,
   type MessageOutbox,
   type MessageOutboxSnapshot,
@@ -38,25 +39,32 @@ export function useTaskStarts(outbox: MessageOutbox | null): typeof noStarts {
 
 /**
  * A task this device is starting, for its open view to draw until `row`, the Home's own, is there.
- * It is kept for as long as that takes: the outbox can let go of the start a moment earlier.
+ * `takenBack` once the start was taken back instead, here or in another window: there will be no
+ * such task, and the view draws it only until it has gone back to New task.
  */
 export function useStartingThread(
   outbox: MessageOutbox | null,
   threadId: string | null,
   row: ThreadSummary | null,
   { environments, harnesses }: Pick<HostSnapshot, "environments" | "harnesses">,
-): ThreadSummary | null {
-  const last = useRef<StoredMessage | null>(null);
-  const read = useCallback(() => {
-    if (row !== null || threadId === null || !outbox) return (last.current = null);
-    const held = last.current?.command.threadId === threadId ? last.current : null;
-    return (last.current = taskStart(outbox.getSnapshot(), threadId) ?? held);
-  }, [outbox, row, threadId]);
-  const start = useSyncExternalStore(outbox?.subscribe ?? noSubscribe, read, read);
-  return useMemo(
+): { readonly thread: ThreadSummary | null; readonly takenBack: boolean } {
+  const read = () =>
+    outbox && threadId !== null && row === null ? taskStart(outbox.getSnapshot(), threadId) : null;
+  const held = useSyncExternalStore(outbox?.subscribe ?? noSubscribe, read, read);
+  const [last, setLast] = useState(held);
+  if (row !== null ? last !== null : held !== null && held !== last) setLast(held);
+  const takenBack =
+    row === null &&
+    held === null &&
+    last !== null &&
+    last.command.threadId === threadId &&
+    startTakenBack(last);
+  const start = held ?? (takenBack ? last : null);
+  const thread = useMemo(
     () => start && startingThread(start, { environments, harnesses }),
     [environments, harnesses, start],
   );
+  return { takenBack, thread };
 }
 
 /**

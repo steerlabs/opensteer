@@ -140,12 +140,15 @@ integration("conversation delivery across Host and Runner", () => {
     const active = await codexStack();
     const key = `start-${randomUUID()}`;
     const threadId = startedTaskId(key);
+    // The one that starts it, and one on another device.
     const client = await openVerticalViewer(active, threadId);
+    const other = await openVerticalViewer(active, threadId);
     try {
-      await waitFor(
-        async () => client.getSnapshot().threadLookups[threadId] === "missing",
-        "the Home to say it has no such task",
-      );
+      for (const viewer of [client, other])
+        await waitFor(
+          async () => viewer.getSnapshot().threadLookups[threadId] === "missing",
+          "the Home to say it has no such task",
+        );
       const records = new Map<string, string>();
       const outbox = initializeMessageOutbox(client, {
         storage: createMessageOutboxStorage({
@@ -163,16 +166,18 @@ integration("conversation delivery across Host and Runner", () => {
         idempotencyKey: key,
       });
       expect(outbox.getSnapshot().messages).toMatchObject([{ command: { threadId } }]);
-      await waitFor(async () => {
-        const entries = client.getThreadTranscript(threadId)?.getSnapshot().entries ?? [];
-        return ["input", "assistant"].every((kind) =>
-          entries.some((entry) => entry.kind === "message" && entry.messageKind === kind),
-        );
-      }, "the open task to show its message and the reply");
+      for (const viewer of [client, other])
+        await waitFor(async () => {
+          const entries = viewer.getThreadTranscript(threadId)?.getSnapshot().entries ?? [];
+          return ["input", "assistant"].every((kind) =>
+            entries.some((entry) => entry.kind === "message" && entry.messageKind === kind),
+          );
+        }, "the open task to show its message and the reply");
       expect(outbox.getSnapshot().started.get(key)?.threadId).toBe(threadId);
       expect(outbox.getSnapshot().messages).toEqual([]);
     } finally {
       client.dispose();
+      other.dispose();
     }
   }, 90_000);
 

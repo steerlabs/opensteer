@@ -1554,8 +1554,6 @@ export class HttpHostClient {
       );
       this.#update({ ...this.#snapshot, threads: upsertThread(this.#snapshot.threads, thread) });
     }
-    if (result.type === "thread.start")
-      this.#stream.reread({ kind: "thread", threadId: result.thread.id });
     if (result.type === "execution.preferences.remember")
       this.#update({ ...this.#snapshot, executionPreferences: result.preferences });
     if (result.type === "assignment.cancel") {

@@ -36,6 +36,7 @@ import {
   useId,
   useLayoutEffect,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
@@ -186,8 +187,21 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
   const transcript = useThreadTranscript(hostClient, threadId);
   const row = useThreadRow(hostClient, threadId);
   // A task sent from here is open before the Home has made it.
-  const starting = useStartingThread(hostMessageOutbox(hostClient), threadId, row, snapshot);
-  const thread = row ?? starting;
+  const outbox = hostMessageOutbox(hostClient);
+  const starting = useStartingThread(outbox, threadId, row, snapshot);
+  const thread = row ?? starting.thread;
+  // Its start taken back, it is New task again, set to where it was to start.
+  const backToNewTask = useEffectEvent(() => {
+    if (thread?.chat) return nav.openConversation("/", { draftId: managerDraftId, replace: true });
+    const place = new URLSearchParams({
+      ...(thread?.folder ? { folder: thread.folder } : {}),
+      ...(thread?.groupId ? { group: thread.groupId } : {}),
+    });
+    nav.openConversation(`/?${place}`, { replace: true });
+  });
+  useEffect(() => {
+    if (starting.takenBack) backToNewTask();
+  }, [starting.takenBack]);
   const selectLookup = useCallback(
     (snapshot: HostSnapshot) => (threadId === null ? undefined : snapshot.threadLookups[threadId]),
     [threadId],
@@ -306,7 +320,6 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
             executionPlacements={executionPlacements}
             taskComputer={taskComputer}
             thread={thread}
-            starting={row === null}
             runQueue={transcript.runQueue}
             detailCurrent={transcript.synchronized}
             cuts={transcript.cuts ?? 0}
@@ -362,8 +375,6 @@ interface ThreadViewProps {
   executionPlacements: ThreadPlacementOption[];
   taskComputer?: ExecutionComputer | null;
   thread: ThreadSummary;
-  /** The Home has not made it yet: only this device knows it. */
-  starting?: boolean;
 }
 
 /** Where each conversation was left, by deployment, user and Thread. */
@@ -403,7 +414,6 @@ const ThreadView = memo(function ThreadView({
   cuts = 0,
   generation = 0,
   shell,
-  starting = false,
   thread,
   userId,
   voiceHistory,
@@ -1646,16 +1656,6 @@ const ThreadView = memo(function ThreadView({
       waiting,
     ],
   );
-  // Taken back before the Home had it, the task is New task again, set to where it was to start.
-  const { folder, groupId } = thread;
-  const backToNewTask = useCallback(() => {
-    if (chat) return nav.openConversation("/", { draftId: managerDraftId, replace: true });
-    const place = new URLSearchParams({
-      ...(folder ? { folder } : {}),
-      ...(groupId ? { group: groupId } : {}),
-    });
-    nav.openConversation(`/?${place}`, { replace: true });
-  }, [chat, folder, groupId, nav]);
   const closeActivity = useCallback(() => setActivityView(null), []);
   const activityOwner = useMemo(
     () =>
@@ -1833,7 +1833,6 @@ const ThreadView = memo(function ThreadView({
                             computers={computers}
                             entries={local.transcript}
                             afterQueue={local.afterQueue}
-                            onTakenBack={starting ? backToNewTask : undefined}
                             waitingRequests={scope.waitingRequests}
                             assignments={scope.assignments}
                             inputQueuePaused={thread.inputQueuePaused}

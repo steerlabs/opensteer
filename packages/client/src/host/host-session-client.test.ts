@@ -908,18 +908,23 @@ it("holds that a task has no automation once that was read, and nothing while it
   }
 });
 
-it("reads a task once the Home has made it, for a view that was open before", async () => {
+it("reads a task once the Home has made it, in every view that was open before", async () => {
   const host = new MockPersonalHost();
-  const client = new HttpHostClient({
-    baseUrl: "http://scoped-host",
-    fetch: host.fetch,
-    webSocketFactory: host.connect,
-  });
+  const [client, other] = [0, 1].map(
+    () =>
+      new HttpHostClient({
+        baseUrl: "http://scoped-host",
+        fetch: host.fetch,
+        webSocketFactory: host.connect,
+      }),
+  ) as [HttpHostClient, HttpHostClient];
   try {
-    await client.load();
     const threadId = createId("thread");
-    client.activateThread(threadId);
-    await vi.waitFor(() => expect(client.getSnapshot().threadLookups[threadId]).toBe("missing"));
+    for (const viewer of [client, other]) {
+      await viewer.load();
+      viewer.activateThread(threadId);
+      await vi.waitFor(() => expect(viewer.getSnapshot().threadLookups[threadId]).toBe("missing"));
+    }
     const seed = host.client.getSnapshot();
     const harness = seed.harnesses[0]!;
     const started = await client.dispatch({
@@ -934,16 +939,18 @@ it("reads a task once the Home has made it, for a view that was open before", as
       },
     });
     expect(started).toMatchObject({ type: "thread.start", thread: { id: threadId } });
-    await vi.waitFor(() =>
-      expect(client.getThreadTranscript(threadId)?.getSnapshot()).toMatchObject({
-        synchronized: true,
-        entries: expect.arrayContaining([
-          expect.objectContaining({ kind: "message", body: "Start task" }),
-        ]),
-      }),
-    );
+    for (const viewer of [client, other])
+      await vi.waitFor(() =>
+        expect(viewer.getThreadTranscript(threadId)?.getSnapshot()).toMatchObject({
+          synchronized: true,
+          entries: expect.arrayContaining([
+            expect.objectContaining({ kind: "message", body: "Start task" }),
+          ]),
+        }),
+      );
   } finally {
     client.dispose();
+    other.dispose();
     host.dispose();
   }
 });

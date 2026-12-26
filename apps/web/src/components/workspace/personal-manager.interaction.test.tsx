@@ -169,7 +169,9 @@ it("opens in place of where it was set up, so Back never starts another", async 
   await readyToSend();
   await click(sendButton());
   await until("It never opened", () => expect(history.at(-1)!.path).toMatch(/^\/tasks\//u));
-  expect(taskList(client.getSnapshot()).chats).toHaveLength(1);
+  await until("The Home never made it", () =>
+    expect(taskList(client.getSnapshot()).chats).toHaveLength(1),
+  );
   await act(async () => void goTo!(-1));
   expect(history.at(-1)!.path).toBe("/");
   expect(element(".hero__title").textContent).not.toBe(managerWords.name);

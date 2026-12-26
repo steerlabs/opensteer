@@ -122,6 +122,11 @@ export interface MessageDraftRecovery {
     entry: StoredMessage,
     isCurrent: () => boolean,
   ): Promise<"restored" | "occupied">;
+  /**
+   * A start is taken back, so the task it names won't be made: what was written there meanwhile goes
+   * where a new task is written. Only an app that opens a task that early has any.
+   */
+  leaveTask?(scope: ClientScope, start: StoredMessage): Promise<unknown>;
 }
 /** What Edit came to: back in the draft, no room in the draft, or already on its way. */
 export type MessageTakeBack = "restored" | "occupied" | "sent";
@@ -693,6 +698,7 @@ class SessionMessageOutbox implements MessageOutbox {
         )) === "occupied"
       )
         return "occupied";
+      await this.#leaveTask(scope, entry);
       // A concurrent Edit may have already committed the same transfer.
       await this.#writes.run(() => storage.replace(scope, restoring, null, true));
       await this.#reload();
@@ -734,12 +740,19 @@ class SessionMessageOutbox implements MessageOutbox {
           retryable: false,
         });
       if (entry.phase !== "restoring") this.#housekeeping(this.#options.onDiscarded, scope, entry);
+      await this.#leaveTask(scope, entry);
     } finally {
       if (scope && this.#current(scope, generation)) {
         this.#takingBack.delete(localId);
         this.#drain();
       }
     }
+  }
+
+  /** The words stay where they were written if they can't be moved now. */
+  async #leaveTask(scope: ClientScope, entry: StoredMessage): Promise<void> {
+    if (entry.command.type === "thread.start" && entry.command.threadId)
+      await this.#options.drafts.leaveTask?.(scope, entry).catch(() => undefined);
   }
 
   #drain(): void {
@@ -1154,6 +1167,11 @@ export function taskStart(
       ({ command }) => command.type === "thread.start" && command.threadId === threadId,
     ) ?? null
   );
+}
+
+/** Whether a start last seen like this, and gone since, was taken back: the Home never had it. */
+export function startTakenBack(last: StoredMessage): boolean {
+  return last.phase === "rejected" || takeable(last);
 }
 
 /** Whether a start is on its way to the Home now, rather than waiting for it or refused. */
