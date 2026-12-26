@@ -77,6 +77,10 @@ it("keeps the person's choice while its account can't run, and says what is miss
       message: expect.stringContaining(refusal),
       retryable,
     });
+  // Connected agents cannot override the person's account or model when creating a task.
+  await expect(start(on, signedOut)).rejects.toThrow(
+    /Ask the person to check their AI account or choose another model for new tasks\.$/u,
+  );
   // Their own hand: from the next task on it runs on the one they took.
   expect(await start(on, signedOut, [working, chosen])).toMatchObject({
     harnessInstanceId: working,

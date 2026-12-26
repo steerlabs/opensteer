@@ -137,7 +137,7 @@ function choiceCannotRun(
           : `${account.name} isn't ready there`;
   return new OpensteerError({
     code: "conflict",
-    message: `The person's new tasks run on ${modelSelection.modelId}, but ${missing}. Name another AI account for this task, or ask the person to fix it or choose another.`,
+    message: `The person's new tasks run on ${modelSelection.modelId}, but ${missing}. Ask the person to check their AI account or choose another model for new tasks.`,
     retryable:
       account?.enabled === true &&
       (!catalog || (catalog.status !== "ready" && isRetryableHarnessCatalogStatus(catalog.status))),
