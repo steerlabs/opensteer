@@ -549,6 +549,22 @@ describe("a move whose files travel first", () => {
       expect(account.transfer).toMatchObject({ transferId: "trf_2", state: "ready" });
     });
 
+    it.each([true, false])(
+      "accepts only one destination during a copy (Mac first %s)",
+      async (macFirst) => {
+        const { change, state, account } = await copiedAhead();
+        const targets = macFirst ? [mac, cloud] : [cloud, mac];
+        const results = await Promise.allSettled(
+          targets.map((target) => change.start(target, target.kind)),
+        );
+        await change.idle();
+        expect(results.map((result) => result.status).sort()).toEqual(["fulfilled", "rejected"]);
+        const chosen = targets[results.findIndex((result) => result.status === "fulfilled")];
+        expect(state.row!.change).toMatchObject({ target: chosen });
+        expect(account.transfer).toMatchObject({ target: chosen, state: "ready" });
+      },
+    );
+
     it("a late Stop answer from a copy never forgets the pause of a later switch", async () => {
       const { change, state, account } = await copiedAhead();
       const cancel = account.cancelTransfer.bind(account);
