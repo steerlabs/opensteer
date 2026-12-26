@@ -654,7 +654,6 @@ export class MobileClient {
     this.#host = options.hostPort({
       oauth: this.oauth,
       sessions: this.sessions,
-      sessionExchange: this.sessionExchange,
       // The account's list names the computer Opensteer moved to; the catalog follows it.
       onMoved: () => void this.directoryRefresh.request("host-moved").catch(() => undefined),
     });
@@ -3063,7 +3062,12 @@ export class MobileClient {
   desktopUpdates(deploymentId: DeploymentId): DesktopUpdates {
     const existing = this.#desktopUpdates.get(deploymentId);
     if (existing) return existing;
-    const created = this.#host.desktopUpdates({ catalog: this.catalog, deploymentId });
+    const created = this.#host.desktopUpdates({
+      catalog: this.catalog,
+      deploymentId,
+      authorizationHeader: async (connection) =>
+        this.#refused.has(deploymentId) ? null : this.#authorizationFor(connection),
+    });
     this.#desktopUpdates.set(deploymentId, created);
     return created;
   }

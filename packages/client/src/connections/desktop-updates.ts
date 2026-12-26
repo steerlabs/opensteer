@@ -184,6 +184,7 @@ export class DesktopUpdatesService implements DesktopUpdates {
       if (signal?.aborted) throw signal.reason;
       if (error instanceof DesktopUpdatesError) throw error;
       if (error instanceof HostTransportError) {
+        if (error.failure.code === "unauthorized") throw new DesktopUpdatesError("unauthorized");
         if (error.code === "unreachable") throw new DesktopUpdatesError("offline");
         if (error.code === "timed-out") throw new DesktopUpdatesError("unavailable");
         throw error;
