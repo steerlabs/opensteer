@@ -194,13 +194,16 @@ export async function releasedRunner(
 }
 
 /** What the operator sees: each release looked at, newest first, and why one is not given out. */
-export function listHomeReleases(db: Db) {
-  return db
+export async function listHomeReleases(db: Db) {
+  const rows = await db
     .selectFrom("homeReleases")
     .select(["version", "sourceSha", "state", "why", "lookedAt", "namedAt"])
     .orderBy(sql`string_to_array(version, '.')::integer[]`, "desc")
     .limit(20)
     .execute();
+  return rows.map((row) =>
+    row.why === inSettings ? { ...row, state: "in-settings" as const } : row,
+  );
 }
 
 /**
@@ -217,15 +220,91 @@ export async function holdHomeRelease(db: Db, version: string, why: string, now:
     .execute();
 }
 
-/** Ends a hold. The release is looked at anew before anybody gets it. */
-export async function endHomeReleaseHold(db: Db, version: string) {
+const inSettings = "Named in the settings.";
+const buildSchema = z.object({
+  installerSha256: z.string(),
+  images: z.object({ host: z.string(), gateway: z.string(), "channel-runtime": z.string() }),
+});
+
+/** What a release is: its installer and the images a Home fetches. Its number can be given again. */
+function buildOf(release: z.infer<typeof buildSchema>): string {
+  const { host, gateway, "channel-runtime": channels } = release.images;
+  return [
+    release.installerSha256,
+    ...[host, gateway, channels].map((image) => image.split("@")[1]),
+  ].join();
+}
+
+const ownRow = (configured: HomeRelease, now: Date) => ({
+  release: JSON.stringify(configured),
+  sourceSha: null,
+  // Not taken from the list. The list can still name it later.
+  state: "refused" as const,
+  why: inSettings,
+  lookedAt: now,
+  namedAt: now,
+});
+
+/**
+ * Writes down the release an Account's settings name, once when it starts with them. So a Home's
+ * failure holds it like one from the list, and one from before it was named does not. Another build
+ * of the same number is another release and ends a hold of the last one. A release held before
+ * anybody had seen it stays held.
+ */
+export async function noteConfiguredRelease(
+  db: Kysely<ControlPlaneDatabaseSchema>,
+  configured: HomeRelease,
+  now: Date,
+) {
+  const { version } = configured;
+  const own = ownRow(configured, now);
+  await db.transaction().execute(async (tx) => {
+    await tx
+      .insertInto("homeReleases")
+      .values({ version, ...own })
+      .onConflict((conflict) => conflict.column("version").doNothing())
+      .execute();
+    const row = await tx
+      .selectFrom("homeReleases")
+      .select(["state", "release", "namedAt"])
+      .where("version", "=", version)
+      .forNoKeyUpdate()
+      .executeTakeFirstOrThrow();
+    const known = buildSchema.safeParse(row.release).data;
+    // Looked at on the list and refused, and now named by hand all the same.
+    const onlyRefused = row.state === "refused" && !row.namedAt;
+    if (!onlyRefused && (!known || buildOf(known) === buildOf(configured))) return;
+    await tx.updateTable("homeReleases").set(own).where("version", "=", version).execute();
+  });
+}
+
+/**
+ * Ends a hold. A release of the list is looked at anew before anybody gets it. The one in the
+ * settings is given out again at once, and a failure from before does not hold it a second time.
+ */
+export async function endHomeReleaseHold(
+  db: Db,
+  version: string,
+  configured: HomeRelease,
+  now: Date,
+) {
   requireVersion(version);
-  const { numDeletedRows } = await db
-    .deleteFrom("homeReleases")
-    .where("version", "=", version)
-    .where("state", "=", "held")
-    .executeTakeFirstOrThrow();
-  if (!numDeletedRows) throw new ControlPlaneError("not_found", "Nobody holds that release.");
+  const ended =
+    version === configured.version
+      ? await db
+          .updateTable("homeReleases")
+          .set(ownRow(configured, now))
+          .where("version", "=", version)
+          .where("state", "=", "held")
+          .returning("version")
+          .executeTakeFirst()
+      : await db
+          .deleteFrom("homeReleases")
+          .where("version", "=", version)
+          .where("state", "=", "held")
+          .returning("version")
+          .executeTakeFirst();
+  if (!ended) throw new ControlPlaneError("not_found", "Nobody holds that release.");
 }
 
 function requireVersion(version: string) {

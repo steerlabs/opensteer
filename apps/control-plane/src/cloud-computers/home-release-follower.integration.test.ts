@@ -315,7 +315,7 @@ integration("following the public list of releases", () => {
     expect(await given()).toBe("1.2.9");
     await holdHomeRelease(database, "1.2.9", "worse", f.now);
     await expect(given()).rejects.toMatchObject({ code: "unavailable" });
-    await endHomeReleaseHold(database, "1.2.3");
+    await endHomeReleaseHold(database, "1.2.3", config.release, f.now);
     expect(await given()).toBe("1.2.3");
   });
 

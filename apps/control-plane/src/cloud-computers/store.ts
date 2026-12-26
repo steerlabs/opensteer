@@ -2835,7 +2835,7 @@ export class CloudComputerStore {
   }
 
   async endHomeReleaseHold(version: string) {
-    await endHomeReleaseHold(this.#db, version);
+    await endHomeReleaseHold(this.#db, version, this.#options.config.release, this.#now());
     return this.operatorHomeReleases();
   }
 
@@ -2923,32 +2923,51 @@ export class CloudComputerStore {
   // One authenticated Home can stop the release it was offered. It cannot name a release,
   // change a manual hold, block a future version or make an old failure follow a new offer.
   async #holdFailedUpdate(tx: TransactionDb, update: HomeHealthReport["lastUpdate"], now: Date) {
+    const { config } = this.#options;
     if (
-      !this.#options.config.restoreRead ||
+      !config.restoreRead ||
       !update?.fromVersion ||
       !update.toVersion ||
       !["rolled-back", "failed", "not-retried"].includes(update.result)
     )
       return;
-    const version = update.toVersion;
+    const { fromVersion: from, toVersion: version } = update;
     const at = Date.parse(update.at);
     if (
       !Number.isFinite(at) ||
       at > now.getTime() ||
-      !newerVersion(version, update.fromVersion) ||
-      (await findHomeRelease(tx, this.#options.config))?.version !== version
+      newerVersion(from, version) ||
+      (await findHomeRelease(tx, config))?.version !== version
     )
       return;
-    const why = `A Home reported ${update.result} updating from ${update.fromVersion} to ${version}. This release is held.`;
+    // A Home only updates to its own number when the build behind it is another one. Which build
+    // failed is told by when: `namedAt` begins with the one given out now.
+    const what = from === version ? `to another build of ${version}` : `from ${from} to ${version}`;
     const changed = await tx
       .updateTable("homeReleases")
-      .set({ state: "held", why, lookedAt: now })
+      .set({
+        state: "held",
+        why: `A Home reported ${update.result} updating ${what}.`,
+        lookedAt: now,
+      })
       .where("version", "=", version)
-      .where("state", "=", "named")
+      .where("state", "!=", "held")
       // The reporter truncates to a minute.
       .where("namedAt", "<", new Date(at + 60_000))
-      .executeTakeFirstOrThrow();
-    return changed.numUpdatedRows ? { version, message: why } : undefined;
+      .returning("why")
+      .executeTakeFirst();
+    if (!changed) return;
+    const next = await findHomeRelease(tx, config);
+    const message = [
+      changed.why,
+      version === config.release.version
+        ? "This release, the one named in the settings, is held."
+        : "This release is held.",
+      next
+        ? `Homes are given ${next.version} meanwhile.`
+        : "There is no other one: a new Cloud Computer waits.",
+    ].join(" ");
+    return { version, message };
   }
 
   /**

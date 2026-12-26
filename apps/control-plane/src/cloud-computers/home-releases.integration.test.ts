@@ -9,7 +9,12 @@ import { cloudComputerHealthPath, reportTime } from "@opensteer/protocol/problem
 import { expect, it } from "vitest";
 import { insertMacDeployment } from "../main-computer/main-computer.test-support.js";
 import { cloudComputerFixture, integration } from "./cloud-computers.test-support.js";
-import { findHomeRelease, newerVersion, type RestoreRead } from "./home-releases.js";
+import {
+  findHomeRelease,
+  newerVersion,
+  noteConfiguredRelease,
+  type RestoreRead,
+} from "./home-releases.js";
 import { runCloudComputerOperator } from "./operator.js";
 
 it("compares versions as numbers", () => {
@@ -156,6 +161,100 @@ integration("the release a Cloud Computer is given", () => {
     await name("1.2.10");
     expect((await post(failed)).statusCode).toBe(204);
     expect(await given()).toBe("1.2.10");
+  });
+
+  /** A running Home that reports a failed update, and what our operator hears of it. */
+  const reporter = async () => {
+    f.app.log.level = "warn";
+    const { id } = await f.buy();
+    const made = (await f.getDesired(id))!;
+    const { clientId, clientSecret } = (await f.bootable(made)).managedHome!.oidc;
+    expect((await f.complete(made)).statusCode).toBe(200);
+    const authorization = `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString("base64")}`;
+    return async (fromVersion: string, at: Date, toVersion = "1.2.3") => {
+      const answer = await f.http({
+        method: "POST",
+        url: cloudComputerHealthPath(id),
+        headers: { authorization },
+        payload: { lastUpdate: { result: "failed", at: reportTime(at), fromVersion, toVersion } },
+      });
+      expect(answer.statusCode).toBe(204);
+      return f.logs.splice(0).filter((line) => line.includes("account.home_release.refused"));
+    };
+  };
+  const minutes = (count: number) => (f.now = new Date(+f.now + count * 60_000));
+
+  it("holds the one in the settings as well when a Home fails with it, until an operator says otherwise", async () => {
+    const failed = await reporter();
+    const before = f.now;
+    minutes(5);
+    await noteConfiguredRelease(database, config.release, f.now);
+    expect(await operator("home-releases")).toMatchObject({
+      given: "1.2.3",
+      releases: [{ version: "1.2.3", state: "in-settings" }],
+    });
+    // From before it was given out.
+    expect(await failed("1.2.2", before)).toEqual([]);
+    expect(await given()).toBe("1.2.3");
+
+    const failure = minutes(5);
+    const [told, ...more] = await failed("1.2.2", failure);
+    expect(told).toContain("the one named in the settings, is held. There is no other one");
+    expect(more).toEqual([]);
+    expect(await given()).toBeNull();
+    expect(await failed("1.2.2", failure)).toEqual([]);
+    // The Account starts again with the same settings.
+    await noteConfiguredRelease(database, config.release, f.now);
+    expect(await given()).toBeNull();
+
+    // An operator gives it out again. The Home goes on reporting what it reported.
+    minutes(5);
+    await operator("home-release-unhold", "1.2.3");
+    expect(await failed("1.2.2", failure)).toEqual([]);
+    expect(await given()).toBe("1.2.3");
+    await name("1.2.2");
+    minutes(5);
+    expect((await failed("1.2.2", f.now))[0]).toContain(
+      "is held. Homes are given 1.2.2 meanwhile.",
+    );
+    // And one held before anybody saw it stays held once the settings name it.
+    await operator("home-release-hold", "1.2.4", "reported by a person");
+    await noteConfiguredRelease(database, { ...config.release, version: "1.2.4" }, f.now);
+    expect(await operator("home-releases")).toMatchObject({
+      releases: [{ version: "1.2.4", state: "held", why: "reported by a person" }, {}, {}],
+    });
+  });
+
+  it("tells two builds of the same number apart", async () => {
+    const failed = await reporter();
+    const first = config.release;
+    await noteConfiguredRelease(database, first, f.now);
+    const failure = minutes(5);
+    // The Home ran an earlier build of 1.2.3.
+    expect((await failed("1.2.3", failure))[0]).toContain("to another build of 1.2.3");
+    expect(await given()).toBeNull();
+    try {
+      for (const next of [
+        { ...first, installerSha256: "9".repeat(64) },
+        {
+          ...first,
+          images: { ...first.images, host: `example.test/host@sha256:${"9".repeat(64)}` },
+        },
+      ]) {
+        minutes(5);
+        Object.assign(config, { release: next });
+        await noteConfiguredRelease(database, next, f.now);
+        expect(await given()).toBe("1.2.3");
+        // What it says of the build before does not count against this one.
+        expect(await failed("1.2.3", failure)).toEqual([]);
+        expect(await given()).toBe("1.2.3");
+        minutes(5);
+        expect(await failed("1.2.3", f.now)).toHaveLength(1);
+        expect(await given()).toBeNull();
+      }
+    } finally {
+      Object.assign(config, { release: first });
+    }
   });
 
   it("is one the restore still reads, by the settings of whoever chooses", async () => {

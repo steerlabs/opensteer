@@ -71,6 +71,10 @@ the settings. The last good release is given out instead, or none, and then a ne
 as with any paid order, one that has never started is cancelled and refunded; one that is to take over an Opensteer, or
 was given, tells its owner to contact support. Nothing ever goes back by itself.
 
+A Home whose update fails holds the release it was given in the same way, also the one in the settings, and the operator
+is told. `home-release-unhold <x.y.z>` gives it out again, and that Home's old report does not hold it a second time.
+Another build of the same number in the settings is another release.
+
 ## Keeping devices in sync
 
 Cloud Homes, desktop and phone updates can arrive in any order. A Mac can keep opening
