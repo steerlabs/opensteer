@@ -349,11 +349,11 @@ describe("Run your agents here, on a computer's own page", () => {
     expect(page(air, "ok", "cloud-computer")!.question).toEqual({
       title: "Switch to MacBook Air?",
       detail:
-        "Your task history moves to MacBook Air. Your Cloud Computer turns off and its subscription ends. Unused time isn’t refunded. After 30 days, its browser and any files left there are deleted.",
+        "Your task history moves to MacBook Air. Your Cloud Computer turns off and its subscription ends. Unused time isn’t refunded. Its browser with your sign-ins, and files outside your agents’ folder, stay there. You can’t use them until you come back to it: restart the subscription within 30 days. After that, they can be deleted.",
     });
     // One that Opensteer gave has no subscription.
     expect(page(air, "ok", "cloud-computer", true)!.question!.detail).toBe(
-      "Your task history moves to MacBook Air. Your Cloud Computer turns off. After 30 days, its browser and any files left there are deleted.",
+      "Your task history moves to MacBook Air. Your Cloud Computer turns off. Its browser with your sign-ins, and files outside your agents’ folder, stay there. You can’t use them until you come back to it, and you can’t turn it on again yourself. Opensteer support can, within 30 days. After that, they can be deleted.",
     );
   });
 
