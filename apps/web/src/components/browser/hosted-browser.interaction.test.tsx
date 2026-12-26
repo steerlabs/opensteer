@@ -47,6 +47,7 @@ vi.mock("./hosted-frame-host.js", () => ({
         v: 1,
         caps: {
           loading: true,
+          files: true,
           documentId: true,
           history: !!wire.history(),
           find: true,
@@ -234,6 +235,47 @@ it("names the cloud profile and computer even when signed out", async () => {
   expect(menu.textContent).toContain("Cloud Computer");
   expect(menu.textContent).toContain("Manage profiles…");
   expect(menu.querySelector("[data-submenu]")).toBeNull();
+});
+
+it("offers the desktop’s actual saved files from a cloud page", async () => {
+  vi.stubGlobal("opensteerDesktop", {
+    setBadgeCount: async () => {},
+    downloads: {
+      onChanged: () => () => {},
+      get: async () => ({
+        downloads: [
+          {
+            id: crypto.randomUUID(),
+            filename: "saved.pdf",
+            site: "example.org",
+            state: "completed",
+            receivedBytes: 1024,
+            totalBytes: 1024,
+          },
+        ],
+      }),
+    },
+  });
+  const { page } = await hostedWorkspace();
+  await click(element('[aria-label="Downloads"]', page));
+  expect(document.body.textContent).toContain("Recent downloads");
+  expect(document.body.textContent).toContain("saved.pdf");
+});
+
+it("only reports a download in the cloud tab it belongs to", async () => {
+  const { page } = await hostedWorkspace();
+  const download = {
+    t: "download",
+    id: "a",
+    name: "guide.pdf",
+    state: "done",
+    received: 1024,
+    total: 1024,
+  };
+  await act(async () => receive({ ...download, tabId: "other" }));
+  expect(page.textContent).not.toContain("guide.pdf");
+  await act(async () => receive({ ...download, tabId: "one" }));
+  expect(page.textContent).toContain("Cloud download finished · guide.pdf");
 });
 
 it("warns about an insecure address on a cloud page", async () => {
