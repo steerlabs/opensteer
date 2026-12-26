@@ -5546,7 +5546,7 @@ export class MockHostClient implements HostClient {
     return result.ok ? result.data : undefined;
   }
 
-  async loadMoreOverlays(threadId: string, kind: "requests" | "tools" | "nodes") {
+  async loadMoreOverlays(threadId: string, kind: "requests" | "nodes") {
     const key = `${threadId}:${kind}`;
     const cursor =
       this.#mockOverlays.get(key) ?? this.scopedDetail(threadId)?.overlayCursors?.[kind];

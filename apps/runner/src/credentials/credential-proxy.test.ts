@@ -15,7 +15,7 @@ import {
   settleWithin,
   writeTransportCloseReport,
 } from "@opensteer/shared/test-support/httpServer";
-import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { CredentialProxy } from "./credential-proxy.js";
 
 /*
@@ -484,6 +484,69 @@ describe("credential proxy", () => {
     expect(observed.settled).toBe("closed");
     expect(listenerRefused).toBe(true);
   }, 30_000);
+
+  it("matches explicit MCP cancellations by session and typed id even with every slot held", async () => {
+    const replies: (() => void)[] = [];
+    const host = await upstream((_request, response) => {
+      const message = JSON.parse(host.seen.at(-1)!.body);
+      if (message.method === "tools/call") replies.push(() => response.end("{}"));
+      else response.writeHead(202).end();
+    });
+    const { proxy, secret, urls } = await proxyFor(host.origin, { current: "host-token" }, 3);
+    const cancelled = vi.fn();
+    proxy.observeMcpCall = (name, meta) => () => cancelled(name, meta);
+    const post = (session: string, message: object, signal?: AbortSignal) =>
+      fetch(urls["agent-tools"], {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${secret}`,
+          "mcp-session-id": session,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", ...message }),
+        ...(signal ? { signal } : {}),
+      });
+    const call = (id: number | string, callId: string) => ({
+      method: "tools/call",
+      id,
+      params: { name: "read", _meta: { callId }, arguments: {} },
+    });
+    const cancel = (requestId: number | string) => ({
+      method: "notifications/cancelled",
+      params: { requestId },
+    });
+    const disconnected = new AbortController();
+    const first = post("a", call(1, "first"));
+    const second = post("a", call("1", "second"), disconnected.signal).catch(() => null);
+    const third = post("b", call(1, "third"));
+    await expect.poll(() => replies.length).toBe(3);
+    expect((await post("a", call(2, "refused"))).status).toBe(503);
+    cancelled.mockImplementationOnce(() => {
+      throw new Error("Observer failed");
+    });
+    expect((await post("a", cancel(1))).status).toBe(202);
+    await post("a", cancel(1));
+    expect(cancelled.mock.calls).toEqual([["read", { callId: "first" }]]);
+    disconnected.abort();
+    await second;
+    expect(cancelled).toHaveBeenCalledOnce();
+    await post("a", cancel("1"));
+    expect(cancelled).toHaveBeenLastCalledWith("read", { callId: "second" });
+    for (const release of replies) release();
+    await Promise.all([first, third]);
+    await post("b", cancel(1));
+    expect(cancelled).toHaveBeenCalledTimes(2);
+
+    const abandoned = post("a", call(2, "abandoned")).catch(() => null);
+    await expect.poll(() => replies.length).toBe(4);
+    proxy.suspend();
+    proxy.resume();
+    await abandoned;
+    expect(proxy.observeMcpCall).toBeUndefined();
+    proxy.observeMcpCall = () => () => cancelled("new run");
+    await post("a", cancel(2));
+    expect(cancelled).toHaveBeenCalledTimes(2);
+  });
 
   it("bounds concurrent calls", async () => {
     const held: (() => void)[] = [];

@@ -5755,6 +5755,8 @@ export class RunnerRuntime {
       };
       void this.#pumpJournal(active);
 
+      if (credentialProxy)
+        credentialProxy.observeMcpCall = active.session.observeMcpCall?.bind(active.session);
       const consume = this.#consumeHarnessEvents(active, active.session)
         .then((value) => {
           // A stream that ends while the Runner is already failing the Run

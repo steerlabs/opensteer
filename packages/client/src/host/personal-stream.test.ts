@@ -5605,7 +5605,7 @@ describe("reads that race a repair", () => {
   }
   const held = <T>() => {
     const answers: ((value: T) => void)[] = [];
-    const fn = vi.fn(() => new Promise<T>((resolve) => answers.push(resolve)));
+    const fn = vi.fn((_input: unknown) => new Promise<T>((resolve) => answers.push(resolve)));
     return { fn, answers };
   };
 
@@ -5754,7 +5754,7 @@ describe("reads that race a repair", () => {
       },
     });
     try {
-      const loading = reader.loadMoreOverlays("tools");
+      expect(reader.getSnapshot()).not.toHaveProperty("moreTools");
       await vi.waitFor(() => expect(pages.fn).toHaveBeenCalledTimes(1));
       f.stream.receive(f.cut("2"));
       pages.answers[0]!(page("stale"));
@@ -5762,9 +5762,76 @@ describe("reads that race a repair", () => {
         expect(pages.fn, "the loaded page was never read again").toHaveBeenCalledTimes(2),
       );
       pages.answers[1]!(page("current"));
-      await loading;
+      await vi.waitFor(() =>
+        expect(f.detail.transcript.getSnapshot().activeIds.has("current")).toBe(true),
+      );
       const ids = [...f.detail.transcript.getSnapshot().activeIds];
       expect(ids).toEqual(["current"]);
+    } finally {
+      reader.dispose();
+    }
+  });
+
+  it("finishes loading live tools after a stale cursor, without resurrecting a hidden call that just ended", async () => {
+    const f = racing([], []);
+    const pages = held<unknown>();
+    const reader = new ScopedThreadReader(
+      f.detail,
+      { "thread.overlays.page": pages.fn } as never,
+      new TranscriptBodies(),
+    );
+    const { messageId: _messageId, ...base } = item;
+    const tool = (id: string, position: string): TranscriptItem => ({
+      ...base,
+      kind: "tool",
+      position,
+      id,
+      toolCallId: id,
+      step: { kind: "other", effect: "read" },
+      view: { status: "running" },
+    });
+    const hidden = tool("tool:hidden", "2");
+    const live = tool("tool:live", "3");
+    const page = (entries: TranscriptItem[], next: string | null) => ({
+      ok: true,
+      data: { threadId, nodeId: null, kind: "tools", revision: "1", entries, next },
+    });
+    try {
+      expect(pages.fn).toHaveBeenCalledOnce();
+      pages.answers[0]!({
+        ok: false,
+        error: { code: "conflict", message: "The selected content changed.", retryable: true },
+      });
+      await vi.waitFor(() => expect(pages.fn).toHaveBeenCalledTimes(2));
+      expect(pages.fn.mock.calls[1]![0]).not.toHaveProperty("cursor");
+      pages.answers[1]!(page([live], "tools-2"));
+      await vi.waitFor(() => expect(pages.fn).toHaveBeenCalledTimes(3));
+      expect(pages.fn.mock.calls[2]![0]).toMatchObject({ cursor: "tools-2" });
+      expect(
+        f.stream.receive({
+          ...f.address,
+          type: "host.changes",
+          fromSequence: "1",
+          throughSequence: "2",
+          changes: [
+            {
+              entityId: hidden.id,
+              entityKind: "item",
+              ordinal: 0,
+              operation: "upsert",
+              sequence: "2",
+              value: { ...hidden, revision: "2", completedAt: time, view: { status: "stopped" } },
+            },
+          ],
+        }),
+      ).toBe(true);
+      pages.answers[2]!(page([hidden], null));
+      await vi.waitFor(() =>
+        expect(f.detail.transcript.getSnapshot().snapshot?.overlayCursors?.tools).toBeUndefined(),
+      );
+      expect([...f.detail.transcript.getSnapshot().activeIds]).toEqual([live.id]);
+      expect(f.detail.transcript.checkpoint()?.overlayCursors?.tools).toBeUndefined();
+      expect(pages.fn).toHaveBeenCalledTimes(3);
     } finally {
       reader.dispose();
     }

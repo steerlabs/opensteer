@@ -216,7 +216,14 @@ export function readTranscriptOverlays(
         code: "forbidden",
         message: "The overlay cursor belongs to another scope",
       });
-    if (cursor && (cursor.epoch !== address.epoch || cursor.revision !== address.revision))
+    // Open tools are a live set ordered by immutable ID. The subscriber receives every
+    // start and stop, including changes behind the cursor. Restarting for every change
+    // to the thread can starve later pages for the entire Run.
+    if (
+      cursor &&
+      (cursor.epoch !== address.epoch ||
+        (input.kind !== "tools" && cursor.revision !== address.revision))
+    )
       return { kind: "overlay-reset" as const, revision: address.revision };
     const overlay = await overlayPage(
       tx,

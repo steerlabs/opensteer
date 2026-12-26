@@ -58,6 +58,7 @@ import {
   harnessUsageLimitFailureCode,
   heldToolCallTimeoutMs,
   normalizeToolOutput,
+  opensteerToolNamespace,
   createToolOutput,
   imageGenerationToolName,
   parseUsageLimitResetAt,
@@ -277,7 +278,18 @@ interface RunningCommand {
   readonly nodeId?: ExecutionNodeId | undefined;
 }
 
+interface McpInvocation {
+  /** Undefined until item/started, null for the root. */
+  nodeId?: ExecutionNodeId | null;
+  cancelled?: boolean;
+}
+
+function mcpCallKey(threadId: string, callId: string, name: string) {
+  return JSON.stringify([threadId, callId, name]);
+}
+
 interface ActiveTurn {
+  readonly mcpCalls: Map<string, McpInvocation>;
   readonly manualCompact: boolean;
   compacting?: boolean;
   capacityRetries: number;
@@ -1808,6 +1820,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       }),
       runId: run.runId,
       runningCommands: new Map(),
+      mcpCalls: new Map(),
       started: false,
       terminal: false,
       tokens: undefined,
@@ -3963,19 +3976,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
               : `Using ${descriptor.tool.name}`,
           );
           this.#publishToolStarted(item, nodeId, childThreadId);
-        } else {
-          if (type === "commandExecution") active.runningCommands.delete(descriptor.callId);
-          this.#publish({
-            data: {
-              callId: descriptor.callId,
-              isError: toolItemFailed(item),
-              ...toolItemOutcome(item),
-              nodeId,
-              output: codexToolOutput(item, this.#context.imageStore),
-            },
-            type: "tool.completed",
-          });
-        }
+        } else this.#publishItemCompleted(item, nodeId, childThreadId);
         break;
       }
       case "item/commandExecution/outputDelta":
@@ -4515,6 +4516,55 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     }
   }
 
+  // A code cell can cancel its nested MCP calls without sending item/completed.
+  // HTTP and app-server events can arrive in either order. Only an exact match
+  // to a start we published may settle the call, never an argument or a timeout.
+  observeMcpCall(name: string, meta: unknown): (() => void) | undefined {
+    const active = this.#activeTurn;
+    if (!active || active.terminal || !isRecord(meta)) return;
+    const threadId = optionalString(meta.threadId);
+    const callId = optionalString(meta.callId);
+    if (!threadId || !callId) return;
+    const key = mcpCallKey(threadId, callId, name);
+    // A resend on a new MCP session supersedes the earlier request's listener.
+    const call: McpInvocation = { ...active.mcpCalls.get(key), cancelled: false };
+    active.mcpCalls.set(key, call);
+    return () => {
+      if (active.mcpCalls.get(key) !== call) return;
+      call.cancelled = true;
+      this.#settleMcpCancellation(active, key, call, threadId, callId);
+    };
+  }
+
+  #settleMcpCancellation(
+    active: ActiveTurn,
+    key: string,
+    call: McpInvocation,
+    threadId: string,
+    callId: string,
+  ) {
+    if (!call.cancelled || call.nodeId === undefined) return;
+    active.mcpCalls.delete(key);
+    if (
+      this.#activeTurn !== active ||
+      active.terminal ||
+      (call.nodeId && active.nodes.nodeId(threadId) !== call.nodeId)
+    )
+      return;
+    this.#publish({
+      type: "tool.completed",
+      data: {
+        callId,
+        ...(call.nodeId ? { nodeId: call.nodeId } : {}),
+        isError: true,
+        outcome: "cancelled",
+        output: normalizeToolOutput(
+          "The agent stopped waiting for this tool. Its outcome is unknown.",
+        ),
+      },
+    });
+  }
+
   #publishToolStarted(
     value: unknown,
     nodeId?: ExecutionNodeId,
@@ -4557,6 +4607,19 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       },
       type: "tool.started",
     });
+    const active = this.#activeTurn;
+    if (
+      active &&
+      threadId &&
+      item.type === "mcpToolCall" &&
+      descriptor.tool.namespace === opensteerToolNamespace
+    ) {
+      const key = mcpCallKey(threadId, descriptor.callId, descriptor.tool.name);
+      const call = active.mcpCalls.get(key) ?? {};
+      call.nodeId = nodeId ?? null;
+      active.mcpCalls.set(key, call);
+      this.#settleMcpCancellation(active, key, call, threadId, descriptor.callId);
+    }
   }
 
   #publishReasoningDelta(params: JsonObject): void {
@@ -4578,7 +4641,11 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     this.#publish({ data: { blockId: itemId, text }, type: "reasoning.delta" });
   }
 
-  #publishItemCompleted(value: unknown, nodeId?: ExecutionNodeId): void {
+  #publishItemCompleted(
+    value: unknown,
+    nodeId?: ExecutionNodeId,
+    threadId = this.#codexThreadId,
+  ): void {
     const item = requireObject(value, "item/completed params.item");
     const type = optionalString(item.type);
     // A hand-off restates words the realtime transcript already recorded.
@@ -4650,9 +4717,18 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     if (item.type === "commandExecution") {
       this.#activeTurn?.runningCommands.delete(descriptor.callId);
     }
+    if (
+      threadId &&
+      item.type === "mcpToolCall" &&
+      descriptor.tool.namespace === opensteerToolNamespace
+    )
+      this.#activeTurn?.mcpCalls.delete(
+        mcpCallKey(threadId, descriptor.callId, descriptor.tool.name),
+      );
     this.#publish({
       data: {
         callId: descriptor.callId,
+        ...(nodeId ? { nodeId } : {}),
         isError: toolItemFailed(item),
         ...toolItemOutcome(item),
         output: codexToolOutput(item, this.#context.imageStore),
