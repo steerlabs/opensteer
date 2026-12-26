@@ -15,7 +15,7 @@ import { homeRelativePath } from "@opensteer/shared/homeRelativePath";
 import { sql, type Kysely, type Transaction } from "kysely";
 import { leftBehindNotices } from "./background-work-store.js";
 import { commitPersonalMutation, wakeTriggerSchedules, wakeWatches } from "./personal-mutation.js";
-import { lockThreadProjectionParents, lockThreadProviderSession } from "./run-projection-locks.js";
+import { lockThreadProjectionParents } from "./run-projection-locks.js";
 import { beginConversationAnew, readConversationStart } from "./run-recovery.js";
 import type { DatabaseSchema } from "./schema.js";
 import { sidebarTaskSql } from "./sidebar-task.js";
@@ -266,16 +266,11 @@ export async function placeFollowingTasks(
 }
 
 /**
- * A Run that goes on after it was cut off had a conversation with its engine on the computer it
- * leaves. It begins one at the other computer, with the task's history; a Run that never started
- * gets its own as it is claimed.
+ * The Runs of these tasks that go on after they were cut off, and had a conversation with their
+ * engine on the computer they leave. One that never started gets its own as it is claimed.
  */
-async function leaveConversations(
-  tx: Transaction<DatabaseSchema>,
-  threadIds: readonly ThreadId[],
-  now: Date,
-): Promise<void> {
-  const cutOff = await tx
+function cutOffRuns(tx: Transaction<DatabaseSchema>, threadIds: readonly ThreadId[]) {
+  return tx
     .selectFrom("runs")
     .innerJoin("providerSessions", "providerSessions.id", "runs.providerSessionId")
     .selectAll("runs")
@@ -292,17 +287,6 @@ async function leaveConversations(
     )
     .orderBy("runs.id")
     .execute();
-  for (const run of cutOff) {
-    const session = await lockThreadProviderSession(tx, run.threadId, run.providerSessionId);
-    if (!session?.active) continue;
-    const start = await readConversationStart(tx, run);
-    if (start)
-      await beginConversationAnew(tx, run, session, start, {
-        bindingGeneration: session.bindingGeneration,
-        harnessInstanceId: run.harnessInstanceId,
-        now,
-      });
-  }
 }
 
 /**
@@ -454,7 +438,7 @@ async function placeTasks(
         })
         .where("id", "=", run.id)
         .execute();
-  await leaveConversations(tx, ids, now);
+  const cutOff = await cutOffRuns(tx, ids);
   const due = occurrences.filter((row) => ids.includes(row.anchorThreadId)).map(({ id }) => id);
   if (due.length > 0)
     await tx
@@ -473,10 +457,26 @@ async function placeTasks(
   for (const { id } of watches) await moveWatchActivation(tx, id, environmentId, now);
   const told = notices.filter(({ threadId }) => ids.includes(threadId));
   await lockThreadProjectionParents(tx, {
-    threadIds: told.map(({ threadId }) => threadId),
+    threadIds: [...told, ...cutOff].map(({ threadId }) => threadId),
     runIds: told.map(({ source }) => source.sourceRunId),
     doneWhenFinished: false,
   });
+  // Each begins a conversation at the other computer, with the task's history.
+  for (const run of cutOff) {
+    const session = await tx
+      .selectFrom("providerSessions")
+      .selectAll()
+      .where("id", "=", run.providerSessionId!)
+      .where("active", "=", true)
+      .executeTakeFirst();
+    const start = session && (await readConversationStart(tx, run));
+    if (start)
+      await beginConversationAnew(tx, run, session, start, {
+        bindingGeneration: session.bindingGeneration,
+        harnessInstanceId: run.harnessInstanceId,
+        now,
+      });
+  }
   const commands = await tx
     .selectFrom("commands")
     .select("id")

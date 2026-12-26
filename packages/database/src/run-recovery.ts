@@ -893,7 +893,8 @@ export async function readConversationStart(tx: Transaction<DatabaseSchema>, run
 
 /**
  * A Run that goes on where its engine's conversation can't be reached, because it broke or lies on
- * another computer: a new one takes its place and begins with the task's history.
+ * another computer: a new one takes its place and begins with the task's history. The caller
+ * holds the Run and its session.
  */
 export async function beginConversationAnew(
   tx: Transaction<DatabaseSchema>,
@@ -908,7 +909,6 @@ export async function beginConversationAnew(
   },
 ): Promise<void> {
   const { harnessInstanceId, now } = to;
-  await lockRunProjectionRows(tx, { threadIds: [run.threadId], runIds: [run.id] });
 
   // Retire the native session and create its fresh replacement.
   // Start `bindingGeneration` at the Run's current generation so Attempt 2's
@@ -1057,6 +1057,7 @@ export async function recoverPreStartBrokenSessionTransaction(
   const successorId = createId("runAttempt");
   if ((await queueReplacementCommand(tx, run, "session-recovery", successorId)) === "refused")
     return false;
+  await lockRunProjectionRows(tx, { threadIds: [run.threadId], runIds: [run.id] });
   await beginConversationAnew(tx, run, session, start, {
     bindingGeneration: input.bindingGeneration,
     now,
