@@ -1,7 +1,12 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { cloudComputerFixture, integration } from "./cloud-computers.test-support.js";
 import { followHomeReleases } from "./home-release-follower.js";
-import { currentHomeRelease, endHomeReleaseHold, holdHomeRelease } from "./home-releases.js";
+import {
+  currentHomeRelease,
+  endHomeReleaseHold,
+  holdHomeRelease,
+  releasedRunner,
+} from "./home-releases.js";
 
 const releases = "https://github.com/steerlabs/opensteer/releases";
 const digest = (letter: string) => `sha256:${letter.repeat(64)}`;
@@ -11,6 +16,7 @@ const restoreRead = { database: "0270_read_so_far", postgres };
 integration("following the public list of releases", () => {
   const f = cloudComputerFixture();
   const { config, database } = f;
+  Object.assign(config, { restoreRead });
   const image = (name: string, version: string, letter = "a") =>
     `ghcr.io/steerlabs/opensteer-home-${name}:${version}@${digest(letter)}`;
   const listOf = (version: string) => ({
@@ -189,6 +195,70 @@ integration("following the public list of releases", () => {
     publish("1.2.9");
     expect(await look()).toMatchObject({ state: "named" });
     expect(await given()).toBe("1.2.9");
+  });
+
+  it("gives a Linux machine the Runner of what its own Home runs, and none that is held", async () => {
+    const { id } = await f.buy();
+    const runs = async (version: string) => {
+      const report = JSON.stringify({ schema: 1, home: "cloud-computer", version, problems: [] });
+      const row = { report, receivedAt: f.now };
+      await database
+        .insertInto("cloudComputerHealth")
+        .values({ computerId: id, ...row })
+        .onConflict((conflict) => conflict.column("computerId").doUpdateSet(row))
+        .execute();
+    };
+    const claude = { version: "2.1.348", sha512: "8".repeat(128) };
+    const beta = async (version: string, sha256: string, archive = sha256) => {
+      const list = listOf(version);
+      publish(version, {
+        ...list,
+        assets: { ...list.assets, "opensteer-runner-linux-amd64.tar.gz": archive },
+        home: { ...list.home, runner: { sha256, claude } },
+      });
+      return look();
+    };
+    const [first, second, third] = ["1", "2", "3"].map((digit) => digit.repeat(64));
+    const released = (archive?: string) => releasedRunner(database, following, id, archive);
+    const why = expect.stringContaining("Runner");
+    expect(await beta("1.2.9", first!, "7".repeat(64))).toMatchObject({ state: "refused", why });
+    await beta("1.2.9", first!);
+    // Before its Home says what it runs, a computer has what it was made with.
+    expect(await released()).toBeUndefined();
+    const { id: later } = await f.buy();
+    expect(await releasedRunner(database, following, later)).toMatchObject({ sha256: first });
+    await runs("1.2.3");
+    expect(await released()).toBeUndefined();
+    await runs("1.2.9");
+    expect(await released()).toEqual({
+      sha256: first,
+      claude,
+      version: "1.2.9",
+      sourceRevision: "c".repeat(40),
+    });
+
+    // What a Home is given says nothing of it.
+    expect(await currentHomeRelease(database, following)).not.toHaveProperty("runner");
+
+    // The next ones are out, and this Home stays behind, as after an update that failed.
+    await beta("1.2.10", second!);
+    publish("1.2.11");
+    await look();
+    expect(await released(second)).toMatchObject({ sha256: first, givenSince: undefined });
+    await runs("1.2.10");
+    expect(await released(first)).toMatchObject({ sha256: second, givenSince: f.now });
+    // One without a Runner of its own goes on with the one before.
+    await runs("1.2.11");
+    expect(await released()).toMatchObject({ sha256: second });
+
+    await beta("1.2.12", third!);
+    await runs("1.2.12");
+    expect(await released(second)).toMatchObject({ sha256: third, givenSince: f.now });
+    await holdHomeRelease(database, "1.2.12", "tasks stop", f.now);
+    expect(await released(third)).toMatchObject({ sha256: second, givenSince: undefined });
+    expect((await released("5".repeat(64)))!.givenSince).toBeUndefined();
+    // Following switched off, nobody's Runner changes.
+    expect(await releasedRunner(database, { release: config.release }, id)).toBeUndefined();
   });
 
   it("reads the feed's own links, not what release notes say", async () => {

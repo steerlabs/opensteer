@@ -1,6 +1,7 @@
 import {
   CloudComputerBootReleaseSchema,
   CloudComputerReleaseSchema,
+  type CloudComputerId,
 } from "@opensteer/control-plane-protocol";
 import type { Kysely, Transaction } from "kysely";
 import { sql } from "kysely";
@@ -35,12 +36,39 @@ export function beyondRestore(needs: RestoreRead, read: RestoreRead): string | u
   return undefined;
 }
 
+const sha256 = z.string().regex(/^[0-9a-f]{64}$/u);
+/**
+ * The Runner of a Cloud Computer's Linux computer, as its release names it: the archive, and the
+ * Claude Code it was checked with. That one is not ours to pass on, so the computer fetches it from
+ * its maker.
+ */
+export const ReleasedRunnerSchema = z.strictObject({
+  sha256,
+  claude: z.strictObject({
+    version: z.string().regex(/^\d+\.\d+\.\d+$/u),
+    sha512: z.string().regex(/^[0-9a-f]{128}$/u),
+  }),
+});
+export type ReleasedRunner = z.infer<typeof ReleasedRunnerSchema> & {
+  readonly version: string;
+  readonly sourceRevision: string;
+  /**
+   * Since when the archive asked about has been given out. Undefined for one that is held, that is
+   * ahead of the Home, or that this Account never gave out.
+   */
+  readonly givenSince?: Date | undefined;
+};
+
 /**
  * A release taken from the public list, with what bringing a Home of it back needs. The settings
  * can change after it was named, and differ between two copies of this Account while one replaces
  * the other, so each copy compares it with its own whenever it chooses.
  */
-export const FollowedReleaseSchema = HomeReleaseSchema.extend({ restore: RestoreReadSchema });
+export const FollowedReleaseSchema = HomeReleaseSchema.extend({
+  restore: RestoreReadSchema,
+  /** Absent in a release that brings no Runner. */
+  runner: ReleasedRunnerSchema.optional(),
+});
 
 /** Whether `left` is a later version than `right`. Both are plain `x.y.z`. */
 export function newerVersion(left: string, right: string): boolean {
@@ -81,7 +109,7 @@ async function newestFollowed(db: Db, read: RestoreRead): Promise<HomeRelease | 
   for (const row of rows) {
     const found = FollowedReleaseSchema.safeParse(row.release);
     if (!found.success || beyondRestore(found.data.restore, read)) continue;
-    const { restore: _restore, ...release } = found.data;
+    const { restore: _restore, runner: _runner, ...release } = found.data;
     return release;
   }
   return undefined;
@@ -112,6 +140,57 @@ export async function currentHomeRelease(
   const release = await findHomeRelease(db, settings);
   if (!release) throw new ControlPlaneError("unavailable", "Every release for it is held for now.");
   return release;
+}
+
+/**
+ * The Runner of a computer's Linux machine: that of the newest release its own Home already runs, or
+ * has passed, and nobody holds. So it is never ahead of its Home, whose update may have failed.
+ * Before that Home has said what it runs, it is what the computer was made with: in a move the
+ * Linux machine stands ready before its Opensteer has come. Undefined while this Account follows no
+ * list. With an `archive` that lies there or runs, also since when that one has been given out.
+ */
+export async function releasedRunner(
+  db: Db,
+  { restoreRead }: HomeReleaseSettings,
+  computerId: CloudComputerId,
+  archive?: string,
+): Promise<ReleasedRunner | undefined> {
+  if (!restoreRead) return undefined;
+  const home = await db
+    .selectFrom("cloudComputers")
+    .leftJoin("cloudComputerHealth", "cloudComputerHealth.computerId", "cloudComputers.id")
+    .select(["cloudComputers.release", "cloudComputerHealth.report"])
+    .where("cloudComputers.id", "=", computerId)
+    .executeTakeFirst();
+  if (!home) return undefined;
+  const [runs] = (home.report ?? home.release).version.split("-");
+  const number = sql`string_to_array(version, '.')::integer[]`;
+  const given = db
+    .selectFrom("homeReleases")
+    .where("state", "=", "named")
+    .where(sql<boolean>`release->'runner' is not null`)
+    .where(sql<boolean>`${number} <= string_to_array(${runs}, '.')::integer[]`);
+  const newest = await given
+    .select(["version", "release", "sourceSha"])
+    .orderBy(number, "desc")
+    .limit(1)
+    .executeTakeFirst();
+  const found = FollowedReleaseSchema.safeParse(newest?.release).data?.runner;
+  if (!newest?.sourceSha || !found) return undefined;
+  const asked = archive
+    ? await given
+        .select("namedAt")
+        .where(sql<string>`release->'runner'->>'sha256'`, "=", archive)
+        .orderBy("namedAt")
+        .limit(1)
+        .executeTakeFirst()
+    : undefined;
+  return {
+    ...found,
+    version: newest.version,
+    sourceRevision: newest.sourceSha,
+    ...(archive ? { givenSince: asked?.namedAt ?? undefined } : {}),
+  };
 }
 
 /** What the operator sees: each release looked at, newest first, and why one is not given out. */

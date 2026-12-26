@@ -6,6 +6,7 @@ import {
   beyondRestore,
   findHomeRelease,
   newerVersion,
+  ReleasedRunnerSchema,
   RestoreReadSchema,
   type FollowedReleaseSchema,
   type HomeRelease,
@@ -21,7 +22,10 @@ const releaseListSchema = z.object({
   tag: z.string(),
   version: z.string(),
   sourceSha: z.string().regex(/^[0-9a-f]{40}$/u),
-  assets: z.object({ "opensteer-home.sh": digest }),
+  assets: z.object({
+    "opensteer-home.sh": digest,
+    "opensteer-runner-linux-amd64.tar.gz": digest.optional(),
+  }),
   home: z.object({
     images: z.strictObject({
       host: z.string(),
@@ -30,6 +34,7 @@ const releaseListSchema = z.object({
     }),
     restore: RestoreReadSchema,
     guard: z.unknown().optional(),
+    runner: ReleasedRunnerSchema.optional(),
   }),
 });
 
@@ -158,6 +163,8 @@ async function check(options: FollowerOptions, version: string) {
   if (beyond) throw new Refusal(beyond);
   for (const [name, image] of Object.entries(home.images))
     await requireImage(options, name, version, image);
+  if (home.runner && home.runner.sha256 !== assets["opensteer-runner-linux-amd64.tar.gz"])
+    throw new Refusal("Its list names two different Runners.");
   return {
     sourceSha,
     release: {
@@ -167,6 +174,7 @@ async function check(options: FollowerOptions, version: string) {
       // A Cloud Computer never fetches the other names. They stay what the settings say.
       images: { ...options.configured.images, ...home.images },
       restore: home.restore,
+      ...(home.runner ? { runner: home.runner } : {}),
     } satisfies z.infer<typeof FollowedReleaseSchema>,
   };
 }
