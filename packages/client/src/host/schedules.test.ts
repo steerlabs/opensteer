@@ -239,6 +239,54 @@ describe("schedules", () => {
     });
     stop();
   });
+  it("names the computer with tasks off only for an unsent pending script, including its run history", async () => {
+    const f = fixture();
+    const summary = unwrapRpcResult(await f.mock.rpc["triggers.list"]({})).triggers.find(
+      (s) => s.name === "Morning email summary",
+    )!;
+    const wire = unwrapRpcResult(await f.mock.rpc["triggers.get"]({ triggerId: summary.id }));
+    const env = f.snapshot().environments[0]!;
+    const computer = {
+      ...env,
+      id: createId("environment"),
+      name: "Studio",
+      connected: true,
+      can: { ...env.can, executeTasks: false },
+      harnessDrivers: [],
+    };
+    const snapshot = { ...f.snapshot(), environments: [computer] };
+    const occurrence = {
+      ...wire.occurrences[0]!,
+      environmentId: computer.id,
+      status: "pending" as const,
+      sent: false,
+    };
+    const latestOccurrence = {
+      ...summary.latestOccurrence!,
+      environmentId: computer.id,
+      status: "pending" as const,
+      sent: false,
+    };
+    const pending = { ...summary, latestOccurrence };
+    const why = "Waiting: tasks are turned off on Studio. Turn them on for it in Devices.";
+    expect(scheduleList([pending], snapshot)[0]?.waitingReason).toBe(why);
+    const detail = scheduleDetail({ ...wire, occurrences: [occurrence] }, snapshot);
+    expect(detail.item.waitingReason).toBe(why);
+    expect(detail.occurrences[0]?.outcome).toBe(why);
+    for (const other of [
+      { ...latestOccurrence, sent: true },
+      { ...latestOccurrence, status: "running" as const },
+      { ...latestOccurrence, environmentId: createId("environment") },
+    ]) {
+      expect(
+        scheduleList([{ ...summary, latestOccurrence: other }], snapshot)[0]?.waitingReason,
+      ).toBeNull();
+    }
+    expect(
+      scheduleList([pending], { ...snapshot, environments: [{ ...computer, connected: false }] })[0]
+        ?.waitingReason,
+    ).toBeNull();
+  });
   it("reads definition, failures and downstream replies, and confirms actions through Host state", async () => {
     const f = fixture();
     const summaries = unwrapRpcResult(await f.mock.rpc["triggers.list"]({})).triggers;

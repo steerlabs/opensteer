@@ -1205,6 +1205,7 @@ export class TriggerStore {
           "triggerOccurrences.contactLostAt",
           "triggerOccurrences.createdAt",
           "triggerOccurrences.error",
+          "triggerOccurrences.environmentId",
           "triggerOccurrences.event",
           "triggerOccurrences.exitCode",
           "triggerOccurrences.id",
@@ -1246,6 +1247,9 @@ export class TriggerStore {
               contactLostAt: occurrence.contactLostAt?.toISOString() ?? null,
               createdAt: occurrence.createdAt.toISOString(),
               error: triggerOccurrenceErrorMessage(occurrence.error),
+              ...(occurrence.status === "pending" && input.originConnectionId === undefined
+                ? { environmentId: occurrence.environmentId }
+                : {}),
               exitCode: occurrence.exitCode,
               id: occurrence.id,
               sent: occurrence.frameSentAt !== null,

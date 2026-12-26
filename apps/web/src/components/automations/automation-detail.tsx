@@ -44,6 +44,7 @@ import {
   formatMoment,
   latestRun,
   placeAutomation,
+  withAutomationWait,
   watchState,
   type Tone,
 } from "@opensteer/client/host";
@@ -142,6 +143,7 @@ function summaryOf(detail: TriggerDetail): TriggerSummary {
           createdAt: latest.createdAt,
           error: triggerOccurrenceErrorMessage(latest.error),
           id: latest.id,
+          environmentId: latest.environmentId,
           ...(latest.sent !== undefined ? { sent: latest.sent } : {}),
           source: latest.event.source.kind,
           status: latest.status,
@@ -168,7 +170,8 @@ function AutomationView({
   const navigate = useAreaNavigate();
   const popUps = usePopUps();
   const { trigger } = detail;
-  const summary = summaryOf(detail);
+  const { snapshot } = useShell();
+  const summary = withAutomationWait(summaryOf(detail), snapshot.environments);
   const shape = automationShape(detail.revision.source);
   const archived = trigger.status === "archived";
   const placement = archived ? null : placeAutomation(summary, now);
@@ -548,6 +551,7 @@ function statusSentence(input: {
       ? `It ran ${formatMoment(latest.completedAt ?? latest.createdAt, now, true)} and is finished.`
       : "It was deleted and won’t run again.";
   }
+  if (latest?.status === "pending" && problem) return "Waiting to run.";
   if (latest?.status === "pending" || latest?.status === "running") {
     const run = latestRun(summaryOf(detail).latestOccurrence, now);
     if (run?.text === "Waiting for its computer") return "Waiting for its computer to run it.";
@@ -806,6 +810,7 @@ function RunRow({
   readonly occurrence: TriggerOccurrence;
   readonly onCancel: (occurrenceId: string) => void;
 }) {
+  const { snapshot } = useShell();
   const glyph = runGlyph[occurrence.status];
   const reply = downstream[0];
   const error = triggerOccurrenceErrorMessage(occurrence.error);
@@ -829,6 +834,7 @@ function RunRow({
             reply ? conversationName(reply.threadTitle) : null,
             reply?.run.status ?? null,
             now,
+            snapshot.environments,
           )}
           {error ? <InlineFailure>{error.trim().split("\n", 1)[0]}</InlineFailure> : null}
         </span>

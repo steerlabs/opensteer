@@ -530,6 +530,9 @@ integration.sequential("Trigger failure auto-pause", () => {
       ownerId: fixture.userId,
       triggerId: trigger.id,
     });
+    expect(
+      (await triggers.listForOwner({ ownerId: fixture.userId }))[0]?.latestOccurrence,
+    ).toMatchObject({ environmentId: first.environmentId, status: "pending", sent: false });
     await store.claimCommand(first.commandId, "running-first");
     await triggers.startExecution({
       commandId: first.commandId,

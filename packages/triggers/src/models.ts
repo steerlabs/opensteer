@@ -252,6 +252,7 @@ export const TriggerSummarySchema = z.strictObject({
       completedAt: IsoDateTimeSchema.nullable(),
       contactLostAt: IsoDateTimeSchema.nullable().optional(),
       createdAt: IsoDateTimeSchema,
+      environmentId: EnvironmentIdSchema.optional(),
       error: z.string().nullable(),
       exitCode: z.number().int().nullable().optional(),
       id: TriggerOccurrenceIdSchema,

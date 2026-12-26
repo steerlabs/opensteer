@@ -9,6 +9,7 @@ import {
 import type { TriggerSummary, TriggerSource } from "@opensteer/triggers/models";
 import { triggerOccurrenceErrorMessage } from "@opensteer/triggers/models";
 import { type HostClient, type HostSnapshot, type TriggerDetail } from "./client.js";
+import { tasksOffLabel } from "./thread-activity.js";
 import { listAutomations } from "./list-automations.js";
 import { mutationIdempotencyKey, unwrapRpcResult } from "./host-session-client.js";
 import { threadInDirectory } from "./host-snapshot-selectors.js";
@@ -19,6 +20,7 @@ import {
   describeRepeating,
   formatFullMoment,
   runOutcome,
+  withAutomationWait,
   runOutput,
   scheduleStatusWord,
 } from "./automation-presentation.js";
@@ -73,6 +75,7 @@ function scheduleItem(
   snapshot: HostSnapshot,
   anchor?: TriggerDetail["anchorThread"],
 ): ScheduleItem {
+  summary = withAutomationWait(summary, snapshot.environments);
   const thread =
     anchor === undefined ? threadInDirectory(summary.anchorThreadId, snapshot) : anchor;
   return {
@@ -129,6 +132,8 @@ export function scheduleDetail(
     latestOccurrence: latest
       ? {
           id: latest.id,
+          environmentId: latest.environmentId,
+          sent: latest.sent,
           status: latest.status,
           createdAt: latest.createdAt,
           completedAt: latest.completedAt,
@@ -152,6 +157,7 @@ export function scheduleDetail(
           reply ? conversationName(reply.threadTitle) : null,
           reply?.run.status ?? null,
           now,
+          snapshot.environments,
         ),
         output: runOutput(occurrence),
       };
@@ -268,6 +274,7 @@ export class ScheduleResource<Wire, Data> {
       snapshot.threads.map(({ id, title, icon, color }) => [id, title, icon, color]),
       snapshot.tasks,
       snapshot.activeTasks,
+      snapshot.environments.map((env) => [env.id, tasksOffLabel(env)]),
     ]);
     if (source === this.#source && projection === this.#projection) return this.#state;
     this.#source = source;
