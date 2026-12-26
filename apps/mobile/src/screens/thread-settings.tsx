@@ -41,7 +41,7 @@ import {
 } from "react";
 import { BackHandler, StyleSheet, View } from "react-native";
 import { newTaskDraftKey } from "../client/thread-drafts.js";
-import { homeDraftId } from "../home/home-draft.js";
+import { newTaskDraftId } from "../home/home-draft.js";
 import { space } from "../theme.js";
 import {
   cancelFirstMessagePickerAttempt,
@@ -92,6 +92,8 @@ export type NewThreadScreenProps = StaticScreenProps<{
   readonly conversation?: boolean;
   readonly deploymentId: string;
   readonly environmentId?: string;
+  /** The draft is the manager's being set up, not the new task's. */
+  readonly manager?: boolean;
   /** The Send whose choice this sheet answers, when Send opened it. */
   readonly pickerAttemptId?: string;
 }>;
@@ -822,7 +824,8 @@ function useQuietRefresh(
  * exists. The pick is that message's draft's own, and Send carries it.
  */
 export function NewThreadScreen(props: NewThreadScreenProps): ReactNode {
-  const { deploymentId, environmentId, pickerAttemptId, conversation } = props.route.params;
+  const { deploymentId, environmentId, manager, pickerAttemptId, conversation } =
+    props.route.params;
   const hostClient = useAttachedHost(deploymentId);
   const unavailable = hostClient === null;
   useEffect(() => {
@@ -839,6 +842,7 @@ export function NewThreadScreen(props: NewThreadScreenProps): ReactNode {
       {...(environmentId === undefined ? {} : { environmentId })}
       hostClient={hostClient}
       key={deploymentId}
+      {...(manager === undefined ? {} : { manager })}
       {...(pickerAttemptId === undefined ? {} : { pickerAttemptId })}
     />
   );
@@ -849,6 +853,7 @@ interface NewThreadProps {
   readonly deploymentId: string;
   readonly environmentId?: string;
   readonly hostClient: HostClient;
+  readonly manager?: boolean;
   readonly pickerAttemptId?: string;
 }
 
@@ -884,7 +889,7 @@ function NewThreadPicker(
     drafts,
     props.deploymentId,
     props.userId,
-    newTaskDraftKey(homeDraftId),
+    newTaskDraftKey(newTaskDraftId(props.manager)),
   );
   const preferences = snapshot.executionPreferences;
   const execution = useMemo(

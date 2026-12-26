@@ -15,6 +15,7 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock("@react-navigation/native", () => ({
+  CommonActions: { reset: (payload: object) => ({ payload, type: "RESET" }) },
   StackActions: {
     popTo: (name: string, params: object) => ({ name, params, type: "POP_TO" }),
     popToTop: () => ({ type: "POP_TO_TOP" }),
@@ -112,5 +113,18 @@ describe("a new task started from the Devices page", () => {
 
     expect(drafts.readDraft("deployment-a", "user-a", home)?.text).toBe("Fix my Kitchen speaker");
     expect(state.dispatch.mock.calls).toEqual([[{ type: "POP_TO_TOP" }]]);
+
+    // A manager being set up there gives way to the new task, whose words these are.
+    state.dispatch.mockReset();
+    const params = { deploymentId: "deployment-a" };
+    state.routes = [
+      { name: "Home", params: { ...params, manager: true } },
+      { name: "SettingsDevices" },
+    ];
+    await act(() => tasks.openNewTask("Fix my speaker"));
+    expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
+      payload: { index: 0, routes: [expect.objectContaining({ name: "Home", params })] },
+      type: "RESET",
+    });
   });
 });

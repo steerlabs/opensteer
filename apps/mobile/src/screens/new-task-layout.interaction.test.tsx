@@ -235,6 +235,7 @@ vi.mock("./deployment-gate.js", () => ({
   useAttachedHost: () => null,
 }));
 vi.mock("../threads/task-row.js", () => ({ TaskRowView: () => null, plainTaskTextInset: 24 }));
+vi.mock("../ui/icon-glyph.js", () => ({ IconGlyph: () => null }));
 
 const { NewTaskPane } = await import("./new-task.js");
 const { View } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;

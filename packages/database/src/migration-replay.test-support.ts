@@ -1,5 +1,6 @@
 import { accountOriginMigrationName } from "./account-origin-migration.js";
 import { randomUUID } from "node:crypto";
+import { chatTasksMigrationName } from "./chat-tasks-migration.js";
 import { onePluginMigrationName } from "./one-plugin-migration.js";
 import {
   IdentifierNode,
@@ -237,6 +238,7 @@ const fixtureSchemaMigrations = new Set<string>([
   causalChainsWithoutBudgetsMigrationName,
   hostedNameMigrationName,
   accountOriginMigrationName,
+  chatTasksMigrationName,
 ]);
 
 export async function initializePluginHistory(

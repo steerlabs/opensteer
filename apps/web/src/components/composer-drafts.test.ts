@@ -1,7 +1,9 @@
+import { createId } from "@opensteer/core";
 import { describe, expect, it, vi } from "vitest";
 import {
   composerDraftKey,
   createComposerDraftStore,
+  transactionalComposerDrafts,
   type DraftStorage,
 } from "./composer-drafts.js";
 
@@ -205,6 +207,47 @@ describe("composer drafts", () => {
     drafts.handBack(task("a"), returned);
     expect(receive).toHaveBeenCalledOnce();
     expect(drafts.read(task("a"))?.text).toBe("returned");
+  });
+
+  it("moves all a draft holds under another's words, once however often it is asked", async () => {
+    const storage = memoryStorage();
+    const receipts = new Map<string, string>();
+    const drafts = transactionalComposerDrafts(
+      createComposerDraftStore(() => storage),
+      async (key, edit) => void edit(receipts.get(key) ?? null),
+    );
+    const phone = {
+      display: "main",
+      machineId: createId("device"),
+      name: "Phone",
+      type: "phone",
+    } as const;
+    const named = { mediaType: "text/plain", name: "plan.txt", sizeBytes: 4 };
+    const file = { ...named, part: { ...named, artifactId: "plan", type: "artifact" } as const };
+    const quote = { attribution: "Ada", excerpt: "At 8.", messageId: "message" };
+    await drafts.update(task("manager"), {
+      files: [file],
+      places: [phone],
+      quote,
+      text: "And my hiring",
+    });
+    await drafts.update(reply("chat"), { text: "Dinner?" });
+    const move = () =>
+      drafts.move(task("manager"), reply("chat"), (held, written) => `${held}\n\n${written}`);
+    // While the chat's own words are being sent, they are not the ones to add to.
+    const handoff = `draft-handoff:${reply("chat")}`;
+    receipts.set(handoff, drafts.read(reply("chat"))!.revision!);
+    expect(await move()).toBe(false);
+    expect(drafts.read(task("manager"))?.text).toBe("And my hiring");
+    receipts.delete(handoff);
+    expect(await Promise.all([move(), move()])).toEqual([true, false]);
+    expect(drafts.read(reply("chat"))).toMatchObject({
+      files: [file],
+      places: [phone],
+      quote,
+      text: "Dinner?\n\nAnd my hiring",
+    });
+    expect(drafts.read(task("manager"))).toBeNull();
   });
 
   it("lays a discarded draft back exactly as it was", () => {

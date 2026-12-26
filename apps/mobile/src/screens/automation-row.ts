@@ -1,5 +1,4 @@
 import {
-  automationName,
   automationShape,
   describeCadence,
   formatMoment,
@@ -13,7 +12,7 @@ import type { ReactNode } from "react";
 import type { SFSymbolName } from "../ui/symbol.js";
 
 /** How a row is drawn, the same on iOS and Android. */
-export type AutomationRowLook = "attention" | "once" | "paused" | "plain" | "system";
+export type AutomationRowLook = "attention" | "once" | "paused" | "plain";
 
 /** The right-hand column: when it runs next, or what it is doing now. */
 export type AutomationRowTrailing =
@@ -52,7 +51,6 @@ export function automationRow(
 ): AutomationRowModel {
   const shape = automationShape(item.source);
   const paused = item.status === "paused" && problem === null;
-  const system = item.systemRole != null;
   const latest = item.latestOccurrence;
   const run = latestRun(latest, now);
   const active = latest?.status === "running" || latest?.status === "pending";
@@ -80,8 +78,6 @@ export function automationRow(
     problem === null && !paused && run !== null && (run.tone === "bad" || run.tone === "warn")
       ? { text: run.text, tone: run.tone }
       : null;
-  const where = system ? null : item.anchor.title;
-  const name = automationName(item);
   const when =
     problem ??
     (trailing?.kind === "state"
@@ -91,46 +87,33 @@ export function automationRow(
         : `Next ${formatMoment(item.nextFireAt, now, true)}`);
   return {
     accessibilityLabel: [
-      name,
+      item.name,
       cadence,
       when,
       runNote?.text ?? null,
-      system ? "Runs in the background" : `Runs in ${item.anchor.title}`,
+      `Runs in ${item.anchor.title}`,
     ]
       .filter((part) => part !== null)
       .join(". "),
     cadence,
     id: item.id,
     item,
-    look:
-      problem !== null
-        ? "attention"
-        : system
-          ? "system"
-          : paused
-            ? "paused"
-            : shape === "once"
-              ? "once"
-              : "plain",
-    name,
+    look: problem !== null ? "attention" : paused ? "paused" : shape === "once" ? "once" : "plain",
+    name: item.name,
     problem,
     runNote,
     symbol:
       problem !== null
         ? "exclamationmark.circle"
-        : item.systemRole === "memory-nightly"
-          ? "moon"
-          : system
-            ? "sparkles"
-            : shape === "repeating"
-              ? "repeat"
-              : shape === "webhook"
-                ? "bolt"
-                : shape === "watch"
-                  ? "eye"
-                  : "clock",
+        : shape === "repeating"
+          ? "repeat"
+          : shape === "webhook"
+            ? "bolt"
+            : shape === "watch"
+              ? "eye"
+              : "clock",
     trailing,
-    where,
+    where: item.anchor.title,
   };
 }
 
@@ -153,7 +136,6 @@ function watchTrailing(watch: ScheduleItem["watch"]): AutomationRowTrailing {
 /** A section's words under its rows, where it has any. */
 export function sectionNote(id: AutomationSection["id"]): string | null {
   if (id === "upcoming") return "Once a one-time automation has run, it leaves this list.";
-  if (id === "system") return "Opensteer’s own upkeep. It tells you when something matters.";
   return null;
 }
 

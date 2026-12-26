@@ -99,8 +99,13 @@ try {
     await check(
       `${density}x · searchable task picker, keyboard choice, default and focus`,
       async () => {
-        await page.locator(".conv-header__menu").click();
-        await page.locator('[data-action="change-icon"]').click();
+        // From the task's row in the list, the one place its icon is changed.
+        const row = page.locator(`.side-task[data-thread-id="${flights}"] .side-task__main`);
+        const change = async () => {
+          await row.click({ button: "right" });
+          await page.locator('[data-action="change-icon"]').click();
+        };
+        await change();
         const picker = page.getByRole("dialog", { name: "Task icon", exact: true });
         await picker.waitFor();
         const count = await picker.locator(".workspace-icon-picker__grid button").count();
@@ -118,12 +123,9 @@ try {
             document.querySelector(".conv-header .task-mark")?.getAttribute("data-icon") ===
             "hotel",
         );
-        const focused = await page
-          .locator(".conv-header__menu")
-          .evaluate((el) => el === document.activeElement);
-        expectThat({ focused }, focused, "focus did not return to header opener");
-        await page.locator(".conv-header__menu").click();
-        await page.locator('[data-action="change-icon"]').click();
+        const focused = await row.evaluate((el) => el === document.activeElement);
+        expectThat({ focused }, focused, "focus did not return to the task's row");
+        await change();
         await page.getByRole("button", { name: "Use default", exact: true }).click();
         await page.waitForFunction(
           () =>

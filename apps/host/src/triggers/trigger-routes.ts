@@ -1,4 +1,3 @@
-import { personTaskReader } from "@opensteer/database";
 import { TriggerOccurrenceIdSchema, OpensteerError, type UserId } from "@opensteer/core";
 import { commandRow } from "@opensteer/protocol/command-table";
 import { MAX_WEBHOOK_BODY_BYTES } from "@opensteer/triggers";
@@ -37,12 +36,7 @@ export function createTriggerRpcHandlers(
 ): Pick<HostApiHandlers, "triggers.get" | "triggers.list"> {
   return {
     "triggers.get": async (input, context) => {
-      const detail = await triggers.get(
-        requireUserId(context),
-        input.triggerId,
-        25,
-        personTaskReader,
-      );
+      const detail = await triggers.get(requireUserId(context), input.triggerId, 25);
       return rpcSuccess(hostApi["triggers.get"].success.parse(detail));
     },
     "triggers.list": async (input, context) =>
@@ -52,12 +46,6 @@ export function createTriggerRpcHandlers(
           // answers as many as the response carries.
           triggers: await triggers.list(requireUserId(context), {
             limit: 100,
-            reader: personTaskReader,
-            ...(input.systemRole
-              ? {
-                  systemRole: input.systemRole,
-                }
-              : {}),
             ...(input.anchorThreadId
               ? {
                   anchorThreadId: input.anchorThreadId,

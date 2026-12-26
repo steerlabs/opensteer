@@ -249,7 +249,6 @@ it(
         promotedRunnerId: null,
         runsSettledUnknown: 1,
         occurrencesSettledUnknown: 1,
-        occurrencesCanceled: 0,
         automationsSkipped: [],
       });
       const movedHome = destination.config.personal!.agentHome;

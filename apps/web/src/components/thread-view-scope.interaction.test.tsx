@@ -536,9 +536,10 @@ describe("what the open task shows of itself", () => {
     expect(computer.textContent).toBe("Runs on Mac mini");
     expect(computer.getAttribute("title")).toBe("Mac mini · Asleep");
     act(() => fixture.source.setEnvironmentConnected(environmentId, true));
+    // The main computer, back, is where a task is expected to run: nothing to say of it.
     await until("the computer never reconnected", () => {
       expect(document.querySelector(".thread__connection-label")).toBeNull();
-      expect(computer.getAttribute("title")).toBe("Mac mini · Home · Awake");
+      expect(document.querySelector(".conversation-menu .picker__info")).toBeNull();
     });
     await click(title);
     expect(document.querySelector("[data-composer-input]")).not.toBeNull();

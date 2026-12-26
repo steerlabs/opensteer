@@ -170,7 +170,10 @@ export const TranscriptItemSchema = z.discriminatedUnion("kind", [
     messageId: MessageIdSchema,
     clientSendKey: clientSendKey.optional(),
     messageKind: z.enum(["assistant", "input", "continuation"]).optional(),
-    /** Explicitly addressed to the person (`send_to_person`); never folded into a Run's steps. */
+    /**
+     * A message to the person: one sent with `send_to_person`, or a chat's reply whose Run went on
+     * in the background. Never folded into a Run's steps.
+     */
     direct: z.boolean().optional(),
     /** Semantic phase reported or promoted for an assistant reply. */
     phase: MessagePhaseSchema.optional().catch(undefined),
@@ -206,6 +209,8 @@ export const TranscriptItemSchema = z.discriminatedUnion("kind", [
     replyMessageId: MessageIdSchema.nullable().optional(),
     /** A delegated task result started this run. Absent on older Homes. */
     returnForAssignmentId: DelegationIdSchema.optional(),
+    /** The person wrote in this Run or answered what it asked. Absent on older Homes. */
+    personWaited: z.boolean().optional(),
     endedAt: z.iso.datetime().optional(),
     interruptedCause: LegacyRunInterruptedCauseSchema.optional(),
     stopCause: RunStopCauseSchema.optional(),

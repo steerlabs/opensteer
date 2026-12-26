@@ -67,8 +67,14 @@ export function useRunningHere(
   return useMemo(() => withHandedOut(model, tasks), [model, tasks]);
 }
 
-/** Below this height the keyboard leaves the conversation too little room for the capsule too. */
+/** Below this height the keyboard leaves the conversation too little room for the dock's capsules. */
 const shortWindow = 560;
+
+export function useDockCrowded(): boolean {
+  const keyboard = useKeyboardVisible();
+  const { height } = useWindowDimensions();
+  return keyboard && height < shortWindow;
+}
 
 /**
  * Running now, as a capsule leading the composer dock while anything runs:
@@ -83,9 +89,8 @@ export const RunningNowCapsule = memo(function RunningNowCapsule(props: {
   readonly observed: boolean;
 }): ReactNode {
   const model = useRunningHere(props.hostClient, props.threadId, props.reachable, props.observed);
-  const keyboard = useKeyboardVisible();
-  const { height } = useWindowDimensions();
-  if (model === null || (keyboard && height < shortWindow)) return null;
+  const crowded = useDockCrowded();
+  if (model === null || crowded) return null;
   return (
     <Animated.View entering={enter} exiting={exit} style={styles.place}>
       <Pressable

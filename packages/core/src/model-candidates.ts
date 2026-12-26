@@ -70,8 +70,6 @@ export const ModelCandidateSkipReasonSchema = z.enum([
   "disabled",
   "removed",
   "unsupported-capability",
-  "unsupported-access-mode",
-  "wrong-computer",
   "catalog-not-ready",
   "model-unavailable",
   "options-unavailable",
@@ -246,18 +244,7 @@ export function resolveModelCandidates(input: ResolveModelCandidatesInput): {
       let selection: ModelSelection;
       const exact =
         "kind" in want || want.model === undefined ? null : { ...want, model: want.model };
-      if ("kind" in want && want.kind === "catalog-default") {
-        const recommended = catalogDefaultModel(account.catalog);
-        if (!recommended) {
-          skip(account, want, "model-unavailable", "This account has no default model");
-          continue;
-        }
-        selection = {
-          providerId: recommended.providerId,
-          modelId: recommended.modelId,
-          options: {},
-        };
-      } else if (exact === null && !("kind" in want && want.kind === "model")) {
+      if (exact === null && !("kind" in want && want.kind === "model")) {
         const light = account.catalog.lightModel;
         if (!light) {
           skip(account, want, "model-unavailable", "This account has no small model");

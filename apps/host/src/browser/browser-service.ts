@@ -1068,6 +1068,8 @@ interface BrowserServiceOptions {
   readonly deploymentId: DeploymentId;
   readonly hostOrigin: URL;
   readonly personal?: boolean;
+  /** Its main computer runs no browser: only a cloud browser (`hosted`) or another computer has one. */
+  readonly cloudComputer?: boolean;
   readonly profileRequestRunner?: (runId: RunId) => Promise<RunnerId | null>;
   readonly history?: BrowserHistoryStore;
   readonly onHistoryChanged?: (ownerId: UserId, profileId: BrowserProfileId) => void;
@@ -1189,6 +1191,7 @@ export class BrowserService {
   readonly deletedProfiles = new Set<BrowserProfileId>();
   readonly #deploymentId: DeploymentId;
   readonly #personal: boolean;
+  readonly #cloudComputer: boolean;
   readonly #profileRequestRunner: BrowserServiceOptions["profileRequestRunner"];
   readonly #nativeActivity = new Map<
     string,
@@ -1454,6 +1457,7 @@ export class BrowserService {
     this.#detachRunnerAgents = options.detachRunnerAgents;
     this.#deploymentId = options.deploymentId;
     this.#personal = options.personal === true;
+    this.#cloudComputer = options.cloudComputer === true;
     this.#profileRequestRunner = options.profileRequestRunner;
     this.#localProfiles = options.localProfiles;
     this.#eraseLocalProfiles = options.eraseLocalProfiles;
@@ -2281,6 +2285,15 @@ export class BrowserService {
         profileId
           ? "Create this tab in the cloud browser."
           : "Guest is unavailable on this Cloud Computer.",
+      );
+    // There is nothing to wait for.
+    if (
+      this.#cloudComputer &&
+      homes.some((home) => home.id === intended?.runnerId && home.kind === "main")
+    )
+      throw this.#tabOpenRefusal(
+        "browser-placement-unavailable",
+        "This Cloud Computer has no browser yet. Pages open in a browser on one of your Macs.",
       );
     if (intended?.runnerId && this.#shouldWaitForBrowser(homes, intended.runnerId)) {
       if (agent) {

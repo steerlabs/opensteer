@@ -53,19 +53,6 @@ vi.mock("../devices/device-service.js", async (importOriginal) => {
   };
 });
 
-vi.mock("../agents/memory-pass-service.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../agents/memory-pass-service.js")>();
-  return {
-    ...actual,
-    MemoryPassService: class extends actual.MemoryPassService {
-      constructor(...args: ConstructorParameters<typeof actual.MemoryPassService>) {
-        super(...args);
-        constructions.push("MemoryPassService");
-      }
-    },
-  };
-});
-
 vi.mock("../channels/channel-service.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../channels/channel-service.js")>();
   return {
