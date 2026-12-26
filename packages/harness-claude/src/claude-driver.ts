@@ -288,6 +288,7 @@ const claudeSteerMoveIntervalMs = 1_000;
 const claudeRunWaitSeconds = 24 * 60 * 60;
 const claudePlanUsageTimeoutMs = 5_000;
 const claudePendingToolsMs = 10_000;
+const claudeToolsStatusMs = 5_000;
 /**
  * Claude Code stops a background command after 30 minutes, or after the
  * timeout the agent gives it, which it caps at two hours unless told
@@ -3170,7 +3171,7 @@ class ClaudeHarnessSession implements HarnessSession {
     const live = this.#live;
     // Replacing the process would end the work it still runs.
     if (!live || this.#context.worker || this.#work.active) return;
-    if (live.tools === "missing") {
+    if (live.tools === "missing" || (await this.#toolsLost(live))) {
       this.#log?.("info", "claude.warm_invalidated", { reason: "tools_missing" });
       await this.#closeQuery(live);
       return;
@@ -5756,6 +5757,21 @@ class ClaudeHarnessSession implements HarnessSession {
     const { nativeModelId: _native, ...selection } = live.selection;
     live.selection = { ...selection, modelId: ModelIdSchema.parse(to) };
     this.#context.onModelChanged?.({ from, to });
+  }
+
+  /**
+   * Whether the connection to Opensteer's own tools broke while Claude waited for a message, as it
+   * does with the line to the Home. Claude then stops looking for them, and the agent would work
+   * the next message without them.
+   */
+  async #toolsLost(live: LiveQuery): Promise<boolean> {
+    if (live.tools !== "reached") return false;
+    const servers = await Promise.race([
+      live.query.mcpServerStatus?.().catch(() => undefined),
+      delay(claudeToolsStatusMs, undefined, { ref: false }),
+    ]);
+    const status = servers?.find(({ name }) => name === "opensteer")?.status;
+    return status !== undefined && status !== "connected";
   }
 
   /** Opensteer's own tools did not come up: the person reads it, and the next Run starts afresh. */

@@ -8,6 +8,7 @@ import {
   type UserId,
 } from "@opensteer/core";
 import { sql, type RawBuilder } from "kysely";
+import { executePrepared } from "./connection.js";
 import type { PersonalMutationTransaction } from "./personal-mutation.js";
 import { connectionRequests } from "./request-agent-response.js";
 import type { ThreadCallerAuthority } from "./thread-caller.js";
@@ -91,7 +92,7 @@ async function readWork(
   asking = sql<boolean>`t.pending_request_count > 0`,
 ): Promise<Map<ThreadId, TaskWork>> {
   if (!threadIds.length && !subtreeIds.length) return new Map();
-  const { rows } = await sql<WorkRow>`
+  const query = sql<WorkRow>`
     with recursive
     ${
       subtreeIds.length
@@ -174,7 +175,8 @@ async function readWork(
       from execution_nodes n
       where n.run_id = r.id and n.status = 'running'
     ) n
-  `.execute(tx);
+  `;
+  const { rows } = await executePrepared(tx, query);
   return new Map(
     rows.map((row) => [
       row.id,

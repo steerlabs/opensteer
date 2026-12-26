@@ -31,6 +31,8 @@ export function agentToolsPlanForRun(input: {
   readonly settingsError?: AgentHomeSettingsError | undefined;
   /** The grant of the connection whose lineage this Run is in. */
   readonly grant?: AgentGrant;
+  /** The Runner is from before `codeSkillCapability`. */
+  readonly withoutCodeSkill?: boolean;
   /** False for a Runner without the skill (`managerSkillCapability`), which refuses its name. */
   readonly managerSkill?: boolean;
   /** How this Run's MCP server advertises its tools (e.g. `deferred-proxy` for Antigravity). */
@@ -69,7 +71,11 @@ export function agentToolsPlanForRun(input: {
     ui: !input.grant || connectionStateAreas(input.grant).includes("ui"),
     personalContext: input.personalContext !== false,
     capabilities: input.capabilities,
-  }).filter((name) => name !== "opensteer:manager" || input.managerSkill !== false);
+  }).filter(
+    (name) =>
+      (name !== "opensteer:manager" || input.managerSkill !== false) &&
+      (name !== "opensteer:code" || !input.withoutCodeSkill),
+  );
   const toolsRevision = createHash("sha256")
     .update(
       JSON.stringify({

@@ -535,24 +535,23 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
    * Exchanges the authorization code inside this process. The verifier never
    * leaves the server, the tokens never reach the browser, and nothing but the
    * proven Account identity outlives this call.
+   *
+   * The call is made directly and not as a web request. A web request is counted by the address it
+   * comes from, and this one comes from no person's: every sign-in here would share one count. The
+   * person was counted by their own address when their browser asked to sign in.
    */
   async function proveAccountIdentity(code: string, verifier: string) {
-    const response = await auth.handler(
-      new Request(new URL(`${controlPlaneAuthPath}/oauth2/token`, publicOrigin), {
-        body: new URLSearchParams({
-          client_id: portalOAuthClientId,
-          code,
-          code_verifier: verifier,
-          grant_type: "authorization_code",
-          redirect_uri: callbackUri,
-        }).toString(),
-        headers: {
-          "content-type": "application/x-www-form-urlencoded",
-          origin: publicOrigin.origin,
-        },
-        method: "POST",
-      }),
-    );
+    const response = await auth.api.oauth2Token({
+      asResponse: true,
+      body: {
+        client_id: portalOAuthClientId,
+        code,
+        code_verifier: verifier,
+        grant_type: "authorization_code",
+        redirect_uri: callbackUri,
+      },
+      headers: new Headers(),
+    });
     if (!response.ok) {
       throw new ControlPlaneError("unauthorized", "Portal authorization could not be completed");
     }

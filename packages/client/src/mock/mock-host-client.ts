@@ -1,5 +1,10 @@
 import type { AccessDeviceView, ApprovedComputerApp } from "@opensteer/protocol";
-import { deviceThingId, deviceThingKey, type AccessDecision } from "@opensteer/core";
+import {
+  defaultUsageLimitRecoveryPolicy,
+  deviceThingId,
+  deviceThingKey,
+  type AccessDecision,
+} from "@opensteer/core";
 import { mockAccessConnections } from "./mock-connected-agents.js";
 import { mockMacBookDeviceId, mockMainDeviceId } from "./mock-device-ids.js";
 import {
@@ -16672,6 +16677,7 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
       ownerId: mockUserId,
       agentHome: mockPersonalFolder,
       voiceThreadId: null,
+      usageLimitRecovery: defaultUsageLimitRecoveryPolicy,
     },
     can: { createTasks: true, useVoice: true, manageComputers: true, managePrivateResources: true },
     environments: [
@@ -16991,6 +16997,7 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
     harnessUpdateAvailable: true,
 
     tabReopenAvailable: true,
+    tabCloseGenerationAvailable: true,
     tabPinsAvailable: true,
     browserProfileManageAvailable: true,
     browserSignInCopyAvailable: true,

@@ -58,7 +58,7 @@ export const cloudComputerCopy = {
   "cloud.personal.noWake":
     "Shut down to prevent automatic wake until you start the computer again.",
   "cloud.personal.startsAnew":
-    "There was no room to wake your computer, so it starts anew. Your files are there, programs that were open are not.",
+    "Your computer starts anew this time. Your files are there, programs that were open are not.",
   "cloud.personal.keepRunning": "Keep computer running",
   "cloud.linux.stopWorkers":
     "Shutting down stops and erases all running workers. Unsaved work will be lost.",
@@ -81,6 +81,8 @@ export const cloudComputerCopy = {
     "An SSH connection is keeping your computer awake. Close any SSH sessions you’re done using.",
   "cloud.personal.awake.program":
     "A program is keeping your computer awake. Check for background apps or services that are still running.",
+  "cloud.personal.awake.named":
+    "{program} is keeping your computer awake. The computer can sleep once it’s done or closed.",
   "cloud.personal.awake.container":
     "A Docker container is keeping your computer awake. Stop it when you’re done to let your computer sleep.",
   "cloud.personal.awake.keep-running":
@@ -93,6 +95,8 @@ export const cloudComputerCopy = {
     "An SSH connection is keeping Linux awake. Close any SSH sessions you’re done using.",
   "cloud.linux.awake.program":
     "A program is keeping Linux awake. Check for background apps or services that are still running.",
+  "cloud.linux.awake.named":
+    "{program} is keeping Linux awake. Linux can sleep once it’s done or closed.",
   "cloud.linux.awake.container":
     "A Docker container is keeping Linux awake. Stop it when you’re done to let Linux sleep.",
   "cloud.linux.awake.keep-running":
@@ -394,7 +398,8 @@ export function linuxIdleBlockerDetail(
   workspace: LinuxWorkspace,
   personal = false,
 ): string | undefined {
-  const { state, alwaysOn, device, idleBlocker, activeWorkers, idleCheckAt } = workspace;
+  const { state, alwaysOn, device, idleBlocker, idleProgram, activeWorkers, idleCheckAt } =
+    workspace;
   if (
     state !== "running" ||
     alwaysOn ||
@@ -406,7 +411,10 @@ export function linuxIdleBlockerDetail(
     device === "expired"
   )
     return undefined;
-  return cloudWords(`cloud.${personal ? "personal" : "linux"}.awake.${idleBlocker}`);
+  const words = `cloud.${personal ? "personal" : "linux"}.awake` as const;
+  return idleBlocker === "program" && idleProgram
+    ? cloudWords(`${words}.named`, { program: idleProgram })
+    : cloudWords(`${words}.${idleBlocker}`);
 }
 
 export function cloudWords(

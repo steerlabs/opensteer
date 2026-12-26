@@ -495,7 +495,7 @@ export interface HostServerDependencies {
   /** The sealed archive of the move this Home is sealed for, once written. */
   /** A move's copies, and what of them is offered (`registerMoveCopies`). */
   readonly moveCopies?: {
-    readonly copies: Pick<MoveCopies, "next">;
+    readonly copies: Pick<MoveCopies, "heard" | "next">;
     readonly offered: (transferId: string) => Promise<MoveCopyOffer | null>;
   };
   readonly transferArchive?: (
@@ -4070,7 +4070,7 @@ export async function createHostServer(
   app.get(
     hostInternalRoutePaths.runners,
     { config: { browser: "protocol" }, websocket: true },
-    (socket) => {
+    (socket, request) => {
       const releaseChallenge = runnerChallenges.acquire();
       if (!releaseChallenge) {
         socket.close(1013, "Runner authentication capacity reached");
@@ -4086,6 +4086,7 @@ export async function createHostServer(
           if (dependencies.runners.isRunnerConnected(identity.runnerId)) return;
           await dependencies.store.recordRunnerUpdateRequired(identity);
         },
+        request.headers["user-agent"],
       );
     },
   );
@@ -4312,6 +4313,7 @@ export async function createHostServer(
             throw error;
           }
         },
+        request.log,
       );
     },
   );
@@ -4449,23 +4451,28 @@ function attachBrowserSocket(
     readonly autofill: PersonFillVersion | undefined;
   },
   signedIn: () => Promise<boolean>,
+  log: FastifyInstance["log"],
 ): void {
   // A half-open viewer is terminated by liveness, which closes it like any other end: the keys
   // and buttons it held in the page are released (`HostedBrowserBroker`, every end of a control
   // socket).
   installWebSocketLiveness(socket);
-  // As on the realtime socket: an expired credential ends this connection and
-  // the client reconnects with the one it holds now.
-  const cancelExpiration = scheduleWebSocketExpiration(
-    Math.min(Date.parse(session.expiresAt), Date.parse(session.absoluteExpiresAt)),
-    () => {
-      if (socket.readyState === socket.OPEN) {
-        socket.close(browserViewerCloseCodes.loginEnded, "Browser login expired");
-      }
-    },
-  );
+  // A credential that ran out ends this connection, and the client comes back with the next one.
+  // The login's own last moment is its end, as a sign-out is: no credential renews it.
+  const credentialEnds = Date.parse(session.expiresAt);
+  const loginEnds = Date.parse(session.absoluteExpiresAt);
+  const cancelExpiration = scheduleWebSocketExpiration(Math.min(credentialEnds, loginEnds), () => {
+    if (loginEnds <= credentialEnds) browser.closeAuthSession(session.id);
+    else if (socket.readyState === socket.OPEN) {
+      socket.close(browserViewerCloseCodes.loginEnded, "Browser login expired");
+    }
+  });
   socket.once("close", cancelExpiration);
-  const peer = browserConsumerPeer(socket, `browser-consumer:${randomUUID()}`);
+  // An end the Home decides (a sign-out, a closed tab) stops this viewer's input at once: what it
+  // sent before it heard of the end is dropped, not handled while the socket finishes closing.
+  const peer = browserConsumerPeer(socket, `browser-consumer:${randomUUID()}`, () =>
+    disconnected(),
+  );
   const inbox = new BoundedAsyncInbox<{ readonly frame: Buffer; readonly isBinary: boolean }>({
     flow: {
       highWaterBytes: maxWebSocketFrameBytes,
@@ -4517,7 +4524,11 @@ function attachBrowserSocket(
     } finally {
       attachment.close();
     }
-  })().catch((error) => closeBrowserViewerSocket(socket, error));
+  })().catch((error) => {
+    if (!(error instanceof OpensteerError) && socket.readyState === socket.OPEN)
+      log.warn({ err: error, sessionId }, "A browser viewer could not be served");
+    closeBrowserViewerSocket(socket, error);
+  });
 }
 
 export function attachRunnerSocket(
@@ -4531,6 +4542,7 @@ export function attachRunnerSocket(
     readonly connectionGeneration: number;
     readonly reason: "agent-phone-outdated" | "runner-outdated";
   }) => Promise<void>,
+  userAgent?: string,
 ): void {
   installWebSocketLiveness(socket);
   const peer = jsonPeer(socket, `runner-peer:${randomUUID()}`);
@@ -4549,7 +4561,11 @@ export function attachRunnerSocket(
   });
   /** The proven identity behind this socket, once it has proven one. */
   let runner: RunnerIdentity | undefined;
-  const challenge = authenticator.issueChallenge();
+  // On the shared route the Android app identifies itself only by its WebSocket client
+  // before the challenge. This changes the advertised features alone, never admission.
+  const challenge = authenticator.issueChallenge(
+    userAgent?.startsWith("okhttp/") ? "phone" : "computer",
+  );
   const challengeTimeout = setTimeout(
     () => {
       if (!runner && socket.readyState === socket.OPEN) {
@@ -5493,9 +5509,16 @@ function sendJsonFrame(socket: WebSocket, message: unknown): Promise<void> {
   });
 }
 
-function browserConsumerPeer(socket: WebSocket, id: string): BrowserConsumerPeer {
+function browserConsumerPeer(
+  socket: WebSocket,
+  id: string,
+  ended: () => void,
+): BrowserConsumerPeer {
   return {
-    close: (code, reason) => socket.close(code, reason.slice(0, 123)),
+    close: (code, reason) => {
+      socket.close(code, reason.slice(0, 123));
+      ended();
+    },
     id,
     isOpen: () => socket.readyState === socket.OPEN,
     send: (data, binary) =>
@@ -5523,16 +5546,16 @@ function parseFrame(frame: RawData): unknown {
 
 function closeBrowserViewerSocket(socket: WebSocket, error: unknown): void {
   if (socket.readyState !== socket.OPEN) return;
-  const message = error instanceof Error ? error.message : "Protocol error";
-  // A viewer that arrived while the browser computer was restarting or the
-  // Host was temporarily unavailable did nothing wrong: ask it to try again
-  // rather than ending the watch permanently with a protocol violation.
-  const code =
+  // Only what the viewer itself did ends its watch for good. A Host that could not serve it for
+  // now (a browser computer restarting, a database that did not answer, a fault of its own) asks
+  // it to try again.
+  if (
     error instanceof OpensteerError &&
-    (error.retryable === true || error.code === "runner_offline" || error.code === "timeout")
-      ? browserViewerCloseCodes.tryAgain
-      : browserViewerCloseCodes.protocolViolation;
-  socket.close(code, message.slice(0, 123));
+    !error.retryable &&
+    !["internal", "runner_offline", "timeout"].includes(error.code)
+  )
+    socket.close(browserViewerCloseCodes.protocolViolation, error.message.slice(0, 123));
+  else socket.close(browserViewerCloseCodes.tryAgain, "Browser could not be reached for now");
 }
 
 function closeProtocolSocket(socket: WebSocket, error: unknown): void {

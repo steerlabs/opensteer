@@ -162,7 +162,8 @@ export class CommandTools {
   readonly #registry: CommandRegistry;
   readonly #requests: () => CommandRequestService | undefined;
   readonly #administration: AdministrationToolHandlers;
-  readonly #authentication: Pick<HarnessAuthenticationCoordinator, "activeMethod"> | undefined;
+  readonly #authentication:
+    Pick<HarnessAuthenticationCoordinator, "activeMethod" | "failure"> | undefined;
   readonly #reads: () => Partial<OwnerStateReads> | undefined;
   readonly #secretDigestKey: Buffer;
   readonly #counted: AgentCommandDoor["counted"];
@@ -175,7 +176,7 @@ export class CommandTools {
     readonly registry: CommandRegistry;
     readonly requests: () => CommandRequestService | undefined;
     readonly administration: AdministrationToolHandlers;
-    readonly authentication?: Pick<HarnessAuthenticationCoordinator, "activeMethod">;
+    readonly authentication?: Pick<HarnessAuthenticationCoordinator, "activeMethod" | "failure">;
     readonly secretDigestKey: Buffer;
     /** Counts an agent's command for the seal's drain (`SealedHome.count`). */
     readonly counted?: AgentCommandDoor["counted"];
@@ -738,14 +739,22 @@ export class CommandTools {
               item.catalog.driverKind === harness.driverKind,
           );
           const catalog = record?.catalog;
+          const status = harness.reportedSignedOut
+            ? "authentication-required"
+            : (catalog?.status ?? "unobserved");
+          const account = [
+            harness.environmentId as EnvironmentId,
+            harness.id as HarnessInstanceId,
+          ] as const;
+          const signIn = this.#authentication?.activeMethod(...account) ?? null;
+          const signInFailure =
+            signIn || status === "ready" ? null : this.#authentication?.failure(...account);
           return {
             ...harness,
             connected: Boolean(
               environment?.runnerId && runners.isRunnerConnected(environment.runnerId),
             ),
-            status: harness.reportedSignedOut
-              ? "authentication-required"
-              : (catalog?.status ?? "unobserved"),
+            status,
             ...(harness.reportedSignedOut
               ? { catalogStatus: catalog?.status ?? "unobserved" }
               : {}),
@@ -768,11 +777,8 @@ export class CommandTools {
                 label,
                 kind,
               })) ?? [],
-            signIn:
-              this.#authentication?.activeMethod(
-                harness.environmentId as EnvironmentId,
-                harness.id as HarnessInstanceId,
-              ) ?? null,
+            signIn,
+            ...(signInFailure ? { signInFailure } : {}),
           };
         });
         return { area: input.area, view: { harnesses, drivers } };

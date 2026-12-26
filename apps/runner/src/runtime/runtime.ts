@@ -1053,7 +1053,10 @@ export class RunnerRuntime {
     this.#maxJournalMemoryBytes = options.maxJournalMemoryBytes;
     this.#maxInFlightUnackedEvents = options.maxInFlightUnackedEvents ?? 256;
     this.#maxInFlightUnackedBytes = options.maxInFlightUnackedBytes ?? 4 * 1_024 * 1_024;
-    this.#maxConnectionInFlightEvents = options.maxConnectionInFlightEvents ?? 512;
+    // Half of what the Host takes in about Runs before it ends the connection. All Runs of this
+    // computer share it: with too little, a large team's reports reach the Host one by one, and it
+    // commits each alone where it could have written several of a Run together.
+    this.#maxConnectionInFlightEvents = options.maxConnectionInFlightEvents ?? 2_048;
     // Leave headroom in the 8 MiB socket queue for fences, heartbeats and control frames.
     this.#maxConnectionInFlightBytes = options.maxConnectionInFlightBytes ?? 4 * 1_024 * 1_024;
     this.#backgroundActivityCheckpointMs = options.backgroundActivityCheckpointMs ?? 15 * 60_000;
@@ -3258,6 +3261,8 @@ export class RunnerRuntime {
       };
     } finally {
       this.#driverInstallationOperations.set(driverKind, outcome!);
+      // What was asked before the update ended must not answer over how it ended.
+      this.#advanceDriverInstallationGeneration(driverKind);
       await Promise.allSettled([
         this.#publishDriverInstallationOutcome(driverKind, outcome!, sink),
         this.#publishPendingHarnessCatalogInvalidations(sink),

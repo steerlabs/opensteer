@@ -5,6 +5,7 @@ import net from "node:net";
 import { tmpdir, homedir } from "node:os";
 import { guestAllowed } from "../apps/desktop/scripts/journey-isolation.js";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import {
   bestEffortLog,
@@ -252,6 +253,16 @@ try {
   await bounded("renderer never presented its loaded window", 12_000, () =>
     observe(["window", String(child.pid), "10"]),
   );
+  // The window shows before its page loads, so a blank one passes the check above. A Stable can be
+  // made from an Insider up to 0.2.186, which does not say when its page is there.
+  const mounted = "desktop.interface.mounted";
+  const program = await readFile(path.join(copy, "Contents/Resources/app.asar"));
+  if (program.includes(mounted))
+    await bounded("the window's interface never mounted", 12_000, async (signal) => {
+      const events = path.join(artifacts, "stdout.log");
+      while (!(await readFile(events, "utf8")).includes(`"event":"${mounted}"`))
+        await delay(200, undefined, { signal });
+    });
   const output = (
     await Promise.all(
       ["stdout.log", "stderr.log"].map((name) => readFile(path.join(artifacts, name), "utf8")),

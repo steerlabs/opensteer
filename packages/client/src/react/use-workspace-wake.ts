@@ -9,6 +9,7 @@ import {
 } from "react";
 import { clientScopeKey } from "../connections/connection-controller.js";
 import type { EnvironmentSummary, HostClient } from "../host/client.js";
+import type { ThreadStartWait } from "../host/thread-activity.js";
 import {
   wakesForTask,
   type ExecutionComputer,
@@ -91,6 +92,24 @@ export function useWakeForPerson(
     if (opens) opened();
   }, [opens]);
   return wake;
+}
+
+/** A wake takes 10 to 15 seconds, and hardly ever more than this. */
+const slowWakeMs = 20_000;
+
+/** What a waiting task says in place of "Starting", and that a wake takes long once it does. */
+export function useThreadStartHold(wait: ThreadStartWait | null): string | null {
+  const waking = wait?.kind === "computer-waking";
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (!waking) return;
+    const timer = setTimeout(() => setSlow(true), slowWakeMs);
+    return () => {
+      clearTimeout(timer);
+      setSlow(false);
+    };
+  }, [waking]);
+  return wait && (waking && slow ? `${wait.label} This is taking longer than usual.` : wait.label);
 }
 
 /** Most files are not on the sleeping computer, and one that is not is there before this. */

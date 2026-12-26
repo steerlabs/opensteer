@@ -28,6 +28,7 @@ import {
   type WriteReviews,
   compositeBackend,
   accountSelectionDigest,
+  confineAccounts,
   type EngineHostCallbacks,
   type Sandbox,
 } from "./engine-backend.js";
@@ -497,12 +498,16 @@ export const toolRuntime = (
                   return false;
                 if (
                   accountSelectionDigest(
-                    yield* accountAdapter.accounts(
-                      app,
-                      undefined,
-                      permission.accountAccess?.[app],
-                      target.write,
-                      target.tool,
+                    // A call that named an account ran with that one alone.
+                    confineAccounts(
+                      yield* accountAdapter.accounts(
+                        app,
+                        undefined,
+                        permission.accountAccess?.[app],
+                        target.write,
+                        target.tool,
+                      ),
+                      target.userAccounts ?? [],
                     ),
                   ) !== target.accountSelection
                 )

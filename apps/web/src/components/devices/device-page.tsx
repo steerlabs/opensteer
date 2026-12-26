@@ -38,7 +38,7 @@ import {
 import { DeploymentIdSchema, DeviceIdSchema } from "@opensteer/core";
 import { act, failureWords } from "../use-action.js";
 import { useShell } from "../app-shell.js";
-import { AddPhoneDialog } from "../computers/add-phone-dialog.js";
+import { AndroidScreenSetup } from "../computers/android-screen-setup.js";
 import { DeviceArt } from "../computers/device-art.js";
 import { HerePin } from "../computers/here-pin.js";
 import { useHereId } from "../computers/here.js";
@@ -742,15 +742,14 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
                 <h2 className="settings-group__title" id="device-home-folder">
                   Agent home folder
                 </h2>
-                <Link className="card card__row device-uses__link" to="/settings/general">
+                <div className="card card__row">
                   <Icon name="folder" />
                   <span className="card__row-body">
                     <span className="card__row-title device-page__path">
                       {snapshot.personalSettings.agentHome.path}
                     </span>
                   </span>
-                  <Icon name="chevron-right" />
-                </Link>
+                </div>
               </section>
             ) : null}
             <p className="settings-footnote">{homeKeptWords(homeKind.kind)}</p>
@@ -832,7 +831,7 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
         />
       ) : null}
       {pluggingIn ? (
-        <AddPhoneDialog
+        <AndroidScreenSetup
           client={hostClient}
           deploymentName={deploymentName}
           desktopBridge={desktopBridge}

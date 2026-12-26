@@ -221,6 +221,7 @@ export class PluginPublisher {
         const reservation = await this.#plugins.reserve({
           ownerId: owner,
           ...(command.pluginId ? { pluginId: command.pluginId } : {}),
+          ...(command.expectedVersion ? { expectedVersion: command.expectedVersion } : {}),
           name: command.name,
           ...key,
           threadId: execution.threadId,
@@ -260,6 +261,7 @@ export class PluginPublisher {
         ownerId: owner,
         pluginId,
         nextVersion,
+        ...(command.expectedVersion ? { expectedVersion: command.expectedVersion } : {}),
         ...key,
         name: command.name,
         threadId: execution.threadId,

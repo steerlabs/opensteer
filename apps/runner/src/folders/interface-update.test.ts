@@ -2,8 +2,10 @@ import { createId } from "@opensteer/core";
 import { RunnerConnectionFenceSchema } from "@opensteer/protocol";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { constants } from "node:fs";
 import {
   appendFile,
+  copyFile,
   mkdtemp,
   mkdir,
   readdir,
@@ -13,6 +15,7 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -38,7 +41,9 @@ let tools: string;
 beforeEach(async () => {
   tools = await realpath(await mkdtemp(join(tmpdir(), "interface-tools-")));
   await symlink(execPath, join(tools, "node"));
-  await writeFile(join(tools, "pnpm"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  await writeFile(join(tools, "pnpm"), "#!/bin/sh\necho the real cause >&2\nexit 1\n", {
+    mode: 0o755,
+  });
   process.execPath = join(tools, "node");
 });
 afterEach(async () => {
@@ -118,9 +123,15 @@ it("reports missing source and a real conflict without touching the dirty checko
     const next = await git("rev-parse", "HEAD");
     const second = await update(first.merged!, next);
     expect(second).toMatchObject({ reason: expect.stringContaining("dependencies") });
+    // Beside each merge, what stopped its build: whoever repairs it reads the cause.
     expect((await readdir(join(home, "ui", "updates"))).sort()).toEqual(
-      [first.merged, second.merged].map((commit) => `${commit}.bundle`).sort(),
+      [first.merged, second.merged]
+        .flatMap((commit) => [`${commit}.bundle`, `${commit}.log`])
+        .sort(),
     );
+    const log = await readFile(join(home, "ui", "updates", `${second.merged}.log`), "utf8");
+    expect(log).toContain(second.reason);
+    expect(log).toContain("the real cause");
     expect(await readdir(updates)).toEqual([]);
     await git("checkout", "-q", release);
     await writeFile(file, "my work");
@@ -301,3 +312,68 @@ if (at > 0) {
     await rm(home, { recursive: true, force: true });
   }
 });
+
+// The Node in the Mac app is signed to load only its own team's libraries. This one is signed as
+// strictly, for this Mac alone, and the build loads a library somebody else signed.
+it.runIf(process.platform === "darwin")(
+  "loads the bundler's native library, which the Mac app's own Node refuses",
+  async () => {
+    const home = await realpath(await mkdtemp(join(tmpdir(), "interface-library-")));
+    const { update } = runner(home);
+    const cwd = join(home, "ui", "opensteer");
+    const run = promisify(execFile);
+    try {
+      const strict = join(tools, "strict.plist");
+      await writeFile(
+        strict,
+        `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>${[
+          "allow-jit",
+          "allow-unsigned-executable-memory",
+        ]
+          .map((name) => `<key>com.apple.security.cs.${name}</key><true/>`)
+          .join("")}</dict></plist>`,
+      );
+      await rm(join(tools, "node"));
+      await copyFile(await realpath(execPath), join(tools, "node"), constants.COPYFILE_FICLONE);
+      await run("/usr/bin/codesign", [
+        "--force",
+        "--sign",
+        "-",
+        "--options",
+        "runtime",
+        "--entitlements",
+        strict,
+        join(tools, "node"),
+      ]);
+      const load = `require(${JSON.stringify(nativeLibrary())})`;
+      await expect(run(join(tools, "node"), ["-e", load])).rejects.toThrow(/different Team IDs/u);
+      await mkdir(cwd, { recursive: true });
+      const git = async (...args: string[]) =>
+        (
+          await run("git", ["-c", "user.name=Test", "-c", "user.email=test@localhost", ...args], {
+            cwd,
+          })
+        ).stdout.trim();
+      await git("init", "-q");
+      await git("commit", "-qm", "base", "--allow-empty");
+      await git("branch", "standard");
+      await git("commit", "-qm", "custom", "--allow-empty");
+      const custom = await git("rev-parse", "HEAD");
+      await git("checkout", "-q", "standard");
+      await git("commit", "-qm", "release", "--allow-empty");
+      const release = await git("rev-parse", "HEAD");
+      await writeFile(join(tools, "pnpm"), `#!/usr/bin/env node\n${load};\n`, { mode: 0o755 });
+      expect(await update(custom, release)).not.toHaveProperty("reason");
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  },
+);
+
+/** The bundler's own native library, as pnpm installed it for this Mac. */
+function nativeLibrary(): string {
+  const from = (path: string) => createRequire(path);
+  const vite = from(import.meta.url).resolve("vite/package.json");
+  const rolldown = from(vite).resolve("rolldown/package.json");
+  return from(rolldown).resolve(`@rolldown/binding-darwin-${process.arch}`);
+}

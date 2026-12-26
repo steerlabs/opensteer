@@ -1016,7 +1016,11 @@ export function engineAccounts(options: {
                 ? Effect.die(
                     new PluginServiceError("forbidden", error.message, "PluginAuthorityChanged"),
                   )
-                : Effect.fail(homeCommitFailed(error)),
+                : error instanceof OpensteerError && error.reason === "plugin-version-changed"
+                  ? Effect.die(
+                      new PluginServiceError("invalid", error.message, "PluginVersionChanged"),
+                    )
+                  : Effect.fail(homeCommitFailed(error)),
           ),
         );
       }),

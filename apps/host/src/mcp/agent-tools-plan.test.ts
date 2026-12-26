@@ -35,6 +35,11 @@ it("keeps the plan stable across tasks and invalidates a warm plan when instruct
   );
   expect(ordinary.skills).toContain("opensteer:manager");
   expect(agentToolsPlanForRun({ ...input }).toolsRevision).toBe(ordinary.toolsRevision);
+  // A Runner from before this skill refuses a Run that names it.
+  expect(ordinary.skills).toContain("opensteer:code");
+  expect(agentToolsPlanForRun({ ...input, withoutCodeSkill: true }).skills).toEqual(
+    ordinary.skills.filter((skill) => skill !== "opensteer:code"),
+  );
   expect(agentToolsPlanForRun({ ...input, voiceCall: true }).toolsRevision).not.toBe(
     ordinary.toolsRevision,
   );

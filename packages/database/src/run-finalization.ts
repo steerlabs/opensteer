@@ -54,7 +54,7 @@ import { jsonValue, type ChannelLinks } from "./store-primitives.js";
 import { enqueueChannelConversationStatus, enqueueChannelReply } from "./channel-deliveries.js";
 import { runAnswers, runReply, undeliveredRunAnswers } from "./run-reply.js";
 import type { CommandRow, DatabaseSchema, RunRow, ThreadRow } from "./schema.js";
-import { settleAssignmentAfterRun, threadOrAssignmentHasPendingWork } from "./assignment-store.js";
+import { settleAssignmentAfterRun, threadHasPendingWork } from "./assignment-store.js";
 import { endLiveExecutionNodes } from "./execution-nodes.js";
 import { endOpenAttempts } from "./run-attempts.js";
 import { runStopCause, runWasStopped } from "./run-grants.js";
@@ -913,9 +913,7 @@ async function finalizeRunOutcome(
       thread.doneAt === null &&
       // Set up after the agent asked for Done: it keeps running, so its task stays open.
       (await standingAutomations(transaction, run.threadId)).length === 0 &&
-      !(await threadOrAssignmentHasPendingWork(transaction, {
-        threadId: run.threadId,
-      }))
+      !(await threadHasPendingWork(transaction, run.threadId))
     ) {
       const doneAt = input.completedAt;
       const updated = await transaction
@@ -998,6 +996,8 @@ async function finalizeRunOutcome(
   await endOpenAttempts(transaction, run.id, input.status, { locked: !offline });
 }
 
+const quietUsageLimitMs = 24 * 60 * 60 * 1_000;
+
 /** The Run before failed the same way, which was said then: an unproven stop never is (`runNewsAt`). */
 async function failedSoBefore(
   transaction: Transaction<DatabaseSchema>,
@@ -1024,8 +1024,9 @@ async function failedSoBefore(
 /**
  * An automation's own task is off the task list and alerts nobody, and its script succeeded once it
  * woke the agent. So a wake that fails is reported as a failing script is: to the task above, and
- * once until a wake works again. Not reported are a usage limit with a known reset, which ends by
- * itself, and a lost AI sign-in, which the person is asked for and the task above may lack too.
+ * once until a wake works again. Not reported are a usage limit that ends by itself within a day, and
+ * a lost AI sign-in, which the person is asked for and the task above may lack too. A weekly limit
+ * can leave the work undone for days, so that one is told.
  */
 async function reportFailedWake(
   transaction: Transaction<DatabaseSchema>,
@@ -1035,7 +1036,9 @@ async function reportFailedWake(
 ): Promise<void> {
   if (
     thread.parentThreadId === null ||
-    (failure?.code === harnessUsageLimitFailureCode && failure.usageLimitResetAt) ||
+    (failure?.code === harnessUsageLimitFailureCode &&
+      failure.usageLimitResetAt &&
+      Date.parse(failure.usageLimitResetAt) - Date.now() <= quietUsageLimitMs) ||
     (failure && classifyHomeAuthFailure(failure.code, failure.message))
   )
     return;
@@ -1063,7 +1066,7 @@ async function reportFailedWake(
 }
 
 /** One sentence a person can act on, never a stack trace. */
-function failureSummary(failure: RunFailure | undefined): string {
+export function failureSummary(failure: RunFailure | undefined): string {
   const message = failure?.message.trim() ?? "";
   if (message.length === 0) return "";
   const sentence = message.length > 240 ? `${message.slice(0, 239).trimEnd()}\u2026` : message;

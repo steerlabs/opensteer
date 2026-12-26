@@ -1015,6 +1015,7 @@ export const EngineInitSchema = z.strictObject({
       namespace: id,
       pid: z.number().int().positive(),
       machineId: id.optional(),
+      tree: id.optional(),
     })
     .optional(),
   npmRegistry: z.string().url().optional(),

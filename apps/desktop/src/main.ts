@@ -891,6 +891,7 @@ async function runDesktop(
           resourcesPath: process.resourcesPath,
         }),
         packaged: app.isPackaged,
+        log: (line) => iphoneBridgeLog.append("stderr", line),
       });
       return IphoneBridgeClient.start({
         binary,
@@ -1085,14 +1086,13 @@ async function runDesktop(
     accountUrl: loaded.config.accountUrl,
     catalog: deploymentCatalog,
   });
-  const passwordsLoginAuthority =
-    nativeHelpers && process.platform === "darwin"
-      ? new PasswordsLoginAuthority({
-          broker: passwords.broker(),
-          ownOrigins: ownOrigins.current,
-          observeStatus: (listener) => passwords.onStatusChanged(listener),
-        })
-      : undefined;
+  const passwordsLoginAuthority = passwords.supported
+    ? new PasswordsLoginAuthority({
+        broker: passwords.broker(),
+        ownOrigins: ownOrigins.current,
+        observeStatus: (listener) => passwords.onStatusChanged(listener),
+      })
+    : undefined;
   shutdown.add({
     component: "passwords",
     step: "stop",
@@ -3025,7 +3025,11 @@ async function runDesktop(
             properties: { component: "renderer", code: "render_process_gone" },
           });
           void desktopHomeUi
-            .rendererFailed(contents.getURL(), new Error(`render-process-gone: ${details.reason}`))
+            .rendererFailed(
+              contents.getURL(),
+              new Error(`render-process-gone: ${details.reason}`),
+              details.reason,
+            )
             .catch((fallback: unknown) =>
               reportNonFatal("desktop.home-ui.fallback-failed", fallback),
             );
@@ -3230,6 +3234,7 @@ async function runDesktop(
     browserTabs: agentBrowserGate.agentTabs,
     runs: localRunner.localActivity().length,
     browserExitCarrying: browserExit?.carrying === true,
+    movingHere: mainComputerMove.holdsUpdate,
   });
   const menuBarService = new DesktopMenuBarService({
     hostedHome,

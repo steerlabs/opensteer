@@ -92,7 +92,7 @@ export const opensteer_task_read = defineAgentTool({
   targetFields: ["taskId"],
   title: "Read a task",
   description:
-    "Read a task with its AI account, model, access mode, doneBy, lastVisitedAt, pendingRequests, work, recentRuns and recentPlaces; a recent place is not proof it is still open. messages returns published messages and settled non-secret questions, newest first; activity adds places, apps, settled Requests and one item per tool call. Tool text is clipped unless you name its itemId; sign-in, card and computer_use calls show status only.",
+    "Read a task with its AI account, model, access mode, doneBy, lastVisitedAt, pendingRequests, work, recentRuns (a failed one with its failure) and recentPlaces; a recent place is not proof it is still open. messages returns published messages and settled non-secret questions, newest first; activity adds places, apps, settled Requests and one item per tool call. Tool text is clipped unless you name its itemId; sign-in, card and computer_use calls show status only.",
   input: readInput,
   output: ThreadReadOutputSchema,
   access: "read",
@@ -168,7 +168,7 @@ export const opensteer_task_delegate = defineAgentTool({
         "Finished task to continue; it keeps its computer, AI account, model and folder.",
       ),
       accessMode: ThreadAccessModeSchema.optional().describe(
-        "New tasks inherit your access mode. You can narrow it.",
+        "New tasks inherit your access mode. You can narrow it; below full access the task may stop and wait for the person's approval. For advice only, say so in message instead.",
       ),
       topLevel: z
         .boolean()

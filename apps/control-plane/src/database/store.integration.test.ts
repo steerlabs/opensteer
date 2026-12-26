@@ -393,6 +393,162 @@ integration("control-plane PostgreSQL boundary", () => {
     ).resolves.toEqual(before);
   });
 
+  it("holds no database connection while a Host answers for its adoption", async ({
+    storeFixture,
+  }) => {
+    const { ownerId, databaseUrl } = storeFixture;
+    // An Account server has few connections. One Host that is slow to answer must not keep them.
+    const narrow = createControlPlaneDatabase({
+      connectionString: databaseUrl,
+      maxConnections: 1,
+      connectionTimeoutMs: 1_500,
+    });
+    try {
+      const adoptionStore = new ControlPlaneStore(narrow, publicOrigin, {
+        adoptionCompletionGrantIssuer: { issue: async () => `${"a".repeat(64)}.b.c` as never },
+        adoptionOperationCipher: new AdoptionOperationCipher(config.adoptionOperationKey),
+        adoptionProofVerifier: {
+          verify: async (input) => {
+            // Needs the one connection there is: refused by the pool if the adoption still holds it.
+            await expect(adoptionStore.listDeployments(ownerId)).resolves.toEqual([]);
+            return {
+              account: input.account,
+              authority: input.authority,
+              authorizedBy: { sessionId: createId("authSession"), userId: createId("user") },
+              consumedAt: new Date().toISOString(),
+              proofId: input.proofId,
+            };
+          },
+        },
+        portalOrigin: new URL(`https://${testDomain}`),
+      });
+      const request = adoptionRequest();
+      await expect(adoptionStore.adoptExistingDeployment(ownerId, request)).resolves.toMatchObject({
+        proofId: request.proof.proofId,
+      });
+    } finally {
+      await narrow.destroy();
+    }
+  });
+
+  it("re-checks sign-in, removal and concurrent adoption after the Host answers", async ({
+    storeFixture,
+  }) => {
+    const { ownerId, database, connectLifecycle } = storeFixture;
+    const auth = createControlPlaneAuth(database, config);
+    const completionGrantIssuer = new BetterAuthAccountAdoptionCompletionGrantIssuer(
+      auth,
+      publicOrigin,
+    );
+    let onVerify: (input: HostAccountAdoptionProofVerification) => Promise<void> = async () =>
+      undefined;
+    let authorizedBy:
+      | {
+          readonly sessionId: ReturnType<typeof createId<"authSession">>;
+          readonly userId: ReturnType<typeof createId<"user">>;
+        }
+      | { readonly admissionId: ReturnType<typeof createId<"authAdmission">> } = {
+      sessionId: createId("authSession"),
+      userId: createId("user"),
+    };
+    const adoptionStore = new ControlPlaneStore(database, publicOrigin, {
+      adoptionCompletionGrantIssuer: completionGrantIssuer,
+      adoptionOperationCipher: new AdoptionOperationCipher(config.adoptionOperationKey),
+      adoptionProofVerifier: {
+        verify: async (input) => {
+          await onVerify(input);
+          return {
+            account: input.account,
+            authority: input.authority,
+            authorizedBy,
+            consumedAt: new Date().toISOString(),
+            proofId: input.proofId,
+          };
+        },
+      },
+      portalOrigin: new URL(`https://${testDomain}`),
+    });
+    const server = await createControlPlaneServer({
+      auth,
+      authenticator: new ControlPlaneAuthenticator(auth, database, publicOrigin),
+      connectLifecycle,
+      portalOrigin: new URL(`https://${testDomain}`),
+      publicOrigin,
+      store: adoptionStore,
+    });
+    try {
+      // 1. Signed out while the Host answers: refused, nothing written.
+      const signOutRequest = adoptionRequest();
+      onVerify = async () => {
+        await adoptionStore.revokeAccountSessions(ownerId);
+      };
+      const signedOut = await server.inject({
+        headers: {
+          cookie: await signedSessionCookie(auth, ownerId),
+          origin: publicOrigin.origin,
+        },
+        method: "POST",
+        payload: signOutRequest,
+        url: "/v1/account/deployment-adoptions",
+      });
+      expect(signedOut.statusCode).toBe(401);
+      await expect(
+        database
+          .selectFrom("deployments")
+          .select("id")
+          .where("id", "=", signOutRequest.authority.deploymentId)
+          .execute(),
+      ).resolves.toEqual([]);
+      await expect(
+        database
+          .selectFrom("deploymentAdoptionOperations")
+          .select("proofId")
+          .where("proofId", "=", signOutRequest.proof.proofId)
+          .execute(),
+      ).resolves.toEqual([]);
+
+      // 2. Concurrent requests with the same proofId both receive the first result.
+      const racingRequest = adoptionRequest();
+      let secondResult: Awaited<ReturnType<typeof adoptionStore.adoptExistingDeployment>> | null =
+        null;
+      let calls = 0;
+      onVerify = async () => {
+        calls += 1;
+        if (calls === 1) {
+          secondResult = await adoptionStore.adoptExistingDeployment(ownerId, racingRequest);
+        }
+      };
+      const firstResult = await adoptionStore.adoptExistingDeployment(ownerId, racingRequest);
+      expect(secondResult).not.toBeNull();
+      expect(firstResult.provisioningBundle).toEqual(secondResult!.provisioningBundle);
+
+      // 3. Existing deployment removed while a re-adoption's Host answers: refused, not resurrected.
+      authorizedBy = { admissionId: createId("authAdmission") };
+      const readoptRequest = {
+        ...racingRequest,
+        proof: adoptionRequest().proof,
+      };
+      onVerify = async () => {
+        await database
+          .deleteFrom("deployments")
+          .where("id", "=", racingRequest.authority.deploymentId)
+          .execute();
+      };
+      await expect(
+        adoptionStore.adoptExistingDeployment(ownerId, readoptRequest),
+      ).rejects.toMatchObject({ code: "conflict" });
+      await expect(
+        database
+          .selectFrom("deployments")
+          .select("id")
+          .where("id", "=", racingRequest.authority.deploymentId)
+          .execute(),
+      ).resolves.toEqual([]);
+    } finally {
+      await server.close();
+    }
+  });
+
   it("adopts an existing Host only with a fresh, one-use proof for the exact Account", async ({
     storeFixture,
   }) => {
@@ -1141,6 +1297,12 @@ integration("control-plane PostgreSQL boundary", () => {
     ).resolves.toEqual({
       accountId: ownerId,
       application: null,
+      credential: {
+        accountId: ownerId,
+        clientId: null,
+        issuedAt: null,
+        sessionId: accountSession.id,
+      },
       kind: "bearer",
       sessionId: accountSession.id,
       signInProvider: null,
