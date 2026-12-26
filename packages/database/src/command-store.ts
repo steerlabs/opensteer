@@ -1130,6 +1130,7 @@ async function applyRunnerControl(
     });
   let targetRunStatus: RunRow["status"] | null = null;
   let targetRunMayHaveBeenSent = false;
+  let targetRunBinding: number | null = null;
   {
     const run = await transaction
       .selectFrom("runs")
@@ -1170,6 +1171,7 @@ async function applyRunnerControl(
       });
     }
     targetRunStatus = run.status;
+    targetRunBinding = run.bindingGeneration;
     targetRunMayHaveBeenSent = run.bindingGeneration !== null;
     if (
       input.type === "run.interrupt" &&
@@ -1305,7 +1307,7 @@ async function applyRunnerControl(
     authoritySource: jsonValue(
       taskStopAuthority ??
         (input.type === "run.interrupt" && input.forMove
-          ? moveStopAuthority
+          ? moveStopAuthority(targetRunBinding)
           : input.type === "run.interrupt" && input.teamCancel
             ? { kind: "team-cancel", ...input.teamCancel }
             : callerAuthoritySource(
