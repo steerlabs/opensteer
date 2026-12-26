@@ -278,6 +278,12 @@ export interface LocalRunnerServiceDependencies {
   readonly browserExit?: BrowserExitService;
 }
 
+interface SessionChecks {
+  readonly holdsSession?: () => Promise<boolean>;
+  readonly stillSignedIn?: () => Promise<boolean>;
+  readonly runsElsewhere?: () => Promise<boolean>;
+}
+
 interface RunnerSlot {
   /** The worker is being stopped for the person's Stop; its browser and bridge stay. */
   keepingPersonal: boolean;
@@ -1546,18 +1552,14 @@ export class LocalRunnerService {
    * another computer refused it: the address stays when Opensteer switches, and one that never gave
    * a session ends none. This Mac then follows the account there (`#switched`).
    */
-  sessionLost(
-    deploymentIdInput: string,
-    holdsSession: () => Promise<boolean> = () => Promise.resolve(true),
-    runsElsewhere: () => Promise<boolean> = () => Promise.resolve(false),
-  ): Promise<void> {
+  sessionLost(deploymentIdInput: string, checks: SessionChecks = {}): Promise<void> {
     const deploymentId = DeploymentIdSchema.parse(deploymentIdInput);
     // Main hears one loss from every HostSession and from both the ended and
     // the unauthorized report. They are one event: the second must not see the
     // first half-applied and start a confirmation of its own.
     const pending = this.#sessionLosses.get(deploymentId);
     if (pending) return pending;
-    const loss = this.#sessionLostNow(deploymentId, holdsSession, runsElsewhere).finally(() => {
+    const loss = this.#sessionLostNow(deploymentId, checks).finally(() => {
       if (this.#sessionLosses.get(deploymentId) === loss) this.#sessionLosses.delete(deploymentId);
     });
     this.#sessionLosses.set(deploymentId, loss);
@@ -1566,8 +1568,7 @@ export class LocalRunnerService {
 
   async #sessionLostNow(
     deploymentId: DeploymentId,
-    holdsSession: () => Promise<boolean>,
-    runsElsewhere: () => Promise<boolean>,
+    { holdsSession, stillSignedIn, runsElsewhere }: SessionChecks,
   ): Promise<void> {
     // The Host already said it keeps this device and wants a new sign-in, which is under way.
     if (this.#signingInAgain.has(deploymentId)) return;
@@ -1575,8 +1576,13 @@ export class LocalRunnerService {
     if (row?.state !== "active" || !row.runnerId || row.confirmingSession) return;
     // Already fenced and waiting for sign-in: there is nothing to confirm.
     if (row.needsSignIn) return;
-    if ((!row.boundSession || this.#signingIn.has(deploymentId)) && !(await holdsSession())) return;
-    if (await runsElsewhere()) return;
+    if (!row.boundSession || this.#signingIn.has(deploymentId)) {
+      if (holdsSession && !(await holdsSession())) return;
+      // A request sent before sign-in can be refused just as the new cookie arrives.
+      // Only the Home accepting it now settles that question. A failed check proves nothing.
+      if (await stillSignedIn?.().catch(() => false)) return;
+    }
+    if (await runsElsewhere?.()) return;
     this.#clearBindState(deploymentId);
     if (this.#awaitingSession.has(deploymentId)) {
       await this.#requireSignIn(deploymentId, row.generation);

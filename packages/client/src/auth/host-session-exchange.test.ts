@@ -160,6 +160,17 @@ describe("HostSessionExchange", () => {
     expect(fixture.requests).toHaveLength(1);
   });
 
+  it("checks the cookie the Host sees now even after a refusal just before sign-in", async () => {
+    const fixture = exchangeFixture();
+    const resolved = resolve(remoteConnection("connect", 7));
+    fixture.probeStatus.current = 401;
+    await expect(fixture.exchange.probe(resolved)).resolves.toBe("unauthenticated");
+    fixture.probeStatus.current = 200;
+    await expect(fixture.exchange.probe(resolved, { fresh: true })).resolves.toBe("authenticated");
+    expect(fixture.account.personalGrantCalls).toEqual([]);
+    expect(fixture.requests).toHaveLength(2);
+  });
+
   it("answers Host admission the same way for every arm and never hides an unreachable Host", async () => {
     for (const connection of [remoteConnection("connect", 7), remoteConnection("private", 8)]) {
       const blocked = exchangeFixture();
