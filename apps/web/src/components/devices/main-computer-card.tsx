@@ -1,4 +1,5 @@
 import {
+  currentCloudComputer,
   hostsDeployment,
   mainComputerChangeCommand,
   mainComputerNotice,
@@ -12,6 +13,7 @@ import {
   type MainComputerView,
 } from "@opensteer/client/computers";
 import { mutationIdempotencyKey, signInsAfterSwitch } from "@opensteer/client/host";
+import { useCloudComputer } from "@opensteer/client/react";
 import { useId, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { useShell } from "../app-shell.js";
@@ -19,6 +21,7 @@ import { DeviceRowContents } from "./device-row-contents.js";
 import { Dialog } from "../dialog.js";
 import { Icon } from "../icon.js";
 import { SettingsGroup, SettingsRow } from "../settings/primitives.js";
+import { useCloudComputerAccount } from "../settings/sections/cloud-computer.js";
 import { act, failureWords } from "../use-action.js";
 import { deviceRoute, devicesRoute } from "./device-routes.js";
 import { InlineFailure } from "../notice.js";
@@ -226,7 +229,9 @@ export function RunAgentsHere({ machineId }: { readonly machineId: string }) {
   const [asking, setAsking] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const view = runAgentsHere(snapshot, machineId);
+  const cloud = useCloudComputer(useCloudComputerAccount()).views;
+  const given = cloud !== null && currentCloudComputer(cloud.computers)?.given === true;
+  const view = runAgentsHere(snapshot, machineId, given);
   if (!view) return null;
   const { line, question, target } = view;
   const detail = line ?? signInsAfterSwitch(snapshot, machineId);

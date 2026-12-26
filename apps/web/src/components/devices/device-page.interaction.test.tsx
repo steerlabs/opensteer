@@ -780,7 +780,7 @@ it("asks once before it leaves a Cloud Computer, whose subscription ends", async
   await act(async () => button("Switch")!.click());
   const asked = document.querySelector(".dialog:not(.dialog--large)")?.textContent;
   expect(asked).toContain("Switch to Alex's MacBook Pro?");
-  expect(asked).toContain("its subscription ends");
+  expect(asked).toContain("your subscription ends. This month isn’t refunded.");
   await act(async () => dialogButton("Cancel")!.click());
   expect(dispatch).not.toHaveBeenCalled();
   await act(async () => button("Switch")!.click());

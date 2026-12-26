@@ -279,6 +279,7 @@ describe("Run your agents here, on a computer's own page", () => {
     of: MachineSummary,
     scene: Parameters<typeof status>[0] | null = "ok",
     homeKind: "mac" | "cloud-computer" = "mac",
+    given = false,
   ) =>
     runAgentsHere(
       {
@@ -287,6 +288,7 @@ describe("Run your agents here, on a computer's own page", () => {
         mainComputer: scene ? status(scene) : undefined,
       },
       of.id,
+      given,
     );
 
   it("offers Switch on every computer, and asks nothing where nothing ends", () => {
@@ -310,8 +312,12 @@ describe("Run your agents here, on a computer's own page", () => {
     expect(page(air, "ok", "cloud-computer")!.question).toEqual({
       title: "Switch to MacBook Air?",
       detail:
-        "Your Cloud Computer turns off and its subscription ends. Its browser and files are kept for 30 days, then deleted.",
+        "Your Cloud Computer turns off and your subscription ends. This month isn’t refunded. Its browser and files are kept for 30 days, then deleted.",
     });
+    // One that Opensteer gave has no subscription.
+    expect(page(air, "ok", "cloud-computer", true)!.question!.detail).toBe(
+      "Your Cloud Computer turns off. Its browser and files are kept for 30 days, then deleted.",
+    );
   });
 
   it("is nothing on a phone, on the computer they run on, or while a switch goes on", () => {
