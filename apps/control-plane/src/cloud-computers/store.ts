@@ -1479,6 +1479,8 @@ export class CloudComputerStore {
     run: (action: () => Promise<unknown>) => Promise<void>,
     onError: (error: unknown) => void,
   ) {
+    for (const { id } of await this.#neverStarted(db).select("cloudComputers.id").execute())
+      await run(() => this.#giveUpUnstarted(db, CloudComputerIdSchema.parse(id)));
     const checkouts = await db
       .selectFrom("cloudComputerCheckouts")
       .select(["accountId", "requestId"])
@@ -1521,6 +1523,101 @@ export class CloudComputerStore {
       .execute();
     for (const row of deleted)
       await run(() => this.#settleDeletion(db, CloudComputerIdSchema.parse(row.id), onError));
+  }
+
+  /**
+   * Paid for as long ago as an order may take, and never started. Only a first generation without a
+   * boot has certainly never run or held anything. One that takes over an Opensteer is a move, which
+   * nobody but its owner ends (`view` tells them), and a given one has no order to pay back.
+   */
+  #neverStarted(db: Database) {
+    return db
+      .selectFrom("cloudComputers")
+      .innerJoin("cloudComputerCheckouts", (join) =>
+        join
+          .onRef("cloudComputerCheckouts.stripeSessionId", "=", "cloudComputers.stripeCheckoutId")
+          .onRef("cloudComputerCheckouts.accountId", "=", "cloudComputers.accountId"),
+      )
+      .where("cloudComputerCheckouts.status", "=", "completed")
+      .where(
+        "cloudComputerCheckouts.paidAt",
+        "<=",
+        new Date(this.#now().getTime() - paidFulfillmentDeadlineMs),
+      )
+      .where("cloudComputers.generation", "=", 1)
+      .where("cloudComputers.adoptDeploymentId", "is", null)
+      .where("cloudComputers.state", "=", "active")
+      .where("cloudComputers.deletionRequestedAt", "is", null)
+      .where("cloudComputers.deploymentId", "is", null)
+      .where("cloudComputers.bootCompletedAt", "is", null)
+      .where("cloudComputers.sealedHostCredential", "is", null);
+  }
+
+  /**
+   * No release to start it with in the time a paid order has: it ends as an order that could not be
+   * fulfilled. The order counted as done once the computer was made, so it is opened again and the
+   * computer given up; from there `#applyStripeEvent` cancels and refunds, and tries again until
+   * Stripe has.
+   */
+  async #giveUpUnstarted(db: Database, id: CloudComputerId) {
+    await db.transaction().execute(async (tx) => {
+      const order = await this.#neverStarted(tx)
+        .select(["cloudComputerCheckouts.accountId", "cloudComputerCheckouts.requestId"])
+        .where("cloudComputers.id", "=", id)
+        .executeTakeFirst();
+      if (!order) return;
+      const { accountId, requestId } = order;
+      await lockAccountDeploymentCapacity(tx, accountId);
+      await tx
+        .selectFrom("cloudComputerCheckouts")
+        .select("requestId")
+        .where("accountId", "=", accountId)
+        .where("requestId", "=", requestId)
+        .forNoKeyUpdate()
+        .executeTakeFirst();
+      const row = await lockedComputer(tx, id);
+      // It may have been given a release, started or deleted meanwhile.
+      if (
+        !(await this.#neverStarted(tx)
+          .select("cloudComputers.id")
+          .where("cloudComputers.id", "=", id)
+          .executeTakeFirst()) ||
+        !(await needsFirstRelease(tx, row)) ||
+        (await findHomeRelease(tx, this.#options.config))
+      )
+        return;
+      const now = this.#now();
+      await tx
+        .updateTable("cloudComputers")
+        .where("id", "=", id)
+        .set({ ...clearBootToken, deletionRequestedAt: now, updatedAt: now })
+        .execute();
+      await tx
+        .updateTable("cloudComputerCheckouts")
+        .where("accountId", "=", accountId)
+        .where("requestId", "=", requestId)
+        .set({ status: "open" })
+        .execute();
+      const paid = StripePaidCheckoutSchema.parse({
+        id: row.stripeCheckoutId,
+        mode: "subscription",
+        client_reference_id: accountId,
+        metadata: { account_id: accountId, request_id: requestId },
+        customer: row.stripeCustomerId,
+        subscription: row.stripeSubscriptionId,
+        currency: row.billingCurrency,
+        payment_status: "paid",
+      });
+      await tx
+        .insertInto("cloudComputerStripeEvents")
+        .values({
+          id: `unstarted_${id}`,
+          type: "checkout.session.completed",
+          receivedAt: now,
+          deferredCheckout: JSON.stringify(paid),
+        })
+        .execute();
+    });
   }
 
   /** The Cloud Computers whose billing lapsed longer than they are kept. */
@@ -2002,11 +2099,7 @@ export class CloudComputerStore {
         if (awaitsFirstBoot(row)) {
           const issued = await this.#db.transaction().execute(async (tx) => {
             const current = await lockedComputer(tx, snapshot.id);
-            if (
-              !awaitsFirstBoot(current) ||
-              (current.bootstrapDigest && !(await homeReleaseHeld(tx, current.release.version)))
-            )
-              return current;
+            if (!(await needsFirstRelease(tx, current))) return current;
             return this.#issueFirstBoot(tx, current);
           });
           if (!issued) return undefined;
@@ -4403,6 +4496,23 @@ function awaitsFirstBoot(row: Computer) {
   );
 }
 
+/** It has not booted, and has been given no release to boot, or one that is held now. */
+async function needsFirstRelease(tx: TransactionDb, row: Computer) {
+  return (
+    awaitsFirstBoot(row) &&
+    (!row.bootstrapDigest || (await homeReleaseHeld(tx, row.release.version)))
+  );
+}
+
+/** Still nothing to start it with after the time a paid order has. Someone has to look at it. */
+function startOverdue(row: Computer, now: Date) {
+  return (
+    awaitsFirstBoot(row) &&
+    !row.bootstrapDigest &&
+    now.getTime() - row.readinessStartedAt.getTime() >= paidFulfillmentDeadlineMs
+  );
+}
+
 function needsVm(row: Computer) {
   return (
     row.state === "active" &&
@@ -4789,6 +4899,13 @@ function view(
       reasonCode: "cloud-computer-billing-problem",
     };
   }
+  if (startOverdue(row, now))
+    return {
+      ...base,
+      status: "needs_attention",
+      reason: cloudComputerSetupIssue(claimTookTooLong),
+      reasonCode: "cloud-computer-provisioning-failed",
+    };
   // Waiting for the account's Opensteer to move onto it.
   if (row.adoptDeploymentId) {
     if (row.phase === "failed")

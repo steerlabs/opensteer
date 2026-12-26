@@ -3,9 +3,11 @@ import {
   accountCloudComputerCheckoutPath,
   CloudComputerReleaseFeedResponseSchema,
   cloudComputerReleaseFeedPath,
+  cloudWords,
 } from "@opensteer/control-plane-protocol";
 import { cloudComputerHealthPath, reportTime } from "@opensteer/protocol/problems";
 import { expect, it } from "vitest";
+import { insertMacDeployment } from "../main-computer/main-computer.test-support.js";
 import { cloudComputerFixture, integration } from "./cloud-computers.test-support.js";
 import { findHomeRelease, newerVersion, type RestoreRead } from "./home-releases.js";
 import { runCloudComputerOperator } from "./operator.js";
@@ -421,5 +423,102 @@ integration("what a person has or pays for while every release is held", () => {
     await expect(operator("give", (await f.createAccount()).id)).rejects.toMatchObject({
       code: "unavailable",
     });
+  });
+
+  const minutes = async (count: number) => {
+    f.now = new Date(+f.now + count * 60_000);
+    expect(await cloud.lease(f.lease, true)).toBe(true);
+  };
+  const orderOf = (requestId: string) =>
+    f.database
+      .selectFrom("cloudComputerCheckouts")
+      .select("status")
+      .where("requestId", "=", requestId)
+      .executeTakeFirstOrThrow();
+
+  it("is paid back once a computer that never started has had none for as long as an order may wait", async () => {
+    const { account, id, order } = await f.buy();
+    await hold();
+    expect(await f.getDesired(id)).toBeUndefined();
+    await minutes(14);
+    expect(await settle()).toEqual({ ran: true, errors: [] });
+    expect(await cloud.show(id)).toMatchObject({ status: "preparing" });
+    expect(await orderOf(order.requestId)).toEqual({ status: "completed" });
+
+    await minutes(1);
+    f.stripe.refundCheckout.mockResolvedValueOnce(false);
+    expect(await settle()).toEqual({ ran: true, errors: [] });
+    expect(f.stripe.cancel).toHaveBeenCalledWith(order.subscription);
+    expect(f.stripe.refundCheckout).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        id: order.session.id,
+        customer: order.customer,
+        subscription: order.subscription,
+      }),
+    );
+    // Stripe has not finished. The order says so until it has, and nothing starts meanwhile.
+    expect(await operator("checkout-list")).toMatchObject({
+      paidAttempts: [{ accountId: account.id }],
+      deferredEvents: [{ stripeSessionId: order.session.id }],
+    });
+    await operator("home-release-unhold", "1.2.3");
+    expect((await f.getDesired(id))!).toMatchObject({ state: "deleted" });
+    expect(await settle()).toEqual({ ran: true, errors: [] });
+    expect(await orderOf(order.requestId)).toEqual({ status: "refunded" });
+    expect(await operator("checkout-list")).toEqual({ paidAttempts: [], deferredEvents: [] });
+    expect(await settle()).toEqual({ ran: true, errors: [] });
+    expect(f.stripe.refundCheckout).toHaveBeenCalledTimes(2);
+  });
+
+  it("takes back no computer that ran, was given, or is to take over an Opensteer", async () => {
+    const booted = async () => {
+      const { id } = await f.buy();
+      const made = (await f.getDesired(id))!;
+      await f.report(made, { phase: "provisioning", observedIdentity: null });
+      expect((await f.boot(made)).statusCode).toBe(200);
+      expect((await f.complete(made)).statusCode).toBe(200);
+      return id;
+    };
+    await booted();
+    const rebuilt = await booted();
+    await operator("reissue-bootstrap", rebuilt);
+    const mover = await f.createAccount();
+    await insertMacDeployment(f.database, mover.id);
+    const moving = await f.buy(mover);
+    const { id: gift } = (await operator("give", (await f.createAccount()).id)) as { id: string };
+    const ready = await f.buy();
+    await f.getDesired(ready.id);
+
+    await hold();
+    await f.getDesired(moving.id);
+    await minutes(30);
+    // Its turn comes just as there is a release again.
+    await f.database.deleteFrom("homeReleases").execute();
+    expect(await settle()).toEqual({ ran: true, errors: [] });
+    expect((await f.getDesired(ready.id))!.bootstrapToken).toBeDefined();
+    expect(await cloud.show(ready.id)).toMatchObject({ status: "preparing" });
+    await cloud.mutate(ready.id, "suspend");
+
+    await hold();
+    await f.getDesired(moving.id);
+    await minutes(15);
+    expect(await settle()).toEqual({ ran: true, errors: [] });
+    expect(
+      await f.database
+        .selectFrom("cloudComputers")
+        .select("id")
+        .where("deletionRequestedAt", "is not", null)
+        .execute(),
+    ).toEqual([]);
+    expect(f.stripe.refundCheckout).not.toHaveBeenCalled();
+    // Nobody ends a move for its owner. They read that it does not go on, and we are paged.
+    for (const id of [moving.id, gift, rebuilt])
+      expect(await cloud.show(id as typeof moving.id)).toMatchObject({
+        status: "needs_attention",
+        reason: cloudWords("cloud.setup.timeout"),
+      });
+    await operator("home-release-unhold", "1.2.3");
+    expect((await f.getDesired(moving.id))!.bootstrapToken).toBeDefined();
+    expect(await cloud.show(moving.id)).toMatchObject({ status: "preparing" });
   });
 });

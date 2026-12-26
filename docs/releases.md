@@ -40,8 +40,9 @@ Account names an Insider only when all of this holds:
 
 `cloud-computer-operator-main.js home-releases` shows what is given out and why a release is not.
 `home-release-hold <x.y.z> <reason>` stops a bad one for every Home that does not run it yet, also when it is the one in
-the settings. The last good release is given out instead, or none, and then a new Cloud Computer waits. Nothing ever goes
-back by itself.
+the settings. The last good release is given out instead, or none, and then a new Cloud Computer waits. After 15 minutes,
+as with any paid order, one that has never started is cancelled and refunded; one that is to take over an Opensteer, or
+was given, tells its owner to contact support. Nothing ever goes back by itself.
 
 ## Keeping devices in sync
 
