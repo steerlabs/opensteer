@@ -517,65 +517,55 @@ export class BrowserCdpRelay {
   }
 
   #attach(downstream: WebSocket, path: string): void {
-    // Nobody reads it until the token is here, and what nobody reads is lost.
-    downstream.pause();
-    const generation = this.#generation;
+    // From its first moment: what it sends is kept, and it can end, while its token is renewed.
+    const connection = new RelayedConnection(downstream, () =>
+      this.#connections.delete(connection),
+    );
+    this.#connections.add(connection);
     void Promise.resolve()
       .then(this.#upstreamToken)
       .then((token) => {
         if (!token) throw new Error("Browser access has ended");
-        if (
-          this.#closed ||
-          this.#suspended ||
-          generation !== this.#generation ||
-          downstream.readyState !== WebSocket.OPEN
-        ) {
-          downstream.close(1001, "Run ended");
-          downstream.terminate();
-          return;
-        }
-        const connection = new RelayedConnection(
-          downstream,
+        connection.open(() =>
           this.#hostTransport.webSocket(path, {
             headers: { authorization: `Bearer ${token}` },
             maxPayload: maximumFrameBytes,
           }),
-          () => this.#connections.delete(connection),
         );
-        this.#connections.add(connection);
       })
-      .catch(() => {
-        if (downstream.readyState === WebSocket.OPEN) {
-          downstream.close(1011, "Browser token could not be resolved");
-        }
-        downstream.terminate();
-      });
+      .catch(() => connection.close(1011, "Browser token could not be resolved"));
   }
 }
 
-/** One client and the Host connection opened for it. */
+/** One client and the Host connection opened for it, once there is a token for one. */
 class RelayedConnection {
-  /** Settles once both sockets have closed. */
+  /** Settles once its sockets have closed. */
   readonly closed: Promise<void>;
   readonly #downstream: WebSocket;
   readonly #pending: Array<{ readonly data: Buffer; readonly isBinary: boolean }> = [];
-  readonly #upstream: WebSocket;
+  #upstream: WebSocket | undefined;
   #closed = false;
   #pendingBytes = 0;
 
-  constructor(downstream: WebSocket, upstream: WebSocket, onClosed: () => void) {
+  constructor(downstream: WebSocket, onClosed: () => void) {
     this.#downstream = downstream;
-    this.#upstream = upstream;
-    this.closed = Promise.all([socketClosed(downstream), socketClosed(upstream)]).then(() =>
-      onClosed(),
-    );
+    // The client's end closes this, so no Host connection is opened for it any more.
+    this.closed = socketClosed(downstream)
+      .then(() => (this.#upstream ? socketClosed(this.#upstream) : undefined))
+      .then(() => onClosed());
     downstream.on("message", (raw, isBinary) => this.#receiveDownstream(raw, isBinary));
     downstream.once("close", () => this.close(1000, "CDP client disconnected"));
     downstream.once("error", () => this.close(1011, "CDP client failed"));
-    downstream.resume();
+  }
+
+  /** Connects it to the Host, unless it has ended. */
+  open(connect: () => WebSocket): void {
+    if (this.#closed) return;
+    const upstream = connect();
+    this.#upstream = upstream;
     upstream.once("open", () => {
       for (const frame of this.#pending.splice(0)) {
-        sendBounded(this.#upstream, frame.data, frame.isBinary, (code, reason) =>
+        sendBounded(upstream, frame.data, frame.isBinary, (code, reason) =>
           this.close(code, reason),
         );
       }
@@ -604,7 +594,7 @@ class RelayedConnection {
     this.#closed = true;
     this.#pending.length = 0;
     closeSocket(this.#downstream, code, reason);
-    closeSocket(this.#upstream, 1000, "CDP client disconnected");
+    if (this.#upstream) closeSocket(this.#upstream, 1000, "CDP client disconnected");
   }
 
   /**
@@ -616,8 +606,9 @@ class RelayedConnection {
     this.#closed = true;
     this.#pending.length = 0;
     closeSocket(this.#downstream, 1001, "Run ended");
-    closeSocket(this.#upstream, 1000, "CDP client disconnected");
     this.#downstream.terminate();
+    if (!this.#upstream) return;
+    closeSocket(this.#upstream, 1000, "CDP client disconnected");
     this.#upstream.terminate();
   }
 
@@ -627,7 +618,7 @@ class RelayedConnection {
       this.close(1009, "CDP frame too large");
       return;
     }
-    if (this.#upstream.readyState === WebSocket.OPEN) {
+    if (this.#upstream?.readyState === WebSocket.OPEN) {
       sendBounded(this.#upstream, data, isBinary, (code, reason) => this.close(code, reason));
       return;
     }

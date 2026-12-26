@@ -1512,6 +1512,41 @@ it("awaits async upstream token providers for browser-only renewals (Z6 / Findin
   }
 });
 
+it("ends clients that wait for a token at once, and counts them", async () => {
+  const relay = new BrowserCdpRelay({
+    mode: "watch",
+    // A renewal that never answers.
+    token: () => new Promise<string>(() => undefined),
+    hostTransport: createHostTransport({
+      ...developmentTransport,
+      hostOrigin: new URL("http://127.0.0.1:9"),
+    }),
+  });
+  const url = await relay.start();
+  const join = async () => {
+    const client = new WebSocket(url);
+    await once(client, "open");
+    return client;
+  };
+  const waiting = await Promise.all(Array.from({ length: 16 }, join));
+  expect(await rejectedUpgradeStatus(url)).toBe(503);
+  // One that leaves by itself makes room, though its token never came.
+  const left = waiting.pop()!;
+  const leaving = closeOf(left);
+  left.close(1000, "Done");
+  expect(await leaving).toMatchObject({ code: 1000 });
+  waiting.push(await join());
+
+  const ended = waiting.map(closeOf);
+  relay.suspend();
+  for (const end of await Promise.all(ended))
+    expect(end).toEqual({ code: 1001, reason: "Run ended" });
+  relay.resume();
+  const last = closeOf(await join());
+  await relay.close();
+  expect(await last).toEqual({ code: 1001, reason: "Run ended" });
+});
+
 it("keeps what a client sends while its token is still being renewed", async () => {
   const upstream = await fakeCdpServer(() => ({}));
   const asked = Promise.withResolvers<void>();
