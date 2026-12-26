@@ -1,5 +1,5 @@
 import type { AccountSignInProvider } from "@opensteer/core";
-import { presentActionFailure } from "@opensteer/client/feedback";
+import { presentReadFailure } from "@opensteer/client/feedback";
 import { runsOnName } from "@opensteer/control-plane-protocol";
 import {
   deploymentStatusFromPersonalStack,
@@ -485,7 +485,7 @@ export class DeploymentAccessService {
       this.#ports.account.currentState().catch((error: unknown): DesktopAccountAuthState => ({
         account: {
           available: this.#ports.account.available,
-          detail: presentActionFailure(error, "read your account sign-in"),
+          detail: presentReadFailure(error, "your account sign-in"),
           identity: null,
           status: "error",
         },
@@ -2502,11 +2502,10 @@ function freezeSnapshot(snapshot: DeploymentAccessSnapshot): DeploymentAccessSna
 
 export type DeploymentAccessPort = "catalog" | "devices" | "directory";
 
-/** What each port was doing, as "Couldn’t …" says it. */
-const portActions: Readonly<Record<DeploymentAccessPort, string>> = {
-  catalog: "read your computers",
-  devices: "read your devices",
-  directory: "read your account",
+const portResources: Readonly<Record<DeploymentAccessPort, string>> = {
+  catalog: "your computers",
+  devices: "your devices",
+  directory: "your account",
 };
 
 export function classifyPortFailure(
@@ -2517,7 +2516,7 @@ export function classifyPortFailure(
   return {
     classification: failure.classification,
     code: `${port}-${machineCode(failure.reason)}`,
-    detail: presentActionFailure(error, portActions[port]),
+    detail: presentReadFailure(error, portResources[port]),
   };
 }
 
