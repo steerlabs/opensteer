@@ -150,6 +150,7 @@ it("takes this Home's own address on the Account's new domain, and no other Home
 
   const control = new NativePersonalRemoteHostControl({
     executorAuthorization: () => "Bearer supervisor",
+    runtime: { current: async () => runtime },
   });
   let stored: DesktopConnectCredentialState = DesktopConnectCredentialStateSchema.parse({
     authority: runtime,
@@ -164,20 +165,22 @@ it("takes this Home's own address on the Account's new domain, and no other Home
       provision: (_id, request) => control.connectCredential(runtime, request, false),
       rotate: (_id, request) => control.connectCredential(runtime, request, true),
     },
-    deploymentId: deployment.id,
+    home: runtime,
     projection: { publish: async () => undefined },
     retryBackoffMs: [5],
     routes: {
-      configureConnect: async (routeOrigin) =>
+      configureConnect: async (_home, routeOrigin) =>
         (await home.configure({ session }, { mode: "connect", routeOrigin, schemaVersion: 1 }))
           .route!,
       disableConnect: async () => undefined,
     },
     runtime: { current: async () => runtime },
     store: {
-      clear: async () => undefined,
       load: async () => structuredClone(stored),
-      save: async (_id, state) => structuredClone((stored = state)),
+      replace: async (_id, _from, next) => {
+        if (next) stored = next;
+        return next;
+      },
     },
     supervisor: {
       status: connector as never,
