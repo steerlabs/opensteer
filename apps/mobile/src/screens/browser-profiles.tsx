@@ -252,7 +252,7 @@ function BrowserProfilesSettings({
           ) : !creating ? (
             <SecondaryButton
               label={signIns.pending ? "Copying sign-ins…" : "New profile"}
-              disabled={signIns.pending}
+              disabled={signIns.pending || signIns.result?.update?.pending === true}
               onPress={() => {
                 signIns.choose("");
                 setCreating(true);
@@ -396,7 +396,7 @@ function ProfileRow({
     },
     retry: () => void deleting.run(),
   });
-  const busy = renaming.running || deleting.running;
+  const busy = renaming.running || deleting.running || receipt?.update?.pending === true;
   const line = renaming.line ?? deleting.line;
   const rename = () => {
     const name = draft?.trim() ?? "";
@@ -478,6 +478,7 @@ function ProfileRow({
             <SecondaryButton
               compact
               label="Done"
+              disabled={busy}
               onPress={() => {
                 signIns.dismiss();
                 setCopying(false);

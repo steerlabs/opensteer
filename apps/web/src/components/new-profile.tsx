@@ -5,7 +5,11 @@ import {
   type PlaceBrowserIdentity,
   type ProfileHomeChoice,
 } from "@opensteer/client/host";
-import type { useBrowserSignInCopy, useNewProfileSignIns } from "@opensteer/client/react";
+import {
+  useBrowserUpdateConfirmation,
+  type useBrowserSignInCopy,
+  type useNewProfileSignIns,
+} from "@opensteer/client/react";
 import { act, failureWords } from "./use-action.js";
 import { Icon } from "./icon.js";
 import { InlineFailure } from "./notice.js";
@@ -237,6 +241,29 @@ export function CopyResult({
 }: {
   readonly result: NonNullable<ReturnType<typeof useBrowserSignInCopy>["result"]>;
 }) {
+  const update = useBrowserUpdateConfirmation(result);
+  if (update) {
+    return (
+      <div className="browser-profile-settings__copy-status">
+        <p role="status">{update.message}</p>
+        <div className="settings-item__confirm-actions">
+          {update.cancel && (
+            <button className="btn btn--small" type="button" onClick={update.cancel}>
+              Cancel
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn--small btn--primary"
+            disabled={update.pending}
+            onClick={update.press}
+          >
+            {update.label}
+          </button>
+        </div>
+      </div>
+    );
+  }
   return result.outcome ? (
     <div className="browser-profile-settings__copy-status" role="status">
       <p>{result.outcome.summary}</p>

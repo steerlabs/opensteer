@@ -4,7 +4,11 @@ import {
   type PlaceBrowserIdentity,
   type ProfileHomeChoice,
 } from "@opensteer/client/host";
-import type { useNewProfileSignIns, useBrowserSignInCopy } from "@opensteer/client/react";
+import {
+  useBrowserUpdateConfirmation,
+  type useNewProfileSignIns,
+  type useBrowserSignInCopy,
+} from "@opensteer/client/react";
 import { useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { color, space, touchTarget } from "../theme.js";
@@ -189,6 +193,23 @@ export function CopyResult({
 }: {
   readonly result: NonNullable<ReturnType<typeof useBrowserSignInCopy>["result"]>;
 }) {
+  const update = useBrowserUpdateConfirmation(result);
+  if (update) {
+    return (
+      <>
+        <AppText role="secondary">{update.message}</AppText>
+        <View style={styles.actions}>
+          {update.cancel && <SecondaryButton compact label="Cancel" onPress={update.cancel} />}
+          <SecondaryButton
+            compact
+            label={update.label}
+            disabled={update.pending}
+            onPress={update.press}
+          />
+        </View>
+      </>
+    );
+  }
   return (
     <>
       <AppText role="secondary">{result.error ?? result.outcome?.summary}</AppText>

@@ -125,7 +125,7 @@ export function BrowserProfilesSection() {
               ) : (
                 <button
                   className="btn btn--small browser-profile-settings__new"
-                  disabled={signIns.pending}
+                  disabled={signIns.pending || signIns.result?.update?.pending}
                   onClick={() => setCreating(true)}
                   type="button"
                 >
@@ -316,7 +316,7 @@ function BrowserProfileRow({
                     })}
                 className="icon-btn icon-btn--small"
                 onClick={() => (engineSignIn ? choose("delete") : setMenuOpen((open) => !open))}
-                disabled={creatingWithSignIns || signIns.pending}
+                disabled={creatingWithSignIns || signIns.pending || receipt?.update?.pending}
                 ref={menuRef}
                 type="button"
               >
@@ -395,6 +395,7 @@ function BrowserProfileRow({
           {mode === "copy" && (
             <button
               className="btn btn--small"
+              disabled={receipt.update?.pending}
               onClick={() => {
                 signIns.dismiss();
                 close();

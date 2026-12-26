@@ -4,6 +4,7 @@ import { createId, RunnerIdSchema } from "@opensteer/core";
 
 import { HostClientRequestError, type HostSnapshot } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
+import { CopyResult } from "../../new-profile.js";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Outlet, Route, Routes } from "react-router";
@@ -460,6 +461,36 @@ describe("Settings → Browser profiles", () => {
       expect(document.querySelector('[role="menu"]')?.textContent).toContain(words);
     },
   );
+
+  it("only reopens the named browser after confirming unsaved work and disables a second update", async () => {
+    const page = document.createElement("div");
+    document.body.append(page);
+    const root = createRoot(page);
+    roots.push(root);
+    const reopen = vi.fn();
+    const paint = async (pending: boolean) => {
+      await act(async () =>
+        root.render(
+          <CopyResult
+            result={{ to: "profile", error: "Outdated", update: { name: "Work", pending, reopen } }}
+          />,
+        ),
+      );
+    };
+    await paint(false);
+    await click(button(page, "Update…"));
+    expect(page.textContent).toContain("Reopening Work may discard unsaved form entries.");
+    await click(button(page, "Cancel"));
+    expect(reopen).not.toHaveBeenCalled();
+    await click(button(page, "Update…"));
+    await click(button(page, "Update and reopen"));
+    expect(reopen).toHaveBeenCalledTimes(1);
+    await paint(true);
+    expect(button(page, "Updating…").disabled).toBe(true);
+    await click(button(page, "Updating…"));
+    expect(reopen).toHaveBeenCalledTimes(1);
+    expect(page.textContent).not.toContain("Retry copy");
+  });
 
   it("offers no copy with only the current profile and an offline Chrome", async () => {
     const { page } = await mount({

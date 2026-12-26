@@ -5,6 +5,7 @@ import { BrowserPreferences } from "@opensteer/client/host";
 import { tabStoreFixture } from "@opensteer/client/test-support";
 
 import type { ReactNode } from "react";
+import { CopyResult } from "./new-profile.js";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -483,6 +484,36 @@ describe("mobile browser profiles", () => {
     await render();
     await press("New profile");
     expect(button("Choose Chrome (Mac)")).toBeDefined();
+  });
+
+  it("only reopens the named browser after confirming unsaved work and disables a second update", async () => {
+    const page = document.createElement("div");
+    document.body.append(page);
+    const root = createRoot(page);
+    roots.push(root);
+    const reopen = vi.fn();
+    const paint = async (pending: boolean) => {
+      await act(async () =>
+        root.render(
+          <CopyResult
+            result={{ to: "profile", error: "Outdated", update: { name: "Work", pending, reopen } }}
+          />,
+        ),
+      );
+    };
+    await paint(false);
+    await press("Update…");
+    expect(page.textContent).toContain("Reopening Work may discard unsaved form entries.");
+    await press("Cancel");
+    expect(reopen).not.toHaveBeenCalled();
+    await press("Update…");
+    await press("Update and reopen");
+    expect(reopen).toHaveBeenCalledTimes(1);
+    await paint(true);
+    expect(button("Updating…").disabled).toBe(true);
+    await press("Updating…");
+    expect(reopen).toHaveBeenCalledTimes(1);
+    expect(page.textContent).not.toContain("Retry copy");
   });
 
   it("offers no copy when only the destination exists", async () => {
