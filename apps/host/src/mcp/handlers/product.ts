@@ -33,7 +33,7 @@ type DelegationCall = ToolCall<"opensteer_task_delegate"> & {
   };
 };
 import { accessUnavailable } from "../../access/access-ask.js";
-import { threadWaitMaxMs, type AccessAskOf } from "@opensteer/agent-tools/tools";
+import { threadWaitMaxMs, waitTimedOutText, type AccessAskOf } from "@opensteer/agent-tools/tools";
 import {
   readAgentThreadRecent,
   readAgentThreadActivity,
@@ -2498,7 +2498,7 @@ export class ProductToolHandlers {
             : result.status === "timed_out"
               ? {
                   next: [
-                    "The wait timed out. It did not stop the work.",
+                    waitTimedOutText,
                     ...(this.#isEnvironmentConnected(target.environmentId)
                       ? []
                       : [

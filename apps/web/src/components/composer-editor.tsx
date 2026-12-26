@@ -67,6 +67,7 @@ interface ComposerEditorProps {
   readonly placeholder?: string;
   readonly readOnly?: boolean;
   readonly onBlur?: () => void;
+  readonly onClick?: (() => void) | undefined;
   readonly onCompositionStart?: () => void;
   /** Return true when the key was handled and must go no further. */
   readonly onKeyDown?: (event: KeyboardEvent) => boolean;
@@ -94,6 +95,7 @@ export function ComposerEditor({
   placeholder = "",
   readOnly = false,
   onBlur,
+  onClick,
   onCompositionStart,
   onKeyDown,
   onPaste,
@@ -344,7 +346,7 @@ export function ComposerEditor({
 
   // The editable element is the box a press lands in, as a textarea was; the
   // wrapper Tiptap mounts it in takes no part in layout.
-  return <EditorContent className="composer-editor" editor={editor} />;
+  return <EditorContent className="composer-editor" editor={editor} onClick={onClick} />;
 }
 
 /**

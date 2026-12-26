@@ -1174,18 +1174,17 @@ label.action-row input {
   stroke: none;
 }
 
-/* Stop is Send's disc in the destructive red, as on mobile. The icon's square
+/* Stop is Send's disc on the toolbar's own plate, as on mobile. The icon's square
    is 11/24 of its box, so a 24px box draws it at mobile's 11px. */
 .composer__stop {
-  --face-sheen: var(--sheen-accent);
-  --face-fill: var(--red);
-  --face-rim: color-mix(in srgb, var(--red), var(--ink-on-ember) 24%);
-  --face-edge: var(--edge-accent);
-  color: var(--ink-on-ember);
+  --face-sheen: var(--sheen);
+  --face-fill: var(--fill-plate-hover);
+  --face-rim: var(--rim-plate);
+  color: var(--text);
 }
 
 .composer__stop:hover:not(:disabled) {
-  --face-fill: color-mix(in srgb, var(--red), white 10%);
+  --face-fill: rgb(var(--light) / 13%);
   transform: scale(1.05);
 }
 
@@ -1360,10 +1359,26 @@ label.action-row input {
   display: none;
 }
 
+/* A chat's AI, the mark alone: one of the toolbar's round targets, beside Attach and Send. */
+.exec-pill--mark {
+  min-width: 36px;
+  min-height: 36px;
+  border-radius: var(--radius-full);
+}
+
+.exec-pill.exec-pill--mark svg {
+  width: 15px;
+  height: 15px;
+}
+
 /* A control folded down to its mark is still a finger's width. */
 @media (pointer: coarse) {
   .exec-pill {
     min-width: var(--touch-target);
+  }
+
+  .exec-pill--mark {
+    min-height: var(--touch-target);
   }
 }
 

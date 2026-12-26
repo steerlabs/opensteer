@@ -17,7 +17,8 @@ export async function withFolderPluginPackage<T>(input: {
     isAbsolute(input.directory) ||
     segments.some((s) => !s || s === "." || s === ".." || s.includes("\\") || s.includes("\0"))
   )
-    throw refused("bad_request", "Plugin directory must be a relative folder inside Agent home");
+    // Never Agent home itself: a plugin made of it would hold the person's notes and other projects.
+    throw refused("bad_request", "The plugin needs a folder of its own inside Agent home.");
   const temporary = await mkdtemp(join(tmpdir(), "opensteer-plugin-"));
   // The same bound the package snapshot holds the folder to, which leaves room for its
   // generated registration file.

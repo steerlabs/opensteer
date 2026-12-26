@@ -314,3 +314,10 @@ describe("a phone's app and screen", () => {
     );
   });
 });
+
+it("says that a Cloud Computer has no browser, and where pages open", () => {
+  const names = { target: "example.com", machine: "Cloud Computer", phone: false };
+  expect(computerReasonWords("cloud-browser-missing", names)).toBe(
+    "This Cloud Computer has no browser yet. Pages open in a browser on one of your Macs.",
+  );
+});

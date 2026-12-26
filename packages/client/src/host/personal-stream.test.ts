@@ -6296,7 +6296,7 @@ test("browser usage retention follows reader eviction, drops on task tombstone, 
               kind: "browser-profile",
               profiles: profileArchived
                 ? []
-                : [{ id: profileId, name: "Work", homeRunnerId: null, revision: 1 }],
+                : [{ id: profileId, name: "Work", homeRunnerId: null, colour: 0, revision: 1 }],
               deletions: [],
             },
           },
@@ -6534,6 +6534,7 @@ test("browser usage retention follows reader eviction, drops on task tombstone, 
     const stopProfileWatch = client.subscribe(() => void client.getSnapshot().browserProfiles);
     void client.getSnapshot().browserProfiles;
     await vi.waitFor(() => expect(client.getSnapshot().browserProfiles).toHaveLength(1));
+    expect(client.getSnapshot().browserProfiles[0]).toMatchObject({ colour: 0 });
     profileArchived = true;
     const callsBeforeProfileBump = usageCalls.length;
     socket.deliver({

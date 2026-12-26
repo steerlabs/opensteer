@@ -1,5 +1,10 @@
 import { BrowserConnectionLost, HostedCdp, hostedStandard } from "./hosted-cdp.js";
-import { profileName, type HostedBrowser, type HostedHome } from "./hosted-home.js";
+import {
+  profileName,
+  type HostedBrowser,
+  type HostedHome,
+  type PlacedBrowser,
+} from "./hosted-home.js";
 import { confirmedCommandFailure } from "../commands/command-effect.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { canMergeWheelDeltas } from "@opensteer/shared/browserTouch";
@@ -1578,6 +1583,17 @@ export class BrowserService {
     await this.pruneHistory();
   }
 
+  publicProfile(record: Omit<BrowserProfileRecord, "ownerId">): BrowserProfile {
+    const colour = this.hosted?.ofProfile(record.id)?.colour;
+    return {
+      homeRunnerId: record.homeRunnerId ?? null,
+      id: record.id,
+      name: record.name,
+      ...(colour === undefined ? {} : { colour }),
+      ...(record.purpose === "engine-sign-in" ? { purpose: record.purpose } : {}),
+    };
+  }
+
   async workspaceBootstrap(
     ownerId: UserId,
   ): Promise<import("@opensteer/protocol").HostedBrowserBootstrap> {
@@ -1589,7 +1605,7 @@ export class BrowserService {
       throw new OpensteerError({ code: "conflict", message: "Browser catalog limit exceeded." });
     return {
       profileHomes: homes.map((home) => home.id),
-      profiles: profiles.map(publicProfile),
+      profiles: profiles.map((profile) => this.publicProfile(profile)),
       available:
         !this.#closed && this.#eligiblePlacements(homes).some((placement) => placement.available),
       placements: this.#eligiblePlacements(homes).map(publicPlacement),
@@ -1661,7 +1677,7 @@ export class BrowserService {
             ? {}
             : { homeRunnerId: homeRunnerId === null ? null : RunnerIdSchema.parse(homeRunnerId) }),
         });
-        return publicProfile(profile);
+        return this.publicProfile(profile);
       }
     }
     const homeRunnerId =
@@ -1680,7 +1696,7 @@ export class BrowserService {
     }
     const profile = await this.#repository.createBrowserProfile({ ...input, homeRunnerId });
     await this.#ownerProfilesChanged(input.ownerId);
-    return publicProfile(profile);
+    return this.publicProfile(profile);
   }
 
   /** A profile on the Cloud Computer is a browser of its own, which the Account makes. */
@@ -1690,7 +1706,7 @@ export class BrowserService {
     const profile = await this.#repository.getBrowserProfile(catalog.profileId, catalog.ownerId);
     if (!profile)
       throw new OpensteerError({ code: "not_found", message: "This profile was deleted." });
-    return publicProfile(profile);
+    return this.publicProfile(profile);
   }
 
   async ensureEngineSignInProfile(input: { ownerId: UserId; runnerId: RunnerId; name: string }) {
@@ -1724,7 +1740,7 @@ export class BrowserService {
       if (this.hosted?.room !== undefined) void this.hosted.refresh?.();
     }
     await this.#ownerProfilesChanged(input.ownerId);
-    return publicProfile(profile);
+    return this.publicProfile(profile);
   }
 
   /**
@@ -1792,6 +1808,25 @@ export class BrowserService {
     return (await this.#localProfiles?.pendingDeletions(input.ownerId))?.find(
       (item) => item.profileId === input.profileId,
     );
+  }
+
+  /**
+   * Deletes the profiles of the cloud browsers that the person erased in another app of theirs, as
+   * if they had said so here. Answers whether none of them is left.
+   */
+  async deleteErasedProfiles(browsers: readonly PlacedBrowser[]): Promise<boolean> {
+    let done = true;
+    for (const { browserId, erasedByPerson } of browsers) {
+      const hosted = erasedByPerson && this.hosted?.ofBrowser(browserId);
+      // The one in front stays: the Home has no other yet.
+      if (!hosted || hosted === this.hosted?.main) continue;
+      const { ownerId, profileId } = hosted.catalog;
+      await this.deleteProfile({ ownerId, profileId }).catch((error: unknown) => {
+        this.#onError(error);
+        done = false;
+      });
+    }
+    return done;
   }
 
   #stopDeletedProfileSession(session: BrowserSessionRecord): Promise<void> {
@@ -2271,9 +2306,12 @@ export class BrowserService {
         : null;
     const homes = await this.#repository.listEligibleBrowserRunners(ownerId);
     const main = this.#personal ? homes.find((home) => home.kind === "main") : undefined;
+    // A Cloud Computer runs no browser itself. Until it has a cloud browser, a person's Guest page
+    // opens where an agent's does: on the one connected computer that has a browser.
+    const elsewhere = this.#cloudComputer && !this.hosted && !agent;
     const intended: BrowserPlacementSelector | null =
       (boundRunnerId ? { kind: "runner" as const, runnerId: boundRunnerId } : command.placement) ??
-      (main && !profile
+      (main && !profile && !elsewhere
         ? { kind: "runner" as const, runnerId: main.id }
         : holder
           ? placementOf(holder)
@@ -2286,15 +2324,19 @@ export class BrowserService {
           ? "Create this tab in the cloud browser."
           : "Guest is unavailable on this Cloud Computer.",
       );
-    // There is nothing to wait for.
+    // There is nothing to wait for. The apps word this reason themselves.
+    const noBrowser = () =>
+      new OpensteerError({
+        code: "conflict",
+        reason: "cloud-browser-missing",
+        message:
+          "This Cloud Computer has no browser yet. Pages open in a browser on one of your Macs.",
+      });
     if (
       this.#cloudComputer &&
       homes.some((home) => home.id === intended?.runnerId && home.kind === "main")
     )
-      throw this.#tabOpenRefusal(
-        "browser-placement-unavailable",
-        "This Cloud Computer has no browser yet. Pages open in a browser on one of your Macs.",
-      );
+      throw noBrowser();
     if (intended?.runnerId && this.#shouldWaitForBrowser(homes, intended.runnerId)) {
       if (agent) {
         const runnerId = intended.runnerId;
@@ -2336,6 +2378,7 @@ export class BrowserService {
     }
     let placement = intended;
     if (!placement) {
+      if (elsewhere && eligible.length === 0) throw noBrowser();
       if (eligible.length > 1)
         throw this.#tabOpenRefusal(
           "browser-placement-ambiguous",
@@ -8510,7 +8553,7 @@ export class BrowserService {
     if (resolved.request.status === "fulfilled" && resolved.profile)
       this.#onProfilesChanged(input.resolvedBy);
     return {
-      profile: resolved.profile ? publicProfile(resolved.profile) : null,
+      profile: resolved.profile ? this.publicProfile(resolved.profile) : null,
       request: resolved.request,
     };
   }
@@ -13947,15 +13990,6 @@ export class BrowserConsumerOutlet {
     clearInterval(this.#accessTimer);
     this.#onClose();
   }
-}
-
-export function publicProfile(record: BrowserProfileRecord): BrowserProfile {
-  return {
-    homeRunnerId: record.homeRunnerId ?? null,
-    id: record.id,
-    name: record.name,
-    ...(record.purpose === "engine-sign-in" ? { purpose: record.purpose } : {}),
-  };
 }
 
 function publicSession(record: BrowserSessionRecord): HostedBrowserSession {

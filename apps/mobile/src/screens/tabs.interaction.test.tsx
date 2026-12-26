@@ -1324,6 +1324,9 @@ describe("pinned tabs", () => {
     await openGroup(container, "Launch prep");
     await press(menuChoice(container, "Ferry tracker actions", "Pin tab"));
     expect(pins(container)).toEqual(["Q4 roadmap – Linear", "Ferry tracker"]);
+    const roadmap = pin(container, "Q4 roadmap – Linear");
+    expect(roadmap.textContent).toBe("W");
+    expect(roadmap.getAttribute("aria-label")).toBe("Q4 roadmap – Linear, Work");
     expect(cardLabels(container)).toEqual(launchPrep.filter((title) => title !== "Ferry tracker"));
     await press(button(container, "Tabs"));
     expect(cardLabels(container)).toEqual([

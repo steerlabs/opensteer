@@ -1,6 +1,10 @@
 import { visualTools } from "../visuals/tools.js";
 import { classifyHomeAuthFailure, ToolBlockedError } from "@opensteer/core";
 import { AccessAsk } from "../access/access-ask.js";
+import {
+  furtherBrowserMark,
+  mainBrowserName,
+} from "@opensteer/control-plane-protocol/browser-exit";
 import { BrowserExits } from "../browser/browser-exit.js";
 import {
   HostedAccount,
@@ -3103,8 +3107,9 @@ export async function createHostRuntime(
     };
     /**
      * Makes the Home's cloud browsers those of this answer. None disappears by itself: one the
-     * Account does not name stays with its tabs, marked, until the person deletes it. Only a profile
-     * nothing was ever in goes silently. One the person deleted never comes back, whatever is named.
+     * Account does not name stays with its tabs, marked, until the person deletes it, here or in
+     * another app of theirs (`deleteErasedProfiles`). Only a profile nothing was ever in goes
+     * silently. One the person deleted never comes back, whatever is named.
      * Answers whether anything changed.
      */
     const bindBrowsers = async (
@@ -3133,11 +3138,15 @@ export async function createHostRuntime(
       const unnamed = confirmed ? [...known].filter((browserId) => !named.has(browserId)) : [];
       // Everything is made ready first and then told to the Home at once: no road into a browser
       // sees half an answer.
-      const ready: { catalog: HostedCatalog; main?: boolean; missing?: "unlisted" | "erased" }[] =
-        [];
+      const ready: {
+        catalog: HostedCatalog;
+        colour?: number | undefined;
+        main?: boolean;
+        missing?: "unlisted" | "erased";
+      }[] = [];
       const make = async (
-        { browserId, name }: Pick<PlacedBrowser, "browserId" | "name">,
-        state: Omit<(typeof ready)[number], "catalog">,
+        { browserId, name, colour }: Pick<PlacedBrowser, "browserId" | "name" | "colour">,
+        state: Omit<(typeof ready)[number], "catalog" | "colour">,
       ) => {
         const catalog =
           hostedHome?.ofBrowser(browserId)?.catalog ??
@@ -3153,7 +3162,7 @@ export async function createHostRuntime(
             },
             name,
           ));
-        if (catalog) ready.push({ catalog, ...state });
+        if (catalog) ready.push({ catalog, colour, ...state });
         return catalog;
       };
       for (const { erased, main, ...placed } of placement.browsers)
@@ -3162,10 +3171,13 @@ export async function createHostRuntime(
       const answered = ready.some(({ main }) => main);
       const empty: string[] = [];
       for (const browserId of unnamed) {
-        const givenName = hostedProfileName;
+        // Only a main one is "Personal" without anybody's word.
+        const givenNames = browserId.startsWith(furtherBrowserMark)
+          ? [hostedProfileName]
+          : [hostedProfileName, mainBrowserName];
         if (
           answered &&
-          (await store.putAwayEmptyHostedBrowserProfile({ browserId, ownerId, givenName }))
+          (await store.putAwayEmptyHostedBrowserProfile({ browserId, ownerId, givenNames }))
         ) {
           await store.failActiveBrowserSessions("hosted:" + browserId);
           empty.push(browserId);
@@ -3202,8 +3214,13 @@ export async function createHostRuntime(
       home.earlier = earlier;
       home.room = placement.room;
       home.keep(main, true);
-      for (const { catalog, missing } of browsers) {
+      let coloursChanged = false;
+      for (const { catalog, colour, missing } of browsers) {
         const one = home.keep(catalog);
+        if (one.colour !== colour) {
+          one.colour = colour;
+          coloursChanged = true;
+        }
         // What was erased stays so, also when the Account no longer speaks of it.
         if (missing !== "unlisted" || one.missing !== "erased") one.missing = missing;
       }
@@ -3213,7 +3230,8 @@ export async function createHostRuntime(
       const changed = JSON.stringify(home.placement) !== before;
       if (runnersRegistry && changed)
         announceResources("browser-placement", "browser-availability", "tab");
-      return changed;
+      if (coloursChanged) announceResources("browser-profile");
+      return changed || coloursChanged;
     };
     /**
      * Tells the Account what the person did here since it last answered: the names they gave and the
@@ -3259,10 +3277,12 @@ export async function createHostRuntime(
         const changed = await bindBrowsers(runnerId, placement);
         if (!placement?.confirmed || !hostedHome?.runs(runnerId))
           return { changed, settled: false };
+        const gone = await browser.deleteErasedProfiles(placement.browsers);
         const told = placement.room === undefined || (await tellAccount(hostedHome, placement));
         return {
           changed,
-          settled: told && hostedHome.main.catalog.browserId === placement.browsers[0]?.browserId,
+          settled:
+            gone && told && hostedHome.main.catalog.browserId === placement.browsers[0]?.browserId,
         };
       });
       if (initialMain) questions.asked();

@@ -33,6 +33,7 @@ integration("The service owner's native browser apps", () => {
   const controller = vi.fn(async (call: ControllerRequest): Promise<unknown> => {
     if (call.path === "/exit") return { exit: call.body.exit, applies: "next-start", version: 1 };
     if (call.path === "/end") return { ended: true };
+    if (call.path === "/close") return { closed: true, ms: 1 };
     return { url: page };
   });
   const f = cloudComputerFixture({
@@ -393,6 +394,7 @@ integration("The service owner's native browser apps", () => {
         ["GET", "status"],
         ["GET", "exit"],
         ["POST", "open"],
+        ["POST", "browsers/erase"],
         ["POST", "end"],
       ] as const)
         expect(await ask(method, path, headers)).toEqual(missing);
@@ -511,20 +513,39 @@ integration("The service owner's native browser apps", () => {
     const list = async () => (await ask("GET", "browsers", app))[1];
     const make = (body: object) => ask("POST", "browsers", app, body);
     const [main] = await cloud.browsers.list(deploymentId);
-    const mail = { browserId: main!.browserId, main: true, state: "ready" };
-    expect(await list()).toEqual({ browsers: [mail], limit: 1, room: 0 });
+    // Nobody has named it, and every app calls it the same.
+    const mail = {
+      browserId: main!.browserId,
+      main: true,
+      name: "Personal",
+      colour: 0,
+      state: "ready",
+    };
+    expect(await list()).toEqual({ browsers: [mail], canErase: true, limit: 1, room: 0 });
     const asking = { key: randomUUID(), name: "Work" };
     expect(await make(asking)).toEqual([200, { noRoom: true, limit: 1 }]);
     await cloud.browsers.setLimit(id, 2);
     const [status, { browser }] = await make(asking);
     expect([status, browser]).toEqual([
       200,
-      { browserId: expect.stringMatching(/^x-/u), main: false, name: "Work", state: "ready" },
+      {
+        browserId: expect.stringMatching(/^x-/u),
+        main: false,
+        name: "Work",
+        colour: expect.any(Number),
+        state: "ready",
+      },
     ]);
     const { browserId } = browser;
     // A lost answer: the same key again.
     expect(await make(asking)).toEqual([200, { browser }]);
     const rename = (body: object) => ask("POST", "browsers/name", app, body);
+    // No two are called the same, and the main one never goes without: its Home would keep the name.
+    await rename({ browserId, name: "personal" });
+    expect((await list()).browsers).toEqual([
+      { ...mail, name: "Personal 2" },
+      { ...browser, name: "personal" },
+    ]);
     const office = { ...browser, name: "Office" };
     expect(await rename({ browserId, name: "Office" })).toEqual([200, { browser: office }]);
     expect(await rename({ browserId: mail.browserId, name: "Mail" })).toEqual([
@@ -533,6 +554,7 @@ integration("The service owner's native browser apps", () => {
     ]);
     expect(await list()).toEqual({
       browsers: [{ ...mail, name: "Mail" }, office],
+      canErase: true,
       limit: 2,
       room: 0,
     });
@@ -575,10 +597,6 @@ integration("The service owner's native browser apps", () => {
       expect(await rename({ browserId: wrong, name: "Mine" })).toEqual([200, { closed: true }]);
     }
     expect(controller).not.toHaveBeenCalled();
-    // There is no way to erase one from here.
-    for (const path of ["browsers/erase", "erase"])
-      expect((await ask("POST", path, app, { browserId }))[0]).toBe(404);
-
     // It is erased in Opensteer: the app hears so.
     await cloud.browsers.erase(deploymentId, browserId);
     expect(await list()).toMatchObject({ browsers: [{}, { browserId, state: "erased" }], room: 1 });
@@ -595,6 +613,89 @@ integration("The service owner's native browser apps", () => {
       room: 0,
     });
     expect(await make({ key: randomUUID(), name: "Late" })).toEqual([200, { notEntitled: true }]);
+  });
+
+  it("erases a further browser of the person’s own at their word, and nothing else", async () => {
+    const { id, account } = await owner();
+    await cloud.browsers.setLimit(id, 3);
+    const app = bearer((await signIn(account)).access_token);
+    const list = async () => (await ask("GET", "browsers", app))[1];
+    const make = async (name: string) =>
+      (await ask("POST", "browsers", app, { key: randomUUID(), name }))[1].browser;
+    const erase = (body: object, headers = app) => ask("POST", "browsers/erase", headers, body);
+    const [work, shop] = [await make("Work"), await make("Shop")];
+    const { browserId } = work;
+    expect(await ask("POST", "open", app, { browserId })).toEqual([200, { url: page }]);
+    const [main] = (await list()).browsers;
+
+    // Never the main one, and nobody else's: that one and none at all are answered alike.
+    expect((await erase({ browserId: main.browserId }))[0]).toBe(409);
+    const stranger = await f.buy();
+    const theirs = "x-" + randomUUID();
+    await db
+      .insertInto("cloudComputerBrowsers")
+      .values({
+        browser: theirs,
+        allocation: randomUUID(),
+        computerId: stranger.id,
+        deploymentId,
+        state: "open",
+        main: false,
+      })
+      .execute();
+    for (const wrong of [theirs, "x-" + randomUUID()])
+      expect(await erase({ browserId: wrong })).toEqual([200, { closed: true }]);
+    for (const bad of [{}, { browserId: "" }, { browserId, more: 1 }])
+      expect((await erase(bad))[0]).toBe(400);
+    expect(await list()).toMatchObject({ browsers: [main, work, shop], room: 0 });
+    const stateOf = async (browser: string) =>
+      (
+        await db
+          .selectFrom("cloudComputerBrowsers")
+          .select("state")
+          .where("browser", "=", browser)
+          .executeTakeFirstOrThrow()
+      ).state;
+    expect(await stateOf(theirs)).toBe("open");
+
+    // Erased from this answer on, though its disk is not empty yet. Asking twice does no more.
+    controller.mockClear();
+    const gone = [200, { browser: { ...work, state: "erased" } }];
+    expect(await Promise.all([erase({ browserId }), erase({ browserId })])).toEqual([gone, gone]);
+    expect(await stateOf(browserId)).toBe("closing");
+    expect(await list()).toMatchObject({
+      browsers: [main, { ...work, state: "erased" }, shop],
+      room: 1,
+    });
+    for (const [path, body] of [
+      ["open", { browserId }],
+      ["browsers/name", { browserId, name: "Again" }],
+    ] as const)
+      expect(await ask("POST", path, app, body)).toEqual([200, { closed: true }]);
+    await pass();
+    expect(calls("/close").map((call) => "browser" in call.body && call.body.browser)).toEqual([
+      browserId,
+    ]);
+    expect(await stateOf(browserId)).toBe("closed");
+    expect(await erase({ browserId })).toEqual(gone);
+
+    // A payment hold keeps nobody from erasing what is theirs.
+    await db
+      .updateTable("cloudComputers")
+      .set({ billingStatus: "past_due" })
+      .where("id", "=", id)
+      .execute();
+    expect(await erase({ browserId: shop.browserId })).toEqual([
+      200,
+      { browser: { ...shop, state: "erased" } },
+    ]);
+    // With the computer itself gone there is nothing left to erase.
+    await db
+      .updateTable("cloudComputers")
+      .set({ deletionRequestedAt: f.now })
+      .where("id", "=", id)
+      .execute();
+    expect(await erase({ browserId })).toEqual([200, { closed: true }]);
   });
 
   it("ends the sign-in in every one of the person’s browsers", async () => {

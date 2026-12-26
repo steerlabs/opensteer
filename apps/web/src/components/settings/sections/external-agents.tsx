@@ -9,6 +9,7 @@ import {
   agentWords,
   arrivedExpectedSignIn,
   connectedAgentsView,
+  agentsUseRemoteAccess,
   externalAgentsReach,
   formatRelativeTime,
   joinSentenceParts,
@@ -121,7 +122,7 @@ export function reachesFromElsewhere(
 function useConnectReach(client: HostClient, elsewhere: boolean) {
   const shell = useShell();
   const identity = shell.snapshot.identityConfig;
-  const personal = identity?.exposure === "loopback";
+  const personal = agentsUseRemoteAccess(identity);
   const remote = usePersonalRemoteAccess(personal ? client : null);
   const remoteAccess = useWebRemoteAccess(remote);
   // A loopback address is only reachable from the computer the Host runs on.

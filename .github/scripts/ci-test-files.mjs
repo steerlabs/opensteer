@@ -64,7 +64,6 @@ export const defaultTestInclude = [
 // they skip every case, so Linux shards leave them out and the native-mac lane runs them.
 export const darwinOnlyTests = [
   "tests/storage-retention.test.ts",
-  "tests/release-phone-cache.test.ts",
   "tests/desktop-public-release.test.ts",
   "tests/desktop-update-archive.test.ts",
   "tests/kernel-lock.test.ts",

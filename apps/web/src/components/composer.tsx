@@ -175,7 +175,7 @@ interface ComposerProps {
    * before it takes the composer away.
    */
   onHoldingChange?: ((holding: boolean) => void) | undefined;
-  /** The person writes: typed, pasted or spoken words, never a draft that was already there. */
+  /** The person clicks into the field, writes or dictates. Restoring focus or a draft does nothing. */
   onWrite?: (() => void) | undefined;
   /** Invoked when the reader presses Escape in the textarea (e.g. to return focus to docked action options). */
   onEscape?: (() => void) | undefined;
@@ -1021,6 +1021,7 @@ export function Composer({
       fieldRef={handleFieldRef}
       onBlur={picker.close}
       onChange={handleChange}
+      onClick={disabled || readOnly ? undefined : onWrite}
       onCompositionStart={() =>
         adoptEdit(editorRef.current?.readSnapshot().text ?? latestDraft.current)
       }

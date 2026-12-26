@@ -2659,3 +2659,22 @@ describe("a turn's trace", () => {
 });
 
 vi.mock("../report-mail.js", () => ({ contactSupport: vi.fn() }));
+
+it("draws what a chat says as it comes, over its typing, and all of it once answered", () => {
+  const { container, render } = setup(true);
+  const waited: RunEntry = { ...run, personWaiting: true };
+  const second: MessageEntry = { ...note, id: "message:a:2", body: "Found your flight." };
+  const typing = () => container.querySelector('[aria-label="Opensteer is replying"]');
+  render([waited, note], { chat: true });
+  expect(container.textContent).toContain(note.body);
+  expect(typing()).not.toBeNull();
+  render([{ ...waited, replyMessageId: second.id, status: "completed" }, note, second], {
+    chat: true,
+  });
+  expect(container.textContent).toContain(note.body);
+  expect(container.textContent).toContain(second.body);
+  expect(typing()).toBeNull();
+  // Any other conversation keeps what was said on the way with the reply's steps.
+  render([waited, note]);
+  expect(container.textContent).not.toContain(note.body);
+});

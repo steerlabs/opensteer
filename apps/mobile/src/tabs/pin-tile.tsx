@@ -7,7 +7,7 @@ import { agentWorkingLabel } from "../browser/acting-dot.js";
 import { usePlaceStanding } from "../browser/place-agents.js";
 import { color, material } from "../theme.js";
 import { PlaceMark } from "../thread/shelf/place-mark.js";
-import { AppText } from "../ui/primitives.js";
+import { ProfileDisc } from "../ui/profile-disc.js";
 import { tabTitle } from "./tab-entries.js";
 
 type Standing = ReturnType<typeof usePlaceStanding>;
@@ -44,10 +44,8 @@ export const PinTile = memo(function PinTile(props: {
           <PlaceMark hostClient={hostClient} icon={place.icon} size={Math.round(size / 2)} />
         )}
         {identity?.kind === "profile" ? (
-          <View style={[styles.profile, material.mark, { backgroundColor: identity.tint }]}>
-            <AppText maxFontSizeMultiplier={1} role="caption" style={styles.initial}>
-              {identity.initial}
-            </AppText>
+          <View style={[styles.profile, material.mark]}>
+            <ProfileDisc mark={identity} size={14} />
           </View>
         ) : null}
       </View>
@@ -91,7 +89,6 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: "center",
   },
-  initial: { color: color.inkOnEmber, fontSize: 9, fontWeight: "700", lineHeight: 12 },
   // As the dock draws it on Tabs: clear of the icon's strokes, cut out of what is under it.
   mark: {
     borderColor: color.surfaceElevated,
@@ -103,16 +100,7 @@ const styles = StyleSheet.create({
     top: 1,
     width: 12,
   },
-  profile: {
-    alignItems: "center",
-    borderRadius: 7,
-    bottom: 6,
-    end: 6,
-    height: 14,
-    justifyContent: "center",
-    position: "absolute",
-    width: 14,
-  },
+  profile: { borderRadius: 7, bottom: 6, end: 6, position: "absolute" },
   ring: {
     ...StyleSheet.absoluteFill,
     borderColor: color.ember,

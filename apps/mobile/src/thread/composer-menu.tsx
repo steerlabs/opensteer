@@ -10,6 +10,7 @@ import {
   type StyleProp,
   type ViewStyle,
 } from "react-native";
+import type { ProfileMark } from "../ui/profile-disc.js";
 import { MenuView } from "./menu-view.js";
 
 /**
@@ -86,6 +87,7 @@ export interface NativeMenuOption {
   /** Drawn dimmed and unselectable: the choice exists but cannot be made. */
   readonly disabled?: boolean;
   readonly icon?: NativeMenuIcon;
+  readonly mark?: ProfileMark;
   readonly id: string;
   readonly label: string;
   readonly onPress: () => void;

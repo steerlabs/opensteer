@@ -34,8 +34,11 @@ export interface PlacedBrowser {
   readonly browserId: string;
   readonly main: boolean;
   readonly name?: string | undefined;
+  readonly colour?: number | undefined;
   /** The Account's own word that nothing of it is left. That it is not listed says less. */
   readonly erased?: true | undefined;
+  /** And that it was the person who erased it. Without this word its profile stays, marked. */
+  readonly erasedByPerson?: true | undefined;
 }
 export interface HostedPlacement {
   readonly browsers: readonly PlacedBrowser[];
@@ -56,7 +59,9 @@ const placementAnswer = z.object({
         browserId: hostedBrowserIdSchema,
         main: z.boolean(),
         name: z.string().optional(),
+        colour: z.int().nonnegative().optional().catch(undefined),
         erased: z.literal(true).optional(),
+        erasedByPerson: z.literal(true).optional(),
       }),
     )
     .optional(),
@@ -135,7 +140,7 @@ export class HostedAccount {
       const main = { ...browsers.find((b) => b.browserId === hosted.browserId), ...hosted };
       return {
         browsers: [
-          { ...main, main: true, erased: undefined },
+          { ...main, main: true, erased: undefined, erasedByPerson: undefined },
           ...browsers
             .filter((b) => b.browserId !== hosted.browserId)
             .map((b) => ({ ...b, main: false })),
@@ -253,6 +258,7 @@ export class PlacementQuestions {
 export class HostedBrowser {
   readonly abandonedContexts = new Set<string>();
   readonly catalog: HostedCatalog;
+  colour: number | undefined;
   /** What the Account's own answer says against it. Its silence is no answer. */
   missing: "unlisted" | "erased" | undefined;
   readonly #ticket: (signal: AbortSignal) => Promise<unknown>;

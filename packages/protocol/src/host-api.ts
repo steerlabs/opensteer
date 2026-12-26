@@ -285,6 +285,7 @@ import {
   ModelServerViewSchema,
   maxExtraHarnessModels,
   maxMcpServers,
+  WorkspaceDiskSchema,
   maxModelServers,
 } from "./runner.js";
 import {
@@ -390,6 +391,10 @@ const durablePageInputSchema = z.strictObject({
 });
 
 const AuthSessionSummaryViewSchema = z.object(AuthSessionSummarySchema.shape);
+const WorkspaceDiskViewSchema = z.object({
+  ...WorkspaceDiskSchema.shape,
+  folders: z.array(z.object(WorkspaceDiskSchema.shape.folders.element.shape)).max(3),
+});
 
 const harnessRecordSchema = z.object({
   accentColor: HarnessAccentColorSchema.nullable().optional(),
@@ -2830,6 +2835,7 @@ const workspaceHostApi = defineRpc({
     z.object({
       problems: z.array(ProblemViewSchema).max(problemsLimit),
       reporting: ProblemReportingSchema,
+      workspaceDisk: WorkspaceDiskViewSchema.optional(),
       /** Exactly the bytes this Home sends, or would send; null where there is nowhere to send. */
       body: z.string().max(65_536).nullable(),
     }),

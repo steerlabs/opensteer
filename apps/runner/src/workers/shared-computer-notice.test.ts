@@ -48,6 +48,8 @@ describe("sharedComputerNotice", () => {
     expect(sharedComputerNotice(true, true)).toContain("Several run at once");
     expect(sharedComputerNotice(false, true)).not.toContain("Several run at once");
     expect(sharedComputerNotice(false, true)).toContain("a large typecheck");
+    expect(sharedComputerNotice(false, true)).toContain("16 GB");
+    expect(sharedComputerNotice(false, true)).toContain("pnpm -r --workspace-concurrency=1");
     expect(sharedComputerNotice(false, true)).toContain(
       "If extra computers are off, it waits its turn here",
     );

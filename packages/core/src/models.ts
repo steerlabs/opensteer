@@ -226,6 +226,7 @@ export const RunnerCapabilitySchema = z.enum([
   // Keeps a Run's live text to itself while the Host says nobody reads it (`host.live.readers`).
   "live-readers-v1",
   "run-placement-v1",
+  "workspace-disk-v1",
   // Reads the task's title on a Run's context.
   "task-title-v1",
   "code-skill-v1",
