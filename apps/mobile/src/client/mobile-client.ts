@@ -1,10 +1,12 @@
 import { flushQuietNow } from "../platform/scroll-activity.js";
 import { clientIssue, presentClientIssue } from "@opensteer/client/feedback";
 import {
+  connectionName,
   createMessageOutboxStorage,
   disposeMessageOutbox,
   homeFailureText,
   initializeMessageOutbox,
+  nameConnectionFromHost,
   realtimeIdleProbeDeadlineMs,
   realtimeIdleProbeMs,
   heldThread,
@@ -1829,11 +1831,7 @@ export class MobileClient {
       liveness: { idleMs: realtimeIdleProbeMs, deadlineMs: realtimeIdleProbeDeadlineMs },
       ...(this.#lifecycle ? { lifecycle: this.#lifecycle } : {}),
       presentation: {
-        // Until its Home says so itself (`nameConnectionFromHost`), by the account's word.
-        name:
-          selected?.source.kind === "manual"
-            ? selected.name
-            : destinationComputer(this.#directoryState.destination, id),
+        name: this.#listedName(id, selected),
         target: "computer",
         route: selected?.source.kind === "manual" ? "private-network" : "connect",
         asleep: this.#effectiveAsleep(id, selected),
@@ -3275,12 +3273,15 @@ export class MobileClient {
             ({ authority }) => authority.document.deploymentId === attachedId,
           ) ?? null);
     if (this.#connection && connection && attachedId !== null) {
+      if (this.#hostClient)
+        nameConnectionFromHost(this.#connection, this.#hostClient.getSnapshot());
       const current = this.#connection.getSnapshot();
       const asleep = this.#effectiveAsleep(attachedId, connection);
       const signedOut = connection.mainComputerSignedOut === true;
-      if (current.signedOut !== signedOut || current.asleep !== asleep) {
+      const name = connectionName(this.#connection, this.#listedName(attachedId, connection));
+      if (current.signedOut !== signedOut || current.asleep !== asleep || current.name !== name) {
         this.#connection.setPresentation({
-          name: current.name,
+          name,
           target: current.target,
           route: current.route,
           asleep,
@@ -3360,6 +3361,13 @@ export class MobileClient {
       return false;
     }
     return true;
+  }
+
+  /** The computer it runs on as the account's list says; one added by its address as it was named. */
+  #listedName(id: DeploymentId, connection: DeploymentConnection | undefined): string | null {
+    return connection?.source.kind === "manual"
+      ? connection.name
+      : destinationComputer(this.#directoryState.destination, id);
   }
 
   async #syncDirectory(): Promise<void> {

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { appendFile } from "node:fs/promises";
 import { existsSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 
 const args = process.argv.slice(2);
@@ -13,6 +13,16 @@ const device = args.find((arg) => arg.startsWith("--test-device="))?.slice("--te
 
 async function record(value) {
   if (capture) await appendFile(capture, `${JSON.stringify(value)}\n`);
+}
+
+// `slow-start-*`: the test holds the answer to turn/start back until it writes this file.
+function onceTestAllows(answer) {
+  const allowed = join(dirname(capture), "answer-turn-start");
+  const poll = setInterval(() => {
+    if (!existsSync(allowed)) return;
+    clearInterval(poll);
+    answer();
+  }, 5);
 }
 
 await record({
@@ -405,13 +415,13 @@ function serve() {
           });
           finishTurn();
         };
-        if (scenario === "slow-start-queued") setTimeout(respond, 100);
+        if (scenario === "slow-start-queued") onceTestAllows(respond);
         else respond();
         return;
       }
       if (scenario === "slow-start-started") {
         turnId = "019a2222-2222-7222-8222-222222222222";
-        setTimeout(() => {
+        onceTestAllows(() => {
           response(id, {
             commandId: params.commandId,
             disposition: "started",
@@ -419,7 +429,7 @@ function serve() {
             status: "accepted",
             turnId,
           });
-        }, 100);
+        });
         return;
       }
       if (scenario === "early-output") {

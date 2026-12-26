@@ -1523,7 +1523,7 @@ describe("DeploymentAccessService", () => {
     expect(snapshot.personalSetup).toMatchObject({
       canStart: false,
       issue: {
-        detail: "Couldn't confirm this change.",
+        detail: "Couldn't load your computers.",
       },
       state: "repair-required",
     });
@@ -1629,35 +1629,33 @@ describe("DeploymentAccessService", () => {
     }
   });
 
-  it("projects Account directory failures instead of presenting a silent empty list", async () => {
-    const fixture = fakePorts();
-    vi.spyOn(fixture.ports.account, "currentState").mockResolvedValueOnce({
-      account: {
-        available: true,
-        detail: null,
-        identity: {
-          issuer: "https://accounts.opensteer.test",
-          subject: `acct_${crypto.randomUUID()}`,
-        },
-        status: "signed-in",
-      },
-      schemaVersion: 2,
-    });
-    vi.mocked(fixture.ports.directory.syncAccountDeployments).mockRejectedValueOnce(
-      new ClientOperationError("PRIVATE discovery detail", "blocked", {
+  it.each([
+    {
+      error: new ClientOperationError("PRIVATE discovery detail", "blocked", {
         reason: "rejected",
         provenance: "host",
       }),
-    );
+      code: "directory-rejected",
+      retryable: false,
+    },
+    {
+      error: new ClientOperationError("PRIVATE network detail", "transient"),
+      code: "directory-unexpected",
+      retryable: true,
+    },
+  ])("reports $code as a failed account read", async ({ error, code, retryable }) => {
+    const fixture = fakePorts();
+    fixture.currentState.mockResolvedValueOnce(signedInAccount());
+    vi.mocked(fixture.ports.directory.syncAccountDeployments).mockRejectedValueOnce(error);
     const service = new DeploymentAccessService(fixture.ports);
 
     await service.initialize();
     await settle();
 
     expect(service.snapshot().directoryFailure).toEqual({
-      code: "directory-rejected",
-      detail: "Couldn't read your account.",
-      retryable: false,
+      code,
+      detail: "Couldn't load your account.",
+      retryable,
     });
     service.dispose();
   });
@@ -1743,7 +1741,7 @@ describe("DeploymentAccessService", () => {
       account: { available: true, status: "signed-out" },
       deployments: [],
       personalSetup: {
-        issue: { detail: "Couldn't confirm this change." },
+        issue: { detail: "Couldn't load your computers." },
         state: "repair-required",
       },
     });
@@ -1761,7 +1759,7 @@ describe("DeploymentAccessService", () => {
 
     expect(service.snapshot().account).toMatchObject({
       available: true,
-      detail: "Couldn't confirm this change.",
+      detail: "Couldn't load your account sign-in.",
       status: "error",
     });
     expect(service.snapshot().account.available).toBe(true);

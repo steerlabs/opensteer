@@ -1353,7 +1353,7 @@ describe("Pi sessions", () => {
   });
 
   it("answers a steer Pi takes between tool rounds within the same turn", async () => {
-    const fixture = await setup({ scenario: "long-tool" });
+    const fixture = await setup({ scenario: "steered-tool" });
     const session = await fixture.adapter.startSession(fixture.context);
     const observer = observe(session.events);
     const running = session.execute(fixture.turn("Take your time"));
