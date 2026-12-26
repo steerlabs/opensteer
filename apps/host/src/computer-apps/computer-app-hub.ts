@@ -1558,7 +1558,9 @@ export class ComputerAppHub {
   renew(peer: ComputerAppControlPeer, stream: RunnerAuxiliaryStream): void {
     const entry = this.#byPeer.get(peer.id);
     if (!entry || entry.peer !== peer) return;
+    const changed = !sameRunnerAuxiliaryFence(entry.stream.fence, stream.fence);
     entry.stream = stream;
+    if (changed) this.#options.onChanged(stream.identity.runnerId);
   }
 
   detach(peer: ComputerAppControlPeer, reason: RunnerStreamLossReason): void {

@@ -29,6 +29,7 @@ const harness = vi.hoisted(() => ({
   os: "ios" as "ios" | "android",
 }));
 
+vi.mock("../ui/page-presence.js", () => ({ useScreenPresence: () => ({ shown: true }) }));
 vi.mock("./settings/engine-mark.js", () => ({
   EngineMark: ({ driverKind }: { driverKind: string }) => <i data-engine={driverKind} />,
 }));

@@ -1,6 +1,6 @@
 import type { OpensteerStore } from "@opensteer/database";
 import type { Clock } from "@opensteer/shared/clock";
-import { DeadlineDrain, retryWithBackoff } from "./deadline-drain.js";
+import { DeadlineDrain, retryWithBackoff } from "@opensteer/shared/deadlineDrain";
 
 export function executionLeaseDrain(
   store: Pick<

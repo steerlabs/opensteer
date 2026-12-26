@@ -37,8 +37,9 @@ func (s *screenSession) markInputComplete() {
 }
 
 // capture runs in the existing phone lane. A viewer may stop while we wait,
-// but no other observation or viewer can start a competing producer.
-func (s *screenSession) capture(ctx context.Context, epoch uint64, state DeviceState, guard func() error) (result capturedScreen, err error) {
+// but no other observation or viewer can start a competing producer. A frame is
+// encoded only for a caller that wants the screenshot; OCR reads its pixels.
+func (s *screenSession) capture(ctx context.Context, epoch uint64, state DeviceState, screenshot bool, guard func() error) (result capturedScreen, err error) {
 	start := time.Now()
 	source := "viewer"
 	defer func() {
@@ -94,6 +95,7 @@ func (s *screenSession) capture(ctx context.Context, epoch uint64, state DeviceS
 			if err != nil {
 				return result, err
 			}
+			// This path has no frame, so OCR reads the JPEG whether or not it is delivered.
 			result.jpeg, result.geometry, err = encodeScreenshot(png)
 			return result, err
 		}
@@ -103,7 +105,11 @@ func (s *screenSession) capture(ctx context.Context, epoch uint64, state DeviceS
 			return result, err
 		}
 	}
-	result.jpeg, result.geometry, err = encodeMediaScreenshot(result.frame)
+	if screenshot {
+		result.jpeg, result.geometry, err = encodeMediaScreenshot(result.frame)
+	} else if _, err = frameImage(result.frame); err == nil {
+		result.geometry = deliveredGeometry(result.frame.Width, result.frame.Height)
+	}
 	if err != nil {
 		clear(result.frame.RGBA)
 	}

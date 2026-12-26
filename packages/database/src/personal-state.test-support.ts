@@ -13,7 +13,7 @@ export async function createPersonalStateFixture(suffix: string) {
   const fixture = await createStoreFixture();
   try {
     const run = await fixture.startRunFixture(suffix);
-    await sql`delete from client_changes; update client_sync_state set ready=true,pruned_through_sequence=sequence,retained_change_count=0`.execute(
+    await sql`delete from client_changes; update client_sync_state set ready=true,pruned_through_sequence=sequence,retained_change_count=0,retained_change_bytes=0`.execute(
       fixture.database,
     );
     const { database } = await ownTestDatabaseProducer(fixture.databaseUrl, async () => {
@@ -34,6 +34,23 @@ export async function createPersonalStateFixture(suffix: string) {
     await fixture.close();
     throw error;
   }
+}
+
+/** Expects the retained totals to be exactly what the feed holds, and returns them. */
+export async function expectExactRetainedTotals(database: Kysely<DatabaseSchema>) {
+  const state = await database
+    .selectFrom("clientSyncState")
+    .select(["sequence", "prunedThroughSequence", "retainedChangeCount", "retainedChangeBytes"])
+    .executeTakeFirstOrThrow();
+  const stored = await database
+    .selectFrom("clientChanges")
+    .select([
+      sql<number>`count(*)::int`.as("retainedChangeCount"),
+      sql<number>`coalesce(sum(byte_count), 0)::int`.as("retainedChangeBytes"),
+    ])
+    .executeTakeFirstOrThrow();
+  expect(state).toMatchObject(stored);
+  return state;
 }
 
 // Runtime setup writes canonical rows using the current schema. Reset its
@@ -71,6 +88,7 @@ export async function preparePersonalConversion(
         sequence: sourceSequence.toString(),
         prunedThroughSequence: "0",
         retainedChangeCount: 0,
+        retainedChangeBytes: 0,
         resourceRevisions: emptyPersonalResourceRevisions,
         pendingRequestCount: 0,
         unreadTaskCount: 0,

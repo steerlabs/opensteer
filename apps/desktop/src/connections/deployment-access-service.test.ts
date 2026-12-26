@@ -3460,6 +3460,144 @@ describe("the main computer", () => {
     };
   }
 
+  describe("whose saved copy a window may show before this Mac's Host answers", () => {
+    const here = readyPersonalStatus.deploymentId;
+    const row = deployment({
+      id: here,
+      lastUsedAt: "2026-08-20T10:00:00.000Z",
+      onThisComputer: true,
+      source: "this-device",
+    });
+    /** A launch of a set-up main computer whose Host isn't up: only its marks say whose it is. */
+    const launch = (input: Parameters<typeof mainComputer>[0] = {}) => {
+      const mac = mainComputer({
+        marks: marksFor(here, { owner: { email: null, ...ada } }),
+        personal: { ...readyPersonalStatus, state: "starting", step: "starting-host" },
+        ...input,
+      });
+      mac.fixture.personalAccountStatus.mockResolvedValue(personalLinkStatus);
+      mac.fixture.replaceCatalog({ deployments: [row], selectedDeploymentId: here });
+      return mac;
+    };
+    const copyOf = (who: typeof ada) => JSON.stringify([new URL(who.issuer).origin, who.subject]);
+    /** Everything main names from here on, a row it keeps out of sight counting as nobody's. */
+    const named = (service: DeploymentAccessService, id: string = here) => {
+      const seen = new Set<string | null | undefined>();
+      const read = () => {
+        const shown = service.snapshot().deployments.find((each) => each.id === id);
+        return shown ? shown.heldAccount : null;
+      };
+      service.subscribe(() => seen.add(read()));
+      return { read, seen };
+    };
+
+    it("is the account's signed in here from the first snapshot, with no network", async () => {
+      const mac = launch();
+      mac.fixture.network.online = false;
+      const { seen } = named(mac.service);
+      await mac.start();
+      expect(seen).toEqual(new Set([copyOf(ada)]));
+      mac.service.dispose();
+    });
+
+    it("is nobody's from the first word of a Sign out, and theirs again when they are back", async () => {
+      const mac = launch();
+      await mac.start();
+      const { read, seen } = named(mac.service);
+      await mac.service.signOut();
+      expect(seen).toEqual(new Set([null]));
+      mac.fixture.emitAccount(signedInAccount(ada));
+      await settle();
+      expect(read()).toBe(copyOf(ada));
+      mac.service.dispose();
+    });
+
+    it("is nobody's once a new sign-in is cancelled, which signs out", async () => {
+      const mac = launch();
+      await mac.start();
+      const { read } = named(mac.service);
+      const { account, schemaVersion } = signedInAccount(ada);
+      mac.fixture.emitAccount({ account: { ...account, status: "authorizing" }, schemaVersion });
+      await mac.service.cancel();
+      expect(mac.fixture.signOut).toHaveBeenCalledTimes(1);
+      mac.fixture.emitAccount(await mac.fixture.signOut());
+      await settle();
+      expect(read()).toBeNull();
+      mac.service.dispose();
+    });
+
+    it("is whoever's is signed in for an Opensteer unlinked from the account before", async () => {
+      const mac = mainComputer({ deployments: [row], signedIn: bea });
+      mac.fixture.replaceCatalog({ deployments: [row], selectedDeploymentId: here });
+      const { seen } = named(mac.service);
+      await mac.start();
+      await mac.service.mainComputerSettled();
+      expect(seen).toEqual(new Set([copyOf(bea)]));
+      mac.service.dispose();
+    });
+
+    it.each([
+      ["nobody is signed in", { signedIn: null }],
+      ["another account is", { signedIn: bea }],
+      ["nothing here says whose it is", { marks: null }],
+      ["what this Mac keeps about it can't be read", { marks: "unreadable" as const }],
+      [
+        "a Sign out here was cut short",
+        {
+          marks: marksFor(here, {
+            owner: { email: null, ...ada },
+            parked: { ...ada, signingOut: true as const },
+          }),
+        },
+      ],
+      [
+        "the account's Opensteer replaced it on another computer",
+        { marks: marksFor(here, { owner: { email: null, ...ada }, retired: true }) },
+      ],
+      [
+        "Opensteer is moving onto this Mac",
+        {
+          moves: {
+            startNewOffer: () => null,
+            move: () => ({
+              kind: "change" as const,
+              step: "fetching" as const,
+              until: null,
+              problem: null,
+              neededBytes: null,
+            }),
+            notice: () => null,
+            subscribe: () => () => undefined,
+          },
+        },
+      ],
+    ])("is nobody's while %s", async (_, input) => {
+      const mac = launch(input as Parameters<typeof mainComputer>[0]);
+      const { read, seen } = named(mac.service);
+      await mac.service.initialize();
+      expect(read()).toBeNull();
+      expect(seen).toEqual(new Set([null]));
+      mac.service.dispose();
+    });
+
+    it("isn't said of an Opensteer on another computer, nor in a build without accounts", async () => {
+      const other = deployment({ accountOwner: ada, source: "account" });
+      for (const [id, options] of [
+        [other.id, { deployments: [other], joined: [other.id], selectedDeploymentId: other.id }],
+        [here, { accountFree: true, deployments: [row], selectedDeploymentId: here }],
+      ] as const) {
+        const fixture = fakePorts(options);
+        fixture.currentState.mockResolvedValue(signedInAccount(ada));
+        const service = new DeploymentAccessService(fixture.ports, fixture.options);
+        const { read } = named(service, id);
+        await service.initialize();
+        await settle();
+        expect(read()).toBeUndefined();
+        service.dispose();
+      }
+    });
+  });
+
   it("makes a signed-in Mac's own Opensteer the account's and reachable, once, whatever triggers it again", async () => {
     const mac = mainComputer();
     await mac.start();

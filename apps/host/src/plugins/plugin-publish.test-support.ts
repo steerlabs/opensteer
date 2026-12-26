@@ -19,13 +19,14 @@ import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
 import { seedPersonalFixture } from "@opensteer/database/test-support/personal";
 import type { Kysely } from "kysely";
 import { pluginAccessView } from "../access/plugin-access-view.js";
-import type { SandboxPublication } from "./engine-protocol.js";
+import { pluginOwnerId, type SandboxPublication } from "./engine-protocol.js";
 import { pluginAccountRecords } from "./engine-storage.js";
 import { SandboxPart, type SandboxPartOptions } from "./parts/sandbox-part.js";
 import { PluginCatalogue } from "./plugin-catalogue.js";
 import type { PluginOwnerApi, PluginOwnerApiOptions } from "./plugin-owner-api.js";
 import { PluginCatalog } from "./plugin-catalog.js";
 import { PluginPublisher, type PluginPublisherOptions } from "./plugin-publisher.js";
+import type { PluginService } from "./plugin-service.js";
 import { testRpcData } from "../server/test-host-api-request.js";
 
 export interface PublishingHost {
@@ -268,6 +269,34 @@ export class EngineHome {
     if (!record?.version) throw new Error("Missing the plugin");
     return record.version.version;
   }
+}
+
+const asOwner = { caller: pluginOwnerId, mode: "automatic" } as const;
+
+/** Runs a saved schedule, as its time coming does and the person's Run now. */
+export async function runScheduleNow(
+  service: Pick<PluginService, "manage">,
+  pluginId: string,
+  name: string,
+) {
+  const saved = (await service.manage(
+    { operation: "schedules.list", input: { app: pluginId } },
+    asOwner,
+  )) as { id: string; name: string }[];
+  const copy = saved.find((schedule) => schedule.name === name)?.id;
+  if (!copy) throw new Error(`${name} is not a saved schedule`);
+  await service.manage(
+    { operation: "schedules.runNow", input: { app: pluginId, name, copy } },
+    asOwner,
+  );
+}
+
+/**
+ * Has the engine look for due work, as it does when the person stops agents' work and resumes it.
+ * SQL a test runs beside the engine tells it nothing, as the engine's own writes do.
+ */
+export async function lookForDueWork(service: Pick<PluginService, "agentWork">) {
+  for (const stopped of [true, false]) await service.agentWork({ stopped }, asOwner);
 }
 
 /** The person's choice for a whole plugin, saved and told to its API as `access.set` does. */

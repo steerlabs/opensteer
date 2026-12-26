@@ -155,7 +155,7 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
   },
   "apps/web/src/desktop/desktop-app.tsx": {
     counts: {
-      presentation: 1,
+      presentation: 2,
       "selected.kind": 1,
     },
     reason: "The comparison reads a resource's own kind, not Deployment policy.",

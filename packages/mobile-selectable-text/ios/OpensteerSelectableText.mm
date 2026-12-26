@@ -147,8 +147,6 @@ OpensteerLineBreakMode(int numberOfLines,
 @implementation OpensteerSelectableText {
   UIView *_view;
   OpensteerSelectableTextView *_textView;
-  BOOL _textLayoutNeedsUpdate;
-  OpensteerSelectableTextShadowNode::ConcreteState::Shared _state;
   __weak UIWindow *_outsideTapWindow;
   BOOL _suppressSelectionChange;
 }
@@ -186,14 +184,19 @@ OpensteerLineBreakMode(int numberOfLines,
 
 - (void)didMoveToWindow {
   [super didMoveToWindow];
-  if (_outsideTapWindow == self.window) {
+  [self updateOutsideTapTarget];
+}
+
+- (void)updateOutsideTapTarget {
+  UIWindow *window = _textView.selectedRange.length > 0 ? self.window : nil;
+  if (_outsideTapWindow == window) {
     return;
   }
   OpensteerSelectableTextOutsideTapCoordinator *coordinator =
       objc_getAssociatedObject(_outsideTapWindow,
                                OpensteerSelectableTextOutsideTapCoordinatorKey);
   [coordinator removeTarget:self];
-  _outsideTapWindow = self.window;
+  _outsideTapWindow = window;
   if (_outsideTapWindow != nil) {
     [OpensteerSelectableTextOutsideTapCoordinatorForWindow(_outsideTapWindow)
         addTarget:self];
@@ -214,14 +217,12 @@ OpensteerLineBreakMode(int numberOfLines,
                                OpensteerSelectableTextOutsideTapCoordinatorKey);
   [coordinator removeTarget:self];
   _outsideTapWindow = nil;
-  _state.reset();
   // Only what state and layout put here. `_props` outlives recycling and
   // `updateProps:` compares against it, so anything a prop set must stay set:
   // reset here, the next mount's equal prop would never be applied again.
   _textView.selectedTextRange = nil;
   _textView.frame = CGRectZero;
   _textView.attributedText = nil;
-  _textLayoutNeedsUpdate = YES;
 }
 
 - (void)updateLayoutMetrics:(const LayoutMetrics &)layoutMetrics
@@ -242,39 +243,9 @@ OpensteerLineBreakMode(int numberOfLines,
   // fills it with no inset of its own, or the padding would be taken twice.
   if (!CGRectEqualToRect(_textView.frame, _view.frame)) {
     _textView.frame = _view.frame;
-    _textLayoutNeedsUpdate = YES;
-    [self setNeedsDisplay];
-  }
-}
-
-- (void)drawRect:(CGRect)rect {
-  if (!_state) {
-    return;
-  }
-  NSMutableAttributedString *text = [RCTNSAttributedStringFromAttributedString(
-      _state->getData().attributedString) mutableCopy];
-  RCTApplyBaselineOffset(text);
-  const BOOL textChanged =
-      ![_textView.attributedText isEqualToAttributedString:text];
-  const BOOL frameChanged = _textLayoutNeedsUpdate;
-  if (!textChanged && !frameChanged) {
-    return;
-  }
-  if (textChanged) {
-    const NSRange savedRange = _textView.selectedRange;
-    _suppressSelectionChange = YES;
-    _textView.attributedText = text;
-    if (savedRange.location != NSNotFound && savedRange.length > 0 &&
-        NSMaxRange(savedRange) <= text.length) {
-      _textView.selectedRange = savedRange;
-    }
-    _suppressSelectionChange = NO;
-  }
-  if (frameChanged) {
     _textView.textContainer.size =
         CGSizeMake(CGRectGetWidth(_view.frame), CGFLOAT_MAX);
   }
-  _textLayoutNeedsUpdate = NO;
 }
 
 - (void)updateProps:(Props::Shared const &)props
@@ -309,9 +280,27 @@ OpensteerLineBreakMode(int numberOfLines,
 
 - (void)updateState:(const facebook::react::State::Shared &)state
            oldState:(const facebook::react::State::Shared &)oldState {
-  _state = std::static_pointer_cast<
+  const auto next = std::static_pointer_cast<
       const OpensteerSelectableTextShadowNode::ConcreteState>(state);
-  [self setNeedsDisplay];
+  if (!next) {
+    return;
+  }
+  NSMutableAttributedString *text = [RCTNSAttributedStringFromAttributedString(
+      next->getData().attributedString) mutableCopy];
+  RCTApplyBaselineOffset(text);
+  const BOOL textChanged =
+      ![_textView.attributedText isEqualToAttributedString:text];
+  if (textChanged) {
+    const NSRange savedRange = _textView.selectedRange;
+    _suppressSelectionChange = YES;
+    _textView.attributedText = text;
+    if (savedRange.location != NSNotFound && savedRange.length > 0 &&
+        NSMaxRange(savedRange) <= text.length) {
+      _textView.selectedRange = savedRange;
+    }
+    _suppressSelectionChange = NO;
+    [self updateOutsideTapTarget];
+  }
 }
 
 - (void)clearSelectionForOutsideTapWithHitView:(UIView *)hitView {
@@ -324,12 +313,17 @@ OpensteerLineBreakMode(int numberOfLines,
     UITextRange *range = textView.selectedTextRange;
     if (range != nil && !range.isEmpty) {
       textView.selectedTextRange = nil;
+      [self updateOutsideTapTarget];
     }
   });
 }
 
 - (void)textViewDidChangeSelection:(UITextView *)textView {
-  if (_suppressSelectionChange || _eventEmitter == nullptr) {
+  if (_suppressSelectionChange) {
+    return;
+  }
+  [self updateOutsideTapTarget];
+  if (_eventEmitter == nullptr) {
     return;
   }
   const NSRange range = textView.selectedRange;

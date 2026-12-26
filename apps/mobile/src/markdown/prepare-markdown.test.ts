@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { prepareMarkdown } from "./prepare-markdown.js";
+import { describe, expect, it, vi } from "vitest";
+import { markdownSourceTree } from "@opensteer/shared/markdownParser";
+import { createMarkdownPreparer, prepareMarkdown } from "./prepare-markdown.js";
 
 const defaults = {
   allowInternalLinks: true,
@@ -140,4 +141,94 @@ describe("prepareMarkdown", () => {
     expect(result.markdown).toBe("[thumb](https://a.co/page)");
     expect(result.links).toEqual([{ label: "thumb", url: "https://a.co/page" }]);
   });
+
+  /**
+   * A reply is prepared at every token. Whatever is kept between two of them must not show: each
+   * prefix comes out as if it were the first text this app ever prepared.
+   */
+  it.each([
+    [
+      "links, images and code",
+      "Intro [one](https://a.co/1).\n\nLook ![shot](./shot.png) here\n\n```ts\nconst a = [0]!;\n\nconst b: Map<K, V> = x;\n```\n\n- [two](javascript:alert(1))\n\n  ![remote](https://a.co/c.png)\n\nEnd [three](opensteer:thr_123).",
+    ],
+    [
+      "an address that arrives last",
+      "See [the docs][d] and ![chart][c].\n\nMore words <T> here!\n\nAgain [d].\n\n[d]: https://a.co/x\n[c]: https://a.co/c.png",
+    ],
+    [
+      "a fence that a later line reopens",
+      "~~~\n[a](https://a.co)\n\n```\n~~~\n\n[b](https://b.co)\n\n```\n[c](https://c.co)",
+    ],
+    [
+      "generic types and plain brackets",
+      "Use `T[0]`, a[1] and Promise<T>!\n\nNot [a link] at all.",
+    ],
+  ])("prepares every prefix of a growing reply on its own: %s", async (_name, reply) => {
+    const prefixes = Array.from({ length: reply.length }, (_, index) => reply.slice(0, index + 1))
+      // At every line's end and between, where a growing reply changes what it is.
+      .filter((prefix, index) => index % 3 === 0 || /\n.?$/u.test(prefix) || prefix === reply);
+    const streaming = { ...defaults, streaming: true };
+    const grown = prefixes.map((prefix) => prepareMarkdown(prefix, streaming));
+    const finished = prepareMarkdown(reply, defaults);
+    vi.resetModules();
+    const fresh = await import("./prepare-markdown.js");
+    // The other way around, so that nothing kept from one text can help or harm the next.
+    for (let index = prefixes.length - 1; index >= 0; index -= 1)
+      expect(fresh.prepareMarkdown(prefixes[index]!, streaming), prefixes[index]).toEqual(
+        grown[index],
+      );
+    expect(fresh.prepareMarkdown(reply, defaults)).toEqual(finished);
+  });
+
+  it("keeps no link a finished reply does not have, though one was read while it grew", () => {
+    const streaming = { ...defaults, streaming: true };
+    prepareMarkdown("See [the site](https://a.co)", streaming);
+    expect(prepareMarkdown("See [the site](https://a.co/private)", streaming).links).toEqual([
+      { label: "the site", url: "https://a.co/private" },
+    ]);
+    expect(prepareMarkdown("See `[the site](https://a.co)`", defaults).links).toEqual([]);
+  });
+});
+
+vi.mock("@opensteer/shared/markdownParser", { spy: true });
+
+const messages = [
+  "Done! Use `map<T>(items[0]!)`.\n\nSee [docs](https://example.org/docs) and [unsafe](javascript:alert(1)).\n\nNext step.",
+  "Open [notes](/tmp/report.md:2).\n\nBefore ![plot](./plot.png) after\n\n![remote](https://example.org/image.jpg)\n\nDone.",
+  "Read [guide][g] and ![graph][pic].\n\nMore text.\n\n[g]: https://example.org\n[pic]: ./chart.png",
+  "[Details](https://example.org)\n\n```md\n[raw](javascript:alert(1))\n\n![raw](./x)\n```\n\n[after](https://a.co)",
+  "- [First](https://a.co)\n\n      ![indented](./x)\n\n  [next](https://b.co)\n\n> ![a](./a.png)",
+  "Visit www.example.org or mail a@example.org\n\nHello!\n\n<javascript:alert(1)> and <https://example.org>",
+  "[before](https://a.co)\n\n<pre>\n\n[raw](javascript:x)\n</pre>\n\n[after](https://b.co)",
+  "See [issue](opensteer:thr_00000000-0000-4000-8000-000000000002)\n\n[private](https://user:pass@example.org)",
+];
+
+it("matches whole-document output through deltas, replacements and finalization", () => {
+  for (const allowed of [true, false]) {
+    const options = { allowInternalLinks: allowed, hasTranscriptImages: allowed, streaming: true };
+    const stream = createMarkdownPreparer(options);
+    for (const message of messages) {
+      for (let end = 1; end <= message.length; end += 3) {
+        const text = message.slice(0, end);
+        expect(stream(text), text).toEqual(prepareMarkdown(text, options));
+      }
+      expect(stream(message)).toEqual(prepareMarkdown(message, { ...options, streaming: false }));
+    }
+  }
+});
+
+it("skips ordinary code and never sends a finished paragraph back to the parser", () => {
+  const parse = vi.mocked(markdownSourceTree);
+  parse.mockClear();
+  const stream = createMarkdownPreparer({ ...defaults, streaming: true });
+  stream("Done! const first = select<T>(items[0]!);");
+  expect(parse).not.toHaveBeenCalled();
+  const prefix = "See [guide](https://example.org).\n\n";
+  stream(prefix);
+  stream(prefix + "Working!");
+  stream(prefix + "Working! [next](https://a.co)");
+  expect(parse.mock.calls.map(([source]) => source)).toEqual([
+    prefix,
+    "Working! [next](https://a.co)",
+  ]);
 });

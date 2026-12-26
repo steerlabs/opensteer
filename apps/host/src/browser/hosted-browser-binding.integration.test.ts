@@ -6,7 +6,12 @@ import { hostedFixture, page } from "./hosted-browser.test-support.js";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import { HostedCdp } from "./hosted-cdp.js";
 import { createId } from "@opensteer/core";
-import { TriggerStore } from "@opensteer/database";
+import {
+  acquireDeploymentAuthorityLease,
+  hostedBrowserLogoutChannel,
+  TriggerStore,
+} from "@opensteer/database";
+import { ManualClock } from "@opensteer/shared/test-support/clock";
 import { describeStore } from "@opensteer/database/test-support/store";
 import { HostedCatalog } from "./hosted-catalog.js";
 import { sql } from "kysely";
@@ -458,11 +463,11 @@ it("gives a fresh bridge its own context and disposes only that context on loss 
   ]);
 });
 
-async function signedInHome() {
+async function signedInHome(clock?: ManualClock) {
   const f = await hostedFixture();
   const { catalog } = f;
   const id = createId("authSession"),
-    now = new Date(),
+    now = new Date(clock?.now() ?? Date.now()),
     expiresAt = new Date(+now + 60000);
   const db = catalog.store.database;
   await db
@@ -487,9 +492,12 @@ async function signedInHome() {
     .mockImplementation(async (action) =>
       action === "end" ? { queued: true } : { url: "https://browser.example.test/" },
     );
-  const home = new HostedHome(catalog, account);
+  const home = new HostedHome(catalog, account, clock);
+  await home.settled();
   return {
     db,
+    catalog,
+    account,
     id,
     expiresAt,
     home,
@@ -548,17 +556,390 @@ it("only acknowledges the exact end delivered before a later write", async () =>
     await f.close();
   }
 });
-it("wakes an empty outbox on open and observes direct session deletion", async () => {
+it("tells the Account that agents ended though the answer to writing it down was lost", async () => {
   const f = await signedInHome();
-  const scheduled = vi.spyOn(globalThis, "setTimeout");
-  try {
-    await vi.waitFor(() => expect(scheduled).toHaveBeenCalledWith(expect.any(Function), 30_000), {
-      timeout: 4000,
+  const lease = await acquireDeploymentAuthorityLease(f.db);
+  await lease.listen(hostedBrowserLogoutChannel, () => f.home.wake());
+  /** The same query, which runs and then loses its connection. */
+  const losing = <Query extends object>(query: Query): Query =>
+    new Proxy(query, {
+      get(target, key) {
+        const member: unknown = Reflect.get(target, key);
+        if (typeof member !== "function") return member;
+        return key === "execute"
+          ? async () => {
+              await member.call(target);
+              throw new Error("connection lost");
+            }
+          : (...args: unknown[]) => losing(member.apply(target, args) as object);
+      },
     });
-    scheduled.mockClear();
+  const insertInto = f.db.insertInto.bind(f.db);
+  vi.spyOn(f.db, "insertInto").mockImplementationOnce(((table: never) =>
+    losing(insertInto(table))) as never);
+  try {
+    await expect(f.home.endAgents()).rejects.toThrow("connection lost");
+    await vi.waitFor(() =>
+      expect(f.call).toHaveBeenCalledWith(
+        "end",
+        { deviceSessionId: null },
+        expect.any(AbortSignal),
+      ),
+    );
+  } finally {
+    await lease.close();
+    await f.close();
+  }
+});
+it("looks no more than every 30 s while nothing is due, and hears of a direct deletion within one second", async () => {
+  const clock = new ManualClock();
+  const f = await signedInHome(clock);
+  const lease = await acquireDeploymentAuthorityLease(f.db);
+  await lease.listen(hostedBrowserLogoutChannel, () => f.home.wake());
+  let queries = 0;
+  const selectFrom = f.db.selectFrom.bind(f.db);
+  const spy = vi.spyOn(f.db, "selectFrom").mockImplementation(((table: never) => {
+    if (table === "hostedBrowserSessions") queries++;
+    return selectFrom(table);
+  }) as typeof f.db.selectFrom);
+  try {
+    const idleBaseline = queries;
+    clock.advanceBy(29_000);
+    await f.home.settled();
+    expect(queries).toBe(idleBaseline);
+
+    // Open a session expiring in 1 hour; verify no 1 s polling runs (only the 30 s safety pass).
+    const distant = new Date(clock.now() + 60 * 60_000);
+    await f.db
+      .updateTable("authSessions")
+      .set({ expiresAt: distant, absoluteExpiresAt: new Date(+distant + 60_000) })
+      .where("id", "=", f.id)
+      .execute();
     await f.open();
-    expect(scheduled).toHaveBeenCalledWith(expect.any(Function), 1000);
+    await f.home.settled();
+    const afterOpen = queries;
+    expect(afterOpen).toBeGreaterThan(idleBaseline);
+    clock.advanceBy(29_000);
+    await f.home.settled();
+    expect(queries).toBe(afterOpen);
+
+    // Direct deletion outside IdentityService must notify and end within one second.
+    const started = performance.now();
     await f.db.deleteFrom("authSessions").where("id", "=", f.id).execute();
+    await vi.waitFor(
+      () =>
+        expect(f.call).toHaveBeenCalledWith(
+          "end",
+          { deviceSessionId: f.id },
+          expect.any(AbortSignal),
+        ),
+      { timeout: 1000 },
+    );
+    expect(performance.now() - started).toBeLessThan(1000);
+  } finally {
+    spy.mockRestore();
+    await lease.close();
+    await f.close();
+  }
+});
+
+it("re-arms to the extended expiry on concurrent session renewal", async () => {
+  const clock = new ManualClock();
+  const f = await signedInHome(clock);
+  try {
+    await f.open();
+    await f.home.settled();
+    // Extend auth_sessions before the initial 60 s browser expiry elapses.
+    const extended = new Date(clock.now() + 180_000);
+    await f.db
+      .updateTable("authSessions")
+      .set({ expiresAt: extended, absoluteExpiresAt: new Date(+extended + 60_000) })
+      .where("id", "=", f.id)
+      .execute();
+    clock.advanceBy(30_000);
+    await f.home.settled();
+    clock.advanceBy(30_000);
+    await vi.waitFor(
+      async () =>
+        expect(
+          await f.db
+            .selectFrom("hostedBrowserSessions")
+            .select("expiresAt")
+            .where("sessionId", "=", f.id)
+            .executeTakeFirst(),
+        ).toEqual({ expiresAt: extended }),
+      { timeout: 4000 },
+    );
+    expect(f.call.mock.calls.filter(([action]) => action === "end")).toHaveLength(0);
+  } finally {
+    await f.close();
+  }
+});
+
+it("recovers within one second after an Account outage, handles >32 rows, fresh sign-outs behind failing ones, hanging calls, and failed outbox reads", async () => {
+  const clock = new ManualClock();
+  const f = await signedInHome(clock);
+  let queries = 0;
+  const selectFrom = f.db.selectFrom.bind(f.db);
+  let failOutboxRead = false;
+  const selectSpy = vi.spyOn(f.db, "selectFrom").mockImplementation(((table: never) => {
+    if (table === "hostedBrowserSessions") {
+      queries++;
+      if (failOutboxRead) {
+        failOutboxRead = false;
+        throw new Error("transient db read error");
+      }
+    }
+    return selectFrom(table);
+  }) as typeof f.db.selectFrom);
+
+  try {
+    // 1. Account outage across multiple failed retries, ending between two tries:
+    //    must deliver within 1 s once Account is reachable again (no 60 s backoff).
+    await f.open();
+    await f.home.settled();
+    let outage = true;
+    f.call.mockImplementation(async (action) => {
+      if (action === "end" && outage) throw new Error("account unreachable");
+      return action === "end" ? { queued: true } : { url: "https://browser.example.test/" };
+    });
+    await f.db.deleteFrom("authSessions").where("id", "=", f.id).execute();
+    f.home.wake();
+    await f.home.settled();
+    // Simulate a 10 s outage with failed retries each second.
+    for (let s = 0; s < 10; s++) {
+      clock.advanceBy(1_000);
+      await f.home.settled();
+    }
+    expect(
+      await f.db
+        .selectFrom("hostedBrowserSessions")
+        .select("sessionId")
+        .where("sessionId", "=", f.id)
+        .executeTakeFirst(),
+    ).toBeDefined();
+    // Account becomes reachable between tries (500 ms after the last try).
+    clock.advanceBy(500);
+    outage = false;
+    clock.advanceBy(500);
+    await vi.waitFor(
+      async () =>
+        expect(
+          await f.db
+            .selectFrom("hostedBrowserSessions")
+            .select("sessionId")
+            .where("sessionId", "=", f.id)
+            .executeTakeFirst(),
+        ).toBeUndefined(),
+      { timeout: 4000 },
+    );
+
+    // 2. More than 32 waiting rows + a fresh sign-out behind failing ones.
+    const batchIds = Array.from({ length: 34 }, () => createId("authSession"));
+    outage = true;
+    await f.db
+      .insertInto("hostedBrowserSessions")
+      .values(
+        batchIds.map((sessionId, index) => ({
+          sessionId,
+          expiresAt: new Date(clock.now() - 10_000 + index),
+          ended: true,
+        })),
+      )
+      .execute();
+    f.home.wake();
+    await f.home.settled();
+    for (let s = 0; s < 5; s++) {
+      clock.advanceBy(1_000);
+      await f.home.settled();
+    }
+    const freshBehind = createId("authSession");
+    await f.db
+      .insertInto("hostedBrowserSessions")
+      .values({ sessionId: freshBehind, expiresAt: new Date(clock.now()), ended: true })
+      .execute();
+    outage = false;
+    clock.advanceBy(1_000);
+    await vi.waitFor(
+      async () =>
+        expect(
+          await f.db.selectFrom("hostedBrowserSessions").select("sessionId").execute(),
+        ).toEqual([]),
+      { timeout: 4000 },
+    );
+
+    // 3. Hanging call does not block a fresh sign-out, and retries within 1 s once the hang ends.
+    const hangingId = createId("authSession");
+    const concurrentFreshId = createId("authSession");
+    const hang = Promise.withResolvers<unknown>();
+    let firstHang = true;
+    f.call.mockImplementation(async (action, body) => {
+      if (
+        action === "end" &&
+        firstHang &&
+        (body as { deviceSessionId?: string }).deviceSessionId === hangingId
+      ) {
+        firstHang = false;
+        return hang.promise;
+      }
+      return action === "end" ? { queued: true } : { url: "https://browser.example.test/" };
+    });
+    await f.db
+      .insertInto("hostedBrowserSessions")
+      .values({ sessionId: hangingId, expiresAt: new Date(clock.now()), ended: true })
+      .execute();
+    f.home.wake();
+    await f.home.settled();
+    await f.db
+      .insertInto("hostedBrowserSessions")
+      .values({ sessionId: concurrentFreshId, expiresAt: new Date(clock.now()), ended: true })
+      .execute();
+    f.home.wake();
+    await vi.waitFor(
+      async () =>
+        expect(
+          await f.db
+            .selectFrom("hostedBrowserSessions")
+            .select("sessionId")
+            .where("sessionId", "=", concurrentFreshId)
+            .executeTakeFirst(),
+        ).toBeUndefined(),
+      { timeout: 4000 },
+    );
+    // Reject the hanging call after several ticks; must retry within 1 s.
+    clock.advanceBy(5_000);
+    await f.home.settled();
+    hang.reject(new Error("timed out"));
+    await hang.promise.catch(() => undefined);
+    await Promise.resolve();
+    await Promise.resolve();
+    clock.advanceBy(1_000);
+    await vi.waitFor(
+      async () =>
+        expect(
+          await f.db
+            .selectFrom("hostedBrowserSessions")
+            .select("sessionId")
+            .where("sessionId", "=", hangingId)
+            .executeTakeFirst(),
+        ).toBeUndefined(),
+      { timeout: 4000 },
+    );
+
+    // 4. Failed outbox read retries within 1 s (not 5 s).
+    const failedReadId = createId("authSession");
+    await f.db
+      .insertInto("hostedBrowserSessions")
+      .values({ sessionId: failedReadId, expiresAt: new Date(clock.now()), ended: true })
+      .execute();
+    failOutboxRead = true;
+    f.home.wake();
+    await f.home.settled();
+    clock.advanceBy(1_000);
+    await vi.waitFor(
+      async () =>
+        expect(
+          await f.db
+            .selectFrom("hostedBrowserSessions")
+            .select("sessionId")
+            .where("sessionId", "=", failedReadId)
+            .executeTakeFirst(),
+        ).toBeUndefined(),
+      { timeout: 4000 },
+    );
+
+    // 5. Once the post-delivery pass sees nothing waiting, the next look is 30 s away.
+    clock.advanceBy(1_000);
+    await f.home.settled();
+    const settledQueries = queries;
+    clock.advanceBy(29_000);
+    await f.home.settled();
+    expect(queries).toBe(settledQueries);
+  } finally {
+    selectSpy.mockRestore();
+    await f.close();
+  }
+});
+
+it("finds an end nobody announced within 30 s, though nothing was waiting before", async () => {
+  const clock = new ManualClock();
+  const f = await signedInHome(clock);
+  try {
+    await f.db
+      .insertInto("hostedBrowserSessions")
+      .values({ sessionId: "agent", expiresAt: new Date(clock.now()), ended: true })
+      .execute();
+    clock.advanceBy(30_000);
+    await vi.waitFor(() =>
+      expect(f.call).toHaveBeenCalledWith(
+        "end",
+        { deviceSessionId: null },
+        expect.any(AbortSignal),
+      ),
+    );
+  } finally {
+    await f.close();
+  }
+});
+it("sends an end once, though it was sent and settled while the Home read what waits", async () => {
+  const f = await signedInHome();
+  const answered = Promise.withResolvers<{ queued: true }>();
+  f.call.mockImplementation(async (action) =>
+    action === "end" ? answered.promise : { url: "https://browser.example.test/" },
+  );
+  const [read, returned] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  /** The same query, whose answer is held back once it has been read. */
+  const held = <Query extends object>(query: Query): Query =>
+    new Proxy(query, {
+      get(target, key) {
+        const member: unknown = Reflect.get(target, key);
+        if (typeof member !== "function") return member;
+        return key === "execute"
+          ? async () => {
+              const rows: unknown = await member.call(target);
+              read.resolve();
+              await returned.promise;
+              return rows;
+            }
+          : (...args: unknown[]) => held(member.apply(target, args) as object);
+      },
+    });
+  const waiting = () => f.db.selectFrom("hostedBrowserSessions").select("sessionId").execute();
+  try {
+    const ending = f.home.endAgents();
+    await vi.waitFor(() => expect(f.call).toHaveBeenCalledOnce());
+    const selectFrom = f.db.selectFrom.bind(f.db);
+    vi.spyOn(f.db, "selectFrom").mockImplementationOnce(((table: never) =>
+      held(selectFrom(table))) as never);
+    f.home.wake();
+    await read.promise;
+    answered.resolve({ queued: true });
+    await vi.waitFor(async () => expect(await waiting()).toEqual([]));
+    returned.resolve();
+    await ending;
+    await f.home.settled();
+    expect(f.call).toHaveBeenCalledOnce();
+  } finally {
+    returned.resolve();
+    await f.close();
+  }
+});
+it("catches an unannounced deletion within 30 s and reports endAgents Account failures", async () => {
+  const clock = new ManualClock();
+  const f = await signedInHome(clock);
+  try {
+    const distant = new Date(clock.now() + 60 * 60_000);
+    await f.db
+      .updateTable("authSessions")
+      .set({ expiresAt: distant, absoluteExpiresAt: new Date(+distant + 60_000) })
+      .where("id", "=", f.id)
+      .execute();
+    await f.open();
+    await f.home.settled();
+
+    // Nothing wakes the Home: the database's word of this sign-out is lost.
+    await f.db.deleteFrom("authSessions").where("id", "=", f.id).execute();
+    clock.advanceBy(30_000);
     await vi.waitFor(
       () =>
         expect(f.call).toHaveBeenCalledWith(
@@ -568,11 +949,31 @@ it("wakes an empty outbox on open and observes direct session deletion", async (
         ),
       { timeout: 4000 },
     );
+
+    // endAgents() must propagate Account failures so BrowserService reports them to onError.
+    f.call.mockRejectedValueOnce(new Error("account down"));
+    await expect(f.home.endAgents()).rejects.toThrow("account down");
   } finally {
-    scheduled.mockRestore();
     await f.close();
   }
 });
+
+it("says that endAgents could not read what waits, and sends it a second later", async () => {
+  const clock = new ManualClock();
+  const f = await signedInHome(clock);
+  try {
+    vi.spyOn(f.db, "selectFrom").mockImplementationOnce(() => {
+      throw new Error("read failed");
+    });
+    await expect(f.home.endAgents()).rejects.toThrow("read failed");
+    expect(f.call).not.toHaveBeenCalled();
+    clock.advanceBy(1_000);
+    await vi.waitFor(() => expect(f.call).toHaveBeenCalledOnce());
+  } finally {
+    await f.close();
+  }
+});
+
 it("keeps a real wait distinct from unavailable or incompatible Account replies", async () => {
   const f = await signedInHome();
   try {

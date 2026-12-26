@@ -22,7 +22,6 @@ import {
   useEffect,
   useRef,
   useState,
-  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import {
@@ -37,7 +36,7 @@ import {
 } from "react-native";
 import Animated, { LayoutAnimationConfig } from "react-native-reanimated";
 import { color, space } from "../theme.js";
-import { useAppForeground } from "../ui/foreground.js";
+import { useSecondClock } from "./second-clock.js";
 import { appear, exit } from "../ui/motion.js";
 import { AppText, monoFontFamily } from "../ui/primitives.js";
 import { AgentMark } from "./agent-mark.js";
@@ -53,42 +52,6 @@ import { trace, traceHitSlop } from "./trace-styles.js";
  * `@opensteer/client`'s subagent model; this file only lays them out.
  */
 
-/* ---- One clock for every elapsed label ---- */
-
-const clockListeners = new Set<() => void>();
-let clockTimer: ReturnType<typeof setInterval> | null = null;
-
-function subscribeClock(listener: () => void): () => void {
-  clockListeners.add(listener);
-  clockTimer ??= setInterval(() => {
-    for (const tick of clockListeners) tick();
-  }, 1_000);
-  return () => {
-    clockListeners.delete(listener);
-    if (clockListeners.size === 0 && clockTimer !== null) {
-      clearInterval(clockTimer);
-      clockTimer = null;
-    }
-  };
-}
-
-const noClock = () => () => undefined;
-const wholeSecond = () => Math.floor(Date.now() / 1_000) * 1_000;
-
-/** Now, to the second, while `ticking`; one shared timer drives every caller. */
-function useClock(ticking: boolean): number {
-  const held = useRef<number | null>(null);
-  const getSnapshot = useCallback(() => {
-    if (ticking) {
-      held.current = wholeSecond();
-      return held.current;
-    }
-    held.current ??= Date.now();
-    return held.current;
-  }, [ticking]);
-  return useSyncExternalStore(ticking ? subscribeClock : noClock, getSnapshot, getSnapshot);
-}
-
 /** The elapsed time alone redraws each second; the row around it does not. */
 export function Elapsed(props: {
   readonly endedAt: string | null;
@@ -96,8 +59,7 @@ export function Elapsed(props: {
   readonly style?: StyleProp<TextStyle>;
 }): ReactNode {
   const live = useContext(AgentsLive);
-  const foreground = useAppForeground();
-  const now = useClock(live && foreground && props.endedAt === null);
+  const now = useSecondClock(live && props.endedAt === null);
   const end = props.endedAt === null ? now : Date.parse(props.endedAt);
   return (
     <AppText role="caption" style={[trace.cardClock, styles.time, props.style]}>

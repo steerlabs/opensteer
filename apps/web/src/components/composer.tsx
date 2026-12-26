@@ -30,10 +30,12 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  use,
   useState,
   type DragEvent,
   type ReactNode,
 } from "react";
+import { HostToComeContext } from "../desktop/host-to-come.js";
 import { type ArtifactContentPart, type PlaceContentPart } from "@opensteer/core";
 import type { HarnessCommand } from "@opensteer/protocol";
 import type { PendingSubmission } from "../host/message-outbox.js";
@@ -265,7 +267,7 @@ export function Composer({
   recipient = null,
   restore = null,
   running = false,
-  sendBlocked = null,
+  sendBlocked: blocked = null,
   sendLabel = "Send message",
   stopLabel = "Stop the run",
   stopping: runStopping = false,
@@ -371,7 +373,8 @@ export function Composer({
       end: latestDraft.current.length,
     };
   const startDictation = () => {
-    if (!dictation || dictation.getSnapshot().phase !== "idle") return;
+    // A press reaches the button even while it is disabled.
+    if (hostToCome || !dictation || dictation.getSnapshot().phase !== "idle") return;
     performance.mark("dictation-press");
     baseSelection.current = readSelection();
     editorRef.current?.focus();
@@ -455,6 +458,9 @@ export function Composer({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const appliedRestore = useRef<ComposerRestore | null>(null);
   const blockedById = useId();
+  // Sending, Stop and dictating come on by themselves once the Host answers; the words stay.
+  const hostToCome = use(HostToComeContext);
+  const sendBlocked = blocked ?? hostToCome;
   // While the main computer is asleep Stop can't reach it: it says so instead of failing.
   const away = useMainComputerAway(connection ?? null);
   const staged = useStagedAttachments(attachments);
@@ -715,14 +721,14 @@ export function Composer({
   };
 
   const stop = useCallback(async () => {
-    if (!onStop || stopping || disabled || readOnly) return;
+    if (!onStop || stopping || disabled || readOnly || hostToCome !== null) return;
     setRequestingStop(true);
     try {
       await onStop();
     } finally {
       setRequestingStop(false);
     }
-  }, [onStop, stopping, disabled, readOnly]);
+  }, [onStop, stopping, disabled, readOnly, hostToCome]);
 
   const resumable =
     onResume !== undefined &&
@@ -970,7 +976,9 @@ export function Composer({
         type="button"
         aria-label={dictationStartLabel(view.languageName ?? "")}
         title={dictationLabels.dictate}
-        disabled={disabled || readOnly || view.blocked || view.phase !== "idle"}
+        disabled={
+          disabled || readOnly || view.blocked || view.phase !== "idle" || hostToCome !== null
+        }
         // The press is the start: the bar shows on pointer-down, not on release.
         onPointerDown={(event) => {
           if (event.button === 0) {
@@ -1057,9 +1065,9 @@ export function Composer({
       {view.phase === "idle" ? microphone : null}
       {showStop ? (
         <StopButton
-          disabled={stopping || disabled || readOnly || away !== null}
+          disabled={stopping || disabled || readOnly || away !== null || hostToCome !== null}
           label={stopLabel}
-          reason={away ? `${away.title}. ${away.detail}` : null}
+          reason={hostToCome ?? (away ? `${away.title}. ${away.detail}` : null)}
           onStop={() => void stop()}
           returnFocusTo={fieldRef}
         />

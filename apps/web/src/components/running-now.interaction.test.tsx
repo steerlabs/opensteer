@@ -4,6 +4,8 @@ import type { HostClient, TranscriptFixtureSnapshot } from "@opensteer/client/ho
 import { MockHostClient } from "@opensteer/client/mock";
 import { scopedTranscriptFixture, testHostConnection } from "@opensteer/client/test-support";
 import { act } from "react";
+import { ScreenVisibility, useBackgroundOutput } from "@opensteer/client/react";
+import { pageVisible, observePageVisibility } from "../page-visibility.js";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -108,4 +110,53 @@ it("shows what outlived a reply, its latest output on request, and stops all of 
       null,
     ),
   );
+});
+
+it("keeps output through a hidden minute and ignores a late answer from before the pause", async () => {
+  vi.useFakeTimers();
+  const late = Promise.withResolvers<ReadonlyMap<string, string>>();
+  const read = vi
+    .fn()
+    .mockResolvedValueOnce(new Map([["job", "first"]]))
+    .mockReturnValueOnce(late.promise)
+    .mockResolvedValue(new Map([["job", "latest"]]));
+  const host = { readBackgroundWork: read };
+  function Output() {
+    return useBackgroundOutput(host, "thread")?.get("job") ?? null;
+  }
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const visible = async (value: string) => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+  };
+  try {
+    await act(async () =>
+      root.render(
+        <ScreenVisibility value={{ visible: pageVisible, subscribe: observePageVisibility }}>
+          <Output />
+        </ScreenVisibility>,
+      ),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(read).toHaveBeenCalledTimes(2);
+    await visible("hidden");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(container.textContent).toBe("first");
+    expect(read).toHaveBeenCalledTimes(2);
+    await visible("visible");
+    expect(read).toHaveBeenCalledTimes(3);
+    await act(async () => late.resolve(new Map([["job", "stale"]])));
+    expect(container.textContent).toBe("latest");
+  } finally {
+    act(() => root.unmount());
+    Reflect.deleteProperty(document, "visibilityState");
+    vi.useRealTimers();
+  }
 });

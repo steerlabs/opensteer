@@ -7,6 +7,14 @@ import { CoalescedWake } from "@opensteer/shared/coalescedWake";
 import type { ChannelAdapterRegistry } from "./adapter-registry.js";
 import type { ChannelHostClient } from "./host-client.js";
 
+/** How soon to ask again for work when nothing says it is there, or the last ask failed. */
+const claimIntervalMs = 500;
+/**
+ * How often to ask while the Host says when there is work. Its frames arrive in order on a stream
+ * whose loss is a reconnect, which claims by itself, so this only covers a wake the Host missed.
+ */
+const recoveryIntervalMs = 60_000;
+
 export interface ChannelDeliveryWorkerOptions {
   readonly active?: boolean;
 }
@@ -18,9 +26,14 @@ export class ChannelDeliveryWorker {
   #started = false;
   #connected = false;
   #active: boolean;
-  readonly #drains = new CoalescedWake({ run: () => this.#drain() });
+  #hostWakes = false;
+  #claimFailed = false;
+  readonly #drains = new CoalescedWake({
+    run: () => this.#drain(),
+    onSettled: () => this.#syncTimer(),
+  });
   #streamStop: AbortController | null = null;
-  #timer: ReturnType<typeof setInterval> | null = null;
+  #timer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     host: ChannelHostClient,
@@ -49,9 +62,11 @@ export class ChannelDeliveryWorker {
     if (this.#mayClaim()) this.#drains.wake();
   }
 
-  resume(): void {
+  /** `hostWakes`: this stream's Host says when a delivery may be claimed (`deliveryWake`). */
+  resume({ hostWakes }: { readonly hostWakes: boolean }): void {
     if (this.#closed || this.#connected) return;
     this.#connected = true;
+    this.#hostWakes = hostWakes;
     this.#streamStop = new AbortController();
     this.#syncTimer();
     this.wake();
@@ -78,15 +93,16 @@ export class ChannelDeliveryWorker {
     return !this.#closed && this.#connected && this.#active;
   }
 
+  /** Arms the next ask from what the last one found: each pass ends here. */
   #syncTimer(): void {
-    const shouldPoll = this.#started && this.#mayClaim();
-    if (shouldPoll && !this.#timer) {
-      this.#timer = setInterval(() => this.wake(), 500);
-      this.#timer.unref();
-    } else if (!shouldPoll && this.#timer) {
-      clearInterval(this.#timer);
-      this.#timer = null;
-    }
+    if (this.#timer) clearTimeout(this.#timer);
+    this.#timer = null;
+    if (!this.#started || !this.#mayClaim()) return;
+    this.#timer = setTimeout(
+      () => this.wake(),
+      this.#hostWakes && !this.#claimFailed ? recoveryIntervalMs : claimIntervalMs,
+    );
+    this.#timer.unref();
   }
 
   /**
@@ -95,11 +111,13 @@ export class ChannelDeliveryWorker {
    * finished, since its claim carries the destination and the secrets the send needs.
    */
   async #drain(): Promise<void> {
-    for (let processed = 0; processed < 100 && this.#mayClaim(); processed += 1) {
+    while (this.#mayClaim()) {
       let claim;
       try {
         claim = await this.#host.claimDelivery();
+        this.#claimFailed = false;
       } catch {
+        this.#claimFailed = true;
         return;
       }
       if (!claim) return;

@@ -167,7 +167,7 @@ import {
 import { requireDeviceAccess, requireRunnerDeviceAccess } from "../administration/device-access.js";
 import { DeviceAskReconciler } from "../devices/device-ask-reconciler.js";
 import { digestSecret } from "@opensteer/shared/secretDigest";
-import { DeadlineDrain } from "./deadline-drain.js";
+import { DeadlineDrain } from "@opensteer/shared/deadlineDrain";
 import { fetchUntil } from "./fetch-until.js";
 import { assignmentReturnPass } from "./assignment-return-pass.js";
 import { executionLeaseDrain } from "./execution-leases.js";
@@ -253,6 +253,7 @@ import {
   ChannelStore,
   createDatabase,
   databaseShutdownDetails,
+  hostedBrowserLogoutChannel,
   IntegrationAuthAttemptStore,
   ComputerOperationStore,
   readDeviceRulebook,
@@ -914,18 +915,17 @@ export async function createHostRuntime(
     // A committed plugin change may leave a shared app's links behind its active version.
     let followSharedApps: () => void = () => undefined;
     const resourceRevisions = new ResourceRevisions((kinds) => realtime.resourcesChanged(kinds));
-    const readLiveTail = (threadId: import("@opensteer/core").ThreadId) =>
-      void database
-        .selectFrom("threads")
-        .select("nextTranscriptPosition")
-        .where("id", "=", threadId)
-        .executeTakeFirst()
-        .then((row) => row && liveText.observeTail(threadId, row.nextTranscriptPosition))
-        .catch(reportMutationFailure);
     const liveText = new PersonalLiveText(
       realtime,
       (runId) => runnerRegistry?.requestLiveProgress(runId),
-      readLiveTail,
+      (threadId) =>
+        database
+          .selectFrom("threads")
+          .select("nextTranscriptPosition")
+          .where("id", "=", threadId)
+          .executeTakeFirst()
+          .then((row) => row?.nextTranscriptPosition),
+      (error) => reportMutationFailure(error),
       (read) => runnerRegistry?.setLiveReaders(read) ?? new Set(),
     );
     const trackLiveRun = async (runId: RunId, bindingGeneration: number) => {
@@ -942,7 +942,6 @@ export async function createHostRuntime(
         .executeTakeFirst();
       if (!current) return;
       liveText.track(runId, { ...current, bindingGeneration });
-      readLiveTail(current.threadId);
       const nodes = await database
         .selectFrom("executionNodes")
         .select(["id as nodeId", "parentNodeId"])
@@ -970,6 +969,8 @@ export async function createHostRuntime(
     };
     let react = (_reaction: PersonalCommitReaction): void => undefined;
     let browserTabsChanged = (_tabIds: ReadonlySet<string>): void => undefined;
+    // Removing a computer app can revoke the channels that were a use of it.
+    let channelService: ChannelService | undefined;
     let wakeExecutionCoordinator = (): void => undefined;
     let computerBack = (_runnerId: RunnerId): void => undefined;
     let syncHead = "0";
@@ -1001,9 +1002,7 @@ export async function createHostRuntime(
           void commandRequestsForTools?.actions.observeAccounts().catch(reportMutationFailure);
         realtime.wake(notice.head, notice.changedScopes);
         refreshReturnHints(notice.resourceKinds);
-        // A durable card can pass an on-screen provisional one: move that card to the new tail.
-        for (const threadId of liveText.provisionalThreads())
-          if (notice.changedScopes.has(`thread:${threadId}`)) readLiveTail(threadId);
+        liveText.committed(notice.changedScopes);
         resourceRevisions.committed(notice.resourceKinds, notice.head);
         // Settings and other store writes can change the inventory without a named plugin notice.
         if (notice.resourceKinds.has("plugin")) {
@@ -1011,6 +1010,8 @@ export async function createHostRuntime(
           queuePluginSync();
           followSharedApps();
         }
+        if (notice.resourceKinds.has("plugin") || notice.resourceKinds.has("machine"))
+          channelService?.computersChanged();
         browserTabsChanged(notice.changedTabs);
         options.onPersonalCommit?.();
       },
@@ -1019,7 +1020,11 @@ export async function createHostRuntime(
         options.onPersonalReaction?.(reaction);
       },
       onFailure: (error, operation) => {
-        if (operation === "wake") realtime.closeAll("Personal state delivery failed");
+        if (operation === "wake") {
+          realtime.closeAll("Personal state delivery failed");
+          // Sockets reconnect and resynchronize. A held call has none, so it reads again now.
+          realtime.wake(syncHead, new Set(["deployment"]));
+        }
         reportMutationFailure(error);
       },
     });
@@ -1472,6 +1477,7 @@ export async function createHostRuntime(
       onPhoneDisplayCapability: (status) =>
         app.log.info(status, "Phone display capability changed"),
       onChanged: (runnerId) => {
+        displayStreams?.routeChanged(runnerId);
         nativeMedia?.routeChanged(runnerId);
         announceResources("machine");
         notices.notify({ runnerId });
@@ -1793,6 +1799,9 @@ export async function createHostRuntime(
     const hostedAccount = config.managedHome
       ? new HostedAccount(store, config.managedHome.accountOrigin, options.accountControlFetch)
       : undefined;
+    // Every sign-out ends its cloud browsers at once, whichever process made it.
+    if (hostedAccount)
+      await authorityLease.listen(hostedBrowserLogoutChannel, () => hostedHome?.wake());
     const initialMain = hostedAccount ? await readManagedMainRunner() : undefined;
     const initialPlacement = initialMain ? await hostedAccount?.placement(initialMain) : undefined;
     const runnerAuthenticator = new RunnerAuthenticator({
@@ -2025,7 +2034,11 @@ export async function createHostRuntime(
               )?.label) ?? "An agent",
       }),
       onError: (error) => reportBrowserSignInError(error),
-      onContinuationReady: () => notifyIntegrationContinuations(),
+      onContinuationReady: () => {
+        notifyIntegrationContinuations();
+        // The Request settled in an earlier commit. A call held on it waits for this too.
+        realtime.wake(syncHead, new Set(["requests"]));
+      },
       onDeadlineChanged: () => deadlines?.wake(),
       onPendingBrowserPins: (key, pins) => browser.setRequestPins(key, pins),
 
@@ -2168,7 +2181,11 @@ export async function createHostRuntime(
       onDiagnostic: (phase, detail) => {
         if (detail) app.log.warn({ phase, detail }, "The plugin engine reported a failure");
       },
-      authorize: (input, signal) => pluginAuthority.authorize(input, signal),
+      authorize: (input, signal) => {
+        // Before the write, so one that ends without its notice leaves nothing kept either.
+        if (input.write && input.plugin) pluginExecutions?.dataMayChange(input.plugin);
+        return pluginAuthority.authorize(input, signal);
+      },
       schedules: {
         admit: async (input, process) => {
           const settings = await findPersonalSettings(database);
@@ -2200,6 +2217,7 @@ export async function createHostRuntime(
         return pluginHomeCalls.call(await personalOwnerId(database), input, signal);
       },
       dataChanged: async (plugin) => {
+        pluginExecutions?.dataMayChange(plugin);
         notices.dataChanged(await personalOwnerId(database), plugin);
       },
       toolsChanged: () => pluginListings?.wake(),
@@ -2308,6 +2326,8 @@ export async function createHostRuntime(
         announceResources("machine", "tab");
       },
       log: (event, details) => logComputerLifecycle(event, details),
+      unavailable: (viewId, generation, reason) =>
+        displayStreams?.ownerViewUnavailable(viewId, generation, reason),
       ended: (viewId, generation, reason) => {
         displayStreams?.endOwnerView(viewId, generation, reason);
         nativeMedia?.endOwnerView({ kind: "owner-view", viewId, generation }, reason);
@@ -2590,8 +2610,6 @@ export async function createHostRuntime(
               : null;
           }
         : undefined;
-    // Removing a computer app can revoke the channels that were a use of it.
-    let channelService: ChannelService | undefined;
     const notifications = new NotificationStore(
       database,
       options.notificationTiming?.now ? { now: options.notificationTiming.now } : {},
@@ -2719,6 +2737,9 @@ export async function createHostRuntime(
           break;
         case "deadlinesChanged":
           deadlines?.wake();
+          break;
+        case "channelDeliveriesChanged":
+          channelService?.wakeDeliveries();
           break;
         case "executionCommandsChanged":
           wakeExecutionCoordinator();
@@ -4952,6 +4973,7 @@ export async function createHostRuntime(
     const requestHold = new RequestHold({
       store,
       continuations,
+      realtime,
       onStopped: () => {
         wakeExecutionCoordinator();
       },
@@ -5383,6 +5405,7 @@ export async function createHostRuntime(
       () => commandRequests,
       requestHold,
       (caller) => longRequestHold(caller.claims.runId),
+      realtime,
     );
     const screens = new ScreenTools({ database, realtime, store, tabs, work: agentWork });
     const commandTools = new CommandTools({

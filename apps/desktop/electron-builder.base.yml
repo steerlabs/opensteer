@@ -16,7 +16,8 @@ afterAllArtifactBuild: scripts/after-all-artifact-build.cjs
 files:
   - dist/**
   - package.json
-  - "!dist/**/*.map"
+  # Nothing in the app reads a source map.
+  - "!**/*.map"
   - "!node_modules/@opensteer/**"
   # Ship the Agent SDK JavaScript; Claude Code is installed by the person.
   - "!**/node_modules/@anthropic-ai/claude-agent-sdk-*/**"

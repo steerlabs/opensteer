@@ -368,8 +368,10 @@
   box-shadow: 0 0 0 0.5px rgb(255 255 255 / 22%);
   color: var(--text-on-color);
   opacity: 0;
-  transition: opacity var(--duration-fast) var(--ease-out);
-  backdrop-filter: blur(8px);
+  /* Unseen it blurs nothing; the blur leaves once the badge has faded. */
+  transition:
+    opacity var(--duration-fast) var(--ease-out),
+    backdrop-filter 0s var(--duration-fast);
 }
 
 .shelf-piece__badge svg {
@@ -381,6 +383,8 @@
 .shelf-piece--image:hover .shelf-piece__badge,
 .shelf-piece--image:focus-within .shelf-piece__badge {
   opacity: 1;
+  backdrop-filter: blur(8px);
+  transition-delay: 0s;
 }
 
 /* Where an upload stands, over the picture or in a well. */
@@ -690,6 +694,7 @@
 @media (any-pointer: coarse) {
   .shelf-piece__badge {
     opacity: 1;
+    backdrop-filter: blur(8px);
   }
 
   .shelf-piece__action {

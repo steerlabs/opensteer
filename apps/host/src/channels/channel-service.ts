@@ -47,11 +47,7 @@ import {
   type ChannelCredentialPurpose,
   type RuntimeChannelRequest,
 } from "@opensteer/channel-protocol";
-import {
-  type BackoffNoLaterThan,
-  DeadlineDrain,
-  retryWithBackoff,
-} from "../runtime/deadline-drain.js";
+import { DeadlineDrain, retryWithBackoff } from "@opensteer/shared/deadlineDrain";
 import { appPermissions } from "../plugins/app-permissions.js";
 import type { OpensteerMcpService } from "../mcp/opensteer-mcp-service.js";
 import { resolveBridgeCaller } from "./bridge-caller.js";
@@ -98,7 +94,11 @@ export class ChannelService {
   readonly #restorePending: () => boolean;
   #ensureRuntimeInFlight: Promise<void> | null = null;
   #closed = false;
-  readonly #drains: DeadlineDrain;
+  #started = false;
+  /** Whether a reply was open at the last look. One made since wakes the drain by itself. */
+  #replyOpen = false;
+  readonly #ingress: DeadlineDrain;
+  readonly #deliveries: DeadlineDrain;
   /** Tells each connected computer which chat accounts it carries, until it has heard. */
   readonly #telling: DeadlineDrain;
   #nextPruneAt = 0;
@@ -115,8 +115,12 @@ export class ChannelService {
     this.#ensureRuntime = options.ensureRuntime;
     this.#online = options.online ?? ((runnerId) => this.#relay.isConnected(runnerId));
     this.#restorePending = options.restorePending ?? (() => false);
-    this.#drains = new DeadlineDrain({
+    this.#ingress = new DeadlineDrain({
       drain: () => this.#drainIngress(),
+      ...(options.onError ? { onError: options.onError } : {}),
+    });
+    this.#deliveries = new DeadlineDrain({
+      drain: () => this.#announceDeliveries(),
       ...(options.onError ? { onError: options.onError } : {}),
     });
     this.#telling = new DeadlineDrain({
@@ -126,16 +130,37 @@ export class ChannelService {
   }
 
   start(): void {
-    this.#drains.start();
+    this.#started = true;
+    this.#ingress.start();
+    this.#deliveries.start();
   }
 
   async close(): Promise<void> {
     this.#closed = true;
-    await Promise.all([this.#drains.close(), this.#telling.close()]);
+    await Promise.all([this.#ingress.close(), this.#deliveries.close(), this.#telling.close()]);
   }
 
+  /** The Home may start work again, or a chat is back: what came in and what goes out go on. */
   wake(): void {
-    this.#drains.wake();
+    this.#ingress.wake();
+    this.wakeDeliveries();
+  }
+
+  /**
+   * Something to send was made, or what held it back is gone. Before the service starts
+   * there is nothing to do: its start looks at all there is, and on a Home that moved to another
+   * computer it never starts. (`DeadlineDrain` itself runs on a wake alone, which others start by.)
+   */
+  wakeDeliveries(): void {
+    if (this.#started) this.#deliveries.wake();
+  }
+
+  /**
+   * A computer or a plugin changed, which may let an iMessage chat's replies go: they are held
+   * while its Mac, or Messages on it, is turned off. Nothing to look at while none is open.
+   */
+  computersChanged(): void {
+    if (this.#replyOpen) this.wakeDeliveries();
   }
 
   /**
@@ -596,6 +621,8 @@ export class ChannelService {
         await this.#syncRuntime(runnerId);
       }),
     );
+    // What waits to go out may be another computer's now.
+    this.wakeDeliveries();
     const failed = told.filter((one) => one.status === "rejected");
     for (const { reason } of failed) this.#onError?.(reason);
     return failed.length ? retryWithBackoff : null;
@@ -688,7 +715,7 @@ export class ChannelService {
     ) {
       throw new OpensteerError({ code: "not_found", message: "Channel connection not found" });
     }
-    return this.#channels.commitIngress(parsedConnectionId, event, () => this.wake());
+    return this.#channels.commitIngress(parsedConnectionId, event, () => this.#ingress.wake());
   }
 
   async claimDelivery(runnerId: RunnerId, leaseSeconds: number) {
@@ -698,7 +725,7 @@ export class ChannelService {
     );
     if (!claim) return null;
     // Its lease is a deadline the drain keeps, in case its runtime stops answering.
-    this.wake();
+    this.wakeDeliveries();
     const secrets =
       claim.connection.credentialId === null
         ? {}
@@ -754,8 +781,9 @@ export class ChannelService {
         ? { retryAfterMs: Math.min(86_400, Math.max(1, input.retryAfterSeconds)) * 1_000 }
         : {}),
     });
-    // One that may be tried again may have reached the retry limit: the drain settles it.
-    if (input.outcome === "retryable-failed") this.wake();
+    // What waited behind it can go now, on whichever computer has the account by now; or its retry
+    // is a deadline the drain keeps, or it reached the retry limit and is settled.
+    this.wakeDeliveries();
   }
 
   async handleRuntimeRequest(runnerIdInput: string, request: RuntimeChannelRequest) {
@@ -790,6 +818,8 @@ export class ChannelService {
           runnerId,
         });
         if (back) await this.#wakeHeld(request.payload.connectionId);
+        // Its replies are held until its transport is connected, whatever its account said before.
+        else if (request.payload.status === "connected") this.wakeDeliveries();
         return {};
       }
     }
@@ -801,7 +831,7 @@ export class ChannelService {
     await this.#relay.request(runnerId, "connections.sync", { connections });
   }
 
-  async #drainIngress(): Promise<Date | null | typeof retryWithBackoff | BackoffNoLaterThan> {
+  async #drainIngress(): Promise<Date | null | typeof retryWithBackoff> {
     const now = new Date();
     // A message that arrives while this Home may not start work waits in its queue, unclaimed;
     // the drain is woken when the Home may start work again.
@@ -842,13 +872,26 @@ export class ChannelService {
     // not claim (another transaction holds it) backs off rather than spinning;
     // after a claim a due one simply runs again.
     const next = await this.#channels.nextIngressDeadline(now);
-    // A send whose runtime stopped answering is settled here too, so it becomes `unknown` when
-    // its lease runs out even while no runtime holds a chat account and none asks for work.
+    return next && next.getTime() <= now.getTime() && claimed === 0 ? retryWithBackoff : next;
+  }
+
+  /**
+   * Tells each computer that holds a delivery ready to be claimed, and keeps the next deadline: a
+   * retry that falls due, or a lease that runs out. A send whose runtime stopped answering is
+   * settled here, so it becomes `unknown` even while no runtime asks for work. A computer already
+   * told is not told again by time: it claims until nothing is left, and asks by itself now and
+   * then in case a wake was missed here.
+   */
+  async #announceDeliveries(): Promise<Date | null> {
+    // Nothing leaves a Home that may not start work: the drain is woken when it may again.
+    if (mainComputerStanding(await readMainComputer(this.#store.database), new Date()) !== "ok")
+      return null;
+    this.#replyOpen = await this.#channels.hasOpenDeliveries();
+    if (!this.#replyOpen) return null;
     const leases = await this.#channels.settleDeliveryLeases(new Date());
-    if (next && next.getTime() <= now.getTime() && claimed === 0) {
-      return leases ? { backoffNoLaterThan: leases } : retryWithBackoff;
-    }
-    return next && (!leases || next.getTime() <= leases.getTime()) ? next : leases;
+    const { nextDue, runnerIds } = await this.#channels.claimableDeliveryRunners();
+    for (const runnerId of runnerIds) this.#relay.deliveriesAvailable(runnerId);
+    return leases && nextDue ? new Date(Math.min(+leases, +nextDue)) : (leases ?? nextDue);
   }
 
   /**

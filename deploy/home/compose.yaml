@@ -15,13 +15,14 @@ x-pod: &pod
   <<: *container
   network_mode: "service:host"
 
-# Checked every 2 s while a service starts (up to 60 s, so a start is seen as soon as before),
-# then every 30 s: on a small machine the old 3 s checks, each starting Node, kept about 0.4 of a
-# core busy at idle. Two failures in a row (about a minute, as before) mark a service unhealthy.
+# Checked every half second while a service starts (up to 60 s; a start waits for the next check of
+# one service after another), then every 30 s: on a small machine the old 3 s checks, each starting
+# Node, kept about 0.4 of a core busy at idle. Two failures in a row (about a minute, as before)
+# mark a service unhealthy.
 # The probes are bash's own /dev/tcp and a file read: no process beyond the shell itself.
 x-health: &health
   interval: 30s
-  start_interval: 2s
+  start_interval: 500ms
   start_period: 60s
   timeout: 4s
   retries: 2

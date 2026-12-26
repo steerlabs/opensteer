@@ -1,4 +1,4 @@
-import { DeadlineDrain, retryWithBackoff } from "../runtime/deadline-drain.js";
+import { DeadlineDrain, retryWithBackoff } from "@opensteer/shared/deadlineDrain";
 import type { Clock } from "@opensteer/shared/clock";
 
 interface RequestDeadlineOptions {

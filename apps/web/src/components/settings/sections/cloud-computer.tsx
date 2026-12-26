@@ -1,3 +1,4 @@
+import { observePageVisibility, pageVisible } from "../../../page-visibility.js";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
 import {
@@ -101,7 +102,7 @@ export function CloudComputerEntryRow() {
 export function CloudComputerPage() {
   const shell = useShell();
   const account = useCloudComputerAccount();
-  const cloud = useCloudComputerSettings(account, () => document.visibilityState === "visible", {
+  const cloud = useCloudComputerSettings(account, pageVisible, {
     showSsh: true,
   });
   const portalOrigin = shell.snapshot.identityConfig?.portalOrigin ?? null;
@@ -112,13 +113,13 @@ export function CloudComputerPage() {
   useEffect(() => {
     if (!refresh) return;
     const again = () => {
-      if (document.visibilityState === "visible") void refresh();
+      if (pageVisible()) void refresh();
     };
     window.addEventListener("focus", again);
-    document.addEventListener("visibilitychange", again);
+    const stop = observePageVisibility(again);
     return () => {
       window.removeEventListener("focus", again);
-      document.removeEventListener("visibilitychange", again);
+      stop();
     };
   }, [refresh]);
   const back = (

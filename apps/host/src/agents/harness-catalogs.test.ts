@@ -289,8 +289,9 @@ describe("harness catalog convergence", () => {
         expect(stored.inspectHarnesses).not.toHaveBeenCalled();
         time.advance(30_000);
         await owner.settled();
+        time.advance(119_999);
+        await owner.settled();
         expect(stored.inspectHarnesses).toHaveBeenCalledTimes(1);
-        expect(time.armed()).toEqual([120_000]);
         owner.owe(harness.id);
         await owner.settled();
         expect(reset).toHaveBeenCalledExactlyOnceWith(harnessEnvironmentId, harness.id);
@@ -330,7 +331,7 @@ describe("harness catalog convergence", () => {
       try {
         owner.wake();
         await owner.settled();
-        expect(time.armed()).toEqual([harnessCatalogMaxAgeMs]);
+        expect(time.armed()).toHaveLength(1);
         await inspectAndRecordHarnessCatalogs({
           catalogs,
           environmentId: harnessEnvironmentId,

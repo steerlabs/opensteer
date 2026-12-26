@@ -21,6 +21,7 @@ import { MockHostClient } from "@opensteer/client/mock";
 /** The menus opened without a touch of their own (`show()`), by the choices they hold. */
 const shownMenus = vi.hoisted(() => [] as string[]);
 
+vi.mock("../ui/page-presence.js", () => ({ useScreenPresence: () => ({ shown: true }) }));
 vi.mock("./settings/engine-mark.js", () => ({ EngineMark: () => null }));
 vi.mock("react-native", () => {
   type Children = { readonly children?: ReactNode };
