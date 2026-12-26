@@ -60,7 +60,7 @@ describe("insider-release", () => {
     expect(parsed.lastTag).toBe("desktop-v0.1.960");
   });
 
-  it("paginates releases.atom up to 3 pages via ?after= when non-insider tags crowd page 1", async () => {
+  it("paginates releases.atom up to 3 pages via ?after= when newer Homes crowd page 1 on a Mac", async () => {
     const urls: string[] = [];
     const fetchImpl = vi.fn<InsiderFetch>(async (url) => {
       urls.push(url);
@@ -68,10 +68,10 @@ describe("insider-release", () => {
         return {
           ok: true,
           status: 200,
-          text: async () => atomFeed(["mobile-1", "mobile-2"]),
+          text: async () => atomFeed(["home-v0.1.972", "home-v0.1.971"]),
         };
       }
-      if (url === "https://github.com/steerlabs/opensteer/releases.atom?after=mobile-2") {
+      if (url === "https://github.com/steerlabs/opensteer/releases.atom?after=home-v0.1.971") {
         return {
           ok: true,
           status: 200,
@@ -80,7 +80,7 @@ describe("insider-release", () => {
       }
       if (
         url ===
-        "https://github.com/steerlabs/opensteer/releases/download/v0.1.970-insider/insider.yml"
+        "https://github.com/steerlabs/opensteer/releases/download/v0.1.970-insider/insider-mac.yml"
       ) {
         return { ok: true, status: 200, text: async () => "version: 0.1.970-insider\n" };
       }
@@ -92,8 +92,8 @@ describe("insider-release", () => {
       currentVersion: "0.1.969-insider",
       compareSemver,
       fetchImpl,
-      platform: "win32",
-      arch: "x64",
+      platform: "darwin",
+      arch: "arm64",
     });
 
     expect(resolved).toEqual({
