@@ -2735,6 +2735,71 @@ describe("SessionCdpRouter under a connection: cookies in events, one sentence, 
     return { router, backend, client, channel, events, send, sessionId };
   }
 
+  it.each([false, true])(
+    "keeps a submitted write's unknown outcome when the standard connection closes (nested %s)",
+    async (nested) => {
+      const f = await standard({ connection: true });
+      const write = Promise.withResolvers<unknown>();
+      const read = Promise.withResolvers<unknown>();
+      const unknown = Object.assign(new Error("The write may have happened."), {
+        reason: "outcome-unknown",
+      });
+      f.channel.results.set("Input.insertText", write.promise);
+      f.channel.results.set("Page.enable", read.promise);
+      const lost = new Error("Browser connection lost.");
+      Object.assign(f.channel, {
+        endPending: () => {
+          write.reject(unknown);
+          read.reject(lost);
+        },
+      });
+      const input = nested
+        ? f.send(
+            "Target.sendMessageToTarget",
+            {
+              sessionId: f.sessionId,
+              message: JSON.stringify({ id: 7, method: "Input.insertText", params: { text: "a" } }),
+            },
+            false,
+          )
+        : f.send("Input.insertText", { text: "a" });
+      const observing = f.send("Page.enable");
+      expect(f.channel.commands.slice(-2).map(({ method }) => method)).toEqual([
+        "Input.insertText",
+        "Page.enable",
+      ]);
+
+      // The hosted socket rejects its pending replies and closes the router in the same turn.
+      await f.router.close();
+
+      expect(await input).toBe(unknown);
+      expect(await observing).toBe(lost);
+      await f.client.settled;
+      expect(f.channel.commands.filter(({ method }) => method === "Input.insertText")).toHaveLength(
+        1,
+      );
+    },
+  );
+
+  it("ends a standard call still waiting for transport admission when the connection closes", async () => {
+    const f = await standard({ connection: true });
+    const admission = Promise.withResolvers<unknown>();
+    f.channel.results.set("Input.insertText", admission.promise);
+    Object.assign(f.channel, { endPending: () => {} });
+    const input = f.client
+      .send(
+        { method: "Input.insertText", parameters: { text: "a" }, sessionId: f.sessionId },
+        undefined,
+        () => false,
+      )
+      .catch((error: unknown) => error);
+    f.client.close();
+    const answer = await Promise.race([input, new Promise((resolve) => setImmediate(resolve))]);
+    admission.resolve({});
+    await f.client.settled;
+    expect(answer).toMatchObject({ message: "CDP connection closed." });
+  });
+
   it("keeps Network and Fetch events for the person's own agent", async () => {
     const cookie = "sentinel-elsewhere";
     const raise = (channel: FakeChannel) => {

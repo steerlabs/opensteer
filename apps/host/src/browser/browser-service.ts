@@ -5985,7 +5985,10 @@ export class BrowserService {
           {
             ...this.#hostedOptions(claims.authority, record, detail),
             ...(claims.facts.seed ? { seed: claims.facts.seed.surfaceId } : {}),
-            lost: () => entry.close("The browser connection ended."),
+            lost: (outcome) =>
+              ending.abort(
+                outcome ?? new BrowserCdpConnectionEnded("The browser connection ended."),
+              ),
           },
           life,
         );

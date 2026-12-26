@@ -89,6 +89,9 @@ export interface CdpEvent {
 }
 
 export interface CdpChannel {
+  /** A transport that settles its own pending calls on detach preserves a
+   * physical reply received just before the router learns the channel ended. */
+  endPending?(): void;
   /** Trusted runtime cleanup, including on an agent channel; never an agent command. */
   cancelDragging?(): Promise<unknown>;
   close(): Promise<void>;
@@ -150,7 +153,13 @@ export interface StandardCdpAttachmentOptions {
 export interface StandardCdpAttachment {
   readonly signal: AbortSignal;
   readonly settled: Promise<void>;
-  send(command: CdpCommand, beforeActivity?: (targetId: string) => void): Promise<unknown>;
+  /** A transport that settles submitted calls itself can report their handoff,
+   * including commands on the browser root that have no page channel. */
+  send(
+    command: CdpCommand,
+    beforeActivity?: (targetId: string) => void,
+    submitted?: () => boolean,
+  ): Promise<unknown>;
   onEvent(listener: (event: CdpEvent) => void): () => void;
   attachedTargetId(cdpSessionId: string): string | null;
   close(): void;
@@ -531,7 +540,8 @@ export class SessionCdpRouter {
     return {
       signal: state.closed.signal,
       settled: state.settlement.promise,
-      send: (command, beforeActivity) => this.#send(state, command, beforeActivity),
+      send: (command, beforeActivity, submitted) =>
+        this.#send(state, command, beforeActivity, submitted),
       onEvent: (listener) => this.#observe(state, listener),
       attachedTargetId: (id) => this.#attachedTargetId(state, id),
       close: () => this.#closeConnection(state),
@@ -908,6 +918,7 @@ export class SessionCdpRouter {
     state: ConnectionState,
     command: CdpCommand,
     beforeActivity?: (targetId: string) => void,
+    submitted?: () => boolean,
   ): Promise<unknown> {
     this.#assertOpen();
     state.closed.signal.throwIfAborted();
@@ -935,13 +946,24 @@ export class SessionCdpRouter {
     state.pendingCount++;
     try {
       const alias = command.sessionId ? state.aliases.get(command.sessionId) : undefined;
-      return await whileOpen(state.pending, () =>
-        this.#trackPhysicalWork(state, async () => {
-          const result = await this.#dispatch(state, command, beforeActivity, alias);
-          if (alias?.aliasId && !state.aliases.has(alias.aliasId))
-            throw new SessionCdpRouterError("not_found", "Browser CDP session detached.");
-          return result;
-        }),
+      return await whileOpen(
+        state.pending,
+        (release) =>
+          this.#trackPhysicalWork(state, async () => {
+            // A transport that reports its own write can still be checking
+            // authority after channel.send starts. Keep that wait cancellable.
+            const result = await this.#dispatch(
+              state,
+              command,
+              beforeActivity,
+              alias,
+              submitted ? undefined : release,
+            );
+            if (alias?.aliasId && !state.aliases.has(alias.aliasId))
+              throw new SessionCdpRouterError("not_found", "Browser CDP session detached.");
+            return result;
+          }),
+        submitted,
       );
     } finally {
       state.pendingBytes -= bytes;
@@ -954,6 +976,7 @@ export class SessionCdpRouter {
     command: CdpCommand,
     beforeActivity?: (targetId: string) => void,
     alias?: TargetRoot,
+    release?: () => void,
   ): Promise<unknown> {
     if (alias) {
       const { sessionId: _aliasId, ...rootCommand } = command;
@@ -1101,6 +1124,9 @@ export class SessionCdpRouter {
       };
       state.closed.signal.throwIfAborted();
     }
+    // The nested send installs its own close listener. Its reply, including
+    // an uncertain write, must also be the enclosing command's answer.
+    if (command.method === "Target.sendMessageToTarget") release?.();
     const targetRouting = [
       "Target.attachToTarget",
       "Target.getTargets",
@@ -1118,7 +1144,7 @@ export class SessionCdpRouter {
       : targetRouting
         ? await this.#sendTargetCommand(state, command, alias)
         : command.sessionId
-          ? await this.#sendAttachedCommand(state, command, beforeActivity)
+          ? await this.#sendAttachedCommand(state, command, beforeActivity, release)
           : command.method.startsWith("Target.")
             ? await this.#sendTargetCommand(state, command, alias)
             : await this.#backend.send(command.method, command.parameters);
@@ -2149,6 +2175,7 @@ export class SessionCdpRouter {
     state: ConnectionState,
     command: CdpCommand,
     beforeActivity?: (targetId: string) => void,
+    release?: () => void,
   ): Promise<unknown> {
     const attached = this.#admitAttachedCommand(state, command);
     if (command.method === "Page.bringToFront") {
@@ -2275,16 +2302,22 @@ export class SessionCdpRouter {
         );
       if (answerDialog && command.method === "Page.handleJavaScriptDialog")
         return answerDialog(attached.physicalTargetId, parameters ?? {});
-      const forward = () =>
-        attached.channel.send(
+      const forward = () => {
+        // Once handed off, this transport settles the call even on detach.
+        // Neither a channel nor a connection close should override its answer.
+        if (attached.channel.endPending) release?.();
+        return attached.channel.send(
           command.method,
           agentObjectGroups(parameters, attached.virtualSessionId),
         );
+      };
       return command.dispatchInput ? command.dispatchInput(forward) : forward();
     };
     const tracked = () =>
       this.#trackPhysicalWork(state, () => this.#trackTargetWork(attached.physicalTargetId, send));
-    const answered = await (command.replyBudget ? tracked() : whileOpen(attached.pending, tracked));
+    const answered = await (command.replyBudget || attached.channel.endPending
+      ? tracked()
+      : whileOpen(attached.pending, tracked));
     if (isolation && attached.agentRuntimeEnabling === command) {
       delete attached.agentRuntimeEnabling;
       attached.agentRuntimeEnabled = true;
@@ -2625,6 +2658,7 @@ export class SessionCdpRouter {
       "not_found",
       "The CDP session ended before the page answered.",
     );
+    attached.channel.endPending?.();
     rejectPending(attached.pending, ended);
     attached.ended.abort(ended);
     const close = () =>
@@ -2887,14 +2921,19 @@ function trackPromise<T>(work: Set<Promise<unknown>>, start: () => Promise<T>): 
 
 async function whileOpen<T>(
   pending: Set<(reason: unknown) => void>,
-  operation: () => Promise<T>,
+  operation: (release: () => void) => Promise<T>,
+  submitted?: () => boolean,
 ): Promise<T> {
   const ended = Promise.withResolvers<never>();
-  pending.add(ended.reject);
+  const reject = (reason: unknown) => {
+    if (!submitted?.()) ended.reject(reason);
+  };
+  pending.add(reject);
+  const release = () => pending.delete(reject);
   try {
-    return await Promise.race([ended.promise, operation()]);
+    return await Promise.race([ended.promise, operation(release)]);
   } finally {
-    pending.delete(ended.reject);
+    release();
   }
 }
 

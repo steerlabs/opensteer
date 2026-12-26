@@ -3,12 +3,14 @@ import { EventEmitter } from "node:events";
 import { afterEach, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
+import { TabIdSchema } from "@opensteer/core";
+import type { HostedCatalog } from "./hosted-catalog.js";
 import { HostedCdp } from "./hosted-cdp.js";
 
 afterEach(() => {
   vi.useRealTimers();
 });
-async function fixture() {
+async function fixture(standard: boolean | "script" = true, lost = vi.fn()) {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const socket = new EventEmitter();
   const receive = (frame: unknown) => socket.emit("message", JSON.stringify(frame));
@@ -19,6 +21,11 @@ async function fixture() {
     url: "https://example.test",
     openerId: null,
     documentId: "doc",
+  };
+  let tabs = [page];
+  const retire = (replacement?: string) => {
+    tabs = replacement ? [{ ...page, targetId: replacement }] : [];
+    receive({ method: "Target.targetDestroyed", params: { targetId: "page" } });
   };
   const held: number[] = [];
   const wire = Object.assign(socket, {
@@ -31,25 +38,44 @@ async function fixture() {
         receive({ id, result: { targetInfo: { ...page, type: "page", attached: false } } });
         return;
       }
-      if (method.startsWith("Input.") || method === "Runtime.evaluate") {
+      if (
+        method.startsWith("Input.") ||
+        method === "Runtime.evaluate" ||
+        method === "Target.closeTarget"
+      ) {
         held.push(id);
         return;
       }
       const result =
         method === "Opensteer.tabs"
-          ? { tabs: [page] }
+          ? { tabs }
           : method === "Target.attachToTarget"
             ? { sessionId: "wire" }
             : {};
       receive({ id, result });
     },
   });
+  const tab = TabIdSchema.parse("hbt:fixture:desk");
   const cdp = new HostedCdp({
-    standard: true,
+    standard: standard === true,
+    ...(standard === "script"
+      ? {
+          script: tab,
+          catalog: {
+            id: () => tab,
+            target: async () => page.targetId,
+            observeTargets: () => () => {},
+          } as unknown as HostedCatalog,
+        }
+      : {}),
+    lost,
     grant: async () => "ws://example.test",
     authorize: async () => {},
     connect: () => wire as unknown as WebSocket,
-    onEvent: () => {},
+    onEvent: (event) => {
+      // browser_use closes its relay as soon as the script's root ends.
+      if (standard === "script" && event.method === "Target.targetDestroyed") cdp.close();
+    },
     targets: async () => {},
   });
   const { sessionId } = (await cdp.request({
@@ -66,8 +92,202 @@ async function fixture() {
           ? { targetInfo: { type: "iframe", targetId: "frame", parentId } }
           : { targetId: "frame" },
     });
-  return { cdp, send, frame, receive, held };
+  return { cdp, send, frame, receive, held, sessionId, socket, retire };
 }
+
+it.each([false, true])(
+  "answers a pending tab call when its target and stable tab are both gone (confirmed %s)",
+  async (confirmed) => {
+    const f = await fixture(false);
+    try {
+      const { result } = await f.cdp.dispatch({
+        method: "Runtime.evaluate",
+        sessionId: f.sessionId,
+        parameters: { expression: "submit()" },
+        ...(confirmed ? { replyBudget: { maxBytes: 2048, maxEntries: 64, maxDepth: 8 } } : {}),
+      });
+      const answer = result.catch((error: unknown) => error);
+      f.retire();
+      // No advance of the clock and no answer from the destroyed page.
+      const error = await Promise.race([answer, new Promise((resolve) => setImmediate(resolve))]);
+      expect(error).toBeInstanceOf(OperationOutcomeUnknown);
+      expect(error).toMatchObject({
+        message: "The tab was closed while this ran. The action may have happened.",
+      });
+      expect(f.held).toHaveLength(1);
+    } finally {
+      f.cdp.close();
+    }
+  },
+);
+
+it.each([false, true])(
+  "keeps a write answered just before its tab closes (confirmed %s)",
+  async (confirmed) => {
+    const f = await fixture(false);
+    try {
+      const { result } = await f.cdp.dispatch({
+        method: "Input.insertText",
+        parameters: { text: "a" },
+        sessionId: f.sessionId,
+        ...(confirmed ? { replyBudget: { maxBytes: 2048, maxEntries: 64, maxDepth: 8 } } : {}),
+      });
+      f.receive({ id: f.held[0], result: { received: true } });
+      f.receive({ method: "Target.targetDestroyed", params: { targetId: "page" } });
+      await expect(result).resolves.toEqual({ received: true });
+    } finally {
+      f.cdp.close();
+    }
+  },
+);
+
+it("ends a read on the closed tab without implying it might have acted", async () => {
+  const f = await fixture(false);
+  try {
+    const { result } = await f.cdp.dispatch({
+      method: "Runtime.evaluate",
+      parameters: { expression: "document" },
+      sessionId: f.sessionId,
+    });
+    f.retire();
+    await expect(result).rejects.toMatchObject({
+      code: "conflict",
+      message: "The tab was closed while this ran.",
+    });
+  } finally {
+    f.cdp.close();
+  }
+});
+
+it("confirms the tab's status before the script ends its relay on target destruction", async () => {
+  const f = await fixture("script");
+  try {
+    const { result } = await f.send();
+    f.retire();
+    await expect(result).rejects.toBeInstanceOf(OperationOutcomeUnknown);
+    await expect(result).rejects.toThrow(/tab was closed.*may have happened/i);
+    expect(f.held).toHaveLength(1);
+  } finally {
+    f.cdp.close();
+  }
+});
+
+it("does not call a new target for the same tab a close", async () => {
+  const f = await fixture(false);
+  try {
+    const { result } = await f.send();
+    f.retire("replacement");
+    await expect(result).rejects.toBeInstanceOf(OperationOutcomeUnknown);
+    await expect(result).rejects.toThrow(/did not confirm/i);
+    expect(f.held).toHaveLength(1);
+  } finally {
+    f.cdp.close();
+  }
+});
+
+it("preserves a submitted browser-root write when the standard connection breaks", async () => {
+  const f = await fixture();
+  try {
+    const { result } = await f.cdp.dispatch({
+      method: "Target.closeTarget",
+      parameters: { targetId: "page" },
+    });
+    expect(f.held).toHaveLength(1);
+    f.socket.emit("close");
+    await expect(result).rejects.toBeInstanceOf(OperationOutcomeUnknown);
+    expect(f.held).toHaveLength(1);
+  } finally {
+    f.cdp.close();
+  }
+});
+
+it("does not treat an error from a disappearing target as proof that a write failed", async () => {
+  const f = await fixture(false);
+  try {
+    const { result } = await f.send();
+    f.retire();
+    f.receive({ id: f.held[0], error: { code: -32000, message: "Session ended." } });
+    await expect(result).rejects.toBeInstanceOf(OperationOutcomeUnknown);
+    await expect(result).rejects.toThrow(/tab was closed.*may have happened/i);
+    expect(f.held).toHaveLength(1);
+  } finally {
+    f.cdp.close();
+  }
+});
+
+it("keeps an unconfirmed target end uncertain even if the tab list still shows it", async () => {
+  const f = await fixture();
+  try {
+    const { result } = await f.send("Runtime.evaluate");
+    const check = expect(result).rejects.toThrow(/did not confirm/i);
+    f.receive({ method: "Target.targetDestroyed", params: { targetId: "page" } });
+    await vi.advanceTimersByTimeAsync(1000);
+    await check;
+    await expect(result).rejects.toBeInstanceOf(OperationOutcomeUnknown);
+    expect(f.held).toHaveLength(1);
+  } finally {
+    f.cdp.close();
+  }
+});
+
+it("preserves the unknown outcome through the standard client and its disconnect hook", async () => {
+  const lost = vi.fn();
+  const f = await fixture(true, lost);
+  try {
+    const { result } = await f.send();
+    f.socket.emit("close");
+    await expect(result).rejects.toBeInstanceOf(OperationOutcomeUnknown);
+    expect(lost).toHaveBeenCalledWith(expect.any(OperationOutcomeUnknown));
+    expect(f.held).toHaveLength(1);
+  } finally {
+    f.cdp.close();
+  }
+});
+
+it("answers a pending write on explicit detach without saying the tab closed", async () => {
+  const f = await fixture(false);
+  try {
+    const { result } = await f.send();
+    const answer = result.catch((error: unknown) => error);
+    await f.cdp.request({
+      method: "Target.detachFromTarget",
+      parameters: { sessionId: f.sessionId },
+    });
+    const error = await Promise.race([answer, new Promise((resolve) => setImmediate(resolve))]);
+    expect(error).toBeInstanceOf(OperationOutcomeUnknown);
+    expect(error).toMatchObject({ message: expect.stringMatching(/did not confirm/i) });
+  } finally {
+    f.cdp.close();
+  }
+});
+
+it("keeps an interrupted write unknown when the connection breaks, unlike a read", async () => {
+  const f = await fixture(false);
+  try {
+    const write = await f.send();
+    const read = await f.cdp.dispatch({
+      method: "Runtime.evaluate",
+      parameters: { expression: "document" },
+      sessionId: f.sessionId,
+    });
+    const answers = Promise.allSettled([write.result, read.result]);
+    f.socket.emit("close");
+    const [sent, observed] = await answers;
+    expect(sent).toMatchObject({ status: "rejected", reason: expect.any(OperationOutcomeUnknown) });
+    expect(sent).toMatchObject({
+      reason: {
+        message:
+          "The connection broke while this ran. The action may have happened. Check the page before trying again.",
+      },
+    });
+    expect(observed.status).toBe("rejected");
+    if (observed.status === "rejected")
+      expect(observed.reason).not.toBeInstanceOf(OperationOutcomeUnknown);
+    expect(f.held).toHaveLength(2);
+  } finally {
+    f.cdp.close();
+  }
+});
 
 it.each(["targetInfoChanged", "targetDestroyed", "targetCrashed"])(
   "ends only outstanding input one second after %s",
@@ -235,6 +455,10 @@ it("says that a tab is closed when the browser's own list still had it at the fi
     f.says("targetDestroyed", "two");
     await vi.waitFor(() => expect(f.looks).toBeGreaterThan(looks));
     expect(f.closed).toEqual([]);
+    // A stale inventory must not give the agent the destroyed target back.
+    await expect(
+      cdp.request({ method: "Target.closeTarget", parameters: { targetId: "two" } }),
+    ).rejects.toThrow(/outside this Browser Session/);
     // Nothing more is heard of it.
     f.open = ["one"];
     await vi.waitFor(() => expect(f.closed).toEqual(["tab-two"]));
@@ -252,13 +476,17 @@ it.each([
     const { cdp, f } = await tabs("one", "two");
     try {
       const answered = vi.fn();
-      const close = cdp
-        .request({ method: "Target.closeTarget", parameters: { targetId: "two" } })
-        .then(() => {
-          answered(f.closed.slice());
-          // The agent's script ends here.
-          cdp.close();
-        });
+      // Start both event orders at the physical close. Before dispatch the
+      // target could already be gone, and a stale list cannot bring it back.
+      const { result } = await cdp.dispatch({
+        method: "Target.closeTarget",
+        parameters: { targetId: "two" },
+      });
+      const close = result.then(() => {
+        answered(f.closed.slice());
+        // The agent's script ends here.
+        cdp.close();
+      });
       for (const word of words) {
         // The browser has answered the close, and a look at its list after the last word.
         const { looks } = f;
