@@ -1983,6 +1983,7 @@ export class HttpHostClient {
             context: row.context ?? null,
             nextExecution: row.nextExecution ?? null,
             personWaiting: row.personWaiting,
+            latestRunStatus: row.latestRunStatus,
             ...(row.originConnectionId ? { originConnectionId: row.originConnectionId } : {}),
             ...(row.retry === undefined ? {} : { retry: row.retry }),
           },
@@ -2485,6 +2486,7 @@ export class HttpHostClient {
               inputQueuePaused: row.inputQueuePaused ?? held.inputQueuePaused,
               runQueued: row.runQueued,
               personWaiting: row.personWaiting,
+              latestRunStatus: row.latestRunStatus,
               runStartHoldReason: row.runStartHoldReason ?? null,
               failureCode: row.failureCode ?? null,
               failureProviderCode: row.failureProviderCode ?? null,
@@ -5043,6 +5045,9 @@ export class HttpHostClient {
               ...thread,
               ...(entry.runQueued === undefined ? {} : { runQueued: entry.runQueued }),
               ...(entry.personWaiting === undefined ? {} : { personWaiting: entry.personWaiting }),
+              ...(entry.latestRunStatus === undefined
+                ? {}
+                : { latestRunStatus: entry.latestRunStatus }),
               ...(entry.retry === undefined ? {} : { retry: entry.retry }),
             },
             page.asOfSequence,
@@ -6759,6 +6764,7 @@ function compactThread(
     harnessInstanceId: row.harnessInstanceId,
     runQueued: row.runQueued,
     ...(row.personWaiting === undefined ? {} : { personWaiting: row.personWaiting }),
+    ...(row.latestRunStatus === undefined ? {} : { latestRunStatus: row.latestRunStatus }),
     runStartHoldReason: row.runStartHoldReason ?? null,
     failureCode: row.failureCode ?? null,
     failureProviderCode: row.failureProviderCode ?? null,

@@ -504,6 +504,7 @@ export function createPersonalReads(
             lastReply: task.lastReplyPreview,
             runQueued: task.runQueued,
             personWaiting: task.personWaiting,
+            latestRunStatus: task.latestRunStatus,
             work: task.work,
             retry: task.retry ?? null,
           });

@@ -101,8 +101,10 @@ describe("task marks", () => {
     const row = () => element(`.side-task[data-thread-id="${id}"]`);
     await act(async () => client.stopRun(id));
     await until("The stop never reached the row", () =>
-      expect(element(".task-state", row()).getAttribute("data-state")).toBe("finished"),
+      expect(element(".task-state", row()).getAttribute("data-state")).toBe("stopped"),
     );
+    expect(element(".side-task__main", row()).getAttribute("aria-label")).toContain("stopped");
+    expect(element(".task-state", row()).textContent).toBe("Stopped");
     // Open, it reads like the conversation beside it; nothing about it is news.
     expect(row().classList.contains("is-quiet")).toBe(false);
     expect(element(".task-mark", row()).classList.contains("task-mark--quiet")).toBe(false);

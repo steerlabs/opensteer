@@ -67,7 +67,7 @@ export function mockScopedTask(
   lastReplyPreview: string | null,
   failurePreview: string | null,
   runs: readonly { readonly threadId: string; readonly status: string }[] = [],
-  summary?: Pick<ThreadSummary, "failureCode" | "personWaiting" | "work">,
+  summary?: Pick<ThreadSummary, "failureCode" | "personWaiting" | "latestRunStatus" | "work">,
   failureCode?: string | null,
 ) {
   const own = runs.filter(({ threadId }) => threadId === thread.id);
@@ -102,6 +102,7 @@ export function mockScopedTask(
     runQueued:
       own.some(({ status }) => status === "queued") &&
       !own.some(({ status }) => status !== "queued"),
+    ...(summary?.latestRunStatus === undefined ? {} : { latestRunStatus: summary.latestRunStatus }),
     ...(summary?.personWaiting === undefined ? {} : { personWaiting: summary.personWaiting }),
   };
 }

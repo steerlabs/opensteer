@@ -16,6 +16,7 @@ import {
   RunAttemptIdSchema,
   RunIdSchema,
   RunRetryViewSchema,
+  RunStatusSchema,
   RunStartHoldReasonSchema,
   TaskOrderKeySchema,
   TaskGroupIdSchema,
@@ -266,6 +267,8 @@ export const PersonalShellTaskSchema = z.object({
    * works on its own, or on what a reply left running. Absent from Homes without `chat-tasks-v1`.
    */
   personWaiting: z.boolean().optional().catch(undefined),
+  /** Newest non-maintenance Run after rewind. Older Homes omit it. */
+  latestRunStatus: RunStatusSchema.nullable().optional().catch(undefined),
   /** Why a queued Run is being held back from starting on its device. */
   runStartHoldReason: RunStartHoldReasonSchema.nullable().optional(),
   /** Active provider retry on the earliest executing Run, when retrying. */

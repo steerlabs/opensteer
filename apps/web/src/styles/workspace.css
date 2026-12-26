@@ -964,8 +964,13 @@
   color: var(--ember);
 }
 .side-task[data-thread-id] .task-state--asking {
-  width: auto;
   color: var(--amber);
+}
+.side-task[data-thread-id] :is(.task-state--asking, .task-state--stopped) {
+  width: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: var(--text-xs);
   font-weight: var(--weight-medium);
   white-space: nowrap;

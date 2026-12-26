@@ -66,6 +66,18 @@ const pending = Object.values(base.requests)
   .flat()
   .find((request) => request.status === "pending")!;
 
+it("says stopped only for an interrupted run with no newer work", () => {
+  const task = entry(1, "Review", "idle", 1, 1);
+  const current = (change: Partial<ThreadSummary>) =>
+    taskList(snapshot([{ ...task, thread: { ...task.thread, ...change } }])).open[0]!;
+  const stopped = current({ latestRunStatus: "interrupted" });
+  expect(stopped).toMatchObject({ tone: "stopped", stopped: true, line: "Stopped" });
+  expect(taskRowLabel(stopped)).toMatch(/, stopped$/u);
+  expect(current({ latestRunStatus: "interrupted", status: "running" }).tone).toBe("working");
+  expect(current({ latestRunStatus: "completed" }).tone).toBe("finished");
+  expect(current({ inputQueuePaused: true }).tone).toBe("finished");
+});
+
 it("moves a snoozed row out of its group until the Home wakes it", () => {
   const task = entry(1, "Review", "idle", 1, 1);
   const snoozed = taskList(

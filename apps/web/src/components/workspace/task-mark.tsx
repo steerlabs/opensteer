@@ -131,6 +131,8 @@ export function TaskState({
             strokeWidth="1.7"
           />
         </svg>
+      ) : state === "stopped" && sidebar ? (
+        <>Stopped{unread ? <span className="task-row__unread" /> : null}</>
       ) : unread ? (
         <span className="task-row__unread" />
       ) : null}
@@ -185,6 +187,8 @@ export function taskStateWords(state: TaskTone): string {
       return "waiting";
     case "idle":
       return "idle";
+    case "stopped":
+      return "stopped";
     case "finished":
       return "finished";
     case "failed":

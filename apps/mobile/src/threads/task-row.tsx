@@ -367,6 +367,7 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
         >
           {row.title}
         </AppText>
+        {row.tone === "stopped" ? <Stopped /> : null}
         {drafted ? <DraftPen /> : null}
       </View>
       {line !== null ? (
@@ -550,6 +551,8 @@ export function TaskRowState(
       <AppText role="caption" tone={limit === null ? "danger" : "muted"}>
         {limit ?? "Couldn't finish"}
       </AppText>
+    ) : row.tone === "stopped" ? (
+      <Stopped />
     ) : row.tone === "waiting" ? (
       <AppText role="caption" tone="muted">
         {row.failureCode === runTerminationUnprovenCode ? "Couldn’t confirm it stopped" : "Waiting"}
@@ -573,6 +576,14 @@ export function TaskRowState(
       {row.unread ? <UnreadDot /> : null}
       {when}
     </View>
+  );
+}
+
+function Stopped() {
+  return (
+    <AppText role="caption" tone="muted">
+      Stopped
+    </AppText>
   );
 }
 

@@ -37,7 +37,8 @@ import { taskUsageLimitLabel, type TaskUsageLimit } from "./usage-limit-recovery
  * What a task is doing, in the order a reader has to care. `idle`: its Run is still active but
  * nothing of it works (an unawaited command); still under way, not working.
  */
-export type TaskTone = "asking" | "working" | "waiting" | "idle" | "failed" | "finished";
+export type TaskTone =
+  "asking" | "working" | "waiting" | "idle" | "failed" | "stopped" | "finished";
 
 export interface ChatLine {
   /** When either last said something. */
@@ -666,7 +667,10 @@ function rowOf(
   // A chat goes on by itself until it is Done.
   const stopped = chat
     ? done
-    : tone === "finished" || tone === "failed" || (tone === "waiting" && unprovenStop);
+    : tone === "finished" ||
+      tone === "stopped" ||
+      tone === "failed" ||
+      (tone === "waiting" && unprovenStop);
   const surface = tone === "working" ? workingSurface(snapshot, thread.id) : null;
   const workLine = chat || onlyStalledChildren ? null : work.line;
   const place = taskPlaceOf(thread);
@@ -775,8 +779,8 @@ function taskTone(
   // Unawaited commands can leave the Run active while the task is idle.
   if (work.outstanding && work.stoppable) return "idle";
   if (thread.status === "running") return "working";
-  if (options.onlyStalledChildren) return "finished";
-  return work.outstanding ? "waiting" : "finished";
+  if (work.outstanding && !options.onlyStalledChildren) return "waiting";
+  return thread.latestRunStatus === "interrupted" ? "stopped" : "finished";
 }
 
 function taskLine(
@@ -809,6 +813,8 @@ function taskLine(
       if (code === harnessUsageLimitFailureCode) return "Limited";
       return entry.failure ?? "Couldn’t finish";
     }
+    case "stopped":
+      return "Stopped";
     case "finished":
       return entry.lastReply ?? "Finished";
   }
@@ -864,6 +870,8 @@ function stateWord(tone: TaskTone): string | null {
       return null;
     case "failed":
       return "couldn’t finish";
+    case "stopped":
+      return "stopped";
     case "finished":
       return "finished";
   }

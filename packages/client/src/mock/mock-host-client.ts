@@ -4083,6 +4083,7 @@ function mockTaskPageEntry({ thread, failure, lastReply }: TaskEntry) {
         : AgentConnectionIdSchema.parse(thread.originConnectionId),
     runQueued: thread.runQueued,
     personWaiting: thread.personWaiting,
+    latestRunStatus: thread.latestRunStatus,
     retry: thread.retry ?? null,
     work: thread.work,
   });
@@ -10336,6 +10337,7 @@ class MockHostState {
                   continuationIdentity: item.continuationIdentity ?? placement.continuationIdentity,
                   status: "running",
                   personWaiting: run.person !== null,
+                  latestRunStatus: "running",
                   updatedAt: timestamp,
                 }
               : item,
@@ -14872,6 +14874,7 @@ class MockHostState {
                   // The stopped Run is the task's latest, and as on the Home (runNewsAt) the
                   // end of a Run the person stopped is not news: the task is not unread.
                   latestRunCompletedAt: null,
+                  latestRunStatus: "interrupted",
                   unread: false,
                   updatedAt: timestamp,
                 }
@@ -15304,6 +15307,7 @@ class MockHostState {
                   status: runQueue.some((entry) => entry.threadId === thread.id)
                     ? "running"
                     : "idle",
+                  latestRunStatus: "completed",
                   updatedAt: assistantEntry.createdAt,
                 }
               : item,
