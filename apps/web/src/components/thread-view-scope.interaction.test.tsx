@@ -447,7 +447,11 @@ describe("what the open task shows of itself", () => {
 
   it.each(["click", "letter"])("wakes on the first %s in a reply", async (start) => {
     await open(expenses);
-    const wake = vi.fn(async () => ({ ok: true, data: {} }));
+    // A missed early request leaves the queued run to explain the wait.
+    const wake = vi.fn(async () => {
+      if (start === "letter") throw new Error("offline");
+      return { ok: true, data: {} };
+    });
     Object.defineProperty(fixture.host.rpc, "machines.wakeWorkspace", {
       configurable: true,
       value: wake,
@@ -483,7 +487,9 @@ describe("what the open task shows of itself", () => {
     await act(async () => rewrite(field, "A"));
     await act(async () => rewrite(field, "And"));
     expect(wake.mock.calls).toEqual([[{ environmentId }]]);
-    expect(element(".thread__connection-label").textContent).toBe("Waking · Mac mini");
+    expect(element(".thread__connection-label").textContent).toBe(
+      start === "click" ? "Waking · Mac mini" : "Asleep · Mac mini",
+    );
     // Sent, the computer that is asleep is what the task waits for.
     const transcript = fixture.source.getThreadTranscript(expenses)!;
     const run = { id: "run_1", runOrdinal: 1, createdAt: new Date().toISOString() };
