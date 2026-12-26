@@ -34,7 +34,7 @@ export type Reply =
   | { readonly endless?: true; readonly text: string }
   | { readonly args: Record<string, unknown>; readonly tool: string };
 
-type Script = (chat: Chat, call: number) => Promise<Reply> | Reply;
+export type Script = (chat: Chat, call: number) => Promise<Reply> | Reply;
 
 async function body(request: IncomingMessage): Promise<string> {
   let text = "";
@@ -48,7 +48,7 @@ async function listen(server: Server): Promise<string> {
 }
 
 /** An OpenAI-compatible model whose every answer the test writes. */
-async function localModel(script: Script) {
+export async function localModel(script: Script) {
   const chats: Chat[] = [];
   const keys: (string | undefined)[] = [];
   const server = createServer((request, response) => {
