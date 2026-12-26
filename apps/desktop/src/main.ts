@@ -335,6 +335,7 @@ import {
 } from "./app/background-mode.js";
 import { DesktopBackgroundUpdate, takeHiddenRelaunch } from "./app/background-update.js";
 import { DesktopMenuBarService } from "./app/menu-bar-service.js";
+import { watchNetworkReturn } from "./app/network-return.js";
 import { BrowserVideoPower } from "./app/browser-video-power.js";
 import { desktopBrowserExit } from "./browser-exit/macos.js";
 import { PowerKeepAwakeService, keepAwakePreferenceFileStore } from "./app/power-keep-awake.js";
@@ -1265,6 +1266,7 @@ async function runDesktop(
     privateFiles: resetWrites.files,
   });
   const personalRemoteHost = new NativePersonalRemoteHostControl({
+    runtime: personal,
     executorAuthorization: (runtime) => personal.executorAuthorization(runtime),
     fetch: (deploymentId, input, init) => {
       shutdown.signal.throwIfAborted();
@@ -1701,10 +1703,7 @@ async function runDesktop(
     runtime: personal,
     store: personalAccountLinks,
   });
-  const personalHostRemote = new DesktopPersonalHostRemoteAdapter({
-    host: personalRemoteHost,
-    runtime: personal,
-  });
+  const personalHostRemote = new DesktopPersonalHostRemoteAdapter(personalRemoteHost);
   const personalConnectStore = new DesktopConnectCredentialStore({
     cryptography: protectedStorage,
     dataDirectory: loaded.config.dataDirectory,
@@ -1730,7 +1729,7 @@ async function runDesktop(
         runtime: personal,
       });
       const teardown = new PersonalHostConnectTeardownCoordinator({
-        deploymentId: runtime.discovery.deploymentId,
+        home: runtime,
         projection: personalHostRemote,
         revocation: personalHostRemote,
         runtime: personal,
@@ -1745,7 +1744,7 @@ async function runDesktop(
               rotate: (_deploymentId, request) =>
                 personalRemoteHost.connectCredential(runtime, request, true),
             },
-            deploymentId: runtime.discovery.deploymentId,
+            home: runtime,
             onConnectorReachChange: (healthy) => {
               personalRemote.noteConnectorReach(healthy);
             },
@@ -1788,7 +1787,7 @@ async function runDesktop(
   });
   const personalAccount = new DesktopPersonalAccountService({
     account: accountDirectory,
-    host: personalHostRemote,
+    host: personalRemoteHost,
     link: personalAccountLink,
     links: personalAccountLinks,
     manifest: personalFiles,
@@ -1815,7 +1814,7 @@ async function runDesktop(
   });
   const remoteAdministrationExecutor = new DesktopRemoteAdministrationExecutor({
     supervisor: desktopSupervisor,
-    execute: async (operation, progress) => {
+    execute: async (operation, home, progress) => {
       const report = (detail: string | null) => {
         if (detail) progress(detail);
       };
@@ -1829,22 +1828,24 @@ async function runDesktop(
         const intent = operation.intent;
         // Recover reuses the failed action's execution ID while issuing a new operation ID.
         if (intent.action === "recover" || operation.executionId !== operation.id)
-          await personalAccount.recover();
+          await personalAccount.recover(home);
         if (intent.action === "configure") {
-          await personalRemote.configure({
-            mode: intent.mode,
-            privateOrigin: intent.privateOrigin,
-          });
+          await personalRemote.configure(
+            { mode: intent.mode, privateOrigin: intent.privateOrigin },
+            home,
+          );
         } else if (intent.action === "rotate") {
           await personalRemote.rotate(
             ConnectOperationIdSchema.parse(`cop_${operation.executionId}`),
+            home,
           );
         } else if (intent.action === "repair") {
           await personalRemote.repair(
             ConnectOperationIdSchema.parse(`cop_${operation.executionId}`),
+            home,
           );
         } else if (intent.action === "unlink") {
-          await personalAccount.unlink();
+          await personalAccount.unlink(home);
         } else {
           await personalRemote.initialize();
         }
@@ -2308,7 +2309,11 @@ async function runDesktop(
       log: reportNonFatal,
       marks: mainComputerMarks,
       park: () => personal.park(),
-      reach: async () => (await personalHostRemote.status()).mode,
+      reach: async () => {
+        const runtime = await personal.current();
+        if (!runtime) throw new Error("Opensteer isn’t running on this computer yet.");
+        return (await personalRemoteHost.status(runtime)).mode;
+      },
       releaseLease: async () => {
         const runtime = await personal.current();
         if (runtime) await personalRemoteHost.releaseMainComputerLease(runtime);
@@ -3262,20 +3267,13 @@ async function runDesktop(
     }),
     openAtLogin: async () => openAtLogin.effective(await openAtLoginEligibility()),
     onPowerStateObserved: ({ keepAwakeWhilePluggedIn }) => {
-      if (keepAwakeWhilePluggedIn !== null && keepAwakeWhilePluggedIn !== powerKeepAwake.enabled) {
+      if (keepAwakeWhilePluggedIn !== powerKeepAwake.enabled)
         void powerKeepAwake.setEnabled(keepAwakeWhilePluggedIn);
-      }
     },
     log: reportEvent,
   });
   const syncKeepAwakePolicy = () => {
-    if (shutdown.requested) return;
-    void Promise.all([hostedHome(), deviceHomes()])
-      .then(([hosted, devices]) => {
-        if (!hosted && devices.length === 0) return;
-        return menuBarService.refresh();
-      })
-      .catch(() => undefined);
+    if (!shutdown.requested) void menuBarService.refresh().catch(() => undefined);
   };
   const keepAwakeSyncTimer = setInterval(syncKeepAwakePolicy, 120_000);
   keepAwakeSyncTimer.unref();
@@ -3742,40 +3740,14 @@ async function runDesktop(
     if (shutdown.requested) return;
     localRunner.notifySleeping();
   };
-  let wasOnline = net.isOnline();
-  let networkRecoveryPoll: ReturnType<typeof setInterval> | null = null;
-  const stopNetworkRecoveryPoll = () => {
-    if (!networkRecoveryPoll) return;
-    clearInterval(networkRecoveryPoll);
-    networkRecoveryPoll = null;
-  };
-  const syncNetworkRecoveryPoll = () => {
-    if (shutdown.requested) {
-      stopNetworkRecoveryPoll();
-      return;
-    }
-    const status = personalRemote.status;
-    const degraded = status.phase === "offline" || (status.phase === "error" && status.retryable);
-    const needsPoll = !net.isOnline() || degraded;
-    if (!needsPoll) {
-      wasOnline = true;
-      stopNetworkRecoveryPoll();
-      return;
-    }
-    if (networkRecoveryPoll) return;
-    wasOnline = net.isOnline();
-    networkRecoveryPoll = setInterval(() => {
+  const stopWatchingNetwork = watchNetworkReturn(
+    () => net.isOnline(),
+    () => {
       if (shutdown.requested) return;
-      const online = net.isOnline();
-      const cameOnline = online && !wasOnline;
-      wasOnline = online;
-      if (cameOnline) resumePersonalRemoteAccess();
-      syncNetworkRecoveryPoll();
-    }, 30_000);
-    networkRecoveryPoll.unref?.();
-  };
-  const detachNetworkRecoveryPoll = personalRemote.subscribe(syncNetworkRecoveryPoll);
-  syncNetworkRecoveryPoll();
+      access.networkChanged();
+      resumePersonalRemoteAccess();
+    },
+  );
   powerMonitor.on("suspend", notifyRunnersSleeping);
   powerMonitor.on("resume", refreshOnSystemResume);
   powerMonitor.on("unlock-screen", resumePersonalRemoteAccess);
@@ -3785,8 +3757,7 @@ async function runDesktop(
     order: 18,
     timeoutMs: 500,
     stop: async () => {
-      detachNetworkRecoveryPoll();
-      stopNetworkRecoveryPoll();
+      stopWatchingNetwork();
       powerMonitor.off("unlock-screen", resumePersonalRemoteAccess);
     },
   });

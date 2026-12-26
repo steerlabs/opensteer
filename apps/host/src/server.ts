@@ -923,10 +923,8 @@ export async function createHostServer(
   if (ownsHarnessCatalogReconciliations) {
     app.addHook("onClose", async () => harnessCatalogReconciliations.close());
   }
-  const administration = new AdministrationService(
-    dependencies,
-    (id) => harnessCatalogReconciliations.schedule(id),
-    (fields, message) => app.log.warn(fields, message),
+  const administration = new AdministrationService(dependencies, (id) =>
+    harnessCatalogReconciliations.schedule(id),
   );
   const harnessAuthenticationCoordinator = dependencies.harnessAuthenticationCoordinator;
   // Older Runners don't invalidate their catalog after sign-in. Refresh in place:
@@ -1153,14 +1151,20 @@ export async function createHostServer(
     currentRoute: async () =>
       (await dependencies.personalRemoteAccess?.service.status())?.route ?? null,
   };
+  const { deploymentId } = dependencies.discovery.document;
   registerIntegrationAuthorizationRoutes(app, {
     ...(dependencies.pluginOAuth ? { plugins: dependencies.pluginOAuth } : {}),
     attempts: dependencies.integrations.authAttempts,
     authenticator: dependencies.authenticator,
-    deploymentId: dependencies.discovery.document.deploymentId,
+    deploymentId,
   });
   if (dependencies.pluginOAuth)
-    registerPluginOAuthRoutes(app, dependencies.pluginOAuth, dependencies.authenticator);
+    registerPluginOAuthRoutes(
+      app,
+      dependencies.pluginOAuth,
+      dependencies.authenticator,
+      deploymentId,
+    );
   registerTriggerRoutes(app, dependencies.authenticator, dependencies.triggers.service);
   registerTriggerCdpBridge(app, dependencies.browser, dependencies.triggers.controlTokens);
   registerWatchCdpBridge(app, dependencies.browser, dependencies.triggers.watchBrowserTokens);
@@ -5349,9 +5353,7 @@ function runnerAuxiliaryModuleDispatch(options: {
         );
       },
       onRenew: (lease) => options.messagingRelay.renew(messagingPeer, lease),
-      onWelcomed: (stream) => {
-        void options.channels.runtimeConnected(stream.identity.runnerId).catch(() => undefined);
-      },
+      onWelcomed: () => options.channels.syncRuntimes(),
       parseMessage: (frame) => MessagingRelayToHostMessageSchema.parse(frame),
       peer: messagingPeer,
       send: (message) => messagingPeer.send(message),

@@ -293,23 +293,17 @@ export async function writeStoreLedger(extensionsRoot: string, ledger: StoreLedg
 
 /**
  * Discovers active Store-installed extensions under `extensionsRoot`.
- * When `store.json` exists, loads strictly the committed active version per ID so
- * failed or rolled-back version directories can never resurrect on restart.
- * If `store.json` exists but is unreadable, exposed, or corrupt, fails closed (`[]`)
- * rather than falling back to the legacy directory scan.
+ * With a `ledger` (`store.json`), loads strictly the committed active version per ID so
+ * failed or rolled-back version directories can never resurrect on restart. Null is a
+ * profile from before it had one, never one whose list could not be read.
  */
 export async function discoverStoreExtensions(
   extensionsRoot: string,
+  ledger: StoreLedger | null,
 ): Promise<DiscoveredStoreExtension[]> {
   const rootStat = await stat(extensionsRoot).catch(() => null);
   if (!rootStat?.isDirectory()) return [];
 
-  let ledger: StoreLedger | null;
-  try {
-    ledger = await readStoreLedger(extensionsRoot);
-  } catch {
-    return [];
-  }
   if (ledger !== null) {
     const entries: DiscoveredStoreExtension[] = [];
     for (const [id, record] of Object.entries(ledger)) {
@@ -322,7 +316,7 @@ export async function discoverStoreExtensions(
         if (version !== record.version) continue;
         entries.push({ id, version, path: candidatePath });
       } catch {
-        // Ignore missing/corrupted directory; caller prunes stale ledger entries if needed.
+        // A missing or corrupted directory loads nothing now; its ledger entry stays.
       }
     }
     return entries;

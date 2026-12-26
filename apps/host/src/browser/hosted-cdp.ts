@@ -3,6 +3,7 @@ import {
   isPageCloseCommand,
   siteCookieReplacementBatch,
   SiteStorage,
+  siteStorageStepTimeoutMs,
 } from "@opensteer/browser-runtime-core";
 import { browserCookiesFromCdp, type BrowserCookie } from "@opensteer/browser-profile/cookies";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
@@ -851,7 +852,9 @@ export class HostedCdp {
           on: (method, listener) => void listeners.set(method, listener),
           close: () => {
             this.#events.delete(sessionId);
-            return this.#wire("Target.closeTarget", { targetId });
+            return withTimeout(this.#wire("Target.closeTarget", { targetId }), 5_000, {
+              timeoutError: lost,
+            });
           },
         };
       },
@@ -861,7 +864,9 @@ export class HostedCdp {
       },
     });
     try {
-      await this.#ready();
+      // Each step has its time in `SiteStorage`; the way there and back has it here, since the
+      // next copy waits for this one.
+      await withTimeout(this.#ready(), siteStorageStepTimeoutMs, { timeoutError: lost });
       return await run(storage);
     } finally {
       await storage.close();

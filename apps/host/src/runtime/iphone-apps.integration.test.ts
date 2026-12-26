@@ -496,6 +496,28 @@ integration.sequential("iPhone Host contract", () => {
     expect(second.invocations).toHaveLength(0);
   });
 
+  it("turns off a phone's screen control for an agent", async () => {
+    const { caller, first } = await calendarsAllowed();
+    const agent = keep(await connectAgent(host, { scope: "everything" }));
+    const screen = { deviceId: first.deviceId, role: "screen", runnerId: caller.runnerId } as const;
+    await host.store.database
+      .insertInto("deviceDrivers")
+      .values({ ...screen, generation: 2, detachedAt: null })
+      .execute();
+    const done = await agent.call("opensteer_command", {
+      command: { type: "phone.screen.detach", deviceId: first.deviceId },
+    });
+    expect(done.structuredContent, JSON.stringify(done)).toMatchObject({ status: "done" });
+    expect(
+      await host.store.database
+        .selectFrom("deviceDrivers")
+        .select("detachedAt")
+        .where("deviceId", "=", screen.deviceId)
+        .where("role", "=", screen.role)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ detachedAt: expect.any(Date) });
+  });
+
   it("keeps a feature available while the phone's screen is refused, and none with the device off", async () => {
     const { first } = await calendarsAllowed();
     const agent = keep(await connectAgent(host, { scope: "everything" }));

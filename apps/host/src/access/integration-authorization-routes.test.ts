@@ -10,6 +10,8 @@ import {
   readIntegrationAuthorizationBinding,
   registerIntegrationAuthorizationRoutes,
 } from "../access/integration-authorization-routes.js";
+import { registerPluginOAuthRoutes } from "../plugins/plugin-oauth-routes.js";
+import type { PluginOAuthService } from "../plugins/plugin-oauth-service.js";
 
 const apps: ReturnType<typeof Fastify>[] = [];
 const attemptId = createIntegrationId("oauthAttempt");
@@ -148,6 +150,41 @@ describe("integration authorization transaction routes", () => {
     );
     expect(response.headers.location).not.toContain("host.example.test");
     expect(response.headers.location).not.toContain("code=");
+  });
+
+  it("takes a plugin sign-in that began on the phone back to the phone", async () => {
+    const app = Fastify();
+    apps.push(app);
+    registerPluginOAuthRoutes(
+      app,
+      {
+        options: {
+          attempts: { identifyCallback: async () => attemptId },
+          origin: "https://host.example.test",
+        },
+        directCallback: async () => ({
+          returnPath: "/settings",
+          status: "completed",
+          surface: "native",
+        }),
+      } as unknown as PluginOAuthService,
+      launchAuthenticator(),
+      deploymentId,
+    );
+
+    const response = await app.inject({
+      headers: {
+        cookie: `__Host-opensteer_integration_authorization_${attemptId.replaceAll("-", "_")}=${browserBinding}`,
+        host: "host.example.test",
+      },
+      method: "GET",
+      url: `/v1/plugin-oauth/callback?code=c&state=${"s".repeat(43)}`,
+    });
+
+    expect(response.statusCode).toBe(303);
+    expect(response.headers.location).toBe(
+      `com.opensteer.mobile:/oauth/integration-callback?deployment_id=${deploymentId}&attempt_id=${attemptId}`,
+    );
   });
 
   it.each([

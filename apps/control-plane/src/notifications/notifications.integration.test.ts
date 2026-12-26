@@ -325,6 +325,70 @@ integration("control-plane notification boundary", () => {
     expect(rows).toEqual([{ accountId: memberId, installationId: "install-beta-00001" }]);
   });
 
+  it("sends the others when one phone's token and another's preview can't be read", async () => {
+    const preview = NotificationPreviewEnvelopeSchema.parse({
+      version: 1,
+      keyId: Buffer.alloc(16).toString("base64url"),
+      nonce: Buffer.alloc(12).toString("base64url"),
+      ciphertext: Buffer.alloc(17).toString("base64url"),
+    });
+    const unreadable = "phone-old-secret";
+    const badPreview = "phone-bad-preview";
+    const fine = "phone-nothing-wrong";
+    const tokenOf = (installationId: string) => installationId.padEnd(40, "0");
+    for (const installationId of [unreadable, badPreview, fine])
+      await registerPhone({
+        accountId: ownerId,
+        installationId,
+        token: tokenOf(installationId),
+      });
+    const published = publication({
+      previews: [badPreview, fine].map((installationId) => ({
+        accountId: ownerId,
+        installationId,
+        preview,
+      })),
+    });
+    await notifications.ingest(
+      await store.authenticateHostCredential(`Bearer ${hostCredential}`),
+      published,
+    );
+    const phone = (installationId: string) =>
+      database
+        .selectFrom("notificationDevices")
+        .select("id")
+        .where("installationId", "=", installationId);
+    await database
+      .updateTable("notificationDevices")
+      .set({
+        tokenCiphertext: new NotificationTokenCipher(
+          "another-secret-of-at-least-32-characters",
+        ).seal(ownerId, tokenOf(unreadable)),
+      })
+      .where("id", "=", phone(unreadable))
+      .execute();
+    await database
+      .updateTable("notificationDeliveries")
+      .set({ preview: sql`'{"version": 9}'::jsonb` })
+      .where("deviceId", "=", phone(badPreview))
+      .execute();
+
+    const sent = await sendDue();
+    expect(
+      sent.map(({ message, token }) => [token, message.data.preview !== undefined]).sort(),
+    ).toEqual([
+      [tokenOf(badPreview), false],
+      [tokenOf(fine), true],
+    ]);
+    await expect(
+      database
+        .selectFrom("notificationDeliveries")
+        .select(["providerOutcome", "status"])
+        .where("deviceId", "=", phone(unreadable))
+        .execute(),
+    ).resolves.toEqual([{ providerOutcome: "token-unreadable", status: "failed" }]);
+  });
+
   it("matches previews by Account AND installation, keeps first receipt and erases settled ciphertext", async () => {
     const installationId = "shared-installation";
     await registerPhone({ accountId: ownerId, installationId });

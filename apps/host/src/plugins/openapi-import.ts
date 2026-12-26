@@ -54,7 +54,8 @@ function placement(scheme: Record<string, unknown>): CredentialPlacement | undef
     scheme.name.trim()
   )
     return { carrier: scheme.in, name: scheme.name, field: "token" };
-  if (scheme.type === "http" && scheme.scheme === "bearer")
+  // HTTP names its schemes without regard to case.
+  if (scheme.type === "http" && String(scheme.scheme).toLowerCase() === "bearer")
     return { carrier: "header", name: "Authorization", prefix: "Bearer ", field: "token" };
   return undefined;
 }

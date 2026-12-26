@@ -40,7 +40,7 @@ export const ConnectOperationIdSchema = z
 export type ConnectOperationId = z.infer<typeof ConnectOperationIdSchema>;
 
 export const ConnectLocalOriginSchema = z
-  .url()
+  .url({ abort: true })
   .superRefine((value, context) => {
     const url = new URL(value);
     if (

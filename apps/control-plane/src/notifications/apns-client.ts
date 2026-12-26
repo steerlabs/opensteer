@@ -49,7 +49,8 @@ export class ApnsClient {
   readonly #teamId: string;
   readonly #topic: string;
   readonly #transport: ApnsTransport;
-  #providerToken: { readonly mintedAt: number; readonly token: string } | undefined;
+  /** Kept as soon as it is asked for: every alert of a batch waits for the same one. */
+  #providerToken: { readonly mintedAt: number; readonly token: Promise<string> } | undefined;
   readonly #sessions = new Map<string, Http2Connection>();
 
   constructor(options: ApnsClientOptions) {
@@ -138,18 +139,25 @@ export class ApnsClient {
     return { outcome: `apns:${response.status}:${reason}`, status: "rejected" };
   }
 
-  async #token(): Promise<string> {
+  #token(): Promise<string> {
     const now = this.#now().getTime();
     const cached = this.#providerToken;
     if (cached && now - cached.mintedAt < providerTokenLifetimeMilliseconds) return cached.token;
+    const minted = { mintedAt: now, token: this.#mintToken(now) };
+    this.#providerToken = minted;
+    minted.token.catch(() => {
+      if (this.#providerToken === minted) this.#providerToken = undefined;
+    });
+    return minted.token;
+  }
+
+  async #mintToken(now: number): Promise<string> {
     const key = await importPKCS8(this.#privateKeyPem, "ES256");
-    const token = await new SignJWT({})
+    return new SignJWT({})
       .setProtectedHeader({ alg: "ES256", kid: this.#keyId })
       .setIssuedAt(Math.floor(now / 1_000))
       .setIssuer(this.#teamId)
       .sign(key);
-    this.#providerToken = { mintedAt: now, token };
-    return token;
   }
 }
 
@@ -213,7 +221,11 @@ class Http2Connection {
         body += chunk.toString("utf8");
       });
       stream.on("error", reject);
-      stream.on("end", () => resolve({ body, status }));
+      stream.on("end", () => {
+        if (status !== 0) resolve({ body, status });
+      });
+      // A connection Apple closes before it answers ends its streams without an error.
+      stream.on("close", () => reject(new Error("closed without an answer")));
       stream.end(input.body);
     });
   }

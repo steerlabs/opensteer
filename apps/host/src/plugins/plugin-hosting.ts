@@ -353,6 +353,14 @@ export class PluginHosting {
       throw error instanceof Error ? raisedBeforeEffect(error) : error;
     });
     if (recorded.replayed) return this.#hostedAnswer(ownerId, appId, recorded.attempt);
+    // Stoppable from here on: what is stopped before its upload began is never sent.
+    using registering = new DisposableStack();
+    const stop = registering.adopt(new AbortController(), (controller) => {
+      if (this.#hostedControllers.get(app.id) === controller)
+        this.#hostedControllers.delete(app.id);
+    });
+    this.#abortHostedJob(app.id);
+    this.#hostedControllers.set(app.id, stop);
 
     const version = pinned.source.version;
     let registered: HostedAppSummary;
@@ -406,7 +414,7 @@ export class PluginHosting {
         throw confirmedCommandFailure(error);
       });
     this.#options.changed(ownerId, app.id);
-    if (open) {
+    if (open && !stop.signal.aborted) {
       const ship = (signal: AbortSignal) =>
         this.#shipHosted(ownerId, app, registered, pinned, command, operation, signal);
       if (pinned.source.kind === "server") this.#startHostedJob(app.id, ship);
@@ -471,6 +479,20 @@ export class PluginHosting {
     if (kind === "static")
       throw outcomeUnknown("Opensteer could not confirm the cloud publish finished.");
     return answered;
+  }
+
+  /**
+   * Stops the upload a Cancel is about to end. A publish of pages keeps the plugin's turn until the
+   * cloud answers, so this comes before waiting for one; the publish then follows its own operation
+   * until the Cancel settles it. A server's publish keeps no turn, and is left to the Cancel.
+   */
+  async stopUpload(actor: HostingActor, command: HostedCancelCommand): Promise<void> {
+    const appId = parseAppId(command.pluginId);
+    const ownStopId = await this.#readmitCommandActor(actor, accessOwner(actor), command);
+    const attempt = await openHostedAttempt(this.#database, appId);
+    if (!attempt || (ownStopId !== undefined && attempt.id !== ownStopId)) return;
+    const source = await hostedSource(this.#database, appId, attempt.version);
+    if (source?.kind === "static") this.#abortHostedJob(appId);
   }
 
   /**
@@ -969,6 +991,11 @@ export class PluginHosting {
         if (error instanceof OpensteerError && error.code === "not_found") return null;
         throw error;
       });
+    if (outcome === "cancelled" && !interrupted && !status.previewOnly && ownerId) {
+      const operation = (await this.#hosting.get(ownerId, appId))?.operation;
+      if (operation?.cancelling && operation.operationId === attemptId)
+        interrupted = { stage: operation.stage, message: cancelledWords };
+    }
     const attempt =
       outcome === "cancelled" && interrupted
         ? await hostedAttempt(this.#database, attemptId)
@@ -1837,6 +1864,8 @@ interface HostedInterruption {
   readonly stage: AppHostedStage;
   readonly message: string;
 }
+/** Recorded as the version's failure, which keeps a shared link from publishing it on its own. */
+const cancelledWords = "Cancelled before it finished. Publish it again when you want it live.";
 const interruptedBeforeArrival: HostedInterruption = {
   stage: "uploading",
   message: "Interrupted before it finished. Try again.",

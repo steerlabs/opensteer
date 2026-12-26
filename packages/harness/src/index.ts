@@ -52,3 +52,4 @@ export {
   usageWindowIsAccountWide,
 } from "@opensteer/protocol";
 export * from "./engine-events.js";
+export * from "./elicitation-form.js";

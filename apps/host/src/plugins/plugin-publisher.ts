@@ -818,7 +818,9 @@ export class PluginPublisher {
       const server = serverGeneration(row);
       if (server) void this.#options.server.halt(server).catch(this.#options.onError);
     }
-    if (retired) await this.#options.server.halt(retired);
+    // The version is live whatever its computer says: a stop it can't confirm now is asked for
+    // again when it connects.
+    if (retired) await this.#options.server.halt(retired).catch(this.#options.onError);
     if (receipt.revokedAccess.length)
       this.#options.hosting.endVisits(pluginId, receipt.revokedAccess);
     this.#options.revoked(pluginId);

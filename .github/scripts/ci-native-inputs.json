@@ -91,6 +91,7 @@
     "apps/desktop/src/iphone/iphone-service.ts",
     "apps/desktop/src/iphone/iphone-store.ts",
     "apps/desktop/src/iphone/test-support.ts",
+    "apps/desktop/src/passkeys/passkey-requests.ts",
     "apps/desktop/src/passwords/broker-client.test.ts",
     "apps/desktop/src/passwords/broker-client.ts",
     "apps/desktop/src/passwords/broker-session.ts",

@@ -23,6 +23,7 @@ import type { RunnerModuleStream } from "@opensteer/runner-client";
 import { createId } from "@opensteer/core";
 import { createIntegrationId } from "@opensteer/integration-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { LocalMcpServers } from "./local-mcp-servers.js";
 import { FakePhoneScreenDriver } from "./phone-screen-driver.test-support.js";
 import { ComputerUseHandler } from "./computer-use-handler.js";
 import { ComputerUseBridgeError } from "./computer-use-bridge-client.js";
@@ -103,6 +104,31 @@ describe("an MCP session's close to a 0.1.808 Home (kept for 0.1.808)", () => {
   function closes(events: readonly IntegrationsModuleEvent[]) {
     return events.filter(({ type }) => type === "runner.integrations.mcp.closed");
   }
+});
+
+describe("a plugin that is slow to end", () => {
+  const sessionId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+  const localMcp = (over: Partial<LocalMcpServers>) =>
+    ({ attach: () => undefined, detach: () => undefined, ...over }) as LocalMcpServers;
+
+  it.each([
+    ["removing", { type: "host.integrations.plugin-data.remove", pluginId: "plugin-1" }],
+    ["closing", { type: "host.integrations.mcp.close", sessionId }],
+  ])("holds no other frame up while %s it", async (_what, frame) => {
+    const never = () => new Promise<void>(() => undefined);
+    const fixture = setup({ localMcp: localMcp({ close: never, removePluginData: never }) });
+    // The stream takes its next frame once this one is handled.
+    await fixture.handle(frame);
+  });
+
+  it("keeps the stream when its data can't be removed", async () => {
+    const failed = new Error("The plugin is finishing something.");
+    const fixture = setup({
+      localMcp: localMcp({ removePluginData: () => Promise.reject(failed) }),
+    });
+    await fixture.handle({ type: "host.integrations.plugin-data.remove", pluginId: "plugin-1" });
+    await eventually(() => expect(fixture.logged).toHaveBeenCalledOnce());
+  });
 });
 
 describe("ComputerAppModuleHandler", () => {
@@ -253,6 +279,7 @@ function setup(
     readonly screenDrivers?: 1;
     readonly screenDriverStandby?: 1;
     readonly stopped?: true;
+    readonly localMcp?: LocalMcpServers;
     readonly info?: (message: string, details?: Readonly<Record<string, unknown>>) => void;
     readonly inspect?: ComputerAppProvider["inspect"];
   } = {},
@@ -264,10 +291,12 @@ function setup(
       options.inspect ?? (vi.fn(async () => readyInspection()) as ComputerAppProvider["inspect"]),
     platforms: ["darwin"],
   } satisfies ComputerAppProvider;
+  const logged = vi.fn();
   const handler = new ComputerAppModuleHandler({
-    logger: { error: vi.fn(), info: options.info ?? vi.fn() },
+    logger: { error: logged, info: options.info ?? vi.fn() },
     providers: [provider],
     ...(options.stopped ? { stopped: true } : {}),
+    ...(options.localMcp ? { localMcp: options.localMcp } : {}),
     ...(options.phoneScreens ? { phoneScreens: options.phoneScreens } : {}),
     ...(options.computerUse ? { computerUse: options.computerUse } : {}),
     ...(options.windowVideo ? { windowVideo: options.windowVideo } : {}),
@@ -280,6 +309,7 @@ function setup(
     handle: async (message: object) =>
       await handler.handleFrame(Buffer.from(JSON.stringify({ ...fence, ...message })), false),
     handler,
+    logged,
     /** Supersedes the attached stream the way a reconnect does. */
     openStream: () => {
       const next = createStream(options.screenDrivers, options.screenDriverStandby);

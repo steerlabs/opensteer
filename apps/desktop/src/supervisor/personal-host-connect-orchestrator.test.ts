@@ -21,6 +21,7 @@ import type {
 import {
   DesktopConnectCredentialStateSchema,
   DesktopConnectCredentialStore,
+  type DesktopConnectCredentialState,
 } from "../secrets/connect-credential-store.js";
 import {
   PersonalHostConnectOrchestrator,
@@ -153,7 +154,7 @@ describe("PersonalHostConnectOrchestrator", () => {
   it("persists the fresh provision after cleanup and retries it without replaying revoke", async () => {
     const fixture = await orchestratorFixture();
     const revokeOperationId = ConnectOperationIdSchema.parse(`cop_${crypto.randomUUID()}`);
-    await fixture.store.save(fixture.deploymentId, {
+    await fixture.put({
       authority: fixture.authority,
       credential: credential(fixture.authority, 1),
       desiredState: "disabled",
@@ -271,7 +272,7 @@ describe("PersonalHostConnectOrchestrator", () => {
   it("rotates to a higher generation and durably retries revoke before clearing", async () => {
     const fixture = await orchestratorFixture();
     await fixture.orchestrator.enable();
-    await fixture.store.save(fixture.deploymentId, {
+    await fixture.put({
       ...(await fixture.store.load(fixture.deploymentId))!,
       desiredState: "rotating",
       pendingOperation: {
@@ -319,7 +320,7 @@ describe("PersonalHostConnectOrchestrator", () => {
       const fixture = await orchestratorFixture();
       const interruptedOperationId = ConnectOperationIdSchema.parse(`cop_${crypto.randomUUID()}`);
       const unlinkOperationId = ConnectOperationIdSchema.parse(`cop_${crypto.randomUUID()}`);
-      await fixture.store.save(fixture.deploymentId, {
+      await fixture.put({
         authority: fixture.authority,
         credential: kind === "rotate" ? credential(fixture.authority, 3) : null,
         desiredState: kind === "rotate" ? "rotating" : "enabled",
@@ -379,7 +380,7 @@ describe("PersonalHostConnectOrchestrator", () => {
   it("resumes a pending provision while the Host route is Off", async () => {
     const fixture = await orchestratorFixture();
     const operationId = ConnectOperationIdSchema.parse(`cop_${crypto.randomUUID()}`);
-    await fixture.store.save(fixture.deploymentId, {
+    await fixture.put({
       authority: fixture.authority,
       credential: null,
       desiredState: "enabled",
@@ -413,7 +414,7 @@ describe("PersonalHostConnectOrchestrator", () => {
   it("does not rerun an already-completed rotation after the rotated credential is lost locally", async () => {
     const fixture = await orchestratorFixture();
     await fixture.orchestrator.enable();
-    await fixture.store.save(fixture.deploymentId, {
+    await fixture.put({
       ...(await fixture.store.load(fixture.deploymentId))!,
       desiredState: "rotating",
       pendingOperation: {
@@ -457,10 +458,7 @@ describe("PersonalHostConnectOrchestrator", () => {
 
   it("starts from a stored enabled credential but rejects one for an old authority", async () => {
     const fixture = await orchestratorFixture();
-    await fixture.store.save(
-      fixture.deploymentId,
-      enabledState(fixture.authority, credential(fixture.authority, 7)),
-    );
+    await fixture.put(enabledState(fixture.authority, credential(fixture.authority, 7)));
     await expect(fixture.orchestrator.reconcile()).resolves.toMatchObject({
       generation: 7,
       state: "enabled",
@@ -476,9 +474,54 @@ describe("PersonalHostConnectOrchestrator", () => {
         hostInstanceId: createId("hostInstance"),
       },
     });
-    await expect(fixture.orchestrator.reconcile()).rejects.toThrow(/earlier Personal Host/u);
+    await expect(fixture.orchestrator.reconcile()).rejects.toThrow(/authority changed/u);
     expect(fixture.orchestrator.status.state).toBe("fenced");
     expect(fixture.controlPlane.calls).toHaveLength(0);
+  });
+
+  it("does not use a stored credential of another authority", async () => {
+    const fixture = await orchestratorFixture();
+    const earlier = testPersonalHostRuntime({
+      ...fixture.authority,
+      discovery: { ...fixture.authority.discovery, hostInstanceId: createId("hostInstance") },
+    });
+    await fixture.put(enabledState(earlier, credential(earlier, 7)));
+    for (const work of [fixture.orchestrator.reconcile(), fixture.orchestrator.enable()])
+      await expect(work).rejects.toThrow(/authority changed/u);
+    await expect(fixture.teardown.disable()).rejects.toThrow(/authority changed/u);
+    expect(fixture.orchestrator.status.state).toBe("fenced");
+    expect(fixture.supervisor.startCalls).toHaveLength(0);
+    expect(fixture.controlPlane.calls).toHaveLength(0);
+  });
+
+  // Failure mode: Off was tried again in the background when the Home restarted. The manager that
+  // came finished it and turned on anew, and the one before revoked that.
+  it("revokes nothing more once something else was stored since", async () => {
+    const fixture = await orchestratorFixture();
+    const revoke = ConnectOperationIdSchema.parse(`cop_${crypto.randomUUID()}`);
+    await fixture.put({
+      ...enabledState(fixture.authority, credential(fixture.authority, 1)),
+      desiredState: "disabled",
+      pendingOperation: { kind: "revoke", operationId: revoke },
+    });
+    const begun = Promise.withResolvers<void>();
+    const going = Promise.withResolvers<void>();
+    fixture.routes.disableConnect = async () => {
+      begun.resolve();
+      await going.promise;
+    };
+    const earlier = fixture.orchestrator.reconcile().catch(() => undefined);
+    await begun.promise;
+    await fixture.orchestrator.shutdown();
+    const newer = await fixture.put({
+      ...enabledState(fixture.authority, credential(fixture.authority, 2)),
+      pendingOperation: { kind: "repair", operationId: fixture.newOperationId() },
+    });
+    going.resolve();
+    await earlier;
+    await expect(fixture.store.load(fixture.deploymentId)).resolves.toEqual(newer);
+    expect(fixture.controlPlane.calls).toEqual([]);
+    expect(fixture.projections).toEqual([]);
   });
 
   it("publishes honest offline/ready transitions and automatically repairs on rejected connector", async () => {
@@ -548,10 +591,7 @@ describe("PersonalHostConnectOrchestrator", () => {
 
   it("self-heals when the tunnel credential is rejected during cold startup inside reconcile()", async () => {
     const fixture = await orchestratorFixture();
-    await fixture.store.save(
-      fixture.deploymentId,
-      enabledState(fixture.authority, credential(fixture.authority, 1)),
-    );
+    await fixture.put(enabledState(fixture.authority, credential(fixture.authority, 1)));
     fixture.supervisor.rejectNextStart = true;
 
     const status = await fixture.orchestrator.reconcile();
@@ -581,7 +621,8 @@ describe("PersonalHostConnectOrchestrator", () => {
       if (underWay === "starts") fixture.supervisor.start = hang;
       else {
         const configure = fixture.routes.configureConnect.bind(fixture.routes);
-        fixture.routes.configureConnect = (origin) => hang().catch(() => configure(origin));
+        fixture.routes.configureConnect = (home, origin) =>
+          hang().catch(() => configure(home, origin));
       }
       const enabled = fixture.orchestrator.enable().catch(() => undefined);
       await begun.promise;
@@ -633,8 +674,7 @@ describe("PersonalHostConnectOrchestrator", () => {
     await asked.promise;
     await fixture.orchestrator.shutdown();
     // The manager that took its place is one rotation further by now.
-    const newer = await fixture.store.save(
-      fixture.deploymentId,
+    const newer = await fixture.put(
       enabledState(fixture.authority, credential(fixture.authority, 3)),
     );
     going.resolve();
@@ -719,7 +759,7 @@ async function orchestratorFixture(
     return id;
   };
   const teardown = new PersonalHostConnectTeardownCoordinator({
-    deploymentId,
+    home: authority,
     newOperationId,
     projection,
     revocation: controlPlane,
@@ -729,7 +769,7 @@ async function orchestratorFixture(
   });
   const orchestrator = new PersonalHostConnectOrchestrator({
     controlPlane,
-    deploymentId,
+    home: authority,
     ...(options.jitter ? { jitter: options.jitter } : {}),
     newOperationId,
     ...(options.now ? { now: options.now } : {}),
@@ -751,10 +791,14 @@ async function orchestratorFixture(
     authority,
     controlPlane,
     deploymentId,
+    newOperationId,
     operationIds,
     orchestrator,
     projection,
     projections: projection.calls,
+    /** Stores `state`, whatever stands there. */
+    put: async (state: DesktopConnectCredentialState) =>
+      store.replace(deploymentId, await store.load(deploymentId), state),
     runtime,
     routes,
     store,
@@ -830,7 +874,10 @@ class FakeControlPlane implements PersonalHostConnectControlPlane {
     return { generation: this.#generation, revoked: true };
   }
 
-  async revokeConnectResource(operationId: ConnectOperationId): Promise<void> {
+  async revokeConnectResource(
+    _home: PersonalHostRuntimeRecord,
+    operationId: ConnectOperationId,
+  ): Promise<void> {
     await this.revoke(this.#authority.discovery.deploymentId, {
       hostInstanceId: this.#authority.discovery.hostInstanceId,
       operationId,
@@ -896,7 +943,7 @@ class FakeRoutes implements PersonalHostConnectRouteSource {
     this.#authority = authority;
   }
 
-  async configureConnect(routeOrigin: string) {
+  async configureConnect(_home: PersonalHostRuntimeRecord, routeOrigin: string) {
     if (routeOrigin !== this.#routeOrigin) {
       this.#routeOrigin = routeOrigin;
       this.generation += 1;

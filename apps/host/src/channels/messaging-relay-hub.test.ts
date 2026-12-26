@@ -43,6 +43,17 @@ describe("MessagingRelayHub", () => {
     expect(changed).toEqual([runnerId, runnerId]);
   });
 
+  it("ends a request whose computer goes away while it is still being sent", async () => {
+    const hub = new MessagingRelayHub();
+    const neverSent = new Promise<void>(() => undefined);
+    const peer = { close: () => undefined, id: "messaging-peer", send: () => neverSent };
+    const attached = stream(new Date(Date.now() + 30_000).toISOString());
+    hub.attach(peer, attached);
+    const answer = hub.request(attached.identity.runnerId, "connections.sync", {});
+    hub.detach(peer, "transport-disconnected");
+    await expect(answer).rejects.toMatchObject({ code: "conflict", retryable: true });
+  });
+
   it("announces a delivery only to a connected computer that takes the announcement", () => {
     const hub = new MessagingRelayHub();
     const send = vi.fn(async () => {

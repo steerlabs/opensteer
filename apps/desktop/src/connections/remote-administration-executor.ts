@@ -5,6 +5,7 @@ import type {
 } from "@opensteer/protocol/desktop";
 import { RemoteAccessHelperUnavailableError } from "../releases/cloudflared-release.js";
 import { PersonalHostRefusalError } from "../supervisor/personal-host-control.js";
+import type { PersonalHostRuntimeRecord } from "../supervisor/personal-host-runtime.js";
 import type { DesktopSupervisor } from "./desktop-supervisor.js";
 
 /**
@@ -54,12 +55,17 @@ export class DesktopRemoteAdministrationExecutor {
   readonly #unsubscribe: () => void;
   readonly #execute: (
     operation: PersonalRemoteAdministrationOperation,
+    home: PersonalHostRuntimeRecord,
     progress: (detail: string) => void,
   ) => Promise<void>;
   readonly #report: (error: unknown) => void;
   #stopped = false;
   #running: string | null = null;
-  #queued: PersonalRemoteAdministrationOperation | null = null;
+  /** What waits, with the Home that asked for it. */
+  #queued: {
+    readonly home: PersonalHostRuntimeRecord;
+    readonly operation: PersonalRemoteAdministrationOperation;
+  } | null = null;
   #result: OperationResult | null = null;
   /** Who waits for an operation this executor will carry out, by its id. */
   readonly #waiting = new Map<string, Set<(result: OperationResult) => void>>();
@@ -68,6 +74,7 @@ export class DesktopRemoteAdministrationExecutor {
     supervisor: DesktopSupervisor;
     execute: (
       operation: PersonalRemoteAdministrationOperation,
+      home: PersonalHostRuntimeRecord,
       progress: (detail: string) => void,
     ) => Promise<void>;
     /** Receives the raw failure; it must redact before writing anywhere. */
@@ -76,7 +83,7 @@ export class DesktopRemoteAdministrationExecutor {
     this.#supervisor = options.supervisor;
     this.#execute = options.execute;
     this.#report = options.report ?? (() => {});
-    this.#unsubscribe = options.supervisor.subscribe((message) => {
+    this.#unsubscribe = options.supervisor.subscribe((message, home) => {
       if (message.type !== "remote-access.operation") return;
       const operation = message.operation;
       if (this.#result?.operationId === operation.id) {
@@ -84,7 +91,7 @@ export class DesktopRemoteAdministrationExecutor {
         return;
       }
       if (this.#running === operation.id) return;
-      this.#queued = operation;
+      this.#queued = { home, operation };
       void this.#drain();
     });
   }
@@ -128,7 +135,7 @@ export class DesktopRemoteAdministrationExecutor {
 
   async #drain(): Promise<void> {
     if (this.#running || this.#stopped || !this.#queued) return;
-    const operation = this.#queued;
+    const { home, operation } = this.#queued;
     this.#queued = null;
     this.#running = operation.id;
     try {
@@ -137,7 +144,7 @@ export class DesktopRemoteAdministrationExecutor {
         state: "running",
         detail: "Applying the change…",
       });
-      await this.#execute(operation, (detail) =>
+      await this.#execute(operation, home, (detail) =>
         this.#send({ operationId: operation.id, state: "running", detail }),
       );
       this.#result = { operationId: operation.id, state: "succeeded", detail: null };
