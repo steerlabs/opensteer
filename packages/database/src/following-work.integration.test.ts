@@ -280,7 +280,7 @@ describeStore("work that follows the main computer", (test) => {
       { active: false, providerSessionReference: "native-there" },
       { active: true, providerSessionReference: null },
     ]);
-    const interrupted = (ordinal: number) =>
+    const interrupted = (ordinal: number, lost = false) =>
       f.store.commitRunnerEvent({
         environmentId: there.environmentId,
         runnerBootId: "boot-there",
@@ -292,23 +292,28 @@ describeStore("work that follows the main computer", (test) => {
           threadId: task.threadId,
           ordinal,
           type: "run.interrupted",
-          data: { status: "interrupted" },
+          data: { status: "interrupted", ...(lost ? { cause: "lease-lost" as const } : {}) },
         }),
       });
-    // Cut off once more, for the next switch: it goes on from where it is now, not where it began.
-    await f.store.enqueueRunnerControl({
-      type: "run.interrupt",
-      idempotencyKey: "follow-cut-off-stop-again",
-      keepQueueRunning: true,
-      forMove: true,
-      requestedBy: task.userId,
-      runId: task.run.id,
-      threadId: task.threadId,
-    });
-    await interrupted(2);
+    // Further switches go on from where it is now, not where it began.
+    for (const ordinal of [2, 3]) {
+      await f.store.enqueueRunnerControl({
+        type: "run.interrupt",
+        idempotencyKey: `follow-cut-off-stop-${ordinal}`,
+        keepQueueRunning: true,
+        forMove: true,
+        requestedBy: task.userId,
+        runId: task.run.id,
+        threadId: task.threadId,
+      });
+      await interrupted(ordinal);
+      bound = await start();
+    }
+    // Three planned stops must not spend the three recoveries allowed for crashes.
+    await interrupted(4, true);
     bound = await start();
     // Those stops were for attempts before this one: what ends now ends for good.
-    await interrupted(3);
+    await interrupted(5);
     expect(
       await f.database
         .selectFrom("runs")
