@@ -3,7 +3,7 @@ import { unwrapRpcResult, type HostClient, type HostSnapshot } from "@opensteer/
 import { useHostSelector } from "@opensteer/client/react";
 import type { DeploymentAccessSnapshot } from "@opensteer/protocol/desktop";
 import { shellPerson } from "../account/shell-person.js";
-import { forgetSignedInAt, leaveToSignIn, signedOutBySwitch } from "../account/signed-in-at.js";
+import { leaveToSignIn, signInStands } from "../account/sign-in-stands.js";
 import { rememberSignedOutHere } from "../account/signed-out-here.js";
 import {
   accountPortalAccountUrl,
@@ -201,7 +201,6 @@ async function endThisBrowsersSession(hostClient: HostClient): Promise<void> {
   unwrapRpcResult(await hostClient.rpc["auth.signOut"]({}));
   forget(accountEmailKey);
   forget(agentsHomeKey);
-  forgetSignedInAt();
   rememberSignedOutHere();
   await clearLocalDraftsAndSetup();
 }
@@ -209,33 +208,36 @@ async function endThisBrowsersSession(hostClient: HostClient): Promise<void> {
 /**
  * This browser's session with an Opensteer the website opens has ended (it expired, or was signed
  * out elsewhere). Signing in again goes through the website with the person's provider, and the
- * website opens this Opensteer again. Where it ended because Opensteer switched to another
- * computer, the website does that at once, with nothing to press.
+ * website opens this Opensteer again. Where nobody ended it, and Opensteer only switched to
+ * another computer, the website does that at once, with nothing to press.
  */
 export function SignInAgain({
+  leaving,
   opening,
   portalOrigin,
 }: {
-  /** What shows while the website is asked. */
+  /** What shows while the website signs this browser in. */
+  readonly leaving: ReactNode;
+  /** What shows until it is known who does it. */
   readonly opening: ReactNode;
   readonly portalOrigin: string;
 }) {
   const [email] = useState(rememberedAccountEmail);
   const [going, setGoing] = useState(false);
-  const [switched] = useState(signedOutBySwitch);
-  const [asks, setAsks] = useState(switched === null);
+  const [stands] = useState(signInStands);
+  const [byItself, setByItself] = useState<boolean>();
   useEffect(() => {
     let shown = true;
-    void switched?.then((is) => {
+    void stands.then((does) => {
       if (!shown) return;
-      if (is) leaveToSignIn(accountPortalSilentSignInUrl(portalOrigin));
-      else setAsks(true);
+      setByItself(does);
+      if (does) leaveToSignIn(accountPortalSilentSignInUrl(portalOrigin));
     });
     return () => {
       shown = false;
     };
-  }, [portalOrigin, switched]);
-  if (!asks) return opening;
+  }, [portalOrigin, stands]);
+  if (byItself !== false) return byItself ? leaving : opening;
   return (
     <SetupFrame
       account={false}

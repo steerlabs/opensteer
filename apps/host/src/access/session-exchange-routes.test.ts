@@ -184,6 +184,25 @@ describe("registerSessionExchangeRoute", () => {
     await fixture.app.close();
   });
 
+  it("tells an app whether the sign-in it holds stands, by that sign-in alone", async () => {
+    const fixture = await routeFixture({ personal: true });
+    const ask = () =>
+      fixture.app.inject({
+        headers: { authorization: `PersonalRemote ${headerCredential}`, host: "home.connect.test" },
+        method: "GET",
+        url: sessionExchangePath,
+      });
+    fixture.personal.signInStands.mockResolvedValueOnce(true);
+    const stands = await ask();
+    expect(stands.json()).toEqual({ stands: true });
+    expect(stands.headers["cache-control"]).toBe("no-store");
+    expect((await ask()).json()).toEqual({ stands: false });
+    expect(fixture.personal.signInStands.mock.calls[0]?.[0]).toMatchObject({
+      authorization: `PersonalRemote ${headerCredential}`,
+    });
+    await fixture.app.close();
+  });
+
   it("does not register the route when a Deployment has no Account link", async () => {
     const fixture = await routeFixture({ personal: true, personalAccountLinked: false });
 
@@ -260,6 +279,9 @@ async function routeFixture(options: {
   const personal = {
     accountSessionExchangeEnabled: vi.fn(() => options.personalAccountLinked ?? true),
     exchangeAccountSessionGrant: vi.fn(async () => issue()),
+    signInStands: vi.fn(
+      async (_headers: Readonly<Record<string, unknown>>, _clientAddress: string) => false,
+    ),
   };
   const app = Fastify();
   app.addContentTypeParser(

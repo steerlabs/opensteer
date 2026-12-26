@@ -475,7 +475,8 @@ function AppScreens({
     )
       return (
         <SignInAgain
-          opening={<Splash detail="Signing you in…" quiet />}
+          leaving={<Splash detail="Signing you in…" quiet />}
+          opening={<Splash detail="Getting Opensteer ready…" quiet />}
           portalOrigin={portalOrigin}
         />
       );
