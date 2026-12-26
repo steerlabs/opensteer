@@ -1117,9 +1117,15 @@ async function connectViaNativeHost(options?: { readonly force?: boolean }): Pro
       (item) => item.deploymentId === invitation.authority.document.deploymentId,
     );
     const pinned = sameHome.find((item) => item.publicKey === invitation.authority.publicKey.spki);
+    // An ended profile is gone from the Home. On an explicit reconnect, keep
+    // its local site choices even if the Home moved. Only a pinned key gets the old token.
+    const ended =
+      options?.force && sameHome.length === 1 && sameHome[0]?.held?.state === "ended"
+        ? sameHome[0]
+        : undefined;
     const existing = reply.replaces
       ? sameHome.find((item) => item.sourceId === reply.replaces && item.held?.state !== "ended")
-      : pinned;
+      : (pinned ?? ended);
     if (!existing && (reply.replaces || sameHome.length)) {
       nativeState = "needs-desktop";
       return;
