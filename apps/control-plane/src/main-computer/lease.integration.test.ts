@@ -128,8 +128,14 @@ integration("main computer lease", () => {
 
   it("checks a rotation committed while renewal waited for the Deployment lock", async () => {
     const { host, credential } = await insertMacDeployment(database, await insertAccount(database));
+    // Rotation and renewal are separate requests. The renewal must be able to check out
+    // its own connection while the rotation holds the Deployment lock.
+    await using rotation = createControlPlaneDatabase({
+      connectionString: databaseUrl ?? "postgresql://unconfigured",
+      maxConnections: 1,
+    });
     let renewal: ReturnType<typeof lease.renew> | undefined;
-    await database.transaction().execute(async (tx) => {
+    await rotation.transaction().execute(async (tx) => {
       await tx
         .selectFrom("deployments")
         .select("id")
