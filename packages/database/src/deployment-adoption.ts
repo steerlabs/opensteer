@@ -1,6 +1,7 @@
 import { lockDeviceAccess, lockDevices } from "./device-access-lock.js";
 import {
   ExecutionPreferencesSchema,
+  harnessUsageLimitFailureCode,
   OpensteerError,
   runTerminationUnprovenCode,
   type DeploymentId,
@@ -659,7 +660,15 @@ async function warnWaitingTasks(
     .where("threads.removedAt", "is", null)
     .where("threads.doneAt", "is", null)
     .where("threads.status", "!=", "archived")
-    .where("threads.inputQueuePaused", "=", false)
+    .where((eb) =>
+      eb.or([
+        eb("threads.inputQueuePaused", "=", false),
+        eb.and([
+          eb("threads.inputQueuePausedBy", "is", null),
+          eb("threads.failureCode", "=", harnessUsageLimitFailureCode),
+        ]),
+      ]),
+    )
     .orderBy("threadWorkInputs.threadId")
     .execute();
   // A Run that was only waiting to go on, after a crash say, has read its reports, and its note
@@ -696,8 +705,8 @@ async function warnWaitingTasks(
       throw error;
     });
     if (!warned)
-      await step((tx) =>
-        tx
+      await step(async (tx) => {
+        const held = await tx
           .updateTable("threads")
           .set({ inputQueuePaused: true, inputQueuePausedBy: null })
           .where("id", "=", threadId)
@@ -710,8 +719,13 @@ async function warnWaitingTasks(
                 .where("threadWorkInputs.state", "=", "pending"),
             ),
           )
-          .execute(),
-      );
+          .returningAll()
+          .executeTakeFirst();
+        // If a warning would not reach it, reserve the next Run behind
+        // the restore hold. No limit reset or new wake can release that Run.
+        if (held?.failureCode === harnessUsageLimitFailureCode)
+          await ensureQueuedRun(tx, { ...held, inputQueuePaused: false });
+      });
   }
 }
 
@@ -729,6 +743,32 @@ async function warnNextRun(
       .selectAll()
       .where("id", "=", threadId)
       .executeTakeFirstOrThrow();
+    if (thread.inputQueuePaused && thread.failureCode === harnessUsageLimitFailureCode) {
+      // There is no next Run until the account recovers. Send the note
+      // through the limited Run and check it against the waiting message.
+      const first = await tx
+        .selectFrom("threadWorkInputs")
+        .select(["requestedBy", "replyTarget", "connectionId", "threadId"])
+        .where("threadId", "=", threadId)
+        .where("state", "=", "pending")
+        .orderBy("queueRank")
+        .limit(1)
+        .executeTakeFirstOrThrow();
+      const last = await tx
+        .selectFrom("runs")
+        .select("id")
+        .where("threadId", "=", threadId)
+        .orderBy("runOrdinal", "desc")
+        .limit(1)
+        .executeTakeFirstOrThrow();
+      return {
+        run: {
+          ...first,
+          id: last.id,
+          connectionId: thread.originConnectionId ?? first.connectionId,
+        },
+      };
+    }
     return ensureQueuedRun(tx, thread);
   });
   if (!run) return false;

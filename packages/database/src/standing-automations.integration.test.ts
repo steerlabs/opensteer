@@ -1,3 +1,4 @@
+import { harnessUsageLimitFailureCode, threadReportBatchMaxEntries } from "@opensteer/core";
 import { createDatabase } from "./connection.js";
 import { settleRestoredWork } from "./deployment-adoption.js";
 import { expect } from "vitest";
@@ -111,36 +112,84 @@ describeStore("an automation's own task", (it) => {
     },
   );
 
-  it("warns the next Run before freeing an old engine hold from a backup", async ({
-    storeFixture: f,
-  }) => {
-    const task = await standingTask(f);
-    await task.finish({
-      type: "run.interrupted",
-      data: { status: "interrupted", cause: "engine-retired" },
-    });
-    await f.database
-      .updateTable("threads")
-      .set({ inputQueuePaused: true })
-      .where("id", "=", task.threadId)
-      .execute();
-    await task.wake();
-    const db = createDatabase({ connectionString: f.databaseUrl, maxConnections: 2 });
-    try {
-      await settleRestoredWork(db, new Date());
-    } finally {
-      await db.destroy();
-    }
-    await f.store.recoverThreadWorkQueues();
-    expect(
-      await f.database
-        .selectFrom("threadInputs")
-        .select("messageId")
-        .where("threadId", "=", task.threadId)
-        .where("idempotencyKey", "like", "restored-from-backup:%")
-        .execute(),
-    ).toHaveLength(1);
-  });
+  it.for(["retired engine", "limit", "limit with a full report batch"] as const)(
+    "warns the next Run or keeps its hold after restoring from a backup (%s)",
+    async (cause, { storeFixture: f }) => {
+      const task = await standingTask(f);
+      if (cause !== "retired engine") {
+        await task.wake();
+        await task.finish({
+          type: "run.failed",
+          data: {
+            status: "failed",
+            code: harnessUsageLimitFailureCode,
+            message: "Usage limit reached",
+            retryable: false,
+          },
+        });
+      } else {
+        await task.finish({
+          type: "run.interrupted",
+          data: { status: "interrupted", cause: "engine-retired" },
+        });
+        await f.database
+          .updateTable("threads")
+          .set({ inputQueuePaused: true })
+          .where("id", "=", task.threadId)
+          .execute();
+        await task.wake();
+      }
+      const crowded = cause === "limit with a full report batch";
+      if (crowded) {
+        for (let i = 0; i < threadReportBatchMaxEntries; i++) {
+          await f.store.enqueueThreadInput({
+            threadId: task.threadId,
+            requestedBy: task.owner,
+            policy: "report",
+            source: { kind: "human" },
+            content: [{ type: "text", text: "An earlier report" }],
+            idempotencyKey: "report-" + i,
+          });
+        }
+      }
+      const db = createDatabase({ connectionString: f.databaseUrl, maxConnections: 2 });
+      try {
+        await settleRestoredWork(db, new Date());
+      } finally {
+        await db.destroy();
+      }
+      await f.store.recoverThreadWorkQueues();
+      if (cause !== "retired engine") {
+        if (!crowded) expect(await task.runs()).toHaveLength(1);
+        await task.wake();
+      }
+      const queue = await f.store.getThreadInputQueue({
+        requestedBy: task.owner,
+        threadId: task.threadId,
+      });
+      expect(queue.paused).toBe(crowded);
+      const next = await f.database
+        .selectFrom("runs")
+        .innerJoin("commands", "commands.runId", "runs.id")
+        .select(["runs.id", "commands.id as commandId"])
+        .where("runs.threadId", "=", task.threadId)
+        .where("runs.status", "=", "queued")
+        .where("commands.type", "=", "run.execute")
+        .executeTakeFirstOrThrow();
+      const claim = await f.store.claimCommand(next.commandId, "restored");
+      expect(claim === null).toBe(crowded);
+      if (crowded) return;
+      expect(
+        await f.database
+          .selectFrom("threadInputs")
+          .select("messageId")
+          .where("threadId", "=", task.threadId)
+          .where("idempotencyKey", "like", "restored-from-backup:%")
+          .where("runId", "=", next.id)
+          .execute(),
+      ).toHaveLength(1);
+    },
+  );
 
   it("takes its next wake after a shared engine was retired without replaying the interrupted Run", async ({
     storeFixture,
@@ -156,4 +205,36 @@ describeStore("an automation's own task", (it) => {
       { status: "queued", seedInputId: next.message.id },
     ]);
   });
+
+  it.for(["absent", "expired", "future", "future with no backlog"] as const)(
+    "uses the next wake when the account's reset is %s, waiting for a future reset",
+    async (reset, { storeFixture }) => {
+      const task = await standingTask(storeFixture);
+      const waiting = reset === "future with no backlog" ? undefined : await task.wake();
+      await task.finish({
+        type: "run.failed",
+        data: {
+          status: "failed",
+          code: harnessUsageLimitFailureCode,
+          retryable: false,
+          message: "Usage limit reached",
+          ...(reset === "absent"
+            ? {}
+            : {
+                usageLimitResetAt: new Date(
+                  Date.now() + (reset === "expired" ? -1 : 1) * 3600000,
+                ).toISOString(),
+              }),
+        },
+      });
+      // Do not spend the whole queue trying an empty account.
+      expect(await task.runs()).toHaveLength(1);
+      const next = await task.wake();
+      if (waiting) expect(next.message.id).toBe(waiting.message.id);
+      expect(await task.runs()).toEqual([
+        { status: "failed", seedInputId: task.first.message.id },
+        ...(reset.startsWith("future") ? [] : [{ status: "queued", seedInputId: next.message.id }]),
+      ]);
+    },
+  );
 });
