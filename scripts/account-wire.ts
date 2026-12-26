@@ -3,7 +3,6 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
-import * as accountProtocol from "../packages/control-plane-protocol/src/index.js";
 import {
   breakingChanges,
   inlineReferences,
@@ -125,9 +124,7 @@ const isSchema = (value: unknown): value is z.ZodType =>
  * them are compared where they are used. Routes are not recorded; a removed
  * route shows here only when its schemas go with it.
  */
-export function accountWire(
-  exports: Readonly<Record<string, unknown>> = accountProtocol,
-): AccountWire {
+export function accountWire(exports: Readonly<Record<string, unknown>>): AccountWire {
   const names = new Map<z.ZodType, string>();
   for (const [name, value] of Object.entries(exports))
     if (isSchema(value) && !names.has(value)) names.set(value, name);
@@ -253,12 +250,14 @@ export function cutOffRefusals(input: {
 }
 
 /** What must be put right in this commit, and what it would break for a served release. */
-function check(root: string): { repairs: string[]; breaks: string[]; refused: string[] } {
+function check(
+  root: string,
+  current: AccountWire,
+): { repairs: string[]; breaks: string[]; refused: string[] } {
   const git = (...args: string[]) =>
     execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: "pipe" }).trim();
   const read = (file: string) =>
     JSON.parse(readFileSync(path.join(root, file), "utf8")) as AccountWire;
-  const current = accountWire();
   const tags = git("tag", "--list", "desktop-v*").split("\n");
   const served = servedReleases(tags);
   const repairs = [
@@ -318,20 +317,24 @@ ${lockPath}; this compares it with the record inside each served release tag.
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   const root = process.cwd();
   if (process.argv.includes("--help") || process.argv.includes("-h")) console.log(help);
-  else if (process.argv.includes("--write"))
-    writeFileSync(path.join(root, lockPath), `${JSON.stringify(accountWire(), null, 2)}\n`);
   else {
-    const { repairs, breaks, refused } = check(root);
-    if (repairs.length) console.error(repairs.join("\n"));
-    if (breaks.length)
-      console.error(
-        `${breaks.join("\n")}\n\nInstalled apps still read or send this. Keep what they use: add fields as optional, keep the ones they read, and send a new shape only to callers that ask for it. If only the service reads a schema, name it in serviceReads.`,
-      );
-    if (refused.length)
-      console.error(
-        `${refused.join("\n")}\n\nEvery Home sends this by itself, and the Account one build back would refuse it. Say it in a header instead.`,
-      );
-    if (repairs.length || breaks.length || refused.length) process.exitCode = 1;
-    else console.log(`The Account wire serves every Stable release from ${servedSince} on.`);
+    // Loaded only here: building every schema takes seconds on a busy computer.
+    const current = accountWire(await import("../packages/control-plane-protocol/src/index.js"));
+    if (process.argv.includes("--write"))
+      writeFileSync(path.join(root, lockPath), `${JSON.stringify(current, null, 2)}\n`);
+    else {
+      const { repairs, breaks, refused } = check(root, current);
+      if (repairs.length) console.error(repairs.join("\n"));
+      if (breaks.length)
+        console.error(
+          `${breaks.join("\n")}\n\nInstalled apps still read or send this. Keep what they use: add fields as optional, keep the ones they read, and send a new shape only to callers that ask for it. If only the service reads a schema, name it in serviceReads.`,
+        );
+      if (refused.length)
+        console.error(
+          `${refused.join("\n")}\n\nEvery Home sends this by itself, and the Account one build back would refuse it. Say it in a header instead.`,
+        );
+      if (repairs.length || breaks.length || refused.length) process.exitCode = 1;
+      else console.log(`The Account wire serves every Stable release from ${servedSince} on.`);
+    }
   }
 }
