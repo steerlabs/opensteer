@@ -90,10 +90,11 @@ describe("sharedComputerNotice", () => {
         "systemctl --user show <name> -p Result",
         "oom-kill",
         "cron and timers do not wake it",
-        "`sourceOnTarget` (opensteer:plugins)",
+        "http://localhost:5173",
         "`docker` needs `sudo`",
       ])
         expect(notice).toContain(fact);
+      expect(notice).not.toContain("cannot reach localhost");
       // Every Run on the computer reads it.
       expect(notice.length).toBeLessThan(1_500);
     },
