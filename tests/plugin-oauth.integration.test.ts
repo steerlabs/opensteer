@@ -104,6 +104,7 @@ let rejectClient = false;
 let metadataUnavailable = false;
 let brokerStatusPolls = 0;
 let beforeStartResult: (() => Promise<void>) | undefined;
+let beforeRefresh: (() => Promise<void>) | undefined;
 let beforePullResult: (() => Promise<void>) | undefined;
 const refreshIds: string[] = [];
 const tokenRedirects: string[] = [];
@@ -201,7 +202,7 @@ async function install(kind: Kind, sources = files(kind), requirement = "service
   await recordPluginAuthor(database, personal.userId, result.plugin.id, result.version.id, "agent");
   return { plugin: result.plugin.id, requirement, scope: "user" as const };
 }
-async function link(generation = "g".repeat(43)) {
+async function link(generation = "g".repeat(43), subject = accountId) {
   await database
     .insertInto("personalRemoteAccountLink")
     .values({
@@ -212,9 +213,11 @@ async function link(generation = "g".repeat(43)) {
       issuer,
       linkGeneration: generation,
       state: "active",
-      subject: accountId,
+      subject,
     })
-    .onConflict((c) => c.column("singletonKey").doUpdateSet({ linkGeneration: generation }))
+    .onConflict((c) =>
+      c.column("singletonKey").doUpdateSet({ linkGeneration: generation, subject }),
+    )
     .execute();
 }
 async function start(
@@ -637,6 +640,7 @@ beforeAll(async () => {
     authorize: (input, signal) => authority.authorize(input, signal),
     oauthConfiguration: (linked) => oauth.configuration(linked),
     oauthBroker: async (operation, input) => {
+      if (operation === "oauthRefresh") await beforeRefresh?.();
       const result = await oauth.broker(operation, input);
       if (operation === "oauthStart" && beforeStartResult) await beforeStartResult();
       if (operation === "oauthPull" && beforePullResult) {
@@ -1135,6 +1139,63 @@ test("a refresh whose answer was lost for longer than Account keeps it does not 
   expect(await use()).toMatchObject({ ok: true });
   expect(providerRefreshes).toBe(asked + 1);
   expect(lost).not.toContain(refreshIds.at(-1));
+});
+
+test("an unexpired token works offline but never for a different linked Account", async () => {
+  const { use } = await linkExpired();
+  metadataUnavailable = true;
+  try {
+    expect(await use()).toMatchObject({ ok: true });
+    const calls = apiTokens.length;
+    await link("z".repeat(43), ControlPlaneAccountIdSchema.parse(`acct_${randomUUID()}`));
+    expect(await use()).toMatchObject({ ok: false });
+    expect(apiTokens).toHaveLength(calls);
+  } finally {
+    metadataUnavailable = false;
+    await link();
+  }
+  expect(await use()).toMatchObject({ ok: true });
+});
+
+test("both callers refuse an unexpired token when the link changes during an early renewal", async () => {
+  renewedFor = 20;
+  const { use } = await linkExpired();
+  expect(await use()).toMatchObject({ ok: true });
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  beforeRefresh = async () => {
+    entered.resolve();
+    await deadline(release.promise, "Renewal was never released");
+  };
+  const calls = apiTokens.length;
+  const first = use();
+  try {
+    await deadline(entered.promise, "Renewal did not reach the broker");
+    await link("s".repeat(43));
+    // Hold the first renewal until the second resolver has read the claimed grant.
+    const reads = async () =>
+      (
+        await sql<{ count: number }>`
+      select (seq_scan + coalesce(idx_scan, 0))::int as count from pg_stat_user_tables
+      where schemaname = 'plugin_engine' and relname = 'plugin_engine_oauth_grants'
+    `.execute(database)
+      ).rows[0]!.count;
+    const before = await reads();
+    const second = use();
+    await vi.waitFor(async () => expect(await reads()).toBeGreaterThan(before + 1), {
+      timeout: 5000,
+    });
+    release.resolve();
+    expect(await Promise.all([first, second])).toMatchObject([{ ok: false }, { ok: false }]);
+    expect(apiTokens).toHaveLength(calls);
+  } finally {
+    beforeRefresh = undefined;
+    release.resolve();
+    await first.catch(() => {});
+    renewedFor = 3600;
+    await link();
+  }
+  expect(await use()).toMatchObject({ ok: true });
 });
 
 test.each(["activating", "relinked", "starting", "early"] as const)(

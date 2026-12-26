@@ -605,7 +605,7 @@ export interface OAuthBrokerPort {
       readonly tokens: Redacted.Redacted<BrokeredOAuthTokens>;
     },
   ) => Effect.Effect<void, OAuthBrokerFailed>;
-  /** Local authority check in the engine SQL transaction; no external I/O. Lock the Account link through commit. */
+  /** Check local authority without external I/O. In a transaction, lock the Account link through commit. */
   readonly validate: (input: BrokeredOAuthBinding) => Effect.Effect<void, OAuthBrokerFailed>;
 }
 

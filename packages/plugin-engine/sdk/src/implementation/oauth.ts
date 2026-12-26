@@ -2848,12 +2848,21 @@ export const makeOAuth = (
         // Renew again from the saved grant, as it would have. See renewalLease.
         const abandoned = claimed;
         const grant = yield* decrypt(account.id, row.encrypted, OAuthGrant);
-        if (
-          isFirstPartyGrant(grant) &&
-          grant.broker !== undefined &&
-          !(yield* brokerCurrent(grant.firstParty, grant.broker))
-        )
-          return yield* reconnect("grant_unusable");
+        if (isFirstPartyGrant(grant) && grant.broker !== undefined) {
+          if (!options?.broker || !(yield* brokerCurrent(grant.firstParty, grant.broker)))
+            return yield* reconnect("grant_unusable");
+          // The same client can serve different Account links. Check the local link on every
+          // resolution, including a caller that waited for another renewal to release its claim.
+          yield* options.broker.validate(grant.broker.binding).pipe(
+            Effect.mapError(
+              () =>
+                new OAuthRenewalFailed({
+                  account: account.id,
+                  reason: "service_unavailable",
+                }),
+            ),
+          );
+        }
         const renewable = grant.grant === "client_credentials" || grant.refreshToken !== undefined;
         // The service refused exactly the credentials this grant still holds. A grant another
         // call has renewed since then holds different ones, which this call uses instead.
