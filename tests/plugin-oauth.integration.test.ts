@@ -1289,11 +1289,15 @@ test("a client missing when renewal returns is not evidence of a scope refusal",
   renewedFor = 0;
   const { use } = await linkExpired();
   expect(await use()).toMatchObject({ ok: true });
-  renewedFor = 3600;
-  const asked = providerRefreshes;
+  // The engine renews in the background as well. Its token stays short until the list goes
+  // missing, and only requests from then on count.
+  let asked: number | undefined;
   const revoked = providerRevocations;
   const configuration = vi.spyOn(oauth, "configuration");
   beforeRefresh = async () => {
+    if (asked !== undefined) return;
+    asked = providerRefreshes;
+    renewedFor = 3600;
     configuration.mockResolvedValue({ clients: [] });
     await service.oauthMethods({ connection, redirectUri, linked: true }, ownerContext);
   };
@@ -1302,13 +1306,13 @@ test("a client missing when renewal returns is not evidence of a scope refusal",
       ok: false,
       error: { response: { code: "OAuthRenewalFailed" } },
     });
-    expect(providerRefreshes).toBe(asked + 1);
+    expect(providerRefreshes).toBe(asked! + 1);
   } finally {
     beforeRefresh = undefined;
     configuration.mockRestore();
   }
   expect(await use()).toMatchObject({ ok: true });
-  expect(providerRefreshes).toBe(asked + 1);
+  expect(providerRefreshes).toBe(asked! + 1);
   expect(providerRevocations).toBe(revoked);
 });
 
