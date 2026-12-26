@@ -29,10 +29,7 @@ import {
   EnvironmentIdSchema,
   HostInstanceIdSchema,
   RunnerIdSchema,
-  harnessCatalog,
-  harnessExecutableEnvironmentVariable,
   HostKeyFingerprintSchema,
-  shipsHarnessRuntimeBytes,
   type DeploymentId,
   type EnvironmentId,
   type RunnerId,
@@ -64,7 +61,8 @@ import { removeArrival } from "@opensteer/deployment-archive";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { z } from "zod";
 import { randomBytes, randomUUID, timingSafeEqual, type KeyObject } from "node:crypto";
-import { readDeviceSigningIdentity, runnerModules } from "./local-runner-service.js";
+import { readDeviceSigningIdentity } from "./local-runner-service.js";
+import { runnerLaunch, runnerRuntime } from "./runner-launch.js";
 import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
 import { createServer } from "node:net";
 import path from "node:path";
@@ -1626,23 +1624,18 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       }
       const computerUse = await (computerUseStart ?? startComputerUse());
       assertStartupCurrent();
-      this.#runnerSpec = runnerSpec(
-        release,
-        manifest,
-        paths,
-        bootstrap.runnerEnrollmentToken,
-        this.#appVersion
-          ? { ...userEnvironment, OPENSTEER_APP_VERSION: this.#appVersion }
-          : userEnvironment,
-        {
-          bridgeToken: browser.bridgeToken,
-          runtimeId: browser.runtimeId,
-          signIn: browser.signIn,
-          personFill: browser.personFill,
-          url: browser.url,
-        },
+      this.#runnerSpec = runnerLaunch({
+        kind: "main",
+        appVersion: this.#appVersion,
+        baseEnvironment: userEnvironment,
+        browser,
         computerUse,
-      );
+        dataDirectory: paths.runnerDataDirectory,
+        enrollmentToken: bootstrap.runnerEnrollmentToken,
+        entrypoints: release.entrypoints,
+        manifest,
+        runtime: runnerRuntime(release),
+      });
       // A new Home needs an Agent home before it is ready, and a Runner that cannot prepare one
       // leaves it at that: once the Host waits for it and the Runner has said so, no time helps.
       const agentHome = Promise.withResolvers<never>();
@@ -3923,70 +3916,6 @@ function messagingSpec(
     executable: release.entrypoints.channelRuntime,
     secretInput: {
       OPENSTEER_RUNNER_ENROLLMENT_TOKEN: secrets.messagingEnrollmentToken,
-    },
-  };
-}
-
-function runnerSpec(
-  release: VerifiedPersonalRuntimeRelease,
-  manifest: PersonalDeploymentManifest,
-  paths: PersonalDeploymentPreparedPaths,
-  enrollmentToken: string | null,
-  baseEnvironment: Readonly<Record<string, string>>,
-  browser: {
-    readonly bridgeToken: string;
-    readonly runtimeId: string;
-    readonly signIn: boolean;
-    readonly personFill: boolean;
-    readonly url: URL;
-  },
-  computerUse: { readonly token: string; readonly url: URL } | null,
-): PersonalProcessSpec {
-  return {
-    arguments: [],
-    component: "runner",
-    cwd: paths.runnerDataDirectory,
-    environment: desktopNodeTrust({
-      ...baseEnvironment,
-      OPENSTEER_AGENT_SKILLS_DIRECTORY: release.assets.agentSkills,
-      OPENSTEER_BROWSER_BRIDGE_URL: browser.url.toString(),
-      OPENSTEER_BROWSER_HARNESS: release.entrypoints.browserHarness,
-      OPENSTEER_BROWSER_RUNTIME_ID: browser.runtimeId,
-      // The Runner advertises saved-password sign-ins only for a browser that
-      // can run them, so the Host never offers one this Mac cannot finish.
-      ...(browser.signIn ? { OPENSTEER_BROWSER_SIGN_IN: "1" } : {}),
-      ...(browser.personFill ? { OPENSTEER_BROWSER_PERSON_FILL: "1" } : {}),
-      ...(computerUse ? { OPENSTEER_COMPUTER_USE_BRIDGE_URL: computerUse.url.toString() } : {}),
-      // Only the engines whose bytes this release ships are named here; an
-      // `installed` engine is found by the Runner on the person's own machine.
-      ...Object.fromEntries(
-        harnessCatalog
-          .filter(shipsHarnessRuntimeBytes)
-          .map((entry) => [
-            harnessExecutableEnvironmentVariable(entry.kind),
-            release.harnesses[entry.kind],
-          ]),
-      ),
-      OPENSTEER_DEPLOYMENT_KIND: "personal",
-      OPENSTEER_ENVIRONMENT_ID: manifest.environmentId,
-      OPENSTEER_HOST_URL: `http://127.0.0.1:${manifest.hostPort}`,
-      OPENSTEER_MODE: "production",
-      OPENSTEER_NATIVE_FS_HELPER: release.entrypoints.nativeFsHelper,
-      OPENSTEER_NODE_EXECUTABLE: release.entrypoints.node,
-      OPENSTEER_RUNNER_DATA_DIR: paths.runnerDataDirectory,
-      OPENSTEER_RUNNER_ID: manifest.runnerId,
-      OPENSTEER_RUNNER_KIND: "main",
-      // This Mac's Messages is the person's as much as a second Mac's: it carries their iMessage chat.
-      OPENSTEER_RUNNER_MODULES: runnerModules(true, computerUse !== null),
-      OPENSTEER_RUNNER_NAME: manifest.name,
-    }),
-    executable: release.entrypoints.runner,
-    // Never in the environment: every Runner credential travels on stdin,
-    // which the Runner reads once, before it parses its configuration.
-    secretInput: {
-      OPENSTEER_BROWSER_BRIDGE_TOKEN: browser.bridgeToken,
-      ...(computerUse ? { OPENSTEER_COMPUTER_USE_BRIDGE_TOKEN: computerUse.token } : {}),
-      ...(enrollmentToken ? { OPENSTEER_RUNNER_ENROLLMENT_TOKEN: enrollmentToken } : {}),
     },
   };
 }

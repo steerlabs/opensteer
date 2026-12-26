@@ -446,6 +446,34 @@ describe("mobile browser profiles", () => {
     expect(dispatch).toHaveBeenCalledTimes(1);
   });
 
+  it("shows the computer beside the sign-in choice and respects a different selection", async () => {
+    const { dispatch, snapshot } = host();
+    const [mac, main] = snapshot.machines;
+    Object.assign(main!, { kind: "home" });
+    Object.assign(snapshot.browserProfiles[0]!, { homeRunnerId: main!.selfRunnerId });
+    Object.assign(snapshot, {
+      browserProfileHomes: [mac!.selfRunnerId, main!.selfRunnerId],
+      browserSignInCopyAvailable: true,
+    });
+    await render();
+    expect(text().match(/Desk Mac/g)).toHaveLength(1);
+    await press("New profile");
+    expect(document.querySelector('[aria-label="Create on Desk Mac"]')).not.toBeNull();
+    expect(document.querySelector('[aria-label="With sign-ins from None"]')).not.toBeNull();
+    await press("Choose Studio Mac");
+    await typeName("Travel");
+    dispatch.mockResolvedValueOnce({
+      type: "browser.profile.create",
+      profile: { id: "bpr_new" },
+    } as never);
+    await press("Create profile");
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ input: { name: "Travel", homeRunnerId: mac!.selfRunnerId } }),
+    );
+    await press("New profile");
+    expect(document.querySelector('[aria-label="Create on Desk Mac"]')).not.toBeNull();
+  });
+
   it("copies to the new profile, keeps it after a lost copy reply and retries without creating again", async () => {
     const { dispatch, snapshot } = host();
     Object.assign(snapshot, { browserSignInCopyAvailable: true });

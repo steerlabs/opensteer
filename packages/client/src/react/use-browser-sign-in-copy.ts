@@ -36,7 +36,8 @@ export function useSignInSources(
       label: `Chrome — ${name}${connected ? "" : " (offline)"}`,
     })),
   ];
-  return { chrome, profiles, options };
+  const available = options.filter((option) => !("disabled" in option && option.disabled));
+  return { available, profiles, options };
 }
 
 type Target = Pick<BrowserProfileSummary, "id" | "name">;
@@ -97,10 +98,10 @@ export function useNewProfileSignIns(
   rows: readonly BrowserProfileSettingsRow[],
   enabled: boolean,
 ) {
-  const { options } = useSignInSources(client, rows, enabled);
+  const { available } = useSignInSources(client, rows, enabled);
   const { copy, pending, result } = useBrowserSignInCopy(client);
   const [from, choose] = useState("");
-  const sources = enabled ? options.filter((o) => !("disabled" in o && o.disabled)) : [];
+  const sources = enabled ? available : [];
   const selected = sources.find((o) => o.id === from);
   const unavailable = enabled && !!from && !selected;
   const choices = [{ id: "", label: "None" }, ...sources];

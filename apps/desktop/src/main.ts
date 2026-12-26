@@ -1535,6 +1535,7 @@ async function runDesktop(
     });
   }
   const localRunner = new LocalRunnerService(loaded.config, {
+    appVersion: app.getVersion(),
     ...(browserExit ? { browserExit } : {}),
     onFinishingSignIn: (ms) => shutdown.allowLonger(ms),
     agentsStoppedSince: () => localStop.agentsStoppedSince,
@@ -1578,7 +1579,6 @@ async function runDesktop(
         env: {
           ...options.env,
           [processSupervisorExecutableVariable]: processSupervisorExecutable,
-          OPENSTEER_APP_VERSION: app.getVersion(),
         },
       }),
     targets: new DesktopLocalRunnerTargetResolver({
