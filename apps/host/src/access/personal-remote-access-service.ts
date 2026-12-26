@@ -1725,6 +1725,19 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     return this.#identity.authenticatePersonalRemoteSession(toWebHeaders(headers), options);
   }
 
+  /** Whether the sign-in a request carries stands (`SessionStandingSchema`). Anybody may ask. */
+  async signInStands(
+    headers: Readonly<Record<string, string | readonly string[] | number | undefined>>,
+    clientAddress: string,
+  ): Promise<boolean> {
+    await this.#consumeSessionExchangeRateLimit(
+      `stands:${clientAddress}`,
+      maximumSessionExchangesPerIp,
+      new Date(),
+    );
+    return this.#identity.signInStands(toWebHeaders(headers));
+  }
+
   async authenticateRemoteCredential(credential: string): Promise<AuthenticatedSession | null> {
     return this.#identity.authenticatePersonalRemoteCredential(credential);
   }
