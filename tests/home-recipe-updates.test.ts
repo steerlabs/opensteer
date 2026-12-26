@@ -185,6 +185,7 @@ compose() {
   [[ $1 != down || ! -e "${join(work, "stop-at-down")}" ]] || kill -KILL $BASHPID
   printf 'compose %s (%s)\\n' "$*" "\${release_dir##*/}" >> "${log}"
   case $1 in
+    run) echo unchanged ;;
     config) configured "${postgres}" "\${release_env:-$release_dir/images.env}" ;;
     exec) case "$*" in *psql*) echo 1048576 ;; *pg_dump*) echo 'dump of the database' ;; esac ;;
   esac
@@ -635,7 +636,7 @@ it("reports an update that switched as updated, whether or not its units or its 
 });
 
 /** The next start's recovery, by the code of the release `current` names (this checkout's). */
-function nextStart(recovery?: string) {
+function nextStart(fault = "", recovery?: string) {
   return spawnSync(
     "bash",
     [
@@ -645,6 +646,7 @@ function nextStart(recovery?: string) {
        docker() { printf 'docker %s\\n' "$*" >> "${log}"; }
        start_pod() { printf 'start_pod (%s)\\n' "\${release_dir##*/}" >> "${log}"; }
        if [[ -n $2 ]]; then source "$2"; fi
+       ${fault}
        recover_switch && start_pod`,
       "start",
       join(source, "common.sh"),
@@ -972,6 +974,7 @@ env() {
   asked="$(basename "$(dirname "$file")") \${limits[*]}"
   case $sub in
     up)
+      [[ \${!#} != postgres ]] || return 0
       printf '%s up %s\\n' "\${asked%% *}" "\${limits[*]}" >> "${composed}"
       if [[ ! -s "${pod}" ]] || [[ " $* " != *" --no-recreate "* && $(cat "${pod}") != "$asked" ]]; then
         printf 'creates the Host: %s\\n' "$asked" >> "${composed}"
@@ -1001,7 +1004,7 @@ it("keeps a rollback when the older release finishes it with its own recovery co
   const { back, b } = rollBackToA("finish_switch() { kill -KILL $BASHPID; }");
   expect(back.status).not.toBe(0);
   expect(current(), back.stderr).toBe(`releases/${running}`);
-  const next = nextStart(join(import.meta.dirname, "home-recovery-legacy.sh"));
+  const next = nextStart("", join(import.meta.dirname, "home-recovery-legacy.sh"));
   expect(next.status, next.stderr).toBe(0);
   expect(readlinkSync(join(home, "previous"))).toBe(`releases/${b}`);
   expect(existsSync(join(home, "update.pending"))).toBe(false);
@@ -1575,13 +1578,22 @@ it("keeps the dump a rollback names when the next check changes nothing (the run
   expect(readFileSync(named!, "utf8")).toBe("dump of the database\n");
 });
 
-it("updates a Home whose pod is down: no dump, and the new release started and checked", () => {
+it("takes the database copy only once the old Home has stopped writing", () => {
+  pinned(release("B"));
+  const result = update(newer);
+  expect(result.status, result.stderr).toBe(0);
+  const steps = said();
+  const dump = steps.indexOf("pg_dump");
+  expect(dump).toBeGreaterThan(steps.indexOf(`compose down (${running})`));
+  expect(dump).toBeLessThan(steps.indexOf("release B release-gate"));
+});
+
+it("takes a database copy even when the Home was stopped", () => {
   writeFileSync(join(work, "down"), "");
   pinned(release("B"));
   const result = update(newer);
   expect(result.status, result.stderr).toBe(0);
-  expect(result.stdout).toContain("The Home is not running: no dump is taken");
-  expect(said()).not.toContain("pg_dump");
+  expect(inCurrent("database.dump")).toBe("dump of the database\n");
   expect(current()).toMatch(/^releases\/1\.2\.4-/u);
 });
 
@@ -1754,12 +1766,12 @@ it("does not take Docker's failed answer for a Home that is down", () => {
   untouched();
 });
 
-it("names no dump when a down Home's update is rolled back without one", () => {
+it("keeps the database copy on a failed update of a stopped Home", () => {
   writeFileSync(join(work, "down"), "");
   pinned(release("B", { gate: 1, says: "B fails its gate" }));
   const result = update(newer);
-  expect(result.stderr).toContain("no dump was taken before it (the Home was not running)");
-  expect(result.stderr).not.toContain("database.dump");
+  expect(result.stderr).toContain("database dump taken before");
+  expect(result.stderr).toContain("database.dump");
 });
 
 it("tells a feed line it cannot read, or a config.env it cannot read, from no feed", () => {
@@ -1801,4 +1813,90 @@ it("gives a Home installed without units (--prepare) none from a start", () => {
   expect(started.status, started.stderr).toBe(0);
   expect(readdirSync(join(work, "units"))).toEqual([]);
   expect(said()).not.toContain("systemctl");
+});
+
+function offlineCheck(result: string, fault = "") {
+  pinned(sourceFiles());
+  return update(
+    newer,
+    "scheduled-update",
+    undefined,
+    `
+    prepare_release() { :; }
+    eval "stub_$(declare -f compose)"
+    compose() {
+      if [[ $1 == run && \${compose_adopt:-} == true && \${!#} == check-update ]]; then
+        echo offline >> "${log}"
+        ${result}
+      else stub_compose "$@"; fi
+    }
+    ${fault}
+  `,
+  );
+}
+
+it("puts the stopped Home's database back before starting it after a failed migration", () => {
+  const result = offlineCheck("return 1");
+  expect(result.status).not.toBe(0);
+  expect(said()).toMatch(/offline[\s\S]*pg_restore[\s\S]*start_pod/u);
+  expect(current()).toBe(`releases/${running}`);
+  expect(lastUpdate()).toMatchObject({ result: "rolled-back" });
+});
+
+it("retries an interrupted restore before any Host starts", () => {
+  const result = offlineCheck(
+    "return 1",
+    `
+    eval "checked_$(declare -f compose)"
+    compose() { [[ $* != *pg_restore* ]] || kill -KILL "$BASHPID"; checked_compose "$@"; }
+  `,
+  );
+  expect(result.status).not.toBe(0);
+  expect(said()).not.toContain("start_pod");
+  expect(existsSync(join(home, "update.pending"))).toBe(true);
+  const next = nextStart();
+  expect(next.status, next.stderr).toBe(0);
+  expect(said()).toMatch(/pg_restore[\s\S]*start_pod/u);
+  expect(existsSync(join(home, "update.pending"))).toBe(false);
+});
+
+it("restores on a failed rename after migrating, before the first live start", () => {
+  const result = offlineCheck("echo changed", "switch_link() { return 1; }");
+  expect(result.status).not.toBe(0);
+  expect(said()).toContain("pg_restore");
+  expect(said().indexOf("start_pod")).toBeGreaterThan(said().indexOf("pg_restore"));
+});
+
+it("keeps a migrated database once the new release might have taken work", () => {
+  const result = offlineCheck("echo changed", "start_pod() { return 1; }");
+  expect(result.status).not.toBe(0);
+  expect(current()).not.toBe(`releases/${running}`);
+  expect(result.stderr).toContain("may have taken work");
+  expect(lastUpdate()).toMatchObject({ result: "failed" });
+  expect(nextStart().status).toBe(0);
+  expect(said()).not.toContain("pg_restore");
+});
+
+it("still checks the live pod and keeps its writes when no migration ran", () => {
+  const result = offlineCheck(
+    "echo unchanged",
+    `
+    start_pod() { [[ $release_dir == */${running} ]]; }
+  `,
+  );
+  expect(result.status).not.toBe(0);
+  expect(said()).toContain("offline");
+  expect(current()).toBe(`releases/${running}`);
+  expect(said()).not.toContain("pg_restore");
+});
+
+it("serves only after the switch is durable, even on recovery", () => {
+  const result = offlineCheck("echo changed", "finish_switch() { kill -KILL $BASHPID; }");
+  expect(result.status).not.toBe(0);
+  expect(current()).not.toBe(`releases/${running}`);
+  expect(nextStart("sync() { return 1; }").status).not.toBe(0);
+  expect(said()).not.toContain("start_pod");
+  expect(nextStart().status).toBe(0);
+  expect(said()).not.toContain("pg_restore");
+  expect(existsSync(join(home, "current", "database.undo"))).toBe(false);
 });

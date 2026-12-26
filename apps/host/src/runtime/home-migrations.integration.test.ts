@@ -6,8 +6,10 @@ import { sql } from "kysely";
 import { expect, it } from "vitest";
 import { beforePluginCutover } from "@opensteer/database/test-support/migrations";
 import { emptyPublicSchema } from "@opensteer/database/test-support/released-home";
-import { prepareRestoredDeployment } from "../transfer/deployment-transfer.js";
-import { homeMigrations } from "./home-migrations.js";
+import {
+  checkDeploymentUpdate,
+  prepareRestoredDeployment,
+} from "../transfer/deployment-transfer.js";
 import { privateMachineHostConfig } from "./private-machine-host.test-support.js";
 
 it.for(["an upgraded", "a restored"])(
@@ -21,11 +23,11 @@ it.for(["an upgraded", "a restored"])(
     await migrateToLatest(database, beforePluginCutover);
     await seedPersonalFixture(database, "/tmp/home-migrations");
     await sql`update devices set platform = 'macos'`.execute(database);
-    if (home === "an upgraded") await migrateToLatest(database, homeMigrations);
-    else
-      await prepareRestoredDeployment(
-        privateMachineHostConfig(4_000, "/tmp/home-migrations", clone.url),
-      );
+    const config = privateMachineHostConfig(4_000, "/tmp/home-migrations", clone.url);
+    if (home === "an upgraded") {
+      expect(await checkDeploymentUpdate(config)).toBe("changed");
+      expect(await checkDeploymentUpdate(config)).toBe("unchanged");
+    } else await prepareRestoredDeployment(config);
 
     const carried = defaultPlugins.flatMap(({ entry, document }) =>
       "server" in document && "permissions" in entry ? [{ entry, document }] : [],

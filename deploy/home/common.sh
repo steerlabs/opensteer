@@ -1292,9 +1292,29 @@ check_units() {
   rm -rf -- "$units"
 }
 
-# gate_release (release-gate): this release started and checked once, as maintenance checks.
+# Only PostgreSQL runs between the last write under the old release and this dump.
+snapshot_for_update() {
+  compose up -d --wait --wait-timeout 240 --pull never postgres &&
+    postgres_tool pg_dump --format=custom > "$1/database.dump.new" &&
+    [[ -s "$1/database.dump.new" ]] && publish_file "$1/database.dump.new" "$1/database.dump"
+}
+
+# A migration runs with no network and no Host. The marker means a migration could have
+# committed but no work could have started. If it changed the database, finish switching
+# before the first live start. Otherwise keep the usual live check, preserving any writes.
 gate_release() {
-  local pid
+  local pid result
+  if [[ ${OPENSTEER_HOME_UPDATING:-} == 1 ]]; then
+    [[ -s "$release_dir/database.dump" ]] && durable_marker "$release_dir/database.undo" ||
+      fail 'The database copy could not be recorded.'
+    result=$(compose_adopt=true compose run --rm -T --no-deps host node dist/deployment-transfer.js check-update) ||
+      fail 'The new release could not update the database.'
+    case $result in
+      changed) return 0 ;;
+      unchanged) rm -- "$release_dir/database.undo" && sync "$release_dir" || fail 'Could not finish the database check.' ;;
+      *) fail 'The new release did not report its database check.' ;;
+    esac
+  fi
   start_pod || fail 'The new release did not start.'
   pid=$(host_pid) || fail 'The new release has no running Host.'
   check_firewall "$pid" || fail "The new release's firewall check failed."
@@ -1338,7 +1358,9 @@ cutover() {
     return 2
   fi
   local rejected=false
-  if ! { release_dir=$from compose down && { run_release "$to" release-gate || { rejected=true && false; }; } &&
+  if ! { release_dir=$from compose down &&
+    { [[ ${OPENSTEER_HOME_UPDATING:-} != 1 ]] || release_dir=$from snapshot_for_update "$to"; } &&
+    { run_release "$to" release-gate || { rejected=true && false; }; } &&
     sync -f -- "$to" && { [[ -z ${3:-} ]] || prepare_rollback "$from" "$3"; } &&
     switch_link "releases/${to##*/}" "$home_dir/current"; } && [[ $(current_release) != "$to" ]]; then
     release_dir=$from stop_switch || return 3
@@ -1364,6 +1386,23 @@ stop_switch() {
     else
       rm -f -- "$failed" "$failed.new" && sync "$home_dir" || return
     fi
+  else
+    local from to candidate
+    read -r from to < "$home_dir/update.pending" && [[ $(current_release) == "$home_dir/releases/$from" &&
+      $to =~ ^[a-zA-Z0-9._-]+$ && $to != . && $to != .. ]] || return 1
+    candidate="$home_dir/releases/$to"
+    if [[ -e "$candidate/database.undo" ]]; then
+      # Recreate the whole database from the maintenance database. That removes objects added
+      # by the migration and works again even if power failed just after DROP DATABASE.
+      [[ -s "$candidate/database.dump" ]] &&
+        compose up -d --wait --wait-timeout 240 --pull never postgres &&
+        compose exec -T postgres sh -ec '
+          export PGPASSWORD="$(cat "$POSTGRES_PASSWORD_FILE")"
+          exec pg_restore --host=/var/run/postgresql --username="$POSTGRES_USER" --dbname=postgres \
+            --clean --if-exists --create --exit-on-error
+        ' < "$candidate/database.dump" &&
+        compose down && rm -- "$candidate/database.undo" && sync "$candidate" || return 1
+    fi
   fi
   rm -f -- "$pending" && sync "$home_dir"
 }
@@ -1382,6 +1421,10 @@ finish_switch() {
       switch_link "releases/$from" "$home_dir/previous" || return
     rm -f -- "$home_dir/update.failed" || return
   fi
+  # The link is durable. Nothing may put a pre-update dump over work on this release.
+  if [[ -e "$home_dir/current/database.undo" ]]; then
+    rm -- "$home_dir/current/database.undo" && sync "$home_dir/current" || return
+  fi
   prune_releases
   rm -f -- "$pending" && sync "$home_dir"
 }
@@ -1398,7 +1441,9 @@ recover_switch() {
     read -r from to < "$pending" || from=''
   fi
   case ${current##*/} in
-    "$to") finish_switch || echo 'The last update is made; what follows it is finished at the next start.' >&2 ;;
+    "$to")
+      sync "$home_dir" || return
+      finish_switch || echo 'The last update is made; what follows it is finished at the next start.' >&2 ;;
     "$from")
       stop_switch || return
       echo 'An update stopped before it switched releases: the Home runs its previous release.' ;;
