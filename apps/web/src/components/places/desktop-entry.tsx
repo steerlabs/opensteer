@@ -329,6 +329,7 @@ function DesktopWhere({
               className="btn btn--ghost"
               onClick={() => {
                 setOpenFailure(null);
+                setChoice(onSetUpHere ? "here" : null);
                 cloud.stopFollowingCheckout?.();
               }}
               type="button"

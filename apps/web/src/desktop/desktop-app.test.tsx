@@ -1030,6 +1030,22 @@ describe("the front door", () => {
       await app.close();
     }
   });
+
+  it("offers the other computer first when the person turns back from checkout", async () => {
+    const app = await door({ account: checkoutOwner("acct_a") });
+    try {
+      await app.checkout();
+      await act(async () => app.button("Choose something else").click());
+      expect(app.choice("This computer").checked).toBe(true);
+      expect(app.choice("Cloud Computer").checked).toBe(false);
+      expect(app.bridge.createPersonalDeployment).not.toHaveBeenCalled();
+      await act(async () => app.button("Use this computer").click());
+      expect(app.bridge.createPersonalDeployment).toHaveBeenCalledOnce();
+      expect(app.bridge.openExternalUrl).toHaveBeenCalledOnce();
+    } finally {
+      await app.close();
+    }
+  });
 });
 
 it("opens this computer's Host only once main has attached it", async () => {
