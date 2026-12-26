@@ -1517,11 +1517,7 @@ export async function createHostRuntime(
         nativeTabs?.forgetComputer(computerApps.selfTarget(runnerId));
         tabs?.changed();
         announceResources("tab");
-        void serverPart
-          ?.reconcile(runnerId)
-          .catch((error: unknown) =>
-            app.log.warn({ err: error }, "Plugin server reconcile failed"),
-          );
+        serverPart?.connected(runnerId);
       },
     });
     const builtins = new BuiltinMcp(computerApps);
@@ -4023,9 +4019,7 @@ export async function createHostRuntime(
               reportMutationFailure,
             );
             tabs?.changed();
-            void servers
-              .reconcile(identity.runnerId)
-              .catch((error) => app.log.warn({ err: error }, "App reconciliation failed"));
+            servers.connected(identity.runnerId);
             notices.notify({ runnerId: identity.runnerId });
             void deviceAskReconciler
               ?.reconcileRunner(identity.runnerId)
