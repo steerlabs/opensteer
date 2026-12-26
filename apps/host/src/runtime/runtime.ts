@@ -891,7 +891,7 @@ export async function createHostRuntime(
     // Host that teaches the store how to name a Thread in a channel message.
     let tabs: TabService | undefined;
     /** The plugin side of tabs: built after tabs, read only when a plugin tab is shown. */
-    let pluginTabPages: Pick<PluginCatalogue, "pageState"> | undefined;
+    let pluginTabPages: Pick<PluginCatalogue, "pageState" | "pageStates"> | undefined;
     /** The connected agents' sessions, once made: the tab service, made first, tells them of closes. */
     let agentWorkLate: AgentWorkService | undefined;
     let agentToolsLate: OpensteerMcpService | undefined;
@@ -2370,6 +2370,8 @@ export async function createHostRuntime(
       plugins: {
         page: (owner, id, db) =>
           requiredService(pluginTabPages, "Plugins").pageState(owner, id, db),
+        pages: (owner, ids, db) =>
+          requiredService(pluginTabPages, "Plugins").pageStates(owner, ids, db),
       },
       computer: async (owner, id, db) => {
         const computer = await tabComputer(owner, id, db);
