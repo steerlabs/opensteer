@@ -683,11 +683,10 @@ export const makeOAuth = (
   };
   /** Check the operator's scope ceiling and the brokered sign-in's functional scopes. */
   const grantRefusal = (
-    id: FirstPartyOAuthClientId,
+    client: FirstPartyOAuthClient | undefined,
     scope: string | undefined,
     broker?: BrokeredOAuthAttempt,
   ) => {
-    const client = firstPartyClients().get(id);
     if (client === undefined) return "client_unavailable" as const;
     const allowed = allowedScopes(client);
     const granted = grantedScopes(client, scope) ?? [];
@@ -757,7 +756,8 @@ export const makeOAuth = (
     decode(JsonObject, Struct.omit(client, ["label", "unlisted"])).pipe(
       Effect.flatMap((value) => bindingHash(canonical(value))),
     );
-  const brokerCurrent = (id: FirstPartyOAuthClientId, broker: BrokeredOAuthAttempt) =>
+  /** The verified client, false for a mismatch, undefined while configuration is unavailable. */
+  const currentBrokerClient = (id: FirstPartyOAuthClientId, broker: BrokeredOAuthAttempt) =>
     Effect.gen(function* () {
       let clients = firstPartyClients();
       // A Home can start before its Account link is active. Re-read an empty configuration
@@ -767,12 +767,12 @@ export const makeOAuth = (
         clients = firstPartyClients();
       }
       const client = clients.get(id);
-      return (
-        client !== undefined &&
+      return client !== undefined &&
         client.broker !== undefined &&
         options?.broker !== undefined &&
         (yield* clientDigest(client)) === broker.binding.clientDigest
-      );
+        ? client
+        : (false as const);
     });
   const requirementDigest = (
     tx: Query,
@@ -834,7 +834,7 @@ export const makeOAuth = (
       .pipe(Effect.catch(() => Effect.void)) ?? Effect.void;
   const validateBroker = (id: FirstPartyOAuthClientId, broker: BrokeredOAuthAttempt) =>
     Effect.gen(function* () {
-      if (!(yield* brokerCurrent(id, broker)) || options?.broker === undefined)
+      if (!(yield* currentBrokerClient(id, broker)) || options?.broker === undefined)
         return yield* new OAuthBrokerFailed({ reason: "binding_changed" });
       yield* options.broker.validate(broker.binding);
     });
@@ -887,16 +887,13 @@ export const makeOAuth = (
     Effect.gen(function* () {
       if (isFirstPartyGrant(grant) && grant.broker !== undefined) {
         const broker = grant.broker;
-        if (
-          options?.broker === undefined ||
-          !(yield* brokerCurrent(grant.firstParty, broker)) ||
-          grant.refreshToken === undefined
-        )
-          return undefined;
+        const client = yield* currentBrokerClient(grant.firstParty, broker);
+        if (!options?.broker || !client || grant.refreshToken === undefined) return undefined;
         if (yield* inTransaction) return yield* new StorageError();
         const port = options.broker;
         const resultId = `${broker.attemptId}:${broker.renewalGeneration}`;
         return {
+          client,
           attributes: { "oauth.client.kind": "first_party" },
           request: port
             .refresh({ ...broker, resultId, refreshToken: Redacted.make(grant.refreshToken) })
@@ -2416,7 +2413,7 @@ export const makeOAuth = (
         if (isFirstPartyAttempt(attempt) && attempt.broker !== undefined) {
           if (
             brokeredTokens === undefined ||
-            !(yield* brokerCurrent(attempt.firstParty, attempt.broker))
+            !(yield* currentBrokerClient(attempt.firstParty, attempt.broker))
           )
             return yield* failed("client_unavailable");
           return { tokens: brokeredTokens, scope: undefined, named: undefined, holding: undefined };
@@ -2552,7 +2549,7 @@ export const makeOAuth = (
       });
       const { tokens, scope, named, holding } = exchange;
       const refusal = isFirstPartyAttempt(attempt)
-        ? grantRefusal(attempt.firstParty, tokens.scope, attempt.broker)
+        ? grantRefusal(firstPartyClients().get(attempt.firstParty), tokens.scope, attempt.broker)
         : undefined;
       if (refusal === "client_unavailable") return yield* failed(refusal);
       if (isFirstPartyAttempt(attempt) && refusal !== undefined) {
@@ -2850,7 +2847,7 @@ export const makeOAuth = (
         const abandoned = claimed;
         const grant = yield* decrypt(account.id, row.encrypted, OAuthGrant);
         if (isFirstPartyGrant(grant) && grant.broker !== undefined) {
-          const current = yield* brokerCurrent(grant.firstParty, grant.broker);
+          const current = yield* currentBrokerClient(grant.firstParty, grant.broker);
           if (current === undefined)
             return yield* new OAuthRenewalFailed({
               account: account.id,
@@ -2910,8 +2907,16 @@ export const makeOAuth = (
           const result = yield* request.pipe(
             Effect.annotateSpans("oauth.provider.id", account.provider),
             Effect.flatMap((tokens) => {
+              // A broker answer belongs to the client that asked for it. Check its scopes
+              // against that verified client even if configuration changed during the request.
               const reason = isFirstPartyGrant(grant)
-                ? grantRefusal(grant.firstParty, tokens.scope, grant.broker)
+                ? grantRefusal(
+                    "client" in renewal
+                      ? renewal.client
+                      : firstPartyClients().get(grant.firstParty),
+                    tokens.scope,
+                    grant.broker,
+                  )
                 : undefined;
               // Missing configuration cannot establish that the provider exceeded its scopes.
               // Release the claim without erasing or using credentials, as for a changed link.
@@ -3132,10 +3137,16 @@ export const makeOAuth = (
                 tx.findFirst("accounts", { where: (b) => b("id", "=", account.id) }),
               );
               if (saved === null) return false;
-              if (isFirstPartyGrant(grant) && grant.broker !== undefined)
-                yield* validateBroker(grant.firstParty, grant.broker).pipe(
-                  Effect.mapError(() => new StorageError()),
+              // The service may already have retired the old refresh token. Keep its verified
+              // answer on the original grant, but only release it under the current client and link.
+              let release = true;
+              if (isFirstPartyGrant(grant) && grant.broker !== undefined) {
+                if (saved.credentialGeneration !== grant.generation) return false;
+                release = yield* validateBroker(grant.firstParty, grant.broker).pipe(
+                  Effect.as(true),
+                  Effect.catchTag("OAuthBrokerFailed", () => Effect.succeed(false)),
                 );
+              }
               // Only the tokens are this renewal's. The grant is written on the condition that it
               // still holds what was read, and read again otherwise, so a write that kept the
               // claim is carried forward rather than replaced by the grant this renewal started
@@ -3173,7 +3184,7 @@ export const makeOAuth = (
                   set: { encryptedCredentials },
                 }),
               );
-              return true;
+              return { release };
             }),
           );
           if (!committed) {
@@ -3182,6 +3193,11 @@ export const makeOAuth = (
           }
           if ("acknowledge" in renewal) yield* renewal.acknowledge;
           yield* Effect.annotateCurrentSpan("oauth.renewal.outcome", "renewed");
+          if (!committed.release)
+            return yield* new OAuthRenewalFailed({
+              account: account.id,
+              reason: "service_unavailable",
+            });
           return held(fields);
         });
         // From claiming the grant to settling it, the renewal cannot be interrupted: a caller that
@@ -3420,7 +3436,7 @@ export const makeOAuth = (
           isFirstPartyGrant(grant) &&
           grant.broker !== undefined &&
           // Only a known mismatch requires reconnecting. Live resolution checks again before use.
-          (yield* brokerCurrent(grant.firstParty, grant.broker)) === false
+          (yield* currentBrokerClient(grant.firstParty, grant.broker)) === false
         )
           return yield* reconnect("grant_unusable");
         const renewable = grant.grant === "client_credentials" || grant.refreshToken !== undefined;
