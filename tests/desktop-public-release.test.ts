@@ -23,6 +23,7 @@ import {
   downloadBase,
   draft,
   manifestSchema,
+  PROOF_NAME,
   prepare,
   publicFeedURL,
   publish,
@@ -150,7 +151,10 @@ it.skipIf(process.platform !== "darwin").each(["stable", "beta"] as const)(
         target_commitish: sourceSha,
         name: manifest.title,
         body: manifest.notes,
-        assets: [...Object.keys(manifest.assets), "release.json"].map((name) => ({ name })),
+        // A Beta carries its signature. The Stable made from it takes that Beta as it is.
+        assets: [...Object.keys(manifest.assets), "release.json", PROOF_NAME].map((name) => ({
+          name,
+        })),
       };
       const promotionRun: typeof runBounded = async (exe, args, options) => {
         if (exe !== "gh" && args[0] !== "ls-remote") return run(exe, args, options);
@@ -360,6 +364,12 @@ it("creates alpha drafts beside legacy releases, reuses exact assets, refuses dr
   const missing = release.assets.pop()!;
   await expect(draft(dir, "steerlabs/opensteer", run)).rejects.toThrow("metadata/assets disagree");
   release.assets.push(missing);
+  // The signature under release.json comes after the draft, and nothing else may.
+  release.assets.push({ name: PROOF_NAME });
+  await draft(dir, "steerlabs/opensteer", run);
+  release.assets.push({ name: "another.sigstore.json" });
+  await expect(draft(dir, "steerlabs/opensteer", run)).rejects.toThrow("metadata/assets disagree");
+  release.assets.splice(-2);
   remoteDrift = "release.json";
   await expect(draft(dir, "steerlabs/opensteer", run)).rejects.toThrow("release.json differs");
   remoteDrift = assetNames[0];
@@ -386,6 +396,7 @@ async function withInsider(
 ): Promise<typeof runBounded> {
   const insider = await releaseFixture("beta", { windows });
   Object.assign(insider.release, { id: 456, draft: false, immutable: true });
+  insider.release.assets.push({ name: PROOF_NAME });
   return async (exe, args, options) => {
     if (exe === "gh" && args[1] === "download" && args[2] === insider.manifest.tag) {
       const dest = args[args.indexOf("--dir") + 1]!;
@@ -493,6 +504,8 @@ it("binds publication to the verified ZIP and requires certification for Stable"
 
 it("publishes only verified drafts through a fake provider and rechecks anonymous asset hashes", async () => {
   const { dir, release, manifest } = await releaseFixture();
+  // Its upload broke off. Whoever asks GitHub for it gets an error.
+  release.assets.push({ name: PROOF_NAME });
   let tamperDraft = false;
   let tamperPublic = false;
   let patches = 0;
@@ -506,7 +519,9 @@ it("publishes only verified drafts through a fake provider and rechecks anonymou
       expect(args).toContain("make_latest=true");
     } else if (exe === "gh" && args[1] === "download") {
       const output = args[args.indexOf("--dir") + 1]!;
-      for (const name of [...assetNames, "release.json"])
+      const names = args.filter((_, at) => args[at - 1] === "--pattern");
+      if (!names.length || names.includes(PROOF_NAME)) throw new Error("Half a file");
+      for (const name of names)
         await writeFile(
           path.join(output, name),
           tamperDraft && name !== "release.json"
