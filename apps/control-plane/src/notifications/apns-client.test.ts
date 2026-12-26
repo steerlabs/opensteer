@@ -185,6 +185,21 @@ describe("ApnsClient", () => {
     expect(providers[2]).not.toBe(providers[0]);
   });
 
+  it("makes one provider token for all alerts sent at once, at first and once it is old", async () => {
+    const transport = vi.fn<ApnsTransport>(async () => ({ body: "", status: 200 }));
+    let now = new Date("2026-09-14T12:00:00.000Z");
+    const instance = client(transport, () => now);
+    const tokens = () => new Set(transport.mock.calls.map(([call]) => call.headers.authorization));
+    const sendTen = () => Promise.all(Array.from({ length: 10 }, () => send(instance)));
+
+    await sendTen();
+    expect(tokens().size).toBe(1);
+    now = new Date("2026-09-14T13:00:00.000Z");
+    await sendTen();
+    expect(transport).toHaveBeenCalledTimes(20);
+    expect(tokens().size).toBe(2);
+  });
+
   it.each([
     [410, '{"reason":"Unregistered"}', "apns:Unregistered"],
     [400, '{"reason":"BadDeviceToken"}', "apns:BadDeviceToken"],

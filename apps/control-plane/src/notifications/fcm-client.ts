@@ -74,6 +74,8 @@ export class FcmClient {
   readonly #now: () => Date;
   readonly #projectId: string;
   #accessToken: { readonly expiresAt: number; readonly token: string } | undefined;
+  /** The token being asked for: every alert of a batch waits for the same one. */
+  #tokenRequest: Promise<string> | undefined;
 
   constructor(options: FcmClientOptions) {
     this.#fetch = options.fetch ?? globalThis.fetch;
@@ -160,6 +162,13 @@ export class FcmClient {
     const now = this.#now().getTime();
     const cached = this.#accessToken;
     if (cached && cached.expiresAt > now) return cached.token;
+    this.#tokenRequest ??= this.#requestToken(now).finally(() => {
+      this.#tokenRequest = undefined;
+    });
+    return this.#tokenRequest;
+  }
+
+  async #requestToken(now: number): Promise<string> {
     let response: Response;
     if (this.#credentials.kind === "metadata") {
       response = await this.#fetch(this.#credentials.metadataTokenUrl, {
