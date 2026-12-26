@@ -2273,3 +2273,39 @@ it.each([
   });
   expect(said().match(/start_pod/gu)).toHaveLength(1);
 });
+
+it.each([
+  ["before the pull", { prepare: 78 }, "03", "04:00"],
+  ["at confirmation", { gate: 6 }, "06", "05:00"],
+] as const)(
+  "uses the Account's time %s when the Home clock is off by an hour",
+  (_when, steps, hour, time) => {
+    pinned(release("B", steps));
+    const curl = join(work, "curl");
+    writeFileSync(
+      curl,
+      readFileSync(curl, "utf8")
+        .replace("cat > /dev/null", 'cat > /dev/null\nargs="$*"')
+        .replace(
+          "printf 200",
+          `
+    if [[ $args != *'%header{date}'* ]]; then
+      printf 200
+    elif [[ $out == *.check ]]; then
+      printf '200 Sat, 26 Dec 2026 05:00:31 GMT'
+    else
+      printf '200 Sat, 26 Dec 2026 04:00:46 GMT'
+    fi
+  `,
+        ),
+    );
+    const clock = `date() { echo '2026-12-26T${hour}:00:00Z'; }`;
+    const first = update(newer, "scheduled-update", undefined, clock);
+    expect(first.status).not.toBe(0);
+    const at = `2026-12-26T${time}:00Z`;
+    expect(compactReport().lastUpdate.at).toBe(at);
+    rmSync(join(work, "reported.json"));
+    expect(update(newer, "scheduled-update", undefined, clock).status).toBe(0);
+    expect(compactReport().lastUpdate).toMatchObject({ result: "not-retried", at });
+  },
+);

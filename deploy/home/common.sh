@@ -502,8 +502,17 @@ ask_account() {
   status=$(printf 'user = "%s:%s"\n' "$client_id" "$(cat "$home_dir/secrets/oidc_client_secret")" |
     curl -q --config - --basic --silent --proto '=https' --tlsv1.2 \
       --connect-timeout 10 --max-time 20 --max-filesize 16384 \
-      --output "$answer" --write-out '%{http_code}' \
+      --output "$answer" --write-out '%{http_code} %header{date}' \
       ${options[@]+"${options[@]}"} -- "$origin/v1/cloud-computers/$id/$route") || return 1
+  # The Account compares a failure with the time it offered this release.
+  # Remember its own clock on the most recent successful offer, even if this
+  # computer's clock is off. Older curl versions may return just the status.
+  if [[ $route == release-feed && $status == '200 '* ]]; then
+    offered_at=$(LC_ALL=C jq -ner --arg stamp "${status#* }" '
+      $stamp | strptime("%a, %d %b %Y %H:%M:%S GMT") | strftime("%Y-%m-%dT%H:%M:00Z")
+    ' 2>/dev/null) || offered_at=''
+  fi
+  status=${status%% *}
   if $conditional && [[ $status == 304 ]]; then return 3; fi
   [[ $status == "$expected" ]]
 }
