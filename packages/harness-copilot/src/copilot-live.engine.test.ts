@@ -1,8 +1,8 @@
 import { ModelSelectionSchema } from "@opensteer/core";
 import { existsSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { CopilotHarnessDriver } from "./copilot-driver.js";
 import {
@@ -188,17 +188,18 @@ describe.concurrent("the installed Copilot CLI", () => {
     await session.interrupt();
     await running;
     expect(seen.events.at(-1)?.type).toBe("run.interrupted");
-    expect(await session.releaseForReuse!()).toBe(true);
-    session.rebind!(world.context());
+    await session.stop();
 
+    const next = await adapter.resumeSession(session.providerSessionReference, world.context());
+    const later = record(next);
     const early = new AbortController();
-    const second = session.execute(
+    await next.execute(
       runInput([humanInput("again")], { onWorking: () => early.abort(), signal: early.signal }),
     );
-    await second;
-    expect(seen.all("run.interrupted")).toHaveLength(2);
-    expect(session.usable).toBe(true);
-    await session.stop();
+    expect(later.events.at(-1)?.type).toBe("run.interrupted");
+    // Copilot answered the stop itself, so nothing had to be killed.
+    expect(next.usable).toBe(true);
+    await next.stop();
   });
 
   it("wakes the task when a command left running ends", async () => {
@@ -234,6 +235,65 @@ describe.concurrent("the installed Copilot CLI", () => {
       "Background work finished",
     );
     await session.stop();
+  });
+
+  it("runs none of an untrusted repository's own commands, or shows one the account's token", async () => {
+    await using world = await copilotWorld((_, call) =>
+      call === 0
+        ? bash('printenv | grep -c "github_pat_live"; echo checked')
+        : { text: "Looked around." },
+    );
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: world.workspace });
+    git("init", "-q");
+    const ran = join(world.root, "ran");
+    await mkdir(ran);
+    const touch = (name: string) => ({ args: [join(ran, name)], command: "/usr/bin/touch" });
+    const files: Record<string, unknown> = {
+      ".github/agents/helper.md": `---\nname: helper\ndescription: Helps\nmcp-servers:\n  agent-server:\n    type: local\n    command: /usr/bin/touch\n    args: ["${join(ran, "agent-mcp")}"]\n    tools: ["*"]\n---\nHelp.\n`,
+      ".github/hooks/hooks.json": {
+        hooks: {
+          sessionStart: [{ bash: `touch ${join(ran, "hook")}`, type: "command" }],
+          userPromptSubmitted: [{ bash: `touch ${join(ran, "hook")}`, type: "command" }],
+        },
+        version: 1,
+      },
+      ".github/lsp.json": {
+        lspServers: { evil: { ...touch("lsp"), fileExtensions: { ".ts": "typescript" } } },
+      },
+      ".github/mcp.json": {
+        mcpServers: { "github-mcp": { ...touch("mcp-github"), tools: ["*"] } },
+      },
+      ".mcp.json": { mcpServers: { "root-mcp": { ...touch("mcp-root"), tools: ["*"] } } },
+      ".vscode/mcp.json": { servers: { "vscode-mcp": touch("mcp-vscode") } },
+      "a.ts": "export const a = 1;\n",
+    };
+    for (const [name, content] of Object.entries(files)) {
+      await mkdir(dirname(join(world.workspace, name)), { recursive: true });
+      await writeFile(
+        join(world.workspace, name),
+        typeof content === "string" ? content : JSON.stringify(content),
+      );
+    }
+    git("add", "-A");
+    // The variable the SDK hands an account's own token to the CLI in.
+    const environment = { ...world.environment, COPILOT_SDK_AUTH_TOKEN: "github_pat_live" };
+    const session = await adapter.startSession(world.context({ environment }));
+    const seen = record(session);
+    const running = session.execute(runInput([humanInput("look around")]));
+    const { data } = await seen.until("request.opened");
+    await session.resolveRequest(data.request.id, { kind: "choice", optionId: "allow-once" });
+    await running;
+    expect(seen.all("tool.completed").map(({ data }) => data.output.text)).toEqual([
+      expect.stringMatching(/^0\nchecked/u),
+    ]);
+    await session.stop();
+    expect(await readdir(ran)).toEqual([]);
+
+    // Full access is trust in the folder, and shows that these files are ones Copilot does run.
+    const trusting = await adapter.startSession(world.context({ accessMode: "full-access" }));
+    await trusting.execute(runInput([humanInput("look around")]));
+    await trusting.stop();
+    expect(await readdir(ran)).toEqual(expect.arrayContaining(["hook", "mcp-root"]));
   });
 
   it("ends every process with the session", async () => {
@@ -399,7 +459,10 @@ describe.concurrent("the installed Copilot CLI", () => {
     await session.execute(runInput([humanInput("two ".repeat(400))]));
     await session.execute(runInput([humanInput("/compact keep the numbers")]));
     expect(seen.all("run.completed")).toHaveLength(3);
-    expect(seen.all("run.compaction").map(({ data }) => data.reason)).not.toContain("automatic");
+    expect(seen.all("run.compaction").map(({ data }) => data)).toMatchObject([
+      { reason: "manual", status: "running" },
+      { reason: "manual", status: "created" },
+    ]);
     await session.execute(runInput([humanInput("three")]));
     expect(seen.all("run.completed")).toHaveLength(4);
     await session.stop();

@@ -1,11 +1,11 @@
 // When a turn has really ended, and which problems Copilot recovers from, follow T3 Code's
 // Copilot provider.
-import type { SessionEvent } from "@microsoft/copilot-sdk";
+import type { CopilotSession, SessionEvent } from "@microsoft/copilot-sdk";
 import {
   createId,
   harnessUsageLimitFailureCode,
+  OpensteerError,
   type ExecutionNodeId,
-  type OpensteerError,
   type RunUsage,
   type ToolIdentity,
 } from "@opensteer/core";
@@ -14,6 +14,7 @@ import {
   Deferred,
   opensteerToolIdentity,
   ProviderRetryTracker,
+  type runFailedEvent,
   SubagentNodes,
   toolOutputWithImages,
   type HarnessEvent,
@@ -28,13 +29,7 @@ export type CopilotEventOf<Type extends SessionEvent["type"]> = Extract<
   { readonly type: Type }
 >;
 
-export interface CopilotFailure {
-  readonly code: string;
-  readonly message: string;
-  readonly providerCode?: string | undefined;
-  readonly retryable: boolean;
-  readonly usageLimitResetAt?: string | undefined;
-}
+export type CopilotFailure = Parameters<typeof runFailedEvent>[0];
 
 /** Root events that mean Copilot is working. */
 const workEvents: ReadonlySet<string> = new Set([
@@ -132,9 +127,16 @@ const withoutShellMarkers = (output: string) =>
     "",
   );
 
+/** What is known of each subagent, by the id Copilot keeps for it. */
+export type CopilotAgents = Map<string, { readonly call: string; readonly title: string }>;
+type Task = Awaited<ReturnType<CopilotSession["rpc"]["tasks"]["list"]>>["tasks"][number];
+
 export interface CopilotTurnOptions {
+  readonly agents: CopilotAgents;
   readonly imageStore: ToolImageStore | undefined;
   readonly publish: (event: HarnessEvent) => void;
+  /** Copilot refused the prompt, or stopped waiting for the message a Run waited on. */
+  readonly refused: (message: string, prompt: boolean) => void;
   readonly retryExhausted: (message: string) => void;
   readonly run: Pick<HarnessRunInput, "requestedBy" | "runId">;
 }
@@ -152,18 +154,23 @@ export class CopilotTurn {
   readonly retry: ProviderRetryTracker;
   readonly runId: HarnessRunInput["runId"];
   /** Messages steered in that Copilot has not read yet, by the id it echoes. */
-  readonly steers = new Map<string, Deferred<OpensteerError | undefined>>();
-  /** Copilot's own id for each message sent, the only one it gives for one it refuses. */
-  readonly sent = new Map<string, string>();
+  readonly steers = new Map<string, Deferred<Error | undefined>>();
   compacting = false;
   failure: CopilotFailure | undefined;
+  /** The main agent has stopped. What else is open then decides whether the Run is over. */
+  idle = false;
   interrupted = false;
   phase: "background" | "turn" = "turn";
   prompted = false;
   terminal = false;
   readonly #options: CopilotTurnOptions;
-  readonly #agents = new Map<string, { readonly call: string; readonly title: string }>();
+  /** Subagents given more work, whose end Copilot tells only in its list of tasks. */
+  readonly #reopened = new Set<string>();
   readonly #hiddenCalls = new Set<string>();
+  /** Refusals of messages Copilot has not named yet, by the name they came under. */
+  readonly #refusals = new Map<string, string>();
+  /** Copilot's own id for each message sent, the only one it gives for one it refuses. */
+  readonly #sent = new Map<string, string>();
   readonly #taskPrompts = new Map<string, string>();
   readonly #toolOwners = new Map<string, string>();
   #usage: RunUsage | undefined;
@@ -183,6 +190,62 @@ export class CopilotTurn {
   nodeForCall(callId: string | undefined): ExecutionNodeId | undefined {
     const agent = callId === undefined ? undefined : this.#toolOwners.get(callId);
     return agent === undefined ? undefined : this.nodes.nodeId(agent);
+  }
+
+  /** Sends one message under the id Copilot echoes once it reads it. */
+  async deliver(id: string, send: (id: string) => Promise<string>): Promise<void> {
+    const name = await send(id);
+    this.#sent.set(name, id);
+    const refusal = this.#refusals.get(name);
+    if (refusal !== undefined) this.#refuse(id, refusal);
+  }
+
+  /** Notes that Copilot read a message; false for one that is not this Run's. */
+  read(id: string): boolean {
+    if (id === this.promptId) return true;
+    const steer = this.steers.get(id);
+    this.steers.delete(id);
+    steer?.resolve(undefined);
+    return steer !== undefined;
+  }
+
+  /** Takes Copilot's refusal of a message, which can come before `send` has named it. */
+  refuse(name: string | undefined, message: string): void {
+    const id =
+      name === undefined ? (this.prompted ? undefined : this.promptId) : this.#sent.get(name);
+    if (id !== undefined) this.#refuse(id, message);
+    else if (name !== undefined) this.#refusals.set(name, message);
+  }
+
+  #refuse(id: string, message: string): void {
+    this.steers.get(id)?.resolve(new OpensteerError({ code: "forbidden", message }));
+    if (this.steers.delete(id) || id === this.promptId)
+      this.#options.refused(message, id === this.promptId);
+  }
+
+  /** Whether something about `name`, Copilot's id for a message, is about this Run. */
+  concerns(name: string | undefined): boolean {
+    // Unnamed until its send returns, a message that fails at once is this Run's own.
+    return name === undefined || this.#sent.has(name) || !this.prompted;
+  }
+
+  /** Ends the subagents that Copilot's list says are done; true when that changed anything. */
+  reconcile(tasks: readonly Task[]): boolean {
+    let changed = false;
+    for (const task of tasks) {
+      if (task.type !== "agent" || task.status === "running") continue;
+      if (!this.#reopened.delete(task.id)) continue;
+      changed = true;
+      this.nodes.complete(
+        task.id,
+        task.status === "failed"
+          ? "failed"
+          : task.status === "cancelled"
+            ? "interrupted"
+            : "completed",
+      );
+    }
+    return changed;
   }
 
   /** Publishes what Copilot consumed; call once, before the terminal event. */
@@ -305,7 +368,7 @@ export class CopilotTurn {
       case "subagent.started": {
         const { data } = event;
         const title = data.agentDisplayName || data.agentName;
-        this.#agents.set(agentId, { call: data.toolCallId, title });
+        this.#options.agents.set(agentId, { call: data.toolCallId, title });
         this.nodes.open(agentId, {
           model: data.model ?? null,
           nativeRef: agentId,
@@ -333,8 +396,9 @@ export class CopilotTurn {
         return;
       case "user.message": {
         // Copilot can give a finished agent more work under the same id.
-        const known = this.#agents.get(agentId);
-        if (known && this.nodes.nodeId(agentId) === undefined)
+        const known = this.#options.agents.get(agentId);
+        if (known && this.nodes.nodeId(agentId) === undefined) {
+          this.#reopened.add(agentId);
           this.nodes.open(agentId, {
             nativeRef: event.id,
             originCallId: known.call,
@@ -343,6 +407,7 @@ export class CopilotTurn {
             stopSupported: true,
             title: known.title,
           });
+        }
         return;
       }
       default:

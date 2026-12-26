@@ -1,6 +1,7 @@
 import { harnessCatalogEntry } from "@opensteer/core";
 import type { HarnessSetupMethod } from "@opensteer/protocol";
 import type { EnvironmentSummary } from "./client.js";
+import { addAccountComplete } from "./ai-accounts.js";
 import { placementAccountTitle } from "./model-catalog.js";
 import type { ThreadPlacementOption } from "./thread-placement.js";
 
@@ -40,7 +41,7 @@ export const setupPlans: readonly SetupPlan[] = [
   plan("gemini", "Gemini", "antigravity", "google", "google", { featured: true }),
   plan("grok", "Grok", "grok", "xai", "xai", { featured: true }),
   plan("cursor", "Cursor", "cursor", "cursor", "cursor"),
-  plan("copilot", "GitHub Copilot", "copilot", "github-copilot", "github", {
+  plan("copilot", "GitHub Copilot", "copilot", "github-copilot", "github-copilot", {
     addable: false,
     withoutCli: { addable: true, driverKind: "pi" },
   }),
@@ -146,11 +147,13 @@ export function setupAiRows(
       matched !== undefined && ready.filter((other) => matches(matched, other)).length > 1;
     return {
       account: shared ? placementAccountTitle(placement) : null,
-      detail: matched
-        ? "Signed in"
-        : placement.source?.kind === "compatible-endpoint"
-          ? "Running on this computer"
-          : "Ready",
+      detail:
+        matched &&
+        placement.observedConnections?.every(({ status }) => status === "connected") !== false
+          ? "Signed in"
+          : placement.source?.kind === "compatible-endpoint"
+            ? "Running on this computer"
+            : "Ready",
       key: `ready:${placement.harnessInstanceId}`,
       kind: "ready",
       name: matched?.name ?? placement.accountName,
@@ -195,7 +198,10 @@ function planAction(
   main: EnvironmentSummary | null,
   options?: SetupAiOptions,
 ): SetupPlanAction | null {
-  const accounts = local.filter((placement) => matches(candidate, placement));
+  const accounts = local.filter(
+    (placement) =>
+      placement.driverKind === candidate.driverKind && placement.sourceId === candidate.sourceId,
+  );
   if (
     accounts.some(
       ({ availability }) => availability === "preparing" || availability === "runtime-check",
@@ -260,7 +266,7 @@ function planAction(
   }
   if (!candidate.addable) return null;
   const source = driver.sources.find(({ sourceId }) => sourceId === candidate.sourceId);
-  if (!source || !source.stateKinds.includes("isolated") || source.fields.length > 0) return null;
+  if (!source?.stateKinds.includes("isolated") || !addAccountComplete(source, {})) return null;
   if (!main.harnessAuthenticationAllowed || main.harnessDrivers.length === 0) {
     return null;
   }

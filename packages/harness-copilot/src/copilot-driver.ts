@@ -57,6 +57,7 @@ import {
   copilotModelDescriptors,
   CopilotOwnModels,
   nativeCopilotModel,
+  selectCopilotModel,
   type CopilotModel,
 } from "./models.js";
 import {
@@ -71,6 +72,7 @@ import { CopilotHarnessSession } from "./session.js";
 const sourceId = "github-copilot";
 const connectionSlot = "primary";
 const deviceMethodId = "github-device";
+const unencryptedDeviceMethodId = "github-device-unencrypted";
 const tokenMethodId = "github-token";
 const catalogTimeoutMs = 10_000;
 
@@ -110,16 +112,21 @@ const capabilities: HarnessCapabilities = Object.freeze({
   warmSelection: { model: true, options: [copilotEffortOptionId, copilotContextOptionId] },
 });
 
-/** Linux often has no keychain. Its method says where the login then goes, so choosing it is the consent. */
-const mayStorePlaintext = process.platform === "linux";
 const deviceMethod: HarnessSetupMethod = {
   connectionSlot,
-  detail: mayStorePlaintext
-    ? "Approve Copilot on GitHub with a code. Without a keychain on this computer, Copilot keeps the sign-in unencrypted in its own folder (~/.copilot)."
-    : "Approve Copilot on GitHub with a code.",
+  detail: "Approve Copilot on GitHub with a code. The sign-in is kept in this computer's keychain.",
   kind: "device-code",
   label: "Sign in with GitHub",
   methodId: deviceMethodId,
+};
+/** Linux often has no keychain. Its label says where the login goes, so choosing it is the consent. */
+const unencryptedDeviceMethod: HarnessSetupMethod = {
+  connectionSlot,
+  detail:
+    "For a computer without a keychain. Copilot keeps the sign-in in its own folder (~/.copilot), where any program you run can read it.",
+  kind: "device-code",
+  label: "Sign in with GitHub, kept unencrypted",
+  methodId: unencryptedDeviceMethodId,
 };
 const tokenMethod: HarnessSetupMethod = {
   connectionSlot,
@@ -136,9 +143,12 @@ const tokenMethod: HarnessSetupMethod = {
  * token instead: the keychain holds one login per GitHub account whatever
  * folder Copilot runs in, so signing out of one would sign out the other.
  */
-const setupMethods = (state: HarnessProviderState) => [
-  state.kind === "isolated" ? tokenMethod : deviceMethod,
-];
+const setupMethods = (state: HarnessProviderState): readonly HarnessSetupMethod[] =>
+  state.kind === "isolated"
+    ? [tokenMethod]
+    : process.platform === "linux"
+      ? [deviceMethod, unencryptedDeviceMethod]
+      : [deviceMethod];
 
 const tokenFile = (state: HarnessProviderState) =>
   providerSecretFile(state, ".opensteer-github-token", {
@@ -321,7 +331,7 @@ export class CopilotHarnessDriver implements HarnessDriver {
         storeFailedDetail: "The GitHub token could not be stored",
       });
     return startCopilotSignIn(await this.#runtime(context), {
-      plaintext: mayStorePlaintext,
+      plaintext: selection.methodId === unencryptedDeviceMethodId,
       signal: context.signal,
     });
   }
@@ -434,13 +444,12 @@ class CopilotHarnessAdapter implements HarnessAdapter {
         try {
           const model = nativeCopilotModel(modelSelection);
           const own = new CopilotOwnModels(runtime.client);
-          const inference = copilotInference(modelSelection, []);
           const isOwn = await own.owns(model);
           return await inIsolatedCopilotSession(
             runtime,
             {
               events: { streaming: true },
-              ...(isOwn ? {} : { inference, model }),
+              ...(isOwn ? {} : { inference: copilotInference(modelSelection, []), model }),
               permissions: { onRequest: () => ({ kind: "user-not-available" }) },
               systemMessage: {
                 content:
@@ -450,13 +459,7 @@ class CopilotHarnessAdapter implements HarnessAdapter {
               workingDirectory: directory,
             },
             async (session) => {
-              if (isOwn) {
-                await own.register(session.rpc.provider, model);
-                await session.rpc.model.switchTo({
-                  modelId: model,
-                  reasoningEffort: inference.reasoningEffort ?? null,
-                });
-              }
+              if (isOwn) await selectCopilotModel(session, own, modelSelection, []);
               return (await session.sendAndWait({ prompt }, 10 * 60_000))?.data.content ?? "";
             },
           );

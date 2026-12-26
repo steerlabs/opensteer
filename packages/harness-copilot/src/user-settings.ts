@@ -23,7 +23,7 @@ export interface CopilotUserSettings {
   readonly disabledSkills: readonly string[];
   readonly imageGeneration: boolean;
   readonly memory: boolean;
-  /** Absent unless set: an older CLI refuses a session that names it. */
+  /** Absent unless set: naming it at all overrides Copilot's own default. */
   readonly programmaticToolCalling?: boolean;
   readonly sandbox?: Sandbox;
   readonly skillDirectories: readonly string[];

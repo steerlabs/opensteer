@@ -1,8 +1,9 @@
 // Context tiers, company-disabled models and plan names follow T3 Code's Copilot provider.
-import type { CopilotClient } from "@microsoft/copilot-sdk";
+import type { CopilotClient, CopilotSession } from "@microsoft/copilot-sdk";
 import {
   ModelIdSchema,
   ModelProviderIdSchema,
+  OpensteerError,
   type DelegationModelChoice,
   type ModelSelection,
 } from "@opensteer/core";
@@ -134,6 +135,31 @@ export const copilotLightModel = (
     { modelId: autoModel, options: {} },
   ]);
 
+/** Moves a conversation to `selection`, registering the model first when it is the person's own. */
+export async function selectCopilotModel(
+  session: CopilotSession,
+  own: CopilotOwnModels,
+  selection: ModelSelection,
+  models: readonly CopilotModel[],
+): Promise<void> {
+  const modelId = nativeCopilotModel(selection);
+  await own.register(session.rpc.provider, modelId);
+  const { contextTier, reasoningEffort } = copilotInference(selection, models);
+  const { status } = await session.rpc.model.switchTo({
+    // Without a decision, a conversation too large for the new model stays on the old one.
+    compactionDecision: "compact",
+    contextTier,
+    modelId,
+    // Left out, the previous model's effort would stay.
+    reasoningEffort: reasoningEffort ?? null,
+  });
+  if (status !== "applied" && status !== "unchanged")
+    throw new OpensteerError({
+      code: "harness_error",
+      message: "GitHub Copilot did not switch to the chosen model.",
+    });
+}
+
 const savedModelId = ({ id, provider }: SavedProviders["models"][number]) => `${provider}/${id}`;
 
 /**
@@ -182,10 +208,7 @@ export class CopilotOwnModels {
   }
 
   /** Makes `model` selectable in the session; the account's own models always are. */
-  async register(
-    provider: Awaited<ReturnType<CopilotClient["createSession"]>>["rpc"]["provider"],
-    model: string,
-  ): Promise<void> {
+  async register(provider: CopilotSession["rpc"]["provider"], model: string): Promise<void> {
     if (!model.includes("/") || this.#registered.has(model)) return;
     const saved = await this.#read();
     const found = saved.models.find((candidate) => savedModelId(candidate) === model);

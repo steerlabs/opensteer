@@ -75,12 +75,13 @@ afterAll(async () => {
     });
   runtimeCacheDirectory = undefined;
 });
-const newEngineKinds = new Set<HarnessKind>(["antigravity", "grok", "muse"]);
+const newEngineKinds = new Set<HarnessKind>(["antigravity", "copilot", "grok", "muse"]);
 const expectedAccessModes = {
   acp: ["approval-required", "full-access"],
   kiro: ["approval-required", "full-access"],
   fx: ["approval-required", "auto"],
   antigravity: ["approval-required", "auto-accept-edits", "auto", "full-access"],
+  copilot: ["approval-required", "auto-accept-edits", "auto", "full-access"],
   grok: ["approval-required", "auto", "full-access"],
   muse: ["approval-required", "full-access"],
 } as const satisfies Partial<Record<HarnessKind, readonly ThreadAccessMode[]>>;

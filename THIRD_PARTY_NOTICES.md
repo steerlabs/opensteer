@@ -315,8 +315,9 @@ Desktop users install Claude Code separately. The Linux Runner image includes
 Claude Code and its publisher's notice at `/usr/local/share/licenses/claude-code/LICENSE.md`.
 
 Opensteer includes the GitHub Copilot SDK (`@microsoft/copilot-sdk`), MIT License, Copyright
-GitHub, Inc., changed so that Opensteer starts the CLI process. Users install the Copilot CLI
-separately.
+GitHub, Inc., changed so that Opensteer starts the CLI process. It bundles `vscode-jsonrpc`,
+Copyright (c) Microsoft Corporation, and `lossless-json`, Copyright (c) 2016-2026 Jos de Jong,
+both under the MIT License. Users install the Copilot CLI separately.
 
 ### Pi and bundled dependencies
 

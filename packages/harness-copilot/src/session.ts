@@ -12,6 +12,7 @@ import {
   type UserInputResponse,
 } from "@microsoft/copilot-sdk";
 import {
+  attachmentNativeImageMediaTypes,
   createId,
   heldToolCallTimeoutMs,
   harnessSessionBrokenFailureCode,
@@ -26,6 +27,7 @@ import {
   createProviderProtocolLogger,
   Deferred,
   durableHistoryWindowNotice,
+  HarnessSteerDeliveryUnknownError,
   harnessInputHeader,
   harnessTurnPreamble,
   initialContinuationContextPrompt,
@@ -50,14 +52,17 @@ import {
 } from "@opensteer/harness";
 import { parseElicitationForm, untitledAcpQuestionTitle } from "@opensteer/harness-acp";
 import { delay } from "@opensteer/shared/delay";
+import { isRecord } from "@opensteer/shared/isRecord";
 import { engineDiagnosticSecrets } from "@opensteer/shared/safeMessage";
 import { withTimeout } from "@opensteer/shared/withTimeout";
+import { realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
 import { copilotPromptCommands } from "./commands.js";
 import {
   CopilotOwnModels,
   copilotInference,
   nativeCopilotModel,
+  selectCopilotModel,
   type CopilotModel,
 } from "./models.js";
 import {
@@ -80,6 +85,7 @@ import {
   backgroundShellId,
   copilotFailure,
   CopilotTurn,
+  type CopilotAgents,
   retryReason,
   startsCopilotWork,
   withGuidance,
@@ -103,7 +109,7 @@ const taskListMs = 5_000;
 
 const imageLimits: NativeImageLimits = {
   maxBytes: 3 * 1_024 * 1_024,
-  mediaTypes: ["image/png", "image/jpeg", "image/webp", "image/gif"],
+  mediaTypes: attachmentNativeImageMediaTypes,
 };
 
 export interface CopilotSessionDependencies {
@@ -144,11 +150,15 @@ export class CopilotHarnessSession implements HarnessSession {
   #reusable = true;
   #runtime: CopilotRuntime | undefined;
   #selected = "";
+  /** Copilot's subagents by id, kept between Runs: it can give a finished one more work. */
+  readonly #agents: CopilotAgents = new Map();
   #settling = 0;
   #stopping: Promise<void> | undefined;
   #taskRevision = 0;
   #todoRevision = 0;
   #turn: CopilotTurn | undefined;
+  /** Copilot compares folders by their real path, so one reached through a link would lose its trust. */
+  #workspace: string;
 
   private constructor(
     dependencies: CopilotSessionDependencies,
@@ -159,6 +169,7 @@ export class CopilotHarnessSession implements HarnessSession {
     this.#context = context;
     this.#dependencies = dependencies;
     this.#onClose = onClose;
+    this.#workspace = context.workspacePath;
     this.events = this.#publisher.events;
     this.providerSessionReference = reference;
     this.#logger = createProviderProtocolLogger({
@@ -181,6 +192,8 @@ export class CopilotHarnessSession implements HarnessSession {
     const session = new CopilotHarnessSession(dependencies, context, reference, onClose);
     try {
       await session.#load(resume);
+      // It can have been stopped, or its process lost, while the last step was under way.
+      session.#requireNative();
       return session;
     } catch (error) {
       await session.stop();
@@ -197,8 +210,9 @@ export class CopilotHarnessSession implements HarnessSession {
 
   async #load(resume: boolean): Promise<void> {
     const context = this.#context;
+    this.#workspace = await realPath(context.workspacePath);
     const runtime = await this.#dependencies.open({
-      cwd: context.workspacePath,
+      cwd: this.#workspace,
       environment: copilotEnvironment(context.environment, context.providerState),
       executable: this.#dependencies.executable,
       githubToken: await this.#dependencies.githubToken(),
@@ -224,7 +238,7 @@ export class CopilotHarnessSession implements HarnessSession {
     // A repository's own commands run unasked, so only an unrestricted task loads them by default.
     const trusted = context.accessMode === "full-access";
     // A resumed conversation starts its last agent's servers at once, before trust can be read.
-    const withheld = trusted ? [] : await projectAgentServers(runtime, context.workspacePath);
+    const withheld = trusted ? [] : await projectAgentServers(runtime, this.#workspace);
     const own = await this.#own.owns(nativeCopilotModel(context.modelSelection));
     const options = await this.#options(user, trusted, withheld);
     const model = own
@@ -265,9 +279,9 @@ export class CopilotHarnessSession implements HarnessSession {
   /** The runtime lets two processes write one conversation, and each then misses the other's turns. */
   async #awaitClosedElsewhere({ client }: CopilotRuntime): Promise<void> {
     for (let attempt = 0; ; attempt += 1) {
-      const { inUse } = await client.rpc.sessions
-        .checkInUse({ sessionIds: [this.providerSessionReference] })
-        .catch(() => ({ inUse: [] as string[] }));
+      const { inUse } = await client.rpc.sessions.checkInUse({
+        sessionIds: [this.providerSessionReference],
+      });
       if (!inUse.includes(this.providerSessionReference)) return;
       if (attempt === 6)
         throw new OpensteerError({
@@ -303,11 +317,15 @@ export class CopilotHarnessSession implements HarnessSession {
         onEvent: (event) => this.#observe(event),
         streaming: true,
       },
+      // Copilot's experimental mode, which the person can turn on, runs a repository's extensions.
+      extensions: { requireRepositoryTrust: true },
       filesystem: {
-        additionalDirectories: [
-          ...context.writableRoots,
-          ...(context.attachmentDirectory ? [context.attachmentDirectory] : []),
-        ],
+        additionalDirectories: await Promise.all(
+          [
+            ...context.writableRoots,
+            ...(context.attachmentDirectory ? [context.attachmentDirectory] : []),
+          ].map(realPath),
+        ),
         ...(trusted ? { trustWorkingDirectory: "session" } : {}),
       },
       git: { coauthorEnabled: user.coauthor },
@@ -353,7 +371,12 @@ export class CopilotHarnessSession implements HarnessSession {
           return this.#ask<AttributedPermissionResult | PermissionRequestResult>({
             answer: (response) => {
               const result = approval.result(response);
-              if (result.kind === "approve-for-session") this.#reusable = false;
+              // The person allowed it for this Run, and Copilot remembers it for the conversation.
+              if (
+                result.kind === "approve-for-session" ||
+                result.kind === "approve-read-only-for-session"
+              )
+                this.#reusable = false;
               if (
                 promptRequest?.kind === "path" &&
                 callId !== undefined &&
@@ -396,7 +419,7 @@ export class CopilotHarnessSession implements HarnessSession {
           ? {}
           : { programmaticToolCalling: { enabled: user.programmaticToolCalling } }),
       },
-      workingDirectory: context.workspacePath,
+      workingDirectory: this.#workspace,
     };
   }
 
@@ -407,7 +430,7 @@ export class CopilotHarnessSession implements HarnessSession {
     const directory = this.#context.attachmentDirectory;
     const attached = (path: string) => {
       if (!directory) return false;
-      const inside = relative(directory, resolve(this.#context.workspacePath, path));
+      const inside = relative(directory, resolve(this.#workspace, path));
       return !inside.startsWith("..") && !isAbsolute(inside);
     };
     switch (prompt?.kind) {
@@ -424,7 +447,7 @@ export class CopilotHarnessSession implements HarnessSession {
 
   /** Lets a repository the person trusted in Copilot run its own hooks and servers, and no other. */
   async #settleTrust(native: CopilotSession, withheld: readonly string[]): Promise<void> {
-    const cwd = this.#context.workspacePath;
+    const cwd = this.#workspace;
     const trusted = await (async () => {
       // Hooks load from the repository's root, so trusting a folder inside it is not enough.
       const { gitRoot } = await native.rpc.metadata.getWorkingDirectoryContext({ cwd });
@@ -469,11 +492,13 @@ export class CopilotHarnessSession implements HarnessSession {
             approveReadOnlyShellPermissionRequests: true,
             // Copilot checks paths apart from reads. Its default roots include all of temp.
             paths: {
-              additionalDirectories: [
-                ...writableRoots,
-                // Accepting edits would open this one to writes, so its reads are allowed one by one.
-                ...(attachmentDirectory && !acceptsEdits ? [attachmentDirectory] : []),
-              ],
+              additionalDirectories: await Promise.all(
+                [
+                  ...writableRoots,
+                  // Accepting edits would open this one to writes, so its reads are allowed one by one.
+                  ...(attachmentDirectory && !acceptsEdits ? [attachmentDirectory] : []),
+                ].map(realPath),
+              ),
               includeTempDirectory: false,
               unrestricted: false,
             },
@@ -513,23 +538,7 @@ export class CopilotHarnessSession implements HarnessSession {
     const key = this.#selectionKey();
     if (this.#selected === key) return;
     this.#selected = "";
-    const { modelSelection } = this.#context;
-    const model = nativeCopilotModel(modelSelection);
-    await this.#own?.register(native.rpc.provider, model);
-    const { contextTier, reasoningEffort } = copilotInference(modelSelection, this.#models);
-    const { status } = await native.rpc.model.switchTo({
-      // Without a decision, a conversation too large for the new model stays on the old one.
-      compactionDecision: "compact",
-      contextTier,
-      modelId: model,
-      // Left out, the previous model's effort would stay.
-      reasoningEffort: reasoningEffort ?? null,
-    });
-    if (status !== "applied" && status !== "unchanged")
-      throw new OpensteerError({
-        code: "harness_error",
-        message: "GitHub Copilot did not switch to the chosen model.",
-      });
+    await selectCopilotModel(native, this.#own!, this.#context.modelSelection, this.#models);
     this.#selected = key;
   }
 
@@ -544,8 +553,13 @@ export class CopilotHarnessSession implements HarnessSession {
         message: "GitHub Copilot already has an active turn",
       });
     const turn = new CopilotTurn({
+      agents: this.#agents,
       imageStore: this.#context.imageStore,
       publish: (event) => this.#publish(event),
+      refused: (message, prompt) => {
+        if (prompt) this.#fail(turn, { code: "forbidden", message, retryable: false });
+        else this.#reconsider(turn);
+      },
       retryExhausted: (message) =>
         this.#abandon(turn, { code: "copilot_harness_error", message, retryable: true }),
       run,
@@ -558,59 +572,65 @@ export class CopilotHarnessSession implements HarnessSession {
         this.#finish(turn, "interrupted");
         return;
       }
-      await this.#select(native);
-      // An input that only says why Copilot started a turn of its own is not sent back to it.
-      const inputs = run.inputs.filter((input) => !this.#work.took(backgroundWakeId(input)));
-      const adopts = inputs.length === 0 && run.inputs.length > 0;
-      const held = this.#work.take();
-      const compact = adopts ? undefined : compactInstructions(inputs, run.attachments);
-      if (adopts) this.#began(turn);
-      for (const work of held) {
-        if (work.type === "request") work.open();
-        else this.#observe(work.event);
-      }
-      if (adopts) {
-        // Another Run already showed this turn, so there is nothing left to say.
-        if (held.length === 0) this.#finish(turn, "completed");
-      } else if (compact !== undefined) {
-        await this.#compact(native, turn, compact, run);
-      } else {
-        const message = await this.#message(native, inputs, run.attachments, [
-          this.#context.machineAccessNotice,
-          durableHistoryWindowNotice(this.#context),
-          initialContinuationContextPrompt(this.#context),
-          harnessTurnPreamble(run, (input) => resolvedInputParts(input, run.attachments).body),
-        ]);
+      // The Run ends when its turn does. A request the process no longer answers must not hold it.
+      this.#perform(native, turn, run).catch((error: unknown) => {
         if (turn.interrupted) this.#finish(turn, "interrupted");
-        else {
-          run.onWorking?.();
-          // A queued message would wait until every background command and agent has ended.
-          const id = await native.send({
-            ...message,
-            clientTurnId: turn.promptId,
-            mode: "immediate",
-          });
-          turn.sent.set(id, turn.promptId);
-        }
-      }
+        else this.#fail(turn, runFailure(error));
+      });
       await turn.done.promise;
-    } catch (error) {
-      if (turn.interrupted) this.#finish(turn, "interrupted");
-      else this.#fail(turn, runFailure(error));
     } finally {
       run.signal.removeEventListener("abort", abort);
       if (this.#turn === turn) this.#turn = undefined;
     }
   }
 
+  async #perform(native: CopilotSession, turn: CopilotTurn, run: HarnessRunInput): Promise<void> {
+    // An input that only says why Copilot started a turn of its own is not sent back to it.
+    const inputs = run.inputs.filter((input) => !this.#work.took(backgroundWakeId(input)));
+    const adopts = inputs.length === 0 && run.inputs.length > 0;
+    if (adopts) this.#began(turn);
+    // What Copilot did by itself comes first, before anything new from it can arrive.
+    const held = this.#work.take();
+    for (const work of held) {
+      if (work.type === "request") work.open();
+      else this.#observe(work.event);
+    }
+    if (adopts) {
+      // Another Run already showed this turn, so there is nothing left to say.
+      if (held.length === 0) this.#finish(turn, "completed");
+      return;
+    }
+    await this.#select(native);
+    const compact = compactInstructions(inputs, run.attachments);
+    const message =
+      compact === undefined
+        ? await this.#message(native, inputs, run.attachments, [
+            this.#context.machineAccessNotice,
+            durableHistoryWindowNotice(this.#context),
+            initialContinuationContextPrompt(this.#context),
+            harnessTurnPreamble(run, (input) => resolvedInputParts(input, run.attachments).body),
+          ])
+        : undefined;
+    if (turn.terminal) return;
+    if (turn.interrupted) {
+      this.#finish(turn, "interrupted");
+      return;
+    }
+    run.onWorking?.();
+    if (message)
+      // A queued message would wait until every background command and agent has ended.
+      await turn.deliver(turn.promptId, (clientTurnId) =>
+        native.send({ ...message, clientTurnId, mode: "immediate" }),
+      );
+    else await this.#compact(native, turn, compact!);
+  }
+
   async #compact(
     native: CopilotSession,
     turn: CopilotTurn,
     customInstructions: string,
-    run: HarnessRunInput,
   ): Promise<void> {
     turn.compacting = true;
-    run.onWorking?.();
     this.#began(turn);
     try {
       const { success } = await native.rpc.history.compact(
@@ -678,18 +698,26 @@ export class CopilotHarnessSession implements HarnessSession {
       throw notSteerable();
     if (this.#work.took(backgroundWakeId(input.input))) return;
     const message = await this.#message(native, [input.input], input.attachments);
-    if (turn.terminal || turn.interrupted) throw notSteerable();
+    if (turn.terminal || turn.interrupted || input.signal?.aborted) throw notSteerable();
     const id = createId("message");
-    const read = new Deferred<OpensteerError | undefined>();
+    const read = new Deferred<Error | undefined>();
     turn.steers.set(id, read);
-    // The turn was about to end. Copilot now answers this message first.
-    this.#settling += 1;
-    try {
-      turn.sent.set(await native.send({ ...message, clientTurnId: id, mode: "immediate" }), id);
-    } catch (error) {
-      turn.steers.delete(id);
-      throw copilotError(error, "GitHub Copilot did not take the message");
-    }
+    // A Run about to end waits for this message instead.
+    this.#reconsider(turn);
+    turn
+      .deliver(id, (clientTurnId) => native.send({ ...message, clientTurnId, mode: "immediate" }))
+      .catch((error: unknown) => {
+        // Copilot can read a message and be gone before it says that it took it.
+        if (!turn.steers.delete(id)) return;
+        const failure = copilotError(error, "GitHub Copilot did not take the message");
+        // Only an answer from Copilot proves that it does not have the message.
+        read.resolve(
+          answered(error)
+            ? failure
+            : new HarnessSteerDeliveryUnknownError(failure.message, { cause: failure }),
+        );
+        this.#reconsider(turn);
+      });
     const refused = await read.promise;
     if (refused) throw refused;
   }
@@ -730,7 +758,7 @@ export class CopilotHarnessSession implements HarnessSession {
   // What Copilot sends
 
   #observe(event: SessionEvent): void {
-    if (this.#closed) return;
+    if (!this.usable) return;
     if (event.ephemeral !== true) this.#logger.logIncoming(event.type, event.data);
     if (event.type === "session.managed_settings_resolved") {
       this.#companyRules.resolve();
@@ -749,19 +777,19 @@ export class CopilotHarnessSession implements HarnessSession {
       const shell = backgroundShellId(event.data);
       if (shell) this.#work.leftRunning(shell, event.data.toolCallId);
     }
-    const turn = this.#turn;
-    if (!turn || turn.terminal) {
-      this.#work.hold(event);
-      if (event.type === "session.background_tasks_changed") void this.#readTasks();
-      return;
-    }
-    this.#observeTurn(turn, event);
+    const turn = this.#turn?.terminal === false ? this.#turn : undefined;
+    // A command keeps its own output and end, whichever Run they come in.
+    if (this.#work.observe(event, turn !== undefined)) return;
+    if (event.type === "session.background_tasks_changed") void this.#readTasks();
+    if (turn) this.#observeTurn(turn, event);
+    else this.#work.hold(event);
   }
 
   #observeTurn(turn: CopilotTurn, event: SessionEvent): void {
     if (startsCopilotWork(event)) {
       // The turn goes on, so the last error was one Copilot recovered from.
       this.#settling += 1;
+      turn.idle = false;
       turn.failure = undefined;
       if (event.type !== "assistant.turn_start") turn.retry.recover();
       if (turn.phase === "background") {
@@ -782,8 +810,13 @@ export class CopilotHarnessSession implements HarnessSession {
     }
     turn.observe(event);
     if (event.agentId !== undefined) {
-      if (event.type === "subagent.completed" || event.type === "subagent.failed")
-        this.#subagentEnded(turn);
+      // A subagent that ended, or was given more work, changes what the Run waits on.
+      if (
+        event.type === "subagent.completed" ||
+        event.type === "subagent.failed" ||
+        event.type === "user.message"
+      )
+        this.#reconsider(turn);
       return;
     }
     switch (event.type) {
@@ -791,7 +824,10 @@ export class CopilotHarnessSession implements HarnessSession {
         this.#read(turn, event.data.clientTurnId);
         return;
       case "assistant.idle":
-        this.#idle(turn);
+        // Copilot can stop by itself, or be stopped from its own CLI.
+        if (event.data.aborted && !turn.failure) turn.interrupted = true;
+        turn.idle = true;
+        this.#reconsider(turn);
         return;
       case "session.idle":
         // Nothing is left running, whatever a subagent's own end said.
@@ -804,15 +840,19 @@ export class CopilotHarnessSession implements HarnessSession {
           kind.agentId,
           kind.type === "agent_completed" && kind.status === "failed" ? "failed" : "completed",
         );
-        this.#subagentEnded(turn);
+        this.#reconsider(turn);
         return;
       }
       case "session.error": {
+        if (!turn.concerns(event.data.originatingMessageId)) return;
         const failure = copilotFailure(event.data);
         // A hook that failed, or a conversation that was not saved, does not end the turn.
         if (event.data.errorType === "hook" || event.data.errorType === "persistence") return;
         turn.failure = failure;
-        this.#later(turn, errorSettleMs, () => turn.failure === failure && this.#idle(turn));
+        this.#later(turn, errorSettleMs, () => {
+          turn.idle = true;
+          this.#reconsider(turn);
+        });
         return;
       }
       case "session.warning":
@@ -845,44 +885,35 @@ export class CopilotHarnessSession implements HarnessSession {
   }
 
   #read(turn: CopilotTurn, id: string | undefined): void {
-    if (id === undefined) return;
-    if (id === turn.promptId) {
-      const native = this.#native;
-      this.#began(turn);
-      if (turn.interrupted && native) this.#abortNative(native, turn);
-      return;
-    }
-    turn.steers.get(id)?.resolve(undefined);
-    turn.steers.delete(id);
+    if (id === undefined || !turn.read(id)) return;
+    // Copilot is about to answer this, whatever it had finished before.
+    turn.idle = false;
+    this.#settling += 1;
+    if (id !== turn.promptId) return;
+    this.#began(turn);
+    if (turn.interrupted && this.#native) this.#abortNative(this.#native, turn);
   }
 
-  /** The main agent stopped. Its subagents, and a message it has not read, can still bring it back. */
-  #idle(turn: CopilotTurn): void {
-    // Work begun before the prompt ends with an idle of its own.
-    if (turn.terminal || !turn.prompted || turn.compacting) return;
+  /** Decides whether the Run is over, each time something it waits on changes. */
+  #reconsider(turn: CopilotTurn): void {
+    if (turn.terminal || !turn.idle || turn.compacting) return;
+    // Work begun before the prompt ends with an idle of its own. A prompt that failed is never read.
+    if (!turn.prompted && !turn.failure) return;
     if (turn.interrupted || turn.failure) {
       void this.#settle(turn);
-      return;
-    }
-    if (turn.steers.size > 0) {
-      const late = [...turn.steers.keys()];
-      this.#later(turn, steerSettleMs, () => {
-        if (late.some((id) => turn.steers.has(id))) void this.#settle(turn);
-      });
-      return;
-    }
-    if (turn.nodes.liveKeys().length > 0) {
+    } else if (turn.steers.size > 0) {
+      this.#later(turn, steerSettleMs, () => void this.#settle(turn));
+    } else if (turn.nodes.liveKeys().length > 0) {
+      this.#settling += 1;
+      if (turn.phase === "background") return;
       turn.phase = "background";
       this.#publish({ data: { holdsCompletion: true, phase: "background" }, type: "run.phase" });
-      return;
+    } else if (turn.phase === "background") {
+      // Copilot answers a finished subagent with a turn of its own, which ends the Run.
+      this.#later(turn, subagentAnswerMs, () => void this.#settle(turn));
+    } else {
+      void this.#settle(turn);
     }
-    void this.#settle(turn);
-  }
-
-  /** Copilot answers a finished subagent with a turn of its own, which ends the Run. */
-  #subagentEnded(turn: CopilotTurn): void {
-    if (turn.phase !== "background" || turn.nodes.liveKeys().length > 0) return;
-    this.#later(turn, subagentAnswerMs, () => void this.#settle(turn));
   }
 
   /** Runs `then` unless Copilot works again, or the turn ends, before the time is up. */
@@ -896,24 +927,25 @@ export class CopilotHarnessSession implements HarnessSession {
   /** Ends the Run, first reporting what the agent leaves running. */
   async #settle(turn: CopilotTurn): Promise<void> {
     const settling = (this.#settling += 1);
-    if (!turn.interrupted && !turn.failure) await this.#readTasks();
+    if (!turn.interrupted && !turn.failure) await this.#readTasks("ending");
     if (turn.terminal || this.#settling !== settling) return;
     if (turn.interrupted) this.#finish(turn, "interrupted");
     else if (turn.failure) this.#fail(turn, turn.failure);
     else this.#finish(turn, "completed");
   }
 
-  async #readTasks(): Promise<void> {
+  async #readTasks(run: "ending" | undefined = undefined): Promise<void> {
     const native = this.#native;
-    if (!native || !this.#context.onBackgroundWork) return;
+    if (!native) return;
     const revision = (this.#taskRevision += 1);
     try {
       const { tasks } = await withTimeout(native.rpc.tasks.list(), taskListMs, {
         timeoutError: () => new Error("GitHub Copilot did not list its tasks in time"),
       });
       // The lists are read side by side. A late one must not bring back a finished command.
-      if (!this.#closed && this.#taskRevision === revision)
-        this.#work.reconcile(tasks, this.#turn !== undefined);
+      if (!this.usable || this.#taskRevision !== revision) return;
+      this.#work.reconcile(tasks, run ?? (this.#turn ? "active" : "none"));
+      if (this.#turn?.reconcile(tasks)) this.#reconsider(this.#turn);
     } catch (error) {
       // What still runs is unknown, so no later Run may inherit it.
       this.#reusable = false;
@@ -958,28 +990,9 @@ export class CopilotHarnessSession implements HarnessSession {
       };
       return;
     }
-    if (data.warningType !== "policy_blocked") return;
     // A message a hook or company policy refuses never becomes part of the conversation.
-    const blocked =
-      data.originatingMessageId === undefined
-        ? turn.prompted
-          ? undefined
-          : turn.promptId
-        : turn.sent.get(data.originatingMessageId);
-    if (blocked === turn.promptId) {
-      this.#fail(turn, {
-        code: "forbidden",
-        message: withGuidance(data),
-        providerCode: data.warningType,
-        retryable: false,
-      });
-      return;
-    }
-    if (blocked === undefined) return;
-    turn.steers
-      .get(blocked)
-      ?.resolve(new OpensteerError({ code: "forbidden", message: withGuidance(data) }));
-    turn.steers.delete(blocked);
+    if (data.warningType === "policy_blocked")
+      turn.refuse(data.originatingMessageId, withGuidance(data));
   }
 
   #compacted(turn: CopilotTurn, data: CopilotEventOf<"session.compaction_complete">["data"]): void {
@@ -1063,7 +1076,7 @@ export class CopilotHarnessSession implements HarnessSession {
       };
       if (this.#closed) cancel();
       else if (this.#turn && !this.#turn.terminal) open();
-      else this.#work.holdRequest({ cancel, open, type: "request" });
+      else this.#work.holdRequest({ cancel, nativeId: question.nativeId, open, type: "request" });
     });
   }
 
@@ -1143,9 +1156,11 @@ export class CopilotHarnessSession implements HarnessSession {
 
   /** Copilot settled a question without the person, so nobody waits for the answer any more. */
   #settledElsewhere(nativeId: string): void {
+    this.#work.dismiss(nativeId);
     for (const [requestId, pending] of this.#pending) {
       if (pending.nativeId !== nativeId) continue;
       this.#pending.delete(requestId);
+      pending.cancel();
       this.#publish({ data: { reason: "source-closed", requestId }, type: "request.cancelled" });
     }
   }
@@ -1171,7 +1186,6 @@ export class CopilotHarnessSession implements HarnessSession {
 
   /** Fails a turn Copilot is still working on, whose process no later Run may use. */
   #abandon(turn: CopilotTurn, failure: CopilotFailure): void {
-    this.#reusable = false;
     if (this.#native && !turn.terminal) this.#abortNative(this.#native, turn);
     this.#fail(turn, failure);
   }
@@ -1181,15 +1195,22 @@ export class CopilotHarnessSession implements HarnessSession {
     outcome: "completed" | "failed" | "interrupted",
     terminal: HarnessEvent,
   ): void {
-    if (turn.terminal) return;
+    if (!this.#publisher.claimTerminal(turn)) return;
     this.#cancelPending("run-ended");
-    // Copilot can still answer a message it has not read, in a turn of no one's.
-    if (turn.steers.size > 0) this.#reusable = false;
-    for (const steer of turn.steers.values()) steer.resolve(notSteerable());
+    this.#approvedPaths.clear();
+    // Only a Run that completed leaves a process that is known to have nothing of it left. Copilot
+    // can also still answer a message it has not read, in a turn of no one's.
+    if (outcome !== "completed" || turn.steers.size > 0) this.#reusable = false;
+    for (const steer of turn.steers.values())
+      steer.resolve(
+        // A process that is gone may have read it first.
+        this.#publisher.unusable
+          ? new HarnessSteerDeliveryUnknownError(this.#publisher.unusable.message)
+          : notSteerable(),
+      );
     turn.steers.clear();
     turn.nodes.endAll(outcome);
     turn.finish();
-    if (!this.#publisher.claimTerminal(turn)) return;
     this.#publish(terminal);
     turn.done.resolve();
   }
@@ -1314,6 +1335,12 @@ async function expandCommand(native: CopilotSession, text: string): Promise<stri
     message: result.kind === "text" ? result.text : `/${name} works only in Copilot's own CLI.`,
   });
 }
+
+const realPath = (path: string) => realpath(path).catch(() => path);
+
+/** Whether `error` is Copilot's own answer, as opposed to a connection that ended without one. */
+const answered = (error: unknown) =>
+  isRecord(error) && typeof error.code === "number" && error.code < 0 && error.code !== -32_097;
 
 const refusesSandbox = (error: unknown) =>
   /sandbox configuration update violates managed policy|managed_sandbox_policy_conflict/iu.test(

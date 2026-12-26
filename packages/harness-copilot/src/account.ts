@@ -119,8 +119,8 @@ const signInTimeoutMs = 15 * 60_000;
 
 /**
  * GitHub's device sign-in, run and stored by the CLI itself, so Opensteer never
- * sees a token. `plaintext` is the person's answer to keeping the login in the
- * CLI's own file, for a computer that has no keychain.
+ * sees a token. `plaintext` is the person's answer, given before the start, to
+ * keeping the login in the CLI's own file on a computer without a keychain.
  */
 export async function startCopilotSignIn(
   runtime: CopilotRuntime,
@@ -200,7 +200,9 @@ export async function startCopilotSignIn(
 /** Most failures arrive as `other`, so only Copilot's text tells them apart. It is never shown. */
 function signInFailure({ message, reason }: Extract<SignInStep, { kind: "failed" }>): string {
   if (reason === "storage-declined")
-    return "This computer has no keychain to keep the sign-in in. Unlock its keychain, or add a GitHub token account instead.";
+    return process.platform === "linux"
+      ? "This computer has no keychain to keep the sign-in in. Sign in again and choose to keep it unencrypted, or add an account with a GitHub token."
+      : "Copilot could not keep the sign-in in this computer's keychain. Unlock the keychain, then sign in again.";
   if (reason === "tenant-denied") return "Your company does not allow this sign-in.";
   if (/access_denied/iu.test(message)) return "The sign-in was declined on GitHub. Start again.";
   if (/expired/iu.test(message)) return "The sign-in expired. Start again.";

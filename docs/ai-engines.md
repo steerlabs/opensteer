@@ -181,14 +181,16 @@ Opensteer runs the [Copilot CLI](https://docs.github.com/copilot/how-tos/copilot
 installed on the computer that runs the task.
 
 1. In **Settings → AI**, select that computer. Under **GitHub Copilot**, choose
-   **Install**, or install the CLI yourself.
-2. If you already use Copilot in the terminal, or the GitHub CLI (`gh`), the account is
-   ready. Otherwise choose **Sign in** and enter the code on GitHub.
+   **Install**. On Windows, install the CLI yourself.
+2. If you already use Copilot in the terminal, the account is ready. Copilot also uses the
+   GitHub CLI's (`gh`) sign-in when that account has a Copilot plan. Otherwise choose
+   **Sign in** and enter the code on GitHub.
 
 **Signing in**
 
 - Copilot keeps its sign-in in the computer's keychain, and your terminal uses the same
-  one. On a Linux computer without a keychain, it is kept unencrypted in `~/.copilot`.
+  one. A Linux computer without a keychain can keep it unencrypted in `~/.copilot` instead:
+  choose **Sign in with GitHub, kept unencrypted**.
 - **Sign out** also signs out Copilot in your terminal. It isn't offered while Copilot
   uses the `gh` sign-in: run `gh auth logout` for that.
 - To use a second GitHub account, choose **Add account** and paste a fine-grained token
@@ -285,7 +287,7 @@ Use full access only for tasks you trust. Opensteer's tools require HTTP MCP sup
 ACP, Kiro and fx receive files as paths on the work computer. The agent must be
 able to read those paths. Agents that advertise image input can also receive
 images directly. Opensteer checks this again when the session starts.
-Copilot background agents stop when their parent turn ends.
+Background agents of a Copilot that runs from the registry stop when their parent turn ends.
 
 Some agents require terminal-only sign-in, client-hosted terminals or other extensions.
 Those agents may require additional setup or be incompatible. A registry entry alone

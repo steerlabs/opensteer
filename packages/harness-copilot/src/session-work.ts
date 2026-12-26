@@ -17,7 +17,12 @@ interface BackgroundShell {
 /** What Copilot sent that no Run has taken: an event, or a question it waits on. */
 export type HeldWork =
   | { readonly event: SessionEvent; readonly type: "event" }
-  | { readonly cancel: () => void; readonly open: () => void; readonly type: "request" };
+  | {
+      readonly cancel: () => void;
+      readonly nativeId: string | undefined;
+      readonly open: () => void;
+      readonly type: "request";
+    };
 
 interface Wake {
   readonly held: HeldWork[];
@@ -49,11 +54,6 @@ export class CopilotSessionWork {
     this.#report = report;
   }
 
-  /** Whether Copilot has started a turn no Run has taken. */
-  get holding(): boolean {
-    return this.#wake !== undefined;
-  }
-
   /** Remembers the call that left `shellId` running. */
   leftRunning(shellId: string, callId: string): void {
     this.#calls.set(shellId, callId);
@@ -64,7 +64,7 @@ export class CopilotSessionWork {
    * that is complete. Inside a Run the agent hears of an end itself; between
    * Runs the turn Copilot starts for it wakes the task.
    */
-  reconcile(tasks: readonly Task[], insideRun: boolean): void {
+  reconcile(tasks: readonly Task[], run: "active" | "ending" | "none"): void {
     const running = new Map(
       tasks.flatMap((task) =>
         task.type === "shell" && task.status === "running" && task.executionMode !== "sync"
@@ -73,7 +73,8 @@ export class CopilotSessionWork {
       ),
     );
     for (const [id, task] of running) {
-      if (this.#shells.has(id)) continue;
+      // One started in this Run is the Run's own until it ends.
+      if (run === "active" || this.#shells.has(id)) continue;
       const shell = {
         callId: this.#calls.get(id),
         label: task.description.trim() || task.command,
@@ -85,38 +86,39 @@ export class CopilotSessionWork {
     for (const id of this.#shells.keys()) {
       if (running.has(id) || this.#ended.has(id)) continue;
       const status = tasks.find((task) => task.id === id)?.status;
-      this.#finish(id, status === "completed" || status === "failed" ? status : "cancelled");
+      // A list can leave out what has ended, whose own notice then says how.
+      this.#finish(id, status === "failed" || status === "cancelled" ? status : "completed");
     }
+    if (run !== "none") this.#settleEnded();
+  }
+
+  /** Follows the commands left running; true for an event that is about nothing else. */
+  observe(event: SessionEvent, insideRun: boolean): boolean {
+    if (event.type === "tool.shell_output") {
+      const found = [...this.#shells].find(([, { callId }]) => callId === event.data.toolCallId);
+      if (!found) return false;
+      const [id, shell] = found;
+      shell.output = utf8Tail(shell.output + event.data.text, outputTailBytes);
+      this.#show(id, shell);
+      return true;
+    }
+    if (event.type !== "system.notification") return false;
+    const { kind } = event.data;
+    if (kind.type === "shell_completed")
+      this.#finish(kind.shellId, kind.exitCode ? "failed" : "completed");
+    else if (kind.type === "shell_detached_completed") this.#finish(kind.shellId, "completed");
     if (insideRun) this.#settleEnded();
+    return false;
   }
 
   /** Takes an event that came while no Run was active. */
   hold(event: SessionEvent): void {
-    if (event.type === "tool.shell_output") {
-      for (const [id, shell] of this.#shells) {
-        if (shell.callId !== event.data.toolCallId) continue;
-        shell.output = utf8Tail(shell.output + event.data.text, outputTailBytes);
-        this.#show(id, shell);
-      }
-      return;
-    }
-    const finished =
-      event.type === "system.notification" &&
-      (event.data.kind.type === "shell_completed" ||
-        event.data.kind.type === "shell_detached_completed")
-        ? event.data.kind
-        : undefined;
     const works = startsCopilotWork(event);
     if (!this.#wake) {
       if (!works && event.type !== "system.notification") return;
       this.#wake = { held: [], id: randomUUID(), offered: false };
     }
     this.#wake.held.push({ event, type: "event" });
-    if (finished)
-      this.#finish(
-        finished.shellId,
-        finished.type === "shell_completed" && finished.exitCode ? "failed" : "completed",
-      );
     if (works) this.#offer(this.#wake);
   }
 
@@ -125,6 +127,14 @@ export class CopilotSessionWork {
     this.#wake ??= { held: [], id: randomUUID(), offered: false };
     this.#wake.held.push(request);
     this.#offer(this.#wake);
+  }
+
+  /** Drops a question that Copilot settled before a Run could show it. */
+  dismiss(nativeId: string): void {
+    const held = this.#wake?.held ?? [];
+    const index = held.findIndex((work) => work.type === "request" && work.nativeId === nativeId);
+    const [work] = index === -1 ? [] : held.splice(index, 1);
+    if (work?.type === "request") work.cancel();
   }
 
   /** Whether an input only announces a turn Copilot has already started. */
@@ -163,9 +173,14 @@ export class CopilotSessionWork {
   #offer(wake: Wake): void {
     if (wake.offered) return;
     wake.offered = true;
-    const [cause] = this.#ended.keys();
+    // The Home does not start a Run for work that was cancelled.
+    const cause = [...this.#ended].find(([, outcome]) => outcome !== "cancelled")?.[0];
     if (cause !== undefined) {
-      this.#settleEnded({ wake: `${this.#shells.get(cause)!.label} finished`, wakeId: wake.id });
+      this.#settleEnded({
+        id: cause,
+        wake: `${this.#shells.get(cause)!.label} finished`,
+        wakeId: wake.id,
+      });
       return;
     }
     const label = "GitHub Copilot continued by itself";
@@ -174,15 +189,16 @@ export class CopilotSessionWork {
     this.#report()?.({ id, outcome: "completed", type: "ended", wake: label, wakeId: wake.id });
   }
 
-  /** Reports what ended. The first carries the wake, when there is one. */
-  #settleEnded(wake?: { readonly wake: string; readonly wakeId: string }): void {
+  /** Reports what ended, with the wake on the command that caused it. */
+  #settleEnded(cause?: { readonly id: string; readonly wake: string; readonly wakeId: string }) {
     clearTimeout(this.#graceTimer);
     this.#graceTimer = undefined;
-    let owed = wake;
-    for (const [id, outcome] of this.#ended) {
-      this.#end(id, outcome, owed);
-      owed = undefined;
-    }
+    for (const [id, outcome] of this.#ended)
+      this.#end(
+        id,
+        outcome,
+        cause?.id === id ? { wake: cause.wake, wakeId: cause.wakeId } : undefined,
+      );
     this.#ended.clear();
   }
 

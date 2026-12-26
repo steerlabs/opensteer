@@ -176,7 +176,11 @@ export function copilotError(error: unknown, fallback: string, stderr = ""): Ope
     .replace(/\s+/gu, " ")
     .trim()
     .slice(0, 2_000);
-  if (/not (?:authenticated|signed in|logged in)|authentication required/iu.test(detail)) {
+  if (
+    /not (?:authenticated|signed in|logged in)|authentication (?:failed|required)|bad credentials/iu.test(
+      detail,
+    )
+  ) {
     return new OpensteerError({
       cause: error,
       code: "unauthorized",

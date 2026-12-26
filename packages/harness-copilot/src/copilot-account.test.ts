@@ -211,7 +211,31 @@ describe("signing in to GitHub Copilot", () => {
     expect(copilot.called("close")).toHaveLength(1);
   });
 
-  it("keeps a sign-in unencrypted only where the person was told so", async () => {
+  it("offers to keep a sign-in unencrypted as a choice of its own, on Linux", async () => {
+    const copilot = new FakeCopilot();
+    copilot.auth = { isAuthenticated: false };
+    const platform = vi.spyOn(process, "platform", "get");
+    const offered = async (value: NodeJS.Platform) => {
+      platform.mockReturnValue(value);
+      return (await driverFor(copilot).inspect(context())).setupMethods?.map(({ label }) => label);
+    };
+    expect(await offered("darwin")).toEqual(["Sign in with GitHub"]);
+    expect(await offered("linux")).toEqual([
+      "Sign in with GitHub",
+      "Sign in with GitHub, kept unencrypted",
+    ]);
+    for (const [methodId, allowPlaintext] of [
+      ["github-device", false],
+      ["github-device-unencrypted", true],
+    ] as const) {
+      copilot.signIn = [code, { kind: "plaintext-consent-required" }, completed];
+      const start = await driverFor(copilot).authenticate(context(), { methodId });
+      if (start.status === "pending") await start.result;
+      expect(copilot.called("signin.advance").at(-1)).toEqual({ allowPlaintext, flowId: "flow" });
+    }
+  });
+
+  it("moves to an unencrypted sign-in only when that was chosen", async () => {
     const consent = { kind: "plaintext-consent-required" };
     const allowed = new FakeCopilot();
     allowed.auth = { isAuthenticated: false };
@@ -228,7 +252,7 @@ describe("signing in to GitHub Copilot", () => {
     declined.signIn = [code, consent, { kind: "failed", message: "", reason: "storage-declined" }];
     const second = await begin(declined);
     expect(second.status === "pending" && (await second.result)).toMatchObject({
-      detail: expect.stringContaining("no keychain"),
+      detail: expect.stringContaining("keychain"),
       status: "failed",
     });
     expect(declined.called("signin.advance").at(-1)).toMatchObject({ allowPlaintext: false });

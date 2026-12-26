@@ -30,6 +30,8 @@ export class FakeCopilot {
   agents: Data[] = [];
   auth: Data = { authType: "user", isAuthenticated: true, login: "ada" };
   inUse = false;
+  /** Holds the task list back, and with it the end of a Run. */
+  listing: Promise<void> | undefined;
   managedMode: string | undefined;
   models: Data[] = [
     {
@@ -41,12 +43,16 @@ export class FakeCopilot {
     },
   ];
   /** Answers every message; the default reads it, replies and goes idle. */
-  onSend: (message: { clientTurnId: string; prompt: string }) => void = ({ clientTurnId }) => {
+  onSend: (message: { clientTurnId: string; prompt: string }) => Promise<void> | void = ({
+    clientTurnId,
+  }) => {
     this.read(clientTurnId);
     this.emit("assistant.message", { content: "Hello.", messageId: "m1" });
     this.emit("assistant.idle", {});
   };
   options: Options | undefined;
+  /** A call the runtime takes and never answers. */
+  owes: string | undefined;
   ownModels: { models: Data[]; providers: Data[] } = { models: [], providers: [] };
   quota: Data = {};
   refuse: (call: string) => Error | undefined = () => undefined;
@@ -99,11 +105,12 @@ export class FakeCopilot {
     };
   };
 
-  #call<T>(name: string, answer: (args: any) => T) {
+  #call<T>(name: string, answer: (args: any) => Promise<T> | T) {
     return async (args?: unknown): Promise<T> => {
       this.calls.push({ args, name });
       const refusal = this.refuse(name);
       if (refusal) throw refusal;
+      if (this.owes === name) await new Promise(() => undefined);
       return answer(args);
     };
   }
@@ -194,13 +201,16 @@ export class FakeCopilot {
         provider: { add: this.#call("provider.add", () => undefined) },
         tasks: {
           cancel: this.#call("task.cancel", () => ({ cancelled: true })),
-          list: this.#call("tasks", () => ({ tasks: this.tasks })),
+          list: this.#call("tasks", async () => {
+            await this.listing;
+            return { tasks: this.tasks };
+          }),
         },
       },
-      send: this.#call("send", (message) => {
+      send: this.#call("send", async (message) => {
         this.#sent += 1;
         const id = `sent-${String(this.#sent)}`;
-        this.onSend(message);
+        await this.onSend(message);
         return id;
       }),
       sessionId: "fake",
