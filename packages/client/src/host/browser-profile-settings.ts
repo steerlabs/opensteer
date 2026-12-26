@@ -41,6 +41,7 @@ export function commonProfileDevice(rows: readonly { readonly device: DeviceElse
 
 /** One profile as Settings lists it: who may browse as it, and what deleting it closes. */
 export interface BrowserProfileSettingsRow {
+  readonly signInCopy?: import("@opensteer/protocol/browser-sources").SignInCopyStatus | undefined;
   readonly profile: BrowserProfileSummary;
   /** The main cloud browser can be renamed but never deleted. */
   readonly main: boolean;
@@ -56,7 +57,7 @@ export interface BrowserProfileSettingsRow {
 }
 
 export type BrowserProfileSettingsSource = PlaceListSource &
-  Partial<Pick<HostSnapshot, "identityConfig">> &
+  Partial<Pick<HostSnapshot, "identityConfig" | "browserSignInCopies">> &
   Pick<
     HostSnapshot,
     "browserPlacements" | "browserProfileHomes" | "engineSignInProfiles" | "machines"
@@ -73,6 +74,7 @@ function buildSettingsRow(
   const missing = missingBrowser(snapshot, profile);
   return {
     profile,
+    signInCopy: snapshot.browserSignInCopies?.find((copy) => copy.to === profile.id),
     main: snapshot.browserPlacements.some((p) => p.hosted?.profileId === profile.id),
     identity: browserIdentity(profile.id, catalog),
     device: deviceElsewhere(snapshot.machines, profile.homeRunnerId, hereId),
@@ -106,7 +108,10 @@ export interface BrowserSignInCopyStorageIssue {
   readonly reason: "open" | "may-ask-again" | "unknown";
 }
 
-function formatSiteList(sites: readonly string[]): {
+function formatSiteList(
+  sites: readonly string[],
+  all = false,
+): {
   readonly count: number;
   readonly text: string;
 } {
@@ -125,7 +130,9 @@ function formatSiteList(sites: readonly string[]): {
     return { count: 3, text: `${labels[0]}, ${labels[1]}, and ${labels[2]}` };
   return {
     count: labels.length,
-    text: `${labels.slice(0, 3).join(", ")} and ${labels.length - 3} more`,
+    text: all
+      ? labels.join(", ")
+      : `${labels.slice(0, 3).join(", ")} and ${labels.length - 3} more`,
   };
 }
 
@@ -155,28 +162,35 @@ export function browserSignInCopyResultWords(
     readonly storage?: readonly BrowserSignInCopyStorageIssue[] | undefined;
   },
   targetProfileName?: string | null,
+  display?: { readonly time?: string | undefined; readonly allSites: boolean },
 ): { readonly summary: string; readonly note: string | null } {
   const { copied, limitedAccess = [], skipped, storage = [] } = result;
   const skippedPart = skipped.length > 0 ? ` (${skipped.length} skipped)` : "";
-  const summary =
+  const count =
     copied === 0
       ? storage.length > 0
-        ? `Some site data may not have come over${skippedPart}.`
+        ? `Some site data may not have come over${skippedPart}`
         : skipped.length > 0
-          ? `No site data was copied${skippedPart}.`
-          : "No site data to copy."
-      : `Copied data for ${copied} ${copied === 1 ? "site" : "sites"}${skippedPart}. You may still need to sign in.`;
+          ? `No site data was copied${skippedPart}`
+          : "No site data to copy"
+      : `Copied data for ${copied} ${copied === 1 ? "site" : "sites"}${skippedPart}`;
+  const summary =
+    `${count}${display?.time ? ", " + display.time : ""}.` +
+    (copied ? " You may still need to sign in." : "");
 
   const unknown = formatSiteList(
     storage.filter((item) => item.reason === "unknown").map((item) => item.site),
+    display?.allSites,
   );
   const open = formatSiteList(
     storage.filter((item) => item.reason === "open").map((item) => item.site),
+    display?.allSites,
   );
   const mayAskAgain = formatSiteList(
     storage.filter((item) => item.reason === "may-ask-again").map((item) => item.site),
+    display?.allSites,
   );
-  const limited = formatSiteList(limitedAccess);
+  const limited = formatSiteList(limitedAccess, display?.allSites);
 
   const notes: string[] = [];
   if (unknown.count > 0) {
@@ -208,7 +222,7 @@ export function browserSignInCopyResultWords(
       else groups.set(words, [site]);
     }
     for (const [words, sites] of groups) {
-      notes.push(`Skipped ${formatSiteList(sites).text} (${words}).`);
+      notes.push(`Skipped ${formatSiteList(sites, display?.allSites).text} (${words}).`);
     }
     if (copied === 0) notes.push("Sign in on skipped sites if needed.");
   }
