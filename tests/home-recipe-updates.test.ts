@@ -2375,6 +2375,38 @@ it("removes only the journalled trial on recovery, before starting the Home", ()
   expect(existsSync(join(home, "update.trial"))).toBe(false);
 });
 
+it.each(["running Home needs repair", "copy took too long"])(
+  "ends the copy locally if the %s",
+  (why) => {
+    const check = spawnSync(
+      "bash",
+      [
+        "-c",
+        `
+    source "$1/common.sh"
+    source "$1/update-trial.sh"
+    docker() {
+      case "$1 $2" in
+        "volume inspect") echo trial ;;
+        "exec -i") cat >/dev/null; sleep .2 ;;
+      esac
+    }
+    postgres_tool() { echo copy; }
+    pod_snapshot() { :; }
+    pod_healthy() { ${why === "running Home needs repair" ? "return 1" : "SECONDS=$((SECONDS + 601)); return 0"}; }
+    trial_host() { echo started; }
+    run_update_trial trial host-image db-image
+  `,
+        "copy",
+        source,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(check.status, check.stderr).toBe(1);
+    expect(check.stdout).not.toContain("started");
+  },
+);
+
 it("does not blame a release when its limited trial ran out of time", () => {
   const check = spawnSync(
     "bash",
@@ -2383,7 +2415,7 @@ it("does not blame a release when its limited trial ran out of time", () => {
       `
     source "$1/common.sh"
     source "$1/update-trial.sh"
-    db=copy host=trial image=fixture trial=test flags=(--network none)
+    db=copy host=trial image=fixture trial=test flags=(--network none) deadline=$((SECONDS + 600))
     docker() {
       case "$1" in
         image) echo '[{"Config":{"Entrypoint":[],"Cmd":["node","test"]}}]' ;;

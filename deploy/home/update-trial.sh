@@ -101,6 +101,7 @@ trial_host() {
   pid=$!
   until=$((SECONDS + 240))
   while ((SECONDS < until)); do
+    trial_can_continue || return 1
     if ! kill -0 "$pid" 2>/dev/null; then
       wait "$pid" || status=$?
       # Only a Host that exited by itself on a healthy machine is evidence
@@ -120,8 +121,14 @@ trial_host() {
   return 1
 }
 
+# Maintenance waits for the same lock. Give it back promptly if the live
+# Home needs repair, and bound the whole try, including a stalled restore.
+trial_can_continue() {
+  pod_healthy "$(pod_snapshot)" && ((SECONDS < deadline))
+}
+
 run_update_trial() {
-  local trial=$1 db="$1-postgres" host="$1-host" image=$2 postgres=$3 until
+  local trial=$1 db="$1-postgres" host="$1-host" image=$2 postgres=$3 until copy deadline=$((SECONDS + 600))
   local flags=(--rm --pull never --network none --cap-drop ALL --security-opt no-new-privileges
     --log-driver none --ulimit core=0:0 --cpus 1 --cpu-shares 128 --oom-score-adj 1000 --label "org.opensteer.trial=$1")
   docker volume create --label "org.opensteer.trial=$trial" --opt type=tmpfs --opt device=tmpfs \
@@ -135,11 +142,22 @@ run_update_trial() {
     -c fsync=off -c full_page_writes=off >/dev/null || return 1
   until=$((SECONDS + 60))
   until docker exec "$db" sh -ec 'test "$(cat /proc/1/comm)" = postgres && pg_isready -U opensteer' >/dev/null 2>&1; do
-    ((SECONDS < until)) || return 1
+    ((SECONDS < until)) && trial_can_continue || return 1
     sleep 1
   done
-  postgres_tool pg_dump --format=custom --compress=zstd:1 --lock-wait-timeout=2s |
-    docker exec -i "$db" pg_restore -U opensteer -d opensteer --no-owner --exit-on-error >/dev/null 2>&1 || return 1
+  # On early return, removing PostgreSQL closes the pipe. Neither client
+  # may hold our lock while Docker is still closing the stream.
+  (
+    set -o pipefail
+    postgres_tool pg_dump --format=custom --compress=zstd:1 --lock-wait-timeout=2s |
+      docker exec -i "$db" pg_restore -U opensteer -d opensteer --no-owner --exit-on-error >/dev/null 2>&1
+  ) 9>&- &
+  copy=$!
+  while kill -0 "$copy" 2>/dev/null; do
+    trial_can_continue || return 1
+    sleep 2
+  done
+  wait "$copy" && trial_can_continue || return 1
   trial_host
 }
 
