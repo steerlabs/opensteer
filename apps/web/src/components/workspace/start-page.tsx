@@ -958,6 +958,7 @@ export const StartPage = memo(function StartPage({
       {adding && pickerRef.current ? (
         <Popover
           anchor={pickerRef.current}
+          align="end"
           below
           className="popover--surface popover--profiles"
           label="New profile"
@@ -1500,6 +1501,7 @@ function BrowseWithMenu({
   return (
     <Popover
       anchor={anchor}
+      align="end"
       below
       className="popover--surface popover--profiles"
       label={common ? `Browse with · ${common.name}` : "Browse with"}

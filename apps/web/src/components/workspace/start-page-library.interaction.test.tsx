@@ -60,6 +60,26 @@ const tileNames = (scope: ParentNode = document) =>
   [...scope.querySelectorAll(".start-tile .start-tile__name")].map((node) => node.textContent);
 
 describe("New tab's library", () => {
+  it("aligns both profile panels with the end of the search control", async () => {
+    await openStartPage();
+    const rect = Element.prototype.getBoundingClientRect;
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      if (this.matches(".start-page__pill")) return new DOMRect(450, 48, 100, 32);
+      if (this.matches(".popover--profiles")) return new DOMRect(0, 0, 320, 220);
+      return rect.call(this);
+    });
+    await click(element(".start-page__pill"));
+    expect(element<HTMLElement>(".popover--profiles").style.left).toBe("230px");
+    await click(
+      [...document.querySelectorAll<HTMLElement>(".popover--profiles [role=menuitem]")].find(
+        (item) => item.textContent === "New profile",
+      )!,
+    );
+    expect(element<HTMLElement>(".popover--profiles[role=dialog]").style.left).toBe("230px");
+  });
+
   it("creates and chooses a profile in Browse with without losing the search", async () => {
     await openStartPage();
     const query = element<HTMLInputElement>(".start-page__input");
