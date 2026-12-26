@@ -312,7 +312,14 @@ export async function createControlPlaneServer(
     return page ?? payload;
   });
 
-  app.get("/healthz", async () => ({ ok: true }));
+  app.get("/healthz", async (_request, reply) => {
+    // The public image stamp identifies this serving process, even after a rollback.
+    const source = process.env.OPENSTEER_SOURCE_REVISION;
+    void reply.header("cache-control", "no-store");
+    if (source && /^[0-9a-f]{40}$/u.test(source))
+      void reply.header("Opensteer-Source-Revision", source);
+    return { ok: true };
+  });
   pageFonts.register(app);
   registerControlPlaneRoutes(app, { ...dependencies, accountDeletion });
   registerHostedAppPublishTokenRoute(app, {

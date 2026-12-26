@@ -40,6 +40,7 @@ interface Load {
   source: { uri: string };
   origin: string;
   receive: (message: unknown) => void;
+  terminated: () => void;
 }
 function matches(load: Load, url: string) {
   try {
@@ -78,8 +79,8 @@ export function NativeFrame({
       keys: [],
       frontTab,
       holdScreen,
-      load(uri, receive) {
-        active.current = { source: { uri }, origin: new URL(uri).origin, receive };
+      load(uri, receive, _recovered, terminated) {
+        active.current = { source: { uri }, origin: new URL(uri).origin, receive, terminated };
         setVersion((n) => n + 1);
       },
       post(message) {
@@ -133,12 +134,8 @@ export function NativeFrame({
           onError={() => {
             if (active.current === load) load.receive({ t: "open", reason: "startup" });
           }}
-          onContentProcessDidTerminate={() => {
-            if (active.current === load) browser.frame.retry();
-          }}
-          onRenderProcessGone={() => {
-            if (active.current === load) browser.frame.retry();
-          }}
+          onContentProcessDidTerminate={load.terminated}
+          onRenderProcessGone={load.terminated}
           renderError={() => <View />}
           style={surface}
         />

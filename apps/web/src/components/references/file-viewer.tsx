@@ -215,7 +215,17 @@ function FileBody({
   readonly threadId: ThreadId | null;
 }) {
   const waking = useFileWakeNotice(client, threadId, state === null);
-  if (state === null)
+  if (state === null) {
+    const cached = client.transcriptFiles.cachedText(threadId, input.source);
+    if (cached !== undefined)
+      return (
+        <>
+          <p className="file-viewer__banner" role="status">
+            Showing the copy you opened before. {waking}
+          </p>
+          <TextLines input={input} text={cached} />
+        </>
+      );
     return (
       <>
         {waking ? (
@@ -230,6 +240,7 @@ function FileBody({
         </div>
       </>
     );
+  }
   switch (state.status) {
     case "unavailable":
       if (state.offline)

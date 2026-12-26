@@ -1151,7 +1151,7 @@ export class RunnerRuntime {
 
   /**
    * Nobody has asked anything of it for five minutes: it woke for an automation's look, or for a
-   * person who opened a task and left. A computer that has just started may have a person waiting.
+   * person who started writing and left. A computer that just started may have a person waiting.
    */
   onlyLooked(): boolean {
     return this.runsQuietMs() >= 5 * 60_000 && (this.#askedAt !== undefined || this.#ranScripts);

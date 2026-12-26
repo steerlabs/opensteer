@@ -311,6 +311,7 @@ const newer = { version: "1.2.4", images: images("b") };
 
 it("prepares the release whole in its own directory, gates it with its own code, then switches to it", () => {
   const b = pinned(release("B"));
+  writeFileSync(join(home, "current", "database.dump"), "older copy");
   const before = data();
   const result = update(newer);
   expect(result.status, result.stderr).toBe(0);
@@ -320,7 +321,8 @@ it("prepares the release whole in its own directory, gates it with its own code,
   expect(inCurrent("compose.yaml")).toBe("# release B: compose.yaml\n");
   expect(inCurrent("images.env")).toBe(selection("1.2.4", "b"));
   expect(inCurrent("recipe.sha256").trim()).toBe(b.sha256);
-  expect(inCurrent("database.dump")).toBe("dump of the database\n");
+  expect(existsSync(join(home, "current", "database.dump"))).toBe(false);
+  expect(existsSync(join(home, "previous", "database.dump"))).toBe(false);
   // B readied itself and passed its gate before the switch; A stopped with A's own files.
   const steps = said();
   const order = [
@@ -1207,9 +1209,9 @@ it("writes a unit only where it differs, and reloads systemd only then", () => {
   expect(schedule().status).toBe(0);
   expect(said()).not.toContain("daemon-reload");
   expect(said()).not.toContain("systemctl enable");
-  // The fleet's update checks spread over a quarter of an hour; an update runs while the Home is down.
+  // Cloud Computers ask every five minutes, each at its own moment; an update runs while the Home is down.
   expect(readFileSync(join(units, "recipe-test-update.timer"), "utf8")).toContain(
-    "RandomizedDelaySec=15min\nFixedRandomDelay=true",
+    "OnCalendar=*:0/5\nPersistent=true\nRandomizedDelaySec=5min\nFixedRandomDelay=true",
   );
   expect(readFileSync(join(units, "recipe-test-update.service"), "utf8")).not.toContain(
     "Requisite=",
@@ -1225,6 +1227,10 @@ it("writes a unit only where it differs, and reloads systemd only then", () => {
   expect(schedule().status).toBe(0);
   expect(readFileSync(join(units, "recipe-test-backup.service"), "utf8")).toContain(
     "Requisite=recipe-test.service",
+  );
+  // They ask a public feed, once an hour.
+  expect(readFileSync(join(units, "recipe-test-update.timer"), "utf8")).toContain(
+    "OnCalendar=hourly\nPersistent=true\nRandomizedDelaySec=15min\nFixedRandomDelay=true",
   );
 });
 
@@ -1533,13 +1539,13 @@ it("refuses a release whose units do not do what they are for", () => {
   // A schedule systemd cannot read (asked of systemd-analyze, here a stand-in that knows these).
   writeFileSync(
     join(work, "systemd-analyze"),
-    "#!/usr/bin/env bash\ncase \"$1 $3\" in 'calendar hourly' | 'calendar daily' | timespan\\ *) exit 0 ;; esac\nexit 1\n",
+    "#!/usr/bin/env bash\ncase \"$1 $3\" in 'calendar *:0/5' | 'calendar hourly' | 'calendar daily' | timespan\\ *) exit 0 ;; esac\nexit 1\n",
   );
   chmodSync(join(work, "systemd-analyze"), 0o755);
   expect(broken("true").status).toBe(0);
   expect(
     broken(
-      "sed -i.was 's/^OnCalendar=hourly$/OnCalendar=never-a-calendar/' opensteer-home-update.timer",
+      "sed -i.was 's/^OnCalendar=.*$/OnCalendar=never-a-calendar/' opensteer-home-update.timer",
     ).status,
   ).not.toBe(0);
   // Self-hosted Homes also check the restic backup timer.
@@ -1578,6 +1584,43 @@ it("keeps the dump a rollback names when the next check changes nothing (the run
   expect(readFileSync(named!, "utf8")).toBe("dump of the database\n");
 });
 
+it("asks the managed disk for room for the next dump before stopping the Home", () => {
+  pinned(release("B"));
+  const expected = join(work, "disk-expected-mib");
+  const check = () =>
+    update(
+      newer,
+      "scheduled-update",
+      undefined,
+      `
+      df() {
+        if [[ \${!#} == "$home_dir" ]]; then
+          printf 'Filesystem 1M-blocks Used Available Capacity Mounted\\n/data 12000 6400 5000 56%% /data\\n'
+        else printf 'Filesystem 1M-blocks Used Available Capacity Mounted\\n/ 30000 5000 25000 17%% /\\n'; fi
+      }
+      compose() {
+        if [[ $* == *psql* ]]; then echo $((5500 * 1048576))
+        elif [[ $1 == exec && $3 == host ]]; then
+          shift 3
+          OPENSTEER_HOST_DATA_DIR="${work}" "$@"
+        else echo "$*" >> "${log}"; fi
+      }
+      `,
+    );
+  const result = check();
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("5000 MiB free");
+  expect(readFileSync(expected, "utf8").trim()).toBe("12156");
+  writeFileSync(expected, "16000");
+  expect(check().status).not.toBe(0);
+  expect(readFileSync(expected, "utf8")).toBe("16000");
+  rmSync(expected);
+  rmSync(join(home, "managed"));
+  expect(check().status).not.toBe(0);
+  expect(existsSync(expected)).toBe(false);
+  untouched();
+});
+
 it("takes the database copy only once the old Home has stopped writing", () => {
   pinned(release("B"));
   const result = update(newer);
@@ -1588,12 +1631,13 @@ it("takes the database copy only once the old Home has stopped writing", () => {
   expect(dump).toBeLessThan(steps.indexOf("release B release-gate"));
 });
 
-it("takes a database copy even when the Home was stopped", () => {
+it("takes a database copy even when the Home was stopped, then releases it", () => {
   writeFileSync(join(work, "down"), "");
   pinned(release("B"));
   const result = update(newer);
   expect(result.status, result.stderr).toBe(0);
-  expect(inCurrent("database.dump")).toBe("dump of the database\n");
+  expect(said()).toContain("pg_dump");
+  expect(existsSync(join(home, "current", "database.dump"))).toBe(false);
   expect(current()).toMatch(/^releases\/1\.2\.4-/u);
 });
 
@@ -1872,6 +1916,7 @@ it("keeps a migrated database once the new release might have taken work", () =>
   expect(result.status).not.toBe(0);
   expect(current()).not.toBe(`releases/${running}`);
   expect(result.stderr).toContain("may have taken work");
+  expect(inCurrent("database.dump")).toBe("dump of the database\n");
   expect(lastUpdate()).toMatchObject({ result: "failed" });
   expect(nextStart().status).toBe(0);
   expect(said()).not.toContain("pg_restore");
@@ -1933,5 +1978,5 @@ it.each([
   expect(steps.indexOf("read candidate migrations")).toBeLessThan(stop);
   expect(steps.indexOf("pg_dump") < stop).toBe(live);
   expect(steps.match(/pg_dump/gu)).toHaveLength(1);
-  expect(inCurrent("database.dump")).toBe("dump of the database\n");
+  expect(existsSync(join(home, "current", "database.dump"))).toBe(false);
 });

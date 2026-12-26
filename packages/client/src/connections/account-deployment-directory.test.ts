@@ -14,6 +14,7 @@ import {
 } from "@opensteer/deployment-authority";
 import { describe, expect, it, vi } from "vitest";
 import { AccountDeploymentDirectoryService } from "./account-deployment-directory.js";
+import { HostAttachmentFence } from "./host-attachment-fence.js";
 import { DeploymentCatalogStore } from "./deployment-catalog.js";
 import {
   MemoryPrivateFilesystem,
@@ -567,6 +568,135 @@ describe("AccountDeploymentDirectoryService", () => {
     });
     await expect(service.sync()).rejects.toThrow();
   });
+
+  it.each([1, 15, 600])(
+    "keeps the selected Cloud Computer through %i min suspended",
+    async (minutes) => {
+      const catalog = new DeploymentCatalogStore({
+        filePath: catalogPath,
+        privateFiles: new MemoryPrivateFilesystem(),
+      });
+      const fence = new HostAttachmentFence({
+        catalog,
+        localRuntime: { current: async () => null },
+      });
+      const route = personalAccessRoute("https://studio.connect.opensteer.test", 7);
+      const now = Date.now();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+      let suspended = false;
+      let version = hostApiVersion;
+      const computer = {
+        deploymentId: personalDeploymentId,
+        egress: "assigned",
+        id: `cc_${crypto.randomUUID()}`,
+        status: "suspended",
+        reason: "Payment didn’t go through.",
+      };
+      const service = new AccountDeploymentDirectoryService({
+        accountOrigin: accountSource.issuer,
+        authorization: accountAuthorization(),
+        catalog,
+        fetch: async (input) => {
+          const url = String(input);
+          if (url.includes("/v1/account/deployments")) {
+            const seen = suspended ? now : Date.now();
+            const entry = {
+              ...personalDirectoryDeployment(route, "ready"),
+              // A clean stop clears the heartbeat at once. Otherwise the last one expires.
+              lastSeenAt:
+                suspended && minutes === 1
+                  ? null
+                  : {
+                      observedAt: new Date(seen).toISOString(),
+                      expiresAt: new Date(seen + 120_000).toISOString(),
+                    },
+              mainComputer: {
+                kind: "cloud-computer",
+                name: "Cloud Computer",
+                lastSeenAt: new Date(seen).toISOString(),
+              },
+            };
+            return json({ deployments: [entry], cloudComputers: suspended ? [computer] : [] }, url);
+          }
+          if (suspended) return new Response(null, { status: minutes === 15 ? 530 : 503 });
+          return url.endsWith("/personal-access-route")
+            ? json(route, url)
+            : json(
+                {
+                  ...testHostDescriptor(signDiscovery(personalDiscovery), ["connect-grant"]),
+                  currentApiVersion: version,
+                },
+                url,
+              );
+        },
+      });
+      await service.sync();
+      const first = await fence.current();
+      suspended = true;
+      clock.mockReturnValue(now + minutes * 60_000);
+      await expect(service.sync()).resolves.toMatchObject({
+        destination: { kind: "cant-open", opensteer: { cantOpen: "cloud-stopped", kind: "cloud" } },
+      });
+      expect((await catalog.load()).selectedDeploymentId).toBe(personalDeploymentId);
+      expect((await fence.current()).resolved.key).toBe(first.resolved.key);
+      expect((await catalog.load()).deployments[0]?.mainComputerAsleep).toBe(true);
+      suspended = false;
+      version++;
+      await service.sync();
+      const returned = await fence.current();
+      expect(returned.resolved.key).toBe(first.resolved.key);
+      expect(returned.connection.currentApiVersion).toBe(version);
+      expect(returned.connection.mainComputerAsleep).toBeUndefined();
+      expect(fence.generation).toBe(0);
+    },
+  );
+
+  it.each(["rotated", "invalid", "signed out", "disabled"])(
+    "drops the verified endpoint when the route is %s",
+    async (change) => {
+      const catalog = new DeploymentCatalogStore({
+        filePath: catalogPath,
+        privateFiles: new MemoryPrivateFilesystem(),
+      });
+      const origin = "https://studio.connect.opensteer.test";
+      const route = personalAccessRoute(origin, 7);
+      let entry = personalDirectoryDeployment(route, "ready");
+      let away = false;
+      const service = new AccountDeploymentDirectoryService({
+        accountOrigin: accountSource.issuer,
+        authorization: accountAuthorization(),
+        catalog,
+        fetch: async (input) => {
+          const url = String(input);
+          if (url.includes("/v1/account/deployments")) return json({ deployments: [entry] }, url);
+          if (away)
+            return change === "invalid" ? json({}, url) : new Response(null, { status: 503 });
+          return url.endsWith("/personal-access-route")
+            ? json(route, url)
+            : json(testHostDescriptor(signDiscovery(personalDiscovery), ["connect-grant"]), url);
+        },
+      });
+      await service.sync();
+      expect((await catalog.load()).deployments[0]?.preferredEndpointOrigin).toBe(origin);
+      away = true;
+      entry = personalDirectoryDeployment(
+        change === "rotated" ? personalAccessRoute(origin, 8) : route,
+        change === "disabled" ? "disabled" : "offline",
+      );
+      if (change === "signed out")
+        entry = {
+          ...entry,
+          mainComputer: {
+            kind: "mac",
+            name: "Studio Mac",
+            lastSeenAt: entry.updatedAt,
+            signedOut: true,
+          },
+        };
+      await service.sync();
+      expect((await catalog.load()).deployments[0]?.preferredEndpointOrigin).toBeNull();
+    },
+  );
 
   it("atomically replaces a rotated Personal route instead of retaining stale direct access", async () => {
     const catalog = new DeploymentCatalogStore({

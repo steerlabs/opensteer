@@ -3319,6 +3319,25 @@ describe("ReconnectingHostConnection engine rechecks", () => {
       const revision = "a".repeat(40);
       const build = { type: "host.home-files.interface", custom: revision, release: revision };
       host.send(1, { ...build, requestId: randomUUID() });
+      // The Home walks and stages the automatic rebuild after the build itself.
+      host.send(1, {
+        type: "host.home-files.list",
+        root: "interface-update",
+        requestId: randomUUID(),
+        limit: 500,
+        offset: 0,
+        pathSegmentsBase64: [],
+      });
+      const requestId = randomUUID();
+      host.send(1, {
+        type: "host.home-files.download",
+        root: "interface-update",
+        purpose: "ui-build",
+        requestId,
+        pathSegmentsBase64: [Buffer.from("index.html").toString("base64url")],
+        transfer: { id: randomUUID(), token: "t".repeat(43) },
+      });
+      host.send(1, { type: "host.home-files.cancel", requestId });
       const read = { type: "host.home-files.resolve", path: "~/notes.md", allowTilde: true };
       host.send(1, { ...read, requestId: randomUUID() });
       await vi.waitFor(() => expect(asked).toHaveBeenCalled());

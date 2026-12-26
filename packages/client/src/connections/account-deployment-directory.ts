@@ -65,7 +65,9 @@ import {
 } from "./deployment-catalog.js";
 import {
   ClientOperationError,
+  classifyClientFailure,
   clientTimeoutError,
+  hostUnanswered,
   transientHttpStatus,
   unrefTimer,
 } from "./operation-error.js";
@@ -410,6 +412,7 @@ export class AccountDeploymentDirectoryService {
     const unavailable: AccountDeploymentDirectoryUnavailable[] = [];
     const connections: ReturnType<typeof deploymentConnectionFromVerifiedEndpoints>[] = [];
     const probes = new Map<string, OpensteerProbe>();
+    const unanswered = new Set<DeploymentId>();
     // A record whose signed identity doesn't hold up can never be opened, so no destination.
     const untrusted = new Set<string>();
     for (let offset = 0; offset < deployments.length; offset += verificationConcurrency) {
@@ -424,6 +427,7 @@ export class AccountDeploymentDirectoryService {
             credential.signal.throwIfAborted();
             await this.#personalProjection?.(deployment, source, credential.signal);
           }
+          if (result.unanswered) unanswered.add(result.deploymentId);
           connections.push(result.connection);
           syncedDeploymentIds.push(result.deploymentId);
           if (result.probe) probes.set(result.deploymentId, result.probe);
@@ -450,6 +454,7 @@ export class AccountDeploymentDirectoryService {
     await this.#catalog.reconcileAccountDeployments({
       connections,
       directoryDeployments: deployments,
+      ...(unanswered.size ? { unanswered } : {}),
       source,
     });
     return {
@@ -687,6 +692,7 @@ export class AccountDeploymentDirectoryService {
         readonly deploymentId: DeploymentId;
         /** What trying it said; absent when it wasn't tried (no route, or signed out there). */
         readonly probe?: OpensteerProbe;
+        readonly unanswered?: boolean;
       }
     | DirectoryVerificationFailure
   > {
@@ -805,6 +811,7 @@ export class AccountDeploymentDirectoryService {
               }),
               deploymentId,
               probe: "silent",
+              unanswered: hostUnanswered(classifyClientFailure(error)),
             };
           }
           throw error;

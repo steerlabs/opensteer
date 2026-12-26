@@ -58,7 +58,11 @@ export function webFrameHost(
   let recovery: MessagePort | undefined;
   let listen: ((event: MessageEvent) => void) | undefined;
   let origin: string;
+  let check: number | undefined;
+  let monitor: ((visible: boolean) => void) | undefined;
   function clear() {
+    monitor?.(false);
+    monitor = undefined;
     if (listen) window.removeEventListener("message", listen);
     listen = undefined;
     port?.close();
@@ -104,7 +108,7 @@ export function webFrameHost(
       : {}),
     keys: frameShortcuts(options.desktop, /Mac/.test(navigator.platform)),
     clear,
-    load(address, receive, recovered) {
+    load(address, receive, recovered, terminated) {
       clear();
       const target = new URL(address);
       origin = target.origin;
@@ -154,10 +158,31 @@ export function webFrameHost(
           const wire = new MessageChannel();
           port = wire.port1;
           peer = wire.port2;
+          // A lost renderer need not close its MessagePort. Ask the local
+          // shell, never the cloud. Any traffic proves the document is alive.
+          let missed = 0;
+          if ("can" in message && Array.isArray(message.can) && message.can.includes("ping")) {
+            monitor = (visible) => {
+              window.clearInterval(check);
+              missed = 0;
+              if (!visible) return;
+              check = window.setInterval(() => {
+                if (current !== frame || port !== wire.port1) return;
+                if (missed >= 3) {
+                  window.clearInterval(check);
+                  terminated();
+                  return;
+                }
+                missed++;
+                wire.port1.postMessage({ t: "ping" });
+              }, 500);
+            };
+          }
           port.onmessage = ({ data }) => {
+            if (current !== frame || port !== wire.port1) return;
+            missed = 0;
             if (
-              current === frame &&
-              port === wire.port1 &&
+              data?.t !== "pong" &&
               data?.t !== "ready" &&
               data?.t !== "asleep" &&
               data?.t !== "open"
@@ -180,9 +205,13 @@ export function webFrameHost(
     },
     post(command) {
       if (command.t === "connect") {
-        if (peer && current) current.contentWindow?.postMessage(command, origin, [peer]);
+        if (peer && current) {
+          current.contentWindow?.postMessage(command, origin, [peer]);
+          monitor?.(command.visible);
+        }
         peer = undefined;
       } else {
+        if (command.t === "visibility") monitor?.(command.visible);
         // A second DOM transfer can blur a prompt inside the frame. The port
         // command still goes through so the viewer can choose its own field.
         if (command.t === "focus") {

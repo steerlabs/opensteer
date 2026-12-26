@@ -15,6 +15,8 @@ could not run.
 Documentation here describes the product and how to operate it. A rule for code
 lives in a test, a lint or a comment beside the code it governs.
 
+To test changes before opening a pull request, [try a branch](docs/try-a-branch.md).
+
 For a local macOS app without signing credentials, see the
 [Desktop contributor package](apps/desktop/README.md).
 

@@ -193,6 +193,11 @@ update_home() (
         record_update_result updated "$old_version" "$new_version"
         fail 'What follows the switch could not be finished; the next start finishes it, and no update runs until then.'
       fi
+      # Only an unfinished migration can restore its dump. The switch is durable and the
+      # Home is back in its requested state. Manual rollback keeps the live database.
+      # FROM may still have a dump from an older updater.
+      rm -f -- "$to/database.dump" "$from/database.dump" ||
+        echo 'A database copy from a successful update could not be removed.' >&2
       refresh_units || echo "The new release's units could not be written yet: the next start writes them." >&2
       record_update_result updated "$old_version" "$new_version"
       ;;

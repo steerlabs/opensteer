@@ -48,7 +48,8 @@ An update saves a copy of the database while the Home is running if the new rele
 has the same migrations. Otherwise it stops the Home before saving and checks
 migrations offline. If a migration fails or the switch is interrupted before the new release becomes current,
 the updater restores that copy before restarting the old Home. If recovery stops,
-run `sudo opensteer-home start` to continue it.
+run `sudo opensteer-home start` to continue it. A successful update removes the
+temporary database copies from the current and previous releases.
 
 Once the new release is current it can take work. If startup fails at that point,
 keep the database and repair the release or install a newer one. Manual rollback

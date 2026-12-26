@@ -1183,7 +1183,7 @@ release_image_mib() { if [[ -f "$home_dir/managed" ]]; then echo 4600; else echo
 # room_for_release [images]: room for one more release before anything of it is fetched: its images
 # where Docker keeps them (with `images`), and the database's dump beside the Home.
 room_for_release() {
-  local root database free state need=256
+  local root database space used free state need=256
   if [[ ${1:-} == images ]]; then
     root=$(docker info --format '{{.DockerRootDir}}') && free=$(df -Pm -- "$root" | awk 'NR == 2 { print $4 }') &&
       [[ $free =~ ^[0-9]+$ ]] || { echo "Docker's free disk could not be read." >&2; return 1; }
@@ -1198,9 +1198,24 @@ room_for_release() {
   fi
   database=$(cat "$home_dir/database.size" 2>/dev/null) && [[ $database =~ ^[0-9]+$ ]] || database=0
   need=$((need + database / 1048576))
-  free=$(df -Pm -- "$home_dir" | awk 'NR == 2 { print $4 }') && [[ $free =~ ^[0-9]+$ ]] ||
+  space=$(df -Pm -- "$home_dir" | awk 'NR == 2 { print $3, $4 }') && read -r used free <<< "$space" &&
+    [[ $used =~ ^[0-9]+$ && $free =~ ^[0-9]+$ ]] ||
     { echo "The Home's free disk could not be read." >&2; return 1; }
-  ((free >= need)) || { echo "The Home's disk has $free MiB free; its database dump takes about $need." >&2; return 1; }
+  ((free >= need)) && return 0
+  echo "The Home's disk has $free MiB free; its database dump takes about $need." >&2
+  # A Cloud Computer can run out of room for an update before its disk is 70% full.
+  # Tell the disk service the expected total, preserving any larger request. The next
+  # scheduled update checks actual free space again, even if the disk could not grow.
+  if [[ -f "$home_dir/managed" && $state == running ]]; then
+    # shellcheck disable=SC2016
+    compose exec -T host sh -ec '
+      file=${OPENSTEER_HOST_DATA_DIR:-/var/lib/opensteer}/disk-expected-mib
+      if [ -f "$file" ] && [ ! -L "$file" ] && [ "$(head -c 9 "$file")" -ge "$1" ]; then exit 0; fi
+      tmp=$(mktemp "$file.XXXXXX")
+      printf "%s\n" "$1" > "$tmp" && mv -f -- "$tmp" "$file"
+    ' home-disk "$((used + need))" || echo "Could not request more disk space." >&2
+  fi
+  return 1
 }
 
 # pod_state: running or down (whether the Home's database runs, which a dump needs); a failed
@@ -1418,7 +1433,7 @@ stop_switch() {
   rm -f -- "$pending" && sync "$home_dir"
 }
 
-# finish_switch: after a commit the release before stays as `previous`, the way back, with its dump;
+# finish_switch: after a commit the release before stays as `previous`, the way back;
 # older ones go with their images. None of it undoes the commit; until it is done, no other switch
 # starts, and the next start tries it again.
 finish_switch() {

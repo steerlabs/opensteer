@@ -219,6 +219,7 @@ export class CloudComputerStore {
       now: this.#now,
       who: (id) => options.cipher.browserSignIn(id),
       controller: options.workspaces?.browserController,
+      ...this.#portal(),
       deviceExit: options.workspaces?.deviceExit === true,
       proxy: (tx, id, checkOnly) => this.fleetEgress.login(tx, id, checkOnly),
       hasWayOut: (tx, id) => this.fleetEgress.hasWayOut(tx, id),

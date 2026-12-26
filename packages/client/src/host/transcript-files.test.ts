@@ -383,3 +383,21 @@ it("distinguishes an older hosting Device when opening, saving, or downloading a
     status: "update-required",
   });
 });
+
+it("shows only this task's earlier text while reopening, and forgets a missing file", async () => {
+  const { controller, openFile } = setup();
+  const task = createId("thread");
+  await controller.open(task, source);
+  const reply = Promise.withResolvers<TranscriptFileOpen>();
+  openFile.mockReturnValueOnce(reply.promise);
+  const reopened = controller.open(task, source);
+  expect(controller.cachedText(task, source)).toBe("Report");
+  expect(controller.cachedText(null, source)).toBeUndefined();
+  expect(controller.cachedText(createId("thread"), source)).toBeUndefined();
+  reply.resolve({ status: "unavailable" });
+  await reopened;
+  expect(controller.cachedText(task, source)).toBeUndefined();
+  await controller.open(task, source);
+  controller.reset();
+  expect(controller.cachedText(task, source)).toBeUndefined();
+});

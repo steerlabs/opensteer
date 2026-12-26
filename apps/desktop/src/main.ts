@@ -2979,6 +2979,16 @@ async function runDesktop(
           contents.reload();
         });
       const homeUiWindow = {
+        async retryRenderer() {
+          const { response } = await dialog.showMessageBox(window, {
+            type: "warning",
+            message: "The Opensteer window keeps stopping.",
+            buttons: ["Try Again", "Close Window"],
+            cancelId: 1,
+          });
+          if (response === 1 && !window.isDestroyed()) window.close();
+          return response === 0 && !shutdown.requested;
+        },
         visible: windowVisible,
         url: () => contents.getURL(),
         load: (url: string) =>

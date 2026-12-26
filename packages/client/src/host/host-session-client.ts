@@ -311,6 +311,8 @@ export interface HttpHostClientOptions {
   readonly reportRealtimeFrame?: (record: RealtimeFrameDiagnostic) => void;
 
   readonly prepareSocket?: () => Promise<unknown>;
+  /** Same-origin discovery may overlap the transport handshake, never client.attach. */
+  readonly beforeAttach?: Promise<unknown> | undefined;
   readonly webSocketFactory?: (url: string) => WebSocketClient;
 }
 
@@ -367,6 +369,7 @@ export class HttpHostClient {
   readonly #stream: ScopedPersonalStream;
   readonly initialSavedState?: Promise<void>;
   readonly #prepareSocket: HttpHostClientOptions["prepareSocket"];
+  readonly #beforeAttach: HttpHostClientOptions["beforeAttach"];
   readonly #currentApiVersion: HttpHostClientOptions["currentApiVersion"];
   #probe: { nonce: string; finish(): void; abort(): void } | undefined;
   #handshakeDiagnostic:
@@ -1000,6 +1003,7 @@ export class HttpHostClient {
     this.#authorizationHeader = options.authorizationHeader;
     this.#refreshAuthorizationHeader = options.refreshAuthorizationHeader;
     this.#prepareSocket = options.prepareSocket;
+    this.#beforeAttach = options.beforeAttach;
     this.#currentApiVersion = options.currentApiVersion;
     this.#realtimeLiveness = options.realtimeLiveness;
     this.#reportRealtimeFrame = options.reportRealtimeFrame;
@@ -5897,23 +5901,29 @@ export class HttpHostClient {
         waited = setTimeout(resolve, savedStartWaitMs);
         void restored.then(resolve);
       });
-      void ready.then(() => {
-        clearTimeout(waited);
-        if (this.#socket !== socket || handshakeFailed) return;
-        try {
-          // Where agents work is told again on this socket as it attaches: nothing older is kept.
-          this.#dropLiveWork();
-          this.#verifiedForAttach = verifiedRetry;
-          this.#capabilitiesCurrent = verifiedRetry || !this.#readCapabilities;
-          this.#stream.attach(
-            (message) => socket.send(JSON.stringify(message)),
-            this.#currentApiVersion?.(),
-          );
-          this.#publishScreen(this.#call ? "call" : "window");
-        } catch {
-          failed();
-        }
-      });
+      const admitted = this.#beforeAttach ? Promise.all([ready, this.#beforeAttach]) : ready;
+      void admitted.then(
+        () => {
+          clearTimeout(waited);
+          if (this.#socket !== socket || handshakeFailed) return;
+          try {
+            // Where agents work is told again on this socket as it attaches: nothing older is kept.
+            this.#dropLiveWork();
+            this.#verifiedForAttach = verifiedRetry;
+            this.#capabilitiesCurrent = verifiedRetry || !this.#readCapabilities;
+            this.#stream.attach(
+              (message) => socket.send(JSON.stringify(message)),
+              this.#currentApiVersion?.(),
+            );
+            this.#publishScreen(this.#call ? "call" : "window");
+          } catch {
+            failed();
+          }
+        },
+        () => {
+          if (this.#socket === socket) failed();
+        },
+      );
     });
     socket.addEventListener("message", ({ data }) => {
       if (this.#socket !== socket || handshakeFailed || typeof data !== "string") return;
