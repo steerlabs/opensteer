@@ -39,7 +39,7 @@ import {
   pluginNoPageReason,
   pluginOffReason,
   prepareAppHtml,
-  taskPreviewStartAdvice,
+  taskPreviewWaiting,
   type AppTheme,
 } from "@opensteer/shared/appFrame";
 import { readBoundedResponse } from "@opensteer/shared/boundedJson";
@@ -1411,7 +1411,7 @@ export class PluginPages {
           );
         const response = pages.errorResponse(
           503,
-          taskPreviewStartAdvice,
+          `${taskPreviewWaiting.heading}. ${taskPreviewWaiting.status}`,
           input.theme,
           wantsHtml,
           input.originMode,

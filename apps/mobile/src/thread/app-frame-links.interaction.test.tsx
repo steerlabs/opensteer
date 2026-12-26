@@ -424,13 +424,16 @@ it("shows how to start a stopped server before mounting a WebView and opens it w
     await act(async () => {
       openWindow("http://localhost:5173/dev");
     });
-    expect(document.body.textContent).toContain("Start the dev server in this task");
+    expect(document.body.textContent).toContain("Nothing is running here yet");
+    expect(document.body.textContent).toContain(
+      "Ask your agent to start the dev server. The page opens here by itself.",
+    );
     expect(webViews.some((v) => (v.source as { uri?: string })?.uri === entryUrl)).toBe(false);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3000);
     });
     expect(webViews.at(-1)!.source).toEqual({ uri: entryUrl });
-    expect(document.body.textContent).not.toContain("Start the dev server in this task");
+    expect(document.body.textContent).not.toContain("Nothing is running here yet");
     act(() => roots.pop()!.unmount());
     await vi.advanceTimersByTimeAsync(6000);
     expect(preview).toHaveBeenCalledTimes(3);

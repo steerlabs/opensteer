@@ -1,4 +1,4 @@
-import { taskPreviewStartAdvice } from "@opensteer/shared/appFrame";
+import { taskPreviewWaiting } from "@opensteer/shared/appFrame";
 import { useEffect, useState } from "react";
 import type { HostClient } from "../host/client.js";
 import { openTaskPreview, type TaskPreviewLink } from "../host/task-preview.js";
@@ -13,6 +13,7 @@ export function useTaskPreview(client: HostClient, target: TaskPreviewLink) {
     session: typeof session;
     attempt: number;
     url?: string;
+    heading?: string;
     status?: string;
   } | null>(null);
   useEffect(() => {
@@ -24,7 +25,7 @@ export function useTaskPreview(client: HostClient, target: TaskPreviewLink) {
         (view) => {
           if (disposed) return view?.close();
           if (!view) {
-            setResult({ target, session, attempt, status: taskPreviewStartAdvice });
+            setResult({ target, session, attempt, ...taskPreviewWaiting });
             timer = setTimeout(open, 3000);
             return;
           }
@@ -56,6 +57,7 @@ export function useTaskPreview(client: HostClient, target: TaskPreviewLink) {
       : null;
   return {
     url: current?.url,
+    heading: current?.heading,
     status: current?.status ?? "Opening dev server…",
     retry: () => setAttempt((v) => v + 1),
   };

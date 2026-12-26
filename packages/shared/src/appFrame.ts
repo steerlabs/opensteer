@@ -34,8 +34,10 @@ export function appFrameAncestors(origins: readonly string[]): string {
 /** An app with a real origin is isolated by that origin, so its frame keeps it. */
 export const appOriginFrameSandbox =
   "allow-same-origin allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads";
-export const taskPreviewStartAdvice =
-  "Start the dev server in this task with a command such as pnpm dev.";
+export const taskPreviewWaiting = {
+  heading: "Nothing is running here yet",
+  status: "Ask your agent to start the dev server. The page opens here by itself.",
+};
 export const appOriginTicketParameter = "opensteer-ticket";
 /** A share link's entry: `<accessId>.<mac>`, a signed reference to one entry of the access list. */
 export const appOriginShareParameter = "opensteer-share";

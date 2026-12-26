@@ -133,7 +133,10 @@ it("isolates HTML, returns on restart, carries hot reload and closes a live sock
     refused = false;
     const down = await get("/work?q=1", cookie);
     expect(down.statusCode).toBe(503);
-    expect(down.body).toContain("in this task");
+    expect(down.body).toContain("Nothing is running here yet");
+    expect(down.body).toContain(
+      "Ask your agent to start the dev server. The page opens here by itself.",
+    );
     expect(down.body).toContain("background:var(--os-bg);color:var(--os-text)");
     expect(down.headers.refresh).toBe("3");
     const post = await app.inject({

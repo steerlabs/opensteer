@@ -850,22 +850,49 @@ button.agent-row:hover,
   min-width: 0;
 }
 
-.task-preview form {
-  display: flex;
-  align-items: center;
-  gap: var(--space-12);
-  padding: var(--space-12) var(--space-64) var(--space-12) var(--space-16);
+.dialog--large > .dialog__header:has(> .task-preview__address) {
+  position: static;
+  padding: var(--space-12);
+  padding-inline-start: var(--space-16);
 }
 
-.task-preview input {
+.task-preview__address {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  gap: inherit;
+}
+
+.task-preview__address input {
   min-width: 0;
   flex: 1;
-  border-radius: 8px;
-  padding: var(--space-8) var(--space-12);
-  font: inherit;
+  height: var(--control-height);
+  border-radius: var(--radius-sm);
+  padding-inline: var(--space-10);
+  font-size: var(--control-font);
   color: inherit;
   background: var(--fill-control);
   border: 1px solid var(--rim-sheet);
+}
+
+@media (max-width: 900px) {
+  .dialog--large > .dialog__header:has(> .task-preview__address) {
+    padding: calc(var(--space-8) + env(safe-area-inset-top, 0px))
+      calc(var(--space-8) + env(safe-area-inset-right, 0px)) var(--space-8)
+      calc(var(--space-8) + env(safe-area-inset-left, 0px));
+  }
+
+  html.electron-shell .dialog--large > .dialog__header:has(> .task-preview__address) {
+    padding-top: calc(var(--desktop-titlebar-height) + var(--space-8));
+  }
+}
+
+@media (max-width: 460px) {
+  .task-preview__address label {
+    position: absolute;
+    clip-path: inset(50%);
+  }
 }
 
 .task-preview iframe {
@@ -875,6 +902,29 @@ button.agent-row:hover,
   background: white;
 }
 
-.task-preview p {
+.task-preview [role="alert"] {
   margin: var(--space-16);
+}
+
+.task-preview__status {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-8);
+  padding: var(--space-24);
+  text-align: center;
+}
+
+.task-preview__status h3 {
+  text-wrap: balance;
+  font-size: var(--display-sm);
+  font-weight: var(--weight-bold);
+}
+
+.task-preview__status p {
+  max-width: 30ch;
+  font-size: var(--text-2xl);
+  color: var(--text-soft);
 }

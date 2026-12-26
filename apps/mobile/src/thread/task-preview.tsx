@@ -21,7 +21,7 @@ export function TaskPreview({
   client: HostClient;
   onClose: () => void;
 }) {
-  const { url, retry, status } = useTaskPreview(client, target);
+  const { url, retry, heading, status } = useTaskPreview(client, target);
   return (
     <Modal visible presentationStyle="pageSheet" animationType="slide" onRequestClose={onClose}>
       <View style={{ flex: 1, backgroundColor: color.background }}>
@@ -44,8 +44,17 @@ export function TaskPreview({
         {url ? (
           <Page key={url} url={url} />
         ) : (
-          <View style={{ padding: 16 }}>
-            <AppText>{status}</AppText>
+          <View
+            style={{ flex: 1, justifyContent: "center", alignItems: "center", padding: 24, gap: 8 }}
+          >
+            {heading ? (
+              <AppText balanced role="displaySmall" style={{ textAlign: "center" }}>
+                {heading}
+              </AppText>
+            ) : null}
+            <AppText balanced tone="soft" style={{ textAlign: "center", maxWidth: 320 }}>
+              {status}
+            </AppText>
           </View>
         )}
       </View>

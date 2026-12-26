@@ -14,7 +14,7 @@ export function TaskPreview({
   onClose: () => void;
   onNavigate: (link: TaskPreviewLink) => void;
 }) {
-  const { url, retry, status } = useTaskPreview(client, target);
+  const { url, retry, heading, status } = useTaskPreview(client, target);
   const [address, setAddress] = useState(`localhost:${target.port}${target.path}${target.hash}`);
   const [invalid, setInvalid] = useState(false);
   function submit(event: FormEvent) {
@@ -24,9 +24,13 @@ export function TaskPreview({
     if (next) onNavigate(next);
   }
   return (
-    <Dialog large title="Dev server" labelledBy="task-preview-title" onClose={onClose}>
-      <div className="task-preview">
-        <form onSubmit={submit}>
+    <Dialog
+      large
+      title="Dev server"
+      labelledBy="task-preview-title"
+      onClose={onClose}
+      actions={
+        <form className="task-preview__address" onSubmit={submit}>
           <label htmlFor="task-preview-address">Dev server</label>
           <input
             id="task-preview-address"
@@ -44,6 +48,9 @@ export function TaskPreview({
             Reload
           </button>
         </form>
+      }
+    >
+      <div className="task-preview">
         {invalid ? <p role="alert">Enter a local address such as localhost:5173.</p> : null}
         {url ? (
           <iframe
@@ -54,7 +61,10 @@ export function TaskPreview({
             src={url}
           />
         ) : (
-          <p role="status">{status}</p>
+          <div className="task-preview__status" role="status">
+            {heading ? <h3>{heading}</h3> : null}
+            <p>{status}</p>
+          </div>
         )}
       </div>
     </Dialog>
