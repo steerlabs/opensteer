@@ -287,7 +287,8 @@ export class DesktopMenuBarService {
 
   /**
    * This Mac stays awake while any Home it works for wants it to, whichever one the window shows.
-   * One that does not answer keeps what it last said; until it has said anything, nothing changes.
+   * One that does not answer keeps what it last said, and has no say before it said anything. While
+   * none has, nothing changes.
    */
   async #readKeepAwake(
     homes: readonly (MenuBarDeviceHome | MenuBarHostedHome)[],
@@ -308,7 +309,7 @@ export class DesktopMenuBarService {
       }),
     );
     const wanted = [...this.#keepAwake.values()].includes(true);
-    if (wanted || this.#keepAwake.size === working.size)
+    if (this.#keepAwake.size > 0 || working.size === 0)
       this.#options.onPowerStateObserved?.({ keepAwakeWhilePluggedIn: wanted });
   }
 

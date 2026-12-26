@@ -441,7 +441,7 @@ describe("menu bar service", () => {
   it("stays awake while any Home wants it to, whichever one is shown or answers", async () => {
     const wishes: Record<string, boolean | "silent" | "without this Mac"> = {
       dep_office: "silent",
-      dep_lab: false,
+      dep_lab: "silent",
     };
     const { host } = fakeHost();
     const asked: string[] = [];
@@ -488,8 +488,10 @@ describe("menu bar service", () => {
       await menu.refresh();
       return observed;
     };
-    // Until every Home has said something, only a wish to stay awake changes anything.
     expect(await says()).toEqual([]);
+    // A Home that has not said anything yet, perhaps gone for good, holds up nobody's change.
+    wishes.dep_lab = false;
+    expect(await says()).toEqual([false]);
     wishes.dep_office = true;
     expect(await says()).toEqual([true]);
     wishes.dep_office = "silent";
