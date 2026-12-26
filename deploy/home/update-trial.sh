@@ -8,9 +8,23 @@
 # the Host before PostgreSQL, which owns its anonymous data volume. Both run
 # with --rm. Only the empty socket directory is shared, on a private tmpfs.
 remove_update_trial() {
-  local file="$home_dir/update.trial" trial name id volume
+  local file="$home_dir/update.trial" trial attempt
   [[ -e $file ]] || return 0
   read -r trial < "$file" && [[ $trial =~ ^opensteer-trial-[a-f0-9]{32}$ ]] || return 1
+  # An exiting --rm container can disappear between lookup and removal
+  # or still hold its socket. Check again under the same lock.
+  for attempt in 1 2 3 4 5; do
+    if remove_trial_objects "$trial"; then
+      rm -- "$file" && sync "$home_dir"
+      return
+    fi
+    ((attempt == 5)) || sleep 1
+  done
+  return 1
+}
+
+remove_trial_objects() {
+  local trial=$1 name id volume
   for name in "$trial-host" "$trial-postgres"; do
     id=$(docker ps -aq --no-trunc --filter "name=^/$name$" --filter "label=org.opensteer.trial=$trial") || return
     [[ -n $id ]] || continue
@@ -20,7 +34,6 @@ remove_update_trial() {
   if [[ -n $volume ]]; then
     [[ $volume == "$trial-socket" ]] && docker volume rm "$volume" >/dev/null || return 1
   fi
-  rm -- "$file" && sync "$home_dir"
 }
 
 room_for_trial() {
@@ -89,7 +102,9 @@ trial_host() {
       wait "$pid" || status=$?
       # Only a Host that exited by itself on a healthy machine is evidence
       # against the release. A slow trial, failed create, kill or OOM is local.
-      ((status < 125)) && docker exec "$db" pg_isready -U opensteer >/dev/null &&
+      ((status < 125)) && docker exec "$db" sh -ec '
+        grep -qx "oom_kill 0" /sys/fs/cgroup/memory.events && pg_isready -U opensteer
+      ' >/dev/null &&
         update_machine_healthy && pod_healthy "$(pod_snapshot)" || return 1
       return 78
     fi
@@ -159,8 +174,11 @@ try_migration() (
     publish_file "$home_dir/update.trial.new" "$home_dir/update.trial" || exit 75
   echo 'Checking the new Home on a temporary copy of this database.'
   trap 'remove_update_trial || exit 75' EXIT
+  trap 'exit 75' INT TERM HUP
   printf '%s %s\n' "$(date +%s)" "$build" > "$waitfile.new" && publish_file "$waitfile.new" "$waitfile" || exit 75
   run_update_trial "$trial" "$image" "$postgres" || status=$?
+  remove_update_trial || exit 75
+  trap - EXIT INT TERM HUP
   if ((status == 0 || status == 78)); then rm -f -- "$waitfile" || exit 75; fi
   case $status in
     0) return 0 ;;

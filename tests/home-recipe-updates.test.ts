@@ -2288,6 +2288,43 @@ it.each(["an hour", "another build", "an operator"] as const)(
   },
 );
 
+it("finishes removal when Docker is already deleting a trial container and socket", () => {
+  const name = `opensteer-trial-${"d".repeat(32)}`;
+  const host = "e".repeat(64);
+  writeFileSync(join(home, "update.trial"), `${name}\n`);
+  const next = nextStart(`
+    sync() { :; }
+    sleep() { :; }
+    docker() {
+      case "$*" in
+        "ps "*"-host$ "*) if [[ ! -e "${work}/gone" ]]; then echo "${host}"; fi ;;
+        "ps "*"-postgres$ "*) : ;;
+        "rm -fv ${host}") touch "${work}/gone"; return 1 ;;
+        "volume ls "*) echo "${name}-socket" ;;
+        "volume rm ${name}-socket")
+          if [[ ! -e "${work}/unmounted" ]]; then touch "${work}/unmounted"; return 1; fi ;;
+        *) return 1 ;;
+      esac
+    }
+  `);
+  expect(next.status, next.stderr).toBe(0);
+  expect(existsSync(join(work, "unmounted"))).toBe(true);
+  expect(existsSync(join(home, "update.trial"))).toBe(false);
+});
+
+it.each(["TERM", "INT"])("clears a trial interrupted by %s and keeps the pause", (signal) => {
+  pinned(sourceFiles());
+  const interrupted = trial("ok").replace(
+    "echo trial >>",
+    `kill -${signal} "$BASHPID"; echo trial >>`,
+  );
+  const result = update(newer, "scheduled-update", undefined, interrupted);
+  expect(result.status).not.toBe(0);
+  expect(existsSync(join(home, "update.trial"))).toBe(false);
+  expect(existsSync(join(home, "update.trial.wait"))).toBe(true);
+  expect(said()).not.toContain("compose down");
+});
+
 it("removes only the journalled trial on recovery, before starting the Home", () => {
   const name = `opensteer-trial-${"a".repeat(32)}`;
   const host = "b".repeat(64);
