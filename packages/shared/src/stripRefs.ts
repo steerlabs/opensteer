@@ -49,8 +49,9 @@ function labelSource(source: string): string {
 }
 
 /**
- * No more is coming, so a link that never closed loses only its destination, not the rest of the
- * reply: it ends at a ")" that ends a word, or with its line. One that ends the text goes whole.
+ * No more is coming, so a link that never closed takes only its own paragraph along, not the rest
+ * of the reply. Its destination may start on a later line, and in <> hold anything; a blank line
+ * after it is the first thing that surely ends the link. Without one, all of it stays hidden.
  */
 function endUnfinishedLink(markdown: string): string {
   const before = hideIncompleteLinkTail(markdown);
@@ -58,10 +59,10 @@ function endUnfinishedLink(markdown: string): string {
   const label = labelSource(link);
   const opened = (link.startsWith("![") ? 2 : 1) + label.length;
   if (!link.startsWith("](", opened)) return before;
-  const written = link.slice(opened + 2);
-  const closed = /^[ \t]*\S*?\)(?=[.,;:!?]*(?:\s|$))/u.exec(written)?.[0];
-  const after = closed ? written.slice(closed.length) : (/\n[\s\S]*/u.exec(written)?.[0] ?? "");
-  return closed || after.trim() ? before + label + after : before;
+  const after = /^\s*(?:<(?:\\[\s\S]|[^\\>])*>|[^\s<])[\s\S]*?(\r?\n[ \t\r]*\n[\s\S]*)/u.exec(
+    link.slice(opened + 2),
+  )?.[1];
+  return after?.trim() ? before + label + after : before;
 }
 
 function escapeLinkSyntax(source: string): string {
