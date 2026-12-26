@@ -24,7 +24,7 @@ export const CloudComputerLocationSchema = z.string().regex(/^[a-z][a-z0-9-]{0,6
 export const CloudComputerGenerationSchema = z.number().int().positive();
 export const CloudComputerBootstrapTokenSchema = z.string().regex(/^[A-Za-z0-9_.-]{1,2048}$/u);
 export const CloudComputerInstallerUrlSchema = z
-  .url({ protocol: /^https$/u })
+  .url({ abort: true, protocol: /^https$/u })
   .max(2048)
   .refine((value) => {
     const url = new URL(value);
@@ -292,7 +292,7 @@ export const cloudComputerStatusPath = (id: CloudComputerId) =>
   `/v1/cloud-computers/${encodeURIComponent(id)}/status`;
 
 const httpsUrl = z
-  .url({ protocol: /^https$/u })
+  .url({ abort: true, protocol: /^https$/u })
   .max(2048)
   .refine((value) => {
     const url = new URL(value);
