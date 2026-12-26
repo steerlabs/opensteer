@@ -47,6 +47,9 @@ describe("sharedComputerNotice", () => {
       const notice = sharedComputerNotice(workers, true);
       expect(notice).toContain("pcc run --memory-gib 32 -- <command>");
       expect(notice).toContain("pcc run --help");
+      expect(notice).toContain("pcc status");
+      expect(notice).toContain("8 GiB");
+      expect(notice).toContain("serial");
       expect(notice).toContain("tell the person");
     }
     expect(sharedComputerNotice(true, false)).not.toContain("--memory-gib");

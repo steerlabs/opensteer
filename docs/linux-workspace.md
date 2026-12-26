@@ -406,8 +406,18 @@ on older computers. Only the command waits. Your computer stays up and other
 work continues. The number is the minimum installed memory, including what
 the operating system uses. The command reports the size it gets.
 
-`pcc status` shows the sizes available for a new command. Where offered,
-a 64 GiB computer counts as two 32 GiB computers against the same limit.
+`pcc status` shows the sizes available for a new command. On a computer
+offering 8 and 32 GiB, a light serial job such as compiling one source file
+can cost less with `pcc run --memory-gib 8 -- <command>`. It gets two CPUs
+instead of eight on a new 8 GiB computer. A ready computer kept from an
+earlier command may be larger. Omit the option for the usual size. Both
+sizes count as one computer against your limit. A 64 GiB computer counts
+as two.
+
+If Linux kills a process for lack of memory during the command, the worker
+reports it when it can. Exit 137 alone can have other causes. Check the
+result before running the command again with more memory or fewer parallel jobs.
+
 If the request cannot be met or the project cannot be copied, the command
 doesn't start here. A refusal shows the current choices when available.
 If a connection drops during the command, check what happened before trying

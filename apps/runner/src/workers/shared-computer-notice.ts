@@ -13,7 +13,7 @@ export const pccRunTakesFolder = (tools = "/opt/opensteer-pcc") =>
 const comesBack =
   "Project changes come back. Other files, such as in /tmp, do not. The copy cannot reach local servers or databases.";
 const knownMemory =
-  "For a known minimum use `pcc run --memory-gib 32 -- <command>` if listed in `pcc run --help`. It never runs locally. Adjust 32 and tell the person the size afterwards.";
+  "For at least 32 GiB elsewhere, use `pcc run --memory-gib 32 -- <command>` (see `pcc run --help`). Check `pcc status` and tell the person the size. If offered, 8 GiB suits light serial work.";
 // One command for heavy work, whether or not the person lets it use other computers.
 const heavyElsewhere = [
   'Use `pcc run -- <command>` for a large typecheck, build or suite to avoid "Killed" (exit code 137).',
@@ -26,7 +26,7 @@ const heavyElsewhere = [
 // forty agents that was what filled the computer. So where others are to be had, name the small ones.
 const heavyAway = [
   'A type check, a build, a wide lint or more than three test files can crowd out other tasks ("Killed", exit code 137).',
-  "Use `pcc run -- <command>` to run it elsewhere on a copy of this project with its installed packages. Several run at once.",
+  "`pcc run -- <command>` uses a remote project copy with its installed packages. Several run at once.",
   comesBack,
   knownMemory,
 ].join(" ");
