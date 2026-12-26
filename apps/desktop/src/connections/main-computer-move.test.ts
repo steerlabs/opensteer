@@ -84,7 +84,7 @@ function world() {
     asked: [] as string[],
     crashAfter: null as null | "claim" | "download" | "adopt" | "start" | "remove-attempt",
     /** While set, the named call waits for it: something else can happen in between. */
-    gates: {} as Partial<Record<"read" | "adopt", Promise<void>>>,
+    gates: {} as Partial<Record<"read" | "adopt" | "receive", Promise<void>>>,
     resumed: 0,
     adoptBegun: 0,
     updateRequired: false,
@@ -289,6 +289,7 @@ function world() {
         expect(offer).toBe(state.offer);
         expect(arrivedPath).toBe(`/private/move/${offer.transferId}/arrived`);
         state.steps.push("receive");
+        if (state.gates.receive) await state.gates.receive;
         const outcome = state.receives.shift() ?? "done";
         if (outcome !== "wait") return outcome;
         await new Promise<void>((resolve) =>
@@ -538,6 +539,26 @@ describe("a Change aimed at this Mac", () => {
         state.steps.indexOf("receive-stopped"),
       );
       expect(move.view()).toBeNull();
+    });
+
+    it("goes on with the next Change when its news came while this one was ending", async () => {
+      const { move, state, elapse, listed } = preparing();
+      const part = Promise.withResolvers<void>();
+      state.gates.receive = part.promise;
+      move.observe(listed());
+      await elapse(2);
+      // Stopped there, and pressed again at once. This computer still waits for what it asked for.
+      state.transfer = { ...state.transfer!, transferId: "dtr_next" };
+      state.offer = { ...offer, transferId: "dtr_next" } as TransferCopyOffer;
+      move.observe(listed());
+      await elapse(2);
+      expect(state.record?.transferId).toBe("dtr_change");
+      delete state.gates.receive;
+      part.resolve();
+      await elapse(4);
+      // Nobody reads the list again for minutes.
+      expect(state.record?.transferId).toBe("dtr_next");
+      expect(state.steps.at(-1)).toBe("receive");
     });
 
     it("ends with the Change, and leaves nothing behind", async () => {

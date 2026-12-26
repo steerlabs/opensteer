@@ -867,7 +867,11 @@ export class MainComputerMove {
       }
       // The Account's word first, even while waiting on the person: a move it finished, or one
       // that ended without this Mac, is settled before any step here pauses or goes on.
-      if (await this.#settledByAccount(record)) return;
+      if (await this.#settledByAccount(record)) {
+        // The next Change may aim here already: its news came while this one was still ending.
+        if (!this.#record) await this.#noticeChangeHere();
+        return;
+      }
       if (this.#problem === "sign-in" || this.#problem === "update" || this.#problem === "download")
         return;
       switch (record.step) {
