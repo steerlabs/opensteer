@@ -2,8 +2,8 @@
  * The first-run journey (VM only: `pnpm test:vm -- --mobile bash scripts/test-macos-journeys.sh
  * first-run`). It runs the real account service code on a PostgreSQL of its own and the Mac app
  * pointed at it, and drives the app's own screens the way a person does: Sign in → "Where should
- * your Opensteer live?" → On this Mac → the setup steps → the New task page's "Use Opensteer from
- * your phone" card, where the app makes this Mac's Opensteer reachable from a phone by itself.
+ * your Opensteer live?" → On this Mac → the setup steps → the New task page's "Add your phone"
+ * card, up to the step that waits for the phone.
  *
  * Real: the account service (config, sign-in, consent, tokens, the account-link challenge and its
  * completion with the Home's signed proof, the directory, Connect provisioning), the Mac app, and
@@ -12,8 +12,8 @@
  * the app its callback address (`open-url`, as macOS sends it).
  *
  * Unverified here, always: a real tunnel that a phone outside can reach. The VM's runtime carries no
- * tunnel helper and the stand-in provider's token starts no connector, so each trial ends at the
- * Mac app's own sentence for a missing helper, after the account half has completed.
+ * tunnel helper and the stand-in provider's token starts no connector, so Remote access stops at the
+ * missing helper, which the Mac app writes to its log in its own words.
  *
  * Two trials: `settled` waits for this Mac's Home to be ready before moving through setup;
  * `racing` moves on as soon as each step appears, so the turn-on arrives while the Home is still
@@ -57,7 +57,7 @@ import {
   type DesktopFirstScreen,
 } from "../../apps/web/src/components/places/desktop-first-screen.test-support.js";
 import {
-  helperMissingSentence,
+  phoneWaitingWords,
   judgeFirstRunTrial,
   firstScreenStopReason,
   stoppedTrial,
@@ -113,7 +113,7 @@ try {
 for (const { trial, verdict } of results) {
   console.log(
     `first-run ${trial}: ${verdict.passed ? "PASS" : "FAIL"} · linked ${verdict.linked} · ` +
-      `helper sentence ${verdict.helperSentenceShown} · Connect provisioned ${verdict.connectProvisioned} · ` +
+      `phone step ${verdict.phoneStepShown} · helper sentence ${verdict.helperSentenceLogged} · Connect provisioned ${verdict.connectProvisioned} · ` +
       `initialize-failed ×${verdict.initializeFailedLogged} · already running ×${verdict.alreadyRunningLogged}`,
   );
   for (const failure of verdict.failures) console.log(`  ✗ ${failure}`);
@@ -336,11 +336,11 @@ async function nextSetupStep(page: Page, previous: string | null): Promise<strin
   }
 }
 
-/** The phone step's text once the turn-on has come to its end: the helper sentence, or a failure. */
+/** The phone step's text once it has come to its end: waiting for a phone, or a failure. */
 async function phoneStepSettles(page: Page): Promise<string> {
   await page
-    .waitForFunction(phoneStepSettled, helperMissingSentence, { timeout: settleMs })
-    // Judged on what it shows: a turn-on that never ends fails on the missing sentence.
+    .waitForFunction(phoneStepSettled, phoneWaitingWords, { timeout: settleMs })
+    // Judged on what it shows: a step that never waits for a phone fails on the missing words.
     .catch(() => undefined);
   return page.locator("body").innerText();
 }
