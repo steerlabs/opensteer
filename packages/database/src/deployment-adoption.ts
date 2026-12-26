@@ -28,7 +28,7 @@ import { markSteerUnknown } from "./command-store.js";
 import { withDatabaseTransaction } from "./connection.js";
 import { classifySelfDevice } from "./device-inventory-store.js";
 import { endAllOpenShellSessions, personalDeploymentOwner } from "./machine-store.js";
-import { queuesPausedByRetiredEngine } from "./waiting-inputs.js";
+import { clearInputLease, queuesPausedByRetiredEngine } from "./waiting-inputs.js";
 import { markFollowingTasks } from "./following-work.js";
 import { ensureQueuedRun, enqueueThreadInputInTransaction, reportsForRun } from "./thread-inbox.js";
 import { commitPersonalMutation, repairPersonalStateInMigration } from "./personal-mutation.js";
@@ -604,6 +604,15 @@ export async function settleRestoredWork(
       .updateTable("threads")
       .set({ inputQueuePaused: false })
       .where("id", "in", queuesPausedByRetiredEngine(tx))
+      .execute(),
+  );
+  // A restore invalidates the old sessions. Their edit leases must not
+  // block the Run that reserves a waiting message behind a restore hold.
+  await step((tx) =>
+    tx
+      .updateTable("threadInputs")
+      .set(clearInputLease)
+      .where("editLeaseId", "is not", null)
       .execute(),
   );
   await warnWaitingTasks(database, step, restored);
