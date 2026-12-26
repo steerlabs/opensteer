@@ -23,6 +23,7 @@ import {
   BrowserProfileHomesViewSchema,
   BrowserProfilesViewSchema,
 } from "./browser.js";
+import { SignInCopyStatusSchema } from "./browser-sources.js";
 import { PluginEngineStateViewSchema } from "./plugins.js";
 import { DeviceConnectedNoticeSchema, RemovedDeviceSummarySchema } from "./machines.js";
 import { TabBootstrapSchema } from "./tabs.js";
@@ -118,6 +119,7 @@ export const PersonalResourceDataSchema = z.discriminatedUnion("kind", [
     kind: z.literal("browser-profile"),
     profiles: BrowserProfilesViewSchema,
     deletions: BrowserProfileDeletionsViewSchema,
+    signInCopies: z.array(SignInCopyStatusSchema).optional(),
   }),
   z.object({
     kind: z.literal("browser-placement"),

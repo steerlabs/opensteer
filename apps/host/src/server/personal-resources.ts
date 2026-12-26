@@ -9,6 +9,7 @@ import {
   type UserId,
 } from "@opensteer/core";
 import {
+  personalSignInCopies,
   readPersonalSettings,
   isEligibleBrowserRunner,
   readBrowserHomeResourcePage,
@@ -314,8 +315,19 @@ export class PersonalResources {
         if (after) query = query.where("profile.id", ">", BrowserProfileIdSchema.parse(after));
         if (input.id)
           query = query.where("profile.id", "=", BrowserProfileIdSchema.parse(input.id));
-        return page(await query.execute(), (selected) => ({
+        const profiles = await query.execute();
+        const copies = await personalSignInCopies(
+          tx,
+          ownerId,
+          profiles
+            .filter((row) => !row.archivedAt && row.purpose !== "engine-sign-in")
+            .map((row) => row.id),
+        );
+        return page(profiles, (selected) => ({
           kind: "browser-profile",
+          ...(copies.length
+            ? { signInCopies: copies.filter((copy) => selected.some((row) => row.id === copy.to)) }
+            : {}),
           profiles: selected.flatMap((row) =>
             row.archivedAt ? [] : [this.#dependencies.browser.publicProfile(row)],
           ),

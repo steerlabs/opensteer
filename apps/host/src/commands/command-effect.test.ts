@@ -1,4 +1,4 @@
-import { OpensteerError, raisedBeforeEffect } from "@opensteer/core";
+import { createId, OpensteerError, raisedBeforeEffect } from "@opensteer/core";
 import { hostApi } from "@opensteer/protocol";
 import { commandTable, type CommandRow, type CommandType } from "@opensteer/protocol/command-table";
 import { describe, expect, it, vi } from "vitest";
@@ -360,6 +360,49 @@ describe("the one way a command acts (G4)", () => {
         },
       },
     });
+  });
+
+  it("keeps only the refusal reason or verified partial result for the person's profile", async () => {
+    const type = "browser.sign-in.copy";
+    const copy = { from: createId("browserProfile"), to: createId("browserProfile") };
+    const { attempts } = recorded();
+    const settle = vi.spyOn(attempts, "settle");
+    const input = {
+      row: commandTable[type] as CommandRow,
+      attempts,
+      attempt: { ...attempt, type, copy, callerKey: "person", connectionId: null },
+    };
+    await runCommandEffect({
+      ...input,
+      act: async () => {
+        throw raisedBeforeEffect(
+          new OpensteerError({
+            code: "conflict",
+            reason: "runtime-outdated",
+            message: "private diagnostic",
+          }),
+        );
+      },
+    });
+    expect(settle.mock.calls[0]?.[2]).toMatchObject({
+      status: "failed",
+      copy: { ...copy, reason: "runtime-outdated" },
+    });
+    const partial = {
+      type,
+      copied: 2,
+      skipped: [],
+      storage: [{ site: "https://check.test", reason: "unknown" }],
+    };
+    await runCommandEffect({
+      ...input,
+      act: async () => ({ ...partial, extra: "private diagnostic" }),
+    });
+    expect(settle.mock.calls[1]?.[2]).toMatchObject({
+      status: "unknown",
+      copy: { ...copy, partial },
+    });
+    expect(JSON.stringify(settle.mock.calls)).not.toContain("private diagnostic");
   });
 
   it("replays a sign-in copy's receipt from before it named what sites keep", async () => {

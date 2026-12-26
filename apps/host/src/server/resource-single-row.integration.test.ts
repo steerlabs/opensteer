@@ -13,6 +13,7 @@ import {
 import type { PersonalResourceKind } from "@opensteer/protocol/resources";
 import { HttpHostClient, type WebSocketClient } from "@opensteer/client/host";
 import { createHttpHostApiClient } from "@opensteer/client/host-api";
+import { beginCommandAttempt, settleCommandAttempt } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { expect, it, vi } from "vitest";
 import WebSocket from "ws";
@@ -65,6 +66,70 @@ const appOf = (host: PrivateMachineHost) =>
     webSocketFactory: (url) =>
       new WebSocket(url, { headers: host.ownerHeaders }) as unknown as WebSocketClient,
   });
+
+it("syncs a copy from its durable attempt to a newly opened app and dismisses it everywhere", async () => {
+  await withHost(async (host) => {
+    const { database } = host.store;
+    const profile = async (name: string) =>
+      (await host.store.createBrowserProfile({ name, idempotencyKey: name, ownerId: host.ownerId }))
+        .id;
+    const copy = { from: await profile("Personal"), to: await profile("Work") };
+    const first = appOf(host);
+    const second = appOf(host);
+    try {
+      await first.load();
+      const watch = (app: HttpHostClient) =>
+        app.watchPersonalResource("browser-profile", () => undefined);
+      const stop = watch(first);
+      const status = (app: HttpHostClient) => app.getSnapshot().browserSignInCopies;
+      const wait = { timeout: 5_000 };
+      await vi.waitFor(() => expect(status(first)).toEqual([]), wait);
+      const type = "browser.sign-in.copy";
+      const begun = await beginCommandAttempt(database, {
+        requestedBy: host.ownerId,
+        callerKey: "person",
+        connectionId: null,
+        type,
+        copy,
+        idempotencyKey: "opaque",
+      });
+      if (begun.kind !== "begun") throw new Error("expected a new attempt");
+      await vi.waitFor(
+        () => expect(status(first)).toMatchObject([{ ...copy, state: "running" }]),
+        wait,
+      );
+      await second.load();
+      const stopSecond = watch(second);
+      await vi.waitFor(
+        () => expect(status(second)).toMatchObject([{ ...copy, state: "running" }]),
+        wait,
+      );
+      const result = {
+        type,
+        copied: 2,
+        skipped: [{ site: "https://example.test", reason: "not-allowed" }],
+      };
+      await settleCommandAttempt(database, begun.id, "done", { status: "done", result, copy });
+      for (const app of [first, second])
+        await vi.waitFor(
+          () => expect(status(app)).toMatchObject([{ id: begun.id, state: "done", result }]),
+          wait,
+        );
+      await second.dispatch({
+        type: "browser.sign-in.copy.dismiss",
+        attemptId: begun.id,
+        idempotencyKey: "dismiss",
+      });
+      for (const app of [first, second])
+        await vi.waitFor(() => expect(status(app)).toEqual([]), wait);
+      stop();
+      stopSecond();
+    } finally {
+      first.dispose();
+      second.dispose();
+    }
+  });
+});
 
 const continuationIdentity = {
   continuationKey: "runner:v1:gloDaTsWIkNBQ7kNDmrhYJ4LgXV9NgDqGfcuVjZ08-Y",
