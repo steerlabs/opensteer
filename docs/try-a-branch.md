@@ -32,3 +32,26 @@ uncertain result. To undo, request `ui.activate` with the published build's
 This builds the web app with Vite, skipping type checks, source maps and the
 extension rebuild. Use the full build for extension changes. An official Home
 update still [merges your interface](plugins-and-custom-ui.md#updates).
+
+## Host on a second Home
+
+Use Docker with Buildx and recent Compose on a separate development computer. A Docker
+daemon can control its machine. Keep it away from the real Home and its secrets.
+
+```sh
+node scripts/try.mjs host
+```
+
+Only the committed tree goes to the builder. The Host and PostgreSQL start with
+fresh data, no network, no devices and no mounts from the real Home. The
+terminal prints a private setup link for a loopback connection through Docker.
+Use a separate browser profile with no real accounts. The browser can go online
+even though the containers cannot. Press Ctrl+C or use the printed
+`node scripts/try.mjs host back TRIAL_ID` to remove the containers and volumes.
+Docker retains its build cache. Your real Home keeps taking official updates.
+
+For a database change, use `node scripts/try.mjs host check /path/to/database.dump`
+with a trusted PostgreSQL custom-format dump outside the checkout. Prefer synthetic
+data. Even an offline copy can reveal secrets to the candidate. This restores
+into fresh volumes, runs the updater's migration check alone and removes the
+copy. It never serves the copied data, connects a Runner or starts copied jobs.

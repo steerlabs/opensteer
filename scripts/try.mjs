@@ -7,7 +7,11 @@ const usage = `From a clean Opensteer checkout:
   node scripts/try.mjs web                  Build and ask the owner to switch
   node scripts/try.mjs web back BUILD_ID    Ask to undo that exact switch
   node scripts/try.mjs web SOURCE_REVISION [FROM_BUILD_ID]
-                                            Build only, for an agent with native tools`;
+                                            Build only, for an agent with native tools
+  node scripts/try.mjs host                 Start an isolated Home with an empty database
+  node scripts/try.mjs host image           Build only and print the local Docker image ID
+  node scripts/try.mjs host check DUMP      Test migrations on an offline database copy
+  node scripts/try.mjs host back TRIAL_ID   Discard this trial and its data`;
 
 function tool(name, input) {
   const cli = resolve(import.meta.dirname, "../apps/runner/cli/opensteer-cli.mjs");
@@ -117,7 +121,15 @@ function web(base, fromBuildId) {
 const [mode, ...args] = process.argv.slice(2);
 try {
   if (mode === "web" && args.length <= 2 && (args[0] !== "back" || args[1])) web(...args);
-  else if (mode === "--help" || mode === "-h") console.log(usage);
+  else if (
+    mode === "host" &&
+    (!args.length ||
+      (args.length === 1 && args[0] === "image") ||
+      (args.length === 2 && ["check", "back"].includes(args[0])))
+  ) {
+    const { host } = await import("./try-host.mjs");
+    await host(...args);
+  } else if (mode === "--help" || mode === "-h") console.log(usage);
   else throw new Error(usage);
 } catch (error) {
   console.error(error.message);
