@@ -741,7 +741,8 @@ export class BrowserSourceService {
       await input.readmit?.();
     };
     try {
-      if (!(await this.#browser.hasProfile(input.ownerId, input.to)))
+      // Check placement before asking even the first site, not once per site.
+      if (!(await this.#browser.hasProfile(input.ownerId, input.to, true)))
         throw new OpensteerError({ code: "not_found", message: "Browser profile not found." });
       const admitSites = async (rawSites: readonly string[], throwMalformed: boolean) => {
         const seen = new Set<string>();

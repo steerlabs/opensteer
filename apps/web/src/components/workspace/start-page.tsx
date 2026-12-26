@@ -166,6 +166,7 @@ function sameStart(left: HostSnapshot, right: HostSnapshot): boolean {
     left.browserSessions === right.browserSessions &&
     left.browserProfiles === right.browserProfiles &&
     left.browserPlacements === right.browserPlacements &&
+    left.identityConfig === right.identityConfig &&
     left.browserProfileHomes === right.browserProfileHomes &&
     left.browserAvailable === right.browserAvailable &&
     left.machines === right.machines &&

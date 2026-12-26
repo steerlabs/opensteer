@@ -1,3 +1,4 @@
+import { executePrepared } from "./connection.js";
 import { isOfflineSettlement, personalTransactionDatabase } from "./personal-transaction.js";
 import { commitPersonalMutation, markDelegationTaskWorkChanged } from "./personal-mutation.js";
 import { publishThreadCard } from "./message-visibility.js";
@@ -578,13 +579,17 @@ export async function settleIdleAssignments(
   threadIds: readonly ThreadId[],
 ): Promise<void> {
   if (!threadIds.length) return;
-  const { rows } = await sql<{
-    readonly id: AssignmentId;
-    readonly runId: RunId;
-    readonly threadId: ThreadId;
-    readonly status: "completed" | "failed" | "interrupted";
-    readonly failure: RunRow["failure"];
-  }>`
+  // Every commit that touches a task asks this under the Home's one lock, and nearly always hears
+  // nothing: both texts are fixed and prepared, and the long one is only for a worker that stopped.
+  const { rows: stopped } = await executePrepared(
+    transaction,
+    sql<{
+      readonly id: AssignmentId;
+      readonly runId: RunId;
+      readonly threadId: ThreadId;
+      readonly status: "completed" | "failed" | "interrupted";
+      readonly failure: RunRow["failure"];
+    }>`
     select above.id, last.id as "runId", last.thread_id as "threadId", last.status, last.failure
     from delegations above
     join threads on threads.id = above.child_thread_id
@@ -597,17 +602,28 @@ export async function settleIdleAssignments(
       and last.status in ('completed', 'failed', 'interrupted')
       -- It goes on by itself when its account's limit resets.
       and (threads.limit_recovery->>'autoResume') is distinct from 'true'
-      and not ${assignmentOwesWork("above")}
     order by above.id
-  `.execute(transaction);
-  for (const { id, runId, threadId, status, failure } of rows)
-    await settleAssignmentAfterRun(transaction, {
-      assignmentId: id,
-      failureSummary: failureSummary(failure ?? undefined) || null,
-      finishedAt: new Date(),
-      run: { id: runId, threadId },
-      status,
-    });
+  `,
+  );
+  if (!stopped.length) return;
+  const { rows: idle } = await executePrepared(
+    transaction,
+    sql<{ readonly id: AssignmentId }>`
+    select above.id from delegations above
+    where above.id = any(${stopped.map(({ id }) => id)}::text[])
+      and not ${assignmentOwesWork("above")}
+  `,
+  );
+  const ends = new Set(idle.map(({ id }) => id));
+  for (const { id, runId, threadId, status, failure } of stopped)
+    if (ends.has(id))
+      await settleAssignmentAfterRun(transaction, {
+        assignmentId: id,
+        failureSummary: failureSummary(failure ?? undefined) || null,
+        finishedAt: new Date(),
+        run: { id: runId, threadId },
+        status,
+      });
 }
 export interface AssignmentMutationResult {
   readonly assignment: AssignmentSummary;
