@@ -3,3 +3,10 @@ self-hosted-runner:
   labels:
     - macos-26
     - xcode-27
+# GitHub got background steps in June 2026, after actionlint's latest release. GitHub itself
+# refuses a step that does nothing.
+paths:
+  .github/workflows/{ci,desktop-packages,release}.yml:
+    ignore:
+      - 'unexpected key "(background|wait)" for "step" section'
+      - 'step must run script with "run" section or run action with "uses" section'

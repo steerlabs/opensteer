@@ -498,6 +498,27 @@ jobs:
           ref: ${{ needs.preflight.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
+      # The Windows computer use driver is Rust (apps/desktop/native/computer-use-rs), and a
+      # release must ship it. It needs nothing the steps below install, so it compiles beside
+      # them, as the package build does it, which then finds it done.
+      - name: Compile the computer use driver
+        id: driver
+        background: true
+        run: |
+          workspace=apps/desktop/native/computer-use-rs
+          if [ ! -f "$workspace/Cargo.toml" ]; then
+            echo "A Windows release ships the computer use driver, but $workspace has no Cargo.toml." >&2
+            exit 1
+          fi
+          cd "$workspace"
+          if [ -f rust-toolchain.toml ] || [ -f rust-toolchain ]; then
+            rustup toolchain install
+          else
+            rustup toolchain install stable --profile minimal
+            rustup default stable
+          fi
+          cargo --version
+          cargo build --release --locked -p opensteer-computer-use
       - uses: ./.github/actions/ci-setup
         with:
           go: "false"
@@ -528,23 +549,6 @@ jobs:
         run: |
           sdkmanager "build-tools;36.0.0"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      # The Windows computer use driver is Rust (apps/desktop/native/computer-use-rs), which
-      # the package build compiles and stages. A release must ship it.
-      - name: Rust toolchain for the computer use driver
-        run: |
-          workspace=apps/desktop/native/computer-use-rs
-          if [ ! -f "$workspace/Cargo.toml" ]; then
-            echo "A Windows release ships the computer use driver, but $workspace has no Cargo.toml." >&2
-            exit 1
-          fi
-          cd "$workspace"
-          if [ -f rust-toolchain.toml ] || [ -f rust-toolchain ]; then
-            rustup toolchain install
-          else
-            rustup toolchain install stable --profile minimal
-            rustup default stable
-          fi
-          cargo --version
       - run: |
           test "$(node -p process.arch)" = x64
           node -e 'require("./scripts/release-version.cjs").stampReleaseVersion(process.cwd(), process.env.OPENSTEER_SOURCE_REVISION, process.env.OPENSTEER_RELEASE_VERSION)'
@@ -656,6 +660,8 @@ jobs:
         run: |
           az account get-access-token --resource https://codesigning.azure.net --output none
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Wait for the computer use driver
+        wait: driver
       - name: Build and sign Windows desktop
         shell: pwsh
         env:

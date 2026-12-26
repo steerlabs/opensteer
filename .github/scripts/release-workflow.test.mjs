@@ -1787,9 +1787,15 @@ test("Windows builds in its own signed, launch-checked job only when preflight s
     /OPENSTEER_RELEASE_TIMING_FILE=\$RUNNER_TEMP\/release-timing\.jsonl.*GITHUB_ENV/,
   );
   // The computer use driver is part of every Windows release: its absence fails the build.
-  const rust = steps[named("Rust toolchain for the computer use driver")].run;
-  assert.match(rust, /Cargo\.toml" \]; then[^]*exit 1/);
-  assert.doesNotMatch(rust, /exit 0/);
+  const driver = steps[named("Compile the computer use driver")];
+  assert.match(driver.run, /Cargo\.toml" \]; then[^]*exit 1/);
+  assert.doesNotMatch(driver.run, /exit 0/);
+  assert.equal(driver["continue-on-error"], undefined);
+  // It compiles beside the installs, and the package build takes what it left.
+  assert.ok(
+    index((step) => step.wait === driver.id) < named("Build and sign Windows desktop"),
+    "The package build must wait for the driver.",
+  );
   const install = index((step) => step.run?.includes("stampReleaseVersion"));
   assert.match(steps[install].run, /^test "\$\(node -p process\.arch\)" = x64\nnode -e /);
   assert.ok(index((step) => step.uses === "./.github/actions/ci-setup") < install);
