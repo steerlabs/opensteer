@@ -169,6 +169,8 @@ export interface EnvironmentSummary {
   agentsStoppedSince?: string | null | undefined;
   /** Opensteer moved here and this computer still takes over the agents' files: work waits. */
   filesArriving?: true | undefined;
+  /** Opensteer moved here a moment ago, and what its tasks left behind goes on here by itself. */
+  takingOver?: true | undefined;
 }
 
 export type HarnessDriverSummary =

@@ -5042,6 +5042,7 @@ export async function createHostRuntime(
           runners.identityForEnvironment(environmentId)?.connectionId ?? "",
         ),
       onAccountAdded: (environmentId) => administrationCatalogs?.schedule(environmentId),
+      onTakenOver: () => resourceRevisions.bump("environment"),
       onError: (error) =>
         app.log.warn({ err: error }, "Placing work on the new main computer failed"),
     });
@@ -5815,6 +5816,7 @@ export async function createHostRuntime(
             }
           : {}),
         continueOnMainComputer: (ownerId, threadId) => movedWork.continueTask(ownerId, threadId),
+        takingOver: () => movedWork.takingOver,
         resumeRestore: async (restoreId) => {
           await resumeAfterRestore(database, restoreId, skipRestoredPluginSchedules);
           waitingForResume = false;

@@ -97,7 +97,9 @@ const home = (
     Object.assign(account("isolated", main), input, { harnessInstanceId: input.id }),
   );
   const withdrawn = vi.fn(async () => undefined);
+  const onTakenOver = vi.fn();
   const work = new FollowingWork({
+    onTakenOver,
     accountsKnown: () => now.connected && now.known,
     connectedBoot: () => (now.connected ? "boot" : null),
     onAccountAdded: () => undefined,
@@ -131,7 +133,7 @@ const home = (
       requests: { withdrawEndedWaits: withdrawn },
     } as unknown as OpensteerStore,
   });
-  return { createHarnessInstance, withdrawn, work };
+  return { createHarnessInstance, onTakenOver, withdrawn, work };
 };
 /** Changes the main computer to `to`: which account there each of these goes on with. */
 const move = async (followed: readonly Account[], to = cloud) => {
@@ -329,4 +331,33 @@ it("adds nothing for a task the person continues before that computer said which
   expect(createHarnessInstance).toHaveBeenCalledOnce();
   expect(continueAtMainComputer).toHaveBeenCalledTimes(2);
   expect(withdrawn).toHaveBeenCalledTimes(2);
+});
+
+it("takes over until each task had its first chance here, also where some wait for the person", async () => {
+  account("ambient", cloud);
+  vi.mocked(followedAccounts).mockResolvedValue([account("ambient")]);
+  const now = { connected: true, known: false };
+  const { onTakenOver, work } = home(cloud, now);
+  work.wake();
+  await work.idle();
+  expect(work.takingOver).toBe(true);
+  expect(onTakenOver).not.toHaveBeenCalled();
+  now.known = true;
+  // One whose last Run was never confirmed as stopped keeps its mark.
+  for (let again = 0; again < 2; again += 1) {
+    work.wake();
+    await work.idle();
+    expect(work.takingOver).toBe(false);
+  }
+  expect(onTakenOver).toHaveBeenCalledOnce();
+  await work.close();
+});
+
+it("takes nothing over at any other start", async () => {
+  vi.mocked(followedAccounts).mockResolvedValue([]);
+  const { work } = home(cloud, { connected: false, known: false });
+  work.wake();
+  await work.idle();
+  expect(work.takingOver).toBe(false);
+  await work.close();
 });

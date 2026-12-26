@@ -97652,6 +97652,10 @@
            "filesArriving": {
             "type": "boolean",
             "const": true
+           },
+           "takingOver": {
+            "type": "boolean",
+            "const": true
            }
           },
           "required": [
@@ -102919,6 +102923,10 @@
             ]
            },
            "filesArriving": {
+            "type": "boolean",
+            "const": true
+           },
+           "takingOver": {
             "type": "boolean",
             "const": true
            }
