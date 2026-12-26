@@ -2454,8 +2454,8 @@ async function runDesktop(
     await personal.resumeIfConfigured();
   })().catch((error) => reportNonFatal("desktop.personal.resume-failed", error));
   nativeAuth.subscribe((state) => {
-    if (state.account.status !== "signed-in") return;
-    mainComputerMove.signedIn();
+    if (state.account.status === "signed-in") mainComputerMove.signedIn();
+    else if (!state.account.identity) mainComputerMove.observe(null);
   });
   void mainComputerMove
     .resume()

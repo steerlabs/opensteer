@@ -455,7 +455,9 @@ export class MainComputerMove {
 
   /** Whether a move to this Mac is under way that an update here would only disturb. */
   get holdsUpdate(): boolean {
-    return this.#ours() !== null && this.#problem !== "update";
+    return (
+      !this.#disposed && this.#holds === 0 && this.#ours() !== null && this.#problem !== "update"
+    );
   }
 
   view(): MoveView | null {
@@ -533,7 +535,7 @@ export class MainComputerMove {
         },
         (error: unknown) => this.#ports.log?.("desktop.main-computer-move.kept-unread", error),
       );
-    void this.nudge();
+    this.#changed();
   }
 
   /**
@@ -583,13 +585,14 @@ export class MainComputerMove {
     this.#generation += 1;
     this.#lookSoon(null);
     this.#copying?.abort();
+    this.#emit();
     let released = false;
     const release = () => {
       if (released) return;
       released = true;
       this.#holds -= 1;
       if (this.#holds > 0) return;
-      void this.nudge();
+      this.#changed();
     };
     try {
       await this.#inFlight;
@@ -617,13 +620,13 @@ export class MainComputerMove {
       if (sameAccount(this.#ports.account.identity(), waiting.account))
         void this.#chooseAgain(waiting.deploymentId, waiting.fromKept);
     }
-    if (this.#problem !== "sign-in") return;
-    this.#problem = null;
-    this.#retry = 0;
-    this.#cancelTimer?.();
-    this.#cancelTimer = null;
-    this.#emit();
-    void this.nudge();
+    if (this.#problem === "sign-in" && this.#ours()) {
+      this.#problem = null;
+      this.#retry = 0;
+      this.#cancelTimer?.();
+      this.#cancelTimer = null;
+    }
+    this.#changed();
   }
 
   /** After downloads that never authenticated: download it again, as many times as before. */
@@ -723,6 +726,7 @@ export class MainComputerMove {
     this.#cancelTimer?.();
     this.#cancelTimer = null;
     this.#lookSoon(null);
+    this.#emit();
     this.#listeners.clear();
   }
 
@@ -1282,6 +1286,12 @@ export class MainComputerMove {
       this.#cancelTimer = null;
       run();
     }, ms);
+  }
+
+  // Whose move this is can change even while a retry is waiting or a pass is suspended.
+  #changed(): void {
+    this.#emit();
+    void this.nudge();
   }
 
   #emit(): void {

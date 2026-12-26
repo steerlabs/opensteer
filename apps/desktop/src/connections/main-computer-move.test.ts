@@ -800,6 +800,60 @@ describe("a Change aimed at this Mac", () => {
     expect(move.notice()).toEqual({ kind: "move-stopped" });
   });
 
+  it("tells the power listener when a move is suspended, released or signed out", async () => {
+    const { move, state, changeHere, listed } = world();
+    const owner = state.account;
+    let awake = false;
+    move.subscribe(() => {
+      awake = move.holdsUpdate;
+    });
+    changeHere();
+    state.sourceAsleep = true;
+    move.observe(listed());
+    await move.nudge();
+    expect(awake).toBe(true);
+    const release = await move.suspend();
+    const nested = await move.suspend();
+    expect(awake).toBe(false);
+    release();
+    expect(awake).toBe(false);
+    nested();
+    expect(awake).toBe(true);
+    const finish = await move.suspend();
+    state.account = null;
+    finish();
+    await move.nudge();
+    expect(awake).toBe(false);
+    state.account = owner;
+    move.signedIn();
+    expect(awake).toBe(true);
+    move.dispose();
+    expect(awake).toBe(false);
+  });
+
+  it("keeps the Mac awake only for the account the move belongs to", async () => {
+    const { move, state, changeHere, listed } = world();
+    let awake = false;
+    move.subscribe(() => {
+      awake = move.holdsUpdate;
+    });
+    changeHere();
+    state.sourceAsleep = true;
+    move.observe(listed());
+    await move.nudge();
+    expect(awake).toBe(true);
+    const owner = state.account;
+    state.account = { issuer: "https://account.example", subject: "acct_other" };
+    move.signedIn();
+    expect(awake).toBe(false);
+    state.account = owner;
+    move.signedIn();
+    expect(awake).toBe(true);
+    state.account = null;
+    move.observe(null);
+    expect(awake).toBe(false);
+  });
+
   it("leaves a move alone while another account is signed in, and carries on after its own", async () => {
     const { move, state, settle, changeHere, listed } = world();
     changeHere();
