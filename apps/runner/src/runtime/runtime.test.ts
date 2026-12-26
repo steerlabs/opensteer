@@ -5100,7 +5100,7 @@ describe("RunnerRuntime", () => {
       });
       vi.spyOn(containment, "liveRoots").mockResolvedValue(1);
       vi.spyOn(containment, "detached").mockResolvedValue([
-        { id: "detached:9@1", command: "nohup build" },
+        { id: "detached:9@1", program: "build" },
       ]);
       const runtime = configuredRuntime({ environmentId, registry, containment });
       runtime.setHostBackgroundWork(true);
@@ -5114,7 +5114,7 @@ describe("RunnerRuntime", () => {
         await waitUntil(
           () => runtime.activeRunIds().length === 0 && hasEvent(messages, "run.completed"),
         );
-        const items = [{ id: "detached:9@1", kind: "command", label: "nohup build" }];
+        const items = [{ id: "detached:9@1", kind: "command", label: "build" }];
         await waitUntil(() =>
           messages.some((sent) => sent.type === "runner.background-work" && sent.items.length > 0),
         );
@@ -5129,7 +5129,7 @@ describe("RunnerRuntime", () => {
         expect(reports()).toMatchObject([
           {
             runId: command.context.runId,
-            text: `${reason}\n- nohup build`,
+            text: `${reason}\n- build`,
             threadId: command.context.threadId,
             wakes: false,
           },

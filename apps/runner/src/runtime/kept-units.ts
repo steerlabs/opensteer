@@ -1,5 +1,6 @@
-import { randomUUID } from "node:crypto";
-import { readFile, rename, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { open, readFile, rename } from "node:fs/promises";
+import { dirname } from "node:path";
 import {
   backgroundEndedText,
   RunIdSchema,
@@ -7,9 +8,10 @@ import {
   type RunId,
   type ThreadId,
 } from "@opensteer/core";
+import { syncDirectory } from "@opensteer/shared/privateFiles";
 import { z } from "zod";
 import type { BackgroundWork } from "./background-work.js";
-import { listLinuxProcesses } from "./execution-containment.js";
+import { executionScopeVariable, listLinuxProcesses } from "./execution-containment.js";
 
 /** Names the task in every command it runs, so also in a unit that `systemd-run -E` hands it to. */
 export const taskVariable = "OPENSTEER_TASK";
@@ -86,21 +88,23 @@ export class KeptUnits {
     if (before.machineBootId === this.#note.machineBootId) this.#note = before;
     else {
       const lost = Map.groupBy(before.units, ({ threadId }) => threadId);
-      await this.#save({
+      this.#note = {
         ...this.#note,
         owed: [
           ...before.owed,
-          ...[...lost.values()].map((units) => ({
-            reportId: randomUUID(),
+          ...[...lost].map(([threadId, units]) => ({
+            reportId: lostReportId(before.machineBootId, threadId),
             runId: units[0]!.runId,
-            threadId: units[0]!.threadId,
+            threadId,
             text: backgroundEndedText(
               "This computer was started again. No longer running:",
               units.map(({ name }) => ({ label: name })),
             ),
           })),
         ],
-      });
+      };
+      // On a full disk they are told all the same, and the next Runner tells the same once more.
+      await this.#save(this.#note).catch(() => undefined);
     }
     for (const report of this.#note.owed) this.#background.tell({ ...report, wakes: false }, true);
     if (!this.#due) this.#wait();
@@ -148,23 +152,46 @@ export class KeptUnits {
   }
 
   async #save(note: Note) {
-    this.#note = note;
-    await writeFile(`${this.#file}.new`, JSON.stringify(note), { mode: 0o600 });
+    const file = await open(`${this.#file}.new`, "w", 0o600);
+    try {
+      await file.writeFile(JSON.stringify(note));
+      await file.sync();
+    } finally {
+      await file.close();
+    }
     await rename(`${this.#file}.new`, this.#file);
+    await syncDirectory(dirname(this.#file));
+    this.#note = note;
   }
 }
 
-/** Each running unit of the person's systemd whose processes name a task. */
-async function listUnits(): Promise<readonly Unit[] | undefined> {
+/** The same for the same loss, so that the Home takes a second telling for the first. */
+function lostReportId(machineBootId: string, threadId: ThreadId): string {
+  const hash = createHash("sha256").update(`${machineBootId} ${threadId}`).digest("hex");
+  return hash.replace(/^(.{8})(.{4}).(.{3}).(.{3})(.{12}).*$/u, "$1-$2-8$3-a$4-$5");
+}
+
+const unitName = /\/user@\d+\.service\/(?:.*\/)?([!-.0-~]{1,255}\.(?:service|scope))(?:\/|$)/mu;
+const unitOf = async (pid: number | "self") =>
+  unitName.exec(await readFile(`/proc/${pid}/cgroup`, "utf8").catch(() => ""))?.[1];
+
+/**
+ * Each running unit of the person's systemd whose processes name a task. The Runner can be such a
+ * unit itself, and what it runs for a task names that task, too: it carries an execution's scope.
+ */
+export async function listUnits(): Promise<readonly Unit[] | undefined> {
   const { incomplete, processes } = await listLinuxProcesses(taskVariable);
   if (incomplete) return;
+  const own = await unitOf("self");
   const units = new Map<string, Unit>();
   for (const { pid, scope } of processes) {
     const task = ThreadIdSchema.safeParse(scope);
     if (!task.success) continue;
-    const group = await readFile(`/proc/${pid}/cgroup`, "utf8").catch(() => "");
-    const name = /\/user@\d+\.service\/(?:.*\/)?([^/\n]+\.(?:service|scope))/u.exec(group)?.[1];
-    if (name) units.set(`${task.data} ${name}`, { name, threadId: task.data });
+    const environment = await readFile(`/proc/${pid}/environ`, "latin1").catch(() => undefined);
+    if (environment === undefined || `\0${environment}`.includes(`\0${executionScopeVariable}=`))
+      continue;
+    const name = await unitOf(pid);
+    if (name && name !== own) units.set(`${task.data} ${name}`, { name, threadId: task.data });
   }
   return [...units.values()].sort((left, right) => (left.name < right.name ? -1 : 1));
 }

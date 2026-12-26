@@ -105,20 +105,20 @@ it("tells the task what ended without it, and never claims an unproven end", () 
 it("lists what the agent detached, stays for none of it, and tells the task when it is ended", async () => {
   const { tracker, lists, reports, publish } = setup();
   publish({ type: "ended", id: "one", outcome: "completed" });
-  const build = { id: "a", command: "nohup build private" };
+  const build = { id: "a", program: "build private" };
   const look = vi
-    .fn<() => Promise<{ id: string; command: string }[] | undefined>>()
+    .fn<() => Promise<{ id: string; program: string }[] | undefined>>()
     .mockResolvedValue([build])
     .mockResolvedValueOnce(undefined)
-    .mockResolvedValueOnce([build, { id: "b", command: "tmux new -d" }])
+    .mockResolvedValueOnce([build, { id: "b", program: "tmux" }])
     .mockResolvedValueOnce(undefined)
     .mockRejectedValueOnce(new Error("ps took too long"));
   // No answer at first, as while a build starts: it looks again.
   await tracker.follow("scope", look);
   await vi.advanceTimersByTimeAsync(30_000);
   const both = [
-    { id: "a", kind: "command", label: "nohup build hidden" },
-    { id: "b", kind: "command", label: "tmux new -d" },
+    { id: "a", kind: "command", label: "build hidden" },
+    { id: "b", kind: "command", label: "tmux" },
   ];
   expect(lists().at(-1)).toMatchObject({ items: both });
   expect(tracker.running("scope")).toBe(false);
@@ -134,7 +134,7 @@ it("lists what the agent detached, stays for none of it, and tells the task when
 
   tracker.retire("scope", true, "Stopped to make room for another engine.");
   expect(reports()).toMatchObject([
-    { text: "Stopped to make room for another engine.\n- nohup build hidden", wakes: false },
+    { text: "Stopped to make room for another engine.\n- build hidden", wakes: false },
   ]);
   await vi.advanceTimersByTimeAsync(60_000);
   expect(look).toHaveBeenCalledTimes(5);

@@ -158,17 +158,17 @@ type ProcessProbe = (pid: number) => "alive" | "gone" | "unknown";
 /** When Linux started a process, in clock ticks since the computer did. */
 const startOf = ({ identity }: ListedProcess) => Number(identity.slice(identity.indexOf("@") + 1));
 
-/** The command line of each process that still runs. */
-async function commandLines(
+/** The arguments of each process that still runs. A Mac says them in one line, cut at the spaces. */
+async function processArguments(
   pids: readonly number[],
   platform: NodeJS.Platform,
-): Promise<ReadonlyMap<number, string>> {
+): Promise<ReadonlyMap<number, readonly string[]>> {
   if (platform === "linux")
     return new Map(
       await Promise.all(
         pids.map(async (pid) => {
           const line = await readFile(`/proc/${pid}/cmdline`, "utf8").catch(() => "");
-          return [pid, line.replaceAll("\0", " ")] as const;
+          return [pid, line.split("\0")] as const;
         }),
       ),
     );
@@ -179,8 +179,24 @@ async function commandLines(
     { signal: AbortSignal.timeout(2_000) },
   );
   return new Map(
-    [...stdout.matchAll(/^\s*(\d+) (.*)$/gmu)].map(([, pid, line]) => [Number(pid), line!]),
+    [...stdout.matchAll(/^\s*(\d+) (.*)$/gmu)].map(([, pid, line]) => [
+      Number(pid),
+      line!.split(" "),
+    ]),
   );
+}
+
+const interpreter = /^(?:ba|da|z|k|fi)?sh$|^(?:node|bun|deno|python|ruby|perl|php)[\d.]*$/u;
+
+/**
+ * What a process is called for people: its program, and the file of a script. Never another
+ * argument, which can hold a password or a token that nobody here knows to hide.
+ */
+function programName([command = "", script = ""]: readonly string[]): string {
+  const name = (file: string) => file.slice(file.lastIndexOf("/") + 1);
+  const program = name(command).replace(/^-/u, "");
+  const runsFile = interpreter.test(program) && /^[^-]/u.test(script);
+  return runsFile ? `${program} ${name(script)}` : program;
 }
 
 function normalizeInventory(result: readonly ListedProcess[] | ProcessInventory): {
@@ -355,7 +371,8 @@ export class ExecutionContainment {
     "pid" | "environment"
   >[];
   readonly #readProcStat: (pid: number) => string;
-  readonly #commands: (pids: readonly number[]) => Promise<ReadonlyMap<number, string>>;
+  readonly #platform: NodeJS.Platform;
+  readonly #arguments: typeof processArguments;
   readonly #selfPid: number;
   readonly #terminationGraceMs: number;
   readonly #cgroups: LinuxExecutionCgroups | null;
@@ -378,7 +395,7 @@ export class ExecutionContainment {
       "pid" | "environment"
     >[];
     readonly readProcStat?: (pid: number) => string;
-    readonly commands?: (pids: readonly number[]) => Promise<ReadonlyMap<number, string>>;
+    readonly processArguments?: typeof processArguments;
     readonly selfPid?: number;
     readonly platform?: NodeJS.Platform;
     readonly terminationGraceMs?: number;
@@ -406,7 +423,8 @@ export class ExecutionContainment {
     this.#supervisedProcesses = options.supervisedProcesses ?? runningSupervisedProcesses;
     this.#readProcStat =
       options.readProcStat ?? ((pid) => readFileSync(`/proc/${pid}/stat`, "latin1"));
-    this.#commands = options.commands ?? ((pids) => commandLines(pids, platform));
+    this.#platform = platform;
+    this.#arguments = options.processArguments ?? processArguments;
     this.#selfPid = options.selfPid ?? process.pid;
     this.#terminationGraceMs = options.terminationGraceMs ?? terminationGraceMs;
     this.#cgroups = options.cgroups ?? null;
@@ -579,13 +597,13 @@ export class ExecutionContainment {
   }
 
   /**
-   * What `executionId` runs beside its engine: each process tree its agent detached, by command
-   * line. The engine is its supervisor, or on Linux the first child of that supervisor, which
+   * What `executionId` runs beside its engine: each process tree its agent detached, by the name
+   * of its program. The engine is its supervisor, or on Linux the first child of that supervisor, which
    * adopts what is detached later. Undefined when the trees cannot be told apart.
    */
   async detached(
     executionId: string,
-  ): Promise<readonly { readonly id: string; readonly command: string }[] | undefined> {
+  ): Promise<readonly { readonly id: string; readonly program: string }[] | undefined> {
     const { newborn, roots } = await this.#roots(executionId, true);
     if (!roots || (newborn && !roots.length)) return;
     const supervisors = [...this.#supervisorPids()];
@@ -598,10 +616,13 @@ export class ExecutionContainment {
     }
     const left = roots.filter(({ pid }) => !engines.has(pid));
     if (!left.length) return [];
-    const commands = await this.#commands(left.map(({ pid }) => pid));
+    const found = await this.#arguments(
+      left.map(({ pid }) => pid),
+      this.#platform,
+    );
     return left.flatMap(({ identity, pid }) => {
-      const command = commands.get(pid)?.trim();
-      return command ? [{ id: `detached:${identity}`, command }] : [];
+      const program = programName(found.get(pid) ?? []);
+      return program ? [{ id: `detached:${identity}`, program }] : [];
     });
   }
 

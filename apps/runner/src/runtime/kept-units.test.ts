@@ -1,8 +1,9 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createId } from "@opensteer/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { KeptUnits } from "./kept-units.js";
 
 let directory: string;
@@ -65,7 +66,7 @@ it("tells each task what a restart of the computer ended, until the Home has it"
     true,
   );
 
-  // Not acknowledged, both are told again. Then one is.
+  // Not acknowledged, both are told again, as the same reports. Then one is.
   const again = runner("two", { units: [] });
   await again.kept.close();
   expect(again.tell.mock.calls).toEqual(restarted.tell.mock.calls);
@@ -103,6 +104,21 @@ it("forgets a unit only after two looks without it, and none for a look without 
   const restarted = runner("two", { units: [] });
   await restarted.kept.close();
   expect(restarted.tell).not.toHaveBeenCalled();
+});
+
+it("tells a loss that it cannot note, and the next Runner tells the same", async () => {
+  const before = runner("one", { units: [{ name: "build.service", threadId: first }] });
+  before.kept.look(first, run);
+  await before.kept.close();
+  // Nothing can be written there now.
+  await mkdir(join(directory, "kept-units.json.new"));
+  const restarted = runner("two", { units: [] });
+  await restarted.kept.close();
+  const again = runner("two", { units: [] });
+  await again.kept.close();
+  expect(restarted.tell).toHaveBeenCalledOnce();
+  expect(z.uuid().safeParse(restarted.tell.mock.calls[0]![0].reportId).success).toBe(true);
+  expect(again.tell.mock.calls).toEqual(restarted.tell.mock.calls);
 });
 
 it("starts empty after a note it cannot read", async () => {

@@ -201,7 +201,7 @@ export class BackgroundWork {
    */
   async follow(
     scope: string,
-    look: () => Promise<readonly { readonly id: string; readonly command: string }[] | undefined>,
+    look: () => Promise<readonly { readonly id: string; readonly program: string }[] | undefined>,
   ): Promise<void> {
     const session = this.#sessions.get(scope);
     if (!session) return;
@@ -213,11 +213,11 @@ export class BackgroundWork {
       for (const { id, detached } of session.running.values())
         if (detached && !ids.has(id)) ended = session.running.delete(id);
       if (ended) this.#publish(session);
-      for (const { id, command } of found)
+      for (const { id, program } of found)
         this.#run(session, {
           id,
           kind: "command",
-          label: session.scrub(command).slice(0, 500),
+          label: session.scrub(program).slice(0, 500),
           output: "",
           lastActivity: session.running.get(id)?.lastActivity ?? Date.now(),
           detached: true,

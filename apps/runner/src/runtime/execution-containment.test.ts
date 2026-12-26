@@ -303,19 +303,26 @@ describe("ExecutionContainment.liveRoots", () => {
     await expect(containment.liveRoots("run_1")).resolves.toBe(1);
   });
 
-  it("names what an agent detached from its engine, by the command line of each tree", async () => {
+  it("names what an agent detached by its program and script, never by another argument", async () => {
     const listed: { identity: string; pid: number; ppid: number; scope: string | null }[] = [];
     let supervisors = [20];
-    const commands = vi.fn(
+    const lines: Record<number, readonly string[]> = {
+      19: ["/usr/bin/curl", "-H", "Authorization: Bearer secret"],
+      30: ["-bash", "/Users/me/build all.sh", "--token", "secret"],
+      34: ["/usr/bin/python3.12", "-c", "login('secret')"],
+      35: ["node", "/repo/node_modules/.bin/vitest", "--secret"],
+      36: ["mysql", "secret"],
+    };
+    const processArguments = vi.fn(
       async (pids: readonly number[]) =>
-        new Map(pids.filter((pid) => pid !== 32).map((pid) => [pid, `command ${pid} `])),
+        new Map(pids.flatMap((pid) => (lines[pid] ? [[pid, lines[pid]] as const] : []))),
     );
     const containment = new ExecutionContainment({
       bootId: "rbt_a",
       dataDirectory: "/data",
       listProcesses: async () => listed,
       supervisorPids: () => supervisors,
-      commands,
+      processArguments,
     });
     const scope = containment.scope("run_1");
     // Linux: the engine is the supervisor's first child, and has a child of its own.
@@ -325,22 +332,28 @@ describe("ExecutionContainment.liveRoots", () => {
       { identity: "21@99999", pid: 21, ppid: 20, scope },
     );
     await expect(containment.detached("run_1")).resolves.toEqual([]);
-    expect(commands).not.toHaveBeenCalled();
+    expect(processArguments).not.toHaveBeenCalled();
     // 19 was given out again: the lower number started later. 32 ended before it was read.
     listed.push(
       { identity: "19@100000", pid: 19, ppid: 20, scope },
       { identity: "32@100001", pid: 32, ppid: 20, scope },
       { identity: "33@100002", pid: 33, ppid: 19, scope },
+      { identity: "34@100003", pid: 34, ppid: 20, scope },
+      { identity: "35@100004", pid: 35, ppid: 20, scope },
+      { identity: "36@100005", pid: 36, ppid: 20, scope },
     );
     await expect(containment.detached("run_1")).resolves.toEqual([
-      { id: "detached:19@100000", command: "command 19" },
+      { id: "detached:19@100000", program: "curl" },
+      { id: "detached:34@100003", program: "python3.12" },
+      { id: "detached:35@100004", program: "node vitest" },
+      { id: "detached:36@100005", program: "mysql" },
     ]);
 
     // A Mac: the supervisor is the engine, and what is detached goes to launchd.
     listed.splice(1);
     listed.push({ identity: "30@Sat Dec 26", pid: 30, ppid: 1, scope });
     await expect(containment.detached("run_1")).resolves.toEqual([
-      { id: "detached:30@Sat Dec 26", command: "command 30" },
+      { id: "detached:30@Sat Dec 26", program: "bash build all.sh" },
     ]);
     // An engine that several Runs share stands outside.
     supervisors = [];
@@ -412,7 +425,7 @@ describe("ExecutionContainment.liveRoots", () => {
         return listed.map((process) => ({ ...process, scope: containment.scope("run_1") }));
       },
       supervisorPids: () => [20],
-      commands: async (pids) => new Map(pids.map((pid) => [pid, `command ${pid}`])),
+      processArguments: async (pids) => new Map(pids.map((pid) => [pid, [`/bin/job-${pid}`]])),
       cgroups: new LinuxExecutionCgroups({
         installation: "inst",
         root: "/sys/fs/cgroup/test",
@@ -429,7 +442,7 @@ describe("ExecutionContainment.liveRoots", () => {
         liveRoots: await during(() => containment.liveRoots("run_1")),
         liveProcessRoots: await during(() => containment.liveProcessRoots("run_1")),
         detached: (await during(() => containment.detached("run_1")))?.map(
-          ({ command }) => command,
+          ({ program }) => program,
         ),
       };
     };
@@ -448,7 +461,7 @@ describe("ExecutionContainment.liveRoots", () => {
     await expect(look([20, 21, 22, 30], [20, 21, 22, 31])).resolves.toEqual({
       liveRoots: 1,
       liveProcessRoots: "unverifiable",
-      detached: ["command 22"],
+      detached: ["job-22"],
     });
 
     // Beside a shared engine, all there is can be what an ended process has just started.
