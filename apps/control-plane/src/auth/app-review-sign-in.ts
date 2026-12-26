@@ -1,5 +1,5 @@
 import { runWithTransaction } from "@better-auth/core/context";
-import { normalizeIdentityEmail } from "@opensteer/core";
+import { foldEmail, normalizeIdentityEmail } from "@opensteer/core";
 import type { BetterAuthPlugin } from "better-auth";
 import { APIError, createAuthEndpoint, formCsrfMiddleware } from "better-auth/api";
 import { setSessionCookie } from "better-auth/cookies";
@@ -50,7 +50,7 @@ export function appReviewSignIn(configs: AppReviewSignInConfig | readonly AppRev
             throw new APIError("FORBIDDEN", { message: "Request origin is not allowed" });
           }
           const given = createHash("sha256").update(ctx.body.password).digest();
-          const named = ctx.body.email.normalize("NFKC").trim().toLowerCase();
+          const named = foldEmail(ctx.body.email);
           // Every account's password is compared, so the time taken names none of them.
           const matched = accounts.filter(
             (account) => timingSafeEqual(account.passwordDigest, given) && account.email === named,

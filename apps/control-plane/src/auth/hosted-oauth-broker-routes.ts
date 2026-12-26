@@ -54,6 +54,7 @@ export function registerHostedOAuthBrokerRoutes(
     readonly appleSignIn?: boolean;
     readonly appReviewSignIn?: boolean;
     readonly googleSignIn?: boolean;
+    readonly companySignIn?: boolean;
     readonly authenticator: ControlPlaneAuthenticator;
     readonly auth?: ControlPlaneAuth;
     readonly broker: HostedOAuthBrokerService;
@@ -197,6 +198,11 @@ export function registerHostedOAuthBrokerRoutes(
                 !!dependencies.appReviewSignIn &&
                 !dependencies.googleSignIn &&
                 !dependencies.appleSignIn,
+              ...(dependencies.companySignIn
+                ? {
+                    companySignInHref: `/sign-in/company?${new URLSearchParams({ return_to: request.url })}`,
+                  }
+                : {}),
             }),
           });
           // Its forms post back to this site, which checks their origin: under no-referrer a

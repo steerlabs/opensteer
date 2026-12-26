@@ -1026,6 +1026,7 @@ integration("every Cloud Computer's browser in the pool (0040_browser_always_poo
       "0079_main_computer_work_ready",
       "0080_main_cloud_browser",
       "0081_several_cloud_browsers",
+      "0082_companies",
     ]);
 
     const computers = await sql<{ id: string; browserMode: string; slotErased: boolean }>`
@@ -1845,5 +1846,49 @@ integration("moves served by their source (0064_deployment_transfer_archive)", (
       { id: `dtr_${uuid("3")}`, state: "cancelled", cancelled: true, sealedArchive: null },
       { id: `dtr_${uuid("4")}`, state: "completed", cancelled: false, sealedArchive: null },
     ]);
+  });
+});
+
+integration("companies from 0081 (0082_companies)", () => {
+  it("lets people sign in while it waits for somebody who reads the Accounts for long", async () => {
+    const name = `opensteer_companies_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
+    const url = new URL(databaseUrl!);
+    url.pathname = "/postgres";
+    const maintenance = new Pool({ connectionString: url.toString() });
+    url.pathname = `/${name}`;
+    const open = (maxConnections = 1) =>
+      createControlPlaneDatabase({ connectionString: url.toString(), maxConnections });
+    const [database, reader, people] = [open(), open(), open()];
+    try {
+      await maintenance.query(`create database ${name}`);
+      await migrateControlPlaneTo(database, "0081_several_cloud_browsers");
+      const read = (from: Kysely<ControlPlaneDatabaseSchema>) =>
+        sql`select count(*) from public.users`.execute(from);
+      let migrated: ReturnType<typeof migrateControlPlaneTo> | undefined;
+      await reader.transaction().execute(async (long) => {
+        await read(long);
+        migrated = migrateControlPlaneTo(database, "0082_companies");
+        await vi.waitFor(
+          async () => {
+            const waits = await maintenance.query(
+              `select 1 from pg_stat_activity where datname = $1 and wait_event_type = 'Lock'`,
+              [name],
+            );
+            expect(waits.rowCount).toBe(1);
+          },
+          { interval: 20, timeout: 10_000 },
+        );
+        const asked = performance.now();
+        await read(people);
+        expect(performance.now() - asked).toBeLessThan(5_000);
+      });
+      const { results } = await migrated!;
+      expect(results).toMatchObject([{ migrationName: "0082_companies", status: "Success" }]);
+      await sql`select company_id, former_company_domain from public.users`.execute(people);
+    } finally {
+      for (const each of [people, reader, database]) await each.destroy();
+      await maintenance.query(`drop database if exists ${name}`);
+      await maintenance.end();
+    }
   });
 });

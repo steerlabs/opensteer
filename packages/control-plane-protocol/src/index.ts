@@ -775,6 +775,12 @@ export type UpdateAccountSessionProfileResponse = z.infer<
   typeof UpdateAccountSessionProfileResponseSchema
 >;
 
+/**
+ * The `provider` an app's authorization request names for "Use your company sign-in", beside
+ * `apple` and `google`: the Account's own page then asks for the work email.
+ */
+export const companySignInHint = "company";
+
 export const IssueHostAccountAdoptionProofRequestSchema = z
   .object({
     account: HostAccountIdentitySchema,
