@@ -541,6 +541,7 @@ export interface HomeWorkInFlight {
     readonly runId: RunId;
     readonly threadId: ThreadId;
     readonly requestedBy: UserId;
+    readonly bindingGeneration: number | null;
   }[];
   readonly runningOccurrences: number;
   readonly dispatchedCommands: number;
@@ -549,13 +550,20 @@ export interface HomeWorkInFlight {
   readonly activeDeliveries: number;
 }
 
+/**
+ * The key of a Run's stop for a move: one stop, however often one pause asks. A pause that took too
+ * long lets the Run go on with a new attempt, and the next pause of the same move stops that one.
+ */
+export const moveStopKey = (transferId: string, run: HomeWorkInFlight["runs"][number]) =>
+  `seal:${transferId}:${run.runId}:${run.bindingGeneration}`;
+
 /** What a sealed Home still has in flight; a quiesced archive waits until it is all settled. */
 export async function readHomeWorkInFlight(
   database: Kysely<DatabaseSchema>,
 ): Promise<HomeWorkInFlight> {
   const runs = await database
     .selectFrom("runs")
-    .select(["id as runId", "threadId", "requestedBy"])
+    .select(["id as runId", "threadId", "requestedBy", "bindingGeneration"])
     .where("status", "in", ["starting", "running", "waiting"])
     .orderBy("id")
     .execute();

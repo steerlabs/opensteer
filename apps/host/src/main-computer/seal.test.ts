@@ -8,6 +8,7 @@ const run = {
   runId: "run_1" as RunId,
   threadId: "thr_1" as ThreadId,
   requestedBy: "usr_1" as UserId,
+  bindingGeneration: 1,
 };
 
 function harness(input: {

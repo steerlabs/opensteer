@@ -33,6 +33,7 @@ import {
 import { readPersonalShellSnapshot } from "./snapshot-store.js";
 import { settleSealedHomeWork } from "./deployment-adoption.js";
 import {
+  moveStopKey,
   readHomeDatabaseBytes,
   readHomeWorkInFlight,
   resolveMainComputerTarget,
@@ -584,6 +585,76 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
       expect(notes).toContain("check before repeating anything with side effects");
       expect(notes).toContain("send-the-report --to ada");
     });
+
+  it("stops an agent again in the next pause of the same move, after it went on in between", async ({
+    storeFixture,
+  }) => {
+    const { database, store, startRunFixture } = storeFixture;
+    const f = await startRunFixture("main-computer-second-pause");
+    await ensureMainComputerRow(database);
+    await recordLeaseRenewed(database, {
+      leaseUntil: new Date(Date.now() + hour),
+      renewedAt: new Date(),
+    });
+    const transferId = "transfer-twice";
+    let bindingGeneration = f.bindingGeneration;
+    for (const ordinal of [1, 2]) {
+      await sealMainComputer(database, { transferId, at: new Date() });
+      const { runs } = await readHomeWorkInFlight(database);
+      expect(runs).toMatchObject([{ runId: f.run.id, bindingGeneration }]);
+      const stop = () =>
+        store.enqueueRunnerControl({
+          type: "run.interrupt",
+          idempotencyKey: moveStopKey(transferId, runs[0]!),
+          keepQueueRunning: true,
+          forMove: true,
+          requestedBy: f.userId,
+          runId: f.run.id,
+          threadId: f.threadId,
+        });
+      // A pause that is tried again asks for the same stop.
+      expect(await stop()).toMatchObject({ wasDuplicate: false });
+      expect(await stop()).toMatchObject({ wasDuplicate: true });
+      await store.commitRunnerEvent({
+        environmentId: f.environmentId,
+        runnerBootId: f.runnerBootId,
+        runnerId: f.runnerId,
+        event: pendingEvent({
+          environmentId: f.environmentId,
+          bindingGeneration,
+          runId: f.run.id,
+          threadId: f.threadId,
+          ordinal,
+          type: "run.interrupted",
+          data: { status: "interrupted" },
+        }),
+      });
+      expect((await readHomeWorkInFlight(database)).runs).toEqual([]);
+      const { status } = await database
+        .selectFrom("runs")
+        .select("status")
+        .where("id", "=", f.run.id)
+        .executeTakeFirstOrThrow();
+      expect(status).toBe("queued");
+      if (ordinal === 2) break;
+      // The last files took too long: everybody goes on until the next pause.
+      await unsealMainComputer(database, transferId);
+      const execute = (await store.listPendingCommands()).find(
+        ({ runId, type }) => runId === f.run.id && type === "run.execute",
+      )!;
+      expect(await store.claimCommand(execute.id, "second-pause-dispatcher")).not.toBeNull();
+      ({ bindingGeneration } = await store.acquireExecutionBinding({
+        bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+        continuationIdentity: testContinuationIdentity,
+        harnessInstanceId: f.harnessInstance.id,
+        leaseTokenHash: "second-pause-lease",
+        runnerBootId: f.runnerBootId,
+        runnerId: f.runnerId,
+        runId: f.run.id,
+        threadId: f.threadId,
+      }));
+    }
+  });
 
   it("ends a Run stopped for a move when nothing can take its place, and records its report", async ({
     storeFixture,

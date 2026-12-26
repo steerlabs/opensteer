@@ -245,6 +245,7 @@ import {
   acquireDeploymentAuthorityLease,
   buildMessageSearchIndex,
   readHomeDatabaseBytes,
+  moveStopKey,
   readHomeWorkInFlight,
   readMainComputer,
   resumeAfterRestore,
@@ -6206,7 +6207,7 @@ export async function createHostRuntime(
         try {
           await commands.sendControl({
             type: "run.interrupt",
-            idempotencyKey: `seal:${transferId}:${run.runId}`,
+            idempotencyKey: moveStopKey(transferId, run),
             keepQueueRunning: true,
             // An older Opensteer cannot go on with a Run that was cut off: there it ends here.
             ...(moveCopies.continuesRuns(transferId) ? { forMove: true as const } : {}),
