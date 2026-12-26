@@ -254,7 +254,7 @@ export class DeploymentAccessService {
   #joinedFailure: string | null = null;
   #joinedKnown = false;
   #joinedRead = 0;
-  #loadingJoined: Promise<void> | undefined;
+  #loadingJoined: Promise<boolean> = Promise.resolve(false);
   #directoryFailure: DeploymentAccessFailure | null = null;
   /** When the Account's list was last read successfully, or null if never. */
   #directoryReadAt: number | null = null;
@@ -1701,8 +1701,11 @@ export class DeploymentAccessService {
         await carry();
         failed = false;
       } finally {
-        await this.#reloadJoined();
-        if (failed && !this.#joined.has(deploymentId)) this.#handoffs.set(deploymentId, "failed");
+        // A failed read retains the previous list. Only a fresh empty list means the
+        // former identity really was kept apart and Add can safely be offered.
+        const read = await this.#reloadJoined();
+        if ((failed || !read) && !this.#joined.has(deploymentId))
+          this.#handoffs.set(deploymentId, "failed");
         else this.#handoffs.delete(deploymentId);
         this.#publish();
       }
@@ -1854,12 +1857,12 @@ export class DeploymentAccessService {
    * because a computer that can't tell what it joined must not offer to start
    * an Opensteer as if it had joined nothing.
    */
-  #reloadJoined(): Promise<void> {
+  #reloadJoined(): Promise<boolean> {
     this.#loadingJoined = this.#readJoined(++this.#joinedRead);
     return this.#loadingJoined;
   }
 
-  async #readJoined(read: number): Promise<void> {
+  async #readJoined(read: number): Promise<boolean> {
     let joined: ReadonlySet<string> | null = null;
     let failure: string | null = null;
     try {
@@ -1867,21 +1870,22 @@ export class DeploymentAccessService {
     } catch (error) {
       failure = classifyPortFailure("devices", error).detail;
     }
-    if (this.#disposed) return;
+    if (this.#disposed) return false;
     // A caller waiting for membership must follow the newer read that superseded its own.
     if (read !== this.#joinedRead) return this.#loadingJoined;
     if (joined) {
-      if (this.#joinedKnown && sameIds(joined, this.#joined)) return;
+      if (this.#joinedKnown && sameIds(joined, this.#joined)) return true;
       for (const id of joined) if (this.#handoffs.get(id) === "failed") this.#handoffs.delete(id);
       this.#joined = joined;
       this.#joinedKnown = true;
       this.#joinedFailure = null;
     } else if (this.#joinedKnown || failure === this.#joinedFailure) {
-      return;
+      return false;
     } else {
       this.#joinedFailure = failure;
     }
     this.#publish();
+    return joined !== null;
   }
 
   /**

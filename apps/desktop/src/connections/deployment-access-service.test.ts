@@ -3925,6 +3925,41 @@ describe("the main computer", () => {
     mac.service.dispose();
   });
 
+  it("does not offer Add from an earlier empty list if membership cannot be read after handoff", async () => {
+    const cloud = deployment({ name: "Cloud Computer", source: "account" });
+    const mac = mainComputer({ deployments: [cloud], personal: personalStatus });
+    mac.port.localHome.mockResolvedValue(null as never);
+    await mac.start();
+    expect(mac.service.snapshot().mainComputer?.joined).toBeUndefined();
+    const seen: boolean[] = [];
+    mac.service.subscribe(({ mainComputer }) =>
+      seen.push(!!(mainComputer?.handoff || mainComputer?.joined)),
+    );
+    vi.spyOn(mac.fixture.ports.devices, "joinedDeploymentIds").mockRejectedValueOnce(
+      new Error("Cannot read membership"),
+    );
+    await mac.service.handoff(cloud.id, async () => undefined);
+    expect(mac.service.snapshot().mainComputer?.handoff).toBe("failed");
+    mac.fixture.emitJoined([cloud.id]);
+    await settle();
+    expect(mac.service.snapshot().mainComputer?.joined).toBe(true);
+    expect(mac.service.snapshot().mainComputer?.handoff).toBeUndefined();
+    expect(seen).not.toContain(false);
+    mac.service.dispose();
+  });
+
+  it("allows a successful empty read when the old identity was kept apart", async () => {
+    const cloud = deployment({ name: "Cloud Computer", source: "account" });
+    const mac = mainComputer({ deployments: [cloud], personal: personalStatus });
+    mac.port.localHome.mockResolvedValue(null as never);
+    await mac.start();
+    await mac.service.handoff(cloud.id, async () => undefined);
+    const standing = mac.service.snapshot().mainComputer;
+    expect(standing?.handoff).toBeUndefined();
+    expect(standing?.joined).toBeUndefined();
+    mac.service.dispose();
+  });
+
   it("keeps a failed copy distinct from a new computer, and lets the handoff retry", async () => {
     const cloud = deployment({ name: "Cloud Computer", source: "account" });
     const mac = mainComputer({ deployments: [cloud], personal: personalStatus });
