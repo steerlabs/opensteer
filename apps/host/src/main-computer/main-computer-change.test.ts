@@ -1428,9 +1428,11 @@ describe("MainComputerChange", () => {
       }),
     ]);
     expect(state.writes).toContain("change:cancelling");
+    // Opensteer started again: nothing is tried by itself, and the sentence is still there.
     await change.resume();
     await change.idle();
     expect(account.calls.filter((call) => call === "transfer.begin")).toHaveLength(1);
+    expect(mainComputerStatus(await state.read())?.stayed?.reason).toBe("disk-full");
     // There is room again: the same press as any other starts it, and the sentence is gone.
     await change.start(mac);
     expect(mainComputerStatus(await state.read())?.stayed).toBeUndefined();
