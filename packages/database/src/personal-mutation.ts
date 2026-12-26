@@ -704,6 +704,51 @@ class Mutation {
     this.touchedThreads.add(threadId);
   }
 
+  #positions: Map<ThreadId, { first: string; last: string }> | undefined;
+
+  /** The reports already hold these task rows in ID order. Take places only when an item needs one. */
+  holdTranscriptPosition(threadId: ThreadId, position: string) {
+    (this.#positions ??= new Map()).set(threadId, { first: position, last: position });
+  }
+
+  async allocateTranscriptPosition(tx: PersonalMutationTransaction, threadId: ThreadId) {
+    const held = this.#positions?.get(threadId);
+    if (held) {
+      held.last = (BigInt(held.last) + 1n).toString();
+      return held.last;
+    }
+    const thread = await tx
+      .updateTable("threads")
+      .set({
+        nextTranscriptPosition: sql<string>`next_transcript_position + 1`,
+        revision: this.sequence,
+      })
+      .where("id", "=", threadId)
+      .returning("nextTranscriptPosition")
+      .executeTakeFirstOrThrow();
+    return thread.nextTranscriptPosition;
+  }
+
+  async writeTranscriptPositions(tx: PersonalMutationTransaction) {
+    if (!this.#positions) return;
+    const changed = [...this.#positions].filter(([, position]) => position.first !== position.last);
+    this.#positions = undefined;
+    if (!changed.length) return;
+    // If another kind of write took a place too, roll back and record these Runs separately.
+    const { rows } = await sql`
+      update threads set next_transcript_position = places.last, revision = ${this.sequence}
+      from unnest(
+        ${changed.map(([id]) => id)}::text[],
+        ${changed.map(([, p]) => p.first)}::bigint[],
+        ${changed.map(([, p]) => p.last)}::bigint[]
+      ) as places(id, first, last)
+      where threads.id = places.id and threads.next_transcript_position = places.first
+      returning threads.id
+    `.execute(tx);
+    if (rows.length !== changed.length)
+      throw new Error("Transcript position changed during reports");
+  }
+
   transcriptPlacement(id: string) {
     return this.#transcript.get(id)?.placement;
   }
@@ -905,6 +950,9 @@ export type PersonalMutation = Pick<
   | "summaryWritten"
   | "reaction"
   | "react"
+  | "holdTranscriptPosition"
+  | "allocateTranscriptPosition"
+  | "writeTranscriptPositions"
   | "transcriptPlacement"
   | "stageTranscript"
   | "attentionKind"

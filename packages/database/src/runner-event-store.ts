@@ -1530,6 +1530,7 @@ async function recordTogether(
   const admitted = await admitReportsTogether(tx, taken.map(first), mutation.state.now.getTime());
   const threads = admitted.size
     ? await statementThreads(tx)
+        .select("threads.nextTranscriptPosition")
         .where(
           sql<boolean>`threads.id = any(${[...admitted.values()].map(({ run }) => run.threadId)}::text[])`,
         )
@@ -1545,8 +1546,15 @@ async function recordTogether(
   });
   if (!reports.length) return new Map();
   await lockReportedRows(tx, reports);
+  // Assistant messages take their place together with the message sequence and last reply.
+  // Leave the whole task on that path if one is interleaved with tools or reasoning.
+  for (const { together } of reports) {
+    if (!together.events.some((event) => event.type === "assistant.message"))
+      mutation.holdTranscriptPosition(together.thread.id, together.thread.nextTranscriptPosition);
+  }
   const answers = new Map<WaitingReports, readonly RunnerEventResult[]>();
   for (const { one, together } of reports) answers.set(one, await recordReports(tx, one, together));
+  await mutation.writeTranscriptPositions(tx);
   const receipts = reports.map(({ together }) => together.receipts);
   if (!(await recordReceiptsTogether(tx, mutation, receipts)))
     throw new Error("Runner ordinal changed before receipt");

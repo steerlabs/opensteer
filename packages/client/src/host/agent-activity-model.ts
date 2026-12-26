@@ -3619,6 +3619,7 @@ export function runInterruptedTitle(
   run: Pick<RunEntry, "interruptedCause" | "status">,
   options?: { readonly conversation?: boolean | undefined; readonly mobile?: boolean | undefined },
 ): string {
+  if (run.interruptedCause === "lease-lost") return "Run interrupted";
   if (isRunEngineRetired(run)) return "Run cut short";
   if (options?.conversation === true) return "Stopped.";
   return options?.mobile === true ? "This run stopped." : "Run stopped.";
@@ -3627,6 +3628,8 @@ export function runInterruptedTitle(
 export function runInterruptedMessage(
   run: Pick<RunEntry, "interruptedCause" | "status">,
 ): string | null {
+  if (run.interruptedCause === "lease-lost")
+    return "Opensteer couldn’t resume this task. Check what the agent did last. Send a message to continue.";
   if (isRunEngineRetired(run)) {
     return "This Run was cut short: Opensteer had to end its shared engine to make sure another task had stopped; it will start again when work next needs it. What it was doing at that moment may not have finished; send a message to continue.";
   }

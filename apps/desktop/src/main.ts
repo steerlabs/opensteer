@@ -1354,13 +1354,16 @@ async function runDesktop(
   });
   const sessionLost = async ({
     connection,
-    resolved: { access, deploymentId, origin },
+    resolved,
   }: import("@opensteer/client/auth").SelectedAttachment) => {
+    const { access, deploymentId, origin } = resolved;
     if (access !== "owner")
-      await deviceLifecycle?.sessionLost(
-        deploymentId,
-        () => hostNetwork.hasDeploymentCookies(deploymentId, origin),
-        async () => {
+      await deviceLifecycle?.sessionLost(deploymentId, {
+        holdsSession: () => hostNetwork.hasDeploymentCookies(deploymentId, origin),
+        stillSignedIn: async () =>
+          hostSessionExchange.supports(resolved) &&
+          (await hostSessionExchange.probe(resolved, { fresh: true })) === "authenticated",
+        runsElsewhere: async () => {
           if (
             connection.source.kind !== "account" ||
             (await deploymentProbe.reverifyHome(deploymentId)) !== "identity-mismatch"
@@ -1370,7 +1373,7 @@ async function runDesktop(
           await accountDirectoryRefresh.refreshNow("host-moved").catch(() => undefined);
           return true;
         },
-      );
+      });
   };
   const deviceSessionOptions = {
     assertSessionAllowed: async (deploymentId: string) => {

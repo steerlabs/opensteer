@@ -213,16 +213,52 @@ describe("reports of several Runs that wait for the row", () => {
     for (const run of together) expect(await recorded(run)).toEqual(expected);
   });
 
+  it("keep positions when a tool is repeated or a message takes a place between reports", async () => {
+    const [alone, tools, mixed] = await runs("positions", 3);
+    const says: Said = {
+      type: "assistant.message",
+      data: { content: [{ type: "text", text: "Done." }], messageId: createId("message") },
+    };
+    const events = [...starts("call"), ...ends("call"), ...ends("call")];
+    await fixture.store.commitRunnerEvents(await inputs(alone!, events));
+    const groups = [
+      await inputs(tools!, events),
+      await inputs(mixed!, [...starts("call"), says, ...ends("call")]),
+    ];
+    const before = await head();
+    const results = await whileHeld(() =>
+      groups.map((group) => fixture.store.commitRunnerEvents(group)),
+    );
+    expect(results.map(({ status }) => status)).toEqual(["fulfilled", "fulfilled"]);
+    expect((await head()) - before).toBe(1);
+    const one = await recorded(alone!);
+    expect(await recorded(tools!)).toEqual(one);
+    const other = await recorded(mixed!);
+    expect(BigInt(other.run.nextTranscriptPosition)).toBe(
+      BigInt(one.run.nextTranscriptPosition) + 1n,
+    );
+    expect(other.items.slice(-3).map((item) => item.kind)).toEqual([
+      "reasoning",
+      "tool",
+      "message",
+    ]);
+  });
+
   it("cost the row far less than one after the other", async () => {
     const together = await runs("cheap", 9);
     const groups = await Promise.all(together.map((run) => inputs(run, starts("call").slice(1))));
     let sent = 0;
+    let positionWrites = 0;
     const query = pg.Client.prototype.query as (...args: unknown[]) => unknown;
     const trace = vi.spyOn(pg.Client.prototype, "query").mockImplementation(function (
       this: pg.Client,
       ...args: unknown[]
     ) {
       sent += 1;
+      const statement = args[0] as string | { text?: string };
+      const text = typeof statement === "string" ? statement : statement.text;
+      if (/update "?threads"? set "?next_transcript_position"?/i.test(text ?? ""))
+        positionWrites += 1;
       return Reflect.apply(query, this, args) as never;
     });
     const count = async (action: () => Promise<unknown>) => {
@@ -233,9 +269,12 @@ describe("reports of several Runs that wait for the row", () => {
     try {
       await withLockOrderMode("off", async () => {
         const one = await count(() => fixture.store.commitRunnerEvents(groups[0]!));
+        expect(positionWrites).toBe(1);
+        positionWrites = 0;
         const eight = await count(() =>
           whileHeld(() => groups.slice(1).map((group) => fixture.store.commitRunnerEvents(group))),
         );
+        expect(positionWrites).toBe(1);
         expect(eight, `${one} for one`).toBeLessThan((one * 8) / 2);
       });
     } finally {

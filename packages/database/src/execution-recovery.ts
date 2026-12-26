@@ -8,7 +8,7 @@ import { recordPersonWaited } from "./run-visibility.js";
 import { recoverLostRunTransaction } from "./run-recovery.js";
 import { attemptForBinding } from "./run-attempts.js";
 import { lockRunProjectionRows, lockThreadProviderSession } from "./run-projection-locks.js";
-import "./connection.js";
+import { isConstraintViolation } from "./connection.js";
 import * as commandStore from "./command-store.js";
 import { resendableControlCommandTypes } from "./command-delivery.js";
 import {
@@ -560,6 +560,62 @@ export async function recoverCommandsAfterHostRestart(
   }
 }
 
+type RecoverOnAttach = (
+  generation: number,
+  input: Parameters<typeof recoverLostRunTransaction>[1],
+) => Promise<{ readonly revokedGrants: readonly RevokedRunGrant[] }>;
+
+/**
+ * A rejected replacement rolls back its whole recovery, including the note and
+ * the attempt. Reacquire the same locks and recheck the binding before ending
+ * that Run instead. Connection failures, timeouts and lock conflicts still
+ * fail the attach. Never turn a refusal into a stop of a newer attempt.
+ */
+async function commitAttachment<Result>(
+  database: Kysely<DatabaseSchema>,
+  action: (tx: Transaction<DatabaseSchema>, recover: RecoverOnAttach) => Promise<Result>,
+): Promise<Result> {
+  let refused: { generation: number; error: unknown } | undefined;
+  try {
+    return await commitPersonalMutation(database, (tx) =>
+      action(tx, async (generation, input) => {
+        try {
+          return await recoverLostRunTransaction(tx, input);
+        } catch (error) {
+          // PostgreSQL constraints and an explicit RAISE EXCEPTION from a trigger.
+          if (
+            isConstraintViolation(error) ||
+            (error instanceof Error && "code" in error && error.code === "P0001")
+          )
+            refused = { generation, error };
+          throw error;
+        }
+      }),
+    );
+  } catch (error) {
+    if (!refused || refused.error !== error) throw error;
+    const rejected = refused;
+    console.warn("Opensteer could not resume a Run when its computer reconnected");
+    return commitPersonalMutation(database, (tx) =>
+      action(tx, async (generation, input) => {
+        if (generation !== rejected.generation) throw error;
+        await finalizeRunTransaction(tx, {
+          completedAt: input.now,
+          interruptedCause: "lease-lost",
+          links: input.links,
+          mayStillRun: input.mayStillRun,
+          queuedInputCancellation: "seed-input",
+          requestCancellationReason: "process-lost",
+          runId: input.runId,
+          source: "host",
+          status: "interrupted",
+        });
+        return { revokedGrants: [] };
+      }),
+    );
+  }
+}
+
 /**
  * Settles every Run bound to a Runner when it opens a connection.
  *
@@ -599,7 +655,7 @@ export async function attachRunnerExecutions(
   const resumed: ResumedExecution[] = [];
   const results: ExecutionAttachment[] = [];
   for (const execution of input.executions) {
-    const settled = await commitPersonalMutation(database, async (transaction) => {
+    const settled = await commitAttachment(database, async (transaction, recover) => {
       const revoked = (reason: string) => ({
         revokedGrants: [] as readonly RevokedRunGrant[],
         result: {
@@ -690,7 +746,7 @@ export async function attachRunnerExecutions(
         return revoked("Another execution binding holds this Run");
       }
       if (!session.leaseExpiresAt || session.leaseExpiresAt < now) {
-        const recovered = await recoverLostRunTransaction(transaction, {
+        const recovered = await recover(execution.bindingGeneration, {
           failure: {
             code: "execution_binding_expired",
             message: "The Runner stopped renewing this Run's execution binding",
@@ -1084,7 +1140,7 @@ async function recoverLostExecutions(
     .executeTakeFirst();
   const revokedGrants: RevokedRunGrant[] = [];
   for (const candidate of candidates) {
-    const recovered = await commitPersonalMutation(database, async (transaction) => {
+    const recovered = await commitAttachment(database, async (transaction, recover) => {
       const run = await transaction
         .selectFrom("runs")
         .innerJoin("threads", "threads.id", "runs.threadId")
@@ -1217,7 +1273,7 @@ async function recoverLostExecutions(
           return { revokedGrants: [] };
         }
       }
-      return recoverLostRunTransaction(transaction, {
+      return recover(run.bindingGeneration, {
         failure: recovery.failure,
         links,
         mayStillRun,

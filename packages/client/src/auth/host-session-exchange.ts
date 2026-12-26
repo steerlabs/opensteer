@@ -245,9 +245,12 @@ export class HostSessionExchange {
    */
   async probe(
     resolved: ResolvedConnection,
+    options: { readonly fresh?: boolean } = {},
   ): Promise<"authenticated" | "blocked" | "unauthenticated"> {
     if (resolved.access !== "private") this.#requireKind(resolved);
     const key = resolved.key;
+    // A refusal in flight or remembered here may predate the cookie being checked.
+    if (options.fresh) return this.#probe(resolved, key);
     const until = this.#unauthenticatedUntil.get(key);
     if (until !== undefined && this.#now().getTime() < until) return "unauthenticated";
     const existing = this.#probes.get(key);
