@@ -203,6 +203,21 @@ describe("MainComputerLeaseKeeper", () => {
     lease.close();
   });
 
+  it("keeps the ordinary renewal interval while a prepared copy waits for the person", async () => {
+    const { state, account, clock, keeper: lease } = keeper();
+    await lease.start();
+    await state.writeChange({
+      step: "waiting",
+      ahead: "copied",
+      startedAt: new Date(clock.wall()).toISOString(),
+    });
+    await lease.renewNow();
+    const asked = account.leases.length;
+    await pass(clock, hostLeaseRenewIntervalMilliseconds);
+    expect(account.leases.length - asked).toBe(1);
+    lease.close();
+  });
+
   it("learns within seconds that the other computer took over, and asks ever less while it doesn't", async () => {
     const { state, account, clock, events, keeper: lease } = keeper();
     await lease.start();
