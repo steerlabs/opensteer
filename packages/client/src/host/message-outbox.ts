@@ -104,13 +104,17 @@ export interface MessageOutboxStorage {
   remove(scope: ClientScope, localId: string): Promise<void>;
   /**
    * What this device still keeps for the same person in the same Opensteer under another key, the
-   * one that Opensteer had before it moved.
+   * one that Opensteer had before it moved. `waits`: this same sign-in kept it before the key was
+   * known, so nothing has happened to it.
    */
-  beforeMove?(
-    scope: ClientScope,
-  ): Promise<readonly { readonly place: ClientScope; readonly entry: StoredMessage }[]>;
+  beforeMove?(scope: ClientScope): Promise<readonly KeptElsewhere[]>;
   exclusive?<T>(scope: ClientScope, work: () => Promise<T>): Promise<T>;
   subscribe?(listener: () => void): () => void;
+}
+interface KeptElsewhere {
+  readonly place: ClientScope;
+  readonly entry: StoredMessage;
+  readonly waits: boolean;
 }
 /**
  * Puts a taken-back message in the durable draft it was written in, above any words
@@ -267,7 +271,7 @@ function withMessagesBeforeMove({
 }: Pick<MessageOutboxOptions, "legacy" | "session" | "storage">): MessageOutboxOptions["legacy"] {
   if (!storage.beforeMove) return legacy;
   const own = new Set<string>();
-  const left = new Map<string, { readonly place: ClientScope; readonly entry: StoredMessage }>();
+  const left = new Map<string, KeptElsewhere>();
   let place: string | null = null;
   /** Nothing is left under another key. Until then every load reads it anew: another window may have taken it. */
   let looked = false;
@@ -294,7 +298,10 @@ function withMessagesBeforeMove({
         if (!own.has(one.entry.localId)) left.set(one.entry.localId, one);
       looked ||= found?.length === 0;
       known = looked || found !== null;
-      return [...held, ...[...left.values()].map(({ entry }) => unconfirmed(entry))];
+      return [
+        ...held,
+        ...[...left.values()].map(({ entry, waits }) => (waits ? entry : unconfirmed(entry))),
+      ];
     },
     has: (scope, id) =>
       !known || left.has(id) || (legacy?.has ? legacy.has(scope, id) : own.has(id)),

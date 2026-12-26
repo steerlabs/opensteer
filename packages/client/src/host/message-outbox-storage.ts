@@ -89,8 +89,21 @@ function recordPlace(raw: string): ClientScope {
  * says nothing about the key behind it, so an address and a key prove no move.
  */
 function moved(before: ClientScope, now: ClientScope): boolean {
-  const named = ({ authorityKey }: ClientScope) => authorityKey.startsWith("[");
   return before.authorityKey !== now.authorityKey && named(before) === named(now);
+}
+const named = ({ authorityKey }: ClientScope) => authorityKey.startsWith("[");
+/**
+ * Whether this very sign-in kept something under the bare address, before it knew the key behind it.
+ * A sign-in is one Opensteer's own, so that is the same place under another name. Only in this
+ * direction: two windows that know the place differently must not take it from each other in turn.
+ */
+function sameSignIn(before: ClientScope, now: ClientScope): boolean {
+  return (
+    !named(before) &&
+    named(now) &&
+    before.loginId === now.loginId &&
+    before.accountLoginId === now.accountLoginId
+  );
 }
 
 export interface MessageRecordStorage {
@@ -332,7 +345,7 @@ export function createMessageOutboxStorage(
     return saved;
   };
   const beforeMove = async (scope: ClientScope) => {
-    const found: { readonly place: ClientScope; readonly entry: StoredMessage }[] = [];
+    const found: { place: ClientScope; entry: StoredMessage; waits: boolean }[] = [];
     for (const name of await records.keys!()) {
       if (!name.startsWith(keyPrefix) || name === key(scope)) continue;
       try {
@@ -344,10 +357,11 @@ export function createMessageOutboxStorage(
           place.deploymentId !== scope.deploymentId ||
           place.viewerId !== scope.viewerId ||
           // Without a move only the sign-in differs, and a message is private to its sign-in.
-          !moved(place, scope)
+          !(moved(place, scope) || sameSignIn(place, scope))
         )
           continue;
-        for (const entry of parse(place, raw).entries) found.push({ place, entry });
+        const waits = sameSignIn(place, scope);
+        for (const entry of parse(place, raw).entries) found.push({ place, entry, waits });
       } catch {
         // A record no one can read keeps nothing else from coming back.
       }

@@ -5,8 +5,28 @@ import {
 } from "@opensteer/client/connections";
 import type { BrowserHostClientOptions } from "./browser-host-client.js";
 
+/** The Home this browser last verified at its address: the one name everything kept here goes by. */
+const lastVerified = "opensteer:home-key:v1";
+function remembered(): string | undefined {
+  try {
+    return globalThis.localStorage.getItem(lastVerified) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+type Verified = Awaited<ReturnType<typeof verifyAccessEndpoint>>;
+const homeKey = ({ discovery, discoveryEnvelope }: Verified) =>
+  JSON.stringify([discovery.hostInstanceId, discoveryEnvelope.publicKey.spki]);
+function remember(verified: Verified): void {
+  try {
+    globalThis.localStorage.setItem(lastVerified, homeKey(verified));
+  } catch {
+    // Without it a page that cannot verify the Home goes by the address.
+  }
+}
+
 export async function browserHostAccess(origin: string) {
-  const verify = async (previous?: Awaited<ReturnType<typeof verifyAccessEndpoint>>) => {
+  const verify = async (previous?: Verified) => {
     const next = await verifyAccessEndpoint({
       // A remote page uses an access route while its Home retains its loopback origin.
       kind: "direct",
@@ -21,20 +41,16 @@ export async function browserHostAccess(origin: string) {
       previous.discoveryEnvelope.publicKey.spki !== next.discoveryEnvelope.publicKey.spki
     )
       throw new CapabilityVerificationError("identity-mismatch");
+    remember(next);
     return next;
   };
   // A move keeps the browser origin. Pin the outbox to the verified Home for this page,
   // so a new login at the same Home never looks like a move.
+  // Where it cannot be verified just now, it is still the one verified last.
   let verified = await verify().catch(() => undefined);
+  const authorityKey = verified ? homeKey(verified) : remembered();
   return {
-    ...(verified
-      ? {
-          authorityKey: JSON.stringify([
-            verified.discovery.hostInstanceId,
-            verified.discoveryEnvelope.publicKey.spki,
-          ]),
-        }
-      : {}),
+    ...(authorityKey ? { authorityKey } : {}),
     currentApiVersion: () => verified?.currentApiVersion,
     capabilities: async (options) => {
       if (!verified || options?.revalidate) verified = await verify(verified);

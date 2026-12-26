@@ -251,6 +251,23 @@ describe("app lifetime message delivery", () => {
       expect(sent).toEqual([]);
       outbox.dispose();
     });
+    it("just goes on waiting where this very sign-in kept it under the bare address", async () => {
+      const { go, home, outbox, sent, store } = await waiting();
+      const known = { ...home, authorityKey: JSON.stringify(["the Home", "its key"]) };
+      await go({ ...known, loginId: clientLoginId("next sign-in") });
+      await go({ ...known, accountLoginId: "another account sign-in" });
+      await go({ ...known, viewerId: "someone else" });
+      await go({ ...known, deploymentId: "another Opensteer" });
+      expect(rows(outbox)).toEqual([]);
+      expect(sent).toEqual([]);
+      await go(known);
+      expect(sent).toEqual(["in the pause"]);
+      expect(rows(outbox)).toEqual([]);
+      expect(store.records.size).toBe(0);
+      await go(home);
+      expect(sent).toEqual(["in the pause"]);
+      outbox.dispose();
+    });
     it("stands once when the Opensteer moves back, and not at all once it was removed", async () => {
       const { go, home, open, outbox, sent, store } = await waiting();
       await go(moved(home));
