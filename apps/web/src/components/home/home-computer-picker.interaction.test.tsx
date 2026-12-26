@@ -287,6 +287,41 @@ it("starts a sleeping Cloud Computer on a click in the box and sends the task at
   await until("opening New task started nothing", () => expect(wake).toHaveBeenCalledTimes(2));
 });
 
+it("clears a failed manual wake once the message box starts the computer", async () => {
+  Object.defineProperty(navigator, "userActivation", {
+    configurable: true,
+    value: { isActive: false },
+  });
+  onTestFinished(() => void Reflect.deleteProperty(navigator, "userActivation"));
+  const wake = vi
+    .fn<(typeof client.rpc)["machines.wakeWorkspace"]>()
+    .mockRejectedValueOnce(new Error("No reply"))
+    .mockResolvedValue({ ok: true, data: {} });
+  await mount("/", {
+    hostClient(source) {
+      const main = source.getSnapshot().environments.find((env) => env.kind === "main")!;
+      main.managedWorkspace = true;
+      main.can = { executeTasks: true, wakeWorkspace: true };
+      source.setEnvironmentConnected(main.id, false);
+      Object.defineProperty(source.rpc, "machines.wakeWorkspace", {
+        configurable: true,
+        value: wake,
+      });
+      return source;
+    },
+  });
+  const field = await until("no composer", () => composerField(document.body));
+  const button = [...document.querySelectorAll("button")].find(
+    (item) => item.textContent === "Wake computer",
+  )!;
+  await click(button);
+  expect(document.body.textContent).toContain("Couldn't confirm");
+  await click(field);
+  expect(wake).toHaveBeenCalledTimes(2);
+  expect(document.body.textContent).toContain("Waking your computer…");
+  expect(document.body.textContent).not.toContain("Couldn't confirm");
+});
+
 it("can wake the only Cloud Computer explicitly, with no picker or second device", async () => {
   const wake = vi.fn<(typeof client.rpc)["machines.wakeWorkspace"]>().mockResolvedValue({
     ok: true,

@@ -203,7 +203,11 @@ export function useWorkspaceWake(
   // Only the personal main has both flags. Keep the legacy secondary
   // workspace distinct from Home when both are present.
   const personal = computer?.home && available;
-  const active = current !== null && (available || replaced);
+  // A newly accepted wake supersedes a failed manual attempt for the same draft.
+  const active =
+    current !== null &&
+    (available || replaced) &&
+    !(draft?.waking && !replaced && current.phase !== "stopped");
 
   useEffect(() => {
     if (!active) {
