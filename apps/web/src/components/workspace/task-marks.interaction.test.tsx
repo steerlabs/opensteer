@@ -81,7 +81,7 @@ describe("task marks", () => {
         candidate.querySelector(".task-state")?.getAttribute("data-state") === "working",
     );
     if (!row) throw new Error("The sidebar lists no working task");
-    expect(row.querySelector(".task-state__arc")).not.toBeNull();
+    expect(row.querySelector(".task-state__activity")).not.toBeNull();
     expect(row.querySelector(".working-ring")).toBeNull();
     const icon = element(".task-mark", row).getAttribute("data-icon");
     await click(element(".side-task__main", row));

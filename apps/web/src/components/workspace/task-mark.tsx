@@ -94,7 +94,14 @@ export function TaskState({
     <span aria-hidden="true" className={`task-state task-state--${state}`} data-state={state}>
       {state === "working" ? (
         sidebar ? (
-          <span className="task-state__arc" />
+          <svg className="task-state__activity" viewBox="0 0 12 12">
+            <path
+              d="M2 4v4M6 1v10M10 3v6"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+            />
+          </svg>
         ) : (
           <WorkingRing />
         )

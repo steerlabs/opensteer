@@ -958,13 +958,10 @@
   width: 12px;
   height: 12px;
 }
-.task-state__arc {
+.task-state__activity {
   width: 12px;
   height: 12px;
-  border: 1.5px solid var(--ember);
-  border-right-color: transparent;
-  border-radius: 50%;
-  transform: rotate(-45deg);
+  color: var(--ember);
 }
 .side-task[data-thread-id] .task-state--asking {
   width: auto;
