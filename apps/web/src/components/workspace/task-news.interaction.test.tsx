@@ -88,6 +88,27 @@ it("tells another task's question in the window the person is in, and opens it",
   expect(shellWindow.shown).toEqual([]);
 });
 
+it("keeps the first Open task target still while other tasks finish, without a backlog", async () => {
+  const { tell } = await open();
+  const finish = (title: string) =>
+    tell({
+      kind: "reply-published",
+      title,
+      threadId: createId("thread"),
+      runId: createId("run"),
+      requestId: null,
+    });
+  await finish("First brief");
+  for (let i = 1; i < 40; i++) await finish(`Brief ${i}`);
+  expect(popUps()).toEqual([expect.stringContaining("First brief")]);
+  await act(async () => document.querySelector<HTMLElement>(".pop-up__close")!.click());
+  expect(popUps()).toEqual([]);
+  await finish("Later brief");
+  expect(popUps()).toEqual([expect.stringContaining("Later brief")]);
+  await tell();
+  expect(news()).toHaveLength(1);
+});
+
 it("leaves it to the system while the window is behind, and never says it twice", async () => {
   const { row, tell } = await open();
   shellWindow.focused = false;
