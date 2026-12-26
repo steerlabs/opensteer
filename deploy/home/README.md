@@ -41,6 +41,9 @@ options. The default configuration is `/etc/opensteer-home/config.env`.
 
 ## Failed updates
 
+Automatic database recovery requires support in both the installed updater and
+the release it installs. An older updater still uses its original recovery procedure.
+
 An update saves a copy of the database while the Home is running if the new release
 has the same migrations. Otherwise it stops the Home before saving and checks
 migrations offline. If a migration fails or the switch is interrupted before the new release becomes current,
