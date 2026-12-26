@@ -106,32 +106,22 @@ export async function checkReleasedApis({
     report(`${surface} ${tag} serves API ${window.minimum}–${window.current}`);
   };
   check("desktop-stable", desktopTags(tags, stable)[0]?.tag);
-  const home = desktopTags(tags, /^home-v(\d+\.\d+\.\d+)$/u)[0];
-  if (home) check("cloud-home", home.tag);
-  const insiders = desktopTags(tags, beta);
-  let insider = insiders[0];
-  if (request) {
-    for (const source of insiders) {
+  const newestBeta = async (pattern) => {
+    for (const { tag } of desktopTags(tags, pattern)) {
+      if (!request) return tag;
       const response = await request(
-        `https://api.github.com/repos/steerlabs/opensteer/releases/tags/${source.tag}`,
+        `https://api.github.com/repos/steerlabs/opensteer/releases/tags/${tag}`,
       );
-      if (response.status !== 404) {
-        if (!response.ok)
-          throw Error(`Cannot verify GitHub release ${source.tag} (${response.status})`);
-        const release = await response.json();
-        if (
-          release.tag_name === source.tag &&
-          release.draft === false &&
-          release.prerelease === true
-        ) {
-          insider = source;
-          break;
-        }
-      }
-      insider = undefined;
+      if (response.status === 404) continue;
+      if (!response.ok) throw Error(`Cannot verify GitHub release ${tag} (${response.status})`);
+      const release = await response.json();
+      if (release.tag_name === tag && release.draft === false && release.prerelease === true)
+        return tag;
     }
-  }
-  check("desktop-beta", insider?.tag);
+  };
+  check("desktop-beta", await newestBeta(beta));
+  const home = await newestBeta(/^home-v(\d+\.\d+\.\d+)$/u);
+  if (home) check("cloud-home", home);
 
   // A binary can launch before it downloads an update. Inspect both sources.
   // Only Apple knows which submitted build has cleared manual release. Offline

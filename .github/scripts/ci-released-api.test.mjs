@@ -229,6 +229,7 @@ test("checks published Beta releases, skips drafts and unassociated tags, and ve
   f.commit(82, 82);
   f.tag("v0.1.12-insider");
   f.tag("v0.1.11-insider");
+  f.tag("home-v0.1.13");
   let version = "0.1.8";
   const request = async (url) => {
     if (url.includes("itunes.apple.com")) {
@@ -237,7 +238,7 @@ test("checks published Beta releases, skips drafts and unassociated tags, and ve
       return Response.json({ results: [{ trackId: 6790934479, version }] });
     }
     const tag = url.split("/").at(-1);
-    return tag === "v0.1.12-insider"
+    return tag === "v0.1.12-insider" || tag === "home-v0.1.13"
       ? new Response(null, { status: 404 })
       : Response.json({ draft: tag === "v0.1.11-insider", prerelease: true, tag_name: tag });
   };
