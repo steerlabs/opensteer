@@ -11,11 +11,13 @@ import {
   useHostedExit,
   useHostedMissing,
   useHostedState,
+  useHostedDownloadNotice,
   useHostedRestore,
   useHostedWatch,
   hostedIcon,
 } from "@opensteer/client/react";
 import { deriveBrowserSecurityState, TabIdSchema } from "@opensteer/core";
+import { desktopBridge } from "../../desktop/desktop-bridge.js";
 import { useWorkspace } from "../workspace/workspace-context.js";
 import { BrowserToolbar } from "./browser-chrome.js";
 import { useBrowserCommandKeys } from "./browser-command-keys.js";
@@ -251,10 +253,8 @@ export function HostedBrowserView({
           : state.phase === "capacity"
             ? hostedNoRoom
             : retryMessage;
-  const notice =
-    tab?.loadError?.name ??
-    state.error ??
-    (state.download ? state.download.name + " · " + state.download.state : null);
+  const download = useHostedDownloadNotice(state, tab?.id);
+  const error = tab?.loadError?.name ?? state.error;
   return (
     <section
       hidden={!selected}
@@ -304,7 +304,20 @@ export function HostedBrowserView({
             onNavigated={focus}
             onStop={stop}
             zoom={zoom}
-            notice={notice}
+            notice={
+              error ? (
+                <span>{error}</span>
+              ) : download && !desktopBridge()?.downloads ? (
+                <span
+                  className={
+                    state.download?.state === "failed" ? undefined : "browser-download-status"
+                  }
+                  title={download}
+                >
+                  {download}
+                </span>
+              ) : null
+            }
             focusAddress={live && url === "about:blank"}
             find={
               finding && caps.find
