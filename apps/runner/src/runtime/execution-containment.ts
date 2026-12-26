@@ -550,20 +550,20 @@ export class ExecutionContainment {
     if (!list) return "unverifiable";
     const scope = this.scope(executionId);
     const matches = (candidate: string) => candidate === scope;
+    const before = this.#cgroups?.readProcs(this.#bootId, executionId);
     const scan = normalizeInventory(await list(executionScopeVariable));
     if (scan.incomplete) return "unverifiable";
     const seeded = new Set<string>();
     if (this.#cgroups) {
       const cgroupPids = this.#cgroups.readProcs(this.#bootId, executionId);
-      if (cgroupPids === null) return "unverifiable";
-      if (cgroupPids.length > 0) {
-        const byPid = new Map(scan.processes.map((proc) => [proc.pid, proc]));
-        for (const pid of cgroupPids) {
-          if (pid === process.pid) continue;
-          const listed = byPid.get(pid);
-          if (!listed) return "unverifiable";
-          seeded.add(listed.identity);
-        }
+      if (!before || !cgroupPids) return "unverifiable";
+      const byPid = new Map(scan.processes.map((proc) => [proc.pid, proc]));
+      for (const pid of cgroupPids) {
+        if (pid === process.pid) continue;
+        const listed = byPid.get(pid);
+        if (listed) seeded.add(listed.identity);
+        // One that started during the listing is only missing from it.
+        else if (before.includes(pid)) return "unverifiable";
       }
     }
     const members = membersOf(scan.processes, matches, seeded);

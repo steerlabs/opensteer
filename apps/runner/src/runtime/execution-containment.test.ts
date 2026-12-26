@@ -344,6 +344,44 @@ describe("ExecutionContainment.liveRoots", () => {
     await expect(containment.liveRoots("run_1")).resolves.toBe("unverifiable");
   });
 
+  it("counts a group whose commands start and end while it looks", async () => {
+    // What a task leaves in the background can be starting in the moment its Run ends.
+    let cgroupProcs = "20\n21\n30\n";
+    const fakeFs: ExecutionCgroupFs = {
+      accessWritable: () => true,
+      exists: () => true,
+      mkdir: () => undefined,
+      readdir: () => [],
+      readFile: () => cgroupProcs,
+      rmdir: () => undefined,
+      writeFile: () => undefined,
+    };
+    const listed = [
+      { identity: "20@a", pid: 20, ppid: 5 },
+      { identity: "21@a", pid: 21, ppid: 20 },
+    ];
+    const containment = new ExecutionContainment({
+      bootId: "rbt_a",
+      dataDirectory: "/data",
+      listProcesses: async () => {
+        // 30 has just ended, and 31 starts behind the reader's back.
+        cgroupProcs = "20\n21\n31\n";
+        return listed.map((process) => ({ ...process, scope: containment.scope("run_1") }));
+      },
+      supervisorPids: () => [20],
+      cgroups: new LinuxExecutionCgroups({
+        installation: "inst",
+        root: "/sys/fs/cgroup/test",
+        fs: fakeFs,
+      }),
+    });
+    await expect(containment.liveRoots("run_1")).resolves.toBe(1);
+    // One that was there the whole time and is not listed proves nothing.
+    listed.pop();
+    cgroupProcs = "20\n21\n";
+    await expect(containment.liveRoots("run_1")).resolves.toBe("unverifiable");
+  });
+
   it("serviceCgroupOnlyContains allows only Runner and clean parked engines, rejecting orphans, escaped cgroups, and app servers", () => {
     const root = "/sys/fs/cgroup/system.slice/opensteer-pcc-runner.service";
     const dirs = new Map<string, string>();
