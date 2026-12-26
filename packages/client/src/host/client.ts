@@ -1137,9 +1137,6 @@ export interface HostSnapshot {
   messageExecutionAvailable: boolean;
   /** The Home serves `task-id-v1`: this app names the task it starts, and opens it at once. */
   taskIdAvailable?: boolean;
-  integrationAppFinishAvailable?: boolean;
-  /** The Host accepts a desktop app's return port on integration sign-in. */
-  integrationAppReturnPortAvailable?: boolean;
   /**
    * The Host serves `quiet-tasks-v1`: it moves quiet tasks to Done, lists Done
    * newest Done first, and reopens a Done task when its writer may reopen it.
@@ -1157,12 +1154,6 @@ export interface HostSnapshot {
    * placement leaves, and what it moved goes back.
    */
   taskPlacements?: ReadonlyMap<string, TaskPlacement> | undefined;
-  /**
-   * The Home serves `task-group-order-v1`: a person sorts their open tasks into named groups,
-   * which stand in their list among the tasks. A Home that kept groups last (`task-groups-v1`
-   * alone) reads as one without them until it updates, its tasks in one list.
-   */
-  taskGroupsAvailable?: boolean;
   /** The Home serves `task-group-pins-v1`: a group can stand in Pinned, as a task can. */
   taskGroupPinsAvailable?: boolean;
   /** The Host accepts installed-engine update commands. */
@@ -1181,8 +1172,6 @@ export interface HostSnapshot {
   browserSignInCopyAvailable?: boolean;
   searchSuggestionsAvailable?: boolean;
   ownerViewWindowsAvailable?: boolean;
-  /** The Host advertises voice-run-v1: a call's agent runs as a Run with Opensteer's tools. */
-  voiceAvailable?: boolean;
   threads: ThreadSummary[];
   user: AuthenticatedUser | null;
   /** The signed-in person's relation to this Home, as the Home says it. Absent from older Homes. */

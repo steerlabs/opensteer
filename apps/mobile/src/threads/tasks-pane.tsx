@@ -164,7 +164,6 @@ export function TasksPane(props: {
   const read = snapshot.tasks;
   const searching = query.trim() !== "";
   const list = useMemo(() => taskList(snapshot), [snapshot]);
-  const available = snapshot.taskGroupsAvailable === true && !doneOnly;
   const groupsPinnable = snapshot.taskGroupPinsAvailable === true;
   const {
     collapsed,
@@ -172,7 +171,7 @@ export function TasksPane(props: {
     select,
     move: moveGroup,
     sheet,
-  } = useTaskGroups(hostClient, list, available, props.onNewTask);
+  } = useTaskGroups(hostClient, list, props.onNewTask);
   const doneAlone = doneOnly && keepsDone;
   const loaded = doneAlone ? doneList !== null : read !== null;
   const doneRows = keepsDone ? (doneList?.rows ?? []) : list.done;
@@ -187,7 +186,7 @@ export function TasksPane(props: {
           ),
           query,
           taskAttention(snapshot),
-          available ? list.groups : [],
+          doneOnly ? [] : list.groups,
         ).map(({ id }) => id),
       )
     : null;
@@ -209,13 +208,7 @@ export function TasksPane(props: {
     for (const day of doneDays(doneRows.filter(shown), now))
       append(day.title, day.rows, "done", doneTime);
   } else {
-    const { pinned, rest } = taskSections(
-      list,
-      available,
-      collapsed,
-      null,
-      searching ? shown : undefined,
-    );
+    const { pinned, rest } = taskSections(list, collapsed, null, searching ? shown : undefined);
     append("Chats", list.chats.filter(shown), "open");
     // Pinned and the rest are alike: tasks and groups in the person's order.
     for (const [title, entries] of [

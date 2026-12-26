@@ -136,10 +136,7 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
   const insets = useContentInsets();
   const { snapshot } = useHostSnapshot(hostClient, sameMobileTaskList);
   const tasks = useMemo(() => taskList(snapshot), [snapshot]);
-  const list = useMemo(
-    () => arrangeable(tasks, snapshot.taskGroupsAvailable === true),
-    [tasks, snapshot.taskGroupsAvailable],
-  );
+  const list = useMemo(() => arrangeable(tasks), [tasks]);
   const lines = useMemo(() => arrangeLines(list), [list]);
   const groupsPinnable = snapshot.taskGroupPinsAvailable === true;
   const { fontScale } = useWindowDimensions();

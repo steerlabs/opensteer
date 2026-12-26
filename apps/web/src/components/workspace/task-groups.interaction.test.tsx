@@ -445,11 +445,7 @@ describe("where a new task goes", () => {
 
 /** The mock Home, saying this of the person's groups. */
 const saying =
-  (
-    groups: Partial<
-      Pick<HostSnapshot, "taskGroups" | "taskGroupsAvailable" | "taskGroupPinsAvailable">
-    >,
-  ) =>
+  (groups: Partial<Pick<HostSnapshot, "taskGroups" | "taskGroupPinsAvailable">>) =>
   (source: MockHostClient): HostClient => {
     const shown = new WeakMap<HostSnapshot, HostSnapshot>();
     return new Proxy<HostClient>(source, {
@@ -584,26 +580,11 @@ describe("a pinned group", () => {
   });
 });
 
-it("offers no groups on a Home without them", async () => {
-  await mount("/", { hostClient: saying({ taskGroups: null, taskGroupsAvailable: false }) });
-  await click(element('[aria-label^="Task view"], .side-head .side-head__action'));
-  expect(inMenu("Scheduled")).toBeDefined();
-  expect(document.body.textContent).not.toContain("New group…");
-  const task = element(".side-task[data-thread-id]");
-  await act(async () => {
-    task.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-  });
-  expect(inMenu("Pin") ?? inMenu("Unpin")).toBeDefined();
-  expect(document.body.textContent).not.toMatch(/(?:Add|Move) to group/u);
-  expect(document.querySelector('.task-place__line [aria-label="Add to group"]')).toBeNull();
-  expect(document.querySelector('[aria-label^="Group: "]')).toBeNull();
-});
-
 it.each([
   { groups: null, moves: 0, when: "not before the Home says which groups there are" },
   { groups: [], moves: 1, when: "once it has, with none" },
 ])("puts tasks in order: $when", async ({ groups, moves }) => {
-  await mount("/", { hostClient: saying({ taskGroups: groups, taskGroupsAvailable: true }) });
+  await mount("/", { hostClient: saying({ taskGroups: groups }) });
   const place = vi.spyOn(client, "placeTask");
   const open = taskList(client.getSnapshot()).open.filter((task) => !task.done);
   await act(async () => {

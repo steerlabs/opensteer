@@ -7084,7 +7084,6 @@ test("a person's groups change at once, go to the Home in turn, and step back wh
       ?.rows.map(({ threadId }) => threadId);
   try {
     await client.load();
-    expect(client.getSnapshot().taskGroupsAvailable).toBe(true);
     await vi.waitFor(() => expect(client.getSnapshot().taskGroups).toEqual([]));
     const hiring = await client.createTaskGroup("Hiring");
     const sales = await client.createTaskGroup("  Sales  ");
@@ -7311,75 +7310,6 @@ test("a group is made, moved and deleted in place, with nothing ever drawn out o
     });
     for (const list of moved) expect(list[0]).toBe(c);
     expect(moved.at(-1)).toEqual([c, ...unmoved.map((item) => (item === c ? [] : item))]);
-  } finally {
-    client.dispose();
-    host.dispose();
-  }
-});
-
-test("a Home that kept groups last reads as one without them", async () => {
-  const mock = new MockHostClient({ latencyMs: 0 });
-  const host = new MockPersonalHost(mock);
-  const places: string[] = [];
-  const client = new HttpHostClient({
-    baseUrl: "http://scoped-host",
-    capabilities: ["task-arrangement-v1", "task-groups-v1"],
-    fetch: async (input, init) => {
-      if (typeof init?.body === "string" && init.body.includes('"thread.place"'))
-        places.push(init.body);
-      const response = await host.fetch(input, init);
-      const body = await response.text();
-      // Its groups carry no place.
-      return new Response(body.replaceAll(/,"orderKey":"[0-9a-f]+"(?=\}\])/gu, ""), response);
-    },
-    webSocketFactory: host.connect,
-  });
-  try {
-    const [task] = taskList(mock.getSnapshot()).open;
-    await mock.createTaskGroup("Sales", task!.threadId);
-    await client.load();
-    expect(client.getSnapshot().taskGroupsAvailable).toBe(false);
-    const list = taskList(client.getSnapshot());
-    expect(list.groups).toEqual([]);
-    expect(list.open[0]).toMatchObject({ threadId: task!.threadId, groupId: null });
-    // A move keeps the group the task has there, which this list does not show.
-    await client.placeTask(list.open.at(-1)!.threadId, {
-      pinned: false,
-      groupId: null,
-      after: null,
-    });
-    expect(places).toHaveLength(1);
-    expect(places[0]).not.toContain("groupId");
-  } finally {
-    client.dispose();
-    host.dispose();
-  }
-});
-
-test("a Home from before groups is never sent one", async () => {
-  const mock = new MockHostClient({ latencyMs: 0 });
-  const host = new MockPersonalHost(mock);
-  const places: string[] = [];
-  const client = new HttpHostClient({
-    baseUrl: "http://scoped-host",
-    capabilities: ["task-arrangement-v1"],
-    fetch: async (input, init) => {
-      if (typeof init?.body === "string" && init.body.includes('"thread.place"'))
-        places.push(init.body);
-      return host.fetch(input, init);
-    },
-    webSocketFactory: host.connect,
-  });
-  try {
-    await client.load();
-    expect(client.getSnapshot().taskGroupsAvailable).toBe(false);
-    const last = taskList(client.getSnapshot()).open.at(-1)!.threadId;
-    await client.placeTask(last, { pinned: false, groupId: null, after: null });
-    expect(places).toHaveLength(1);
-    expect(places[0]).not.toContain("groupId");
-    await expect(client.createTaskGroup("Sales")).rejects.toThrow(
-      "This Home does not support groups",
-    );
   } finally {
     client.dispose();
     host.dispose();

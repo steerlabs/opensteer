@@ -20,9 +20,7 @@ import type { TaskMenuItem } from "./task-row.js";
 
 export function sameMobileTaskList(left: HostSnapshot, right: HostSnapshot): boolean {
   return (
-    left.taskGroupsAvailable === right.taskGroupsAvailable &&
-    left.taskGroupPinsAvailable === right.taskGroupPinsAvailable &&
-    sameTaskListSource(left, right)
+    left.taskGroupPinsAvailable === right.taskGroupPinsAvailable && sameTaskListSource(left, right)
   );
 }
 
@@ -91,7 +89,7 @@ export function useTaskPlaceMenus(
   hostClient: HostClient | null,
   arranges: boolean,
   onArrange: (() => void) | null,
-  onMove: ((threadId: string) => void) | null,
+  onMove: (threadId: string) => void,
   list?: TaskList | null,
 ): (row: TaskRow) => readonly TaskMenuItem[] | undefined {
   // Compute the same boundaries as Arrange Tasks once per list, not per row.
@@ -117,7 +115,7 @@ export function useTaskPlaceMenus(
     (row: TaskRow) => {
       const { hostClient, onArrange, onMove, arranges, menus } = held;
       // A chat stands above the tasks, so it has no place among them to change.
-      if (hostClient === null || row.done || row.chat || (!arranges && !onMove)) return undefined;
+      if (hostClient === null || row.done || row.chat) return undefined;
       const position = positions.get(row.threadId);
       const up = position && position.index > 0;
       const down = position && position.index + 1 < position.size;
@@ -131,7 +129,7 @@ export function useTaskPlaceMenus(
           icon: row.pinned ? "pin.slash" : "pin",
           onPress: () => pin(hostClient, row),
         });
-      if (onMove) menu.push(taskGroupItem(row, onMove));
+      menu.push(taskGroupItem(row, onMove));
       if (arranges && onArrange)
         menu.push({ title: "Arrange Tasks…", icon: "arrow.up.arrow.down", onPress: onArrange });
       if (up)

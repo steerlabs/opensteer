@@ -1,4 +1,4 @@
-import { hostApiVersion } from "@opensteer/deployment-authority";
+import { hostApiVersion, type HostCapability } from "@opensteer/deployment-authority";
 import { CapabilityVerificationError } from "../connections/operation-error.js";
 import { clientLoginId, createId } from "@opensteer/core";
 import { createClientAction } from "../actions/client-action.js";
@@ -868,6 +868,44 @@ it("refreshes unchanged detail cursors after synchronization with at most two si
     expect(peak).toBe(2);
   } finally {
     releaseReads.resolve();
+    client.dispose();
+    host.dispose();
+  }
+});
+
+it("sends a task its group and where it was written before the Home has said what it can do", async () => {
+  const host = new MockPersonalHost();
+  const groupId = await host.client.createTaskGroup("Sales");
+  const { environmentId, harnessInstanceId, modelSelection } =
+    host.client.getSnapshot().threads[0]!;
+  const known = Promise.withResolvers<readonly HostCapability[]>();
+  const sent: unknown[] = [];
+  const client = new HttpHostClient({
+    baseUrl: "http://scoped-host",
+    capabilities: () => known.promise,
+    origin: { app: "web", device: "computer" },
+    fetch: (input, init) => {
+      if (String(input).endsWith("/commands.dispatch")) sent.push(JSON.parse(String(init!.body)));
+      return host.fetch(input, init);
+    },
+    webSocketFactory: () => host.connect(),
+  });
+  try {
+    await client.load();
+    const starting = client.dispatch({
+      type: "thread.start",
+      environmentId,
+      content: [{ type: "text", text: "Call the supplier" }],
+      execution: { harnessInstanceId, modelSelection },
+      groupId,
+      idempotencyKey: "start",
+    });
+    known.resolve(["message-execution-v1", "page-by-tab-v1"]);
+    await starting;
+    expect(sent).toMatchObject([
+      { type: "thread.start", groupId, origin: { app: "web", device: "computer" } },
+    ]);
+  } finally {
     client.dispose();
     host.dispose();
   }

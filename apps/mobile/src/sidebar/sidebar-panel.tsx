@@ -194,7 +194,6 @@ interface SidebarModel {
   readonly loaded: boolean;
   /** The Home keeps the person's own order, so a row can be pinned and arranged. */
   readonly arranges: boolean;
-  readonly groupsAvailable: boolean;
   /** The Home takes a whole group into Pinned. */
   readonly groupsPinnable: boolean;
   /** There is a manager to offer, where this phone suggests one: see `offersManager`. */
@@ -255,7 +254,6 @@ function useSidebarModel(
     });
     const model = {
       arranges: tasksArrangeable(snapshot),
-      groupsAvailable: snapshot.taskGroupsAvailable === true,
       groupsPinnable: snapshot.taskGroupPinsAvailable === true,
       done: doneTaskList(snapshot),
       list,
@@ -665,7 +663,6 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     },
     [groupViews, retained.ref],
   );
-  const groupsAvailable = model?.groupsAvailable === true;
   const groupsPinnable = model?.groupsPinnable === true;
   const arranges = model?.arranges === true;
   const {
@@ -675,7 +672,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     move: moveGroup,
     create: createGroup,
     sheet,
-  } = useTaskGroups(hostClient, list, groupsAvailable, actions.onNewTaskInGroup, showGroup);
+  } = useTaskGroups(hostClient, list, actions.onNewTaskInGroup, showGroup);
   const menuFor = useTaskPlaceMenus(hostClient, arranges, arrange, moveGroup, list);
   const origins = useTaskOrigins(
     hostClient,
@@ -885,7 +882,6 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
         const { pinned, rest } = loaded
           ? taskSections(
               loaded.list,
-              groupsAvailable,
               collapsed,
               selectedRowId ?? props.viewedThreadId,
               omitted ? (row) => !omitted.has(row.threadId) : undefined,
@@ -904,7 +900,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
                   {title}
                 </AppText>
               </View>
-              {title === "Tasks" && createGroup ? (
+              {title === "Tasks" ? (
                 <View style={styles.headMenu}>
                   <ListOptions onArrange={arranges ? arrange : null} onNewGroup={createGroup} />
                 </View>
@@ -1065,7 +1061,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
               title === undefined ? task : { ...task, title },
               open === undefined ? "done" : "open",
               nested ? undefined : rowWidth,
-              moveGroup && open && !task.done && !task.chat
+              open && !task.done && !task.chat
                 ? [...(menu ?? []), taskGroupItem(task, moveGroup)]
                 : menu,
             )}
@@ -1091,7 +1087,6 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
       arrange,
       arranges,
       createGroup,
-      groupsAvailable,
       groupsPinnable,
       toggle,
       select,

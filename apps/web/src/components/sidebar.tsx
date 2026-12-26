@@ -452,7 +452,6 @@ export function Sidebar({
       }).then(popUpOutcome(popUps)),
     [hostClient, popUps],
   );
-  const groupsAvailable = directory.snapshot.taskGroupsAvailable === true;
   const groupsPinnable = directory.snapshot.taskGroupPinsAvailable === true;
   const [collapsedGroups, collapseGroup] = useCollapsedTaskGroups(
     quietSeenScope(directory.snapshot),
@@ -992,7 +991,7 @@ export function Sidebar({
                     ...(scheduled ? { scheduled: scheduled.length } : {}),
                   }}
                   onChange={showView}
-                  onNewGroup={groupsAvailable ? newGroup : null}
+                  onNewGroup={newGroup}
                   view={view}
                 />
                 <button

@@ -327,8 +327,8 @@ export class VoiceController {
     this.dismissNotice();
     const baseline = this.#input.hostClient.getSnapshot();
     const media = this.#input.media;
-    if (!media || !baseline.voiceAvailable) {
-      this.#publish({ notice: notice(!media ? "microphone-unavailable" : "update-computer") });
+    if (!media) {
+      this.#publish({ notice: notice("microphone-unavailable") });
       return;
     }
     const session: VoiceSession = {
@@ -609,7 +609,7 @@ export class VoiceController {
     | undefined;
 
   #availability(snapshot: HostSnapshot) {
-    if (!snapshot.voiceAvailable || !this.#input.media) {
+    if (!this.#input.media) {
       this.#availabilityCache = undefined;
       return { available: false, workspaceHint: null };
     }
@@ -683,8 +683,7 @@ export class VoiceController {
       (viewerKnown &&
         (snapshot.deploymentId !== session.baseline.deploymentId ||
           snapshot.user?.id !== session.baseline.user?.id ||
-          snapshot.session !== "authenticated" ||
-          !snapshot.voiceAvailable)) ||
+          snapshot.session !== "authenticated")) ||
       (viewerKnown &&
         session.account !== null &&
         accountResources.every((kind) => snapshot.loadedResources.includes(kind)) &&

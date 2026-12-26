@@ -1777,17 +1777,6 @@ describe("task groups", () => {
     expect(container.querySelector('[data-choice="rename"]')).not.toBeNull();
     expect(container.querySelector('[data-choice="pin"]')).toBeNull();
   });
-
-  it("shows no group controls on an older Home", async () => {
-    const host = await start();
-    vi.spyOn(host, "getSnapshot").mockReturnValue({
-      ...host.getSnapshot(),
-      taskGroupsAvailable: false,
-    });
-    const { container } = await panel({ host });
-    expect(container.querySelector('[aria-label="Task list options"]')).toBeNull();
-    expect(container.querySelector('[aria-label$=" to group"]')).toBeNull();
-  });
 });
 
 it.each(["working", "unread"] as const)("shows the %s mark on a collapsed group", async (mark) => {

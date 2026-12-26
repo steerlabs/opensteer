@@ -1436,9 +1436,7 @@ export class HttpHostClient {
     // home; it waits a bounded time for them. Every other command goes straight out.
     if (createsBrowserProfile(command))
       await this.#resources.current("browser-home", commandResourceBoundMs);
-    const baseCommand = this.#withoutUnsupportedFields(
-      browserProfileHomeCommand(command, this.#snapshot.browserProfileHomes),
-    );
+    const baseCommand = browserProfileHomeCommand(command, this.#snapshot.browserProfileHomes);
     const parsedCommand = clientCommandSchema.parse(
       options?.preserveOrigin ? baseCommand : this.#withOrigin(baseCommand),
     );
@@ -1493,7 +1491,7 @@ export class HttpHostClient {
 
   /** The zone is read at send time: a phone that crossed zones says so on its next message. */
   messageOrigin(): MessageOrigin | undefined {
-    if (!this.#origin || !this.#capabilities?.includes("message-origin-v1")) return undefined;
+    if (!this.#origin) return undefined;
     const timeZone = TimeZoneSchema.safeParse(deviceTimeZone());
     return { ...this.#origin, ...(timeZone.success ? { timeZone: timeZone.data } : {}) };
   }
@@ -1506,18 +1504,6 @@ export class HttpHostClient {
       return command;
     const origin = this.messageOrigin();
     return origin ? { ...command, origin } : command;
-  }
-
-  #withoutUnsupportedFields(command: HostApiCommandInput): HostApiCommandInput {
-    if (
-      (command.type === "thread.start" || command.type === "thread.place") &&
-      command.groupId !== undefined &&
-      !this.#flags.snapshot.taskGroupsAvailable
-    ) {
-      const { groupId: _groupId, ...rest } = command;
-      return rest;
-    }
-    return command;
   }
 
   #dispatchCommand(command: HostApiCommand, expectedSessionId?: AuthSessionId) {
@@ -5396,8 +5382,6 @@ export class HttpHostClient {
       readonly until?: () => boolean;
     },
   ): Promise<HostApiCommandOutput> {
-    if (!this.#snapshot.taskGroupsAvailable)
-      throw new Error("This Home does not support groups of tasks.");
     const generation = this.#viewerGeneration;
     const answer = this.#showPlacements(placed, until);
     // The task a group is made from, and what was shown of where it stands until then.
@@ -6545,12 +6529,8 @@ function capabilityFlags(capabilities: readonly HostCapability[] | null) {
       chatTasksAvailable: available.has("chat-tasks-v1"),
       messageExecutionAvailable: available.has("message-execution-v1"),
       taskIdAvailable: available.has("task-id-v1"),
-      integrationAppFinishAvailable: available.has("integration-app-finish-v1"),
-      integrationAppReturnPortAvailable: available.has("integration-app-return-port-v1"),
-
       quietTasksAvailable: available.has("quiet-tasks-v1"),
       taskArrangementAvailable: available.has("task-arrangement-v1"),
-      taskGroupsAvailable: available.has("task-group-order-v1"),
       taskGroupPinsAvailable: available.has("task-group-pins-v1"),
       harnessUpdateAvailable: available.has("harness-update-v1"),
       agentImagesAvailable: capabilities ? available.has("agent-images-v1") : undefined,
@@ -6561,7 +6541,6 @@ function capabilityFlags(capabilities: readonly HostCapability[] | null) {
       browserProfileManageAvailable: available.has("browser-profile-manage-v1"),
       browserSignInCopyAvailable: available.has("browser-sign-in-copy-v1"),
       searchSuggestionsAvailable: available.has("browser-search-suggestions-v1"),
-      voiceAvailable: available.has("voice-run-v1"),
       ownerViewWindowsAvailable: available.has("ownerViewWindows"),
     },
   };
@@ -6629,7 +6608,6 @@ function emptySnapshot(tabs: TabStore): HostSnapshot {
 
     quietTasksAvailable: false,
     taskArrangementAvailable: false,
-    taskGroupsAvailable: false,
     taskGroupPinsAvailable: false,
     harnessUpdateAvailable: false,
     agentImagesAvailable: undefined,

@@ -16995,7 +16995,6 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
     messageExecutionAvailable: true,
     taskIdAvailable: true,
     taskArrangementAvailable: true,
-    taskGroupsAvailable: true,
     taskGroupPinsAvailable: true,
     harnessUpdateAvailable: true,
 
@@ -17006,7 +17005,6 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
     browserSignInCopyAvailable: true,
     searchSuggestionsAvailable: true,
     ownerViewWindowsAvailable: true,
-    voiceAvailable: true,
 
     threads: withMockThreadMarks([
       {

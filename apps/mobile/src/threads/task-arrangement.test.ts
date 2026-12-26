@@ -114,16 +114,6 @@ describe("the arrange sheet's lines", () => {
       true,
       true,
     ]);
-    // Without groups, every task is in none.
-    expect(arrangeLines(arrangeable(grouped, false)).map((line) => line.key)).toEqual([
-      "arrange:pinned",
-      "p",
-      "arrange:tasks",
-      "r",
-      "s1",
-      "s2",
-      "x",
-    ]);
   });
 
   it("folds only the lifted group and offers only whole tasks and groups as neighbors", () => {

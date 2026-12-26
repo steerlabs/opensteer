@@ -491,12 +491,9 @@ function newestDone(left: TaskRow, right: TaskRow): number {
  * groups have arrived. Before then the list cannot say which group a task is in.
  */
 export function tasksArrangeable(
-  snapshot: Pick<HostSnapshot, "taskArrangementAvailable" | "taskGroupsAvailable" | "taskGroups">,
+  snapshot: Pick<HostSnapshot, "taskArrangementAvailable" | "taskGroups">,
 ): boolean {
-  return (
-    snapshot.taskArrangementAvailable === true &&
-    (snapshot.taskGroupsAvailable !== true || snapshot.taskGroups !== null)
-  );
+  return snapshot.taskArrangementAvailable === true && snapshot.taskGroups !== null;
 }
 
 /** The rows of Pinned or of the rest that something can stand beside: all but the Done ones. */

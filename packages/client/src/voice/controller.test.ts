@@ -198,14 +198,10 @@ describe("VoiceController", () => {
     f.dispose();
   });
 
-  it("gates availability on Host capability, media and an eligible account before mic access", async () => {
+  it("gates availability on media and an eligible account before mic access", async () => {
     const f = setup();
     expect(f.controller.getSnapshot().available).toBe(true);
-    f.publish({ voiceAvailable: false });
-    expect(f.controller.getSnapshot().available).toBe(false);
-    await f.controller.start();
-    expect(f.provider.open).not.toHaveBeenCalled();
-    f.publish({ voiceAvailable: true, harnesses: [] });
+    f.publish({ harnesses: [] });
     await f.controller.start();
     expect(f.provider.open).not.toHaveBeenCalled();
     expect(f.controller.getSnapshot().notice?.kind).toBe("no-account");
@@ -684,7 +680,6 @@ describe("VoiceController", () => {
       user: null,
       deploymentId: null,
       session: "checking",
-      voiceAvailable: false,
       environments: [],
       harnesses: [],
       loadedResources: [],
@@ -695,7 +690,6 @@ describe("VoiceController", () => {
       user: before.user,
       deploymentId: before.deploymentId,
       session: "authenticated",
-      voiceAvailable: true,
     });
     expect(f.controller.getSnapshot().phase).toBe("listening");
     f.publish({

@@ -156,16 +156,9 @@ export function statesApiVersion(headers: Headers): boolean {
   return negotiatedHostApiVersion(headers) !== null;
 }
 
-/**
- * Optional features a Host may or may not serve. A capability is never a
- * substitute for the epoch: it says a feature exists, not that the shared
- * semantics still hold. Unknown names are ignored, so a newer Host may
- * advertise capabilities an older client has never heard of.
- */
-export const HostCapabilitySchema = z.enum([
+const inEveryHome = [
   "automatic-models-v1",
   "model-access-v1",
-  "notification-preview-v1",
   "tab-reopen-v1",
   /** The person can pin tabs: `tab.organize` takes `pinned`, and the layout marks them. */
   "tab-pins-v1",
@@ -176,14 +169,8 @@ export const HostCapabilitySchema = z.enum([
   /** Browser viewers can observe a target without requesting pictures. */
   "browser-target-control-v1",
   "browser-backend-v1",
-  "browser-passkeys-v1",
   "browser-control-retarget-v1",
   "browser-search-suggestions-v1",
-  "browser-sign-in-copy-v1",
-  "hosted-browser-v1",
-  "hosted-browser-exit-v1",
-  /** This Host runs its own OAuth authorization server for native clients. */
-  "native-oauth",
   /**
    * Account-brokered consent started from an app may finish in that app: it
    * returns the browser's one-use proof through `plugin.authorization.return`
@@ -195,8 +182,6 @@ export const HostCapabilitySchema = z.enum([
    * app's listener can receive that proof without a click.
    */
   "integration-app-return-port-v1",
-  /** This Host accepts a Personal remote session delivered in a request header. */
-  "personal-session-header",
   /** Threads can be renamed, and a new one can ask to be named from its first message. */
   "thread-titles-v1",
   /** `thread.sendMessage` and `voice.start` accept the sender's `origin`. */
@@ -207,26 +192,14 @@ export const HostCapabilitySchema = z.enum([
    * filters by `anchorThreadId`, and `thread.assignments.list` by `open`.
    */
   "task-family-v1",
-  /** A subscription may omit snapshot message history and its windows. */
-  "snapshot-messages-omit-v1",
-  /** `thread.events.list` takes `turns`: a page of whole turns rather than a count of events. */
-  "history-turns-v1",
   /**
    * The Host accepts `acceptDeferredWork` on detail subscriptions/snapshots/pages, `throughItemId`
    * for backward targeted paging, and `view: "work"` + `workAnchorId` for on-demand hydration of
    * folded tool/reasoning stretches.
    */
   "transcript-deferred-work-v1",
-  "node-detail-v1",
-  /** No longer advertised: no app a Home still serves reads it. Older Homes and saved lists carry it. */
-  "tool-output-detail-v1",
-  "place-events-v1",
-  /** No longer advertised: agents show things through `screens-v1`. Saved lists carry it. */
-  "person-show-v1",
   /** The foreground client can lend an agent its workspace over its attached socket. */
   "workspace-v1",
-  /** Every open app window answers agents (`client.workspace` takes `screen`), in a call or not. */
-  "screens-v1",
   /**
    * The Host moves quiet tasks to Done (`Thread.doneReason`), lists Done
    * tasks newest Done first (`tasks.list` `done`), keeps each person's
@@ -241,10 +214,6 @@ export const HostCapabilitySchema = z.enum([
    * preference, where its environment offers `can.automaticEngineUpdates`.
    */
   "automatic-engine-updates-v1",
-  /** `asset.urls` and `/media` serve image files on the hosting computer. */
-  "agent-images-v1",
-  /** Run-scoped file references, media ranges and sandboxed visual attachments. */
-  "transcript-media-v1",
   /** A person can rename and delete their browser profiles. */
   "browser-profile-manage-v1",
   /** Clients can hold a voice call with its own agent through `voice.*`. */
@@ -277,8 +246,6 @@ export const HostCapabilitySchema = z.enum([
    */
   "usage-limit-recovery-v1",
   "ai-setup-v1",
-  /** `harness.mcpServers.list`, `harness.mcpServer.signIn` and `harness.mcpServer.set`. */
-  "mcp-servers-v1",
   "restore-resume-v1",
   /**
    * One message starts a task (`thread.start`) or goes on in one, with the AI picked for it
@@ -288,15 +255,52 @@ export const HostCapabilitySchema = z.enum([
    * `runId` on `thread.inputQueue.resume`.
    */
   "message-execution-v1",
-  /** `thread.start` takes the new task's `threadId`, so the app that starts it can open it at once. */
-  "task-id-v1",
-  "automation-reschedule-v1",
-  "file-pieces-v1",
   /**
    * Tasks and automations follow the main computer when it changes: `mainComputer.change.preview`
    * says how many, and `thread.continueOnMainComputer` takes one along that stayed.
    */
   "work-follows-main-computer-v1",
+] as const;
+
+/**
+ * Optional features a Host may or may not serve. A capability is never a
+ * substitute for the epoch: it says a feature exists, not that the shared
+ * semantics still hold. Unknown names are ignored, so a newer Host may
+ * advertise capabilities an older client has never heard of.
+ */
+export const HostCapabilitySchema = z.enum([
+  ...inEveryHome,
+  "notification-preview-v1",
+  "browser-passkeys-v1",
+  "browser-sign-in-copy-v1",
+  "hosted-browser-v1",
+  "hosted-browser-exit-v1",
+  /** This Host runs its own OAuth authorization server for native clients. */
+  "native-oauth",
+  /** This Host accepts a Personal remote session delivered in a request header. */
+  "personal-session-header",
+  /** A subscription may omit snapshot message history and its windows. */
+  "snapshot-messages-omit-v1",
+  /** `thread.events.list` takes `turns`: a page of whole turns rather than a count of events. */
+  "history-turns-v1",
+  "node-detail-v1",
+  /** No longer advertised: no app a Home still serves reads it. Older Homes and saved lists carry it. */
+  "tool-output-detail-v1",
+  "place-events-v1",
+  /** No longer advertised: agents show things through `screens-v1`. Saved lists carry it. */
+  "person-show-v1",
+  /** Every open app window answers agents (`client.workspace` takes `screen`), in a call or not. */
+  "screens-v1",
+  /** `asset.urls` and `/media` serve image files on the hosting computer. */
+  "agent-images-v1",
+  /** Run-scoped file references, media ranges and sandboxed visual attachments. */
+  "transcript-media-v1",
+  /** `harness.mcpServers.list`, `harness.mcpServer.signIn` and `harness.mcpServer.set`. */
+  "mcp-servers-v1",
+  /** `thread.start` takes the new task's `threadId`, so the app that starts it can open it at once. */
+  "task-id-v1",
+  "automation-reschedule-v1",
+  "file-pieces-v1",
   /**
    * A task can be a chat (`Thread.chat`): a Run in it that nobody wrote to finishes quietly.
    * `thread.start` takes `chat`, `thread.chat.set` changes it and `thread.items.page` takes
@@ -305,6 +309,13 @@ export const HostCapabilitySchema = z.enum([
   "chat-tasks-v1",
 ]);
 export type HostCapability = z.infer<typeof HostCapabilitySchema>;
+
+/**
+ * What every Home this tree opens has: advertised without a condition since the first Home at
+ * `minimumHostApiVersion`. Apps don't ask for it, because the answer can come after the question
+ * matters. A Home goes on advertising it for released apps, which do. Raising the floor adds to it.
+ */
+export const everyHomeHas: ReadonlySet<HostCapability> = new Set(inEveryHome);
 
 /**
  * `apiVersion` and `capabilities` sit outside the signed `authority` envelope

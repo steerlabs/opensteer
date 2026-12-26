@@ -510,9 +510,8 @@ export function TaskGroupMenuRow({
   readonly onMove: (groupId: string | null) => void;
   readonly onNewGroup: () => void;
 }) {
-  const available = useHostSelector(hostClient, (snapshot) => snapshot.taskGroupsAvailable);
   const groups = useHostSelector(hostClient, (snapshot) => snapshot.taskGroups);
-  if (!available || !groups) return null;
+  if (!groups) return null;
   return (
     <SurfaceSubmenuRow label={taskGroupOffer(groupId).label}>
       <TaskGroupChoices

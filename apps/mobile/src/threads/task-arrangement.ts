@@ -65,20 +65,18 @@ const tasksHeading = "arrange:tasks";
 
 /**
  * What a person can arrange of a list: its open tasks, Pinned first, and its groups; Done tasks
- * are not theirs to move. Without groups, every task is in none.
+ * are not theirs to move.
  */
-export function arrangeable(list: ArrangeList, grouped = true): ArrangeList {
+export function arrangeable(list: ArrangeList): ArrangeList {
   const open = (rows: readonly TaskRow[]) => rows.filter((row) => !row.done);
   const part = (items: readonly TaskListItem[]): readonly TaskListItem[] =>
-    grouped
-      ? items.flatMap((item): TaskListItem[] =>
-          item.kind === "group"
-            ? [{ ...item, group: { ...item.group, rows: open(item.group.rows) } }]
-            : item.row.done
-              ? []
-              : [item],
-        )
-      : open(listItemRows(items)).map((row) => ({ kind: "task", id: row.threadId, row }));
+    items.flatMap((item): TaskListItem[] =>
+      item.kind === "group"
+        ? [{ ...item, group: { ...item.group, rows: open(item.group.rows) } }]
+        : item.row.done
+          ? []
+          : [item],
+    );
   const pinned = part(list.pinned);
   const items = part(list.items);
   const drawn = [...pinned, ...items];

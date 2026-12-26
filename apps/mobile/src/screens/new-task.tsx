@@ -105,8 +105,7 @@ import { AppText, Notice } from "../ui/primitives.js";
 
 const homeQuestion = "What do you want to get done?";
 
-const selectTaskGroups = (snapshot: HostSnapshot) =>
-  snapshot.taskGroupsAvailable ? snapshot.taskGroups : null;
+const selectTaskGroups = (snapshot: HostSnapshot) => snapshot.taskGroups;
 
 const selectUserId = (snapshot: { readonly user: { readonly id: UserId } | null }) =>
   snapshot.user?.id ?? null;
