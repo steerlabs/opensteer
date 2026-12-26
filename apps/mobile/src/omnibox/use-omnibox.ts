@@ -51,6 +51,7 @@ const selectConnection = (snapshot: HostSnapshot) => snapshot.connection;
 const selectLayout = (snapshot: HostSnapshot) => snapshot.tabs.layout;
 const selectLoaded = (snapshot: HostSnapshot) => snapshot.loadedResources;
 const selectMachines = (snapshot: HostSnapshot) => snapshot.machines;
+const selectIdentity = (snapshot: HostSnapshot) => snapshot.identityConfig;
 const selectPlacements = (snapshot: HostSnapshot) => snapshot.browserPlacements;
 const selectProfiles = (snapshot: HostSnapshot) => snapshot.browserProfiles;
 const selectRemoved = (snapshot: HostSnapshot) => snapshot.removedDevices ?? noRemovedDevices;
@@ -307,6 +308,7 @@ function useSources(
 ): OmniboxSources {
   const machines = useHostSelector(hostClient, selectMachines);
   const browserPlacements = useHostSelector(hostClient, selectPlacements);
+  const identityConfig = useHostSelector(hostClient, selectIdentity);
   const browserProfiles = useHostSelector(hostClient, selectProfiles);
   const connection = useHostSelector(hostClient, selectConnection);
   const layout = useHostSelector(hostClient, selectLayout);
@@ -350,7 +352,14 @@ function useSources(
         localMachineId: hereId,
         places,
         plugins,
-        snapshot: { browserPlacements, browserProfiles, connection, machines, tabs: { layout } },
+        snapshot: {
+          browserPlacements,
+          browserProfiles,
+          connection,
+          identityConfig,
+          machines,
+          tabs: { layout },
+        },
       }),
     [
       approved.data,
@@ -359,6 +368,7 @@ function useSources(
       connection,
       here,
       hereId,
+      identityConfig,
       layout,
       machines,
       places,

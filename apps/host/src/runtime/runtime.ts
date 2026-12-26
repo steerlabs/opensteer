@@ -3233,7 +3233,7 @@ export async function createHostRuntime(
       enableBrowserExits();
       const changed = JSON.stringify(home.placement) !== before;
       if (runnersRegistry && changed)
-        announceResources("browser-placement", "browser-availability", "tab");
+        announceResources("browser-home", "browser-placement", "browser-availability", "tab");
       if (coloursChanged) announceResources("browser-profile");
       return changed || coloursChanged;
     };
