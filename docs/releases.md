@@ -34,7 +34,8 @@ Account names an Insider only when all of this holds:
   the apps go out all the same with a warning in the run, and Cloud Computers wait for the next Insider.
 - Account's own restore was read up to this Home: `home.restore` in `release.json` names its newest migration and its
   PostgreSQL, and `OPENSTEER_CLOUD_COMPUTER_RESTORE_READ_JSON` says how far somebody read. Without that setting Account
-  follows nothing and gives out `OPENSTEER_CLOUD_COMPUTER_RELEASE_JSON`.
+  follows nothing and gives out `OPENSTEER_CLOUD_COMPUTER_RELEASE_JSON`. A release already named is compared again
+  whenever one is given out, so changing the setting also counts for those.
 - Its images can be fetched without a login.
 
 `cloud-computer-operator-main.js home-releases` shows what is given out and why a release is not.

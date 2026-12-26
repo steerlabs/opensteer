@@ -7,7 +7,7 @@ import {
 import { cloudComputerHealthPath, reportTime } from "@opensteer/protocol/problems";
 import { expect, it } from "vitest";
 import { cloudComputerFixture, integration } from "./cloud-computers.test-support.js";
-import { newerVersion } from "./home-releases.js";
+import { findHomeRelease, newerVersion, type RestoreRead } from "./home-releases.js";
 import { runCloudComputerOperator } from "./operator.js";
 
 it("compares versions as numbers", () => {
@@ -20,11 +20,13 @@ it("compares versions as numbers", () => {
 integration("the release a Cloud Computer is given", () => {
   const f = cloudComputerFixture();
   const { cloud, config, database } = f;
-  Object.assign(config, {
-    restoreRead: { database: "0001_read", postgres: `postgres:18-alpine@sha256:${"e".repeat(64)}` },
-  });
+  const read = {
+    database: "0002_read",
+    postgres: `postgres:18-alpine@sha256:${"e".repeat(64)}`,
+  } satisfies RestoreRead;
+  Object.assign(config, { restoreRead: read });
   const operator = (...args: string[]) => runCloudComputerOperator(cloud, args);
-  const name = async (version: string) => {
+  const name = async (version: string, restore: RestoreRead | null = read) => {
     const digest = version.replaceAll(".", "").padEnd(64, "b");
     const images = Object.fromEntries(
       Object.keys(config.release.images).map((image) => [
@@ -34,7 +36,7 @@ integration("the release a Cloud Computer is given", () => {
     );
     const release = { ...config.release, version, installerSha256: digest, images };
     const row = {
-      release: JSON.stringify(release),
+      release: JSON.stringify(restore ? { ...release, restore } : release),
       sourceSha: "c".repeat(40),
       state: "named" as const,
       why: null,
@@ -152,6 +154,35 @@ integration("the release a Cloud Computer is given", () => {
     await name("1.2.10");
     expect((await post(failed)).statusCode).toBe(204);
     expect(await given()).toBe("1.2.10");
+  });
+
+  it("is one the restore still reads, by the settings of whoever chooses", async () => {
+    const chosen = async (restoreRead: RestoreRead) =>
+      (await findHomeRelease(database, { release: config.release, restoreRead }))?.version;
+    const newer = `postgres:18.1-alpine@sha256:${"f".repeat(64)}`;
+    await name("1.2.8", { ...read, database: "0001_before" });
+    await name("1.2.9");
+    await name("1.2.10", { ...read, postgres: newer });
+    await name("1.2.11", { ...read, database: "0003_not_read_yet" });
+    // Saved without what it needs: nothing says that it could be brought back.
+    await name("1.2.12", null);
+
+    expect(await chosen(read)).toBe("1.2.9");
+    // The settings change, or another copy of the Account still runs with others.
+    expect(await chosen({ ...read, database: "0003_not_read_yet" })).toBe("1.2.11");
+    expect(await chosen({ ...read, database: "0003_another_step" })).toBe("1.2.9");
+    expect(await chosen({ ...read, postgres: newer })).toBe("1.2.10");
+    expect(await chosen({ ...read, database: "0001_before" })).toBe("1.2.8");
+    // None of them fits: the settings' own.
+    expect(await chosen({ ...read, database: "0000_first" })).toBe("1.2.3");
+    // Passed over, never thrown away.
+    expect(await database.selectFrom("homeReleases").select("state").distinct().execute()).toEqual([
+      { state: "named" },
+    ]);
+    expect(await chosen(read)).toBe("1.2.9");
+    // What is given out says nothing of the restore.
+    const { id } = await f.buy();
+    expect((await f.getDesired(id))!.release).not.toHaveProperty("restore");
   });
 
   it("is none, and a Home is told nothing, while the only one there is is held", async () => {
