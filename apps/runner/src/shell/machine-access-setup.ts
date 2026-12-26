@@ -664,14 +664,17 @@ export function renderMachineAccessNotice(
           ...(machine.home ? ["Home computer"] : []),
           ...(machine.live ? [formatLiveMachineFacts(machine.live)] : []),
         ].join(", ");
-        const shares = renderMachineNoticeShares(
-          machine.platform === "win32"
-            ? machine.shares.map((share) => ({
-                ...share,
-                path: `/${share.path.replaceAll("\\", "/")}`,
-              }))
-            : machine.shares,
-        );
+        // A command reaches every file of the account, and so do sftp and scp beside it.
+        const shares = machine.commands
+          ? "all files"
+          : renderMachineNoticeShares(
+              machine.platform === "win32"
+                ? machine.shares.map((share) => ({
+                    ...share,
+                    path: `/${share.path.replaceAll("\\", "/")}`,
+                  }))
+                : machine.shares,
+            );
         return `- ${machine.alias} (${details}): ${shares}; commands ${machine.commands ? "allowed" : "off"}; port forwarding ${machine.forwarding ? "allowed" : "off"}${renderMachineNoticeFullAccess(machine)}.`;
       }),
   ];

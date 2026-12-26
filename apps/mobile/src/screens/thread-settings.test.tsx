@@ -8,7 +8,6 @@ import {
   accessModeOptions,
   connectionModeDescriptions,
   executionComputers,
-  showTaskComputerLabel,
   threadPlacementOptions,
   executionAccounts,
   newTaskExecution,
@@ -52,7 +51,7 @@ import {
   firstMessageBlocker,
 } from "./thread-settings.test-support.js";
 import { newTaskDraftKey } from "../client/thread-drafts.js";
-import { homeDraftId } from "../home/home-draft.js";
+import { homeDraftId, managerDraftId } from "../home/home-draft.js";
 // The real sheet and catalog against a movable Host snapshot: a pick is the draft's own until
 // Send, only one on the task's own account reaches the Host at once, and Voice applies directly.
 describe("Expo engine/account/model journeys", () => {
@@ -1037,35 +1036,13 @@ describe("Expo engine/account/model journeys", () => {
     const macBookEnv = base.environments.find((env) => env.name === "Alex's MacBook Pro")!;
     const macBookClaude = base.harnesses.find((h) => h.environmentId === macBookEnv.id)!;
 
-    // Single-computer view hides picker and task label; two computers show both.
+    // One computer needs no picker; two are both offered.
     expect(executionComputers({ environments: [homeEnv], machines: base.machines })).toHaveLength(
       1,
     );
     expect(
       executionComputers({ environments: [homeEnv, macBookEnv], machines: base.machines }),
     ).toHaveLength(2);
-    expect(
-      showTaskComputerLabel({
-        environmentId: homeEnv.id,
-        environments: [homeEnv],
-        machines: base.machines,
-      }),
-    ).toBe(false);
-    expect(
-      showTaskComputerLabel({
-        environmentId: homeEnv.id,
-        environments: [homeEnv, macBookEnv],
-        machines: base.machines,
-      }),
-    ).toBe(true);
-    expect(
-      showTaskComputerLabel({
-        environmentId: macBookEnv.id,
-        environments: [homeEnv, { ...macBookEnv, can: { executeTasks: false }, connected: false }],
-        machines: base.machines,
-      }),
-    ).toBe(true);
-
     // Default computer is Home, filtering placements to Home only.
     const onHome = newTaskExecution(base, undefined);
     expect(onHome.environmentId).toBe(homeEnv.id);
@@ -1177,6 +1154,22 @@ describe("Expo engine/account/model journeys", () => {
       },
     });
     expect(document.body.textContent).not.toContain("The selected model or account changed");
+  });
+
+  it("keeps a pick for the manager being set up off the new task", async () => {
+    await mount(true);
+    await act(async () =>
+      root!.render(
+        <NewThreadScreen
+          key="manager"
+          route={{ params: { deploymentId: "test-deployment", manager: true } }}
+        />,
+      ),
+    );
+    await openConversation();
+    await press("Full access");
+    expect(picked(newTaskDraftKey(managerDraftId))?.accessMode).toBe("full-access");
+    expect(picked(newTask)).toBeUndefined();
   });
 
   /** Counts the quiet looks at each computer, by the computer. */

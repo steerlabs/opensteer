@@ -1,5 +1,10 @@
 import type { AccessDeviceView, ApprovedComputerApp } from "@opensteer/protocol";
-import { deviceThingId, deviceThingKey, type AccessDecision } from "@opensteer/core";
+import {
+  defaultUsageLimitRecoveryPolicy,
+  deviceThingId,
+  deviceThingKey,
+  type AccessDecision,
+} from "@opensteer/core";
 import { mockAccessConnections } from "./mock-connected-agents.js";
 import { mockMacBookDeviceId, mockMainDeviceId } from "./mock-device-ids.js";
 import {
@@ -191,7 +196,6 @@ import {
   modelEffortLabel,
   resolveModelCandidates,
   type AgentHomeSettings,
-  type BackgroundModelRole,
   type QuietTaskDays,
   type UsageLimitRecoveryPolicy,
   usageLimitContinuationCause,
@@ -358,7 +362,6 @@ import {
   TriggerRevisionSchema,
   TriggerSchema,
   TriggerWatchActivationSchema,
-  MANAGED_MEMORY_REFUSAL,
   type Trigger,
   type TriggerOccurrence,
   type TriggerRevision,
@@ -1965,7 +1968,6 @@ export interface MockHostClientOptions {
    */
   readonly phoneLayout?: "elsewhere";
 
-  memoryPasses?: "active" | "off" | "waiting-for-model";
   iphoneScreen?: MockIphoneScreenState | "absent";
   iphoneScreenHolding?: boolean;
   readonly browserPreferencesStorage?: BrowserPreferencesStorage;
@@ -3134,7 +3136,7 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
     "triggers.list": async (input) =>
       rpcSuccess(
         hostApi["triggers.list"].success.parse({
-          triggers: client.listTriggers(undefined, input.anchorThreadId, input.systemRole),
+          triggers: client.listTriggers(undefined, input.anchorThreadId),
         }),
       ),
 
@@ -3251,6 +3253,14 @@ async function executeMockCommand(
         asOfSequence: SequenceSchema.parse(String(client.getSnapshot().revision)),
       });
     }
+    case "thread.chat.set": {
+      const thread = client.setThreadChat(command.threadId, command.chat);
+      return rpcSuccess({
+        type: command.type,
+        thread: mockThread(thread),
+        asOfSequence: SequenceSchema.parse(String(client.getSnapshot().revision)),
+      });
+    }
     case "thread.rename": {
       const thread = client.renameThread(command.threadId, command.title);
       return rpcSuccess({
@@ -3270,6 +3280,7 @@ async function executeMockCommand(
         accessMode,
         ...(command.folder ? { folder: command.folder } : {}),
         ...(command.groupId ? { groupId: command.groupId } : {}),
+        ...(command.chat ? { chat: true } : {}),
         ...(command.parentThreadId ? { parentThreadId: command.parentThreadId } : {}),
         ...(command.title ? {} : { generateTitle: true }),
         title: command.title ?? provisionalThreadTitle(body || (file?.name ?? "")),
@@ -4070,6 +4081,7 @@ function mockTaskPageEntry({ thread, failure, lastReply }: TaskEntry) {
         ? undefined
         : AgentConnectionIdSchema.parse(thread.originConnectionId),
     runQueued: thread.runQueued,
+    personWaiting: thread.personWaiting,
     retry: thread.retry ?? null,
     work: thread.work,
   });
@@ -4135,6 +4147,7 @@ function mockThread(thread: ThreadSummary): Thread {
     ...(thread.pinned === undefined ? {} : { pinned: thread.pinned }),
     ...(thread.orderKey === undefined ? {} : { orderKey: thread.orderKey }),
     ...(thread.groupId === undefined ? {} : { groupId: thread.groupId }),
+    ...(thread.chat === undefined ? {} : { chat: thread.chat }),
     updatedAt: thread.updatedAt,
   });
 }
@@ -4354,6 +4367,7 @@ interface MockTaskInput {
   environmentId: string;
   folder?: string;
   groupId?: string;
+  chat?: true;
   harnessInstanceId: string;
   modelSelection: ModelSelection;
   parentThreadId?: string;
@@ -6365,6 +6379,8 @@ export class MockHostClient implements HostClient {
     return this.#readMockHistory(threadId, { before, acceptDeferredWork: true });
   }
 
+  showWholeTranscript(): void {}
+
   async loadDeferredWork(_threadId: string, _workAnchorId: string): Promise<boolean> {
     return true;
   }
@@ -6580,52 +6596,37 @@ function mockAutomaticModelsView(state: MockHostState): AutomaticModelsView {
       computerDisplayName: env?.name ?? "Computer",
     };
   });
-  const homeEnvironmentId = snapshot.environments.find(
-    (e) => e.runnerId === snapshot.personalSettings?.agentHome.computerId,
-  )?.id;
-  const inUse = (role: BackgroundModelRole) => {
-    const original = role === "deep" ? snapshot.executionPreferences.history[0] : undefined;
-    const chosen = resolveModelCandidates({
-      wants: backgroundModelWants(state.agentHomeSettings, role),
-      ...(original ? { original } : {}),
-      accounts,
-      excludedAccounts,
-      canRun: (account) => {
-        if (role === "naming") return { ok: true };
-        if (homeEnvironmentId && account.environmentId !== homeEnvironmentId)
-          return { ok: false, reason: "wrong-computer" };
-        const driver = snapshot.environments
-          .find((e) => e.id === account.environmentId)
-          ?.harnessDrivers.find((d) => d.driverKind === account.driverKind);
-        if (driver?.readiness === "unavailable")
-          return { ok: false, reason: "unsupported-capability" };
-        if (driver && !driver.accessModes.includes(DEFAULT_THREAD_ACCESS_MODE))
-          return { ok: false, reason: "unsupported-access-mode" };
-        return { ok: true };
-      },
-      now: Date.now(),
-    }).candidates[0];
-    if (!chosen) return null;
-    const account = accounts.find((a) => a.harnessInstanceId === chosen.harnessInstanceId)!;
-    const { modelId, providerId } = chosen.storedModelSelection;
-    const model = account.catalog?.models.find(
-      (m) => m.modelId === modelId && m.providerId === providerId,
-    );
-    return {
-      harnessInstanceId: chosen.harnessInstanceId,
-      accountDisplayName: account.accountDisplayName,
-      computerDisplayName: account.computerDisplayName,
-      modelDisplayName: model?.displayName ?? modelId,
-      effortDisplayName: model ? modelEffortLabel(model, chosen.runModelSelection.options) : null,
-      usageLimited: false,
-    };
-  };
+  const chosen = resolveModelCandidates({
+    wants: backgroundModelWants(state.agentHomeSettings),
+    accounts,
+    excludedAccounts,
+    canRun: () => ({ ok: true }),
+    now: Date.now(),
+  }).candidates[0];
+  const account = accounts.find((a) => a.harnessInstanceId === chosen?.harnessInstanceId);
+  const model = account?.catalog?.models.find(
+    (m) =>
+      m.modelId === chosen?.storedModelSelection.modelId &&
+      m.providerId === chosen.storedModelSelection.providerId,
+  );
   return AutomaticModelsViewSchema.parse({
     file: state.agentHomeSettingsFile,
     excludedAccounts,
-    naming: inUse("naming"),
-    light: inUse("light"),
-    deep: inUse("deep"),
+    naming:
+      chosen && account
+        ? {
+            harnessInstanceId: chosen.harnessInstanceId,
+            accountDisplayName: account.accountDisplayName,
+            computerDisplayName: account.computerDisplayName,
+            modelDisplayName: model?.displayName ?? chosen.storedModelSelection.modelId,
+            effortDisplayName: model
+              ? modelEffortLabel(model, chosen.runModelSelection.options)
+              : null,
+            usageLimited: false,
+          }
+        : null,
+    light: null,
+    deep: null,
   });
 }
 /** A phone as its row says it while this is what agents may do with its screen. */
@@ -8199,7 +8200,7 @@ class MockHostState {
     if (this.automaticModels === "edited") {
       this.agentHomeSettings = {
         backgroundModels: {
-          deep: [
+          naming: [
             { engine: HarnessIdSchema.parse("codex"), model: ModelIdSchema.parse("gpt-6.1-sol") },
           ],
         },
@@ -8363,7 +8364,8 @@ class MockHostState {
       this.access.allowApps(options.allowedApps.deviceId, options.allowedApps.apps);
     this.applyAutomaticEligibility();
     for (const thread of this.snapshot.threads) {
-      if (thread.icon === null && thread.purpose === "task") this.#provisionalIcons.add(thread.id);
+      if (thread.icon === null && thread.purpose === "task" && !thread.chat)
+        this.#provisionalIcons.add(thread.id);
     }
     const anchorThread = this.snapshot.threads.find(
       (thread) => thread.listed && thread.purpose === "task",
@@ -8377,58 +8379,6 @@ class MockHostState {
         workThread,
       })) {
         this.triggers.set(record.trigger.id, record);
-      }
-    }
-    if (options.memoryPasses && this.snapshot.personalSettings) {
-      for (const systemRole of ["memory-light", "memory-nightly"] as const) {
-        const worker: ThreadSummary = {
-          ...initial.threads[0]!,
-          id: createId("thread"),
-          title: systemRole === "memory-light" ? "Memory light pass" : "Memory nightly pass",
-          purpose: "background-job",
-          listed: false,
-          parentThreadId: null,
-          status: "idle",
-          pendingRequests: 0,
-          doneAt: null,
-          doneReason: null,
-          inputQueuePaused: false,
-        };
-        this.snapshot = { ...this.snapshot, threads: [...this.snapshot.threads, worker] };
-        const created = this.createTrigger({
-          anchorThreadId: ThreadIdSchema.parse(worker.id),
-          name: worker.title,
-          script: {
-            interpreter: null,
-            text: "console.log('memory-pass')",
-          },
-          source: {
-            kind: "schedule",
-            schedule: {
-              kind: "cron",
-              expression: systemRole === "memory-light" ? "*/30 8-22 * * *" : "0 3 * * *",
-              timezone: "America/New_York",
-            },
-          },
-        });
-        const record = this.getTrigger(created.trigger.id);
-        this.triggers.set(record.trigger.id, {
-          ...record,
-          trigger: {
-            ...record.trigger,
-            systemRole,
-            ...(options.memoryPasses === "off"
-              ? {
-                  status: "paused",
-                  pauseReason: "Memory is off at your request.",
-                  nextFireAt: null,
-                }
-              : {}),
-            ...(options.memoryPasses === "waiting-for-model"
-              ? { waitingReason: "Waiting for an eligible AI account on this task’s computer." }
-              : {}),
-          },
-        });
       }
     }
     const pendingRequests = [...(options.pendingRequests ?? [])];
@@ -9741,7 +9691,11 @@ class MockHostState {
       ...this.snapshot,
       threads: this.snapshot.threads.map((thread) =>
         thread.id === threadId
-          ? { ...placedMockThread(thread), askedAt: this.now().toISOString() }
+          ? {
+              ...placedMockThread(thread),
+              askedAt: this.now().toISOString(),
+              personWaiting: true,
+            }
           : thread,
       ),
     };
@@ -10379,6 +10333,7 @@ class MockHostState {
                   ...item,
                   continuationIdentity: item.continuationIdentity ?? placement.continuationIdentity,
                   status: "running",
+                  personWaiting: run.person !== null,
                   updatedAt: timestamp,
                 }
               : item,
@@ -10901,11 +10856,7 @@ class MockHostState {
    * What `triggers.list` answers: every Trigger still in use, most recently
    * changed first; for an anchor, its family, as the Host builds it.
    */
-  listTriggers(
-    deploymentId?: string,
-    anchorThreadId?: string,
-    systemRole?: TriggerSummary["systemRole"],
-  ): TriggerSummary[] {
+  listTriggers(deploymentId?: string, anchorThreadId?: string): TriggerSummary[] {
     const inFamily = ({ trigger }: MockTriggerRecord) => {
       if (anchorThreadId === undefined) return trigger.status !== "archived";
       if (trigger.anchorThreadId === anchorThreadId) return trigger.status !== "archived";
@@ -10920,15 +10871,12 @@ class MockHostState {
     return [...this.triggers.values()]
       .filter(
         (record) =>
-          inFamily(record) &&
-          (systemRole === undefined || record.trigger.systemRole === systemRole) &&
-          (deploymentId === undefined || mockMainDeploymentId === deploymentId),
+          inFamily(record) && (deploymentId === undefined || mockMainDeploymentId === deploymentId),
       )
       .sort(
         (left, right) =>
           Number(left.trigger.status === "archived") -
             Number(right.trigger.status === "archived") ||
-          Number(Boolean(right.trigger.systemRole)) - Number(Boolean(left.trigger.systemRole)) ||
           right.trigger.updatedAt.localeCompare(left.trigger.updatedAt),
       )
       .slice(0, 100)
@@ -10942,12 +10890,7 @@ class MockHostState {
       ...record,
       anchorThread: (() => {
         const thread = this.snapshot.threads.find(({ id }) => id === record.trigger.anchorThreadId);
-        return thread
-          ? {
-              ...mockThread(thread),
-              ...(record.trigger.systemRole ? {} : {}),
-            }
-          : null;
+        return thread ? mockThread(thread) : null;
       })(),
       anchorThreadTitle: this.anchorThreadTitle(record),
       createdByThreadTitle:
@@ -10967,13 +10910,6 @@ class MockHostState {
     },
   ): readonly string[] {
     const record = this.getTrigger(triggerId);
-    if (record.trigger.systemRole) {
-      throw new HostClientRequestError({
-        code: "conflict",
-        message: "Opensteer manages this memory pass.",
-        status: rpcErrorStatus("conflict"),
-      });
-    }
     const setsEntries = Object.keys(patch.set ?? {}).length > 0;
     if (record.trigger.status === "archived" && setsEntries) {
       throw new HostClientRequestError({
@@ -11090,16 +11026,6 @@ class MockHostState {
 
   updateTrigger(triggerId: string, input: ParsedCommandOf<"trigger.update">["input"]) {
     const record = this.getTrigger(triggerId);
-    if (
-      record.trigger.systemRole &&
-      (input.name !== undefined ||
-        input.script !== undefined ||
-        (input.source !== undefined &&
-          (input.source.kind !== "schedule" ||
-            input.source.schedule.kind !== "cron" ||
-            input.source.schedule.payload !== undefined)))
-    )
-      throw mockConflict(MANAGED_MEMORY_REFUSAL);
     if (record.trigger.status === "archived") {
       throw mockConflict("Archived Triggers cannot be changed");
     }
@@ -11175,8 +11101,6 @@ class MockHostState {
 
   setTriggerStatus(triggerId: string, status: Trigger["status"]): Trigger {
     const record = this.getTrigger(triggerId);
-    if (record.trigger.systemRole && status === "archived")
-      throw mockConflict(MANAGED_MEMORY_REFUSAL);
     if (record.trigger.status === status) return record.trigger;
     if (record.trigger.status === "archived") {
       throw mockConflict("Archived Triggers cannot be reactivated");
@@ -11217,8 +11141,6 @@ class MockHostState {
   runTrigger(triggerId: string, payload: unknown): TriggerOccurrence {
     const record = this.getTrigger(triggerId);
     if (record.trigger.status === "archived") throw mockConflict("Archived Trigger cannot run");
-    if (record.trigger.systemRole && record.trigger.status !== "active")
-      throw mockConflict("Resume this memory pass before running it now.");
     const thread = this.snapshot.threads.find(({ id }) => id === record.trigger.anchorThreadId);
     if (!thread) throw new Error("Anchor Thread not found.");
     const now = this.now().toISOString();
@@ -11231,7 +11153,7 @@ class MockHostState {
       error: null,
       event: {
         id: occurrenceId,
-        payload: record.trigger.systemRole ? null : payload,
+        payload,
         receivedAt: now,
         source: { kind: "manual" },
         trigger: {
@@ -13680,6 +13602,25 @@ class MockHostState {
     return this.snapshot.threads.find((thread) => thread.id === threadId)!;
   }
 
+  setThreadChat(threadId: string, chat: boolean): ThreadSummary {
+    const thread = this.snapshot.threads.find((thread) => thread.id === threadId);
+    if (!thread) throw new Error("Task not found.");
+    this.sequence = Math.max(this.sequence, this.snapshot.revision) + 1;
+    this.update({
+      ...this.snapshot,
+      threads: this.snapshot.threads.map((item) =>
+        item.id === threadId
+          ? this.#threadState.reconcile(
+              { ...item, chat },
+              SequenceSchema.parse(String(this.sequence)),
+              item,
+            )
+          : item,
+      ),
+    });
+    return this.snapshot.threads.find((item) => item.id === threadId)!;
+  }
+
   /**
    * As the Host records it: a Run began acting in a tab other than the one it
    * entered last. Entering the same tab again records nothing.
@@ -13844,6 +13785,7 @@ class MockHostState {
       providerSessionId: createId("providerSession"),
       environmentId: placement.environmentId,
       ...(input.folder ? { folder: input.folder } : {}),
+      ...(input.chat ? { chat: true } : {}),
       ...(input.groupId ? { groupId: this.requireTaskGroup(input.groupId).id } : {}),
       harnessInstanceId: placement.harnessInstanceId,
       harnessLabel: placement.accountName,
@@ -13863,7 +13805,7 @@ class MockHostState {
       runnerLabel: placement.whereLabel,
     };
     if (input.generateTitle) this.#provisionalTitles.add(thread.id);
-    this.#provisionalIcons.add(thread.id);
+    if (!input.chat) this.#provisionalIcons.add(thread.id);
     this.update({
       ...this.snapshot,
       threads: [thread, ...this.snapshot.threads],
@@ -14773,10 +14715,7 @@ class MockHostState {
       requestId: null,
       runId,
       threadId,
-      title:
-        threadId === this.snapshot.threads.find((thread) => thread.purpose === "background-job")?.id
-          ? "Opensteer"
-          : truncateMockText(thread.title, notificationTitleMaxCharacters),
+      title: truncateMockText(thread.title, notificationTitleMaxCharacters),
       deploymentId: this.snapshot.deploymentId!,
     });
     for (const listener of this.notificationListeners) listener(notification);
@@ -14914,7 +14853,7 @@ class MockHostState {
     );
     // An explicit stop of work holds the queue on the Host, so queued work
     // does not start behind the person's back; nothing is admitted until they
-    // write again or resume.
+    // write again or resume. A chat goes on with what waits.
     this.update(
       this.withInputQueue(
         {
@@ -14924,7 +14863,7 @@ class MockHostState {
             thread.id === threadId
               ? {
                   ...thread,
-                  inputQueuePaused: conversation ? thread.inputQueuePaused : true,
+                  inputQueuePaused: conversation || thread.chat ? thread.inputQueuePaused : true,
                   status: runQueue.some((entry) => entry.threadId === threadId)
                     ? "running"
                     : "idle",
@@ -14945,7 +14884,7 @@ class MockHostState {
       ),
     );
     this.settleAssignment(threadId, runId, "interrupted");
-    if (conversation) this.admitNextInput(threadId);
+    if (conversation || thread?.chat) this.admitNextInput(threadId);
   }
 
   /**
@@ -15550,6 +15489,16 @@ class MockHostState {
     for (const run of this.snapshot.runQueue)
       if (!snapshot.runQueue.some((next) => next.id === run.id)) this.runPlaces.end(run.id, false);
 
+    // Nobody waits for a task that stopped working, however it stopped.
+    const waitedInVain = ({ personWaiting, status }: ThreadSummary) =>
+      personWaiting === true && status !== "running" && status !== "waiting";
+    if (snapshot.threads.some(waitedInVain))
+      snapshot = {
+        ...snapshot,
+        threads: snapshot.threads.map((thread) =>
+          waitedInVain(thread) ? { ...thread, personWaiting: false } : thread,
+        ),
+      };
     const tabsChanged = snapshot.browserSessions !== this.snapshot.browserSessions;
     if (tabsChanged) {
       const at = this.now().toISOString();
@@ -16728,6 +16677,7 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
       ownerId: mockUserId,
       agentHome: mockPersonalFolder,
       voiceThreadId: null,
+      usageLimitRecovery: defaultUsageLimitRecoveryPolicy,
     },
     can: { createTasks: true, useVoice: true, manageComputers: true, managePrivateResources: true },
     environments: [
@@ -17039,6 +16989,7 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
     threadRenameAvailable: true,
     workFollowsMainComputerAvailable: true,
     taskMarksAvailable: true,
+    chatTasksAvailable: true,
     messageExecutionAvailable: true,
     taskArrangementAvailable: true,
     taskGroupsAvailable: true,
@@ -17046,6 +16997,7 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
     harnessUpdateAvailable: true,
 
     tabReopenAvailable: true,
+    tabCloseGenerationAvailable: true,
     tabPinsAvailable: true,
     browserProfileManageAvailable: true,
     browserSignInCopyAvailable: true,

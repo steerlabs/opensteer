@@ -304,16 +304,20 @@ final class SavedTextDeliveryTests: XCTestCase {
     let (result, writes) = await deliver(
       settable: [kAXFocusedAttribute], focusIsTarget: true,
       keyboard: true, posts: posts, trace: trace)
-    XCTAssertEqual(posts.current, [UnicodePost(text: "synthetic-secret", pid: getpid(), windowID: 1)])
+    // One character at a time, each after its own look at the focus.
+    XCTAssertEqual(
+      posts.current,
+      "synthetic-secret".map { UnicodePost(text: String($0), pid: getpid(), windowID: 1) })
     XCTAssertEqual(try? result.get(), "Typed saved password")
     XCTAssertEqual(
-      trace.current,
+      Array(trace.current.prefix(10)),
       [
         // The focus write is made inside the guard, as every Accessibility write is.
         "validation", "guard", kAXFocusedAttribute, "validation", "focus verification",
-        "guard", "focus verification", "focus verification", "validation", "per-chunk check",
-        "post synthetic-secret",
+        "guard", "validation", "focus verification", "per-chunk check", "post s",
       ])
+    XCTAssertEqual(
+      trace.current.filter { $0 == "focus verification" }.count, 1 + "synthetic-secret".count)
     XCTAssertEqual(writes, [Write(other: false, attribute: kAXFocusedAttribute)])
   }
 
@@ -402,7 +406,7 @@ final class SavedTextDeliveryTests: XCTestCase {
       settable: [kAXFocusedAttribute], focusIsTarget: true,
       keyboard: true, moveBeforeChunk: true, trace: trace)
     guard case .failure(let error) = result else { return XCTFail("Delivered after focus moved") }
-    XCTAssertEqual(error as? HelperError, ActionRunner.unreceived)
+    XCTAssertEqual((error as? HelperError)?.code, .unsupported)
     XCTAssertFalse(trace.current.contains { $0.hasPrefix("post ") })
   }
 
@@ -413,12 +417,14 @@ final class SavedTextDeliveryTests: XCTestCase {
       settable: [kAXFocusedAttribute], text: text, focusIsTarget: true,
       keyboard: true, moveAfterChunk: true, trace: trace)
     guard case .failure(let error) = result else { return XCTFail("Delivered after focus moved") }
-    XCTAssertEqual(error as? HelperError, ActionRunner.focusLost)
+    let lost = (error as? HelperError) ?? ActionRunner.unreceived
     XCTAssertEqual(
-      ActionRunner.failureAfter(ActionRunner.focusLost, performed: [], delivered: true).code,
-      .outcomeUnknown)
+      ActionRunner.failureAfter(lost, performed: [], delivered: true).code, .outcomeUnknown)
+    // A saved value is never measured for whoever reads the message.
+    XCTAssertTrue(lost.message.hasPrefix("Part of the saved value went out"), lost.message)
+    XCTAssertNil(lost.message.rangeOfCharacter(from: .decimalDigits), lost.message)
     XCTAssertEqual(
-      trace.current.filter { $0.hasPrefix("post ") }, ["post " + TextChunker.chunks(text)[0]])
+      trace.current.filter { $0.hasPrefix("post ") }, ["post x"])
   }
 
 }

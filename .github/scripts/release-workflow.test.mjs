@@ -282,6 +282,12 @@ test("read-only preflight, secret-free discovery and only stable publication app
   const agentPhoneBuild = workflow.jobs.build.steps.find(
     (step) => step.name === "Build signed Agent Phone",
   );
+  // The one local action comes with the checked-out source, and pins what it uses in turn.
+  const pinned = /^[\w-]+\/[\w-]+(?:\/[\w-]+)*@[a-f0-9]{40}$/;
+  const setup = parseDocument(
+    readFileSync(new URL("../actions/ci-setup/action.yml", import.meta.url), "utf8"),
+  ).toJS();
+  for (const { uses } of setup.runs.steps) if (uses) assert.match(uses, pinned);
   for (const [name, job] of Object.entries(workflow.jobs)) {
     assert.equal(
       job["runs-on"],
@@ -311,7 +317,7 @@ test("read-only preflight, secret-free discovery and only stable publication app
       }[name],
     );
     for (const step of job.steps) {
-      if (step.uses) assert.match(step.uses, /^[\w-]+\/[\w-]+(?:\/[\w-]+)*@[a-f0-9]{40}$/);
+      if (step.uses && step.uses !== "./.github/actions/ci-setup") assert.match(step.uses, pinned);
       if (step.uses?.startsWith("actions/checkout@"))
         assert.equal(step.with["persist-credentials"], false);
       if (JSON.stringify(step).includes("secrets.") && name !== "build") {
@@ -1781,14 +1787,18 @@ test("Windows builds in its own signed, launch-checked job only when preflight s
     /OPENSTEER_RELEASE_TIMING_FILE=\$RUNNER_TEMP\/release-timing\.jsonl.*GITHUB_ENV/,
   );
   // The computer use driver is part of every Windows release: its absence fails the build.
-  const rust = steps[named("Rust toolchain for the computer use driver")].run;
-  assert.match(rust, /Cargo\.toml" \]; then[^]*exit 1/);
-  assert.doesNotMatch(rust, /exit 0/);
-  const install = index((step) => step.run?.includes("stampReleaseVersion"));
-  assert.match(
-    steps[install].run,
-    /^test "\$\(node -p process\.arch\)" = x64\npnpm install --frozen-lockfile\n/,
+  const driver = steps[named("Compile the computer use driver")];
+  assert.match(driver.run, /Cargo\.toml" \]; then[^]*exit 1/);
+  assert.doesNotMatch(driver.run, /exit 0/);
+  assert.equal(driver["continue-on-error"], undefined);
+  // It compiles beside the installs, and the package build takes what it left.
+  assert.ok(
+    index((step) => step.wait === driver.id) < named("Build and sign Windows desktop"),
+    "The package build must wait for the driver.",
   );
+  const install = index((step) => step.run?.includes("stampReleaseVersion"));
+  assert.match(steps[install].run, /^test "\$\(node -p process\.arch\)" = x64\nnode -e /);
+  assert.ok(index((step) => step.uses === "./.github/actions/ci-setup") < install);
   // The Agent Phone comes from its own job and is verified against that job's receipt digest.
   const phoneDownload = index(
     (step) => step.with?.name === "agent-phone-${{ needs.preflight.outputs.channel }}",

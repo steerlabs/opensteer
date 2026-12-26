@@ -565,6 +565,83 @@ describe("PersonalHostConnectOrchestrator", () => {
     await fixture.orchestrator.shutdown();
   });
 
+  it.each(["starts", "asks for its route"])(
+    "says nothing more when it is shut down while it %s",
+    async (underWay) => {
+      const reach: boolean[] = [];
+      const fixture = await orchestratorFixture({
+        onConnectorReachChange: (healthy) => reach.push(healthy),
+      });
+      const begun = Promise.withResolvers<void>();
+      const going = Promise.withResolvers<never>();
+      const hang = () => {
+        begun.resolve();
+        return going.promise;
+      };
+      if (underWay === "starts") fixture.supervisor.start = hang;
+      else {
+        const configure = fixture.routes.configureConnect.bind(fixture.routes);
+        fixture.routes.configureConnect = (origin) => hang().catch(() => configure(origin));
+      }
+      const enabled = fixture.orchestrator.enable().catch(() => undefined);
+      await begun.promise;
+      await fixture.orchestrator.shutdown();
+      going.reject(new Error("Opensteer Connect is stopping."));
+      await enabled;
+      expect(fixture.projections).toEqual([]);
+      expect(reach).toEqual([]);
+    },
+  );
+
+  it("writes down no repair once it is shut down", async () => {
+    const fixture = await orchestratorFixture();
+    await fixture.orchestrator.enable();
+    const before = await fixture.store.load(fixture.deploymentId);
+    const loaded = Promise.withResolvers<void>();
+    const going = Promise.withResolvers<void>();
+    const load = fixture.store.load.bind(fixture.store);
+    fixture.store.load = async (...input: Parameters<typeof load>) => {
+      const state = await load(...input);
+      loaded.resolve();
+      await going.promise;
+      return state;
+    };
+    const repaired = fixture.orchestrator.repair();
+    await loaded.promise;
+    await fixture.orchestrator.shutdown();
+    going.resolve();
+    await repaired;
+    expect(await load(fixture.deploymentId)).toEqual(before);
+    expect(fixture.controlPlane.calls).toHaveLength(1);
+  });
+
+  it("leaves what is stored alone when its rotation is answered after it was shut down", async () => {
+    const fixture = await orchestratorFixture();
+    await fixture.orchestrator.enable();
+    const asked = Promise.withResolvers<void>();
+    const going = Promise.withResolvers<void>();
+    const rotate = fixture.controlPlane.rotate.bind(fixture.controlPlane);
+    fixture.controlPlane.rotate = async (...input) => {
+      const rotated = await rotate(...input);
+      asked.resolve();
+      await going.promise;
+      return rotated;
+    };
+    const rotated = fixture.orchestrator.rotate(
+      ConnectOperationIdSchema.parse(`cop_${crypto.randomUUID()}`),
+    );
+    await asked.promise;
+    await fixture.orchestrator.shutdown();
+    // The manager that took its place is one rotation further by now.
+    const newer = await fixture.store.save(
+      fixture.deploymentId,
+      enabledState(fixture.authority, credential(fixture.authority, 3)),
+    );
+    going.resolve();
+    await rotated;
+    await expect(fixture.store.load(fixture.deploymentId)).resolves.toEqual(newer);
+  });
+
   it("disarms background repair and connector transitions after quiesce()", async () => {
     const fixture = await orchestratorFixture();
     await fixture.orchestrator.enable();
@@ -617,6 +694,7 @@ async function orchestratorFixture(
   options: {
     readonly jitter?: (delayMs: number) => number;
     readonly now?: () => Date;
+    readonly onConnectorReachChange?: (healthy: boolean) => void;
     readonly repairCooldownMs?: number;
     readonly retryBackoffMs?: readonly number[];
   } = {},
@@ -655,6 +733,9 @@ async function orchestratorFixture(
     ...(options.jitter ? { jitter: options.jitter } : {}),
     newOperationId,
     ...(options.now ? { now: options.now } : {}),
+    ...(options.onConnectorReachChange
+      ? { onConnectorReachChange: options.onConnectorReachChange }
+      : {}),
     projection,
     ...(options.repairCooldownMs !== undefined
       ? { repairCooldownMs: options.repairCooldownMs }

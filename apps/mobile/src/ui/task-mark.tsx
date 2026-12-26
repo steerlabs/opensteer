@@ -1,9 +1,14 @@
 import { defaultTaskSymbol } from "@opensteer/core";
-import { markColorPaint, type TaskMark as TaskMarkValue } from "@opensteer/client/host";
+import {
+  contactInitial,
+  markColorPaint,
+  type TaskMark as TaskMarkValue,
+} from "@opensteer/client/host";
 import type { ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
-import { color } from "../theme.js";
+import { color, radius, type } from "../theme.js";
 import { IconGlyph } from "./icon-glyph.js";
+import { AppText } from "./primitives.js";
 
 /**
  * A task's subject, independent of its state or unread status: a
@@ -45,6 +50,37 @@ export function TaskMark(props: {
   );
 }
 
+/**
+ * Whoever a chat is with, round where a task is a tile: the initial of its name, or the symbol
+ * someone gave it. The web's `.contact-avatar` draws the same.
+ */
+export function ContactAvatar(props: {
+  readonly mark: TaskMarkValue;
+  readonly name: string;
+  readonly size: 20 | 26 | 72;
+}): ReactNode {
+  const { size } = props;
+  const symbol = props.mark.icon === defaultTaskSymbol ? null : props.mark.icon;
+  return (
+    <View
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      style={[styles.contact, { height: size, width: size }]}
+    >
+      {symbol ? (
+        <IconGlyph color={color.inkOnEmber} icon={symbol} size={size / 2} strokeWidth={2} />
+      ) : (
+        <AppText
+          maxFontSizeMultiplier={1}
+          style={[styles.initial, { fontSize: size * 0.48, lineHeight: size * 0.64 }]}
+        >
+          {contactInitial(props.name)}
+        </AppText>
+      )}
+    </View>
+  );
+}
+
 /** About 1.4pt of stroke at every size, so the smallest glyph does not thin out. */
 const tiles = {
   16: { glyph: 11, radius: 5, stroke: 3 },
@@ -53,6 +89,17 @@ const tiles = {
 } as const;
 
 const styles = StyleSheet.create({
+  contact: {
+    alignItems: "center",
+    backgroundColor: color.ember,
+    borderRadius: radius.full,
+    justifyContent: "center",
+  },
+  initial: {
+    color: color.inkOnEmber,
+    fontFamily: type.hero.fontFamily,
+    fontWeight: type.hero.fontWeight,
+  },
   quiet: { opacity: 0.6 },
   tile: {
     alignItems: "center",

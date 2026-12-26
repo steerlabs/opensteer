@@ -150,6 +150,52 @@
   margin-top: 0;
 }
 
+/* A chat before its first words: who it is with in the middle, and the name and the field where
+   the chat has them (`.conv-header__menu`, `.composer-dock`), so sending the first moves neither. */
+.tasks-home--contact .conv-header__name--static {
+  padding-inline-start: var(--space-6);
+}
+
+.tasks-home--contact .tasks-home__scroll {
+  display: flex;
+  padding-inline: var(--space-20);
+  padding-bottom: calc(var(--space-18) + env(safe-area-inset-bottom, 0px));
+}
+
+@media (max-width: 680px) {
+  .tasks-home--contact .tasks-home__scroll {
+    padding-inline: var(--space-12);
+    padding-bottom: calc(var(--space-12) + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+.tasks-home--contact .tasks-home__inner {
+  flex: 1;
+}
+
+.tasks-home--contact .tasks-home__hero {
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-8);
+}
+
+.tasks-home--contact .hero__title {
+  margin-top: var(--space-8);
+  font-size: var(--display-lg);
+}
+
+.tasks-home--contact .hero__subtitle {
+  max-width: 44ch;
+  text-align: center;
+  text-wrap: balance;
+}
+
+.tasks-home__hero .tasks-home__note {
+  color: var(--muted-dim);
+  font-size: var(--text-md);
+}
+
 /* In a narrow pane the question wraps, so it keeps the composer's leading edge, as on a phone. */
 @container tasks-home (width < 560px) {
   .tasks-home__hero {
@@ -157,7 +203,7 @@
     padding-inline: var(--space-4);
   }
 
-  .tasks-home__hero :is(.hero__title, .hero__subtitle) {
+  .tasks-home:not(.tasks-home--contact) .tasks-home__hero :is(.hero__title, .hero__subtitle) {
     text-align: start;
   }
 }

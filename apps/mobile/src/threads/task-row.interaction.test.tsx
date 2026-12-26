@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   heldThread,
+  HttpHostClient,
   markColorPaint,
   taskAfter,
   taskList,
@@ -12,7 +13,7 @@ import {
   taskUnderWay,
   type TaskRow,
 } from "@opensteer/client/host";
-import { MockHostClient } from "@opensteer/client/mock";
+import { MockHostClient, MockPersonalHost } from "@opensteer/client/mock";
 import { harnessUsageLimitFailureCode, iconNames } from "@opensteer/core";
 import { color } from "../theme.js";
 
@@ -20,6 +21,7 @@ import { color } from "../theme.js";
  * Done hides a failure; a mark-only update is memoized away; default/search/edit
  * errors are inaccessible; targets shrink. */
 const harness = vi.hoisted(() => ({
+  copy: vi.fn(async () => undefined),
   reducedMotion: false,
   client: null as MockHostClient | null,
   navigate: vi.fn(),
@@ -29,6 +31,7 @@ const harness = vi.hoisted(() => ({
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 type Children = { readonly children?: ReactNode };
 vi.mock("../ui/pop-up.js", () => ({ useReportFailure: () => () => () => undefined }));
+vi.mock("./thread-link.js", () => ({ copyThreadLink: harness.copy }));
 vi.mock("react-native", () => ({
   Platform: { OS: "android" },
   AccessibilityInfo: { announceForAccessibility: vi.fn(), setAccessibilityFocus: vi.fn() },
@@ -153,6 +156,7 @@ vi.mock("../ui/symbol.js", () => ({
   Symbol: (props: { name: string }) => <i data-symbol={props.name} />,
 }));
 vi.mock("../ui/primitives.js", () => ({
+  TypingDots: (props: { still?: boolean }) => <i data-typing={props.still ? "still" : "moving"} />,
   AppText: (props: Children & { style?: unknown; role?: string; tone?: string }) => (
     <span data-type={props.role} data-style={JSON.stringify(props.style)} data-tone={props.tone}>
       {props.children}
@@ -193,7 +197,7 @@ vi.mock("@react-navigation/native", () => ({
     isFocused: () => true,
   }),
 }));
-vi.mock("../ui/action-line.js", () => ({ RowSubtitle: () => null }));
+vi.mock("../ui/action-line.js", () => ({ ActionLineSlot: () => null, RowSubtitle: () => null }));
 vi.mock("../ui/mobile-client-context.js", () => ({
   useMobileClient: () => ({ signIn: vi.fn() }),
   useSelectedHostClient: () => null,
@@ -443,6 +447,64 @@ it("marks an asking task with one dot, and leaves its question to the task", () 
   expect(label()).toBe("Tokyo flights, waiting for your answer");
 });
 
+it("draws a chat on one line: who, then a dot once it has texted, or when", () => {
+  const base = {
+    ...row(),
+    title: "Ada",
+    icon: null,
+    line: "",
+    quiet: false,
+    tone: "idle" as const,
+    unread: false,
+  };
+  const chat = { at: "2026-12-24T09:41:00.000Z", typing: false };
+  for (const plain of [true, false]) {
+    const onOpen = vi.fn();
+    const onSetDone = vi.fn();
+    const draw = (task: Partial<TaskRow>, live = true) =>
+      render(
+        <TaskRowView
+          hostClient={null}
+          live={live}
+          onOpen={onOpen}
+          onSetDone={onSetDone}
+          plain={plain}
+          row={{ ...base, chat, ...task }}
+          selected={false}
+          shelf="open"
+          time="9:41"
+        />,
+      );
+    const label = () => container.querySelector("button")!.getAttribute("aria-label");
+    const texts = () => [...container.querySelectorAll("span")].map((span) => span.textContent);
+    const dot = (tint: string) =>
+      [...container.querySelectorAll<HTMLElement>("[data-style*='\"height\":8']")].filter((node) =>
+        node.dataset.style!.includes(tint),
+      ).length;
+    draw({});
+    expect(texts()).toEqual(["A", "Ada", "9:41"]);
+    expect(container.querySelector("[data-spinner]")).toBeNull();
+    expect(label()).toBe("Ada");
+    draw({ chat: { ...chat, typing: true } });
+    expect(texts()).toEqual(["A", "Ada"]);
+    expect(container.querySelector('[data-typing="moving"]')).not.toBeNull();
+    expect(label()).toBe("Ada, typing");
+    // Nothing moves under a closed drawer or while the Home can't be reached.
+    draw({ chat: { ...chat, typing: true } }, false);
+    expect(container.querySelector('[data-typing="still"]')).not.toBeNull();
+    draw({ unread: true });
+    expect(texts()).toEqual(["A", "Ada"]);
+    expect(dot(color.ember)).toBe(1);
+    expect(label()).toBe("Ada, unread");
+    draw({ tone: "waiting", line: "Couldn’t confirm it stopped" });
+    expect(texts()).toEqual(["A", "Ada"]);
+    expect(label()).toBe("Ada: Couldn’t confirm it stopped");
+    draw({ tone: "asking", line: "Book the 6 o’clock?" });
+    expect(dot(color.amber)).toBe(1);
+    expect(label()).toBe("Ada, asks: Book the 6 o’clock?");
+  }
+});
+
 it("draws a plain row: the title at reading size with one mark of state and no other words", () => {
   const base = { ...row(), quiet: false, unread: false };
   const draw = (
@@ -593,30 +655,116 @@ it("offers all 130 searchable icons with accessible selected states and a distin
   expect(choose).toHaveBeenLastCalledWith("plane");
 });
 
-it("hears the task after the one marked Done once the Host agrees, and nothing on Reopen", async () => {
+it("hears the task after the one marked Done once the Host agrees, whatever its Done list does, and nothing on Reopen", async () => {
+  const mock = new MockHostClient({ latencyMs: 0 });
+  await mock.load();
+  const host = new MockPersonalHost(mock);
+  const listRead = Promise.withResolvers<void>();
+  let holding = false;
+  let sent = 0;
+  const client = new HttpHostClient({
+    baseUrl: "http://scoped-host",
+    capabilities: ["quiet-tasks-v1"],
+    webSocketFactory: host.connect,
+    fetch: async (input, init) => {
+      if (holding && String(input).includes("/tasks.page")) await listRead.promise;
+      if (String(init?.body).includes('"thread.done.set"')) sent++;
+      return host.fetch(input, init);
+    },
+  });
+  try {
+    await client.load();
+    await client.loadDoneTasks();
+    holding = true;
+    const list = taskList(client.getSnapshot());
+    const doneAt = (threadId: string) => heldThread(client.getSnapshot(), threadId)?.doneAt;
+    const row = list.open.find(
+      (item) => item.canBeDone && !taskUnderWay(heldThread(client.getSnapshot(), item.threadId)!),
+    )!;
+    const advance = vi.fn();
+    setTaskDone(client, row.threadId, true, advance);
+    // A second tap while the first is under way.
+    setTaskDone(client, row.threadId, true, advance);
+    expect(advance).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(advance, "Done waited for the Done list").toHaveBeenCalled(), {
+      timeout: 2_000,
+      interval: 10,
+    });
+    expect(advance).toHaveBeenCalledExactlyOnceWith(taskAfter(list, row.threadId));
+    expect(doneAt(row.threadId)).not.toBeNull();
+    expect(sent).toBe(1);
+
+    setTaskDone(client, row.threadId, false, advance);
+    await vi.waitFor(() => expect(doneAt(row.threadId), "the task never reopened").toBeNull(), {
+      timeout: 2_000,
+      interval: 10,
+    });
+    expect(advance).toHaveBeenCalledOnce();
+  } finally {
+    listRead.resolve();
+    client.dispose();
+    host.dispose();
+  }
+});
+
+it("asks before a chat ends, whether or not it is at work, and an ordinary idle task goes at once", async () => {
+  const { Alert } = await import("react-native");
+  const alert = vi.mocked(Alert.alert);
   const client = new MockHostClient({ latencyMs: 0 });
   await client.load();
-  const list = taskList(client.getSnapshot());
-  const doneAt = (threadId: string) => heldThread(client.getSnapshot(), threadId)?.doneAt;
-  const row = list.open.find(
+  const [chat, plain] = taskList(client.getSnapshot()).open.filter(
     (item) => item.canBeDone && !taskUnderWay(heldThread(client.getSnapshot(), item.threadId)!),
-  )!;
-  const advance = vi.fn();
-  setTaskDone(client, row.threadId, true, advance);
-  expect(advance).not.toHaveBeenCalled();
-  await vi.waitFor(() => expect(advance).toHaveBeenCalled(), {
-    timeout: 2_000,
-    interval: 10,
+  );
+  await client.dispatch({
+    type: "thread.chat.set",
+    threadId: chat!.threadId,
+    chat: true,
+    idempotencyKey: "chat",
   });
-  expect(advance).toHaveBeenCalledExactlyOnceWith(taskAfter(list, row.threadId));
-  expect(doneAt(row.threadId)).not.toBeNull();
+  await client.renameThread(chat!.threadId, "Ada");
+  const done = vi.spyOn(client, "setTaskDone");
+  const end = () => {
+    alert.mockReset();
+    // Its menu's action, as a screen reader's is.
+    render(
+      <TaskRowView
+        hostClient={client}
+        live
+        onOpen={vi.fn()}
+        onSetDone={(item, toDone) => setTaskDone(client, item.threadId, toDone)}
+        plain
+        row={taskList(client.getSnapshot()).chats[0]!}
+        rowWidth={320}
+        selected={false}
+        shelf="open"
+        time={null}
+      />,
+    );
+    expect(() => button("Mark Done")).toThrow();
+    // It stands over the list for good, so it is never put away until later.
+    expect(() => button("Remind me…")).toThrow();
+    act(() => button("Turn off…").click());
+    expect(alert).toHaveBeenCalledOnce();
+    const [title, , buttons, options] = alert.mock.calls[0]!;
+    expect(title).toBe("Turn off Ada?");
+    expect(done).not.toHaveBeenCalled();
+    const confirm = buttons!.find(({ text }) => text === "Turn off")!;
+    expect(confirm.style).toBe("default");
+    return { confirm: confirm.onPress!, options: options! };
+  };
+  // Android's Back or a tap outside cancels, and the answer it was for ends nothing any more.
+  const dismissed = end();
+  expect(dismissed.options.cancelable).toBe(true);
+  dismissed.options.onDismiss!();
+  await act(async () => dismissed.confirm());
+  expect(done).not.toHaveBeenCalled();
+  await act(async () => end().confirm());
+  await vi.waitFor(() => expect(done).toHaveBeenCalledExactlyOnceWith(chat!.threadId, true));
 
-  setTaskDone(client, row.threadId, false, advance);
-  await vi.waitFor(() => expect(doneAt(row.threadId), "the task never reopened").toBeNull(), {
-    timeout: 2_000,
-    interval: 10,
-  });
-  expect(advance).toHaveBeenCalledOnce();
+  alert.mockReset();
+  await act(async () => setTaskDone(client, plain!.threadId, true));
+  expect(alert).not.toHaveBeenCalled();
+  expect(done).toHaveBeenLastCalledWith(plain!.threadId, true);
   client.dispose();
 });
 
@@ -654,6 +802,37 @@ it("adds a phone interface's items after the row's own Done or Reopen, and holds
   expect(titles()).toEqual(["Archive", "Pin"]);
   await act(async () => button("Pin").click());
   expect(pin).toHaveBeenCalledOnce();
+});
+
+it("holds what is about the task's place in the list and its link, after Mark Done", async () => {
+  const client = new MockHostClient({ latencyMs: 0 });
+  clients.push(client);
+  await client.load();
+  const item = taskList(client.getSnapshot()).open.find((task) => task.canBeDone && !task.unread)!;
+  render(
+    <TaskRowView
+      hostClient={client}
+      live
+      menu={[{ title: "Pin", onPress: vi.fn() }]}
+      onOpen={vi.fn()}
+      onSetDone={vi.fn()}
+      row={item}
+      rowWidth={320}
+      selected={false}
+      shelf="open"
+      time={null}
+    />,
+  );
+  expect(
+    [...container.querySelectorAll("button")].slice(1).map((node) => node.textContent),
+  ).toEqual(["Mark Done", "Remind me…", "Mark unread", "Pin", "Change icon…", "Copy link"]);
+  await act(async () => button("Copy link").click());
+  expect(harness.copy).toHaveBeenCalledExactlyOnceWith(
+    client.getSnapshot().deploymentId ?? null,
+    item.threadId,
+  );
+  await act(async () => button("Change icon…").click());
+  expect(container.querySelector('[role="dialog"]')).not.toBeNull();
 });
 
 it("renders an unproven stop hold as a muted waiting caption instead of a failure alert", () => {

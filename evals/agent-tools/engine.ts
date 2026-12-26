@@ -1,5 +1,6 @@
+import { existsSync } from "node:fs";
 import { cp, mkdir, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import {
   createId,
   harnessRuntimeExpectedVersion,
@@ -7,7 +8,7 @@ import {
   ModelSelectionSchema,
   type ModelSelection,
 } from "@opensteer/core";
-import { opensteerAgentSkillsFor, platformGuideForRun, toolsFor } from "@opensteer/agent-tools";
+import { toolsFor } from "@opensteer/agent-tools";
 import {
   ClaudeHarnessDriver,
   claudeAgentSdk,
@@ -21,29 +22,44 @@ import type {
   HarnessSession,
   HarnessSessionContext,
 } from "@opensteer/harness";
+import { agentToolsPlanForRun } from "../../apps/host/src/agents/agent-tools-plan.js";
+import { toolExposureForDriver } from "../../apps/host/src/mcp/tool-exposure.js";
 import {
   loadAgentSkillBundle,
   planAgentSkills,
 } from "../../apps/runner/src/skills/agent-skills.js";
 import { resolveSkillPlan } from "../../apps/runner/src/skills/skill-plan.js";
 import { discoverAgentHomeSkills } from "../../apps/runner/src/skills/agent-home-skills.js";
-import { syncMemoryPassPrompts } from "../../apps/runner/src/settings/memory-pass-prompts.js";
+import { AgentHomeManager } from "../../apps/runner/src/folders/agent-home.js";
 import { inputForCaseTurn, type EvalCase } from "./cases.js";
-import type { startFakeHost } from "./host.js";
+import { withFixtureUrls, type startFakeHost } from "./host.js";
 import { isolate } from "./isolation.js";
+import type { RecordedCall } from "./grader.js";
 import { fingerprint } from "./report.js";
 
 import { prepareBrowserHarness } from "./browser-harness.js";
 
-const claudeExecutable = process.env.OPENSTEER_CLAUDE_EXECUTABLE ?? "claude";
+/** Absolute, because a sample's PATH holds nothing from the person's own folders. */
+const claudeExecutable =
+  process.env.OPENSTEER_CLAUDE_EXECUTABLE ??
+  (process.env.PATH ?? "")
+    .split(delimiter)
+    .map((folder) => join(folder, "claude"))
+    .find(existsSync) ??
+  "claude";
+
+/** Its version, asked for once a run: with a sample's empty home, but outside the sandbox. */
+let claudeInspection: ReturnType<typeof inspectClaudeExecutable> | undefined;
+const inspectClaude: typeof inspectClaudeExecutable = (...given) =>
+  (claudeInspection ??= inspectClaudeExecutable(...given));
 
 // Adding an engine is one factory, with no replay prompt or native-tool copy.
-export const drivers: Record<"claude" | "codex", () => HarnessDriver> = {
+const drivers: Record<"claude" | "codex", () => HarnessDriver> = {
   claude: () =>
     new ClaudeHarnessDriver({
       executable: claudeExecutable,
       sdk: claudeAgentSdk,
-      inspectExecutable: inspectClaudeExecutable,
+      inspectExecutable: inspectClaude,
     }),
   // The copied login carries the account's apps (Gmail, Drive, …); an eval never reaches them.
   codex: () =>
@@ -64,9 +80,12 @@ export function evalToolNamespace(engine: Engine, namespace: string, name: strin
 export type Engine = keyof typeof drivers;
 
 /** Codex ships with Opensteer; Claude Code is the person's own install. */
-export async function engineVersion(engine: Engine): Promise<string> {
+export async function engineVersion(
+  engine: Engine,
+  { environment }: PreparedEngine,
+): Promise<string> {
   if (engine === "codex") return harnessRuntimeExpectedVersion("codex");
-  const inspected = await inspectClaudeExecutable(claudeExecutable, process.env);
+  const inspected = await inspectClaude(claudeExecutable, environment);
   if (inspected.status !== "available") throw new Error(inspected.detail);
   return inspected.version;
 }
@@ -77,25 +96,25 @@ export async function prepareEngine(
   models?: readonly HarnessModelDescriptor[],
 ) {
   const isolation = await isolate(root, engine, signal);
-  try {
-    const driver = drivers[engine]();
-    const instanceId = createId("harnessInstance");
-    if (models) return { ...isolation, driver, instanceId, models };
-    const inspection = await driver.inspect?.({
-      config: {},
-      environment: isolation.environment,
-      providerState: isolation.providerState,
-      sourceId: driver.sources[0]!.sourceId,
-      signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
-      workingDirectory: isolation.workspace,
-    });
-    if (!inspection || inspection.status !== "ready")
-      throw new Error(`Engine ${engine}: ${JSON.stringify(inspection)}`);
-    return { ...isolation, driver, instanceId, models: inspection.models };
-  } catch (cause) {
-    await isolation.close();
-    throw cause;
-  }
+  const driver = drivers[engine]();
+  const instanceId = createId("harnessInstance");
+  const inspection = {
+    config: {},
+    environment: isolation.environment,
+    providerState: isolation.providerState,
+    sourceId: driver.sources[0]!.sourceId,
+    workingDirectory: isolation.workspace,
+  };
+  if ((await driver.tryPrepareFast?.({ ...inspection, signal })) === false)
+    await driver.prepare?.({ ...inspection, signal });
+  if (models) return { ...isolation, driver, instanceId, models };
+  const inspected = await driver.inspect?.({
+    ...inspection,
+    signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
+  });
+  if (!inspected || inspected.status !== "ready")
+    throw new Error(`Engine ${engine}: ${JSON.stringify(inspected)}`);
+  return { ...isolation, driver, instanceId, models: inspected.models };
 }
 export type PreparedEngine = Awaited<ReturnType<typeof prepareEngine>>;
 export async function runEngine(input: {
@@ -115,28 +134,35 @@ export async function runEngine(input: {
     computerUse: c.capabilities.computerUse ?? true,
     apps: c.capabilities.apps ?? true,
   };
-  const tools = toolsFor({
-    kind: c.caller,
-    ...(c.caller === "run" ? { capabilities } : {}),
-    accessMode: c.accessMode,
-  }).map(({ name }) => name);
+  // Another agent's connection or a program is offered tools alone: no guide and no skills.
+  const plan =
+    c.caller === "run"
+      ? agentToolsPlanForRun({
+          accessMode: c.accessMode,
+          capabilities,
+          purpose: c.purpose,
+          voiceCall: c.voice === true,
+          chat: c.chat === true,
+          toolExposure: toolExposureForDriver(p.driver.kind),
+        })
+      : {
+          tools: toolsFor({
+            kind: c.caller,
+            accessMode: c.accessMode,
+            // What the fake Host gives a connection.
+            ...(c.caller === "connection" ? { grant: { scope: "everything" as const } } : {}),
+          }).map(({ name }) => name),
+          instructions: "",
+          skills: [],
+        };
+  const { tools, instructions: guide } = plan;
   const bundlePath = join(p.privateRoot, "bundled-skills");
   await cp(join(input.checkout, "apps/runner/agent-skills"), bundlePath, { recursive: true });
   const bundle = await loadAgentSkillBundle(bundlePath);
-  if (c.area === "memory" && c.purpose === "background-job") {
-    await syncMemoryPassPrompts({
-      agentHomePath: p.workspace,
-      memorySkillPath: bundle.paths["opensteer:memory"],
-      stateDirectory: p.privateRoot,
-    });
-  }
   const selected = await Promise.all(
-    planAgentSkills(
-      bundle,
-      c.caller === "run" ? opensteerAgentSkillsFor({ capabilities, tools, ui: true }) : [],
-    ).map(async (skill) => {
+    planAgentSkills(bundle, plan.skills).map(async (skill) => {
       const { fullName, path } = skill;
-      const destination = join(p.workspace, ".eval-skills", fullName);
+      const destination = join(p.privateRoot, "skills", fullName);
       await cp(path, destination, { recursive: true });
       return { ...skill, path: destination };
     }),
@@ -146,20 +172,31 @@ export async function runEngine(input: {
     integration: [],
     home: (await discoverAgentHomeSkills(p.workspace)).skills,
   });
-  const instructions = c.fixtures["AGENTS.md"] ?? "";
-  const guide =
-    c.caller === "run"
-      ? platformGuideForRun({
-          purpose: c.purpose,
-          voiceCall: c.voice === true,
-          capabilities,
-          tools,
-        })
-      : "";
+  const adapter = await p.driver.create({
+    config: {},
+    instanceId: p.instanceId,
+    sourceId: p.driver.sources[0]!.sourceId,
+  });
+  // Its folder and instructions, as the Runner prepares them for a Run in Agent home.
+  const home = new AgentHomeManager(createId("runner"), p.privateRoot);
+  const folders = await home.prepare({
+    workspace: {
+      kind: "agent-home",
+      folder: { computerId: home.computerId, path: p.workspace },
+    },
+    ...(c.folder ? { taskFolder: c.folder } : {}),
+    signal,
+  });
+  const workingDirectory = folders.workingDirectory ?? folders.path;
+  const instructions =
+    (adapter.capabilities.readsWorkingFolderInstructions
+      ? folders.instructionsBeyondWorkingFolder
+      : folders.instructions) ?? "";
   const treatment = {
     prompt: fingerprint({
       guide,
-      instructions,
+      // Each sample's Agent home has a path of its own.
+      instructions: folders.instructions?.replaceAll(folders.path, "") ?? "",
       skills: await Promise.all(
         (skills?.skills ?? []).map(async (skill) => ({
           name: skill.fullName,
@@ -177,7 +214,7 @@ export async function runEngine(input: {
   };
   const threadStateDirectory = join(p.privateRoot, "thread");
   await mkdir(threadStateDirectory, { recursive: true });
-  const browser = await prepareBrowserHarness(join(p.workspace, ".eval-browser"), c.browser, {
+  const browser = await prepareBrowserHarness(join(p.privateRoot, "browser"), c.browser, {
     toolsUrl: new URL("/harness/tools", host.url).href,
     token: host.secret,
     denied: !capabilities.pages,
@@ -214,15 +251,10 @@ export async function runEngine(input: {
     threadStateDirectory,
     skills,
     signal,
-    workspacePath: p.workspace,
-    writableRoots: [p.workspace],
+    workspacePath: workingDirectory,
+    writableRoots: [...new Set([workingDirectory, folders.path])],
     wrapProcessLaunch: p.wrapProcessLaunch,
   };
-  const adapter = await p.driver.create({
-    config: {},
-    instanceId: p.instanceId,
-    sourceId: p.driver.sources[0]!.sourceId,
-  });
   let session: HarnessSession | undefined;
   let events: Promise<void> | undefined;
   let finalText = "";
@@ -261,7 +293,10 @@ export async function runEngine(input: {
     });
     // Consume real preceding turns in the same native session; only the last
     // turn's reply and calls are graded. All turns remain in the transcript.
-    for (const turn of c.turns) {
+    const turns = withFixtureUrls(c.turns, new Map(), p.workspace) as EvalCase["turns"];
+    /** The calls of every turn, for what the sample spent. */
+    const spent: RecordedCall[] = [];
+    for (const [index, turn] of turns.entries()) {
       input.onTurnStart();
       finalText = "";
       failure = undefined;
@@ -288,7 +323,11 @@ export async function runEngine(input: {
         },
         environment,
         inputs: [inputForCaseTurn(turn, c.origin)],
-        reports: { messages: [], omittedCount: 0, throughSequence: null },
+        reports: {
+          messages: index === 0 ? (host.automations?.pausedNote() ?? []) : [],
+          omittedCount: 0,
+          throughSequence: null,
+        },
         runId: createId("run"),
         requestedBy: host.scope.requestedBy,
         signal,
@@ -296,10 +335,11 @@ export async function runEngine(input: {
       await finished;
       host.calls.push(...(await browser.calls()));
       host.calls.sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
+      spent.push(...host.calls);
       if (eventFailure) throw eventFailure;
       if (failure) throw new Error(failure);
     }
-    return { finalText, nativeApprovalRequested, treatment };
+    return { finalText, nativeApprovalRequested, treatment, spent };
   } finally {
     try {
       await session?.stop();

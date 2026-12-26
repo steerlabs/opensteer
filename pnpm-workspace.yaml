@@ -33,7 +33,7 @@ catalog:
   sharp: 0.35.5
   tsup: 8.5.1
   tsx: 4.23.11
-  typescript: 7.0.2
+  typescript: 7.1.2
   vite: 8.4.4
   vitest: 4.1.12
   ws: 8.23.1
@@ -125,5 +125,5 @@ peerDependencyRules:
     - electron-builder-squirrel-windows
   # These transitive build tools use APIs exercised by the imported build.
   allowedVersions:
-    "capnp-es>typescript": "7.0.2"
+    "capnp-es>typescript": "7.1.2"
     "@cloudflare/unenv-preset>unenv": "2.0.0-rc.25"

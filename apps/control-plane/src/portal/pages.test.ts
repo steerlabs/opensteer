@@ -395,12 +395,14 @@ describe("opening Opensteer", () => {
       cloudHref: string | null,
       kind: Parameters<typeof cantOpenBody>[0]["kind"] = "computer",
       cloudReason?: string,
+      cloudOffered = true,
     ) =>
       words(
         cantOpenBody({
           account,
           accountHref: "/account",
           cloudHref,
+          cloudOffered,
           kind,
           name: "Sam’s Mac mini",
           reason,
@@ -412,6 +414,9 @@ describe("opening Opensteer", () => {
     );
     expect(cant("asleep", "/cloud-computer")).toContain("See Cloud Computer");
     expect(cant("asleep", null)).not.toContain("Cloud Computer");
+    expect(cant("asleep", "/cloud-computer", "computer", undefined, false)).not.toContain(
+      "Cloud Computer",
+    );
     expect(cant("paused", null)).toContain("Opensteer is paused on Sam’s Mac mini");
     expect(cant("paused", null)).toContain(
       "Your agents start again as soon as you sign in there with this same account.",
@@ -671,6 +676,7 @@ it("never says what the product doesn't call things", () => {
             account,
             accountHref: "/account",
             cloudHref: "/c",
+            cloudOffered: true,
             kind,
             name: "Box",
             reason,

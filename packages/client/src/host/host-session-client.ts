@@ -43,9 +43,9 @@ import { ScopedThreadReader, TranscriptBodies, transcriptBodyKey } from "./scope
 import { nodeTranscriptCard, transcriptCard } from "./transcript-item-view.js";
 import { displayedItemIds } from "./thread-transcript-store.js";
 import {
-  scopedPersonalApiVersion,
   personalDetailFrameMaxBytes,
   personalShellSettledTasks,
+  readScopedHostMessage,
 } from "@opensteer/protocol/personal-sync";
 import { pluginCategoryResources, type PersonalResourceKind } from "@opensteer/protocol/resources";
 import type { PersonalShellStore } from "./personal-shell-store.js";
@@ -63,6 +63,7 @@ import { createIphoneSetupPort, type IphoneSetupPort } from "./iphone-setup.js";
 import { clearRunPageViews } from "./run-page-memory.js";
 import { clearRunPlacePictures } from "./run-place-picture.js";
 import { ReferenceStore } from "../references/store.js";
+import { rejectedFrame } from "./rejected-frame.js";
 import { sleepingFileComputer, TranscriptFileController } from "./transcript-files.js";
 import { AssetUrlStore, type AssetRoute } from "./asset-urls.js";
 import {
@@ -474,13 +475,6 @@ export class HttpHostClient {
    * changes none of it, so it is not walked again for each word.
    */
   readonly #browserUsageRunSources = new Map<string, readonly unknown[]>();
-  /**
-   * When each Mac session last had its presence patched, against a
-   * counter a bootstrap notes before it reads: a bootstrap answer older than a
-   * patch keeps the patch rather than putting the older page back.
-   */
-  readonly #presenceMarks = new Map<string, number>();
-  #presenceCounter = 0;
   readonly #savedTabsOption: HttpHostClientOptions["savedTabs"];
   readonly #tabs = new TabStore();
   /** The page session each tab's viewer is bound to (from activation or open tab resource). */
@@ -1806,9 +1800,18 @@ export class HttpHostClient {
 
   loadEarlierTranscript(
     threadId: string,
-    options?: { readonly throughItemId?: string | undefined },
+    options?: { readonly throughItemId?: string | undefined; readonly chat?: boolean },
   ): Promise<boolean> {
-    return this.#reader(threadId)?.loadEarlier(options) ?? Promise.resolve(false);
+    return (
+      this.#reader(threadId)?.loadEarlier({
+        ...options,
+        chat: options?.chat === true && this.#snapshot.chatTasksAvailable === true,
+      }) ?? Promise.resolve(false)
+    );
+  }
+
+  showWholeTranscript(threadId: string): void {
+    this.#reader(threadId)?.showWhole();
   }
 
   loadDeferredWork(threadId: string, workAnchorId: string): Promise<boolean> {
@@ -1979,6 +1982,7 @@ export class HttpHostClient {
             taskList: row.taskList ?? null,
             context: row.context ?? null,
             nextExecution: row.nextExecution ?? null,
+            personWaiting: row.personWaiting,
             ...(row.originConnectionId ? { originConnectionId: row.originConnectionId } : {}),
             ...(row.retry === undefined ? {} : { retry: row.retry }),
           },
@@ -2438,12 +2442,14 @@ export class HttpHostClient {
           // What this client knew of the task's Done membership before the push, if anything.
           const prior = old?.tasks.get(row.id);
           const listed = this.#donePages?.entries.some(({ thread }) => thread.id === row.id);
+          // The answer to a Done or Reopen reaches the held copy before its push, so a copy that says
+          // Done, of a task Done does not list, says nothing of where it was.
           const was = listed
             ? true
-            : held
-              ? isDoneTask(held)
-              : prior
-                ? isDoneTask(prior)
+            : prior
+              ? isDoneTask(prior)
+              : held && !isDoneTask(held)
+                ? false
                 : undefined;
           doneMoves.push({ row, was, now: !("removed" in row) && isDoneTask(row) });
         }
@@ -2465,6 +2471,7 @@ export class HttpHostClient {
               ...(row.pinned === undefined ? {} : { pinned: row.pinned }),
               ...(row.orderKey === undefined ? {} : { orderKey: row.orderKey }),
               ...(row.groupId === undefined ? {} : { groupId: row.groupId }),
+              ...(row.chat === undefined ? {} : { chat: row.chat }),
               status: row.status,
               work: row.work ?? idleTaskWork,
               doneAt: row.doneAt,
@@ -2477,6 +2484,7 @@ export class HttpHostClient {
                 : { latestDirectMessageAt: row.latestDirectMessageAt }),
               inputQueuePaused: row.inputQueuePaused ?? held.inputQueuePaused,
               runQueued: row.runQueued,
+              personWaiting: row.personWaiting,
               runStartHoldReason: row.runStartHoldReason ?? null,
               failureCode: row.failureCode ?? null,
               failureProviderCode: row.failureProviderCode ?? null,
@@ -3630,7 +3638,10 @@ export class HttpHostClient {
     });
   }
 
-  /** Which apps an agent is acting in on the reader's Macs; patched in place. */
+  /**
+   * Which apps an agent is acting in on the reader's Macs; patched in place. A list of the machines
+   * that is still on its way may say what was before.
+   */
   #applyComputerPresence(
     sessions: readonly {
       readonly actingAppKeys: readonly string[];
@@ -3639,8 +3650,7 @@ export class HttpHostClient {
     }[],
   ): void {
     const byId = new Map(sessions.map((session) => [session.sessionId, session]));
-    for (const sessionId of byId.keys())
-      this.#presenceMarks.set(sessionId, ++this.#presenceCounter);
+    this.#resources.overtaken("machine");
     let changed = false;
     const machines = this.#snapshot.machines.map((machine) => {
       const computerUse = machine.computerUse;
@@ -5028,13 +5038,12 @@ export class HttpHostClient {
           ...task,
           thread: this.#reconcilePageThread(
             // The queued-account reason and active retry ride beside the Thread on the page, as on the shell row.
-            entry.runQueued === undefined && entry.retry === undefined
-              ? thread
-              : {
-                  ...thread,
-                  ...(entry.runQueued === undefined ? {} : { runQueued: entry.runQueued }),
-                  ...(entry.retry === undefined ? {} : { retry: entry.retry }),
-                },
+            {
+              ...thread,
+              ...(entry.runQueued === undefined ? {} : { runQueued: entry.runQueued }),
+              ...(entry.personWaiting === undefined ? {} : { personWaiting: entry.personWaiting }),
+              ...(entry.retry === undefined ? {} : { retry: entry.retry }),
+            },
             page.asOfSequence,
             undefined,
             page.asOfSequence,
@@ -5238,7 +5247,8 @@ export class HttpHostClient {
         current.id === thread.id ? thread : current,
       ),
     });
-    if (this.#snapshot.doneTasks[mainDoneTasks]) await this.loadDoneTasks();
+    // The task is Done as of the Home's answer: whoever waits on this need not wait for the list.
+    if (this.#snapshot.doneTasks[mainDoneTasks]) void this.loadDoneTasks().catch(() => undefined);
   }
 
   async placeTask(threadId: string, placement: TaskPlacement): Promise<void> {
@@ -5968,7 +5978,7 @@ export class HttpHostClient {
       if (this.#realtimeLiveness) this.#lastRealtimeFrameAt = Date.now();
       const wireBytes = utf8ByteLength(data);
       if (wireBytes > personalDetailFrameMaxBytes) {
-        this.#frameRejected("frame", wireBytes);
+        this.#reportRealtimeFrame?.(rejectedFrame({ bytes: wireBytes }, "frame"));
         this.#socketFailed(
           new HostTransportError("unreachable", {
             reason: "unreadable-frame",
@@ -5979,10 +5989,9 @@ export class HttpHostClient {
         );
         return;
       }
-      let parsed = false;
+      let message: unknown;
       try {
-        const message: unknown = JSON.parse(data);
-        parsed = true;
+        message = JSON.parse(data);
         if (this.#stream.receive(message, wireBytes)) {
           if (!this.#stream.ready && this.#attachDeadline !== undefined) armAttachDeadline();
           return;
@@ -5994,14 +6003,16 @@ export class HttpHostClient {
           typeof message.type === "string" &&
           scopedRealtimeTypes.has(message.type)
         )
-          throw new Error("Invalid personal scope frame.");
+          throw readScopedHostMessage(message).error;
         const notice = HostToClientMessageSchema.safeParse(message);
         if (notice.success) {
           if (!this.#stream.ready && this.#attachDeadline !== undefined) armAttachDeadline();
           this.#applyNotice(notice.data);
         }
-      } catch {
-        this.#frameRejected(parsed ? "schema" : "json", wireBytes);
+      } catch (error) {
+        this.#reportRealtimeFrame?.(
+          rejectedFrame({ bytes: wireBytes, message }, message === undefined ? "json" : { error }),
+        );
         this.#socketFailed(
           new HostTransportError("unreachable", {
             reason: "unreadable-frame",
@@ -6045,17 +6056,6 @@ export class HttpHostClient {
     socket.addEventListener("error", () => {
       if (this.#socket !== socket) return;
       failed();
-    });
-  }
-
-  #frameRejected(category: RealtimeFrameDiagnostic["category"], bytes: number) {
-    this.#reportRealtimeFrame?.({
-      apiEpoch: scopedPersonalApiVersion,
-      bytes,
-      category,
-      envelopeType: "personal",
-      event: "host.realtime.frame-rejected",
-      issuePaths: [],
     });
   }
 
@@ -6546,6 +6546,7 @@ function capabilityFlags(capabilities: readonly HostCapability[] | null) {
       threadRenameAvailable: available.has("thread-titles-v1"),
       workFollowsMainComputerAvailable: available.has("work-follows-main-computer-v1"),
       taskMarksAvailable: available.has("task-marks-v1"),
+      chatTasksAvailable: available.has("chat-tasks-v1"),
       messageExecutionAvailable: available.has("message-execution-v1"),
       integrationAppFinishAvailable: available.has("integration-app-finish-v1"),
       integrationAppReturnPortAvailable: available.has("integration-app-return-port-v1"),
@@ -6626,6 +6627,7 @@ function emptySnapshot(tabs: TabStore): HostSnapshot {
     can: null,
     threadRenameAvailable: false,
     taskMarksAvailable: false,
+    chatTasksAvailable: false,
     messageExecutionAvailable: false,
 
     quietTasksAvailable: false,
@@ -6754,6 +6756,7 @@ function compactThread(
     environmentId: row.environmentId,
     harnessInstanceId: row.harnessInstanceId,
     runQueued: row.runQueued,
+    ...(row.personWaiting === undefined ? {} : { personWaiting: row.personWaiting }),
     runStartHoldReason: row.runStartHoldReason ?? null,
     failureCode: row.failureCode ?? null,
     failureProviderCode: row.failureProviderCode ?? null,
@@ -6771,6 +6774,7 @@ function compactThread(
     ...(row.pinned === undefined ? {} : { pinned: row.pinned }),
     ...(row.orderKey === undefined ? {} : { orderKey: row.orderKey }),
     ...(row.groupId === undefined ? {} : { groupId: row.groupId }),
+    ...(row.chat === undefined ? {} : { chat: row.chat }),
     ...(row.folder ? { folder: row.folder } : {}),
   };
 }
@@ -6832,6 +6836,7 @@ function toThreadSummary(
     ...(thread.pinned === undefined ? {} : { pinned: thread.pinned }),
     ...(thread.orderKey === undefined ? {} : { orderKey: thread.orderKey }),
     ...(thread.groupId === undefined ? {} : { groupId: thread.groupId }),
+    ...(thread.chat === undefined ? {} : { chat: thread.chat }),
     ...(thread.folder ? { folder: thread.folder } : {}),
     unread: false,
     updatedAt: thread.updatedAt,

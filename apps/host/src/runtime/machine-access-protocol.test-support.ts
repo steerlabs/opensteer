@@ -17,8 +17,10 @@ import {
   type ThreadId,
   macPluginAppsCapability,
 } from "@opensteer/core";
-import { createDatabase, migrateToLatest } from "@opensteer/database";
-import { ownTestDatabaseProducer } from "@opensteer/database/test-support/database";
+import {
+  ownTestDatabaseProducer,
+  recreateTestDatabase,
+} from "@opensteer/database/test-support/database";
 import { apiVersionQueryParameter, hostApiVersion } from "@opensteer/deployment-authority";
 import {
   agentHomeFilesCapability,
@@ -65,6 +67,7 @@ import {
   createRunnerEnrollmentSignature,
 } from "@opensteer/runner-auth";
 import { freePort } from "@opensteer/shared/test-support/loopbackPort";
+import { processSupervisorExecutableVariable } from "@opensteer/shared/processControl";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { sql } from "kysely";
 import { execFile, spawn } from "node:child_process";
@@ -101,6 +104,10 @@ export interface MachineAccessWireHost extends MachineAccessHost {
 }
 /** Test Hosts run the engine the integration launcher built, not its TypeScript source. */
 export const builtPluginEngine = {
+  // Windows says what became of an engine only when its supervisor started it, as in the app.
+  ...(process.platform === "win32"
+    ? { processSupervisorPath: process.env[processSupervisorExecutableVariable]! }
+    : {}),
   processEntry: new URL("../../dist/plugin-engine.js", import.meta.url),
   bridge: fileURLToPath(new URL("../../dist/plugin-engine-bridge.json", import.meta.url)),
 };
@@ -279,26 +286,9 @@ export async function startMachineAccessWireHost(
     }
   });
 }
+/** A new copy of the template: truncating every table of the schema took several times as long. */
 export async function resetMachineAccessDatabase(databaseUrl: string): Promise<void> {
-  const database = createDatabase({ connectionString: databaseUrl });
-  try {
-    await migrateToLatest(database);
-    const tables = await sql<{
-      tablename: string;
-    }>`select tablename from pg_tables where schemaname='public' and tablename not in ('kysely_migration','kysely_migration_lock','personal_remote_access')`.execute(
-      database,
-    );
-    if (tables.rows.length)
-      await sql`truncate ${sql.join(tables.rows.map((row) => sql.id(row.tablename)))} restart identity cascade`.execute(
-        database,
-      );
-    await database
-      .updateTable("personalRemoteAccess")
-      .set({ generation: 0, mode: "off", routeOrigin: null, updatedAt: new Date() })
-      .execute();
-  } finally {
-    await database.destroy();
-  }
+  await recreateTestDatabase("host", databaseUrl);
 }
 /** The person's side of a Home. */
 export type MachineAccessOwner = Pick<

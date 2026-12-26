@@ -3,7 +3,7 @@ import type { MediaSubscribeTarget } from "@opensteer/media";
 import type { FixtureInputQueue, HostSnapshot, NamedPlace } from "@opensteer/client/host";
 import { placeWords } from "./place-row.js";
 import { mockInputQueue, withToolStep } from "@opensteer/client/mock";
-import { DeviceIdSchema } from "@opensteer/core";
+import { DeviceIdSchema, messageTextPartMaxLength } from "@opensteer/core";
 // @vitest-environment happy-dom
 
 import { aiSharingTestPermission } from "../../test-support/ai-sharing.js";
@@ -171,6 +171,7 @@ const harness = vi.hoisted(() => ({
       viewableItems: readonly { item: unknown }[];
     }) => void;
     readonly data?: readonly unknown[];
+    readonly initialNumToRender?: number;
     readonly renderScrollComponent?: (props: object) => ReactElement<{
       readonly onContentInsetChange?: (insets: { bottom: number; top: number }) => void;
     }>;
@@ -182,6 +183,7 @@ composerEditorFake.blur = () => harness.blur();
 let dictation = new DictationController({ port: null, createId: () => crypto.randomUUID() });
 vi.mock("./settings/engine-mark.js", () => ({ EngineMark: () => null }));
 vi.mock("../voice/pill-mic.js", () => ({ PillMic: () => null }));
+vi.mock("../ui/bar-new-task.js", () => ({ useBarNewTask: () => true }));
 vi.mock("../ui/composer-editor.js", () => import("../ui/composer-editor.fake.js"));
 // A thread can show a passive view. It never mounts the full page or its native menus.
 vi.mock("../browser/browser-page.js", () => ({
@@ -422,6 +424,7 @@ vi.mock("react-native-reanimated", () => {
     readonly onLayout?: (event: {
       nativeEvent: { layout: { height: number; width: number } };
     }) => void;
+    readonly onTouchStart?: () => void;
     readonly testID?: string;
     readonly style?: unknown;
   }) => {
@@ -430,6 +433,7 @@ vi.mock("react-native-reanimated", () => {
     return (
       <div
         aria-label={props.accessibilityLabel}
+        onTouchStart={props.onTouchStart}
         data-testid={props.testID}
         data-bubble-rise={props.entering === "bubbleRise" ? "yes" : undefined}
         data-style={props.testID ? JSON.stringify(flatten(props.style)) : undefined}
@@ -1427,7 +1431,10 @@ function fakeHost(initial: FixtureHostSnapshot) {
   const stopTask = vi.fn(async (_threadId: string) => undefined);
   const resumeThreadInputQueue = vi.fn(async (_threadId: string) => undefined);
   const loadEarlierTranscript = vi.fn(
-    async (_threadId: string, _options?: { readonly throughItemId?: string }) => {
+    async (
+      _threadId: string,
+      _options?: { readonly throughItemId?: string; readonly chat?: boolean },
+    ) => {
       if (earlierPage !== null) {
         snapshot = { ...earlierPage, deploymentId };
         earlierPage = null;
@@ -1438,6 +1445,7 @@ function fakeHost(initial: FixtureHostSnapshot) {
     },
   );
   const loadDeferredWork = vi.fn(async (_threadId: string, _anchorId: string) => true);
+  const showWholeTranscript = vi.fn((_threadId: string) => undefined);
   // The whole of a waiting message, read at the version the tray shows.
   const revisions = vi.fn(
     async (input: { threadId: string; messageId: string; expectedRevision?: number }) => {
@@ -1604,6 +1612,7 @@ function fakeHost(initial: FixtureHostSnapshot) {
     loadDeferredWork,
     // Asked 120 ms after an @ opens, which a test that ends sooner never sees.
     searchFiles: vi.fn(async () => ({ status: "ok" as const, entries: [] })),
+    showWholeTranscript,
     readAttachment: vi.fn(async () => new Blob()),
     discardAttachment: vi.fn(async () => undefined),
     visitThread: vi.fn(async () => undefined),
@@ -1686,6 +1695,7 @@ function fakeHost(initial: FixtureHostSnapshot) {
     },
     loadEarlierTranscript,
     loadDeferredWork,
+    showWholeTranscript,
     publishTranscript,
     move(next: FixtureHostSnapshot) {
       snapshot = { ...next, deploymentId } as TranscriptFixtureSnapshot;
@@ -2649,6 +2659,271 @@ describe("a voice conversation while Opensteer is replying", () => {
       content: [{ text: "Try Friday instead", type: "text" }],
       delivery: "auto",
     });
+  });
+});
+
+/*
+ * A chat (`Thread.chat`). What can go wrong: its own work's report is shown as if said to the
+ * person, or what it sent them is not; its approvals or composer go missing; it opens empty over
+ * history that is mostly its own work, or reads back for ever; the whole transcript leaves out
+ * what the chat passed over.
+ */
+describe("a chat", () => {
+  const chatId = workId;
+  type Input = Omit<Parameters<typeof snapshotFor>[0], "threadId">;
+  const chatFor = (input: Input): TranscriptFixtureSnapshot => {
+    const snapshot = snapshotFor({ ...input, threadId: chatId });
+    return {
+      ...snapshot,
+      threads: snapshot.threads.map((thread) =>
+        thread.id === chatId ? { ...thread, chat: true } : thread,
+      ),
+    };
+  };
+  const woken = (body: string, runId: string): MessageEntry => ({
+    ...said(body, runId),
+    author: {
+      displayName: "Manager wake",
+      kind: "trigger",
+      occurrenceId: createId("triggerOccurrence"),
+      source: "schedule",
+    } as MessageEntry["author"],
+  });
+  /** A Run nobody wrote in, which may have sent the person something. */
+  const ownRun = (report: string, sends?: string) => {
+    const run = createId("run");
+    const reply = wrote(report, run, chatId);
+    return [
+      woken("Look around", run),
+      ran(run, { personWaiting: false, replyMessageId: reply.id, status: "completed" }),
+      ...(sends === undefined ? [] : [{ ...wrote(sends, run, chatId), direct: true as const }]),
+      reply,
+    ] satisfies TranscriptEntry[];
+  };
+  const answeredAsk = (question: string, answer: string) => {
+    const run = createId("run");
+    const reply = wrote(answer, run, chatId);
+    return [
+      said(question, run),
+      ran(run, { personWaiting: true, replyMessageId: reply.id, status: "completed" }),
+      command(run, "look it up"),
+      reply,
+    ] satisfies TranscriptEntry[];
+  };
+
+  it("shows what is said to the person, not what its own Runs came to, over an ordinary composer", async () => {
+    const host = fakeHost(
+      chatFor({
+        entries: [
+          ...answeredAsk("When is the flight?", "Friday at 9."),
+          ...ownRun("Checked everything, nothing new.", "Your flight moved to 10."),
+          ...ownRun("Quiet hour."),
+        ],
+        run: null,
+      }),
+    );
+    const { container, headers } = await mount(host, chatId);
+    for (const shown of ["When is the flight?", "Friday at 9.", "Your flight moved to 10."])
+      expect(occurrences(container, shown)).toBe(1);
+    for (const hidden of ["Checked everything", "Quiet hour", "Look around", "look it up"])
+      expect(text(container)).not.toContain(hidden);
+    expect(container.querySelector('textarea[aria-label="Message"]')).not.toBeNull();
+    expect(headers.at(-1)).toMatchObject({ chat: { whole: false }, isVoice: false });
+    expect(host.loadEarlierTranscript).not.toHaveBeenCalled();
+  });
+
+  it("docks its approvals, and says when a Run of its own fails", async () => {
+    const run = createId("run");
+    const failed = createId("run");
+    const host = fakeHost(
+      chatFor({
+        entries: [
+          woken("Look around", failed),
+          ran(failed, {
+            personWaiting: false,
+            status: "failed",
+            error: { code: "engine", message: "The account is signed out.", retryable: false },
+          }),
+          woken("Look around", run),
+          ran(run, { personWaiting: false, status: "waiting" }),
+        ],
+        requests: [{ ...approval(run, "Send the note to Maya?"), originatingThreadId: chatId }],
+        run: { id: run, status: "waiting" },
+      }),
+    );
+    const { container } = await mount(host, chatId);
+    expect(container.querySelector('[aria-label="Docked request"]')?.textContent).toBe(
+      "Send the note to Maya?",
+    );
+    expect(text(container)).toContain("The account is signed out.");
+  });
+
+  it("shows the whole transcript when asked, without the chat's gaps, and the chat again", async () => {
+    const host = fakeHost(
+      chatFor({
+        entries: [
+          ...answeredAsk("When is the flight?", "Friday at 9."),
+          ...ownRun("Checked everything.", "Your flight moved."),
+        ],
+        run: null,
+      }),
+    );
+    const { container, headers } = await mount(host, chatId);
+    expect(text(container)).not.toContain("Checked everything.");
+    // One cuts back or copies a transcript, not what was texted.
+    expect(text(container)).not.toMatch(/(Edit|Fork) from here/u);
+    expect(hasButton(container, "Back to chat")).toBe(false);
+    await act(async () => headers.at(-1)!.chat!.show(true));
+    // Drawn to its end at once: the reader is never run through what the chat left out.
+    expect(harness.list!.initialNumToRender).toBe(harness.list!.data!.length);
+    await settle();
+    expect(host.showWholeTranscript).toHaveBeenCalledExactlyOnceWith(chatId);
+    expect(text(container)).toContain("Checked everything.");
+    expect(text(container)).toContain("Edit from here");
+    expect(headers.at(-1)?.chat?.whole).toBe(true);
+    // What woke it is one line, all of it the button that opens it where it stands.
+    const wake = [...container.querySelectorAll("button")].find(({ textContent }) =>
+      textContent?.startsWith("Manager wake"),
+    )!;
+    expect(text(container)).not.toContain("Look around");
+    harness.scrollToOffset.mockReset();
+    act(() => {
+      harness.list!.onLayout?.({ nativeEvent: { layout: { height: 600, width: 390 } } });
+      harness.list!.onContentSizeChange?.(390, 1000);
+    });
+    expect(harness.scrollToOffset).toHaveBeenLastCalledWith({ animated: false, offset: 400 });
+    harness.scrollToOffset.mockReset();
+    await act(async () => wake.click());
+    expect(wake.getAttribute("aria-expanded")).toBe("true");
+    expect(text(container)).toContain("Look around");
+    act(() => harness.list!.onContentSizeChange?.(390, 1100));
+    expect(harness.scrollToOffset).not.toHaveBeenCalled();
+    await press(container, "Back to chat");
+    // The newest end is in view again, wherever the reader was in the log.
+    act(() => harness.list!.onContentSizeChange?.(390, 900));
+    expect(harness.scrollToOffset).toHaveBeenLastCalledWith({ animated: false, offset: 300 });
+    expect(hasButton(container, "Back to chat")).toBe(false);
+    expect(host.showWholeTranscript).toHaveBeenCalledOnce();
+    expect(text(container)).not.toContain("Checked everything.");
+    expect(text(container)).toContain("Your flight moved.");
+  });
+
+  it("reads back by itself until it has something to open on, never calling itself empty", async () => {
+    const quiet = ownRun("Quiet hour.");
+    const older = ownRun("Quieter still.");
+    const talk = Array.from({ length: 7 }, (_, index) =>
+      answeredAsk(`Question ${index}`, `Answer ${index}`),
+    ).flat();
+    const host = fakeHost(chatFor({ earlier: true, entries: quiet, run: null }));
+    const pages = [
+      chatFor({ earlier: true, entries: [...older, ...quiet], run: null }),
+      chatFor({ earlier: true, entries: [...talk, ...older, ...quiet], run: null }),
+    ];
+    let empty = false;
+    // The pane asks from an effect. Let the current act finish the page instead of
+    // starting another act with host.move while React is committing.
+    const loadEarlier = host.loadEarlierTranscript.getMockImplementation()!;
+    host.loadEarlierTranscript.mockImplementation(async (...args) => {
+      empty ||= text(document.body).includes("What would you like to do?");
+      const next = pages.shift();
+      if (!next) return false;
+      host.holdEarlier(next);
+      return loadEarlier(...args);
+    });
+    const { container } = await mount(host, chatId);
+    await settle();
+    expect(empty).toBe(false);
+    expect(host.loadEarlierTranscript.mock.calls).toEqual([
+      [chatId, { chat: true }],
+      [chatId, { chat: true }],
+    ]);
+    expect(text(container)).toContain("Answer 0");
+  });
+
+  it.each([
+    ["fails", () => Promise.reject(new TypeError("The connection was lost.")), "Try again"],
+    ["brings nothing", () => Promise.resolve(false), "Nothing said lately"],
+  ])("asks once when a page %s, and leaves the next to the reader", async (_case, answer, end) => {
+    const host = fakeHost(chatFor({ earlier: true, entries: ownRun("Quiet hour."), run: null }));
+    let settlePage = (): void => undefined;
+    host.loadEarlierTranscript.mockImplementation(async () => {
+      await new Promise<void>((resolve) => (settlePage = resolve));
+      return answer();
+    });
+    const { container } = await mount(host, chatId);
+    expect(text(container)).toContain("Loading messages…");
+    const land = async () => {
+      await act(async () => settlePage());
+      await settle();
+      expect(text(container)).not.toContain("Loading messages…");
+      expect(text(container)).toContain(end);
+      expect(text(container)).not.toContain("What would you like to do?");
+    };
+    await land();
+    expect(host.loadEarlierTranscript).toHaveBeenCalledOnce();
+    // Cut again to the very same rows, as a reconnect can: that is history not asked for yet.
+    harness.cuts += 1;
+    act(host.publishTranscript);
+    expect(host.loadEarlierTranscript).toHaveBeenCalledTimes(2);
+    expect(text(container)).toContain("Loading messages…");
+    await land();
+    expect(host.loadEarlierTranscript).toHaveBeenCalledTimes(2);
+  });
+
+  it("says nothing was said yet at the start of its history", async () => {
+    const host = fakeHost(chatFor({ entries: ownRun("Quiet hour."), run: null }));
+    const { container } = await mount(host, chatId);
+    expect(text(container)).toContain("Nothing said yet");
+    expect(host.loadEarlierTranscript).not.toHaveBeenCalled();
+  });
+
+  it("opens on what a link names in its own work, and goes back to the chat for good", async () => {
+    const [woke, run, report] = ownRun("Checked everything.");
+    const host = fakeHost(
+      chatFor({
+        entries: [...answeredAsk("When is the flight?", "Friday at 9."), woke!, run!, report!],
+        run: null,
+      }),
+    );
+    host.loadEarlierTranscript.mockResolvedValue(true);
+    const { container, headers } = await mount(host, chatId, { messageId: report!.id });
+    await settle();
+    expect(text(container)).toContain("Checked everything.");
+    expect(headers.at(-1)?.chat?.whole).toBe(true);
+    expect(harness.scrollToIndex).toHaveBeenCalled();
+    await act(async () => headers.at(-1)!.chat!.show(false));
+    await settle();
+    expect(headers.at(-1)?.chat?.whole).toBe(false);
+    expect(text(container)).not.toContain("Checked everything.");
+  });
+
+  it("goes to what a link names in its own work only once all of it is drawn", async () => {
+    const [woke, run, report] = ownRun("Checked everything.");
+    const talk = answeredAsk("When is the flight?", "Friday at 9.");
+    const host = fakeHost(chatFor({ earlier: true, entries: talk, run: null }));
+    const reads: ((landed: boolean) => void)[] = [];
+    host.loadEarlierTranscript.mockImplementation((_threadId, options) =>
+      options?.throughItemId
+        ? new Promise((resolve) => reads.push(resolve))
+        : Promise.resolve(false),
+    );
+    const { container } = await mount(host, chatId, { messageId: report!.id });
+    expect(harness.scrollToIndex).not.toHaveBeenCalled();
+    act(() =>
+      host.move(chatFor({ earlier: true, entries: [woke!, run!, report!, ...talk], run: null })),
+    );
+    await settle();
+    // The chat asked for the whole, and read again for it: the first read then brings nothing.
+    expect(reads).toHaveLength(2);
+    await act(async () => {
+      reads[0]!(false);
+      reads[1]!(true);
+    });
+    await settle();
+    expect(text(container)).toContain("Checked everything.");
+    expect(harness.scrollToIndex).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ index: 1 }),
+    );
   });
 });
 
@@ -3923,7 +4198,7 @@ describe("a conversation's own title in its bar", () => {
   // Ways the conversation's actions can go missing: its title answers a tap
   // with nothing, or moving them to the title strands them beside a page,
   // where there is no title; or they appear twice where there is one.
-  it("offers Find and the link in the title, which a page beside it keeps, and never on the composer", async () => {
+  it("offers Find in the title, which a page beside it keeps, and never on the composer", async () => {
     const host = fakeHost(snapshotFor({ entries: [], run: null, threadId: conversationId }));
     const chat = await mount(host, conversationId, { header: true });
     const named = (name: string) =>
@@ -3931,16 +4206,12 @@ describe("a conversation's own title in its bar", () => {
         (candidate) => candidate.textContent === name,
       );
     expect(named("Find…")).toHaveLength(1);
-    expect(named("Copy thread link")).toHaveLength(1);
 
     await press(chat.container, "Find…");
     expect(harness.navigate).toHaveBeenCalledWith("ThreadFind", {
       deploymentId,
       threadId: conversationId,
     });
-    await press(chat.container, "Copy thread link");
-    const { setStringAsync } = await import("expo-clipboard");
-    expect(setStringAsync).toHaveBeenCalledWith(expect.stringContaining(conversationId));
 
     const beside = await mount(
       fakeHost(snapshotFor({ entries: [], run: null, threadId: workId })),
@@ -3948,7 +4219,6 @@ describe("a conversation's own title in its bar", () => {
       { withPage: { page: null, showTab: null } },
     );
     expect(hasButton(beside.container, "Find…")).toBe(false);
-    expect(hasButton(beside.container, "Copy thread link")).toBe(false);
   });
 
   it("gives a lost connection no line of its own on a docked Request", async () => {
@@ -5536,74 +5806,27 @@ describe("renaming a task on a phone", () => {
 });
 
 describe("task marks on a phone", () => {
-  it("projects icon-only changes into the header and lets a person choose an icon or Use default without changing the title", async () => {
+  it("projects an icon-only change into the header without changing the title", async () => {
     const client = new MockHostClient({ latencyMs: 0, automations: "absent" });
     try {
       await client.load();
-      const original = client.getSnapshot().threads.find(({ id }) => id === workId)!;
-      const dispatch = vi.spyOn(client, "dispatch");
+      const { color, title } = client.getSnapshot().threads.find(({ id }) => id === workId)!;
       const { container, headers } = await mount({ client }, workId, { header: true });
-      await press(container, "Change icon…");
-      expect(container.querySelector('[aria-label="Search icons"]')).not.toBeNull();
-      const focus = (await import("react-native")).AccessibilityInfo.setAccessibilityFocus;
-      const opener = container.querySelector('[aria-label$="Actions"]');
-      vi.mocked(focus).mockClear();
-      await press(container, "Plane");
-      await settle();
-      expect(container.querySelector('[data-modal-visible="false"]')).not.toBeNull();
-      expect(focus).not.toHaveBeenCalled();
-      expect(harness.dismissModal).not.toBeNull();
-      await act(async () => harness.dismissModal?.());
-      expect(focus).toHaveBeenCalledOnce();
-      expect(harness.handles.get(vi.mocked(focus).mock.calls[0]![0])).toBe(opener);
-      expect(container.querySelector("[data-modal-visible]")).toBeNull();
-      expect(dispatch).toHaveBeenCalledWith(
-        expect.objectContaining({
+      // Its row in the list is where the icon is changed.
+      expect(hasButton(container, "Change icon…")).toBe(false);
+      await act(async () => {
+        await client.dispatch({
           type: "thread.icon.set",
           threadId: workId,
           icon: "plane",
-        }),
-      );
-      expect(headers.at(-1)).toMatchObject({
-        icon: "plane",
-        color: original.color,
-        title: original.title,
+          idempotencyKey: "icon-plane",
+        });
       });
-      await press(container, "Change icon…");
-      await press(container, "Use default");
       await settle();
-      await act(async () => harness.dismissModal?.());
-      expect(dispatch).toHaveBeenCalledWith(
-        expect.objectContaining({ type: "thread.icon.set", icon: null }),
-      );
-      expect(headers.at(-1)).toMatchObject({ icon: "document", title: original.title });
-      dispatch.mockRejectedValueOnce(new Error("Icon refused"));
-      await press(container, "Change icon…");
-      await press(container, "Plane");
-      // An unvalidated failure may have landed: it is never said as a refusal or in its own words.
-      expect(text(container)).toContain("Couldn't confirm the icon changed.");
-      expect(text(container)).not.toContain("Icon refused");
-      expect(client.getSnapshot().threads.find(({ id }) => id === workId)?.icon).toBe("document");
-      vi.mocked(focus).mockClear();
-      await press(container, "Close");
-      expect(container.querySelector('[data-modal-visible="false"]')).not.toBeNull();
-      expect(focus).not.toHaveBeenCalled();
-      await act(async () => harness.dismissModal?.());
-      expect(focus).toHaveBeenCalledOnce();
-      expect(harness.handles.get(vi.mocked(focus).mock.calls[0]![0])).toBe(opener);
-      expect(container.querySelector("[data-modal-visible]")).toBeNull();
+      expect(headers.at(-1)).toMatchObject({ icon: "plane", color, title });
     } finally {
       client.dispose();
     }
-  });
-
-  it("hides Change icon on an old Host", async () => {
-    const host = fakeHost({
-      ...snapshotFor({ entries: [], run: null, threadId: workId }),
-      taskMarksAvailable: false,
-    });
-    const { container } = await mount(host, workId, { header: true });
-    expect(hasButton(container, "Change icon…")).toBe(false);
   });
 });
 
@@ -6014,7 +6237,7 @@ it("recovers dictation that finished after leaving a full reply draft", async ()
   const host = fakeHost(snapshotFor({ entries: [], run: null, threadId: workId }));
   const files = new MemoryPrivateFilesystem();
   const { container } = await mount(host, workId, { files });
-  const saved = "x".repeat(15_990);
+  const saved = "x".repeat(messageTextPartMaxLength - 10);
   const dictated = "These words must all survive.";
   await type(container, "Message", saved);
   await act(async () => composerEditorFake.select?.({ start: saved.length, end: saved.length }));
@@ -6625,7 +6848,7 @@ async function mountDockedReply() {
   return { container, editor, release, shape, yieldRow };
 }
 
-it("keeps the task's computer in the title menu and its offline status in the header", async () => {
+it("says nothing of the main computer while it is there, and its offline status in the header", async () => {
   const initial = snapshotFor({ entries: [], run: null, threadId: workId });
   const host = fakeHost(initial);
   const { container, headers } = await mount(host, workId, { header: true });
@@ -6636,7 +6859,8 @@ it("keeps the task's computer in the title menu and its offline status in the he
     environment.name;
   const menu = () =>
     container.querySelector("header [data-menu-title]")?.getAttribute("data-menu-title");
-  expect(menu()).toContain(`Runs on ${name}`);
+  // The main computer is where a task is expected to run, so nothing says it.
+  expect(menu()).not.toContain("Runs on");
   expect(headers.at(-1)?.connectionLabel).toBeNull();
   await focus(container);
   const bar = container.querySelector('[aria-label="Composer"]')!;
@@ -6651,7 +6875,6 @@ it("keeps the task's computer in the title menu and its offline status in the he
   });
   await settle();
   expect(container.querySelector("header")?.textContent).toContain(`${name} offline`);
-  expect(menu()).toContain(`Runs on ${name}`);
   // A Cloud Computer that a task wakes is asleep, not gone.
   host.move({
     ...initial,
@@ -6680,6 +6903,7 @@ it("keeps the task's computer in the title menu and its offline status in the he
   await type(container, "Message", "And");
   expect(wake.mock.calls).toEqual([[{ environmentId: id }]]);
   // Sent, it says what the task waits for, not "Starting" on a computer that is asleep.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const asleep = host.client.getSnapshot() as typeof initial;
   const run = { createdAt: at, id: "run_1", runOrdinal: 1, threadId: workId };
   host.move({
@@ -6689,11 +6913,16 @@ it("keeps the task's computer in the title menu and its offline status in the he
       thread.id === workId ? { ...thread, status: "running" } : thread,
     ),
   });
-  await settle();
+  await act(async () => vi.advanceTimersByTimeAsync(0));
   expect(container.textContent).toContain(
     `Waking ${environment.name}. This starts once it connects.`,
   );
   expect(container.querySelector("header")?.textContent).toContain(`${name} waking`);
+  // After 20 seconds it says that this is long.
+  expect(container.textContent).not.toContain("longer than usual");
+  await act(async () => vi.advanceTimersByTimeAsync(20_000));
+  expect(container.textContent).toContain("once it connects. This is taking longer than usual.");
+  vi.useRealTimers();
   // Opened while it sleeps, the task starts it at once.
   await mount(host, workId, {});
   expect(wake).toHaveBeenCalledTimes(2);

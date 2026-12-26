@@ -3,11 +3,12 @@ import { act } from "react";
 
 import { describe, expect, it, vi, type MockInstance } from "vitest";
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import type { MockHostClient } from "@opensteer/client/mock";
+import { MockPersonalHost, type MockHostClient } from "@opensteer/client/mock";
 
 import {
   doneTaskList,
   heldThread,
+  HttpHostClient,
   placeList,
   taskAfter,
   taskList,
@@ -36,6 +37,7 @@ import {
   history,
   goTo,
   resize,
+  microtasksDrained,
   mount,
   until,
   isMockPage,
@@ -604,7 +606,7 @@ describe("the conversation survives layout changes", () => {
 
   it("a docked page without a conversation still expands from its name", async () => {
     await mount((source) => `/${tabSearch(pageTab(source))}`);
-    expect(document.querySelector(".conv-header--area .conv-header__actions")).toBeNull();
+    expect(document.querySelector(".conv-header--area .conv-header__actions button")).toBeNull();
     await click(element(".conv-header--area .conv-header__menu"));
     const expand = [
       ...document.querySelectorAll<HTMLButtonElement>(".popover--conversation-menu button"),
@@ -757,6 +759,15 @@ describe("sidebar Tasks until Done", () => {
     expectView("Active");
   });
 
+  it("says to ask for an automation before opening the ordinary task composer", async () => {
+    await mount("/automations");
+    await choose("Scheduled");
+    const ask = element<HTMLButtonElement>(".side-link button");
+    expect(ask.textContent).toBe("Ask for an automation");
+    await click(ask);
+    expect(history.at(-1)!.path).toBe("/");
+  });
+
   it("lists automations under Scheduled and opens one beside the tab, keeping the tab", async () => {
     let tab = "";
     const read = vi.fn();
@@ -774,7 +785,7 @@ describe("sidebar Tasks until Done", () => {
     // Nothing is read for Scheduled until it is shown.
     expect(read).not.toHaveBeenCalled();
     const triggers = unwrapRpcResult(await client.rpc["triggers.list"]({})).triggers;
-    const shown = triggers.find((trigger) => trigger.systemRole == null);
+    const [shown] = triggers;
     if (!shown) throw new Error("The mock schedules nothing of the person's own");
     read.mockClear();
     await choose("Scheduled");
@@ -835,6 +846,119 @@ describe("sidebar Tasks until Done", () => {
       expect(doneRows().some((item) => item.threadId === other.threadId)).toBe(true),
     );
     expect(history.slice(entries)).toEqual([]);
+  });
+
+  describe("over a Home whose Done list is slow", () => {
+    let transport: MockPersonalHost;
+    let http: HttpHostClient;
+    /** The Done list's reads the Home has not answered, and the Done commands. */
+    let lists: ((response?: Response) => void)[];
+    let commands: ((response?: Response) => void)[];
+    /** Opens the first task that can be marked Done, with the list and the command held back. */
+    async function openTask() {
+      let open: TaskRow | undefined;
+      let holding = false;
+      lists = [];
+      commands = [];
+      await mount(
+        (source) => {
+          const snapshot = source.getSnapshot();
+          const doable = (item: TaskRow) =>
+            item.canBeDone && !taskUnderWay(heldThread(snapshot, item.threadId)!);
+          // This Home cannot serve the mock's made-up questions, so neither task shown holds one.
+          const asks = ({ threadId }: TaskRow) =>
+            (snapshot.transcripts[threadId] ?? []).some(({ kind }) => kind === "request");
+          open = taskList(snapshot).open.find((item, index, rows) => {
+            const after = rows[index + 1];
+            return doable(item) && !asks(item) && after !== undefined && !asks(after);
+          });
+          return `/tasks/${open?.threadId}`;
+        },
+        {
+          hostClient: (source) => {
+            transport = new MockPersonalHost(source);
+            http = new HttpHostClient({
+              baseUrl: "http://scoped-host",
+              capabilities: ["quiet-tasks-v1"],
+              webSocketFactory: transport.connect,
+              fetch: async (input, init) => {
+                const { pathname } = new URL(input instanceof Request ? input.url : String(input));
+                const waiting = pathname.endsWith("/tasks.page")
+                  ? lists
+                  : pathname.endsWith("/commands.dispatch") &&
+                      String(init?.body).includes('"thread.done.set"')
+                    ? commands
+                    : null;
+                if (!holding || !waiting) return transport.fetch(input, init);
+                const answer = await new Promise<Response | undefined>((resolve) =>
+                  waiting.push(resolve),
+                );
+                return answer ?? transport.fetch(input, init);
+              },
+            });
+            return http;
+          },
+        },
+      );
+      if (!open) throw new Error("The mock lists no task that can be marked Done");
+      const task = open;
+      await until("Done was never read", () =>
+        expect(doneTaskList(http.getSnapshot())).not.toBeNull(),
+      );
+      const next = taskAfter(taskList(http.getSnapshot()), task.threadId);
+      expect(next).not.toBeNull();
+      holding = true;
+      await click(element(`[aria-label="Mark Done: ${task.title}"]`));
+      await until("Done was never sent", () => expect(commands).toHaveLength(1));
+      expect(history.at(-1)!.path).toBe(`/tasks/${task.threadId}`);
+      return { next: `/tasks/${next}`, task, entries: history.length };
+    }
+    const refused = () =>
+      Response.json({
+        ok: false,
+        error: { code: "bad_request", message: "Not now", retryable: false },
+      });
+
+    it("moves on once, right after the Home confirms, though the Done list then cannot be read", async () => {
+      const { next, task, entries } = await openTask();
+      await act(async () => commands[0]!());
+      await until("Done waited for the Done list to move on", () =>
+        expect(history.slice(entries)).toMatchObject([{ path: next, type: "PUSH" }]),
+      );
+      // Every read of the list is refused for good.
+      expect(lists.length, "the Done list was never read again").toBeGreaterThan(0);
+      await until("The list was still being read", async () => {
+        await act(async () => lists.splice(0).forEach((answer) => answer(refused())));
+        await microtasksDrained();
+        expect(lists).toHaveLength(0);
+      });
+      const done = doneTaskList(http.getSnapshot())!.rows;
+      expect(done.filter(({ threadId }) => threadId === task.threadId)).toHaveLength(1);
+      expect(history.slice(entries)).toHaveLength(1);
+      expect(document.querySelector(".pop-up--failed")).toBeNull();
+    });
+
+    it("stays and says so when the Home refuses", async () => {
+      const { entries } = await openTask();
+      await act(async () => commands[0]!(refused()));
+      await until("The refusal was never told", () =>
+        expect(document.querySelector(".pop-up--failed")).not.toBeNull(),
+      );
+      expect(history.slice(entries)).toEqual([]);
+      expect(lists, "a refused Done read the Done list").toHaveLength(0);
+    });
+
+    it("leaves a person who has gone elsewhere where they are", async () => {
+      const { entries, task } = await openTask();
+      await act(async () => goTo!("/"));
+      await act(async () => commands[0]!());
+      await until("The task was never Done", () =>
+        expect(heldThread(http.getSnapshot(), task.threadId)?.doneAt).toBeTruthy(),
+      );
+      await until("The Done list was never read again", () => expect(lists).not.toHaveLength(0));
+      await act(async () => lists.splice(0).forEach((answer) => answer()));
+      expect(history.slice(entries)).toMatchObject([{ path: "/", type: "PUSH" }]);
+    });
   });
 
   it("names tasks the Host moved quietly, moves them back, and stops telling once seen", async () => {

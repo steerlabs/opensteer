@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 interface ResolutionContext {
   readonly originModulePath: string;
@@ -68,7 +69,7 @@ describe("mobile NodeNext resolution", () => {
 });
 
 describe("mobile mock Host entry", () => {
-  const app = new URL("../apps/mobile/src/app.tsx", import.meta.url).pathname;
+  const app = fileURLToPath(new URL("../apps/mobile/src/app.tsx", import.meta.url));
 
   afterEach(() => vi.unstubAllEnvs());
 

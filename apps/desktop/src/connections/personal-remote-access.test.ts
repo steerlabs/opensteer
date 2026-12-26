@@ -1,23 +1,35 @@
+import { renameSync, rmSync } from "node:fs";
+import path from "node:path";
 import { RemoteAccessHelperUnavailableError } from "../releases/cloudflared-release.js";
 import { remoteAccessFailureDetail } from "./remote-administration-executor.js";
 import { createId } from "@opensteer/core";
 import {
   ConnectOperationIdSchema,
   PersonalHostAccessRouteEnvelopeSchema,
+  type ConnectCredentialResponse,
   type PersonalHostAccessRouteEnvelope,
 } from "@opensteer/control-plane-protocol";
+import { hostKeyFingerprint } from "@opensteer/deployment-authority";
 import {
   PersonalRemoteAccessStatusSchema,
   type PersonalRemoteAccessStatus,
 } from "@opensteer/protocol";
-import { describe, expect, it } from "vitest";
-import type { PersonalHostConnectOrchestrator } from "../supervisor/personal-host-connect-orchestrator.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { testConnectors } from "../supervisor/cloudflared-connector-test-support.js";
+import {
+  PersonalHostConnectOrchestrator,
+  PersonalHostConnectTeardownCoordinator,
+} from "../supervisor/personal-host-connect-orchestrator.js";
+import type { DesktopConnectCredentialState } from "../secrets/connect-credential-store.js";
 import { DesktopPersonalAccountMutationCoordinator } from "../account/personal-account-mutation.js";
 import {
   DesktopPersonalRemoteAccessService,
   type PersonalHostConnectComponents,
 } from "./personal-remote-access.js";
-import { type PersonalHostRuntimeRecord } from "../supervisor/personal-host-runtime.js";
+import {
+  type PersonalHostConnectProjection,
+  type PersonalHostRuntimeRecord,
+} from "../supervisor/personal-host-runtime.js";
 import { testPersonalHostRuntime } from "../supervisor/personal-host-runtime-test-support.js";
 
 describe("DesktopPersonalRemoteAccessService", () => {
@@ -414,6 +426,371 @@ describe("DesktopPersonalRemoteAccessService", () => {
     expect(fixture.events.slice(-2)).toEqual(["host:connect:1", "host:disable:connect:2"]);
   });
 });
+
+/** Real orchestrators and connector supervisors on a fake clock, wired as the app wires them. */
+describe("the connector of this Mac's Home", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("is kept, and is the only one to report, when the Home restarts", async () => {
+    const mac = await connectedMac();
+    await mac.homeReady({ ...mac.home, observedAt: new Date().toISOString() });
+    expect(mac.connectors.processes).toHaveLength(1);
+
+    mac.reports.splice(0);
+    mac.connectors.processes[0]!.ready = false;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(new Set(mac.reports)).toEqual(new Set(["offline"]));
+  });
+
+  it.each([
+    [1, "shorter", 2_000],
+    [3, "shorter", 2_000],
+    [1, "longer", 20_000],
+    [3, "longer", 20_000],
+  ])("is one after %i restarts, each %s than a check", async (restarts, _than, away) => {
+    const mac = await connectedMac();
+    for (let restart = 0; restart < restarts; restart += 1) {
+      await mac.homeAway(away);
+      await mac.homeReady({ ...mac.home, observedAt: new Date().toISOString() });
+      await vi.advanceTimersByTimeAsync(2 * 60_000);
+    }
+    mac.reporters.splice(0);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(mac.connectors.running()).toHaveLength(1);
+    expect(new Set(mac.reporters).size).toBe(1);
+  });
+
+  it("starts at once for another Home while the one before would not end", async () => {
+    const mac = await connectedMac();
+    const [before] = mac.connectors.processes;
+    before!.endsOn = null;
+    mac.setAside();
+    mac.reporters.splice(0);
+    await mac.homeReady(anotherHome(mac.home));
+    expect(mac.connectors.running()).toEqual([before, mac.connectors.processes[1]]);
+    expect(mac.service.status).toMatchObject({ mode: "connect", phase: "ready" });
+
+    // The one before is asked to end, and says and starts nothing more.
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(mac.logged).toEqual(["desktop.personal.remote-access.stop-failed"]);
+    expect(mac.connectors.processes).toHaveLength(2);
+    expect(new Set(mac.reporters)).toEqual(new Set([1]));
+  });
+
+  it("starts anew for a Home that restarted if its own was rejected and not cleaned up", async () => {
+    const mac = await connectedMac();
+    // Its token cannot be removed without the folder it is in.
+    rmSync(mac.connectFolder, { recursive: true });
+    mac.connectors.processes[0]!.stderr.write("ERR Unauthorized: Tunnel not found\n");
+    await vi.advanceTimersByTimeAsync(1_000);
+    await mac.homeReady({ ...mac.home, observedAt: new Date().toISOString() });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(mac.connectors.running()).toEqual([mac.connectors.processes[1]]);
+    expect(mac.service.status).toMatchObject({ mode: "connect", phase: "ready" });
+  });
+
+  it("starts at once for a Home that restarted if its own would not end meanwhile", async () => {
+    const mac = await connectedMac();
+    const [before] = mac.connectors.processes;
+    before!.endsOn = null;
+    await mac.homeAway(8_000);
+    await mac.homeReady({ ...mac.home, observedAt: new Date().toISOString() });
+    expect(mac.connectors.running()).toEqual([before, mac.connectors.processes[1]]);
+    expect(mac.service.status).toMatchObject({ mode: "connect", phase: "ready" });
+  });
+
+  it("can be turned on and off for a new Home while the one before would not end", async () => {
+    const mac = await connectedMac();
+    const [before] = mac.connectors.processes;
+    before!.endsOn = null;
+    mac.setAside();
+    await expect(mac.homeReady(anotherHome(mac.home), "off")).resolves.toMatchObject({
+      phase: "off",
+    });
+    await expect(
+      mac.service.configure({ mode: "connect", privateOrigin: null }),
+    ).resolves.toMatchObject({ mode: "connect", phase: "ready" });
+    expect(mac.connectors.running()).toEqual([before, mac.connectors.processes[1]]);
+
+    await expect(
+      mac.service.configure({ mode: "off", privateOrigin: null }),
+    ).resolves.toMatchObject({ mode: "off", phase: "off" });
+    expect(mac.connectors.running()).toEqual([before]);
+  });
+
+  it("never comes back once another took its place, not on wake, repair or quit", async () => {
+    const mac = await connectedMac();
+    mac.setAside();
+    mac.reporters.splice(0);
+    const ready = mac.homeReady(anotherHome(mac.home));
+    await Promise.all([ready, mac.service.resumeDesiredConnect()]);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    await mac.service.resumeDesiredConnect();
+    await mac.service.repair();
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(mac.connectors.running()).toEqual([mac.connectors.processes[1]]);
+    expect(mac.service.status).toMatchObject({ mode: "connect", phase: "ready" });
+
+    await mac.service.shutdown();
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(mac.connectors.processes).toHaveLength(2);
+    expect(mac.connectors.running()).toHaveLength(0);
+    expect(new Set(mac.reporters)).toEqual(new Set([1]));
+  });
+
+  it.each(["off", "private"] as const)(
+    "is not what a wake speaks to once a Home that is %s took over",
+    async (mode) => {
+      const mac = await connectedMac();
+      const other = anotherHome(mac.home, createId("deployment"));
+      const ready = mac.homeReady(other, mode);
+      // It comes to its turn when the one before has long ended.
+      const turns = [mac.service.initialize(), mac.service.initialize()];
+      const woken = mac.service.resumeDesiredConnect();
+      await Promise.all([ready, ...turns, woken]);
+      expect(mac.service.status).toMatchObject({ mode, phase: mode === "off" ? "off" : "ready" });
+    },
+  );
+
+  describe("was replaced while the Account still answers its repair", () => {
+    /** The late answer is a credential from before whatever is done in the meantime. */
+    async function replacedDuringRepair() {
+      const mac = await connectedMac();
+      const [before] = mac.connectors.processes;
+      before!.endsOn = "SIGKILL";
+      // The Home restarts, and its connector is rejected before this Mac has looked at it again.
+      const seen = mac.holdHomeStatus();
+      const ready = mac.homeReady({ ...mac.home, observedAt: new Date().toISOString() });
+      const answer = mac.holdAccountAnswer();
+      before!.stderr.write("ERR Unauthorized: Tunnel not found\n");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(mac.accountAsked()).toBe(2);
+      seen();
+      await ready;
+      expect(mac.accountAsked()).toBe(3);
+      expect(mac.service.status).toMatchObject({ mode: "connect", phase: "ready" });
+      return {
+        ...mac,
+        lateAnswer: async () => {
+          answer();
+          await vi.advanceTimersByTimeAsync(60_000);
+        },
+      };
+    }
+
+    it("keeps the credential of a rotation since then", async () => {
+      const mac = await replacedDuringRepair();
+      await mac.service.rotate(ConnectOperationIdSchema.parse(`cop_${crypto.randomUUID()}`));
+      const rotated = mac.stored();
+      expect(rotated?.credential?.connectorCredentialGeneration).toBe(2);
+      await mac.lateAnswer();
+      expect(mac.stored()).toEqual(rotated);
+      await expect(mac.service.resumeDesiredConnect()).resolves.toMatchObject({ phase: "ready" });
+      expect(mac.connectors.running()).toHaveLength(1);
+    });
+
+    it("stays off after it was turned off since then", async () => {
+      const mac = await replacedDuringRepair();
+      await mac.service.configure({ mode: "off", privateOrigin: null });
+      await mac.lateAnswer();
+      expect(mac.stored()).toBeUndefined();
+      await expect(mac.service.initialize()).resolves.toMatchObject({ mode: "off", phase: "off" });
+      expect(mac.connectors.running()).toHaveLength(0);
+    });
+  });
+
+  it("ends with the app, also one that was replaced and has not ended yet", async () => {
+    const mac = await connectedMac();
+    mac.connectors.processes[0]!.endsOn = "SIGKILL";
+    mac.setAside();
+    await mac.homeReady(anotherHome(mac.home));
+    const limit = new AbortController();
+    const gone = vi.fn();
+    const quit = mac.service.shutdown(limit.signal).then(gone);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(mac.connectors.running()).toHaveLength(1);
+    expect(gone).not.toHaveBeenCalled();
+    limit.abort();
+    await quit;
+    expect(mac.connectors.running()).toHaveLength(0);
+  });
+});
+
+/** Opensteer moved back to this Mac: the same Deployment unless another is named, as another Host. */
+function anotherHome(
+  home: PersonalHostRuntimeRecord,
+  deploymentId = home.discovery.deploymentId,
+): PersonalHostRuntimeRecord {
+  const canonicalOrigin = "http://127.0.0.1:4320";
+  return testPersonalHostRuntime({
+    ...home,
+    discovery: {
+      ...home.discovery,
+      canonicalOrigin,
+      deploymentId,
+      hostInstanceId: createId("hostInstance"),
+    },
+    localOrigin: canonicalOrigin,
+  });
+}
+
+/** A Mac whose Home has Remote access on, with its connector up. */
+async function connectedMac() {
+  const connectors = await testConnectors();
+  vi.useFakeTimers();
+  const home = personalRuntime();
+  let current: PersonalHostRuntimeRecord | null = home;
+  let host = new StatefulRemoteHost(home, []);
+  host.commitConnect();
+  const runtime = { current: async () => structuredClone(current) };
+  const stored = new Map<string, DesktopConnectCredentialState>();
+  const store = {
+    clear: async (id: string) => void stored.delete(id),
+    load: async (id: string) => structuredClone(stored.get(id) ?? null),
+    save: async (id: string, state: DesktopConnectCredentialState) => {
+      stored.set(id, state);
+      return structuredClone(state);
+    },
+  };
+  /** The Account's tunnel credential, and what the next answer and status wait for. */
+  let generation = 1;
+  let asked = 0;
+  let nextAnswer: Promise<void> | undefined;
+  let nextStatus: Promise<void> | undefined;
+  const logged: string[] = [];
+  const reports: string[] = [];
+  /** Which connector set made each report, of the ones made so far. */
+  const reporters: number[] = [];
+  let made = 0;
+  const service: DesktopPersonalRemoteAccessService = new DesktopPersonalRemoteAccessService({
+    connectFactory: (madeFor) => {
+      const set = made++;
+      let management: PersonalHostConnectOrchestrator | null = null;
+      const supervisor = connectors.supervisor({
+        onStatus: (status) => management?.onConnectorStatus(status),
+        runtime,
+      });
+      const { deploymentId } = madeFor.discovery;
+      const projection = {
+        publish: async ({ state }: PersonalHostConnectProjection) => {
+          reports.push(state);
+          reporters.push(set);
+        },
+      };
+      const teardown = new PersonalHostConnectTeardownCoordinator({
+        deploymentId,
+        projection,
+        revocation: { revokeConnectResource: async () => undefined },
+        runtime,
+        store,
+        supervisor,
+      });
+      management = new PersonalHostConnectOrchestrator({
+        controlPlane: {
+          provision: async () => {
+            asked += 1;
+            const credential = connectorCredential(madeFor, generation);
+            const held = nextAnswer;
+            nextAnswer = undefined;
+            await held;
+            return credential;
+          },
+          rotate: async () => connectorCredential(madeFor, (generation += 1)),
+        },
+        deploymentId,
+        onConnectorReachChange: (healthy) => {
+          reporters.push(set);
+          service.noteConnectorReach(healthy);
+        },
+        projection,
+        routes: {
+          configureConnect: async (origin) =>
+            (await host.status()).route ?? host.configureConnect(origin),
+          disableConnect: () => host.disableConnect(),
+        },
+        runtime,
+        store,
+        supervisor,
+        teardown,
+      });
+      return { management, teardown };
+    },
+    host: {
+      configureConnect: (origin) => host.configureConnect(origin),
+      configureConnectPrivate: (origin) => host.configureConnectPrivate(origin),
+      disableConnect: () => host.disableConnect(),
+      status: async () => {
+        const held = nextStatus;
+        nextStatus = undefined;
+        await held;
+        return host.status();
+      },
+    },
+    log: (event) => logged.push(event),
+    runtime,
+  });
+  await service.initialize();
+  expect(connectors.running()).toHaveLength(1);
+  const { deploymentId } = home.discovery;
+  const folder = path.join(connectors.dataDirectory, "deployments", deploymentId);
+  return {
+    accountAsked: () => asked,
+    connectFolder: path.join(folder, "runtime", "connect"),
+    connectors,
+    /** The Account decides its next answer at once; it arrives when the returned function is called. */
+    holdAccountAnswer: () => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      nextAnswer = promise;
+      return resolve;
+    },
+    holdHomeStatus: () => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      nextStatus = promise;
+      return resolve;
+    },
+    home,
+    homeAway: async (milliseconds: number) => {
+      current = null;
+      await vi.advanceTimersByTimeAsync(milliseconds);
+    },
+    /** The app brings Remote access up each time this Mac's Home becomes ready. */
+    homeReady: (
+      next: PersonalHostRuntimeRecord,
+      mode: "connect" | "off" | "private" = "connect",
+    ) => {
+      current = next;
+      host = new StatefulRemoteHost(next, []);
+      if (mode === "connect") host.commitConnect();
+      if (mode === "private") void host.configureConnectPrivate("https://home.tailnet.test");
+      return service.initialize();
+    },
+    logged,
+    reporters,
+    reports,
+    service,
+    /** Opensteer moved to another computer: its folder is renamed, the credential in it. */
+    setAside: () => {
+      renameSync(folder, `${folder}.moved`);
+      stored.delete(deploymentId);
+    },
+    stored: () => stored.get(deploymentId),
+  };
+}
+
+function connectorCredential(
+  home: PersonalHostRuntimeRecord,
+  connectorCredentialGeneration: number,
+): ConnectCredentialResponse {
+  return {
+    canonicalOrigin: home.discovery.canonicalOrigin,
+    connectorCredentialGeneration,
+    deploymentId: home.discovery.deploymentId,
+    hostInstanceId: home.discovery.hostInstanceId,
+    hostKeyFingerprint: hostKeyFingerprint(home.discoveryEnvelope.publicKey.spki),
+    routeOrigin: "https://home.connect.test",
+    tunnelToken: `eyJ${"x".repeat(80)}`,
+  };
+}
 
 function initializationService(
   fixture: ReturnType<typeof remoteAccessFixture>,

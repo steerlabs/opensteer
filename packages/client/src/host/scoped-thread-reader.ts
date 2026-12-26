@@ -128,6 +128,8 @@ export class ScopedThreadReader implements ThreadViewSource {
   readonly #liveCards = new WeakMap<TranscriptItem, TranscriptEntry | undefined>();
   /** Every read that installs into the detail: fenced by its generation and repair count. */
   readonly #reads: FencedReads;
+  /** Deferred work being read now, by its anchor: whoever asks for it meanwhile shares that read. */
+  readonly #work = new Map<string, Promise<boolean>>();
   /** Overlay pages the person loaded past the cut; a repair reads them again to this depth. */
   readonly #overlayDepth = new Map<Overlay, number>();
   readonly #overlayLoaded = new Map<Overlay, { epoch: string; pages: number }>();
@@ -179,11 +181,13 @@ export class ScopedThreadReader implements ThreadViewSource {
    * projection stays, so showing the task again draws its rows in the first frame.
    */
   park() {
+    this.#work.clear();
     this.#reads.stopAll();
   }
 
   dispose() {
     this.#disposed = true;
+    this.#work.clear();
     this.#reads.dispose();
     this.#release();
     this.#listeners.clear();
@@ -465,10 +469,14 @@ export class ScopedThreadReader implements ThreadViewSource {
    * Extends the transcript backward while staying attached to the live tail.
    *
    * Without `throughItemId`: loads earlier pages until at least one turn boundary arrives (or
-   * history ends). With `throughItemId`: extends backward until that item (or message id) is
+   * history ends); false when it brought nothing. With `throughItemId`: extends backward until that item (or message id) is
    * loaded, rejecting with `not_found` when the Host no longer holds it.
    */
-  loadEarlier(options?: { readonly throughItemId?: string | undefined }): Promise<boolean> {
+  loadEarlier(options?: {
+    readonly throughItemId?: string | undefined;
+    /** Pass over what a chat's own Runs did (`view: "chat"`). */
+    readonly chat?: boolean;
+  }): Promise<boolean> {
     if (this.#disposed) return Promise.resolve(false);
     // Do not let plain upward scrolling cancel an active targeted jump (e.g., mobile link load).
     if (
@@ -487,7 +495,7 @@ export class ScopedThreadReader implements ThreadViewSource {
         async (read) => {
           if (!this.#ready() && (!(await this.#untilObserved(read.signal)) || !read.current()))
             return;
-          landed = await this.#readEarlier(read, throughItemId);
+          landed = await this.#readEarlier(read, throughItemId, options?.chat === true);
         },
         { observed: () => !this.#disposed, retry: false },
       )
@@ -504,13 +512,25 @@ export class ScopedThreadReader implements ThreadViewSource {
       );
   }
 
+  /** Lets go of the history read for a chat, whose gaps a whole transcript would not show. */
+  showWhole() {
+    if (this.#disposed) return;
+    // A page of it still on its way would bring its gaps back.
+    if (this.#activeTarget === undefined) this.#reads.stop("history:earlier");
+    this.#detail.transcript.dropChatHistory();
+  }
+
   /** Hydrates all deferred work items folded into `workAnchorId` while staying live-tail-anchored. */
   loadDeferredWork(workAnchorId: string): Promise<boolean> {
     if (this.#disposed) return Promise.resolve(false);
+    const key = `work:${workAnchorId}`;
+    const running = this.#work.get(workAnchorId);
+    // Once the read has ended its answer may be out of date, though its entry is not yet gone.
+    if (running && this.#reads.busy(key)) return running;
     let landed = false;
-    return this.#reads
+    const reading = this.#reads
       .request(
-        `work:${workAnchorId}`,
+        key,
         async (read) => {
           if (!this.#ready() && (!(await this.#untilObserved(read.signal)) || !read.current()))
             return;
@@ -518,7 +538,12 @@ export class ScopedThreadReader implements ThreadViewSource {
         },
         { observed: () => !this.#disposed, retry: false },
       )
-      .then(() => landed);
+      .then(() => landed)
+      .finally(() => {
+        if (this.#work.get(workAnchorId) === reading) this.#work.delete(workAnchorId);
+      });
+    this.#work.set(workAnchorId, reading);
+    return reading;
   }
 
   #ready() {
@@ -543,7 +568,11 @@ export class ScopedThreadReader implements ThreadViewSource {
     });
   }
 
-  async #readEarlier(read: FencedRead, throughItemId: string | undefined): Promise<boolean> {
+  async #readEarlier(
+    read: FencedRead,
+    throughItemId: string | undefined,
+    chat: boolean,
+  ): Promise<boolean> {
     const transcript = this.#detail.transcript;
     const maxPages = throughItemId ? maxTargetedEarlierPages : maxEarlierPagesPerClick;
     const unavailable = () =>
@@ -559,6 +588,11 @@ export class ScopedThreadReader implements ThreadViewSource {
       const snapshot = state.snapshot;
       if (!snapshot) return false;
       if (throughItemId && holdsTarget(state.items.values(), throughItemId)) return true;
+      // It may be in what pages read for a chat passed over: read back from before the first one.
+      if (throughItemId && state.chatFrom) {
+        transcript.dropChatHistory();
+        continue;
+      }
       const before = snapshot.nextBefore;
       if (!before) {
         if (throughItemId) throw unavailable();
@@ -571,7 +605,9 @@ export class ScopedThreadReader implements ThreadViewSource {
           ...(supportsDeferredWork ? { acceptDeferredWork: true } : {}),
           ...(throughItemId
             ? { ...(supportsDeferredWork ? { throughItemId } : {}), limit: 100 }
-            : {}),
+            : chat
+              ? { view: "chat" as const }
+              : {}),
         });
         if (!read.current()) return false;
         if (page.kind === "history-reset") {
@@ -582,7 +618,7 @@ export class ScopedThreadReader implements ThreadViewSource {
         const outcome = transcript.installPage(
           page,
           state.generation,
-          { mode: "earlier", from: before },
+          { mode: "earlier", from: before, ...(chat && !throughItemId ? { chat: true } : {}) },
           token,
         );
         if (outcome === "stale") {
@@ -605,7 +641,7 @@ export class ScopedThreadReader implements ThreadViewSource {
         }
         if (!page.hasMore || !page.nextBefore || page.items.some((item) => item.isTurnStart))
           return true;
-        if (sameCursor(page.nextBefore, before)) return true;
+        if (sameCursor(page.nextBefore, before)) return false;
       } finally {
         transcript.endRead(token);
       }
@@ -710,7 +746,7 @@ export class ScopedThreadReader implements ThreadViewSource {
     options?: {
       readonly acceptDeferredWork?: boolean;
       readonly throughItemId?: string;
-      readonly view?: "work";
+      readonly view?: "work" | "chat";
       readonly workAnchorId?: string;
       readonly limit?: number;
     },

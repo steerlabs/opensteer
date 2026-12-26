@@ -694,8 +694,10 @@ export function openingBody(input: {
 export function cantOpenBody(input: {
   readonly account: SignedInAccount;
   readonly accountHref: string;
-  /** The Cloud Computer page, when this service offers Cloud Computers. */
+  /** The Cloud Computer page, when this service has Cloud Computers. */
   readonly cloudHref: string | null;
+  /** Whether this person can buy one now. Nobody else is told of them. */
+  readonly cloudOffered: boolean;
   /** What it runs on, so the words fit it. */
   readonly kind: Opensteer["kind"];
   /** The computer Opensteer runs on. */
@@ -709,7 +711,7 @@ export function cantOpenBody(input: {
     name: { start: input.name, within: input.name },
   });
   const more =
-    words.case === "asleep" && input.cloudHref
+    words.case === "asleep" && input.cloudHref && input.cloudOffered
       ? `<p class="tips__more">Want agents that are always on? <a href="${escapeHtml(input.cloudHref)}">See Cloud Computer</a></p>`
       : "";
   const move =

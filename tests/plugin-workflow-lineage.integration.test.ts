@@ -4,11 +4,12 @@ import { savePluginRule } from "../packages/database/src/plugin-agent-store.test
  * under the starter, it never asks, and a starter whose access narrowed is refused at its next
  * step. Real engine, the real command door, and the person's real approval of an asked start.
  */
-import { beforeEach, expect, test, vi } from "vitest";
-import { mkdtemp, rm } from "node:fs/promises";
+import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { cp, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import { sql } from "kysely";
 import { z } from "zod";
 import {
@@ -36,6 +37,7 @@ import {
 import {
   cloneTestDatabase,
   ownTestDatabaseProducer,
+  type TestDatabase,
 } from "../packages/database/src/test-database.test-support.js";
 import { seedPersonalFixture } from "../packages/database/src/personal-fixture.test-support.js";
 import { createPersonalRunFixturePort } from "../packages/database/src/personal-run-fixture.test-support.js";
@@ -98,23 +100,20 @@ let beforeFirstStep: (() => Promise<unknown>) | undefined;
 /** Runs once, when the given check of a run has been admitted. */
 let afterCheck: { number: number; change: () => Promise<unknown> } | undefined;
 
-beforeEach(async (testContext) => {
-  const clone = await cloneTestDatabase("host");
-  const directory = await mkdtemp(join(tmpdir(), "opensteer-workflow-lineage-"));
-  testContext.onTestFinished(() => rm(directory, { recursive: true, force: true }));
-  database = createDatabase({ connectionString: clone.url });
-  testContext.onTestFinished(() => database.destroy());
-  personal = await seedPersonalFixture(database, directory);
+const files = pluginFixtureFiles(1).map((file) =>
+  file.path === "index.ts" ? { ...file, content: source } : file,
+);
+let registry: Awaited<ReturnType<typeof pluginFixtureRegistry>>;
+/** A Home with the plugin installed, made once: each test starts its own engine on its own copy. */
+let installedHome: { readonly database: TestDatabase; readonly directory: string };
+let installedPlugin: string;
+
+function openHome(url: string, directory: string) {
+  database = createDatabase({ connectionString: url });
   store = new OpensteerStore(database);
-  const records = new PluginAgentStore(database);
-  const files = pluginFixtureFiles(1).map((file) =>
-    file.path === "index.ts" ? { ...file, content: source } : file,
-  );
-  const registry = await pluginFixtureRegistry(undefined, files);
-  testContext.onTestFinished(() => registry.close());
   authority = new PluginAuthority({
     store,
-    settings: records,
+    settings: new PluginAgentStore(database),
     owner: async () => personal.userId,
   });
   checks = [];
@@ -122,7 +121,7 @@ beforeEach(async (testContext) => {
   afterCheck = undefined;
   service = new PluginService({
     releaseVersion: "1.0.0",
-    databaseUrl: clone.url,
+    databaseUrl: url,
     dataDirectory: directory,
     owner: "personal",
     credentialKey: new Uint8Array(32).fill(7),
@@ -130,7 +129,7 @@ beforeEach(async (testContext) => {
     npmRegistry: registry.origin,
     selfOrigin: { origin: registry.origin, address: registry.address },
     processEntry: new URL("../apps/host/dist/plugin-engine.js", import.meta.url),
-    bridge: new URL("../apps/host/dist/plugin-engine-bridge.json", import.meta.url).pathname,
+    bridge: fileURLToPath(new URL("../apps/host/dist/plugin-engine-bridge.json", import.meta.url)),
     authorize: async (input, signal) => {
       if (input.workflowRun) {
         checks.push(input);
@@ -158,12 +157,60 @@ beforeEach(async (testContext) => {
     },
     idleMs: 0,
   });
+}
+
+beforeAll(async () => {
+  registry = await pluginFixtureRegistry(undefined, files);
+  const directory = await mkdtemp(join(tmpdir(), "opensteer-workflow-lineage-installed-"));
+  installedHome = { database: await cloneTestDatabase("host"), directory };
+  const seeding = createDatabase({ connectionString: installedHome.database.url });
+  try {
+    personal = await seedPersonalFixture(seeding, directory);
+  } finally {
+    await seeding.destroy();
+  }
+  openHome(installedHome.database.url, directory);
+  try {
+    await service.start();
+    const installed = await service.install(
+      {
+        kind: "files",
+        name: "Workflow lineage",
+        files,
+        publication: await new EngineHome(database, personal.userId).publication(
+          "Workflow lineage",
+        ),
+      },
+      owner,
+    );
+    if (installed.status !== "installed")
+      throw new Error(`Fixture did not install: ${JSON.stringify(installed)}`);
+    installedPlugin = installed.plugin.id;
+  } finally {
+    await service.close();
+    await database.destroy();
+  }
+});
+afterAll(async () => {
+  await registry?.close();
+  await installedHome?.database.drop();
+  if (installedHome) await rm(installedHome.directory, { recursive: true, force: true });
+});
+
+beforeEach(async (testContext) => {
+  const clone = await cloneTestDatabase("host", { fromSnapshotOf: installedHome.database });
+  const directory = await mkdtemp(join(tmpdir(), "opensteer-workflow-lineage-"));
+  testContext.onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  await cp(installedHome.directory, directory, { recursive: true });
+  plugin = installedPlugin;
+  openHome(clone.url, directory);
+  testContext.onTestFinished(() => database.destroy());
   testContext.onTestFinished(() => service.close());
   await ownTestDatabaseProducer(clone.url, async () => ({ close: () => service.close() }));
   // Only the commands this file sends reach the owner API; the rest of it is not exercised.
   const ownerApi: Partial<PluginOwnerApiOptions> = {
     service,
-    settings: records,
+    settings: new PluginAgentStore(database),
     assertOwner: (user) => requirePersonalOwner(database, user),
     accountLinked: async () => {},
     changed: () => {},
@@ -229,18 +276,6 @@ beforeEach(async (testContext) => {
     setHeader: () => {},
   } as HostApiServerContext;
   await service.start();
-  const installed = await service.install(
-    {
-      kind: "files",
-      name: "Workflow lineage",
-      files,
-      publication: await new EngineHome(database, personal.userId).publication("Workflow lineage"),
-    },
-    owner,
-  );
-  if (installed.status !== "installed")
-    throw new Error(`Fixture did not install: ${JSON.stringify(installed)}`);
-  plugin = installed.plugin.id;
 });
 
 async function run(mode: ThreadAccessMode): Promise<RunCaller> {

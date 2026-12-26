@@ -12,7 +12,7 @@ import {
   windowsTestInclude,
 } from "../.github/scripts/ci-test-files.mjs";
 import { webJourneys } from "../apps/web/scripts/journeys.ts";
-import { mergeLockGraphs, writeLockGraph } from "./ci-lock-merge.ts";
+import { mergeLockGraphs } from "./ci-lock-merge.ts";
 
 if (process.argv.includes("--help") || process.argv.includes("-h")) {
   console.log(
@@ -141,13 +141,11 @@ if (verifies("native-windows")) {
   )
     throw new Error("Windows discovery differs from the tracked Windows-real files");
 }
+// The shards' graphs, 1.4 GB together, stay in their artifacts; ci-lock-merge.ts writes one of them.
 if (verifies("integration")) {
-  writeLockGraph(
-    join(directory, "combined-lock-graph.json"),
-    mergeLockGraphs(
-      Array.from({ length: plan.shards.integration }, (_, i) =>
-        owned(`integration-${i + 1}`, `integration-${i + 1}.jsonl.graph.json`),
-      ),
+  mergeLockGraphs(
+    Array.from({ length: plan.shards.integration }, (_, i) =>
+      owned(`integration-${i + 1}`, `integration-${i + 1}.jsonl.graph.json`),
     ),
   );
 }

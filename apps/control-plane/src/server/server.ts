@@ -177,6 +177,9 @@ export async function createControlPlaneServer(
     disableRequestLogging: true,
     logger: options.logger ?? false,
     requestIdHeader: false,
+    // A release stops this process while the router still sends requests on connections it holds
+    // open. They are answered, and each answer asks the router to close its connection.
+    return503OnClosing: false,
   });
   installAccountCookieTransition(app, dependencies);
   app.addContentTypeParser(

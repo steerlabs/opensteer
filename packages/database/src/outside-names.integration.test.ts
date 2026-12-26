@@ -428,11 +428,10 @@ describeStore("a name from outside enters the Home clean", (it) => {
       scope: { kind: "personal" },
       scopeId: "personal",
       maxItems: 50,
-      reader: { kind: "connection" },
     });
     expect(toolPage.threads.length).toBeGreaterThan(0);
     answers.push(toolPage.threads);
-    const toolTask = await store.readTask({ kind: "connection" }, asking.threadId, asking.userId);
+    const toolTask = await store.readTask(asking.threadId, asking.userId);
     expect(toolTask).not.toBeNull();
     answers.push(toolTask);
     const listedApps = (await plugins.inventoryPage(asking.userId, { limit: 500 })).items;

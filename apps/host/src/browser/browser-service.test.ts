@@ -85,6 +85,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
+import { BrowserScriptService } from "../browser-use/browser-script-service.js";
 import { OpensteerMcpService } from "../mcp/opensteer-mcp-service.js";
 import { installWebSocketLiveness } from "../server/websocket-liveness.js";
 import {
@@ -4112,6 +4113,115 @@ describe("BrowserService", () => {
     }
   });
 
+  describe("what a finished Run's detachment announces", () => {
+    /** A Home with one browser session, and what it tells the runtime. */
+    async function announcing() {
+      const ownerId = createId("user");
+      const repository = new MemoryBrowserRepository(ownerId);
+      const onSessionsChanged = vi.fn();
+      const service = freshService({
+        keys: generateKeyPairSync("ed25519"),
+        repository,
+        runtime: { url: new URL("http://127.0.0.1:1") },
+        onSessionsChanged,
+      });
+      const session = await repository.createBrowserSession({
+        id: createBrowserSessionId(),
+        origin: "agent",
+        placementKey: "runner:browser",
+        profileId: null,
+        runnerId: createId("runner"),
+        runtimeId: "browser",
+      });
+      const hold = (agentBindingId: string) =>
+        repository.attachBrowserSession({ agentBindingId, ownerId, sessionId: session.id });
+      return { hold, onSessionsChanged, repository, service, session };
+    }
+    const tabsOnly = { placement: false };
+
+    it.each([
+      { active: false, deleted: false, options: tabsOnly },
+      // Only a closed browser was still attached, or one was attached between the two reads.
+      { active: false, deleted: true, options: undefined },
+      // The attachment went between the two reads.
+      { active: true, deleted: false, options: undefined },
+      { active: true, deleted: true, options: undefined },
+    ])(
+      "leaves the placement lists out only when nothing was held: active $active, deleted $deleted",
+      async ({ active, deleted, options }) => {
+        const { onSessionsChanged, repository, service, session } = await announcing();
+        const list = vi
+          .spyOn(repository, "listActiveBrowserSessionsForAgentBinding")
+          .mockResolvedValue(active ? [session] : []);
+        const remove = vi
+          .spyOn(repository, "detachBrowserSessionAttachments")
+          .mockResolvedValue(deleted ? [session.id] : []);
+        await expect(service.detachAgentSessionsForBinding("run:finished")).resolves.toEqual(
+          deleted ? [session.id] : [],
+        );
+        expect(list).toHaveBeenCalledExactlyOnceWith("run:finished");
+        expect(remove).toHaveBeenCalledExactlyOnceWith("run:finished");
+        expect(onSessionsChanged).toHaveBeenCalledExactlyOnceWith(
+          active ? [session.id] : [],
+          options,
+        );
+      },
+    );
+
+    it("announces everything once when the same Run ends twice", async () => {
+      const { hold, onSessionsChanged, service, session } = await announcing();
+      await hold("run:twice");
+      await expect(
+        Promise.all([
+          service.detachAgentSessionsForBinding("run:twice"),
+          service.detachAgentSessionsForBinding("run:twice"),
+        ]),
+      ).resolves.toEqual([[session.id], []]);
+      expect(onSessionsChanged.mock.calls).toEqual([
+        [[session.id], undefined],
+        [[], tabsOnly],
+      ]);
+    });
+
+    it("announces nothing for a deletion that failed, and everything once it succeeds", async () => {
+      const { hold, onSessionsChanged, repository, service, session } = await announcing();
+      await hold("run:failed");
+      vi.spyOn(repository, "detachBrowserSessionAttachments").mockRejectedValueOnce(
+        new Error("The database went away."),
+      );
+      await expect(service.detachAgentSessionsForBinding("run:failed")).rejects.toThrow(
+        "The database went away.",
+      );
+      expect(onSessionsChanged).not.toHaveBeenCalled();
+      await expect(service.detachAgentSessionsForBinding("run:failed")).resolves.toEqual([
+        session.id,
+      ]);
+      expect(onSessionsChanged).toHaveBeenCalledExactlyOnceWith([session.id], undefined);
+    });
+
+    it("announces nothing for a Run that ends after shutdown", async () => {
+      const { hold, onSessionsChanged, service } = await announcing();
+      await hold("run:late");
+      await service.close();
+      onSessionsChanged.mockClear();
+      await expect(service.detachAgentSessionsForBinding("run:late")).resolves.toEqual([]);
+      expect(onSessionsChanged).not.toHaveBeenCalled();
+    });
+
+    it("still announces everything when a connected agent's browser scripts end", async () => {
+      const { onSessionsChanged, service } = await announcing();
+      const scripts = new BrowserScriptService({ browser: service } as never);
+      try {
+        await scripts.closeBrowserScriptsForBinding(
+          agentWorkBinding(createId("agentConnection"), 1),
+        );
+        expect(onSessionsChanged).toHaveBeenCalledExactlyOnceWith([], undefined);
+      } finally {
+        await scripts.close();
+      }
+    });
+  });
+
   it("joins binding detachment before closing and admits no detach after close", async () => {
     const repository = new MemoryBrowserRepository(createId("user"));
     const service = freshService({
@@ -4725,8 +4835,15 @@ describe("BrowserService", () => {
 
     // Access that stops answering ends the viewer within one check and its
     // deadline, rather than leaving it streaming unchecked.
+    // The end of a login is final for its own viewers, and only for them.
+    const signingOut = consumerOptions();
+    const leaving = new RecordingPeer("ui-signing-out");
+    await service.attach(ownerId, started.session.id, leaving, signingOut);
     const viewer = new RecordingPeer("ui-stalled");
     await service.attach(ownerId, started.session.id, viewer, consumerOptions());
+    service.closeAuthSession(signingOut.authSessionId);
+    expect(leaving.closed?.code).toBe(4003);
+    expect(viewer.closed).toBeNull();
     repository.hangSessionReads = true;
     await waitFor(() => viewer.closed !== null, 12_000);
     expect(viewer.closed?.code).toBe(1013);
@@ -5364,6 +5481,47 @@ describe("BrowserService", () => {
     });
   });
 
+  it.each(["profile", "guest"] as const)(
+    "says at once that a Cloud Computer has no browser yet, for a page in a %s of its own",
+    async (kind) => {
+      const keys = generateKeyPairSync("ed25519");
+      const runtime = await startFakeRuntime(keys.publicKey, "host-primary", {});
+      const ownerId = createId("user");
+      const [main, laptop] = [testRunner({}), testRunner({})];
+      const repository = new MemoryBrowserRepository(ownerId);
+      repository.mainRunnerId = main.runnerId;
+      const profile = repository.addHostedProfile("Work", main.runnerId);
+      const service = placementService({
+        keys,
+        ownerId,
+        repository,
+        runtime,
+        runners: [laptop],
+        personal: true,
+        cloudComputer: true,
+        awaitsBrowsers: true,
+      });
+      const open = (identity: Parameters<BrowserService["openTab"]>[1]["identity"]) =>
+        service.openTab(ownerId, {
+          type: "browser.tab.open",
+          identity,
+          idempotencyKey: `open-${JSON.stringify(identity)}`,
+        });
+      await expect(
+        open(kind === "guest" ? { kind } : { kind, profileId: profile.id }),
+      ).rejects.toMatchObject({
+        reason: "browser-placement-unavailable",
+        message:
+          "This Cloud Computer has no browser yet. Pages open in a browser on one of your Macs.",
+      });
+      // One on the person's Mac opens as ever.
+      const macs = repository.addHostedProfile("Personal", laptop.runnerId);
+      await expect(open({ kind: "profile", profileId: macs.id })).resolves.toMatchObject({
+        browserStarted: true,
+      });
+    },
+  );
+
   it.each(["person", "agent"] as const)(
     "opens a homed profile on a browser-only device for a %s",
     async (caller) => {
@@ -5987,6 +6145,7 @@ function freshService(options: {
   readonly history?: BrowserHistoryStore;
   readonly navigationAttribution?: boolean;
   readonly onHistoryChanged?: (ownerId: UserId, profileId: BrowserProfileId) => void;
+  readonly onSessionsChanged?: ConstructorParameters<typeof BrowserService>[0]["onSessionsChanged"];
   readonly onError?: (error: unknown) => void;
   readonly passkeysEnabled?: boolean;
   readonly passkeys?: boolean;
@@ -6019,6 +6178,7 @@ function freshService(options: {
     passkeys: options.passkeysEnabled === true,
     personal: options.personal === true,
     ...profileStateOptions,
+    ...(options.onSessionsChanged ? { onSessionsChanged: options.onSessionsChanged } : {}),
     ...(options.history ? { history: options.history } : {}),
     ...(options.onHistoryChanged ? { onHistoryChanged: options.onHistoryChanged } : {}),
     ...(options.onError ? { onError: options.onError } : {}),
@@ -6081,6 +6241,7 @@ function testRunner(input: {
 
 function placementService(options: {
   readonly personal?: boolean;
+  readonly cloudComputer?: boolean;
   /** Admission waits that never settle: an open that waits on an absent computer hangs. */
   readonly awaitsBrowsers?: boolean;
   readonly keys: { readonly privateKey: KeyObject };
@@ -6128,6 +6289,7 @@ function placementService(options: {
     ...nativeProfileOptions(),
     ...profileStateOptions,
     personal: options.personal === true,
+    cloudComputer: options.cloudComputer === true,
     repository: options.repository ?? new MemoryBrowserRepository(options.ownerId),
     signer: new BrowserAttachTicketSigner({
       keyId: "host-primary",

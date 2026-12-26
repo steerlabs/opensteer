@@ -435,7 +435,7 @@ describe("Codex resumeNativeThread state machine (T3 parity)", () => {
   });
 
   it("never exposes a session reference when startup fails during MCP verification", async () => {
-    const fixture = await setupParity("mcp-missing-required-tool");
+    const fixture = await setupParity("opensteer-not-allowed");
     try {
       await expect(fixture.adapter.startSession(fixture.context)).rejects.toMatchObject({
         code: "harness_error",

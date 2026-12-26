@@ -263,7 +263,9 @@ export class PersonalHostConnectOrchestrator {
     this.#newOperationId =
       options.newOperationId ?? (() => ConnectOperationIdSchema.parse(`cop_${randomUUID()}`));
     this.#now = options.now ?? (() => new Date());
-    this.#onConnectorReachChange = options.onConnectorReachChange;
+    this.#onConnectorReachChange = (healthy) => {
+      if (!this.#stopping) options.onConnectorReachChange?.(healthy);
+    };
     this.#projection = options.projection;
     this.#repairCooldownMs = options.repairCooldownMs ?? defaultRepairCooldownMs;
     this.#retryBackoffMs =
@@ -364,6 +366,7 @@ export class PersonalHostConnectOrchestrator {
         current.pendingOperation?.kind === "provision"
           ? current.pendingOperation.operationId
           : this.#newOperationId());
+      if (this.#stopping) return this.#status;
       const state = await this.#store.save(this.#deploymentId, {
         ...current,
         desiredState: "enabled",
@@ -584,6 +587,7 @@ export class PersonalHostConnectOrchestrator {
     }
     if (this.#stopping) return this.#status;
     const route = await this.#routes.configureConnect(state.credential.routeOrigin);
+    if (this.#stopping) return this.#status;
     const connectorState = this.#supervisor.status.state;
     const healthy = connectorState === "healthy";
     const projectionState = healthy ? "ready" : "offline";
@@ -641,6 +645,8 @@ export class PersonalHostConnectOrchestrator {
     );
   }
 
+  /** Null once it is shut down: another manager may own the record by then, and an answer that
+   * comes late must not undo what that one stored. */
   async #reconcileStateRecord(
     input: DesktopConnectCredentialState,
   ): Promise<DesktopConnectCredentialState | null> {
@@ -656,6 +662,7 @@ export class PersonalHostConnectOrchestrator {
       });
       await this.#assertCurrentAuthority(authority);
       this.#assertCredential(credential, authority);
+      if (this.#stopping) return null;
       return this.#store.save(this.#deploymentId, {
         ...input,
         credential,
@@ -670,6 +677,7 @@ export class PersonalHostConnectOrchestrator {
       });
       await this.#assertCurrentAuthority(authority);
       this.#assertCredential(credential, authority);
+      if (this.#stopping) return null;
       return this.#store.save(this.#deploymentId, {
         ...input,
         credential,

@@ -68,7 +68,10 @@ export const PersonalResourceInterestsSchema = z
 export type PersonalResourceKind = z.infer<typeof PersonalResourceKindSchema>;
 export type PersonalResourceRevisions = z.infer<typeof InstalledResourceRevisionsSchema>;
 
-/** One `resources.detail.get` response holds as many rows as fit this many bytes. */
+/**
+ * One `resources.detail.get` response holds as many rows as fit this many bytes. The Host sends a
+ * long list in larger pages, so a reader counts only on the ceiling below.
+ */
 export const personalResourcePageBytes = 64 * 1024;
 /**
  * The most one read of a kind's inventory carries, all its pages together. A row too large to
@@ -148,5 +151,5 @@ export const PersonalResourceDetailSchema = z
      */
     removed: z.array(z.string().max(512)).max(inventoryChangesMaxRows).optional(),
   })
-  // A page is at most `personalResourcePageBytes`, unless it carries one larger row alone.
+  // Pages are far smaller; one row too large to share a page travels alone, up to this.
   .refine((value) => utf8ByteLength(JSON.stringify(value)) <= personalResourceReadCeilingBytes);

@@ -22,7 +22,7 @@ import { betterAuth, type BetterAuthOptions } from "better-auth";
 import { APIError } from "better-auth/api";
 import { jwt } from "better-auth/plugins";
 import type { JWTPayload } from "jose";
-import type { Kysely } from "kysely";
+import type { Kysely, Transaction } from "kysely";
 import { ControlPlaneError } from "../server/errors.js";
 import {
   companyCallbackPath,
@@ -432,8 +432,21 @@ export function createAccountProfiles(
   });
 }
 
+/** What a verified credential says of itself. Whether it still holds, only the database knows. */
+interface AccountCredential {
+  readonly accountId: ControlPlaneAccountId;
+  /** The browser session it was issued to. */
+  readonly sessionId: string | null;
+  /** The app it was issued to; `null` for a browser session itself. */
+  readonly clientId: string | null;
+  /** `null` for an app's grant from before 1.7, which had no name; absent before tokens said. */
+  readonly grantId?: string | null;
+  readonly issuedAt: number | null;
+}
+
 export interface AccountPrincipal {
   readonly accountId: ControlPlaneAccountId;
+  readonly credential: AccountCredential;
   /**
    * Which signed Opensteer application this credential belongs to, read from
    * the registration rather than from the token, and `null` for a browser
@@ -505,126 +518,26 @@ export class ControlPlaneAuthenticator {
       if (!subject.success) {
         throw new ControlPlaneError("unauthorized", "Account token subject is invalid");
       }
-      // Read the account, session, client and grant in one snapshot. The browser
-      // session may back several independent grants, even for the same application.
-      const sessionId = typeof payload.sid === "string" ? payload.sid : null;
-      const issuedAt =
-        typeof payload.iat === "number" && Number.isSafeInteger(payload.iat) ? payload.iat : null;
-      const clientId = typeof payload.azp === "string" ? payload.azp : null;
-      const grantId = payload.grant_id;
-      const now = new Date();
-      const session = await this.#database
-        .selectFrom("users as account")
-        .leftJoin("authSessions as session", (join) =>
-          join
-            .on("session.id", "=", sessionId ?? "")
-            .onRef("session.userId", "=", "account.id")
-            .on("session.expiresAt", ">", now),
-        )
-        .leftJoin("oauthClients as client", (join) =>
-          join.on("client.clientId", "=", clientId ?? ""),
-        )
-        .leftJoin("oauthRefreshToken as grant", (join) => {
-          const active = join
-            .onRef("grant.clientId", "=", "client.clientId")
-            .onRef("grant.userId", "=", "account.id")
-            .on("grant.revoked", "is", null)
-            .on("grant.expiresAt", ">", now);
-          // A named grant is the app's own credential: it outlives the browser
-          // session that approved it.
-          if (typeof grantId === "string")
-            return active.on("grant.authorizationCodeId", "=", grantId);
-          return active.on((eb) => {
-            // Only the approving session can name a grant without a name of its own. Refuse
-            // ambiguous credentials after explicit sign-out even if another grant is still live.
-            const bound = eb.and([
-              eb("grant.sessionId", "=", eb.ref("session.id")),
-              eb.not(
-                eb.exists(
-                  eb
-                    .selectFrom("oauthRefreshToken as ended")
-                    .select("ended.id")
-                    .whereRef("ended.sessionId", "=", "session.id")
-                    .whereRef("ended.clientId", "=", "client.clientId")
-                    .where("ended.rotatedAt", "is", null)
-                    .where("ended.revoked", ">=", new Date((issuedAt ?? 0) * 1_000)),
-                ),
-              ),
-            ]);
-            // Temporary rolling-deploy compatibility: pre-upgrade JWTs lack `grant_id` and
-            // expire after 5 minutes; remove once all Control Plane instances mint `grant_id`.
-            if (grantId !== null) return bound;
-            // A grant from before 1.7 has no name (`grant_id: null`). Once its approving session
-            // ends, the database names it after both (`auth_sessions_name_legacy_app_grants`),
-            // so a token minted before the browser signed out keeps working, as a named grant's
-            // does.
-            const unnamed = eb.and([bound, eb("grant.authorizationCodeId", "is", null)]);
-            return clientId && sessionId
-              ? eb.or([
-                  unnamed,
-                  eb("grant.authorizationCodeId", "=", legacyGrantName(clientId, sessionId)),
-                ])
-              : unnamed;
-          });
-        })
-        .select([
-          "session.id as sessionId",
-          "session.signInProvider",
-          "client.clientId",
-          "client.disabled",
-          "client.metadata",
-          "client.referenceId",
-          "grant.id as activeGrant",
-          "grant.authorizationCodeId as grantName",
-          "grant.authTime",
-        ])
-        .where("account.id", "=", subject.data)
-        .orderBy("grant.createdAt", "desc")
-        .limit(1)
-        .executeTakeFirst();
-      if (!session || (clientId && !session.clientId)) {
-        throw new ControlPlaneError("unauthorized", "Account token session is invalid");
-      }
-      const browserApp = isBrowserAppReference(session.referenceId);
+      const credential: AccountCredential = {
+        accountId: subject.data,
+        sessionId: typeof payload.sid === "string" ? payload.sid : null,
+        clientId: typeof payload.azp === "string" ? payload.azp : null,
+        ...(typeof payload.grant_id === "string" || payload.grant_id === null
+          ? { grantId: payload.grant_id }
+          : {}),
+        issuedAt:
+          typeof payload.iat === "number" && Number.isSafeInteger(payload.iat) ? payload.iat : null,
+      };
+      const { application, browserApp, grantName, native, session } = await requireSignIn(
+        this.#database,
+        credential,
+      );
       // Such an app may open its person's own cloud browser and do nothing else, so a route that
       // asks for no scope refuses it too; and that right is nobody else's, whatever a token says.
       if (browserApp !== (options.scope === browserAppScope))
         throw new ControlPlaneError("forbidden", "Account token scope is insufficient");
-      let application: NativeOAuthApplication | null = null;
-      const native = browserApp || isOfficialNativeReference(session.referenceId);
-      if (native) {
-        const durable = NativeOAuthRegistrationMetadataSchema.safeParse(session.metadata);
-        const notBefore = durable.success ? durable.data.credentialsNotBefore : undefined;
-        application = durable.success ? durable.data.application : null;
-        if (
-          session.disabled ||
-          issuedAt === null ||
-          // `iat` is second-granular, so a token minted in the same second as
-          // the retirement cannot be placed on either side of the line. It is
-          // refused rather than honoured.
-          (notBefore !== undefined && issuedAt <= Math.floor(new Date(notBefore).getTime() / 1_000))
-        ) {
-          throw new ControlPlaneError(
-            "unauthorized",
-            "Account token client is no longer registered",
-          );
-        }
-      }
-      if ((native && !session.activeGrant) || (options.signedInAt && !session.authTime)) {
+      if (options.signedInAt && !session.authTime) {
         throw new ControlPlaneError("unauthorized", "Account token grant is invalid");
-      }
-      // Follow the verified grant through refresh rotation. An unnamed pre-1.7 grant
-      // takes this same name in the database when its approving session ends.
-      const grantName =
-        session.grantName ??
-        (session.clientId && session.sessionId
-          ? legacyGrantName(session.clientId, session.sessionId)
-          : null);
-      if (native && !grantName)
-        throw new ControlPlaneError("unauthorized", "Account token grant is invalid");
-      // Every other token is only as good as the browser session it was issued to.
-      if (!session.sessionId && !native) {
-        throw new ControlPlaneError("unauthorized", "Account token session is invalid");
       }
       if (options.fresh && !isRecentAccountAuthentication(session.authTime)) {
         throw new ControlPlaneError(
@@ -635,12 +548,13 @@ export class ControlPlaneAuthenticator {
       return {
         accountId: subject.data,
         application,
+        credential,
         kind: "bearer",
         sessionId: session.sessionId,
         ...(native && session.clientId && grantName
           ? { nativeGrant: { clientId: session.clientId, authorizationCodeId: grantName } }
-          : typeof grantId === "string"
-            ? { authorizationCodeId: grantId }
+          : typeof credential.grantId === "string"
+            ? { authorizationCodeId: credential.grantId }
             : {}),
         signInProvider: parseSignInProvider(session.signInProvider) ?? null,
         ...(options.signedInAt && session.authTime ? { signedInAt: session.authTime } : {}),
@@ -663,13 +577,168 @@ export class ControlPlaneAuthenticator {
         );
       }
     }
+    const accountId = ControlPlaneAccountIdSchema.parse(session.user.id);
     return {
-      accountId: ControlPlaneAccountIdSchema.parse(session.user.id),
+      accountId,
       application: null,
+      credential: { accountId, sessionId: session.session.id, clientId: null, issuedAt: null },
       kind: "session",
       sessionId: session.session.id,
       ...(options.signedInAt ? { signedInAt: new Date(session.session.createdAt) } : {}),
     };
+  }
+}
+
+/**
+ * The one answer to whether a credential still signs its person in: read at every request, and
+ * again by a route that has to know it is still so (`holdSignIn`).
+ */
+async function requireSignIn(
+  database: Kysely<ControlPlaneDatabaseSchema> | Transaction<ControlPlaneDatabaseSchema>,
+  { accountId, clientId, grantId, issuedAt, sessionId }: AccountCredential,
+) {
+  // Read the account, session, client and grant in one snapshot. The browser
+  // session may back several independent grants, even for the same application.
+  const now = new Date();
+  const session = await database
+    .selectFrom("users as account")
+    .leftJoin("authSessions as session", (join) =>
+      join
+        .on("session.id", "=", sessionId ?? "")
+        .onRef("session.userId", "=", "account.id")
+        .on("session.expiresAt", ">", now),
+    )
+    .leftJoin("oauthClients as client", (join) => join.on("client.clientId", "=", clientId ?? ""))
+    .leftJoin("oauthRefreshToken as grant", (join) => {
+      const active = join
+        .onRef("grant.clientId", "=", "client.clientId")
+        .onRef("grant.userId", "=", "account.id")
+        .on("grant.revoked", "is", null)
+        .on("grant.expiresAt", ">", now);
+      // A named grant is the app's own credential: it outlives the browser
+      // session that approved it.
+      if (typeof grantId === "string") return active.on("grant.authorizationCodeId", "=", grantId);
+      return active.on((eb) => {
+        // Only the approving session can name a grant without a name of its own. Refuse
+        // ambiguous credentials after explicit sign-out even if another grant is still live.
+        const bound = eb.and([
+          eb("grant.sessionId", "=", eb.ref("session.id")),
+          eb.not(
+            eb.exists(
+              eb
+                .selectFrom("oauthRefreshToken as ended")
+                .select("ended.id")
+                .whereRef("ended.sessionId", "=", "session.id")
+                .whereRef("ended.clientId", "=", "client.clientId")
+                .where("ended.rotatedAt", "is", null)
+                .where("ended.revoked", ">=", new Date((issuedAt ?? 0) * 1_000)),
+            ),
+          ),
+        ]);
+        // Temporary rolling-deploy compatibility: pre-upgrade JWTs lack `grant_id` and
+        // expire after 5 minutes; remove once all Control Plane instances mint `grant_id`.
+        if (grantId !== null) return bound;
+        // A grant from before 1.7 has no name (`grant_id: null`). Once its approving session
+        // ends, the database names it after both (`auth_sessions_name_legacy_app_grants`),
+        // so a token minted before the browser signed out keeps working, as a named grant's
+        // does.
+        const unnamed = eb.and([bound, eb("grant.authorizationCodeId", "is", null)]);
+        return clientId && sessionId
+          ? eb.or([
+              unnamed,
+              eb("grant.authorizationCodeId", "=", legacyGrantName(clientId, sessionId)),
+            ])
+          : unnamed;
+      });
+    })
+    .select([
+      "session.id as sessionId",
+      "session.signInProvider",
+      "client.clientId",
+      "client.disabled",
+      "client.metadata",
+      "client.referenceId",
+      "grant.id as activeGrant",
+      "grant.authorizationCodeId as grantName",
+      "grant.authTime",
+    ])
+    .where("account.id", "=", accountId)
+    .orderBy("grant.createdAt", "desc")
+    .limit(1)
+    .executeTakeFirst();
+  if (!session || (clientId && !session.clientId)) {
+    throw new ControlPlaneError("unauthorized", "Account token session is invalid");
+  }
+  const browserApp = isBrowserAppReference(session.referenceId);
+  let application: NativeOAuthApplication | null = null;
+  const native = browserApp || isOfficialNativeReference(session.referenceId);
+  if (native) {
+    const durable = NativeOAuthRegistrationMetadataSchema.safeParse(session.metadata);
+    const notBefore = durable.success ? durable.data.credentialsNotBefore : undefined;
+    application = durable.success ? durable.data.application : null;
+    if (
+      session.disabled ||
+      issuedAt === null ||
+      // `iat` is second-granular, so a token minted in the same second as
+      // the retirement cannot be placed on either side of the line. It is
+      // refused rather than honoured.
+      (notBefore !== undefined && issuedAt <= Math.floor(new Date(notBefore).getTime() / 1_000))
+    ) {
+      throw new ControlPlaneError("unauthorized", "Account token client is no longer registered");
+    }
+  }
+  if (native && !session.activeGrant) {
+    throw new ControlPlaneError("unauthorized", "Account token grant is invalid");
+  }
+  // Follow the verified grant through refresh rotation. An unnamed pre-1.7 grant
+  // takes this same name in the database when its approving session ends.
+  const grantName =
+    session.grantName ??
+    (session.clientId && session.sessionId
+      ? legacyGrantName(session.clientId, session.sessionId)
+      : null);
+  if (native && !grantName)
+    throw new ControlPlaneError("unauthorized", "Account token grant is invalid");
+  // Every other token is only as good as the browser session it was issued to.
+  if (!session.sessionId && !native) {
+    throw new ControlPlaneError("unauthorized", "Account token session is invalid");
+  }
+  return { application, browserApp, grantName, native, session };
+}
+
+/**
+ * Asks again whether the caller is still signed in, in the transaction of a route that waited for
+ * somebody else after `authenticate`, and holds the row that says so until it commits. A sign-out
+ * either came first, and this refuses, or it waits and is answered after the commit: nothing a
+ * route does for a person appears once they were told they are signed out.
+ *
+ * Call it before the writes and after them. By the order of locks a browser's session is held
+ * before the rows a route writes, and an app's own grant only after them.
+ */
+export async function holdSignIn(
+  transaction: Transaction<ControlPlaneDatabaseSchema>,
+  principal: Pick<AccountPrincipal, "credential">,
+  writes: "ahead" | "done",
+): Promise<void> {
+  for (;;) {
+    const { native, session } = await requireSignIn(transaction, principal.credential);
+    if (native !== (writes === "done")) return;
+    const held = native
+      ? await transaction
+          .selectFrom("oauthRefreshToken")
+          .select("id")
+          .where("id", "=", session.activeGrant!)
+          .where("revoked", "is", null)
+          .forShare()
+          .executeTakeFirst()
+      : await transaction
+          .selectFrom("authSessions")
+          .select("id")
+          .where("id", "=", session.sessionId!)
+          .forShare()
+          .executeTakeFirst();
+    // Gone while this waited for it: ended, or renewed under another row. Ask again which.
+    if (held) return;
   }
 }
 

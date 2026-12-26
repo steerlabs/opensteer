@@ -1,7 +1,7 @@
 import { visualMediaType } from "@opensteer/shared/transcriptMedia";
 import { createHash } from "node:crypto";
 import { personalTransactionDatabase } from "./personal-transaction.js";
-import { commitPersonalMutation } from "./personal-mutation.js";
+import { commitPersonalMutation, type PersonalMutation } from "./personal-mutation.js";
 import { syncTranscriptMessage } from "./message-visibility.js";
 import { unreadTaskContribution } from "./personal-attention-store.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
@@ -20,7 +20,7 @@ import {
   type ThreadId,
   type UserId,
 } from "@opensteer/core";
-import { sql, type Kysely } from "kysely";
+import { sql, type Kysely, type Transaction, type UpdateObject } from "kysely";
 import { admitRunToolCallInTransaction, type RunToolAdmissionInput } from "./run-tool-admission.js";
 import type { DatabaseSchema } from "./schema.js";
 import { jsonValue, systemPrincipalId } from "./store-primitives.js";
@@ -54,6 +54,60 @@ export function installPersonMessageWake(
   return () => {
     if (messageWakes.get(database) === wake) messageWakes.delete(database);
   };
+}
+
+/** What `messages` say to the person is news to them: unread, and heard of once, by the first. */
+async function tellPerson(
+  transaction: Transaction<DatabaseSchema>,
+  mutation: PersonalMutation,
+  messages: readonly MessageId[],
+  news: Omit<PersonMessageReady, "messageId" | "type"> & { readonly at: Date },
+  options: {
+    readonly silent?: boolean;
+    readonly changes?: UpdateObject<DatabaseSchema, "threads">;
+  } = {},
+): Promise<void> {
+  const { at, ...reached } = news;
+  const beforeUnread = await unreadTaskContribution(transaction, news.threadId);
+  await transaction
+    .updateTable("threads")
+    .set({
+      ...options.changes,
+      latestDirectMessageAt: sql<Date>`greatest(latest_direct_message_at, ${at})`,
+      revision: mutation.sequence,
+      updatedAt: new Date(),
+    })
+    .where("id", "=", news.threadId)
+    .executeTakeFirstOrThrow();
+  for (const messageId of messages) await syncTranscriptMessage(transaction, messageId);
+  const unreadDelta = (await unreadTaskContribution(transaction, news.threadId)) - beforeUnread;
+  if (unreadDelta) mutation.count("unreadTaskCount", unreadDelta);
+  await publishThreadSummary(transaction, news.threadId);
+  const source = personalTransactionDatabase(transaction);
+  const wake = source && messageWakes.get(source);
+  if (wake && !options.silent)
+    mutation.reaction(() => wake({ ...reached, messageId: messages[0]!, type: "replyPublished" }));
+}
+
+const takesNextSequence = { nextMessageSequence: sql<string>`next_message_sequence + 1` };
+
+/**
+ * A chat's turn ended with its Run still open, so what it said is said to the person now, as
+ * `send_to_person` says it. It stays the Run's own words (`run-reply.ts`): one that ends with nothing
+ * more to say ends on them.
+ */
+export async function tellTurnReply(
+  transaction: Transaction<DatabaseSchema>,
+  mutation: PersonalMutation,
+  messages: readonly MessageId[],
+  news: Omit<PersonMessageReady, "messageId" | "type"> & { readonly at: Date },
+): Promise<void> {
+  await transaction
+    .updateTable("messages")
+    .set({ addressedToUserId: news.addressedToUserId })
+    .where("id", "in", messages)
+    .execute();
+  await tellPerson(transaction, mutation, messages, news);
 }
 
 export async function publishPersonMessage(
@@ -104,7 +158,6 @@ export async function publishPersonMessage(
         .where("id", "=", systemPrincipalId)
         .where("kind", "=", "system")
         .executeTakeFirstOrThrow();
-      const beforeUnread = await unreadTaskContribution(transaction, admission.sourceThreadId);
       const visual = input.visual
         ? await transaction
             .selectFrom("attachments")
@@ -158,16 +211,6 @@ export async function publishPersonMessage(
         })
         .returningAll()
         .executeTakeFirstOrThrow();
-      await transaction
-        .updateTable("threads")
-        .set({
-          nextMessageSequence: sql`next_message_sequence + 1`,
-          latestDirectMessageAt: sql<Date>`greatest(latest_direct_message_at, ${row.createdAt})`,
-          revision: mutation.sequence,
-          updatedAt: new Date(),
-        })
-        .where("id", "=", admission.sourceThreadId)
-        .executeTakeFirstOrThrow();
       if (visual)
         await transaction
           .updateTable("attachments")
@@ -175,11 +218,18 @@ export async function publishPersonMessage(
           .where("id", "=", visual.id)
           .executeTakeFirstOrThrow();
       const message = messageFromRow(row);
-      await syncTranscriptMessage(transaction, message.id);
-      const unreadDelta =
-        (await unreadTaskContribution(transaction, admission.sourceThreadId)) - beforeUnread;
-      if (unreadDelta) mutation.count("unreadTaskCount", unreadDelta);
-      await publishThreadSummary(transaction, admission.sourceThreadId);
+      await tellPerson(
+        transaction,
+        mutation,
+        [message.id],
+        {
+          threadId: message.threadId,
+          runId: admission.runId,
+          addressedToUserId: run.requestedBy,
+          at: row.createdAt,
+        },
+        { changes: takesNextSequence, silent: visual !== undefined },
+      );
       await transaction
         .updateTable("agentControlRequests")
         .set({
@@ -188,18 +238,6 @@ export async function publishPersonMessage(
         .where("runId", "=", admission.runId)
         .where("requestId", "=", admission.requestId)
         .executeTakeFirstOrThrow();
-      const source = personalTransactionDatabase(transaction);
-      const wake = source && messageWakes.get(source);
-      if (wake && !visual)
-        mutation.reaction(() =>
-          wake({
-            messageId: message.id,
-            threadId: message.threadId,
-            runId: admission.runId,
-            type: "replyPublished",
-            addressedToUserId: run.requestedBy,
-          }),
-        );
       return { message, wasDuplicate: false };
     })(personalTransaction);
   });
@@ -251,7 +289,6 @@ export async function publishProgramPersonMessage(
       .where("id", "=", id)
       .executeTakeFirst();
     if (existing) return { message: messageFromRow(existing), wasDuplicate: true };
-    const beforeUnread = await unreadTaskContribution(transaction, input.threadId);
     const row = await transaction
       .insertInto("messages")
       .values({
@@ -267,33 +304,19 @@ export async function publishProgramPersonMessage(
       })
       .returningAll()
       .executeTakeFirstOrThrow();
-    await transaction
-      .updateTable("threads")
-      .set({
-        nextMessageSequence: sql`next_message_sequence + 1`,
-        latestDirectMessageAt: sql<Date>`greatest(latest_direct_message_at, ${row.createdAt})`,
-        revision: mutation.sequence,
-        updatedAt: new Date(),
-      })
-      .where("id", "=", input.threadId)
-      .executeTakeFirstOrThrow();
     const message = messageFromRow(row);
-    await syncTranscriptMessage(transaction, message.id);
-    const unreadDelta = (await unreadTaskContribution(transaction, input.threadId)) - beforeUnread;
-    if (unreadDelta) mutation.count("unreadTaskCount", unreadDelta);
-    await publishThreadSummary(transaction, input.threadId);
-    const source = personalTransactionDatabase(transaction);
-    const wake = source && messageWakes.get(source);
-    if (wake)
-      mutation.reaction(() =>
-        wake({
-          messageId: message.id,
-          threadId: message.threadId,
-          runId: null,
-          type: "replyPublished",
-          addressedToUserId: input.ownerId,
-        }),
-      );
+    await tellPerson(
+      transaction,
+      mutation,
+      [message.id],
+      {
+        threadId: message.threadId,
+        runId: null,
+        addressedToUserId: input.ownerId,
+        at: row.createdAt,
+      },
+      { changes: takesNextSequence },
+    );
     return { message, wasDuplicate: false };
   });
 }

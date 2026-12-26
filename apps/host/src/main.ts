@@ -7,6 +7,7 @@ import {
 import { parseHostConfig } from "@opensteer/config";
 import { hostStopper } from "./runtime/host-stop.js";
 import { createHostRuntime } from "./runtime/runtime.js";
+import { startFailure } from "./runtime/start-failure.js";
 import { defaultPlugins } from "@opensteer/plugin-engine-catalog/defaults";
 import { shutdownSignals, startedDirectly } from "@opensteer/shared/processControl";
 
@@ -93,9 +94,7 @@ function safeRequestLog(request: { readonly method?: unknown; readonly url?: unk
 
 if (startedDirectly(import.meta.url)) {
   main().catch((error: unknown) => {
-    process.stderr.write(
-      `${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`,
-    );
+    process.stderr.write(`${startFailure(error)}\n`);
     process.exitCode = 1;
   });
 }

@@ -1311,11 +1311,12 @@ export type BrowserCaptureDescriptor = z.infer<typeof BrowserCaptureDescriptorSc
  * a person who can no longer see the session.
  */
 export const browserViewerCloseCodes = {
-  /** The login that opened the socket ended or expired; reconnect with the current one. */
+  /** The credential that opened the socket ran out; reconnect with the current one. */
   loginEnded: 1008,
   /** The viewer could not be served for now: it fell behind, or access could not be read. */
   tryAgain: 1013,
   protocolViolation: 4002,
+  /** The login is over (signed out, revoked, its device removed), or may not see this any more. */
   accessEnded: 4003,
 } as const;
 

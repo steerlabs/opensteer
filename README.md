@@ -21,7 +21,7 @@ Works with your AI subscriptions and local models.
 - **Connect agents that run anywhere.** Agents on a remote server, including ChatGPT, can use the
   apps, devices, and context you share with them.
 - **Open source and local.** Keep the context you need to automate work in one place, on your own
-  computer.
+  computer. What agents remember about you is files you can read and change.
 
 ## Get started
 
@@ -54,6 +54,8 @@ pnpm dev
 ## Documents
 
 - [What agents can use](docs/what-agents-can-use.md) explains Allow, Ask first and Don't allow.
+- [Personal manager](docs/personal-manager.md) explains the conversation that works for you on its
+  own, and how to change it.
 - [Point and ask](docs/point.md) explains how to send a selection to a new or running task.
 - [Known limits](docs/known-limits.md): what Opensteer does not guarantee, and what is not built
   on purpose.

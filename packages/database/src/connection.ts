@@ -4,7 +4,6 @@ import {
   CompiledQuery,
   Kysely,
   PostgresDialect,
-  type Compilable,
   type ControlConnectionProvider,
   type IsolationLevel,
   type PostgresCursor,
@@ -71,9 +70,9 @@ const preparedNames = new Map<string, string>();
  */
 export function executePrepared<Schema, Row>(
   database: Kysely<Schema>,
-  statement: Compilable<Row>,
+  statement: { compile(database: Kysely<Schema>): CompiledQuery<Row> },
 ): Promise<QueryResult<Row>> {
-  const query = statement.compile();
+  const query = statement.compile(database);
   if (!preparedNames.has(query.sql)) preparedNames.set(query.sql, nameOf(query.sql));
   return database.executeQuery(query);
 }

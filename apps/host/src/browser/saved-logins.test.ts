@@ -22,7 +22,7 @@ function deadline<T>(operation: Promise<T>, label: string): Promise<T> {
 function scene(browser: Partial<ServiceOptions["browser"]> = {}) {
   const appVault = createId("runner");
   const state = {
-    availability: "no-login" as PasswordSignInAvailability,
+    availability: "no-login" as PasswordSignInAvailability | "unsupported",
     woken: [] as PasswordsOffer[],
   };
   const requests = {
@@ -140,6 +140,22 @@ describe("the vault of the Mac whose browser shows the page", () => {
       reason: "unsupported",
     });
   });
+});
+
+it("says Passwords didn't answer, not that this Mac has no saved logins", async () => {
+  const { input, service, state } = scene();
+  service.close();
+  for (const [availability, reason] of [
+    ["unavailable", "passwords-not-responding"],
+    ["unsupported", "unsupported"],
+  ] as const) {
+    state.availability = availability;
+    expect(await service.useSavedLogin({ ...input, callId: randomUUID() })).toEqual({
+      status: "unavailable",
+      site,
+      reason,
+    });
+  }
 });
 
 describe("a removed Mac", () => {

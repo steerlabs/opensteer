@@ -35,6 +35,8 @@ import {
   ToolSearchListing,
   ElicitationFailed,
   invocationAccounts,
+  words,
+  type AppAccounts,
   type OwnerId,
   type PluginEngine,
   type ToolSearchInput,
@@ -158,6 +160,46 @@ export interface EngineHostCallbacks {
 export const accountSelectionDigest = (accounts: unknown) =>
   createHash("sha256").update(canonicalJson(accounts)).digest("hex");
 
+/** The account a tool call names in its input, or undefined when none is named. */
+function requestedAccountIdOf(supplied: unknown): string | undefined {
+  const accountId =
+    supplied && typeof supplied === "object" && "accountId" in supplied
+      ? supplied.accountId
+      : undefined;
+  // One that can be no account's ID still names none, so that nobody is asked about another.
+  return accountId === undefined
+    ? undefined
+    : typeof accountId === "string" && accountId && accountId.length <= 240
+      ? accountId
+      : "unknown";
+}
+
+/**
+ * A selection with just these of its user accounts, so that plugin code running for one never gets
+ * another's credentials. A slot that holds none of them keeps what it has.
+ */
+export function confineAccounts(selection: AppAccounts, named: readonly string[]): AppAccounts {
+  if (!selection.user) return selection;
+  return {
+    ...selection,
+    user: Object.fromEntries(
+      Object.entries(selection.user).map(([slot, ids]) => {
+        const kept = ids.filter((id) => named.includes(id));
+        return [slot, kept.length ? kept : ids];
+      }),
+    ),
+  };
+}
+
+/** The linked accounts a call names: its `accountId`, and any other its input holds beside it. */
+function namedAccounts(selection: AppAccounts, supplied: unknown): readonly string[] {
+  if (!requestedAccountIdOf(supplied)) return [];
+  const input = JSON.stringify(supplied);
+  return Object.values(selection.user ?? {})
+    .flat()
+    .filter((id) => input.includes(JSON.stringify(id)));
+}
+
 function sameBlocked(left: Blocked, right: Blocked) {
   return left.code === right.code && left.message === right.message && left.next === right.next;
 }
@@ -242,6 +284,45 @@ export interface WriteReviews {
   /** The settings that refused this execution's calls: a program's failure keeps only the words. */
   readonly refusals: BlockedCall[];
   approved?: PluginWriteReview;
+}
+
+/**
+ * How many of a search's words a tool has in its name, its description or its plugin's labels.
+ * A person's need, in the agent's words, rarely has all of them in one tool. Without words a tool
+ * ranks by its plugin's place in the list.
+ */
+function coverage({ query, targets }: Pick<ToolSearchInput, "query" | "targets">) {
+  const terms = [...new Set(words(query))];
+  return ({ target, tool }: { readonly target: number; readonly tool: Tool }): number => {
+    if (!terms.length) return -target;
+    const said = [tool.name, tool.description, ...(targets[target]?.labels ?? [])].join(" ");
+    // As it is written too: "listevents" finds listEvents.
+    const text = `${said.toLowerCase()} ${words(said).join(" ")}`;
+    return terms.filter((term) => text.includes(term)).length;
+  };
+}
+
+/**
+ * Two ranked lists as one, neither reordered, so a page never depends on how many were read. Of
+ * equals the person's own computers come first: a service with a hundred tools would hide them.
+ */
+function mergeRanked<Item>(
+  services: readonly Ranked<Item>[],
+  computers: readonly Ranked<Item>[],
+): Item[] {
+  const merged: Item[] = [];
+  let next = 0;
+  for (const { item, covers } of services) {
+    while (next < computers.length && computers[next]!.covers >= covers)
+      merged.push(computers[next++]!.item);
+    merged.push(item);
+  }
+  return [...merged, ...computers.slice(next).map(({ item }) => item)];
+}
+interface Ranked<Item> {
+  readonly item: Item;
+  /** Its rank, the highest first (see `coverage`). */
+  readonly covers: number;
 }
 
 export interface Sandbox {
@@ -560,13 +641,13 @@ export function compositeBackend(
     });
   const searchHost = (
     input: ToolSearchInput,
-    providers: ReadonlyMap<string, { name: string; tools: readonly McpTool[] }>,
-  ): McpSearchPage => {
-    const words = input.query.toLowerCase().split(/\W+/u).filter(Boolean);
+    providers: ReadonlyMap<string, readonly McpTool[]>,
+    covers: ReturnType<typeof coverage>,
+  ): Ranked<McpSearchPage["items"][number]>[] => {
+    // What cannot be used now is only told of to a search that is about it.
+    const all = new Set(words(input.query)).size;
     const items = input.targets.flatMap((target, index) => {
-      const provider = providers.get(target.app);
-      if (!provider) return [];
-      return provider.tools
+      return (providers.get(target.app) ?? [])
         .filter(
           (tool) =>
             (!target.below ||
@@ -574,19 +655,24 @@ export function compositeBackend(
               tool.name.startsWith(target.below + ".")) &&
             target.scopes.every(
               (scope) =>
-                (!scope.readOnly || tool.readOnly === true) &&
-                (scope.names.length === 0 || scope.names.includes(tool.name)),
-            ) &&
-            words.every((word) =>
-              [tool.name, tool.description ?? "", provider.name, ...target.labels]
-                .join(" ")
-                .toLowerCase()
-                .includes(word),
+                (scope.readOnly && tool.readOnly === true) || scope.names.includes(tool.name),
             ),
         )
-        .map((tool) => ({ target: index, also: [], tool }));
+        .map((tool) => {
+          const item = { target: index, also: [], tool };
+          return { item, covers: covers(item) };
+        })
+        .filter(
+          ({ item, covers }) =>
+            !all || covers >= (appBlockers.has(target.app) || item.tool.blocked ? all : 1),
+        );
     });
-    return { items, remaining: 0, missing: [] };
+    return items.sort(
+      (left, right) =>
+        right.covers - left.covers ||
+        // Without words, by name within a plugin, as the engine lists its own.
+        (all ? 0 : left.item.tool.name < right.item.tool.name ? -1 : 1),
+    );
   };
   const raw: McpBackend<Error> = {
     listApps: (input) =>
@@ -752,31 +838,31 @@ export function compositeBackend(
               limit: permission.selected ? 100_000 : input.offset + input.limit,
             })
           : { items: [], remaining: 0, missing: [] };
-        const hostCatalog = new Map(
+        const hostCatalog = new Map<string, readonly McpTool[]>(
           providers.map((entry) => [
             entry.id,
-            {
-              name: entry.name,
-              tools: hostTools(entry).map((tool) => projectTool(tool, permission, entry)),
-            },
+            hostTools(entry).map((tool) => projectTool(tool, permission, entry)),
           ]),
         );
         for (const [app, tools] of retained)
-          hostCatalog.set(app, {
-            name: namespaces.get(app) ?? app,
+          hostCatalog.set(
+            app,
             // The person may have changed this plugin's access since the listing was kept.
-            tools: tools.map((tool) => projectTool(tool, permission)),
-          });
-        const local = searchHost(input, hostCatalog);
-        const all = [
-          ...remote.items.map((item) => ({
-            ...item,
-            tool: projectTool(item.tool, permission),
-            target: remoteTargets[item.target]!.index,
-            also: item.also.map((index) => remoteTargets[index]!.index),
-          })),
-          ...local.items,
-        ].filter(({ tool }) => !tool.unlisted);
+            tools.map((tool) => projectTool(tool, permission)),
+          );
+        const covers = coverage(input);
+        const all = mergeRanked(
+          remote.items.map((found) => {
+            const item = {
+              ...found,
+              tool: projectTool(found.tool, permission),
+              target: remoteTargets[found.target]!.index,
+              also: found.also.map((index) => remoteTargets[index]!.index),
+            };
+            return { item, covers: covers(item) };
+          }),
+          searchHost(input, hostCatalog, covers),
+        ).filter(({ tool }) => !tool.unlisted);
         return {
           items: all.slice(input.offset, input.offset + input.limit),
           remaining: Math.max(0, all.length + remote.remaining - input.offset - input.limit),
@@ -785,18 +871,7 @@ export function compositeBackend(
       }),
     callTool: (input, options) =>
       Effect.gen(function* () {
-        const supplied = input.input;
-        const accountId =
-          supplied && typeof supplied === "object" && "accountId" in supplied
-            ? supplied.accountId
-            : undefined;
-        // One that can be no account's ID still names none, so that nobody is asked about another.
-        const requestedAccountId =
-          accountId === undefined
-            ? undefined
-            : typeof accountId === "string" && accountId && accountId.length <= 240
-              ? accountId
-              : "unknown";
+        const requestedAccountId = requestedAccountIdOf(input.input);
         let permission = yield* permissionFor("callTool", input.app, input.tool, {
           ...(requestedAccountId ? { requestedAccountId } : {}),
           version: input.version,
@@ -923,12 +998,13 @@ export function compositeBackend(
           if (waiting) return yield* refused(waiting);
           if (!permission.allowed) return yield* Effect.fail(forbidden());
         }
-        const selection = yield* selectionFor(
+        const permitted = yield* selectionFor(
           { app: input.app, version: selectedVersion ?? engineVersion },
           permission,
           write,
           input.tool,
         );
+        const selection = confineAccounts(permitted, namedAccounts(permitted, input.input));
         const userAccounts = Object.values(selection.user ?? {}).flat();
         yield* authorizeTool(
           input.app,
@@ -950,6 +1026,7 @@ export function compositeBackend(
           if (write && context.mode === "ask") {
             yield* reviewWrite(target, input.input, options?.elicitation);
             const fresh = yield* permissionFor("callTool", input.app, input.tool, {
+              ...(requestedAccountId ? { requestedAccountId } : {}),
               version: selectedVersion,
               write,
             });
@@ -958,11 +1035,14 @@ export function compositeBackend(
               (yield* engine.apps.get({ app: input.app, owner })).activeVersion !==
                 selectedVersion ||
               accountSelectionDigest(
-                yield* selectionFor(
-                  { app: input.app, version: selectedVersion },
-                  fresh,
-                  write,
-                  input.tool,
+                confineAccounts(
+                  yield* selectionFor(
+                    { app: input.app, version: selectedVersion },
+                    fresh,
+                    write,
+                    input.tool,
+                  ),
+                  userAccounts,
                 ),
               ) !== target.accountSelection
             )
@@ -970,30 +1050,37 @@ export function compositeBackend(
             yield* authorizeTool(input.app, input.tool, selectedVersion, write, userAccounts);
           }
         } else if (write && context.mode === "ask") return yield* Effect.fail(forbidden());
-        return yield* engine.tools
-          .call(
+        const run = (kind = input.kind) =>
+          engine.tools.call(
             {
               ...input,
+              ...(kind ? { kind } : {}),
               ...(selectedVersion === null ? {} : { version: selectedVersion }),
               accounts: selection,
             },
             options,
-          )
-          .pipe(
-            Effect.map(wrapDirectResult),
-            // The tools of accounts that ask first are listed, and not there for a call without one.
-            Effect.catchTag("ToolNotFound", (error) =>
-              Effect.gen(function* () {
-                const asks = requestedAccountId ? [] : askingAccounts(permission, input.app, tool);
-                if (!asks.length) return yield* Effect.fail(error);
-                return yield* refused({
-                  code: "access_denied",
-                  message: "The plugin call did not run.",
-                  next: nameOneAccount(asks),
-                });
-              }),
-            ),
           );
+        return yield* run().pipe(
+          Effect.map(wrapDirectResult),
+          // A tool is listed as a write if it is one for any account. This one's may only read.
+          Effect.catchTag("ToolKindMismatch", (error) =>
+            write && error.actual === "query"
+              ? Effect.map(run("query"), wrapDirectResult)
+              : Effect.fail(error),
+          ),
+          // The tools of accounts that ask first are listed, and not there for a call without one.
+          Effect.catchTag("ToolNotFound", (error) =>
+            Effect.gen(function* () {
+              const asks = requestedAccountId ? [] : askingAccounts(permission, input.app, tool);
+              if (!asks.length) return yield* Effect.fail(error);
+              return yield* refused({
+                code: "access_denied",
+                message: "The plugin call did not run.",
+                next: nameOneAccount(asks),
+              });
+            }),
+          ),
+        );
       }),
     resumeInvocation: (pending, response, options) =>
       Effect.gen(function* () {
@@ -1013,12 +1100,15 @@ export function compositeBackend(
             new PluginServiceError("invalid", "The plugin changed after review"),
           );
         // Revalidate the reviewed account selection through the current product adapter too.
-        const current = yield* accounts.accounts(
-          pending.invocation.app,
-          pending.invocation.version,
-          permission.accountAccess?.[app],
-          pending.invocation.kind !== "query",
-          tool,
+        const current = confineAccounts(
+          yield* accounts.accounts(
+            pending.invocation.app,
+            pending.invocation.version,
+            permission.accountAccess?.[app],
+            pending.invocation.kind !== "query",
+            tool,
+          ),
+          Object.values(invocationAccounts(pending.invocation).user ?? {}).flat(),
         );
         if (JSON.stringify(current) !== JSON.stringify(invocationAccounts(pending.invocation)))
           return yield* Effect.fail(

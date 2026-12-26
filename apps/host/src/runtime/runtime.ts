@@ -32,7 +32,7 @@ import {
   withLegacyRunCdpDrain,
 } from "../browser/trigger-cdp-bridge.js";
 import { BrowserProfileSeeder } from "./browser-profile-seeder.js";
-import { ResourceRevisions } from "./personal-resource-revisions.js";
+import { ResourceRevisions, runnerResources } from "./personal-resource-revisions.js";
 import { PersonalLiveText } from "./personal-live-text.js";
 import {
   commitPersonalMutation,
@@ -56,7 +56,7 @@ import {
 import { shadowRunsTouched } from "../browser/shadow-host.js";
 import { createReturnHintRefresh } from "./personal-return-hints.js";
 import { withUpgradeHeartbeat } from "./upgrade-heartbeat.js";
-import { homeMigrations } from "./home-migrations.js";
+import { homeMigrationNames, homeMigrations } from "./home-migrations.js";
 import { keepBackgroundReport, sendBackgroundWorkStops } from "../agents/background-work.js";
 import { RequestDeadlines, settleEach } from "../agents/request-deadlines.js";
 import { harnessUsageLimitFailureCode, minThreadAccessMode, TabIdSchema } from "@opensteer/core";
@@ -164,6 +164,7 @@ import { requireDeviceAccess, requireRunnerDeviceAccess } from "../administratio
 import { DeviceAskReconciler } from "../devices/device-ask-reconciler.js";
 import { digestSecret } from "@opensteer/shared/secretDigest";
 import { DeadlineDrain } from "./deadline-drain.js";
+import { fetchUntil } from "./fetch-until.js";
 import { assignmentReturnPass } from "./assignment-return-pass.js";
 import { executionLeaseDrain } from "./execution-leases.js";
 import { initializePersonalState } from "./personal-state.js";
@@ -418,7 +419,6 @@ import { ShellHub } from "../shell/shell-hub.js";
 import { AutomationFailureService } from "../triggers/automation-failure-service.js";
 import { FiringInterruptLoop } from "../triggers/firing-interrupt-loop.js";
 import { TriggerControlTokenService } from "../triggers/trigger-control-service.js";
-import { MemoryPassService } from "../agents/memory-pass-service.js";
 import { TriggerScheduleLoop, TriggerService } from "../triggers/trigger-service.js";
 import {
   WatchCapabilityTokenService,
@@ -540,6 +540,17 @@ export async function confirmRunnerRegistration(
   return false;
 }
 
+export function agentHomeReady(
+  resourceRevisions: Pick<ResourceRevisions, "bump">,
+  ui: Pick<UiBuildService, "wake">,
+  followingWork: Pick<FollowingWork, "wake"> | undefined,
+): void {
+  // Registration may have reported the accounts before Agent home arrived.
+  followingWork?.wake();
+  resourceRevisions.bump("environment");
+  void ui.wake();
+}
+
 export function runnerAttachedReaction<T = void>(
   wake: (identity: T) => void,
   reconcile: (identity: T) => Promise<void>,
@@ -613,7 +624,13 @@ export interface HostRuntimeOptions {
   /** Where the plugin engine fetches packages; tests point it at a fixture. */
   readonly pluginEngine?: Pick<
     import("../plugins/plugin-service.js").PluginServiceOptions,
-    "npmRegistry" | "selfOrigin" | "limits" | "processEntry" | "bridge" | "idleMs"
+    | "npmRegistry"
+    | "selfOrigin"
+    | "limits"
+    | "processEntry"
+    | "processSupervisorPath"
+    | "bridge"
+    | "idleMs"
   >;
   readonly defaultBrowserProfileName?: string;
   /**
@@ -747,7 +764,6 @@ export async function createHostRuntime(
   let finishLoop: DeadlineDrain | undefined;
   let connectionMaintenance: DeadlineDrain | undefined;
   let assignmentReturns: DeadlineDrain | undefined;
-  let memoryProvisioning: MemoryPassService | undefined;
   let followingWork: FollowingWork | undefined;
   /** Starts an interface update's task, once tasks can be created. */
   let wakeTriggerSchedules: (() => void) | undefined;
@@ -767,7 +783,8 @@ export async function createHostRuntime(
   let localProviders: HostProviders | undefined;
   let pluginChangeNotices: PluginChangeNotices | undefined;
   let hostedHome: HostedHome | undefined;
-  const placementStop = new AbortController();
+  /** Ends the calls to other servers that something closing would wait for. */
+  const stopping = new AbortController();
   let questions: PlacementQuestions | undefined;
   let deviceAskReconciler: DeviceAskReconciler | undefined;
   let closeTemporaryComputers: (() => Promise<void>) | undefined;
@@ -874,7 +891,7 @@ export async function createHostRuntime(
     // Host that teaches the store how to name a Thread in a channel message.
     let tabs: TabService | undefined;
     /** The plugin side of tabs: built after tabs, read only when a plugin tab is shown. */
-    let pluginTabPages: Pick<PluginCatalogue, "pageState"> | undefined;
+    let pluginTabPages: Pick<PluginCatalogue, "pageState" | "pageStates"> | undefined;
     /** The connected agents' sessions, once made: the tab service, made first, tells them of closes. */
     let agentWorkLate: AgentWorkService | undefined;
     let agentToolsLate: OpensteerMcpService | undefined;
@@ -1096,9 +1113,7 @@ export async function createHostRuntime(
       onFirstUse: (userId) => realtime.publishConnectionsChanged(userId),
       ...(directory ? { directory } : {}),
     });
-    const triggerStore = new TriggerStore(database, {
-      computerSleeps: config.managedHome !== undefined,
-    });
+    const triggerStore = new TriggerStore(database);
     const exposurePolicy = hostExposurePolicy(config.exposure, config.managedHome !== undefined);
     // The desktop's own claim on a loopback Host; an operator's setup link on a networked Home.
     const localSetupToken = config.identity.localOwnerClaimToken;
@@ -1244,6 +1259,7 @@ export async function createHostRuntime(
       : undefined;
     // This Home's addresses (rule 1's page rule): held in memory, read again when the route changes.
     const homeAddresses = new HomeAddressBook({
+      personalRemoteAccess: exposurePolicy.personalRemoteAccess,
       canonicalOrigin: config.canonicalOrigin,
       listenPort: config.port,
       readRoute: async () => (await personalRemoteAccess?.routeOrigin()) ?? null,
@@ -1263,7 +1279,7 @@ export async function createHostRuntime(
             disconnectBrowserSources();
           },
           ...(accountGrantVerifier ? { grantVerifier: accountGrantVerifier } : {}),
-          ...(options.accountDirectoryFetch ? { fetch: options.accountDirectoryFetch } : {}),
+          fetch: fetchUntil(stopping.signal, options.accountDirectoryFetch),
           identity,
           keys,
           onAccountLinkChanged: () => {
@@ -1681,16 +1697,16 @@ export async function createHostRuntime(
       },
       machineOwners: (ids) =>
         store.effectiveDeviceOwners(ids.map((id) => DeviceIdSchema.parse(id))),
-      // A live session is a row on the machines list and a card in its Thread,
-      // so opening, closing, gaining an app or acting is a change to publish.
       onError: (error) => reportComputerUseSweepError(error),
+      // A live session is a row on the machines list and a card in its Thread, so opening,
+      // closing, or changing what it holds is a change to publish, and so is a phone's count.
       onSessionsChanged: () => {
         nativeMedia?.sourcesChanged();
         announceResources("machine");
         tabs?.changed();
       },
       onPresenceChanged: (ownerUserId, sessions) =>
-        notifyComputerPresence(realtime, ownerUserId, sessions),
+        notifyComputerPresence(realtime, resourceRevisions, ownerUserId, sessions),
       authorizer: store,
       stops: {
         clear: (runId) => store.clearComputerUseStops(runId),
@@ -1912,6 +1928,7 @@ export async function createHostRuntime(
       },
       hostOrigin: config.canonicalOrigin,
       personal: true,
+      cloudComputer: !!config.managedHome,
       profileRequestRunner: async (runId) =>
         (
           await database
@@ -1947,8 +1964,9 @@ export async function createHostRuntime(
       },
       onSessionsChanged: (_sessionIds, options) =>
         announceResources(
-          "browser-placement",
-          "browser-availability",
+          ...(options?.placement === false
+            ? []
+            : (["browser-placement", "browser-availability"] as const)),
           ...(options?.tabs === false ? [] : (["tab"] as const)),
         ),
       onUsageChanged: (credits) => announceBrowserUsage(realtime, credits),
@@ -2217,9 +2235,10 @@ export async function createHostRuntime(
       },
       credentialKey,
       webhookOrigin: async () => {
-        const status = await personalRemoteAccess?.status();
-        if (status?.mode === "connect") return status.route?.document.route.origin;
-        if (config.exposure === "loopback") return undefined;
+        if (exposurePolicy.personalRemoteAccess) {
+          const status = await personalRemoteAccess?.status();
+          return status?.mode === "connect" ? status.route?.document.route.origin : undefined;
+        }
         return resolvePublicAddress(config.canonicalOrigin.hostname).then(
           () => config.canonicalOrigin.origin,
           () => undefined,
@@ -2352,6 +2371,8 @@ export async function createHostRuntime(
       plugins: {
         page: (owner, id, db) =>
           requiredService(pluginTabPages, "Plugins").pageState(owner, id, db),
+        pages: (owner, ids, db) =>
+          requiredService(pluginTabPages, "Plugins").pageStates(owner, ids, db),
       },
       computer: async (owner, id, db) => {
         const computer = await tabComputer(owner, id, db);
@@ -2662,7 +2683,6 @@ export async function createHostRuntime(
     });
     browserTabsChanged = (tabIds) => browser.shadowTabsChanged(tabIds);
     react = (reaction) => {
-      memoryProvisioning?.observe(reaction);
       followingWork?.observe(reaction);
       const runs = shadowRunsTouched(reaction);
       if (runs !== undefined) browser.shadowRunsChanged(runs);
@@ -2686,6 +2706,8 @@ export async function createHostRuntime(
               }).catch((error: unknown) => reportUsageLimitInspectionError(environmentId, error));
             await commandRequestsForTools?.actions.observeAccounts(harnessInstanceId);
           })().catch(reportMutationFailure);
+          // What waits for this sign-in asks for it once it is on record.
+          if (status === "authentication-required") wakeExecutionCoordinator();
           break;
         }
         case "usageLimitRecoveryChanged":
@@ -2833,6 +2855,7 @@ export async function createHostRuntime(
           void shellHub?.endRunSessions(reaction.runId, "run-ended").catch(reportMutationFailure);
           if (reaction.outcome === "completed")
             void idleCompactionService?.arm(reaction.threadId).catch(reportMutationFailure);
+          void store.requests.withdrawEndedWaits().catch(reportMutationFailure);
           notifyIntegrationContinuations();
           break;
         case "nodeProgressPlacement":
@@ -3208,7 +3231,7 @@ export async function createHostRuntime(
       questions = new PlacementQuestions(async () => {
         const runnerId = await readManagedMainRunner();
         if (!runnerId) return;
-        const placement = await hostedAccount.placement(runnerId, placementStop.signal);
+        const placement = await hostedAccount.placement(runnerId, stopping.signal);
         // The computer may have changed while the Account answered.
         if (hostClosing || (await readManagedMainRunner()) !== runnerId)
           return { changed: true, settled: false };
@@ -3344,18 +3367,7 @@ export async function createHostRuntime(
     };
     // What a Runner's connection, modules and readiness change, read live from the registry.
     const runnerChanged = (readinessOnly = false) =>
-      resourceRevisions.bump(
-        ...(readinessOnly
-          ? (["machine", "environment", "tab"] as const)
-          : ([
-              "machine",
-              "environment",
-              "harness-catalog",
-              "browser-availability",
-              "browser-placement",
-              "tab",
-            ] as const)),
-      );
+      resourceRevisions.bump(...runnerResources[readinessOnly ? "readiness" : "connection"]);
     let renewProxyToken:
       | NonNullable<ConstructorParameters<typeof RunnerRegistry>[0]["hooks"]["onRenewProxyToken"]>
       | undefined;
@@ -3558,11 +3570,12 @@ export async function createHostRuntime(
             void settleHomeAuthForCompletedRun(event.runId).catch(reportMutationFailure);
           }
           if (event.type === "run.failed") {
-            void openHomeAuthAskForFailedRun(
-              event.runId,
-              event.data.code,
-              event.data.message,
-            ).catch(reportMutationFailure);
+            const { code, message } = event.data;
+            const authReason = classifyHomeAuthFailure(code, message);
+            if (authReason)
+              void openHomeAuthAsk(event.runId, authReason, { detail: message }).catch(
+                reportMutationFailure,
+              );
           }
           return committed.throughOrdinal;
         },
@@ -3635,10 +3648,7 @@ export async function createHostRuntime(
         },
         bindRunFileTransfer: (transfer, method, binding, signal) =>
           runFileRelay.bind(transfer, method, binding, signal, { allowHttpPeer: true }),
-        onAgentHomeReady: () => {
-          resourceRevisions.bump("environment");
-          void ui.wake();
-        },
+        onAgentHomeReady: () => agentHomeReady(resourceRevisions, ui, followingWork),
         onAgentHomeReport: async (identity, report, signal) => {
           if (report.environmentId !== personalConfig.environmentId) return false;
           const hosting = await database
@@ -4317,7 +4327,6 @@ export async function createHostRuntime(
               if (!backgroundRevalidationStarted) {
                 catalogConvergence?.wake();
               }
-              memoryProvisioning?.wake();
               followingWork?.wake();
               wakeDefaults();
             }
@@ -4421,17 +4430,22 @@ export async function createHostRuntime(
     });
     // Permissions asked for before this Home last stopped are still being waited for.
     deviceAskReconciler.watch();
-    const openHomeAuthAskForFailedRun = async (
+    const openHomeAuthAsk = async (
       runId: RunId,
-      code: string,
-      message: string,
-    ): Promise<void> => {
-      const authReason = classifyHomeAuthFailure(code, message);
-      if (!authReason) return;
-      // The account the Run ran on, which its task may have moved off since.
+      authReason: "signed-out",
+      about: {
+        /** What it waits for. Else the account the Run ran on, which its task may have moved off. */
+        readonly account?: HarnessInstanceId;
+        readonly detail?: string;
+      },
+    ): Promise<boolean> => {
       const run = await database
         .selectFrom("runs")
-        .innerJoin("harnessInstances", "harnessInstances.id", "runs.harnessInstanceId")
+        .innerJoin("harnessInstances", (join) =>
+          about.account
+            ? join.on("harnessInstances.id", "=", about.account)
+            : join.onRef("harnessInstances.id", "=", "runs.harnessInstanceId"),
+        )
         .select([
           "runs.id",
           "runs.threadId",
@@ -4443,7 +4457,7 @@ export async function createHostRuntime(
         ])
         .where("runs.id", "=", runId)
         .executeTakeFirst();
-      if (!run) return;
+      if (!run) return false;
       const allHarnesses = await store.listAgentHarnessInstancesForUser(run.requestedBy, {
         environmentId: run.environmentId,
         limit: 1_000,
@@ -4467,7 +4481,7 @@ export async function createHostRuntime(
           });
         }
       }
-      await store.requests.createHomeAuthRequest({
+      const asked = await store.requests.createHomeAuthRequest({
         callId: `home-auth:${runId}`,
         originatingThreadId: run.threadId,
         requestedBy: run.requestedBy,
@@ -4476,13 +4490,15 @@ export async function createHostRuntime(
         harnessLabel: run.harnessName || run.driverKind,
         authReason,
         sourceRunId: runId,
-        detail: message.slice(0, 600),
+        ...(about.account ? { waits: true } : {}),
+        ...(about.detail ? { detail: about.detail.slice(0, 600) } : {}),
         ...(fallbackHarnesses.length > 0 ? { fallbackHarnesses } : {}),
       });
-      if (authReason === "signed-out") {
+      if (authReason === "signed-out" && !about.account) {
         // Let local status catch up. A repeated ready cannot erase a refusal.
         catalogConvergence?.owe(run.harnessInstanceId);
       }
+      return asked !== null;
     };
     async function settleAccountRequests(
       harnessInstanceId: import("@opensteer/core").HarnessInstanceId,
@@ -4765,6 +4781,14 @@ export async function createHostRuntime(
       onRunAdmitted: (threadId) => {
         void naming?.request(threadId);
       },
+      askToSignIn: async (runId, account) => {
+        try {
+          return await openHomeAuthAsk(runId, "signed-out", { account });
+        } catch (error) {
+          reportMutationFailure(error);
+          throw error;
+        }
+      },
       onConnectedRunDispatch: (runId, bindingGeneration, capabilities) => {
         if (dispatchedRunCapabilities.get(runId)?.bindingGeneration !== bindingGeneration)
           dispatchedRunCapabilities.set(runId, { bindingGeneration, capabilities });
@@ -4897,21 +4921,14 @@ export async function createHostRuntime(
       ...(messagingDemand
         ? {
             ensureRuntime: async () => {
-              const controller = new AbortController();
-              const timeout = setTimeout(() => controller.abort(), 30_000);
-              timeout.unref?.();
-              try {
-                await fetch(messagingDemand.url, {
-                  headers: {
-                    authorization: `Bearer ${messagingDemand.token}`,
-                  },
-                  method: "POST",
-                  redirect: "error",
-                  signal: controller.signal,
-                });
-              } finally {
-                clearTimeout(timeout);
-              }
+              await fetchUntil(stopping.signal)(messagingDemand.url, {
+                headers: {
+                  authorization: `Bearer ${messagingDemand.token}`,
+                },
+                method: "POST",
+                redirect: "error",
+                signal: AbortSignal.timeout(30_000),
+              });
             },
           }
         : {}),
@@ -4964,19 +4981,6 @@ export async function createHostRuntime(
       onError: (error) =>
         app.log.warn({ err: error }, "Placing work on the new main computer failed"),
     });
-    const memoryPasses = new MemoryPassService({
-      store,
-      runners,
-      readAgentInstructions: async (signal) =>
-        files.instructions((await personalExecution()).options.agentHome.computerId, signal),
-
-      onChanged: () => realtime.publishTriggersChanged(),
-      onError: (error) =>
-        app.log.warn(
-          { code: error instanceof OpensteerError ? error.code : "internal" },
-          "Memory pass provisioning failed",
-        ),
-    });
     const productHandlers = new ProductToolHandlers({
       deploymentId: deployment.id,
       execution,
@@ -4988,7 +4992,6 @@ export async function createHostRuntime(
         onError: (error) => app.log.warn({ err: error }, "Task question notice failed"),
       })),
       threads: threadService,
-      memoryPasses,
       realtime,
       computerUse,
       tabs,
@@ -5132,9 +5135,10 @@ export async function createHostRuntime(
       readsMachineStatus: config.machineStatus === "root-maintenance",
       version: process.env.OPENSTEER_RELEASE_VERSION ?? "0.0.0",
       destination: problemReportDestination(config),
-      ...(config.managedHome && options.accountControlFetch
-        ? { fetch: options.accountControlFetch }
-        : {}),
+      fetch: fetchUntil(
+        stopping.signal,
+        config.managedHome ? options.accountControlFetch : undefined,
+      ),
     });
     const administration = new AdministrationToolHandlers(
       new AdministrationService(
@@ -5293,7 +5297,9 @@ export async function createHostRuntime(
       plugins: pluginService,
       store: new PluginOAuthStore(database, integrationVault),
       attempts: integrationAuthAttempts,
-      origin: config.canonicalOrigin.origin,
+      get origin() {
+        return homeAddresses.connectionOrigin();
+      },
       owner: () => personalOwnerId(database),
       ...(hostedOAuthBroker
         ? {
@@ -5477,7 +5483,9 @@ export async function createHostRuntime(
             return deviceId;
           },
           issueTicket: (input) => browser.issueStandardCdpTicket(input),
-          origin: config.canonicalOrigin,
+          get origin() {
+            return new URL(homeAddresses.connectionOrigin());
+          },
         }),
         agentPerson: new AgentPersonTools({
           agentWork,
@@ -5715,6 +5723,7 @@ export async function createHostRuntime(
         return copying(computerId);
       },
       agentHome: async () => (await homeWithAgents()).path,
+      migrations: await homeMigrationNames(),
     });
     const app = await createHostServer(
       {
@@ -6074,9 +6083,6 @@ export async function createHostRuntime(
           publish: publishHostAuthority,
         })
       : undefined;
-    memoryProvisioning = memoryPasses;
-    memoryPasses.wake();
-    await memoryPasses.idle();
     // Before the owner's Resume nothing may wake it: it starts what it places.
     void afterRestore(async () => {
       followingWork = movedWork;
@@ -6308,6 +6314,7 @@ export async function createHostRuntime(
             ...(options.managedConnectorBinary
               ? { binaryPath: options.managedConnectorBinary }
               : {}),
+            onEnded: (ending) => app.log.warn(ending, "The Cloud Computer's connector ended"),
             onError: (error) =>
               app.log.warn({ err: error }, "The Cloud Computer's Connect route is not up yet"),
           })
@@ -6495,7 +6502,7 @@ export async function createHostRuntime(
         if (closed) return;
         closed = true;
         hostClosing = true;
-        placementStop.abort();
+        stopping.abort();
         await questions?.close();
         // Each awaited step names itself, so a shutdown that hangs says where.
         const failures: unknown[] = [];
@@ -6577,7 +6584,6 @@ export async function createHostRuntime(
         await step("task result returns", () => assignmentReturns?.close());
         await step("work following the main computer", () => movedWork.close());
         await step("interface updates", () => ui.close());
-        await step("memory passes", () => memoryPasses.close());
         await step("default browser profile", () => browserProfileSeeder?.close());
         await step("plugin updates", () => pluginUpdates?.close());
         await step("Request deadlines", () => deadlines?.close());
@@ -6605,7 +6611,7 @@ export async function createHostRuntime(
     };
   } catch (error) {
     hostClosing = true;
-    placementStop.abort();
+    stopping.abort();
     await questions?.close();
     exportCredentialKey?.fill(0);
     exportCredentialKey = undefined;

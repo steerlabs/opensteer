@@ -376,6 +376,17 @@ test("Go caches restore explicitly and only successful compiling shards publish"
   assert.deepEqual(writers.sort(), ["integration", "tests"]);
 });
 
+test("no workflow keeps a second copy of the pnpm store with setup-node", async () => {
+  const { readdirSync, readFileSync } = await import("node:fs");
+  const { parse } = await import("yaml");
+  for (const name of readdirSync(".github/workflows")) {
+    const { jobs } = parse(readFileSync(`.github/workflows/${name}`, "utf8"));
+    for (const [id, job] of Object.entries(jobs))
+      for (const step of job.steps ?? [])
+        assert.notEqual(step.with?.cache, "pnpm", `${name} ${id}`);
+  }
+});
+
 test("public Go proxy fallback is a quoted environment value and tests bypass result caching", async () => {
   const { setup, runner } = await ciConfig();
   const { readFileSync } = await import("node:fs");

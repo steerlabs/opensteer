@@ -24,7 +24,7 @@ import {
 import { type HostApiCommandInput, type HostApiCommandOutput } from "@opensteer/protocol";
 import { delay } from "@opensteer/shared/delay";
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import { homeDraftId } from "../home/home-draft.js";
+import { newTaskDraftId } from "../home/home-draft.js";
 import type { LocalAttachmentDraftScope } from "../platform/attachment-draft-scope.js";
 import type { NotificationPreviews } from "../notifications/notification-preview.js";
 import type { HostCapability } from "@opensteer/deployment-authority";
@@ -482,6 +482,10 @@ export class MobileClient {
         remove: async (key) => {
           await options.privateFiles.removeFile(`${outboxDirectory}/${key}.json`);
         },
+        keys: async () =>
+          (await options.privateFiles.listFiles(outboxDirectory)).flatMap((name) =>
+            name.endsWith(".json") ? [name.slice(0, -".json".length)] : [],
+          ),
       },
       options.currentCopy,
     );
@@ -2311,7 +2315,7 @@ export class MobileClient {
         const { deploymentId, viewerId: userId } = scope;
         return this.#forgetMessageFiles?.(
           command.type === "thread.start"
-            ? { deploymentId, draftId: homeDraftId, kind: "new-task", userId }
+            ? { deploymentId, draftId: newTaskDraftId(command.chat), kind: "new-task", userId }
             : { deploymentId, threadId: command.threadId, userId },
           localAttachmentUris,
         );

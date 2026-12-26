@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ManagedConnector } from "./managed-connector.js";
+import { ManagedConnector, type ConnectorEnding } from "./managed-connector.js";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -12,10 +12,15 @@ afterEach(async () => {
   );
 });
 
-async function connector(credential: { tunnelToken: string } | null) {
+/** `script` is what stands in for cloudflared runs, by default until it is stopped. */
+async function connector(
+  credential: { tunnelToken: string } | null,
+  script = () => "setInterval(() => {}, 1000)",
+) {
   const directory = await mkdtemp(join(tmpdir(), "opensteer-connector-"));
   directories.push(directory);
   const children: ChildProcess[] = [];
+  const endings: ConnectorEnding[] = [];
   const launches: string[][] = [];
   const remoteAccess = {
     ensureManagedConnect: vi.fn(async () => credential),
@@ -24,6 +29,7 @@ async function connector(credential: { tunnelToken: string } | null) {
   const subject = new ManagedConnector({
     directory,
     localOrigin: "http://127.0.0.1:4100",
+    onEnded: (ending) => endings.push(ending),
     onError: (error) => {
       throw error;
     },
@@ -31,17 +37,16 @@ async function connector(credential: { tunnelToken: string } | null) {
       typeof ManagedConnector
     >[0]["remoteAccess"],
     fetch: vi.fn(async () => new Response(null, { status: 200 })),
-    // Stands in for cloudflared: a process that runs until it is stopped.
     spawn: ((_binary: string, args: readonly string[]) => {
       launches.push([...args]);
-      const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+      const child = spawn(process.execPath, ["-e", script()], {
         stdio: "ignore",
       });
       children.push(child);
       return child;
     }) as unknown as typeof spawn,
   });
-  return { children, directory, launches, remoteAccess, subject };
+  return { children, directory, endings, launches, remoteAccess, subject };
 }
 
 describe("ManagedConnector", () => {
@@ -98,5 +103,40 @@ describe("ManagedConnector", () => {
     await expect(stat(tokenFile)).rejects.toMatchObject({ code: "ENOENT" });
     await subject.tick();
     expect(launches).toHaveLength(1);
+  });
+
+  // Failure mode: a tunnel is set up again every minute and nobody can learn why, or the log fills
+  // with one line a minute, or with the token.
+  it("says how a connector ended by itself, the same once in six hours, and never what it was given", async () => {
+    let code = 7;
+    const { children, endings, subject } = await connector(
+      { tunnelToken: "tunnel-token-value" },
+      () => `process.exit(${code})`,
+    );
+    const ends = async () => {
+      await subject.tick();
+      const child = children.at(-1)!;
+      if (child.exitCode === null) await new Promise((resolve) => child.once("exit", resolve));
+      return endings.splice(0);
+    };
+    const seven = { code: 7, signal: null, livedMs: expect.any(Number), wasReady: true };
+    expect(await ends()).toEqual([seven]);
+    expect(await ends()).toEqual([]);
+    code = 8;
+    expect(await ends()).toEqual([{ ...seven, code: 8 }]);
+    code = 7;
+    expect(await ends()).toEqual([]);
+    const now = performance.now.bind(performance);
+    vi.spyOn(performance, "now").mockImplementation(() => now() + 6 * 60 * 60_000);
+    expect(await ends()).toEqual([seven]);
+    expect(children).toHaveLength(5);
+    await subject.close();
+  });
+
+  it("says nothing of a connector it stopped", async () => {
+    const { endings, subject } = await connector({ tunnelToken: "tunnel-token" });
+    await subject.tick();
+    await subject.close();
+    expect(endings).toEqual([]);
   });
 });
