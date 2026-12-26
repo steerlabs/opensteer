@@ -34,12 +34,12 @@ export function Workers({
       <SettingsRow
         id="linux-workers"
         title={workersTitle}
-        detail={<span id="linux-workers-detail">{view.detail}</span>}
+        detail={view.detail && <span id="linux-workers-detail">{view.detail}</span>}
         action={
           <SettingsSwitch
             label={workersTitle}
             checked={view.on}
-            describedBy="linux-workers-detail"
+            {...(view.detail && { describedBy: "linux-workers-detail" })}
             disabled={pending || !view.change}
             onChange={() => (warning ? setConfirming(true) : flip())}
           />

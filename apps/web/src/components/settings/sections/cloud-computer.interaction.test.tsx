@@ -575,20 +575,30 @@ describe("Opensteer Cloud Computer on desktop", () => {
     expect(button(page, "Check status")).toBeDefined();
     expect(page.textContent).toContain("Running");
     expect(page.textContent).toContain("3 at work now · $0.42 today");
-    await update({
-      workers: (["running", "starting", "unavailable"] as const).map((state) => ({
-        id: state,
-        state,
-        startedAt: "2026-12-22T10:00:00Z",
-      })),
-    });
-    expect(page.textContent).toContain("1 at work now · 1 starting · 1 unavailable · $0.42 today");
+    const activity = () => page.querySelector("#linux-workers-detail")?.textContent;
+    const workers = (...states: ("running" | "starting" | "unavailable")[]) =>
+      update({
+        activeWorkers: states.length,
+        workers: states.map((state, i) => ({
+          id: String(i),
+          state,
+          startedAt: "2026-12-22T10:00:00Z",
+        })),
+      });
+    await workers("running", "starting", "unavailable");
+    expect(activity()).toBe("1 at work now · $0.42 today");
+    await workers("starting", "unavailable");
+    expect(activity()).toBe("1 starting");
+    await workers("unavailable");
+    expect(activity()).toBe("$0.42 today");
     await update({ workers: undefined });
-    expect(page.textContent).toContain("3 assigned");
-    expect(page.textContent).not.toContain("at work now");
+    expect(activity()).toBe("$0.42 today");
+    await workers();
+    expect(activity()).toBe("$0.42 today");
     await update(null);
-    expect(page.textContent).toContain("Your agents’ computer");
-    expect(page.textContent).not.toMatch(/Running|Shut down|at work now|assigned ·|0\.42/);
+    expect(page.textContent).not.toMatch(
+      /Your agents’ computer|Running|Shut down|at work now|0\.42/,
+    );
     expect(page.querySelector('[role="switch"]')).toBeNull();
     await update({ state: "stopped", device: "offline", activeWorkers: 0, autoWake: true });
     expect(page.textContent).toContain("Sleeping");

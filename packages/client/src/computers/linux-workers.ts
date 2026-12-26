@@ -10,17 +10,13 @@ function dollars(usd: number) {
 }
 
 // An unexpired lease can still be starting or have lost contact.
-function activity({ activeWorkers, workers }: LinuxWorkspace) {
-  if (workers?.length !== activeWorkers) return `${activeWorkers} assigned`;
-  const counts = { running: 0, starting: 0, unavailable: 0 };
-  for (const worker of workers) counts[worker.state]++;
-  return [
-    counts.running && `${counts.running} at work now`,
-    counts.starting && `${counts.starting} starting`,
-    counts.unavailable && `${counts.unavailable} unavailable`,
-  ]
-    .filter(Boolean)
-    .join(" · ");
+function activity({ activeWorkers, workers }: LinuxWorkspace, cost: string | null) {
+  const today = cost ? `${cost} today` : "";
+  if (workers?.length !== activeWorkers) return today;
+  const running = workers.filter((worker) => worker.state === "running").length;
+  if (running) return [`${running} at work now`, today].filter(Boolean).join(" · ");
+  const starting = workers.filter((worker) => worker.state === "starting").length;
+  return starting ? `${starting} starting` : today;
 }
 
 interface WorkersView {
@@ -54,7 +50,6 @@ export function workersView(
   const cost =
     summary === "given" || workersTodayUsd === undefined ? null : dollars(workersTodayUsd);
   const off = "Tests and builds take turns on this computer.";
-  const active = activeWorkers ? activity(workspace) : null;
   const detail =
     summary === "linux"
       ? [
@@ -64,13 +59,9 @@ export function workersView(
         ]
           .filter(Boolean)
           .join(" ")
-      : !on
-        ? off
-        : !active
-          ? "None at work now"
-          : cost
-            ? `${active} · ${cost} today`
-            : active;
+      : on
+        ? activity(workspace, cost)
+        : off;
   return {
     on,
     detail,

@@ -520,9 +520,6 @@ function ComputerStatus({
           ) : null}
         </div>
       )}
-      {computer.silent && computer.personalLinux && !computer.workspace && (
-        <SettingsRow title="Your agents’ computer" />
-      )}
       {here ? <CloudProfiles /> : details}
     </SettingsGroup>
   );
