@@ -9,6 +9,7 @@ import {
 import type { TriggerSummary, TriggerSource } from "@opensteer/triggers/models";
 import { triggerOccurrenceErrorMessage } from "@opensteer/triggers/models";
 import { type HostClient, type HostSnapshot, type TriggerDetail } from "./client.js";
+import { listAutomations } from "./list-automations.js";
 import { mutationIdempotencyKey, unwrapRpcResult } from "./host-session-client.js";
 import { threadInDirectory } from "./host-snapshot-selectors.js";
 import { conversationName } from "./conversation-presentation.js";
@@ -335,8 +336,7 @@ export class SchedulesClient {
     });
     this.list = new ScheduleResource<readonly TriggerSummary[], readonly ScheduleItem[]>(
       client,
-      async () =>
-        unwrapRpcResult(await client.rpc["triggers.list"](deploymentId ? {} : {})).triggers,
+      () => listAutomations(client),
       scheduleList,
       false,
       (summaries, snapshot) =>

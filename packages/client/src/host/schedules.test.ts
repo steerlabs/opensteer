@@ -79,7 +79,7 @@ describe("schedules", () => {
       mark: { icon: defaultTaskSymbol, color: null },
     });
   });
-  it("does no eager reads, bounds many rows to the Host's 100 cap, and stops when hidden", async () => {
+  it("does no eager reads, reads every page of 100, and stops when hidden", async () => {
     const f = fixture();
     const store = schedulesClient(f.client);
     expect(f.list).not.toHaveBeenCalled();
@@ -89,15 +89,23 @@ describe("schedules", () => {
       id: createId("trigger"),
       name: `Schedule ${i}`,
     }));
-    f.list.mockResolvedValue({ ok: true, data: { triggers: many } });
+    const last = many.at(-1)!;
+    const next = { id: last.id, updatedAt: last.updatedAt, archived: false };
+    f.list.mockImplementation(async (input) =>
+      input.after
+        ? { ok: true, data: { triggers: [seed] } }
+        : { ok: true, data: { triggers: many, next } },
+    );
+
     const stop = store.list.subscribe(() => {});
-    expect(await ready(store.list.getSnapshot)).toHaveLength(100);
+    expect(await ready(store.list.getSnapshot)).toHaveLength(101);
+    expect(f.list.mock.calls[1]?.[0]).toEqual({ after: next });
     stop();
     f.emit({ triggerRevision: 1 });
-    expect(f.list).toHaveBeenCalledTimes(1);
+    expect(f.list).toHaveBeenCalledTimes(2);
     const again = store.list.subscribe(() => {});
     await ready(store.list.getSnapshot);
-    expect(f.list).toHaveBeenCalledTimes(2);
+    expect(f.list).toHaveBeenCalledTimes(4);
     again();
   });
   it.each([

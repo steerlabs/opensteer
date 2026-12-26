@@ -60,6 +60,7 @@ import {
   type TriggerScriptEvent,
   type TriggerRevision,
   type TriggerSource,
+  type TriggerListCursor,
   type TriggerSummary,
   type TriggerWatchActivation,
 } from "@opensteer/triggers";
@@ -1123,6 +1124,7 @@ export class TriggerStore {
     });
   }
   async listForOwner(input: {
+    readonly after?: TriggerListCursor;
     readonly anchorThreadId?: ThreadId;
     readonly limit?: number;
     readonly ownerId: UserId;
@@ -1167,9 +1169,19 @@ export class TriggerStore {
           ]),
         )
       : query.where("triggers.status", "!=", "archived");
+    // Cursors travel as ISO strings with millisecond precision. Use the same
+    // precision for ordering, including rows written with a database timestamp.
+    const live = sql<boolean>`triggers.status <> 'archived'`;
+    const updated = sql<Date>`date_trunc('milliseconds', triggers.updated_at)`;
+    if (input.after) {
+      const { archived, updatedAt, id } = input.after;
+      query = query.where(
+        sql<boolean>`(${live}, ${updated}, triggers.id) < (${!archived}, ${new Date(updatedAt)}, ${id})`,
+      );
+    }
     const rows = await query
-      .orderBy(sql<boolean>`triggers.status = 'archived'`, "asc")
-      .orderBy("triggers.updatedAt", "desc")
+      .orderBy(live, "desc")
+      .orderBy(updated, "desc")
       .orderBy("triggers.id", "desc")
       .limit(Math.min(Math.max(input.limit ?? 50, 1), 100))
       .execute();
@@ -1203,6 +1215,7 @@ export class TriggerStore {
         .distinctOn("triggerOccurrences.triggerId")
         .where("triggerOccurrences.triggerId", "in", triggerIds)
         .orderBy("triggerOccurrences.triggerId")
+        .orderBy(sql<boolean>`trigger_occurrences.status = 'running'`, "desc")
         .orderBy("triggerOccurrences.createdAt", "desc")
         .orderBy("triggerOccurrences.id", "desc")
         .execute(),
@@ -2043,6 +2056,7 @@ export class TriggerStore {
         .selectAll("triggerOccurrences")
         .select("commands.frameSentAt")
         .where("triggerOccurrences.triggerId", "=", trigger.id)
+        .orderBy(sql<boolean>`trigger_occurrences.status = 'running'`, "desc")
         .orderBy("triggerOccurrences.createdAt", "desc")
         .orderBy("triggerOccurrences.id", "desc")
         .limit(Math.min(Math.max(occurrenceLimit, 1), 100))

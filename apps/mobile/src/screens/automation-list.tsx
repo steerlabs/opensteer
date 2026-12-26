@@ -86,13 +86,6 @@ export function AutomationList(props: AutomationListProps): ReactNode {
             </AppText>
           </View>
         }
-        ListFooterComponent={
-          props.capped ? (
-            <AppText role="caption" style={styles.footnote} tone="muted">
-              Showing the first 100 automations.
-            </AppText>
-          ) : undefined
-        }
         ListHeaderComponent={props.banner === null ? undefined : <>{props.banner}</>}
         refreshControl={
           <RefreshControl
@@ -280,7 +273,6 @@ const styles = StyleSheet.create({
     width: 56,
   },
   faded: { opacity: 0.55 },
-  footnote: { paddingHorizontal: space[4], paddingTop: space[16] },
   line: { alignItems: "center", flexDirection: "row", gap: space[6], minWidth: 0 },
   mutedWord: { color: color.muted },
   name: { fontSize: 16, lineHeight: 22 },

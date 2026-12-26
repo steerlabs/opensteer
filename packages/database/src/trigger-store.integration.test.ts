@@ -501,6 +501,55 @@ integration.sequential("Trigger failure auto-pause", () => {
     ).rejects.toMatchObject({ code: "bad_request" });
     expect(await counts()).toEqual(before);
   });
+  it("pages all automations without losing ties at a page boundary", async ({ storeFixture }) => {
+    const { createFixture, createScheduleTrigger, triggers, database } = storeFixture;
+    const fixture = await createFixture("page-automations");
+    const ids = [];
+    for (const name of ["a", "b", "c"])
+      ids.push((await createScheduleTrigger(fixture, name)).trigger.id);
+    await database
+      .updateTable("triggers")
+      .set({ updatedAt: sql<Date>`now()` })
+      .where("id", "in", ids)
+      .execute();
+    const input = { ownerId: fixture.userId, limit: 2 };
+    const first = await triggers.listForOwner(input);
+    const last = first.at(-1)!;
+    const second = await triggers.listForOwner({
+      ...input,
+      after: { id: last.id, updatedAt: last.updatedAt, archived: false },
+    });
+    expect([...first, ...second].map((t) => t.id)).toEqual(ids.sort().reverse());
+  });
+  it("shows a script still running ahead of a newer waiting firing", async ({ storeFixture }) => {
+    const { createFixture, createScheduleTrigger, triggers, store, database } = storeFixture;
+    const fixture = await createFixture("running-first");
+    const { trigger } = await createScheduleTrigger(fixture, "running-first");
+    const first = await triggers.enqueueManual({
+      actorThreadId: null,
+      ownerId: fixture.userId,
+      triggerId: trigger.id,
+    });
+    await store.claimCommand(first.commandId, "running-first");
+    await triggers.startExecution({
+      commandId: first.commandId,
+      runnerBootId: "boot-running-first",
+      runnerId: fixture.runnerId,
+    });
+    await database
+      .updateTable("triggers")
+      .set({ nextFireAt: new Date(Date.now() - 1000) })
+      .where("id", "=", trigger.id)
+      .execute();
+    const due = await triggers.claimDueSchedules(new Date());
+    expect(due.occurrences).toHaveLength(1);
+    expect(
+      (await triggers.listForOwner({ ownerId: fixture.userId }))[0]?.latestOccurrence?.id,
+    ).toBe(first.id);
+    expect((await triggers.getForOwner(trigger.id, fixture.userId, 1))?.occurrences[0]?.id).toBe(
+      first.id,
+    );
+  });
   it("lists a conversation's family: its live automations, then its own tasks' ones, ended last", async ({
     storeFixture,
   }) => {

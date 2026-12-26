@@ -138,9 +138,6 @@ export function ScheduleProblem(props: {
   return state.status === "ready" ? null : <PlaceholderRows />;
 }
 
-/** The most `triggers.list` answers with; a full answer may not be all of them. */
-const hostListCap = 100;
-
 const selectFamily = (snapshot: HostSnapshot) => snapshot;
 const sameFamily = (
   left: Pick<HostSnapshot, "assignments" | "threads">,
@@ -237,7 +234,6 @@ function ScheduleList(props: {
           <ScheduleProblem onRetry={() => void reload()} state={state} />
         )
       }
-      capped={(every?.length ?? 0) >= hostListCap}
       onOpen={open}
       onRefresh={reload}
       sections={sections}

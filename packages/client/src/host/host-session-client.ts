@@ -1,4 +1,5 @@
 import { releaseWorkspaceBrowsers } from "./browser-controller.js";
+import { listAutomations } from "./list-automations.js";
 import { unwrapRpcResult, rpcErrorStatus, mutationIdempotencyKey } from "./rpc-result.js";
 import { getAccess, setAccess } from "../access/client.js";
 import { presenceSubject, sendWithPresence, type PresenceProver } from "./presence.js";
@@ -3239,14 +3240,12 @@ export class HttpHostClient {
     const generation = this.#viewerGeneration;
     const userId = this.#snapshot.user?.id;
     try {
-      const response = unwrapRpcResult(
-        await this.#readDetailSideChannel(signal, () =>
-          this.rpc["triggers.list"]({ anchorThreadId: threadId }, { signal }),
-        ),
+      const response = await this.#readDetailSideChannel(signal, () =>
+        listAutomations(this, threadId, signal),
       );
       if (signal.aborted || !this.#viewerStillCurrent(generation, userId)) return;
       if (this.#automationReads.get(threadId) !== read) return;
-      const automations = familyAutomations(response.triggers, threadId);
+      const automations = familyAutomations(response, threadId);
       // None is an answer too: until it is held, nobody knows whether the task has one.
       const held = this.#snapshot.threadAutomations[threadId];
       if (held && JSON.stringify(held) === JSON.stringify(automations)) return;
