@@ -1766,13 +1766,13 @@ it("restarts PostgreSQL before the copy if a backend has outlived its client", (
   );
 });
 
-it("takes a database copy even when the Home was stopped, then releases it", () => {
+it("keeps the database copy when the pod was down before the update", () => {
   writeFileSync(join(work, "down"), "");
   pinned(release("B"));
   const result = update(newer);
   expect(result.status, result.stderr).toBe(0);
   expect(said()).toContain("pg_dump");
-  expect(existsSync(join(home, "current", "database.dump"))).toBe(false);
+  expect(inCurrent("database.dump")).toBe("dump of the database\n");
   expect(current()).toMatch(/^releases\/1\.2\.4-/u);
 });
 
@@ -1898,6 +1898,7 @@ it("switches a Home a person stopped and leaves it stopped", () => {
   expect(said()).toContain(`compose down (${current().slice("releases/".length)})`);
   expect(said()).not.toContain("start_pod");
   expect(said()).not.toContain("systemctl start");
+  expect(inCurrent("database.dump")).toBe("dump of the database\n");
 });
 
 it("starts a Home whose start had failed through its main unit after the switch", () => {
@@ -1907,6 +1908,7 @@ it("starts a Home whose start had failed through its main unit after the switch"
   expect(result.status, result.stderr).toBe(0);
   expect(said()).toContain("systemctl start --no-block opensteer-home.service");
   expect(said()).not.toContain("start_pod");
+  expect(inCurrent("database.dump")).toBe("dump of the database\n");
 });
 
 it.each([
