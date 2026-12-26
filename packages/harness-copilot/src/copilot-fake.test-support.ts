@@ -202,8 +202,10 @@ export class FakeCopilot {
         tasks: {
           cancel: this.#call("task.cancel", () => ({ cancelled: true })),
           list: this.#call("tasks", async () => {
+            // A held answer is still what was true when it was asked for.
+            const { tasks } = this;
             await this.listing;
-            return { tasks: this.tasks };
+            return { tasks };
           }),
         },
       },

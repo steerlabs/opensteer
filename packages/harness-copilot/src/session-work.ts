@@ -45,7 +45,7 @@ export class CopilotSessionWork {
   readonly #calls = new Map<string, string>();
   readonly #shells = new Map<string, BackgroundShell>();
   readonly #taken = new Set<string>();
-  /** Commands that ended, until it is known whether Copilot starts a turn for them. */
+  /** Commands that ended, until it is known how, and whether Copilot starts a turn for them. */
   readonly #ended = new Map<string, Outcome>();
   #graceTimer: NodeJS.Timeout | undefined;
   #wake: Wake | undefined;
@@ -61,10 +61,10 @@ export class CopilotSessionWork {
 
   /**
    * Brings the running commands in line with Copilot's own list, the one place
-   * that is complete. Inside a Run the agent hears of an end itself; between
-   * Runs the turn Copilot starts for it wakes the task.
+   * that is complete. One started while the agent is `working` is its Run's own
+   * until that ends.
    */
-  reconcile(tasks: readonly Task[], run: "active" | "ending" | "none"): void {
+  reconcile(tasks: readonly Task[], working: boolean): void {
     const running = new Map(
       tasks.flatMap((task) =>
         task.type === "shell" && task.status === "running" && task.executionMode !== "sync"
@@ -73,8 +73,7 @@ export class CopilotSessionWork {
       ),
     );
     for (const [id, task] of running) {
-      // One started in this Run is the Run's own until it ends.
-      if (run === "active" || this.#shells.has(id)) continue;
+      if (working || this.#shells.has(id)) continue;
       const shell = {
         callId: this.#calls.get(id),
         label: task.description.trim() || task.command,
@@ -89,7 +88,6 @@ export class CopilotSessionWork {
       // A list can leave out what has ended, whose own notice then says how.
       this.#finish(id, status === "failed" || status === "cancelled" ? status : "completed");
     }
-    if (run !== "none") this.#settleEnded();
   }
 
   /** Follows the commands left running; true for an event that is about nothing else. */
@@ -107,6 +105,7 @@ export class CopilotSessionWork {
     if (kind.type === "shell_completed")
       this.#finish(kind.shellId, kind.exitCode ? "failed" : "completed");
     else if (kind.type === "shell_detached_completed") this.#finish(kind.shellId, "completed");
+    // Inside a Run the agent hears of it itself. Between Runs its turn for it wakes the task.
     if (insideRun) this.#settleEnded();
     return false;
   }

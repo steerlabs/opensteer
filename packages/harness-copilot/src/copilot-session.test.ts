@@ -151,17 +151,42 @@ describe("a GitHub Copilot turn", () => {
     expect(seen.all("run.completed")).toHaveLength(1);
   });
 
-  it("never sends a message ahead of the prompt it follows", async () => {
+  it("sends a message only after Copilot has read the prompt it follows", async () => {
     const copilot = new FakeCopilot();
     const { session } = await start(copilot);
-    copilot.onSend = () => undefined;
+    const sent: { clientTurnId: string; prompt: string }[] = [];
+    copilot.onSend = (message) => void sent.push(message);
     const running = session.execute(runInput([humanInput("hi")]));
-    await expect(session.steer!({ input: humanInput("more") })).rejects.toMatchObject({
-      code: "conflict",
-    });
-    await vi.waitFor(() => expect(copilot.called("send")).toHaveLength(1));
-    await session.stop();
+    const steering = session.steer!({ input: humanInput("more") });
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    await settle();
+    expect(sent.map(({ prompt }) => prompt)).toEqual([expect.stringContaining("hi")]);
+    copilot.read(sent[0]!.clientTurnId);
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    copilot.read(sent[1]!.clientTurnId);
+    await steering;
+    copilot.emit("assistant.idle", {});
     await running;
+  });
+
+  it("lets go of a message whose Run ends before it can be sent", async () => {
+    for (const waits of ["for the prompt", "for its command"]) {
+      const copilot = new FakeCopilot();
+      copilot.onSend = ({ clientTurnId }) => {
+        if (waits === "for its command") copilot.read(clientTurnId);
+      };
+      const { session } = await start(copilot);
+      const running = session.execute(runInput([humanInput("hi")]));
+      await vi.waitFor(() => expect(copilot.called("send")).toHaveLength(1));
+      copilot.owes = "commands.invoke";
+      const steering = session.steer!({ input: humanInput("/review it") }).catch((error) => error);
+      if (waits === "for its command")
+        await vi.waitFor(() => expect(copilot.called("commands.invoke")).toHaveLength(1));
+      copilot.exit.resolve({ code: 1, signal: null });
+      await running;
+      expect(await steering).toMatchObject({ code: "conflict" });
+      expect(copilot.called("send")).toHaveLength(1);
+    }
   });
 
   it("does not call a message undelivered when the process ends under it", async () => {
@@ -177,6 +202,41 @@ describe("a GitHub Copilot turn", () => {
     copilot.exit.resolve({ code: 1, signal: null });
     await running;
     expect(await steering).toBeInstanceOf(HarnessSteerDeliveryUnknownError);
+  });
+
+  it("does not call a message undelivered when writing it broke off", async () => {
+    const copilot = new FakeCopilot();
+    copilot.onSend = ({ clientTurnId }) => copilot.read(clientTurnId);
+    const { seen, session } = await start(copilot);
+    const running = session.execute(runInput([humanInput("hi")]));
+    await seen.until("run.started");
+    copilot.refuse = (call) =>
+      call === "send" ? Object.assign(new Error("write EPIPE"), { code: -32_099 }) : undefined;
+    await expect(session.steer!({ input: humanInput("more") })).rejects.toBeInstanceOf(
+      HarnessSteerDeliveryUnknownError,
+    );
+    await session.stop();
+    await running;
+  });
+
+  it("fails on an error Copilot sends before the prompt has its name", async () => {
+    const copilot = new FakeCopilot();
+    copilot.onSend = ({ clientTurnId }) => {
+      copilot.read(clientTurnId);
+      copilot.emit("session.error", {
+        errorType: "query",
+        message: "Model gone",
+        originatingMessageId: "sent-1",
+      });
+      copilot.emit("assistant.idle", {});
+    };
+    const { seen, session } = await start(copilot);
+    await session.execute(runInput([humanInput("hi")]));
+    await settle();
+    expect(seen.events.at(-1)).toMatchObject({
+      data: { message: "Model gone" },
+      type: "run.failed",
+    });
   });
 
   it("goes on after an error Copilot recovers from, and fails on one it does not", async () => {
@@ -294,10 +354,18 @@ describe("a GitHub Copilot turn", () => {
       stop.abort();
       await running;
     }
+    // Saying that it starts can be what stops it.
+    const stop = new AbortController();
+    await session.execute(
+      runInput([humanInput("/compact")], {
+        onWorking: () => stop.abort(),
+        signal: stop.signal,
+      }),
+    );
     await settle();
     expect(copilot.called("send")).toHaveLength(1);
     expect(copilot.called("compact")).toEqual([]);
-    expect(seen.all("run.interrupted")).toHaveLength(2);
+    expect(seen.all("run.interrupted")).toHaveLength(3);
   });
 
   it("fails when Copilot goes idle for want of room", async () => {
@@ -389,6 +457,120 @@ describe("a GitHub Copilot turn", () => {
         reasoningEffort: null,
       },
     ]);
+  });
+});
+
+describe("a turn with subagents", () => {
+  async function delegating(...names: string[]) {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const copilot = new FakeCopilot();
+    const child = (id: string, type: string, data = {}) =>
+      copilot.emit(type, { agentName: id, toolCallId: `call-${id}`, ...data }, { agentId: id });
+    const sent: string[] = [];
+    copilot.onSend = ({ clientTurnId }) => {
+      if (sent.push(clientTurnId) > 1) return;
+      copilot.read(clientTurnId);
+      for (const name of names) child(name, "subagent.started", { agentDescription: "d" });
+      copilot.emit("assistant.idle", {});
+    };
+    const { seen, session } = await start(copilot);
+    const running = session.execute(runInput([humanInput("look")]));
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    await settle();
+    /** Copilot's own answer to what its subagents found, which ends the turn. */
+    const conclude = async () => {
+      copilot.emit("assistant.turn_start", {});
+      copilot.emit("assistant.idle", {});
+      await running;
+      await settle();
+    };
+    return { child, conclude, copilot, running, seen, sent, session };
+  }
+
+  it("waits for each of them although a message to it goes unread", async () => {
+    const { child, copilot, running, seen, sent, session } = await delegating("a", "b");
+    const steering = session.steer!({ input: humanInput("more") }).catch((error) => error);
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    await vi.advanceTimersByTimeAsync(60_000);
+    child("a", "subagent.completed");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(seen.all("node.completed")).toHaveLength(1);
+    child("b", "subagent.completed");
+    // Nothing runs any more, but the message can still be read.
+    copilot.emit("session.idle", {});
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(seen.all("run.completed")).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await running;
+    expect(await steering).toMatchObject({ code: "conflict" });
+  });
+
+  it("goes on for one that begins as the Run was ending", async () => {
+    const { child, conclude, copilot, seen, session } = await delegating("a");
+    const listing = Promise.withResolvers<void>();
+    copilot.listing = listing.promise;
+    child("a", "subagent.completed");
+    copilot.emit("session.idle", {});
+    await vi.waitFor(() => expect(copilot.called("tasks")).not.toHaveLength(0));
+    child("b", "subagent.started", { agentDescription: "d" });
+    listing.resolve();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(seen.all("run.completed")).toEqual([]);
+    expect(seen.all("node.completed")).toHaveLength(1);
+    child("b", "subagent.completed");
+    await conclude();
+    expect(seen.all("node.completed")).toHaveLength(2);
+    expect(await session.releaseForReuse!()).toBe(true);
+  });
+
+  it("takes nothing from a list that one given more work has overtaken", async () => {
+    const { child, conclude, copilot, seen } = await delegating("a");
+    const list = (status: string) => {
+      copilot.tasks = [{ id: "a", status, type: "agent" }];
+      copilot.emit("session.background_tasks_changed", {});
+    };
+    const listing = Promise.withResolvers<void>();
+    copilot.listing = listing.promise;
+    child("a", "subagent.completed");
+    list("idle");
+    child("a", "user.message", { content: "And the attic?" });
+    list("running");
+    listing.resolve();
+    await settle();
+    expect(seen.all("node.completed")).toHaveLength(1);
+    child("a", "assistant.message", { content: "Empty.", messageId: "m" });
+    list("idle");
+    await settle();
+    expect(seen.all("node.completed")).toHaveLength(2);
+    expect(seen.all("node.message").map(({ data }) => data.text)).toEqual(["Empty."]);
+    await conclude();
+  });
+
+  it("asks again for a list it did not get, and fails once it cannot tell", async () => {
+    for (const refusals of [1, 2]) {
+      const { child, conclude, copilot, running, seen, session } = await delegating("a");
+      child("a", "subagent.completed");
+      child("a", "user.message", { content: "And the attic?" });
+      copilot.tasks = [{ id: "a", status: "running", type: "agent" }];
+      copilot.emit("session.background_tasks_changed", {});
+      await settle();
+      copilot.tasks = [{ id: "a", status: "idle", type: "agent" }];
+      let left = refusals;
+      copilot.refuse = (call) =>
+        call === "tasks" && left-- > 0 ? new Error("No list") : undefined;
+      copilot.emit("session.background_tasks_changed", {});
+      await vi.advanceTimersByTimeAsync(1_000);
+      if (refusals === 1) {
+        expect(seen.all("node.completed")).toHaveLength(2);
+        await conclude();
+        expect(await session.releaseForReuse!()).toBe(true);
+      } else {
+        await running;
+        await settle();
+        expect(seen.all("run.failed")).toHaveLength(1);
+        expect(await session.releaseForReuse!()).toBe(false);
+      }
+    }
   });
 });
 
@@ -527,6 +709,32 @@ describe("work Copilot leaves running", () => {
     expect(seen.said()).toEqual(["It broke."]);
   });
 
+  it("waits for how a command ended when the list has dropped it already", async () => {
+    const { background, copilot, seen, session } = await leaveRunning();
+    copilot.onSend = async ({ clientTurnId }) => {
+      copilot.read(clientTurnId);
+      copilot.tasks = [];
+      copilot.emit("session.background_tasks_changed", {});
+      await settle();
+      expect(background.at(-1)?.type).toBe("running");
+      copilot.emit("tool.shell_output", { text: "boom\n", toolCallId: "c" });
+      const kind = { exitCode: 1, shellId: "0", type: "shell_completed" };
+      copilot.emit("system.notification", { content: "", kind });
+      // Some of what it wrote can still be on its way.
+      copilot.emit("tool.shell_output", { text: "late\n", toolCallId: "c" });
+      copilot.emit("assistant.idle", {});
+    };
+    await session.execute(runInput([humanInput("how is it going?")]));
+    await settle();
+    expect(seen.all("tool.delta")).toEqual([]);
+    expect(background.at(-1)).toEqual({
+      id: "0",
+      outcome: "failed",
+      output: "boom\n",
+      type: "ended",
+    });
+  });
+
   it("does not hang a wake on a command that was cancelled", async () => {
     const { background, copilot } = await leaveRunning();
     copilot.tasks = [{ ...shell, status: "cancelled" }];
@@ -619,6 +827,51 @@ describe("work Copilot leaves running", () => {
   });
 });
 
+it.each(["answered", "settled by Copilot"])(
+  "ends a Run that was only a question once it is %s",
+  async (how) => {
+    const copilot = new FakeCopilot();
+    const { background, seen, session } = await start(copilot);
+    const answer = copilot.ask({ commandIdentifiers: [], fullCommandText: "ls", kind: "commands" });
+    const wake = background.at(-1)!;
+    const wakeId = wake.type === "ended" ? wake.wakeId! : "";
+    const running = session.execute(runInput([wakeInput(wakeId)]));
+    const { data } = await seen.until("request.opened");
+    await settle();
+    expect(seen.all("run.completed")).toEqual([]);
+    if (how === "answered")
+      await session.resolveRequest(data.request.id, { kind: "choice", optionId: "allow-once" });
+    else copilot.emit("permission.completed", { requestId: "permission-1" });
+    await answer;
+    await running;
+    await settle();
+    expect(seen.events.at(-1)?.type).toBe("run.completed");
+    // The same news again, with only a passing notice beside it, holds nothing open either.
+    copilot.emit("system.notification", { content: "", kind: { type: "new_inbox_message" } });
+    await session.execute(runInput([wakeInput(wakeId)]));
+  },
+);
+
+it.each([
+  ["stopped", (copilot: FakeCopilot) => copilot.emit("assistant.idle", { aborted: true })],
+  [
+    "failed",
+    (copilot: FakeCopilot) => {
+      copilot.emit("session.error", { errorType: "query", message: "Its own trouble" });
+      copilot.emit("assistant.idle", {});
+    },
+  ],
+])("sends the next prompt after a turn of Copilot's own that %s", async (_, end) => {
+  const copilot = new FakeCopilot();
+  const { seen, session } = await start(copilot);
+  copilot.emit("assistant.turn_start", {});
+  end(copilot);
+  await session.execute(runInput([humanInput("hi")]));
+  await settle();
+  expect(seen.said()).toEqual(["Hello."]);
+  expect(seen.events.at(-1)?.type).toBe("run.completed");
+});
+
 it("never opens a question that Copilot settled between Runs", async () => {
   const copilot = new FakeCopilot();
   const { seen, session } = await start(copilot);
@@ -647,6 +900,7 @@ describe("what Copilot may do", () => {
     const running = started.session.execute(runInput([humanInput("hi")]));
     await started.seen.until("run.started");
     const end = async () => {
+      copilot.emit("permission.completed", { requestId: "permission-1" });
       copilot.emit("assistant.idle", {});
       await running;
     };

@@ -382,6 +382,39 @@ describe.concurrent("the installed Copilot CLI", () => {
     await session.stop();
   });
 
+  it("ends the question of a subagent that is stopped, and the Run after it", async () => {
+    await using world = await copilotWorld((chat) => {
+      const text = JSON.stringify(chat.messages);
+      if (text.includes("CHILD-PROMPT") && !text.includes("delegate this"))
+        return { args: { command: "touch made", description: "Make", mode: "sync" }, tool: "bash" };
+      return chat.messages.some(({ role }) => role === "tool")
+        ? { text: "Never mind." }
+        : {
+            args: {
+              agent_type: "general-purpose",
+              description: "Look around",
+              mode: "background",
+              name: "looker",
+              prompt: "CHILD-PROMPT",
+            },
+            tool: "task",
+          };
+    });
+    const session = await adapter.startSession(world.context());
+    const seen = record(session);
+    const running = session.execute(runInput([humanInput("delegate this")]));
+    const { data } = await seen.until("request.opened");
+    const node = seen.all("node.started")[0]!.data.nodeId;
+    expect(data.request.originatingNodeId).toBe(node);
+    await seen.until("run.phase");
+    await session.stopNode!(node);
+    await running;
+    expect(seen.all("request.cancelled")).toHaveLength(1);
+    expect(seen.all("node.completed")).toMatchObject([{ data: { status: "interrupted" } }]);
+    expect(seen.events.at(-1)?.type).toBe("run.completed");
+    await session.stop();
+  });
+
   it("resumes the conversation in a new process, and says when it is gone", async () => {
     await using world = await copilotWorld((chat) => ({
       text: JSON.stringify(chat.messages).includes("PINEAPPLE") ? "Pineapple." : "No idea.",

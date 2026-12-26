@@ -148,6 +148,8 @@ export interface CopilotTurnOptions {
 export class CopilotTurn {
   /** Copilot echoes this on the prompt once it reads it; earlier output is not this Run's answer. */
   readonly promptId = randomUUID();
+  /** Copilot has read the prompt, or its own turn is this Run's. */
+  readonly begun = new Deferred<void>();
   readonly done = new Deferred<void>();
   readonly nodes: SubagentNodes;
   readonly requestedBy: HarnessRunInput["requestedBy"];
@@ -162,15 +164,21 @@ export class CopilotTurn {
   interrupted = false;
   phase: "background" | "turn" = "turn";
   prompted = false;
+  /** Copilot said that nothing at all is left running. */
+  quiet = false;
   terminal = false;
   readonly #options: CopilotTurnOptions;
   /** Subagents given more work, whose end Copilot tells only in its list of tasks. */
   readonly #reopened = new Set<string>();
+  /** Calls made in this Run. A command an earlier one left running still writes under its own. */
+  readonly #calls = new Set<string>();
   readonly #hiddenCalls = new Set<string>();
   /** Refusals of messages Copilot has not named yet, by the name they came under. */
   readonly #refusals = new Map<string, string>();
   /** Copilot's own id for each message sent, the only one it gives for one it refuses. */
   readonly #sent = new Map<string, string>();
+  /** Messages on their way, which Copilot can already report on under a name not known yet. */
+  #sending = 0;
   readonly #taskPrompts = new Map<string, string>();
   readonly #toolOwners = new Map<string, string>();
   #usage: RunUsage | undefined;
@@ -192,9 +200,15 @@ export class CopilotTurn {
     return agent === undefined ? undefined : this.nodes.nodeId(agent);
   }
 
+  /** Whether a subagent runs whose end only Copilot's list of tasks tells. */
+  get awaitsTasks(): boolean {
+    return this.#reopened.size > 0;
+  }
+
   /** Sends one message under the id Copilot echoes once it reads it. */
   async deliver(id: string, send: (id: string) => Promise<string>): Promise<void> {
-    const name = await send(id);
+    this.#sending += 1;
+    const name = await send(id).finally(() => (this.#sending -= 1));
     this.#sent.set(name, id);
     const refusal = this.#refusals.get(name);
     if (refusal !== undefined) this.#refuse(id, refusal);
@@ -223,10 +237,14 @@ export class CopilotTurn {
       this.#options.refused(message, id === this.promptId);
   }
 
-  /** Whether something about `name`, Copilot's id for a message, is about this Run. */
+  /**
+   * Whether trouble with `name`, Copilot's id for a message, is this Run's. All
+   * of it is once Copilot has read the prompt. Until then it can still be at
+   * something it began by itself.
+   */
   concerns(name: string | undefined): boolean {
-    // Unnamed until its send returns, a message that fails at once is this Run's own.
-    return name === undefined || this.#sent.has(name) || !this.prompted;
+    if (this.prompted || this.#sending > 0) return true;
+    return name === undefined ? this.#sent.size > 0 : this.#sent.has(name);
   }
 
   /** Ends the subagents that Copilot's list says are done; true when that changed anything. */
@@ -304,6 +322,7 @@ export class CopilotTurn {
       }
       case "tool.execution_start": {
         const { data } = event;
+        this.#calls.add(data.toolCallId);
         if (agent !== undefined) this.#toolOwners.set(data.toolCallId, agent);
         if (data.toolName === "task" && isRecord(data.arguments)) {
           const { prompt } = data.arguments;
@@ -326,7 +345,11 @@ export class CopilotTurn {
         return;
       }
       case "tool.shell_output":
-        if (agent === undefined && !this.#hiddenCalls.has(event.data.toolCallId))
+        if (
+          agent === undefined &&
+          this.#calls.has(event.data.toolCallId) &&
+          !this.#hiddenCalls.has(event.data.toolCallId)
+        )
           publish({
             data: { callId: event.data.toolCallId, text: event.data.text },
             type: "tool.delta",

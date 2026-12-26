@@ -106,6 +106,9 @@ const steerSettleMs = 10_000;
 const subagentAnswerMs = 10_000;
 const companyRulesMs = 3_000;
 const taskListMs = 5_000;
+/** How often one list is asked for before what still runs counts as unknown. */
+const taskListTries = 2;
+const taskRetryMs = 500;
 
 const imageLimits: NativeImageLimits = {
   maxBytes: 3 * 1_024 * 1_024,
@@ -152,11 +155,13 @@ export class CopilotHarnessSession implements HarnessSession {
   #selected = "";
   /** Copilot's subagents by id, kept between Runs: it can give a finished one more work. */
   readonly #agents: CopilotAgents = new Map();
-  #settling = 0;
+  /** The end last decided for the Run, which anything Copilot does since takes back. */
+  #ending = 0;
+  #endingTimer: NodeJS.Timeout | undefined;
   #stopping: Promise<void> | undefined;
-  /** Copilot's list of tasks: how often it was asked for, and the latest answer taken. */
-  #tasksAsked = 0;
-  #tasksRead = 0;
+  #tasksReading: Promise<void> | undefined;
+  /** Copilot's tasks changed since the list that is being read was asked for. */
+  #tasksStale = false;
   #todoRevision = 0;
   #turn: CopilotTurn | undefined;
   /** Copilot compares folders by their real path, so one reached through a link would lose its trust. */
@@ -590,16 +595,18 @@ export class CopilotHarnessSession implements HarnessSession {
     // An input that only says why Copilot started a turn of its own is not sent back to it.
     const inputs = run.inputs.filter((input) => !this.#work.took(backgroundWakeId(input)));
     const adopts = inputs.length === 0 && run.inputs.length > 0;
-    if (adopts) this.#began(turn);
+    if (adopts) {
+      this.#began(turn);
+      // Only its own events tell whether Copilot is still at work on this turn.
+      turn.idle = true;
+    }
     // What Copilot did by itself comes first, before anything new from it can arrive.
-    const held = this.#work.take();
-    for (const work of held) {
+    for (const work of this.#work.take()) {
       if (work.type === "request") work.open();
       else this.#observe(work.event);
     }
     if (adopts) {
-      // Another Run already showed this turn, so there is nothing left to say.
-      if (held.length === 0) this.#finish(turn, "completed");
+      this.#reconsider(turn);
       return;
     }
     await this.#select(native);
@@ -613,12 +620,12 @@ export class CopilotHarnessSession implements HarnessSession {
             harnessTurnPreamble(run, (input) => resolvedInputParts(input, run.attachments).body),
           ])
         : undefined;
+    if (!turn.terminal && !turn.interrupted) run.onWorking?.();
     if (turn.terminal) return;
     if (turn.interrupted) {
       this.#finish(turn, "interrupted");
       return;
     }
-    run.onWorking?.();
     if (message)
       // A queued message would wait until every background command and agent has ended.
       await turn.deliver(turn.promptId, (clientTurnId) =>
@@ -689,19 +696,18 @@ export class CopilotHarnessSession implements HarnessSession {
   async steer(input: HarnessSteerInput): Promise<void> {
     const native = this.#requireNative();
     const turn = this.#turn;
-    if (
-      // Before Copilot has read the prompt, this message would come first.
-      !turn?.prompted ||
-      turn.terminal ||
-      turn.interrupted ||
-      turn.compacting ||
-      // Refused here, it runs as a turn of its own once this one ends.
-      compactInstructions([input.input], input.attachments) !== undefined
-    )
+    // Refused here, `/compact` runs as a turn of its own once this one ends.
+    if (!turn || compactInstructions([input.input], input.attachments) !== undefined)
       throw notSteerable();
+    // Before Copilot has read the prompt, this message would come first.
+    await Promise.race([turn.begun.promise, turn.done.promise]);
+    if (turn.terminal || turn.interrupted || turn.compacting) throw notSteerable();
     if (this.#work.took(backgroundWakeId(input.input))) return;
-    const message = await this.#message(native, [input.input], input.attachments);
-    if (turn.terminal || turn.interrupted || input.signal?.aborted) throw notSteerable();
+    const message = await Promise.race([
+      this.#message(native, [input.input], input.attachments),
+      turn.done.promise,
+    ]);
+    if (!message || turn.terminal || turn.interrupted) throw notSteerable();
     const id = createId("message");
     const read = new Deferred<Error | undefined>();
     turn.steers.set(id, read);
@@ -745,9 +751,11 @@ export class CopilotHarnessSession implements HarnessSession {
       this.#cancelPending("run-ended");
       // Copilot ignores an early stop. Reading the prompt delivers it instead.
       if (turn.prompted) this.#abortNative(native, turn);
+      this.#reconsider(turn);
     }
-    await Promise.race([turn.done.promise, delay(interruptTimeoutMs)]);
-    if (!turn.terminal) this.#lost("GitHub Copilot did not stop in time");
+    await withTimeout(turn.done.promise, interruptTimeoutMs, {
+      timeoutError: () => new Error("GitHub Copilot did not stop in time"),
+    }).catch((error: Error) => this.#lost(error.message));
   }
 
   #abortNative(native: CopilotSession, turn: CopilotTurn): void {
@@ -783,7 +791,7 @@ export class CopilotHarnessSession implements HarnessSession {
     const turn = this.#turn?.terminal === false ? this.#turn : undefined;
     // A command keeps its own output and end, whichever Run they come in.
     if (this.#work.observe(event, turn !== undefined)) return;
-    if (event.type === "session.background_tasks_changed") void this.#readTasks();
+    if (event.type === "session.background_tasks_changed") void this.#refreshTasks();
     if (turn) this.#observeTurn(turn, event);
     else this.#work.hold(event);
   }
@@ -791,8 +799,7 @@ export class CopilotHarnessSession implements HarnessSession {
   #observeTurn(turn: CopilotTurn, event: SessionEvent): void {
     if (startsCopilotWork(event)) {
       // The turn goes on, so the last error was one Copilot recovered from.
-      this.#settling += 1;
-      turn.idle = false;
+      this.#resumed(turn);
       turn.failure = undefined;
       if (event.type !== "assistant.turn_start") turn.retry.recover();
       if (turn.phase === "background") {
@@ -813,28 +820,38 @@ export class CopilotHarnessSession implements HarnessSession {
     }
     turn.observe(event);
     if (event.agentId !== undefined) {
-      // A subagent that ended, or was given more work, changes what the Run waits on.
-      if (
-        event.type === "subagent.completed" ||
-        event.type === "subagent.failed" ||
-        event.type === "user.message"
-      )
-        this.#reconsider(turn);
-      return;
+      // A subagent that begins, is given more work or ends changes what the Run waits on.
+      switch (event.type) {
+        case "subagent.started":
+        case "user.message":
+          turn.quiet = false;
+          this.#tasksStale = true;
+          this.#reconsider(turn);
+          return;
+        case "subagent.completed":
+        case "subagent.failed":
+          this.#reconsider(turn);
+          return;
+        default:
+          return;
+      }
     }
     switch (event.type) {
       case "user.message":
         this.#read(turn, event.data.clientTurnId);
         return;
       case "assistant.idle":
-        // Copilot can stop by itself, or be stopped from its own CLI.
-        if (event.data.aborted && !turn.failure) turn.interrupted = true;
+        // Copilot can stop by itself, or be stopped from its own CLI. What it had begun before it
+        // read the prompt is not this Run's.
+        if (event.data.aborted && turn.prompted && !turn.failure) turn.interrupted = true;
         turn.idle = true;
         this.#reconsider(turn);
         return;
       case "session.idle":
         // Nothing is left running, whatever a subagent's own end said.
-        if (turn.phase === "background") void this.#settle(turn);
+        if (turn.phase !== "background") return;
+        turn.quiet = true;
+        this.#reconsider(turn);
         return;
       case "system.notification": {
         const { kind } = event.data;
@@ -852,7 +869,7 @@ export class CopilotHarnessSession implements HarnessSession {
         // A hook that failed, or a conversation that was not saved, does not end the turn.
         if (event.data.errorType === "hook" || event.data.errorType === "persistence") return;
         turn.failure = failure;
-        this.#later(turn, errorSettleMs, () => {
+        this.#endLater(errorSettleMs, () => {
           turn.idle = true;
           this.#reconsider(turn);
         });
@@ -884,17 +901,24 @@ export class CopilotHarnessSession implements HarnessSession {
   #began(turn: CopilotTurn): void {
     if (turn.prompted) return;
     turn.prompted = true;
+    turn.begun.resolve();
     this.#publish(runStartedEvent());
   }
 
   #read(turn: CopilotTurn, id: string | undefined): void {
     if (id === undefined || !turn.read(id)) return;
     // Copilot is about to answer this, whatever it had finished before.
-    turn.idle = false;
-    this.#settling += 1;
+    this.#resumed(turn);
     if (id !== turn.promptId) return;
     this.#began(turn);
     if (turn.interrupted && this.#native) this.#abortNative(this.#native, turn);
+  }
+
+  /** Copilot is at work again, so nothing decided about the end holds any more. */
+  #resumed(turn: CopilotTurn): void {
+    this.#keepOpen();
+    turn.idle = false;
+    turn.quiet = false;
   }
 
   /** Decides whether the Run is over, each time something it waits on changes. */
@@ -902,59 +926,88 @@ export class CopilotHarnessSession implements HarnessSession {
     if (turn.terminal || !turn.idle || turn.compacting) return;
     // Work begun before the prompt ends with an idle of its own. A prompt that failed is never read.
     if (!turn.prompted && !turn.failure) return;
-    if (turn.interrupted || turn.failure) {
-      void this.#settle(turn);
+    this.#keepOpen();
+    if (turn.interrupted) {
+      this.#finish(turn, "interrupted");
+    } else if (turn.failure) {
+      this.#fail(turn, turn.failure);
+    } else if (turn.nodes.liveKeys().length > 0 && !turn.quiet) {
+      if (turn.phase === "turn") {
+        turn.phase = "background";
+        this.#publish({ data: { holdsCompletion: true, phase: "background" }, type: "run.phase" });
+      }
+      // Only the list tells when one of these ends.
+      if (turn.awaitsTasks) void this.#refreshTasks();
+    } else if (this.#pending.size > 0) {
+      // The person's answer comes back here.
     } else if (turn.steers.size > 0) {
-      this.#later(turn, steerSettleMs, () => void this.#settle(turn));
-    } else if (turn.nodes.liveKeys().length > 0) {
-      this.#settling += 1;
-      if (turn.phase === "background") return;
-      turn.phase = "background";
-      this.#publish({ data: { holdsCompletion: true, phase: "background" }, type: "run.phase" });
-    } else if (turn.phase === "background") {
+      this.#endLater(steerSettleMs, () => void this.#complete(turn));
+    } else if (turn.phase === "background" && !turn.quiet) {
       // Copilot answers a finished subagent with a turn of its own, which ends the Run.
-      this.#later(turn, subagentAnswerMs, () => void this.#settle(turn));
+      this.#endLater(subagentAnswerMs, () => void this.#complete(turn));
     } else {
-      void this.#settle(turn);
+      void this.#complete(turn);
     }
   }
 
-  /** Runs `then` unless Copilot works again, or the turn ends, before the time is up. */
-  #later(turn: CopilotTurn, ms: number, then: () => void): void {
-    const settling = (this.#settling += 1);
-    setTimeout(() => {
-      if (!turn.terminal && this.#settling === settling) then();
-    }, ms).unref();
+  #keepOpen(): void {
+    this.#ending += 1;
+    clearTimeout(this.#endingTimer);
   }
 
-  /** Ends the Run, first reporting what the agent leaves running. */
-  async #settle(turn: CopilotTurn): Promise<void> {
-    const settling = (this.#settling += 1);
-    if (!turn.interrupted && !turn.failure) await this.#readTasks();
-    if (turn.terminal || this.#settling !== settling) return;
-    if (turn.interrupted) this.#finish(turn, "interrupted");
-    else if (turn.failure) this.#fail(turn, turn.failure);
-    else this.#finish(turn, "completed");
+  #endLater(ms: number, end: () => void): void {
+    this.#keepOpen();
+    this.#endingTimer = setTimeout(end, ms).unref();
   }
 
-  async #readTasks(): Promise<void> {
-    const native = this.#native;
-    if (!native) return;
-    const order = (this.#tasksAsked += 1);
+  /** Completes the Run once it is known what the agent leaves running, unless that keeps it open. */
+  async #complete(turn: CopilotTurn): Promise<void> {
+    const ending = this.#ending;
+    await this.#refreshTasks();
+    if (this.#ending === ending) this.#finish(turn, "completed");
+  }
+
+  /** Brings what is known to run in the background up to date with Copilot's list. */
+  #refreshTasks(): Promise<void> | undefined {
+    if (!this.#native || !this.usable) return undefined;
+    this.#tasksStale = true;
+    return (this.#tasksReading ??= this.#readTasks(this.#native));
+  }
+
+  async #readTasks(native: CopilotSession): Promise<void> {
     try {
-      const { tasks } = await withTimeout(native.rpc.tasks.list(), taskListMs, {
-        timeoutError: () => new Error("GitHub Copilot did not list its tasks in time"),
-      });
-      // The lists are read side by side. A late one must not bring back a finished command.
-      if (!this.usable || order < this.#tasksRead) return;
-      this.#tasksRead = order;
-      const turn = this.#turn;
-      this.#work.reconcile(tasks, turn ? (turn.idle ? "ending" : "active") : "none");
-      if (turn?.reconcile(tasks)) this.#reconsider(turn);
-    } catch (error) {
-      // What still runs is unknown, so no later Run may inherit it.
-      this.#reusable = false;
-      this.#logger.logMeta("tasks.failed", { error: String(error) });
+      for (let failures = 0; this.#tasksStale && this.usable;) {
+        this.#tasksStale = false;
+        try {
+          const { tasks } = await withTimeout(native.rpc.tasks.list(), taskListMs, {
+            timeoutError: () => new Error("GitHub Copilot did not list its tasks in time"),
+          });
+          // This list can be from before what has begun or ended since, so it says nothing.
+          if (this.#tasksStale || !this.usable) continue;
+          const turn = this.#turn;
+          this.#work.reconcile(tasks, turn !== undefined && !turn.idle);
+          if (turn?.reconcile(tasks)) this.#reconsider(turn);
+        } catch (error) {
+          this.#logger.logMeta("tasks.failed", { error: String(error) });
+          if ((failures += 1) < taskListTries) {
+            await delay(taskRetryMs);
+            this.#tasksStale = true;
+            continue;
+          }
+          // What still runs is unknown, so no later Run may inherit it, and none may wait on it.
+          this.#reusable = false;
+          const turn = this.#turn;
+          if (turn?.idle && turn.awaitsTasks)
+            this.#abandon(turn, {
+              code: "copilot_harness_error",
+              message: "GitHub Copilot did not say whether its subagents have finished.",
+              retryable: true,
+            });
+          return;
+        }
+      }
+    } finally {
+      this.#tasksReading = undefined;
     }
   }
 
@@ -985,6 +1038,7 @@ export class CopilotHarnessSession implements HarnessSession {
   }
 
   #warned(turn: CopilotTurn, data: CopilotEventOf<"session.warning">["data"]): void {
+    if (!turn.concerns(data.originatingMessageId)) return;
     if (data.warningType === "compaction_static_context_blocked") {
       // Without room for its instructions and tools Copilot goes idle, with no error of its own.
       turn.failure = {
@@ -1078,6 +1132,7 @@ export class CopilotHarnessSession implements HarnessSession {
           },
           type: "request.opened",
         });
+        this.#reconsider(turn);
       };
       if (this.#closed) cancel();
       else if (this.#turn && !this.#turn.terminal) open();
@@ -1157,6 +1212,7 @@ export class CopilotHarnessSession implements HarnessSession {
     // Throws for a response that does not fit, which leaves the question open.
     pending.answer(response);
     this.#pending.delete(requestId);
+    if (this.#turn) this.#reconsider(this.#turn);
   }
 
   /** Copilot settled a question without the person, so nobody waits for the answer any more. */
@@ -1168,6 +1224,7 @@ export class CopilotHarnessSession implements HarnessSession {
       pending.cancel();
       this.#publish({ data: { reason: "source-closed", requestId }, type: "request.cancelled" });
     }
+    if (this.#turn) this.#reconsider(this.#turn);
   }
 
   #cancelPending(reason: "process-lost" | "run-ended" | "source-closed"): void {
@@ -1191,8 +1248,10 @@ export class CopilotHarnessSession implements HarnessSession {
 
   /** Fails a turn Copilot is still working on, whose process no later Run may use. */
   #abandon(turn: CopilotTurn, failure: CopilotFailure): void {
-    if (this.#native && !turn.terminal) this.#abortNative(this.#native, turn);
+    if (turn.terminal) return;
+    // Copilot answers the abort with the end of its turn, which must not come first.
     this.#fail(turn, failure);
+    if (this.#native) this.#abortNative(this.#native, turn);
   }
 
   #end(
@@ -1201,6 +1260,7 @@ export class CopilotHarnessSession implements HarnessSession {
     terminal: HarnessEvent,
   ): void {
     if (!this.#publisher.claimTerminal(turn)) return;
+    this.#keepOpen();
     this.#cancelPending("run-ended");
     this.#approvedPaths.clear();
     // Only a Run that completed leaves a process that is known to have nothing of it left. Copilot
@@ -1343,9 +1403,15 @@ async function expandCommand(native: CopilotSession, text: string): Promise<stri
 
 const realPath = (path: string) => realpath(path).catch(() => path);
 
-/** Whether `error` is Copilot's own answer, as opposed to a connection that ended without one. */
+/**
+ * Whether `error` is Copilot's own answer. The connection reports its own
+ * failures, such as a write that broke off, under -32099 to -32096.
+ */
 const answered = (error: unknown) =>
-  isRecord(error) && typeof error.code === "number" && error.code < 0 && error.code !== -32_097;
+  isRecord(error) &&
+  typeof error.code === "number" &&
+  error.code < 0 &&
+  (error.code < -32_099 || error.code > -32_096);
 
 const refusesSandbox = (error: unknown) =>
   /sandbox configuration update violates managed policy|managed_sandbox_policy_conflict/iu.test(
