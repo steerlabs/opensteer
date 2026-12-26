@@ -3,15 +3,13 @@ import { join } from "node:path";
 import { readdirSync, readFileSync } from "node:fs";
 import { heartbeatUrl } from "@opensteer/shared/heartbeat";
 import {
-  CloudComputerBootReleaseSchema,
   CloudComputerHostnameSchema,
   CloudComputerLocationSchema,
   CloudComputerPlanSchema,
   CloudComputerRegionSchema,
-  CloudComputerReleaseSchema,
 } from "@opensteer/control-plane-protocol";
 import { z } from "zod";
-import { RestoreReadSchema } from "./home-releases.js";
+import { HomeReleaseSchema, RestoreReadSchema } from "./home-releases.js";
 
 const prefix = "OPENSTEER_CLOUD_COMPUTER_";
 
@@ -52,20 +50,15 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
     return result.data;
   }
 
-  const release = read(
-    "RELEASE_JSON",
-    z
-      .string()
-      .transform((text, ctx) => {
-        try {
-          return JSON.parse(text) as unknown;
-        } catch {
-          ctx.addIssue({ code: "custom", message: "Invalid release JSON" });
-          return z.NEVER;
-        }
-      })
-      .pipe(CloudComputerReleaseSchema.merge(CloudComputerBootReleaseSchema)),
-  );
+  const json = z.string().transform((text, ctx) => {
+    try {
+      return JSON.parse(text) as unknown;
+    } catch {
+      ctx.addIssue({ code: "custom", message: "Invalid JSON" });
+      return z.NEVER;
+    }
+  });
+  const release = read("RELEASE_JSON", json.pipe(HomeReleaseSchema));
   const has = (key: string) =>
     env[`${prefix}${key}`] !== undefined || env[`${prefix}${key}_FILE`] !== undefined;
   const integer = (min: number, max: number) =>
@@ -97,8 +90,7 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
     ...(appsDomain !== undefined ? { appsDomain } : {}),
     appsDomainTrial: appsDomain !== undefined && appsDomainTrial,
     region,
-    ...(env[`${prefix}REGION_LABEL`] !== undefined ||
-    env[`${prefix}REGION_LABEL_FILE`] !== undefined
+    ...(has("REGION_LABEL")
       ? { regionLabel: read("REGION_LABEL", CloudComputerRegionSchema.shape.label) }
       : {}),
     serverType: read("SERVER_TYPE", CloudComputerLocationSchema),
@@ -115,25 +107,9 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
     release,
     // Set: this Account follows the public list of Betas by itself, up to what this says.
     ...(has("RESTORE_READ_JSON")
-      ? {
-          restoreRead: read(
-            "RESTORE_READ_JSON",
-            z
-              .string()
-              .transform((text, ctx) => {
-                try {
-                  return JSON.parse(text) as unknown;
-                } catch {
-                  ctx.addIssue({ code: "custom", message: "Invalid JSON" });
-                  return z.NEVER;
-                }
-              })
-              .pipe(RestoreReadSchema),
-          ),
-        }
+      ? { restoreRead: read("RESTORE_READ_JSON", json.pipe(RestoreReadSchema)) }
       : {}),
-    ...(env[`${prefix}BACKUP_KEY_PROJECT`] !== undefined ||
-    env[`${prefix}BACKUP_KEY_PROJECT_FILE`] !== undefined
+    ...(has("BACKUP_KEY_PROJECT")
       ? {
           backupKeyProject: read(
             "BACKUP_KEY_PROJECT",
@@ -179,41 +155,31 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
     /**
      * A person who paid and has no ready Cloud Computer this many minutes after its readiness
      * began is a page. At least 15, and keep it above the provisioner's own readiness deadline
-     * (`OPENSTEER_HOME_READINESS_TIMEOUT_MS`, 10 minutes by default), inside which a first set-up
-     * (a few minutes) and a restore before boot-complete finish or are reported failed.
+     * (10 minutes), inside which a first set-up and a restore finish or are reported failed.
      */
-    notReadyAfterMinutes:
-      env[`${prefix}NOT_READY_MINUTES`] === undefined &&
-      env[`${prefix}NOT_READY_MINUTES_FILE`] === undefined
-        ? 30
-        : read(
-            "NOT_READY_MINUTES",
-            z.string().regex(/^\d+$/u).transform(Number).pipe(z.number().int().min(15).max(1_440)),
-          ),
+    notReadyAfterMinutes: has("NOT_READY_MINUTES")
+      ? read("NOT_READY_MINUTES", integer(15, 1_440))
+      : 30,
     /** Sent a GET after each clean billing pass, so a monitor knows the pass still runs. */
-    heartbeatUrl:
-      env[`${prefix}HEARTBEAT_URL`] === undefined &&
-      env[`${prefix}HEARTBEAT_URL_FILE`] === undefined
-        ? undefined
-        : read(
-            "HEARTBEAT_URL",
-            z
-              .string()
-              .transform((value, ctx) => {
-                try {
-                  return heartbeatUrl(value);
-                } catch {
-                  ctx.addIssue({ code: "custom", message: "Invalid heartbeat address" });
-                  return z.NEVER;
-                }
-              })
-              .pipe(z.instanceof(URL)),
-          ),
-    interval:
-      env[`${prefix}PRICE_INTERVAL`] === undefined &&
-      env[`${prefix}PRICE_INTERVAL_FILE`] === undefined
-        ? ("month" as const)
-        : read("PRICE_INTERVAL", z.enum(["day", "week", "month", "year"])),
+    heartbeatUrl: has("HEARTBEAT_URL")
+      ? read(
+          "HEARTBEAT_URL",
+          z
+            .string()
+            .transform((value, ctx) => {
+              try {
+                return heartbeatUrl(value);
+              } catch {
+                ctx.addIssue({ code: "custom", message: "Invalid heartbeat address" });
+                return z.NEVER;
+              }
+            })
+            .pipe(z.instanceof(URL)),
+        )
+      : undefined,
+    interval: has("PRICE_INTERVAL")
+      ? read("PRICE_INTERVAL", z.enum(["day", "week", "month", "year"]))
+      : ("month" as const),
   };
 }
 
