@@ -248,10 +248,10 @@ integration("Opensteer web portal", () => {
 
   function portalBrowser() {
     const cookies = new Map<string, string>();
-    const visit = async (url: string) => {
+    const visit = async (url: string, sent = cookies) => {
       const page = await server.inject({
         headers: portalHeaders(),
-        cookies: Object.fromEntries(cookies),
+        cookies: Object.fromEntries(sent),
         url,
       });
       for (const { name, value, maxAge } of page.cookies) {
@@ -277,11 +277,32 @@ integration("Opensteer web portal", () => {
       returns.push(`${callbackUrl.pathname}${callbackUrl.search}`);
     }
 
-    const results: number[] = [];
-    for (const url of returns) results.push((await visit(url)).statusCode);
-    expect(results).toEqual(Array(count).fill(303));
+    // Each redirect leaves immediately with the cookies the browser holds then, but its
+    // GET / may reach the portal only after the next tab has finished signing in.
+    const landings: Map<string, string>[] = [];
+    for (const url of returns) {
+      const callback = await visit(url);
+      expect(callback.statusCode).toBe(303);
+      expect(callback.headers.location).toBe("/");
+      landings.push(new Map(cookies));
+    }
     expect([...cookies.keys()]).toEqual([portalSessionCookieName]);
-    expect((await visit("/")).body).toContain("Where should your agents run?");
+    for (const sent of landings) {
+      const home = await visit("/", sent);
+      expect(
+        home.cookies.some(({ name, maxAge }) => name === portalSessionCookieName && maxAge === 0),
+      ).toBe(false);
+      expect(home.body).toContain("Where should your agents run?");
+    }
+  });
+
+  it("replaces an expired portal sign-in even on the same Account session", async () => {
+    const session = { accountId, accountSessionId: await accountSession(accountId) };
+    const first = await portalSessions.signIn({ ...session, now: new Date(0) });
+    const next = await portalSessions.signIn({ ...session, replacing: first.token });
+    expect(next.token === first.token).toBe(false);
+    expect(await portalSessions.read(first.token)).toBeUndefined();
+    expect((await portalSessions.read(next.token))?.accountId).toBe(accountId);
   });
 
   it("finishes a pre-update sign-in even when a newer tab returns an error", async () => {

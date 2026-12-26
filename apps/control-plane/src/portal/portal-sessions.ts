@@ -46,9 +46,9 @@ export class PortalSessionStore {
   }
 
   /**
-   * Signs this browser in, in one transaction. The sign-in it held (`replacing`, its cookie's
-   * token) ends, and so does the Account session that proved it, unless that session proves this
-   * sign-in too. The Opensteer tabs the earlier sign-in opened move to the new Account session
+   * Signs this browser in, in one transaction. A live sign-in proved by the same Account
+   * session stays in place. A new Account session ends the earlier one and replaces the
+   * browser's sign-in. The Opensteer tabs it opened move to the new Account session
    * when the same person signed in again, and close when it was someone else. A failure anywhere
    * changes nothing, so the browser's next attempt still finds the sign-in it held.
    */
@@ -66,7 +66,7 @@ export class PortalSessionStore {
       const earlier = replacing
         ? await transaction
             .selectFrom("portalSessions")
-            .select(["accountId", "accountSessionId"])
+            .select(["accountId", "accountSessionId", "expiresAt"])
             .where("tokenHash", "=", replacing)
             .executeTakeFirst()
         : undefined;
@@ -75,19 +75,29 @@ export class PortalSessionStore {
       // here instead of deadlocking with it.
       const held = await transaction
         .selectFrom("authSessions")
-        .select(["id", "userId"])
+        .select(["id", "userId", "expiresAt"])
         .where("id", "in", earlier ? [earlier.accountSessionId, later] : [later])
         .orderBy("id", "asc")
         // FOR UPDATE: the earlier session is deleted, and its tabs move to the later one.
         .forUpdate()
         .execute();
       if (replacing && earlier) {
+        const proof = held.find(({ id, userId }) => id === later && userId === accountId);
+        // Another tab may already be following its redirect with this cookie. Replacing it
+        // would make that page sign the whole browser out when it arrives.
+        if (
+          input.replacing &&
+          earlier.accountId === accountId &&
+          earlier.accountSessionId === later &&
+          earlier.expiresAt > now &&
+          proof &&
+          proof.expiresAt > now
+        ) {
+          return { token: input.replacing, expiresAt: earlier.expiresAt };
+        }
         await transaction.deleteFrom("portalSessions").where("tokenHash", "=", replacing).execute();
         if (earlier.accountSessionId !== later) {
-          const samePerson =
-            earlier.accountId === accountId &&
-            held.some(({ id, userId }) => id === later && userId === accountId);
-          if (samePerson) {
+          if (earlier.accountId === accountId && proof) {
             await transaction
               .selectFrom("accountHostBrowserGrants")
               .select("grantId")
