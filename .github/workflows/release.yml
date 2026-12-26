@@ -1045,8 +1045,10 @@ jobs:
       - uses: ./.github/actions/ci-setup
         with:
           go: "false"
+      # Neither of these two may hold a Beta: not by failing, and not by a connection that hangs.
       - if: needs.sign.result == 'success'
         continue-on-error: true
+        timeout-minutes: 2
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: release-proof
@@ -1055,6 +1057,7 @@ jobs:
       # draft an earlier run made keeps the one that run gave it.
       - name: Put the signature beside the list
         continue-on-error: true
+        timeout-minutes: 5
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: steerlabs/opensteer

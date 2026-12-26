@@ -1198,6 +1198,12 @@ test("the job whose signature Cloud Computers trust runs nothing of ours and sto
   assert.ok(publish.needs.includes("sign"));
   assert.doesNotMatch(publish.if, /needs\.sign/);
   assert.equal(publish.permissions["id-token"], undefined);
+  const about = publish.steps.filter((step) => JSON.stringify(step).includes("proof"));
+  assert.equal(about.length, 2);
+  for (const step of about) {
+    assert.equal(step["continue-on-error"], true);
+    assert.ok(step["timeout-minutes"] <= 5);
+  }
 });
 
 test("publication needs no certificate and verifies the resolved source", () => {
