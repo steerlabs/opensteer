@@ -193,7 +193,7 @@ it("tells a release it already runs, a rebuild of the same version, and an older
     expect(update).toContain(said);
 });
 
-it("has every managed Home ask its account every five minutes from install, feed or not", () => {
+it("gives every managed Home an hourly update timer from install, feed or not", () => {
   config();
   const units = join(work, "units");
   mkdirSync(units);
@@ -206,7 +206,7 @@ it("has every managed Home ask its account every five minutes from install, feed
   expect(result.status, result.stderr).toBe(0);
   expect(existsSync(join(units, "opensteer-home-update.timer"))).toBe(true);
   expect(readFileSync(join(units, "opensteer-home-update.timer"), "utf8")).toContain(
-    "OnCalendar=*:0/5",
+    "OnCalendar=hourly",
   );
   expect(readFileSync(join(units, "opensteer-home-update.service"), "utf8")).toContain(
     "opensteer-home scheduled-update",

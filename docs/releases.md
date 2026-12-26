@@ -18,7 +18,7 @@ within 14 days, while no other release waits, because the rerun would take its p
 and use the next Insider.
 
 **How a release reaches Cloud Computers.** Every five minutes Account looks for a newer Insider and names it as the
-one every Cloud Computer is given; each Cloud Computer takes it within about five minutes. It does so only when all of this holds:
+one every Cloud Computer is given; each Home takes it within the hour. It does so only when all of this holds:
 
 - `release.json.sigstore.json` proves that `release.yml` on `main` drafted this very `release.json`. The job `sign`
   makes it, and nothing else runs there. When that fails, or when an earlier run made the draft and did not sign it,
