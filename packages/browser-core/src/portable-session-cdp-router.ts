@@ -89,9 +89,6 @@ export interface CdpEvent {
 }
 
 export interface CdpChannel {
-  /** A transport that settles its own pending calls on detach preserves a
-   * physical reply received just before the router learns the channel ended. */
-  endPending?(): void;
   /** Trusted runtime cleanup, including on an agent channel; never an agent command. */
   cancelDragging?(): Promise<unknown>;
   close(): Promise<void>;
@@ -2287,9 +2284,7 @@ export class SessionCdpRouter {
     };
     const tracked = () =>
       this.#trackPhysicalWork(state, () => this.#trackTargetWork(attached.physicalTargetId, send));
-    const answered = await (command.replyBudget || attached.channel.endPending
-      ? tracked()
-      : whileOpen(attached.pending, tracked));
+    const answered = await (command.replyBudget ? tracked() : whileOpen(attached.pending, tracked));
     if (isolation && attached.agentRuntimeEnabling === command) {
       delete attached.agentRuntimeEnabling;
       attached.agentRuntimeEnabled = true;
@@ -2630,7 +2625,6 @@ export class SessionCdpRouter {
       "not_found",
       "The CDP session ended before the page answered.",
     );
-    attached.channel.endPending?.();
     rejectPending(attached.pending, ended);
     attached.ended.abort(ended);
     const close = () =>

@@ -11,12 +11,6 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { open, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import {
-  connectionBrokeDuringCommand,
-  readsBrowserCommand,
-  tabClosedDuringCommand,
-} from "./browser-command.mjs";
-import { pageFunction } from "./page-functions.mjs";
 import { COMMAND_TIMEOUT, CdpProtocolError, createPage, evaluationResult } from "./page.mjs";
 
 const MAX_MESSAGE_BYTES = 1_048_576;
@@ -81,14 +75,6 @@ function navigableUrl(url) {
 
 class CdpTimeoutError extends Error {}
 
-// An interrupted write is never a protocol refusal. Page helpers may retry a
-// refusal if a document changed, but must never replay an uncertain action.
-function interruptedWrite(message) {
-  return Object.assign(new Error(message), { reason: "outcome-unknown" });
-}
-
-const pageSource = () => pageFunction.toString();
-
 function ago(timestamp, now) {
   const at = Date.parse(timestamp);
   return Number.isFinite(at) ? ` ${formatAge(Math.max(0, now - at))} ago` : "";
@@ -120,11 +106,9 @@ export class CdpClient {
       this.#closedError = new Error(
         event.reason ? `Browser connection closed: ${event.reason}` : "Browser connection closed",
       );
-      this.#rejectPending(this.#closedError, true);
+      this.#rejectPending(this.#closedError);
     });
-    socket.addEventListener("error", () =>
-      this.#rejectPending(new Error("CDP WebSocket failed"), true),
-    );
+    socket.addEventListener("error", () => this.#rejectPending(new Error("CDP WebSocket failed")));
   }
 
   static async connect(url, sessionId) {
@@ -172,7 +156,7 @@ export class CdpClient {
     return client;
   }
 
-  async command(method, params = {}, sessionId, targetId) {
+  async command(method, params = {}, sessionId) {
     if (typeof method !== "string" || method.length === 0) {
       throw new TypeError("CDP method must be a non-empty string");
     }
@@ -192,8 +176,6 @@ export class CdpClient {
       }, COMMAND_TIMEOUT);
       timeout.unref();
       this.#pending.set(id, {
-        targetId,
-        mayHaveEffect: !readsBrowserCommand(method, params, pageSource),
         reject,
         resolve,
         timeout,
@@ -265,21 +247,6 @@ export class CdpClient {
       return;
     }
     if (!Number.isInteger(message?.id)) {
-      if (
-        message.method === "Target.targetDestroyed" &&
-        typeof message.params?.targetId === "string"
-      ) {
-        for (const [id, pending] of this.#pending) {
-          if (pending.targetId !== message.params.targetId) continue;
-          this.#pending.delete(id);
-          clearTimeout(pending.timeout);
-          pending.reject(
-            pending.mayHaveEffect
-              ? interruptedWrite(tabClosedDuringCommand)
-              : new Error(tabClosedDuringCommand),
-          );
-        }
-      }
       for (const listener of this.#listeners) listener(message);
       for (const waiter of this.#waiters) {
         if (!waiter.predicate(message)) continue;
@@ -297,10 +264,6 @@ export class CdpClient {
     this.#pending.delete(message.id);
     clearTimeout(pending.timeout);
     if (message.error) {
-      if (message.error.reason === "outcome-unknown") {
-        pending.reject(interruptedWrite(message.error.message));
-        return;
-      }
       pending.reject(
         Object.assign(new CdpProtocolError(message.error.message || "CDP command failed"), {
           code: message.error.code,
@@ -312,17 +275,13 @@ export class CdpClient {
     }
   }
 
-  #rejectPending(error, disconnected = false) {
+  #rejectPending(error) {
     this.#closedError = error;
     for (const listener of this.#closeListeners) listener(error);
     this.#closeListeners.clear();
     for (const pending of this.#pending.values()) {
       clearTimeout(pending.timeout);
-      pending.reject(
-        disconnected && pending.mayHaveEffect
-          ? interruptedWrite(connectionBrokeDuringCommand)
-          : error,
-      );
+      pending.reject(error);
     }
     this.#pending.clear();
     for (const waiter of this.#waiters) {
@@ -589,10 +548,7 @@ export function createBrowserHarness(client, initialTargetId) {
         params = { ...params, dialogId };
       }
       const sequence = dialogSequence;
-      const result = observeTargets(
-        await client.command(method, params, pageSessionId, attachedTargets.get(pageSessionId)),
-        sequence,
-      );
+      const result = observeTargets(await client.command(method, params, pageSessionId), sequence);
       if (method === "Target.attachToTarget") {
         attachedTargets.set(result.sessionId, params.targetId);
         attachedSurfaces.set(result.sessionId, result.surfaceId ?? params.targetId);

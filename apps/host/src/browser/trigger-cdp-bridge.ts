@@ -1,5 +1,4 @@
 import { protocolRoute } from "@opensteer/shared/browserCookies";
-import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import { runHasBrowserPages } from "../agents/browser-capability.js";
 import {
   PageAgentBindInputSchema,
@@ -607,11 +606,9 @@ function attachCdpSocket<Scope>(
     };
     const refuse = (id: number, error: unknown) => {
       const reason =
-        error instanceof OperationOutcomeUnknown
-          ? "outcome-unknown"
-          : error instanceof OpensteerError
-            ? BrowserActionErrorCodeSchema.safeParse(error.reason).data
-            : undefined;
+        error instanceof OpensteerError
+          ? BrowserActionErrorCodeSchema.safeParse(error.reason).data
+          : undefined;
       const context =
         error instanceof DeviceAccessRefusal
           ? { machineId: error.machineId, capability: error.capability }

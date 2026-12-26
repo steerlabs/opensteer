@@ -5,7 +5,6 @@ import Fastify from "fastify";
 import WebSocket from "ws";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RunToolTokenService } from "../agents/run-tool-tokens.js";
-import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import { BrowserCdpConnectionEnded, type BrowserService } from "./browser-service.js";
 import {
   drainLegacyRunCdp,
@@ -555,31 +554,6 @@ it("never writes a command whose socket closed while it waited to be handed to t
 });
 
 describe("CDP bridge dispatch", () => {
-  it("passes a write's unknown outcome to the Runner without replay", async () => {
-    const dispatch = vi.fn(async () => ({
-      result: Promise.reject(new OperationOutcomeUnknown("The page stopped answering.")),
-    }));
-    const { messages, socket } = await agentBridge(dispatch);
-    try {
-      socket.send(JSON.stringify({ id: 1, method: "Input.insertText", params: { text: "x" } }));
-      await vi.waitFor(() =>
-        expect(messages).toEqual([
-          {
-            id: 1,
-            error: {
-              code: -32000,
-              reason: "outcome-unknown",
-              message: "The page stopped answering.",
-            },
-          },
-        ]),
-      );
-      expect(dispatch).toHaveBeenCalledTimes(1);
-    } finally {
-      socket.close();
-    }
-  });
-
   it("dispatches in arrival order and answers each command when the browser does", async () => {
     // A press its dialog blocks, then the answer that unblocks it.
     const press = deferred<unknown>();
