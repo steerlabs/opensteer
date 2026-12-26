@@ -138,6 +138,20 @@ it("groups bound sessions without losing legacy sessions", () => {
     ["gone", "Signed in"],
   ]);
 });
+it("lists no sign-in of a window that stayed behind when Opensteer switched computers", () => {
+  const view = devicesView({
+    machines: [machine("here", "computer")],
+    sessions: [
+      { ...session("before", null), leftBehind: true },
+      session("now", null),
+      { ...session("app before", "here"), leftBehind: true },
+      session("app now", "here"),
+    ],
+    hereId: "here",
+  });
+  expect(view.alsoSignedIn.map((row) => row.session.id)).toEqual(["now"]);
+  expect(view.devices[0]?.sessions.map((row) => row.id)).toEqual(["app now"]);
+});
 it("lists no Cloud Computer that Opensteer left, which rests until it is deleted", () => {
   const view = devicesView({
     machines: [machine("here", "computer"), { ...machine("left", "computer"), leftBehind: true }],

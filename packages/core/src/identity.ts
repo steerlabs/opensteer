@@ -51,6 +51,12 @@ export const AuthSessionSummarySchema = z.strictObject({
   form: SessionDeviceFormSchema.nullable().default(null),
   id: AuthSessionIdSchema,
   lastSeenAt: z.iso.datetime({ offset: true }),
+  /**
+   * Of an app's window from before Opensteer switched to this computer: nobody comes back with it,
+   * and no list of devices shows it. It still says that what was accepted under it is here
+   * (`withMessagesBeforeMove`).
+   */
+  leftBehind: z.literal(true).optional(),
 });
 export type AuthSessionSummary = z.infer<typeof AuthSessionSummarySchema>;
 

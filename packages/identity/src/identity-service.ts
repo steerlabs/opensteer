@@ -18,6 +18,7 @@ import {
   PendingNativeAuthorizationSchema,
   pendingNativeAuthorizationMarker,
   PersonalRemoteSessionCredentialSchema,
+  personalRemoteAuthorizationScheme,
   UserIdSchema,
   createId,
   normalizeIdentityEmail,
@@ -51,7 +52,7 @@ import { setSessionCookie } from "better-auth/cookies";
 import { verifyJwsAccessToken } from "better-auth/oauth2";
 import { jwt } from "better-auth/plugins";
 import { compactVerify, createLocalJWKSet, decodeJwt, type JWTPayload } from "jose";
-import { sql, type Kysely, type Transaction } from "kysely";
+import { sql, type ExpressionBuilder, type Kysely, type Transaction } from "kysely";
 import { z } from "zod";
 import type {
   AccountAdoptionAccount,
@@ -76,6 +77,8 @@ const maximumRestartedSignIns = 1_000;
 const publicNativeAuthPath = "/v1/auth/native";
 const idleSessionSeconds = 7 * 24 * 60 * 60;
 const absoluteSessionMilliseconds = 30 * 24 * 60 * 60 * 1_000;
+/** How long a sign-in from before a switch still stands once its device is back to replace it. */
+const givingWayMilliseconds = 2 * 60 * 1_000;
 const hostedAdmissionLifetimeMilliseconds = 10 * 60 * 1_000;
 // A local Host's setup admission only unlocks a loopback listener, and whoever
 // holds it could read the Host's own configuration anyway. Expiring it in
@@ -1378,6 +1381,62 @@ export class IdentityService {
     return this.#authenticatePersonalRemoteToken(credential, undefined, { delivery: "header" });
   }
 
+  /**
+   * Whether the sign-in these headers carry stands (`SessionStandingSchema`). The computer Opensteer
+   * ran on before signed it with a key of its own, so it admits nothing here; its record came along,
+   * and is gone once the person signed that device out. One that stands from before is about to give
+   * way to a new sign-in, which the account still has to grant: it ends shortly.
+   */
+  async signInStands(headers: Headers): Promise<boolean> {
+    const cookie = readSignedCookieValue(headers.get("cookie"), personalRemoteCookieName);
+    const [scheme, given] = headers.get("authorization")?.split(" ") ?? [];
+    const { data: credential } = PersonalRemoteSessionCredentialSchema.safeParse(
+      cookie ?? (scheme === personalRemoteAuthorizationScheme ? given : undefined),
+    );
+    if (!credential) return false;
+    if (verifySignedSessionToken(credential, this.#options.secret))
+      return (
+        (cookie
+          ? await this.authenticatePersonalRemoteSession(headers)
+          : await this.authenticatePersonalRemoteCredential(credential)) !== null
+      );
+    const now = new Date();
+    const ended = await this.#database
+      .updateTable("authSessions")
+      .set({
+        expiresAt: sql<Date>`least(expires_at, ${new Date(now.getTime() + givingWayMilliseconds)})`,
+      })
+      .where("token", "=", credential.slice(0, credential.indexOf(".")))
+      .where("expiresAt", ">", now)
+      .where("absoluteExpiresAt", ">", now)
+      .where(({ exists, selectFrom }) =>
+        exists(
+          selectFrom("personalRemoteSessions")
+            .select("authSessionId")
+            .whereRef("personalRemoteSessions.authSessionId", "=", "authSessions.id")
+            .where("personalRemoteSessions.delivery", "=", cookie ? "cookie" : "header")
+            .where(comesBackByItself),
+        ),
+      )
+      .where(({ exists, selectFrom }) =>
+        exists(
+          selectFrom("users")
+            .select("users.id")
+            .whereRef("users.id", "=", "authSessions.userId")
+            .where("users.disabledAt", "is", null),
+        ),
+      )
+      .where(({ exists, selectFrom }) =>
+        exists(
+          selectFrom("deploymentPredecessors")
+            .select("deploymentPredecessors.hostInstanceId")
+            .whereRef("deploymentPredecessors.supersededAt", ">", "authSessions.createdAt"),
+        ),
+      )
+      .executeTakeFirst();
+    return ended.numUpdatedRows > 0n;
+  }
+
   async #authenticatePersonalRemoteToken(
     signedValue: string,
     sourceHeaders: Headers | undefined,
@@ -2443,6 +2502,23 @@ export class IdentityService {
         "authSessions.id",
         "authSessions.lastSeenAt",
         "authSessions.userAgent",
+        // From before a switch, and no device may come back with it (`signInStands`).
+        ({ and, exists, not, selectFrom }) =>
+          and([
+            exists(
+              selectFrom("deploymentPredecessors")
+                .select("deploymentPredecessors.hostInstanceId")
+                .whereRef("deploymentPredecessors.supersededAt", ">", "authSessions.createdAt"),
+            ),
+            not(
+              exists(
+                selectFrom("personalRemoteSessions")
+                  .select("personalRemoteSessions.authSessionId")
+                  .whereRef("personalRemoteSessions.authSessionId", "=", "authSessions.id")
+                  .where(comesBackByItself),
+              ),
+            ),
+          ]).as("leftBehind"),
       ])
       .where("authSessions.userId", "=", UserIdSchema.parse(userId))
       .where("authSessions.expiresAt", ">", new Date())
@@ -2468,6 +2544,7 @@ export class IdentityService {
         form: device?.form ?? null,
         id: row.id,
         lastSeenAt: row.lastSeenAt.toISOString(),
+        ...(row.leftBehind ? { leftBehind: true as const } : {}),
       };
     });
   }
@@ -3539,6 +3616,17 @@ function readSignedCookieValue(header: string | null, name: string): string | nu
 /** Better Auth renews a sliding session once less than its lifetime minus `updateAge` (24h) is left. */
 function sessionRenewalDue(expiresAt: Date, now: Date): boolean {
   return expiresAt.getTime() - idleSessionSeconds * 1_000 + 24 * 60 * 60 * 1_000 <= now.getTime();
+}
+
+/**
+ * A browser's or a phone's sign-in, with which it comes back by itself after a switch. The desktop
+ * app's window, a cookie without an Account grant, signs in through its account instead.
+ */
+function comesBackByItself(session: ExpressionBuilder<DatabaseSchema, "personalRemoteSessions">) {
+  return session.or([
+    session("personalRemoteSessions.delivery", "=", "header"),
+    session("personalRemoteSessions.accountGrantId", "is not", null),
+  ]);
 }
 
 /** Constant-time HMAC-SHA256 verification matching `better-call`'s signed cookie format. */

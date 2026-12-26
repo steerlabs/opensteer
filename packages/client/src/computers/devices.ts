@@ -142,6 +142,7 @@ export function devicesView(input: {
   const machines = input.machines.filter(
     (machine) => !isServiceMachine(machine) && !machine.leftBehind,
   );
+  const sessions = input.sessions.filter(({ leftBehind }) => !leftBehind);
   const ids = new Set(machines.map((machine) => machine.id));
   const rank = (machine: MachineSummary) =>
     machine.id === input.hereId ? 0 : isHomeDevice(machine) ? 1 : 2;
@@ -150,7 +151,7 @@ export function devicesView(input: {
       .sort((a, b) => rank(a) - rank(b))
       .map((machine) => ({
         machine,
-        sessions: input.sessions.filter((session) => session.deviceId === machine.id),
+        sessions: sessions.filter((session) => session.deviceId === machine.id),
         label: machine.name,
         asleep: isDeviceAsleep(machine),
         asleepDetail: deviceAsleepDetail(machine),
@@ -161,7 +162,7 @@ export function devicesView(input: {
           (isHomeDevice(machine) ? deviceWords("devices.tag.main") : computerStatus(machine).label),
         thisDevice: machine.id === input.hereId,
       })),
-    alsoSignedIn: input.sessions
+    alsoSignedIn: sessions
       .filter((session) => !session.deviceId || !ids.has(session.deviceId))
       .map((session) => ({
         session,

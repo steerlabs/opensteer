@@ -21,6 +21,14 @@ import { z } from "zod";
 export const sessionExchangePath = "/v1/auth/session-exchange" as const;
 
 /**
+ * What a GET on `sessionExchangePath` says of the sign-in its headers carry: whether it `stands`.
+ * One does while it is good here. After Opensteer switched computers the new one can't admit it,
+ * yet it stands for as long as it would have been good and nobody ended it. Then, and only then,
+ * may an app exchange it for a new one without asking the person.
+ */
+export const SessionStandingSchema = z.object({ stands: z.boolean() });
+
+/**
  * The same Account signature over a different trust root: a Personal Host's own
  * Account link plus the Host-signed Connect route the client verified. The
  * expected route travels with the credential so a rotated generation fails
