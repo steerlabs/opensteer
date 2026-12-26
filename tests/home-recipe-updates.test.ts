@@ -2216,6 +2216,8 @@ it("reports a different version read from the pulled image, even on the next che
 
 it.each([
   ["exited on its own", "exit", "unconfirmed"],
+  ["ran but never became healthy", "hang", "unconfirmed"],
+  ["was healthy when another service failed", "other", "local"],
   ["exited on a full disk", "disk", "local"],
   ["exited with a different image", "image", "local"],
   ["exited when PostgreSQL was unavailable", "postgres", "local"],
@@ -2228,7 +2230,13 @@ it.each([
   const inspection = {
     Image: problem === "image" ? `sha256:${"1".repeat(64)}` : image,
     State: {
-      Status: problem === "created" ? "created" : "exited",
+      Status:
+        problem === "created"
+          ? "created"
+          : problem === "hang" || problem === "other"
+            ? "running"
+            : "exited",
+      Health: { Status: problem === "hang" ? "unhealthy" : "healthy" },
       StartedAt: problem === "created" ? "0001-01-01T00:00:00Z" : "2026-01-01T00:00:00Z",
       Error: "",
       OOMKilled: problem === "oom",
@@ -2309,3 +2317,44 @@ it.each([
     expect(compactReport().lastUpdate).toMatchObject({ result: "not-retried", at });
   },
 );
+
+it.each([
+  ["the migration rejected the update", "echo migration-failed; return 1", "echo 1", "unconfirmed"],
+  ["the check could not start", "return 1", "echo 1", "local"],
+  ["the check was killed", "echo migration-failed; return 137", "echo 1", "local"],
+  ["the database stopped answering", "echo migration-failed; return 1", "return 1", "local"],
+] as const)("reports a rollback after %s", (_reason, command, database, cause) => {
+  const result = offlineCheck(
+    command,
+    `
+    postgres_tool() {
+      if [[ $* == *'select 1'* ]]; then ${database}; else compose exec "$@"; fi
+    }
+  `,
+  );
+  expect(result.status).not.toBe(0);
+  expect(said()).toMatch(/offline[\s\S]*pg_restore[\s\S]*start_pod/u);
+  expect(current()).toBe(`releases/${running}`);
+  expect(compactReport()).toMatchObject({
+    lastUpdate: { result: "rolled-back" },
+    updateFailure: cause,
+  });
+});
+
+it("keeps the failure local on later checks if the previous Home also failed to start", () => {
+  pinned(release("B", { gate: 6 }));
+  const result = update(newer, "scheduled-update", undefined, "start_pod() { return 1; }");
+  expect(result.status).not.toBe(0);
+  expect(compactReport()).toMatchObject({
+    lastUpdate: { result: "failed" },
+    updateFailure: "local",
+  });
+  rmSync(join(work, "reported.json"));
+  const again = update(newer);
+  expect(again.status, again.stderr).toBe(0);
+  expect(compactReport()).toMatchObject({
+    lastUpdate: { result: "not-retried" },
+    updateFailure: "local",
+  });
+  expect(said().match(/release B release-gate/gu)).toHaveLength(1);
+});

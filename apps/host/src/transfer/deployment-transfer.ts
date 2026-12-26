@@ -129,14 +129,17 @@ function openDatabase(config: HostConfig) {
 }
 
 /** Run the candidate's migrations alone, before any Host or agent may take work. */
-export async function checkDeploymentUpdate(config: HostConfig): Promise<"changed" | "unchanged"> {
+export async function checkDeploymentUpdate(
+  config: HostConfig,
+  beforeMigration?: () => void,
+): Promise<"changed" | "unchanged"> {
   const database = openDatabase(config);
   let authority: DeploymentAuthorityLease | undefined;
   try {
     authority = await acquireDeploymentAuthorityLease(database);
     if (await deploymentAdoptionUnfinished(database))
       throw new Error("This Home has not finished moving.");
-    const result = await migrateToLatest(database, homeMigrations);
+    const result = await migrateToLatest(database, homeMigrations, { beforeMigration });
     return result.results?.length ? "changed" : "unchanged";
   } finally {
     await authority?.close().catch(() => undefined);

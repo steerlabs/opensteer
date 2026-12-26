@@ -1343,17 +1343,22 @@ snapshot_for_update() {
   return 1
 }
 
-# A Host that started and exited by itself is evidence to compare with another
-# Home. A failed create, a different image, a signal or an OOM kill is not.
-candidate_host_exited() {
-  local host image id root disk free answer
+# A Host that started and exited by itself or stayed unhealthy is evidence to
+# compare with another Home. Exclude failed creates, other images and kills.
+candidate_host_failed() {
+  local host image id
   host=$(host_container) && image=$(sed -n 's/^OPENSTEER_HOME_HOST_IMAGE=//p' "$release_dir/images.env") &&
     id=$(docker image inspect --format '{{.Id}}' "$image") && [[ $id =~ ^sha256:[0-9a-f]{64}$ ]] &&
     docker inspect --format '{"Image":{{json .Image}},"State":{{json .State}}}' "$host" |
       jq -e --arg id "$id" '.Image == $id and (.State |
-        .Status == "exited" and .OOMKilled == false and .Error == "" and
-        (.StartedAt | test("^[1-9]")) and .ExitCode >= 0 and .ExitCode < 125)' >/dev/null || return 1
-  # Check the dependencies here, while the candidate's containers still exist.
+        .OOMKilled == false and .Error == "" and (.StartedAt | test("^[1-9]")) and
+        ((.Status == "exited" and .ExitCode >= 0 and .ExitCode < 125) or
+         (.Status == "running" and .Health.Status == "unhealthy")))' >/dev/null
+}
+
+# Check the dependencies while the candidate's containers still exist.
+update_machine_healthy() {
+  local root disk free answer
   root=$(docker info --format '{{.DockerRootDir}}') || return 1
   for disk in "$home_dir" "$root"; do
     free=$(df -Pm -- "$disk" | awk 'NR == 2 { print $4 }') &&
@@ -1370,17 +1375,24 @@ gate_release() {
   if [[ ${OPENSTEER_HOME_UPDATING:-} == 1 ]]; then
     [[ -s "$release_dir/database.dump" ]] && durable_marker "$release_dir/database.undo" ||
       fail 'The database copy could not be recorded.'
-    result=$(compose_adopt=true compose run --rm -T --no-deps host node dist/deployment-transfer.js check-update) ||
+    if result=$(compose_adopt=true compose run --rm -T --no-deps host node dist/deployment-transfer.js check-update); then
+      case $result in
+        changed) return 0 ;;
+        unchanged) rm -- "$release_dir/database.undo" && sync "$release_dir" || fail 'Could not finish the database check.' ;;
+        *) fail 'The new release did not report its database check.' ;;
+      esac
+    else
+      if [[ $? == 1 && $result == migration-failed && -f "$home_dir/managed" ]] && update_machine_healthy; then
+        echo 'The new release failed during a database migration.' >&2
+        exit 6
+      fi
       fail 'The new release could not update the database.'
-    case $result in
-      changed) return 0 ;;
-      unchanged) rm -- "$release_dir/database.undo" && sync "$release_dir" || fail 'Could not finish the database check.' ;;
-      *) fail 'The new release did not report its database check.' ;;
-    esac
+    fi
   fi
   if ! start_pod gate; then
-    if [[ -n ${OPENSTEER_HOME_UPDATING:-} && -f "$home_dir/managed" ]] && candidate_host_exited; then
-      echo 'The new Host started and exited.' >&2
+    if [[ -n ${OPENSTEER_HOME_UPDATING:-} && -f "$home_dir/managed" ]] &&
+      candidate_host_failed && update_machine_healthy; then
+      echo 'The new Host started but did not stay healthy.' >&2
       exit 6
     fi
     fail 'The new release did not start.'
@@ -1451,7 +1463,7 @@ stop_for_switch() {
 # rejected it and FROM is current, TO stopped (the caller starts FROM); 5 when the switch itself
 # failed otherwise (stopping FROM, a sync, the rename), FROM current and TO stopped; 2 when nothing
 # changed; 3 when the next start must finish going back; 4 when TO is current but what follows the
-# switch is not finished. 6 is like 1 with evidence that the candidate Host exited.
+# switch is not finished. 6 is like 1 with evidence the candidate ran and failed.
 cutover() {
   local from=$1 to=$2 pending="$home_dir/update.pending"
   # What a record or the link names is on disk before it is named.

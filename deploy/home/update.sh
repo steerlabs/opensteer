@@ -242,8 +242,6 @@ update_home() (
       why=''
       if ((status != 5)); then
         printf '%s\n' "Home $new_version did not pass its check. Restoring $old_version." >&2
-        if ((status == 6)) && [[ $unit == active ]]; then why=unconfirmed; fi
-        remember_failed "$to" "$why"
       else
         printf '%s\n' "The switch to $new_version failed before it was made. Restoring $old_version." >&2
       fi
@@ -252,6 +250,10 @@ update_home() (
           record_update_result failed "$old_version" "$new_version"
           fail "The update failed and was undone; the next check tries it again."
         fi
+        # Count the candidate's failure only if the same Home started again.
+        # The remembered reason is also what every later check will send.
+        if ((status == 6)) && [[ $unit == active ]]; then why=unconfirmed; fi
+        remember_failed "$to" "$why"
         read -r first _ since _ < <(failed_release "$identity") || since=$offered_at
         record_update_result rolled-back "$old_version" "$new_version" "$since" "${why:-local}"
         if [[ -s "$home_dir/releases/${first:-${to##*/}}/database.dump" ]]; then
@@ -259,6 +261,7 @@ update_home() (
         fi
         fail 'The update was rolled back. This release is not tried again by itself.'
       fi
+      ((status == 5)) || remember_failed "$to"
       record_update_result failed "$old_version" "$new_version"
       fail "The update failed, and $old_version did not start again (sudo opensteer-home logs host)."
       ;;
