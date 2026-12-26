@@ -9,7 +9,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import { open, stat, writeFile } from "node:fs/promises";
+import { open, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { COMMAND_TIMEOUT, CdpProtocolError, createPage, evaluationResult } from "./page.mjs";
 
@@ -510,7 +510,9 @@ export function createBrowserHarness(client, initialTargetId) {
     return attaching;
   };
 
+  let downloadSnapshot;
   const cdp = async (method, params = {}, requestedSessionId) => {
+    if (downloadSnapshot) await downloadSnapshot;
     const browserLevel =
       [
         "Target.getTargets",
@@ -852,6 +854,109 @@ export function createBrowserHarness(client, initialTargetId) {
     return staged;
   };
 
+  // A cloud shelf belongs to a browser. The Home filters by attachment, then this
+  // handle selects its own tab (guest IDs may themselves include colons).
+  const guestTab = /^hbt::?[^:]+:(.+)$/u.exec(selectedTargetId)?.[1];
+  if (guestTab) client.onClose((error) => stale.abort(error));
+  const shelf = async () => {
+    stale.signal.throwIfAborted();
+    const { files } = await client.command("Opensteer.downloads");
+    return files.filter((file) => file.tabId === guestTab);
+  };
+  const readPiece = async ({ id, size }, offset) => {
+    const { data, eof } = await client.command("Opensteer.readDownload", {
+      id,
+      offset,
+      length: STAGE_CHUNK_BYTES,
+    });
+    const bytes = Buffer.from(data, "base64");
+    if (
+      bytes.length !== Math.min(size - offset, STAGE_CHUNK_BYTES) ||
+      eof !== (offset + bytes.length === size)
+    )
+      throw new Error("Incomplete download. The destination was not changed.");
+    return bytes;
+  };
+  const save = async (file, final) => {
+    if (!Number.isSafeInteger(file.size) || file.size < 0) throw new Error("Invalid download size");
+    const temporary = path.join(path.dirname(final), ".opensteer-" + randomUUID() + ".part");
+    const handle = await open(temporary, "wx", 0o600);
+    try {
+      try {
+        // Read up to 1 MiB at once, in order. Even an empty file needs a confirmed read.
+        const pieces = Math.max(1, Math.ceil(file.size / STAGE_CHUNK_BYTES));
+        for (let i = 0; i < pieces; i += 4) {
+          stale.signal.throwIfAborted();
+          const batch = Array.from({ length: Math.min(4, pieces - i) }, (_, j) =>
+            readPiece(file, (i + j) * STAGE_CHUNK_BYTES),
+          );
+          for (const bytes of await Promise.all(batch)) await handle.writeFile(bytes);
+        }
+      } finally {
+        await handle.close();
+      }
+      stale.signal.throwIfAborted();
+      await rename(temporary, final);
+    } catch (error) {
+      await unlink(temporary).catch(() => {});
+      throw error;
+    }
+  };
+  const download = ({ id, name }) =>
+    Object.freeze({
+      id,
+      suggestedFilename: () => name,
+      async saveAs(destination) {
+        const final = path.resolve(destination);
+        for (;;) {
+          const file = (await shelf()).find((item) => item.id === id);
+          if (!file) throw new Error("Download no longer available. Check page.downloads().");
+          if (file.done) return save(file, final);
+          await sleep(500);
+        }
+      },
+    });
+  const downloads = async () => (await shelf()).filter((file) => file.done).map(download);
+  const waitForEvent = (event, options = {}) => {
+    if (event !== "download") throw new TypeError('Only waitForEvent("download") is supported.');
+    if (typeof options !== "object" || Object.keys(options).some((key) => key !== "timeout"))
+      throw new TypeError("Only the timeout option is supported for downloads.");
+    const { timeout = 30_000 } = options;
+    if (!Number.isFinite(timeout) || timeout < 0)
+      throw new TypeError("timeout must be a non-negative number");
+    // Finish the initial snapshot before a click can start even an instant download.
+    const before = (downloadSnapshot ??= shelf()
+      .then((files) => new Set(files.map((file) => file.id)))
+      .finally(() => {
+        downloadSnapshot = undefined;
+      }));
+    const { promise, resolve, reject } = Promise.withResolvers();
+    let timer,
+      poll,
+      stopped = false;
+    const stop = () => {
+      stopped = true;
+      clearTimeout(timer);
+      clearTimeout(poll);
+    };
+    // A failed click may leave its waiter unobserved when the harness closes.
+    promise.then(stop, stop);
+    if (timeout)
+      timer = setTimeout(
+        () => reject(new Error("Timed out waiting for a download on this page.")),
+        timeout,
+      );
+    const check = async () => {
+      const seen = await before;
+      if (stopped) return;
+      const next = (await shelf()).findLast((file) => !seen.has(file.id));
+      if (next) resolve(download(next));
+      else if (!stopped) poll = setTimeout(() => check().catch(reject), 250);
+    };
+    check().catch(reject);
+    return promise;
+  };
+
   const describeFileInput = async (objectId) => {
     const described = await cdp("Runtime.callFunctionOn", {
       functionDeclaration:
@@ -974,7 +1079,7 @@ export function createBrowserHarness(client, initialTargetId) {
     gotoUrl,
     js,
     pageInfo,
-    page,
+    page: guestTab ? { ...page, downloads, waitForEvent } : page,
     pressKey,
     respondDialog: (options) => cdp("Page.handleJavaScriptDialog", options),
     scroll,
