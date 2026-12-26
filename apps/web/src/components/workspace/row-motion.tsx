@@ -19,6 +19,8 @@ interface Before extends Held {
 const easing = "cubic-bezier(0.22, 1, 0.36, 1)";
 const slide = 240;
 const enter = 200;
+// `fill: "backwards"` below: the browser may start an animation a moment after the frame that made
+// it. Without it a row stands where it is going for that frame, then slides there from the start.
 
 /**
  * Slides a list's rows (`[data-motion-key]`) from where they stood to where a
@@ -197,6 +199,7 @@ function slideRows(
       list.animate([{ height: `${height}px` }, { height: `${now}px` }], {
         duration: slide,
         easing,
+        fill: "backwards",
         id: "row-motion",
       }),
     );
@@ -210,7 +213,7 @@ function slideRows(
             { opacity: 0, transform: turned ? "none" : "translateY(-4px)" },
             { opacity: 1, transform: "none" },
           ],
-          { duration: enter, easing, id: "row-motion" },
+          { duration: enter, easing, fill: "backwards", id: "row-motion" },
         ),
       );
       continue;
@@ -225,6 +228,7 @@ function slideRows(
       row.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }], {
         duration: slide,
         easing,
+        fill: "backwards",
         id: "row-motion",
       }),
     );

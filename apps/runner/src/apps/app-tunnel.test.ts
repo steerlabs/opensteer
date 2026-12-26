@@ -1,7 +1,8 @@
+import { once, getEventListeners } from "node:events";
 import { createServer, type Socket } from "node:net";
 import { createHostTransport, type HostTransport } from "@opensteer/runner-client";
 import { afterEach, expect, it, vi } from "vitest";
-import WebSocket from "ws";
+import WebSocket, { WebSocketServer } from "ws";
 import { openAppTunnel } from "./app-tunnel.js";
 
 const servers: (() => Promise<void>)[] = [];
@@ -64,3 +65,77 @@ it.each([
     await vi.waitFor(() => expect(socket?.readyState).toBe(WebSocket.CLOSED));
   },
 );
+
+/** A Home that accepts the tunnel, and a plugin server on this computer that never ends a socket. */
+async function openHome() {
+  const home = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  const plugin = createServer({ allowHalfOpen: true });
+  const pluginSockets: Socket[] = [];
+  plugin.on("connection", (socket) => {
+    socket.on("error", () => undefined);
+    socket.resume();
+    pluginSockets.push(socket);
+  });
+  await Promise.all([
+    once(home, "listening"),
+    new Promise<void>((resolve) => plugin.listen(0, "127.0.0.1", resolve)),
+  ]);
+  servers.push(async () => {
+    for (const client of home.clients) client.terminate();
+    for (const socket of pluginSockets) socket.destroy();
+    await new Promise<void>((resolve) => home.close(() => resolve()));
+    await new Promise<void>((resolve) => plugin.close(() => resolve()));
+  });
+  const homeAddress = home.address();
+  const pluginAddress = plugin.address();
+  if (!homeAddress || typeof homeAddress === "string") throw new Error("Missing test address");
+  if (!pluginAddress || typeof pluginAddress === "string") throw new Error("Missing test address");
+  const hostTransport = createHostTransport({
+    mode: "development",
+    hostOrigin: new URL(`http://127.0.0.1:${homeAddress.port}`),
+  });
+  return { home, hostTransport, pluginPort: pluginAddress.port, pluginSockets };
+}
+
+// The Runner's signal lives as long as its connection to the Home. A listener left on it keeps the
+// finished tunnel's sockets and buffers in memory for days.
+it("leaves nothing on the caller's signal once a tunnel ends", async () => {
+  const { home, hostTransport, pluginPort, pluginSockets } = await openHome();
+  const request = new AbortController();
+  for (let count = 1; count <= 3; count += 1) {
+    const tunnel = await openAppTunnel(
+      hostTransport,
+      "ticket",
+      pluginPort,
+      request.signal,
+      new AbortController().signal,
+    );
+    await vi.waitFor(() => expect(pluginSockets).toHaveLength(count));
+    pluginSockets[count - 1]!.end();
+    for (const client of home.clients) client.close();
+    await tunnel.done;
+  }
+  await vi.waitFor(() => expect(getEventListeners(request.signal, "abort")).toHaveLength(0));
+});
+
+it("closes the plugin's socket when the tunnel is stopped, though its server never ends it", async () => {
+  const { hostTransport, pluginPort, pluginSockets } = await openHome();
+  const request = new AbortController();
+  const tunnel = await openAppTunnel(
+    hostTransport,
+    "ticket",
+    pluginPort,
+    request.signal,
+    new AbortController().signal,
+  );
+  await vi.waitFor(() => expect(pluginSockets).toHaveLength(1));
+  const closed = once(pluginSockets[0]!, "end");
+  request.abort();
+  await tunnel.done;
+  await closed;
+  // A socket that only half-closed takes every write; a destroyed one answers with a reset.
+  await vi.waitFor(() => {
+    pluginSockets[0]!.write("late");
+    expect(pluginSockets[0]!.destroyed).toBe(true);
+  });
+});

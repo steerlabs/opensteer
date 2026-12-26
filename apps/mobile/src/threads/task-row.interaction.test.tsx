@@ -311,6 +311,7 @@ it("keeps subject, state, unread, time, quiet styling and long-press actions ind
         onSetDone={move}
       />,
     );
+  expect(draw("stopped", false).textContent).toContain("Stopped");
   for (const tone of ["asking", "working", "waiting", "failed", "finished"] as const) {
     const view = draw(tone, true);
     expect(view.querySelector("svg")?.getAttribute("color")).toBe(markColorPaint.teal.glyph);
@@ -543,6 +544,10 @@ it("draws a plain row: the title at reading size with one mark of state and no o
   expect(pressable.dataset.style).toContain('"minHeight":52');
   expect(pressable.getAttribute("aria-label")).not.toContain("Slack");
 
+  draw({ ...base, tone: "stopped", line: "Stopped" });
+  expect(container.textContent).toContain("Stopped");
+  expect(container.querySelector("button")?.getAttribute("aria-label")).toContain("stopped");
+
   // Finished and unread: bright, with the ember dot as its one mark.
   draw({ ...base, tone: "finished", unread: true });
   expect(title().dataset.style).toContain(color.text);
@@ -664,7 +669,7 @@ it("hears the task after the one marked Done once the Host agrees, whatever its 
   let sent = 0;
   const client = new HttpHostClient({
     baseUrl: "http://scoped-host",
-    capabilities: ["quiet-tasks-v1"],
+    capabilities: [],
     webSocketFactory: host.connect,
     fetch: async (input, init) => {
       if (holding && String(input).includes("/tasks.page")) await listRead.promise;

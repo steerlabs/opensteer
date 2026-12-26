@@ -1,3 +1,4 @@
+import { browserHostAccess } from "./host/browser-host-access.js";
 import { initializeBrowserMessageOutbox } from "./host/message-outbox.js";
 import { AppErrorBoundary } from "./components/app-error-boundary.js";
 import { AppUpdateProvider } from "./components/app-update.js";
@@ -15,9 +16,10 @@ import "@fontsource-variable/fraunces/wght-italic.css";
 import "./styles/index.css";
 import { initializeDesktopWindowChrome } from "./desktop/window-controls-overlay.js";
 import { installPageVisibilityAttribute, syncPageVisibilityBridge } from "./page-visibility.js";
+import { customInterface, markStandardInterface } from "./standard-interface.js";
 
 import { AuthSessionIdSchema } from "@opensteer/core";
-import { hostApiVersions, personalWebBuildId } from "@opensteer/protocol";
+import { personalWebBuildId } from "@opensteer/protocol";
 import {
   chromeConnectPagePath,
   realtimeIdleProbeDeadlineMs,
@@ -25,7 +27,7 @@ import {
   unwrapRpcResult,
 } from "@opensteer/client/host";
 
-document.documentElement.dataset.opensteerWebBuild = personalWebBuildId;
+markStandardInterface();
 installPageVisibilityAttribute();
 
 const root = document.getElementById("root");
@@ -54,9 +56,10 @@ async function renderOpensteer(): Promise<void> {
   // Chrome lands here from a link. The fragment is a one-use code: read it once
   // and take it out of the address bar and history before anything renders.
   if (window.location.pathname === chromeConnectPagePath) {
+    // Only once the page is here: a load that lost it is tried again with the code.
+    const { ChromeConnectPage } = await import("./components/chrome/chrome-connect-page.js");
     const fragment = window.location.hash;
     window.history.replaceState(null, "", window.location.pathname);
-    const { ChromeConnectPage } = await import("./components/chrome/chrome-connect-page.js");
     reactRoot.render(
       <StrictMode>
         <ChromeConnectPage fragment={fragment} />
@@ -427,43 +430,18 @@ async function renderOpensteer(): Promise<void> {
             }
           },
         )
-      : import("./host/browser-host-client.js").then(async ({ createBrowserHostClient }) => {
-          const { verifyAccessEndpoint, CapabilityVerificationError, HostVersionMismatchError } =
-            await import("@opensteer/client/connections");
-          const verify = async (previous?: Awaited<ReturnType<typeof verifyAccessEndpoint>>) => {
-            const next = await verifyAccessEndpoint({
-              // A remote page uses an access route while its Home retains its loopback origin.
-              kind: "direct",
-              origin: window.location.origin,
-              ...(previous ? { expectedDiscovery: previous.discovery } : {}),
-            }).catch((error: unknown) => {
-              if (error instanceof HostVersionMismatchError) throw error;
-              throw new CapabilityVerificationError("unreachable");
-            });
-            if (
-              previous &&
-              previous.discoveryEnvelope.publicKey.spki !== next.discoveryEnvelope.publicKey.spki
-            )
-              throw new CapabilityVerificationError("identity-mismatch");
-            return next;
-          };
-          // Only a build with a choice of attach versions needs discovery before the first socket.
-          let verified =
-            hostApiVersions.minimum < hostApiVersions.current
-              ? await verify().catch(() => undefined)
-              : undefined;
-          return createBrowserHostClient({
+      : Promise.all([
+          import("./host/browser-host-client.js"),
+          browserHostAccess(window.location.origin),
+        ]).then(([{ createBrowserHostClient }, access]) =>
+          createBrowserHostClient({
+            ...access,
             realtimeLiveness: {
               idleMs: realtimeIdleProbeMs,
               deadlineMs: realtimeIdleProbeDeadlineMs,
             },
-            currentApiVersion: () => verified?.currentApiVersion,
-            capabilities: async (options) => {
-              if (!verified || options?.revalidate) verified = await verify(verified);
-              return verified.capabilities;
-            },
-          });
-        }),
+          }),
+        ),
   ]);
   window.addEventListener("pagehide", () => hostClient.dispose(), { once: true });
   reactRoot.render(
@@ -505,14 +483,26 @@ async function resolveDesktopPreviewBridge() {
   return bridge;
 }
 
+// From here on a failure is caught below; before it, `start-watch.js` finds no mark.
+document.documentElement.dataset.opensteerWebBuild = personalWebBuildId;
 void renderOpensteer().catch((error: unknown) => {
+  // A person's own interface is watched by who serves it: anything drawn here reads as its start.
+  if (customInterface()) throw error;
+  // As `start-watch.js` does for the scripts before these: once more, then the screen.
+  const [visit] = performance.getEntriesByType("navigation") as PerformanceNavigationTiming[];
+  if (import.meta.env.PROD && visit && visit.type !== "reload") {
+    window.location.reload();
+    return;
+  }
   const developmentDetail =
     import.meta.env.DEV && error instanceof Error && error.message
       ? (error.stack ?? error.message)
       : null;
   reactRoot.render(
     <StartupFailure
-      description="Close and reopen the app. If this continues, check the installation."
+      description="Check your connection, then reload. If this continues, check the installation."
+      onRetry={() => window.location.reload()}
+      retryLabel="Reload"
       title="Opensteer couldn’t start"
     >
       {developmentDetail ? <pre className="onboarding__trace">{developmentDetail}</pre> : null}

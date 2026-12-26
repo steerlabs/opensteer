@@ -54,9 +54,6 @@ export class ModelHome {
   epoch = 1;
   #clock = 0;
 
-  /** `generations`: whether it takes the generation a close was made at, and answers per tab. */
-  constructor(readonly generations: boolean) {}
-
   #now = () => new Date(Date.UTC(2026, 11, 20) + ++this.#clock * 10).toISOString();
   #place(items: TabLayout["items"]) {
     const kept = items.filter((item) => item.kind === "tab" || item.group.tabIds.length);
@@ -156,9 +153,6 @@ export class ModelHome {
   syncLocal(raw: TabSyncLocalInput): TabLocalSyncResult {
     const input = TabSyncLocalInputSchema.parse(raw);
     const known = (id: string | null) => id === null || this.profiles.has(id);
-    if (!this.generations && input.tabs.some((tab) => !known(tab.profileId)))
-      throw new Error("404: This browser profile is unavailable.");
-    if (!this.generations && input.closedTabs) throw new Error("400: Unknown field.");
     const closes = new Map([
       ...(input.closedTabIds ?? []).map((id) => [id, Infinity] as const),
       ...(input.closedTabs ?? []).map((tab) => [tab.tabId, tab.generation] as const),
@@ -265,6 +259,7 @@ export class ModelBrowser {
       geometryRevision: 1,
       dialog: null,
       dialogDefault: "",
+      download: null,
     };
   }
   localPresentation = (_deploymentId: string, tabId: string) =>

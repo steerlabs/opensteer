@@ -221,7 +221,12 @@ function verifyPackagedRuntimeImports(archivePath) {
     const result = esbuild.buildSync({
       absWorkingDir: extracted,
       bundle: true,
-      entryPoints: ["dist/main.js", "dist/preload.cjs", "dist/runner-worker.js"],
+      entryPoints: [
+        "dist/main.js",
+        "dist/preload.cjs",
+        "dist/release-artifact-worker.js",
+        "dist/runner-worker.js",
+      ],
       // `@cursor/sdk` is pre-bundled with dynamic chunk imports (`import("./" + expr)`) and
       // optional `bun:sqlite`. Keep it external to esbuild and verify its presence below whenever
       // the packaged runtime references it.

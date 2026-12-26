@@ -12,6 +12,7 @@ import {
 import type { ContentPart, MessageId, ThreadId } from "@opensteer/core";
 import { sql, type Transaction } from "kysely";
 import { chatNotEnded } from "./connection-liveness.js";
+import { activePersonalMutation } from "./personal-mutation.js";
 import type { DatabaseSchema } from "./schema.js";
 import { jsonValue, type ChannelLinks } from "./store-primitives.js";
 
@@ -187,6 +188,7 @@ export async function enqueueChannelConversationStatus(
       nextAttemptAt: sql<Date>`statement_timestamp()`,
     })
     .execute();
+  activePersonalMutation(transaction)?.react({ type: "channelDeliveriesChanged" });
 }
 
 /**
@@ -289,6 +291,7 @@ export async function enqueueChannelReply(
       )
       .execute();
   }
+  activePersonalMutation(transaction)?.react({ type: "channelDeliveriesChanged" });
 }
 
 export function channelReplyMarkdown(content: readonly ContentPart[], threadUrl: string): string {

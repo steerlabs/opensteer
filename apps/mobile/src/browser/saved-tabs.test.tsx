@@ -136,7 +136,6 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
     );
     const { profileId } = f.binding;
     const phone = { computerId: DeviceIdSchema.parse(f.manager.runnerId), name: "Phone" };
-    f.host.getSnapshot().tabCloseGenerationAvailable = true;
     const profiles = new Set<string>([profileId]);
     f.refresh.mockImplementation(async () => {
       f.tabs.replaceRows(home.open(), true);

@@ -419,17 +419,6 @@ export class BrowserWatchStore {
     }
     this.reconcile(this.#allowed, this.#authorized);
   }
-  capabilitiesChanged(): void {
-    for (const target of this.#targets.values()) {
-      if (
-        target.synchronized &&
-        target.socket?.readyState === 1 &&
-        !this.#suspended &&
-        this.#isAllowed(target)
-      )
-        this.#subscribeTarget(target);
-    }
-  }
   clear(): void {
     this.#closeHandoffs();
     this.#clearVersion++;

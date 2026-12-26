@@ -910,13 +910,17 @@ local_discovery() {
   '
 }
 
-# host_healthz: reads GET /healthz from the running Host over loopback without starting Node.
+# host_healthz [PID]: reads GET /healthz from the running Host over loopback without starting Node.
+# With the Host's PID it is asked in that process's network namespace, at a fraction of what Docker
+# spends to start a process in the container: a maintenance pass knows the PID and asks every 15 s.
+# A Host that takes the connection and never answers has not answered: the pass goes on to mend it.
 host_healthz() {
   local probe='exec 3<>/dev/tcp/127.0.0.1/4310 && printf "GET /healthz HTTP/1.0\r\nHost: 127.0.0.1:4310\r\nConnection: close\r\n\r\n" >&3 && cat <&3'
   local container='' raw status
-  container=$(host_container 2>/dev/null) || container=''
-  if [[ -n $container ]]; then
-    raw=$(docker exec "$container" bash -c "$probe") || return 1
+  if [[ -n ${1:-} ]]; then
+    raw=$(timeout 10 nsenter -t "$1" -n bash -c "$probe") || return 1
+  elif container=$(host_container 2>/dev/null) && [[ -n $container ]]; then
+    raw=$(timeout 10 docker exec "$container" bash -c "$probe") || return 1
   else
     raw=$(compose exec -T host bash -c "$probe") || return 1
   fi
@@ -925,9 +929,10 @@ host_healthz() {
   awk 'BEGIN{body=0} body{print} /^\r?$/{body=1}' <<< "$raw"
 }
 
+# host_is_superseded [PID]: whether the running Host says that Opensteer moved to another computer.
 host_is_superseded() {
   local health
-  health=$(host_healthz 2>/dev/null) || return 1
+  health=$(host_healthz "$@" 2>/dev/null) || return 1
   jq -e '.ok == true and .superseded == true' <<< "$health" >/dev/null 2>&1
 }
 
@@ -1287,16 +1292,65 @@ check_units() {
   rm -rf -- "$units"
 }
 
-# gate_release (release-gate): this release started and checked once, as maintenance checks.
+# A live dump is safe to keep only when no migration will run. Read the exact list from the
+# pinned candidate without mounting any of the Home. Any doubt costs a stopped dump instead.
+same_migrations() {
+  local image wanted applied
+  image=$(sed -n 's/^OPENSTEER_HOME_HOST_IMAGE=//p' "$1/images.env") && [[ -n $image ]] &&
+    wanted=$(docker run --rm --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+      --entrypoint node "$image" dist/deployment-transfer.js migration-names) && [[ -n $wanted ]] &&
+    applied=$(postgres_tool psql -XAtc 'select name from public.kysely_migration order by name collate "C"') &&
+    [[ $wanted == "$applied" ]]
+}
+
+snapshot_for_update() {
+  postgres_tool pg_dump --format=custom > "$1/database.dump.new" &&
+    [[ -s "$1/database.dump.new" ]] && publish_file "$1/database.dump.new" "$1/database.dump"
+}
+
+# A migration runs with no network and no Host. The marker means a migration could have
+# committed but no work could have started. If it changed the database, finish switching
+# before the first live start. Otherwise keep the usual live check, preserving any writes.
 gate_release() {
-  local pid
+  local pid result
+  if [[ ${OPENSTEER_HOME_UPDATING:-} == 1 ]]; then
+    [[ -s "$release_dir/database.dump" ]] && durable_marker "$release_dir/database.undo" ||
+      fail 'The database copy could not be recorded.'
+    result=$(compose_adopt=true compose run --rm -T --no-deps host node dist/deployment-transfer.js check-update) ||
+      fail 'The new release could not update the database.'
+    case $result in
+      changed) return 0 ;;
+      unchanged) rm -- "$release_dir/database.undo" && sync "$release_dir" || fail 'Could not finish the database check.' ;;
+      *) fail 'The new release did not report its database check.' ;;
+    esac
+  fi
   start_pod || fail 'The new release did not start.'
   pid=$(host_pid) || fail 'The new release has no running Host.'
   check_firewall "$pid" || fail "The new release's firewall check failed."
   pod_healthy "$(pod_snapshot)" || fail "The new release's services are not all healthy."
 }
 
-# cutover FROM TO: the switch from the running release FROM to the prepared TO: update.pending is
+# Older releases read only the first line. Always name the original update in that
+# order, even when undoing it. After a rollback the older release then sees its own
+# uncommitted update: it stops the pod and clears the journal, keeping update.failed.
+write_switch() {
+  if [[ -z ${3:-} ]]; then
+    printf '%s %s\n' "${1##*/}" "${2##*/}"
+  else
+    printf '%s %s\nrollback\n' "${2##*/}" "${1##*/}" &&
+      { [[ ! -f "$home_dir/update.failed" ]] || cat "$home_dir/update.failed"; }
+  fi
+}
+
+# The release we are returning to cannot be relied on to write either of these.
+# Until current changes, the journal holds both old values for stop_switch.
+prepare_rollback() {
+  local failed="$home_dir/update.failed"
+  switch_link "releases/${1##*/}" "$home_dir/previous" &&
+    printf '%s\n' "$2" > "$failed.new" && publish_file "$failed.new" "$failed"
+}
+
+# cutover FROM TO [ROLLBACK_RECORD]: the switch from the running release FROM to the prepared TO: update.pending is
 # written, FROM stops with its own files, TO starts with its own code and passes its gate, and
 # `current` is renamed to TO: the commit. Returns 0 when TO is current; 1 when TO's own gate
 # rejected it and FROM is current, TO stopped (the caller starts FROM); 5 when the switch itself
@@ -1306,15 +1360,20 @@ gate_release() {
 cutover() {
   local from=$1 to=$2 pending="$home_dir/update.pending"
   # What a record or the link names is on disk before it is named.
-  if ! { sync -f -- "$to" && printf '%s %s\n' "${from##*/}" "${to##*/}" > "$pending.new" &&
+  if ! { sync -f -- "$to" && write_switch "$@" > "$pending.new" &&
     publish_file "$pending.new" "$pending"; }; then
     rm -f -- "$pending.new" "$pending"
     [[ -e $pending ]] && return 3
     return 2
   fi
   local rejected=false
-  if ! { release_dir=$from compose down && { run_release "$to" release-gate || { rejected=true && false; }; } &&
-    sync -f -- "$to" && switch_link "releases/${to##*/}" "$home_dir/current"; } && [[ $(current_release) != "$to" ]]; then
+  if ! { release_dir=$from compose down &&
+    { [[ ${OPENSTEER_HOME_UPDATING:-} != 1 ]] ||
+      { release_dir=$from compose up -d --wait --wait-timeout 240 --pull never postgres &&
+        release_dir=$from snapshot_for_update "$to"; }; } &&
+    { run_release "$to" release-gate || { rejected=true && false; }; } &&
+    sync -f -- "$to" && { [[ -z ${3:-} ]] || prepare_rollback "$from" "$3"; } &&
+    switch_link "releases/${to##*/}" "$home_dir/current"; } && [[ $(current_release) != "$to" ]]; then
     release_dir=$from stop_switch || return 3
     $rejected && return 1
     return 5
@@ -1326,29 +1385,76 @@ cutover() {
 
 # stop_switch: a switch that did not commit is undone: the Home's whole Compose project stops with
 # the current release's files (--remove-orphans; volumes kept); the caller starts that release.
-stop_switch() { compose down --remove-orphans && rm -f -- "$home_dir/update.pending" && sync "$home_dir"; }
+stop_switch() {
+  local pending="$home_dir/update.pending" failed="$home_dir/update.failed" previous direction
+  compose down --remove-orphans || return
+  direction=$(sed -n '2p' "$pending") || return
+  if [[ $direction == rollback ]]; then
+    read -r previous _ < "$pending" && switch_link "releases/$previous" "$home_dir/previous" &&
+      sed '1,2d' "$pending" > "$failed.new" || return
+    if [[ -s $failed.new ]]; then
+      publish_file "$failed.new" "$failed" || return
+    else
+      rm -f -- "$failed" "$failed.new" && sync "$home_dir" || return
+    fi
+  else
+    local from to candidate
+    read -r from to < "$home_dir/update.pending" && [[ $(current_release) == "$home_dir/releases/$from" &&
+      $to =~ ^[a-zA-Z0-9._-]+$ && $to != . && $to != .. ]] || return 1
+    candidate="$home_dir/releases/$to"
+    if [[ -e "$candidate/database.undo" ]]; then
+      # Recreate the whole database from the maintenance database. That removes objects added
+      # by the migration and works again even if power failed just after DROP DATABASE.
+      [[ -s "$candidate/database.dump" ]] &&
+        compose up -d --wait --wait-timeout 240 --pull never postgres &&
+        compose exec -T postgres sh -ec '
+          export PGPASSWORD="$(cat "$POSTGRES_PASSWORD_FILE")"
+          exec pg_restore --host=/var/run/postgresql --username="$POSTGRES_USER" --dbname=postgres \
+            --clean --if-exists --create --exit-on-error
+        ' < "$candidate/database.dump" &&
+        compose down && rm -- "$candidate/database.undo" && sync "$candidate" || return 1
+    fi
+  fi
+  rm -f -- "$pending" && sync "$home_dir"
+}
 
 # finish_switch: after a commit the release before stays as `previous`, the way back, with its dump;
 # older ones go with their images. None of it undoes the commit; until it is done, no other switch
 # starts, and the next start tries it again.
 finish_switch() {
-  local pending="$home_dir/update.pending" from to
+  local pending="$home_dir/update.pending" from to direction
   [[ -f $pending ]] || return 0
-  read -r from to < "$pending" && [[ -d "$home_dir/releases/$from" ]] &&
-    switch_link "releases/$from" "$home_dir/previous" || return
-  rm -f -- "$home_dir/update.failed"
+  direction=$(sed -n '2p' "$pending") || return
+  if [[ $direction == rollback ]]; then
+    sync "$home_dir" || return
+  else
+    read -r from to < "$pending" && [[ -d "$home_dir/releases/$from" ]] &&
+      switch_link "releases/$from" "$home_dir/previous" || return
+    rm -f -- "$home_dir/update.failed" || return
+  fi
+  # The link is durable. Nothing may put a pre-update dump over work on this release.
+  if [[ -e "$home_dir/current/database.undo" ]]; then
+    rm -- "$home_dir/current/database.undo" && sync "$home_dir/current" || return
+  fi
   prune_releases
   rm -f -- "$pending" && sync "$home_dir"
 }
 
 # recover_switch: a switch a stop left halfway, decided by `current` alone: FROM goes back, TO finishes.
 recover_switch() {
-  local pending="$home_dir/update.pending" from to current
+  local pending="$home_dir/update.pending" from to current direction
   [[ -e $pending || -L $pending ]] || return 0
   current=$(current_release) || return
-  read -r from to < "$pending" || from=''
+  direction=$(sed -n '2p' "$pending") || return
+  if [[ $direction == rollback ]]; then
+    read -r to from < "$pending" || from=''
+  else
+    read -r from to < "$pending" || from=''
+  fi
   case ${current##*/} in
-    "$to") finish_switch || echo 'The last update is made; what follows it is finished at the next start.' >&2 ;;
+    "$to")
+      sync "$home_dir" || return
+      finish_switch || echo 'The last update is made; what follows it is finished at the next start.' >&2 ;;
     "$from")
       stop_switch || return
       echo 'An update stopped before it switched releases: the Home runs its previous release.' ;;
@@ -1366,7 +1472,7 @@ prune_releases() {
   done
   # A switch not finished keeps both its releases; releases that failed their gate keep their
   # directories, with their dumps, until another release commits.
-  if [[ -f "$home_dir/update.pending" ]]; then keep+="$(sed -E 's,([^ ]+),releases/\1,g' "$home_dir/update.pending") "; fi
+  if [[ -f "$home_dir/update.pending" ]]; then keep+="$(sed -En '1s,([^ ]+),releases/\1,gp' "$home_dir/update.pending") "; fi
   if [[ -f "$home_dir/update.failed" ]]; then keep+="$(awk '{ printf "releases/%s ", $1 }' "$home_dir/update.failed") "; fi
   # What the kept releases name, by id and by name: never removed.
   for dir in $keep; do

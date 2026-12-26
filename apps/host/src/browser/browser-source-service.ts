@@ -233,7 +233,7 @@ export class BrowserSourceService {
   readonly #pairingAttempts = new Map<string, number[]>();
   readonly #drains = new Map<UserId, Promise<void>>();
   readonly #calls = new Map<string, number[]>();
-  readonly #heartbeat: ReturnType<typeof setInterval>;
+  #heartbeat: ReturnType<typeof setInterval> | undefined;
   readonly #refusesSite: (site: string) => Promise<boolean>;
   #closed = false;
 
@@ -277,10 +277,6 @@ export class BrowserSourceService {
       currentRoute: options.currentRoute,
       appHostSuffix: options.appHostSuffix,
     });
-    this.#heartbeat = setInterval(() => {
-      void this.#pulse().catch(() => {});
-    }, heartbeatMs);
-    this.#heartbeat.unref?.();
   }
 
   /**
@@ -530,6 +526,7 @@ export class BrowserSourceService {
       clearPending();
       if (!peer) return;
       if (this.#connections.get(peer.sourceId) === peer) this.#connections.delete(peer.sourceId);
+      this.#beat();
       this.#log("browser_source.disconnected", {
         sourceId: peer.sourceId,
         code,
@@ -744,7 +741,8 @@ export class BrowserSourceService {
       await input.readmit?.();
     };
     try {
-      if (!(await this.#browser.hasProfile(input.ownerId, input.to)))
+      // Check placement before asking even the first site, not once per site.
+      if (!(await this.#browser.hasProfile(input.ownerId, input.to, true)))
         throw new OpensteerError({ code: "not_found", message: "Browser profile not found." });
       const admitSites = async (rawSites: readonly string[], throwMalformed: boolean) => {
         const seen = new Set<string>();
@@ -1174,9 +1172,9 @@ export class BrowserSourceService {
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
-    clearInterval(this.#heartbeat);
     for (const socket of this.#sockets) socket.close(1001, "Host stopping");
     this.#connections.clear();
+    this.#beat();
   }
 
   disconnectRouteAdmittedSources(): void {
@@ -2040,6 +2038,7 @@ export class BrowserSourceService {
         previous.socket.close(1008, "New connection");
       }
       this.#connections.set(source.id, peer);
+      this.#beat();
       peer.ready = true;
       socket.send(
         JSON.stringify({
@@ -2083,6 +2082,19 @@ export class BrowserSourceService {
         }
       });
     });
+  }
+
+  /** The heartbeat runs only while a source is connected. */
+  #beat(): void {
+    if (this.#connections.size === 0) {
+      clearInterval(this.#heartbeat);
+      this.#heartbeat = undefined;
+    } else if (!this.#heartbeat) {
+      this.#heartbeat = setInterval(() => {
+        void this.#pulse().catch(() => {});
+      }, heartbeatMs);
+      this.#heartbeat.unref();
+    }
   }
 
   async #pulse(): Promise<void> {

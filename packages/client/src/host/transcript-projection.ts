@@ -26,9 +26,10 @@ export function drawnTranscriptRowKeys(
   },
 ): readonly string[] {
   const conversation = readsAsConversation(thread);
+  const chat = thread.chat === true;
   const groups = groupTranscriptEntries(
     withoutOwnAssignment(visibleTranscript(entries, inputQueue, { conversation }), thread.id),
-    { task: !conversation, assignments, inputQueuePaused: thread.inputQueuePaused },
+    { task: !conversation, chat, assignments, inputQueuePaused: thread.inputQueuePaused },
   );
   // Earlier history is settled; composing, at-computer and picture-only rows
   // cannot reveal older content, so both surfaces' live-only options are off.
@@ -37,7 +38,7 @@ export function drawnTranscriptRowKeys(
         atComputer: () => false,
         live: false,
         waitingRequests,
-        chat: thread.chat === true,
+        chat,
       }).map((row) => row.key)
     : groups.map((group) => group.key);
 }

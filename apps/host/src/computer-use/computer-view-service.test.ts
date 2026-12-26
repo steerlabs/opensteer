@@ -21,6 +21,7 @@ const windowId = (id: number) =>
   WindowIdSchema.parse(`win_00000000-0000-4000-8000-${String(id).padStart(12, "0")}`);
 const tabId = (id = 11) => `tab_${id}`;
 function harness(phone = false) {
+  const unavailable = vi.fn();
   const notices: unknown[] = [];
   let focused = 11;
   let approved = true;
@@ -49,6 +50,7 @@ function harness(phone = false) {
         }),
       ]),
     owners: async () => new Map([[machine, { effectiveOwner: owner }]]),
+    unavailable,
     changed: (_owner, notice) => notices.push(notice),
     hub: {
       attached: () => true,
@@ -94,6 +96,7 @@ function harness(phone = false) {
   });
   return {
     notices,
+    unavailable,
     service,
     setAccess: (next: "read" | "read-write") => {
       access = next;
@@ -143,6 +146,17 @@ function harness(phone = false) {
 }
 
 describe("owner windows", () => {
+  it("pushes a capture ending for an unavailable owner view", async () => {
+    const h = harness();
+    try {
+      const { viewId, generation } = await h.open();
+      h.service.endDisplaySource({ kind: "owner-view", viewId, generation }, machine, "minimized");
+      expect(h.unavailable).toHaveBeenCalledWith(viewId, generation, "minimized");
+    } finally {
+      h.service.shutdown();
+    }
+  });
+
   it("reports a device restart on the exact removed owner view and leaves ordinary disconnects unchanged", async () => {
     const h = harness();
     try {

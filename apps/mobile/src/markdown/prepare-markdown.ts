@@ -118,8 +118,50 @@ function applyEdits(
  *   the first native frame.
  */
 export function prepareMarkdown(text: string, options: PrepareMarkdownOptions): PreparedMarkdown {
-  const source = options.streaming ? hideIncompleteLinkTail(text) : text;
-  if (!source.includes("[") && !source.includes("!") && !source.includes("<")) {
+  return createMarkdownPreparer(options)(text);
+}
+
+/** One completed prefix per mounted stream. A replacement, policy change or late
+ * reference definition must be able to change any earlier link. */
+export function createMarkdownPreparer(options: PrepareMarkdownOptions) {
+  let prefix = "";
+  let completed: PreparedMarkdown = { links: [], markdown: "" };
+  return (text: string): PreparedMarkdown => {
+    const source = options.streaming ? hideIncompleteLinkTail(text) : text;
+    // The original renderer only collects GFM bare links if one of these markers
+    // occurs somewhere in the document, even in a different paragraph.
+    if (!source.includes("[") && !source.includes("!") && !source.includes("<"))
+      return { links: [], markdown: source };
+    if (!options.streaming || source.includes("]:")) return prepareSource(source, options);
+    if (!source.startsWith(prefix)) {
+      prefix = "";
+      completed = { links: [], markdown: "" };
+    }
+    const previous = completed;
+    const tail = prepareSource(source.slice(prefix.length), options, (length, block) => {
+      prefix = source.slice(0, prefix.length + length);
+      completed = append(previous, block);
+    });
+    return append(previous, tail);
+  };
+}
+
+function append(before: PreparedMarkdown, after: PreparedMarkdown): PreparedMarkdown {
+  if (!before.markdown && !before.links.length) return after;
+  return {
+    markdown: before.markdown + after.markdown,
+    links: after.links.length ? [...before.links, ...after.links] : before.links,
+  };
+}
+
+function prepareSource(
+  source: string,
+  options: PrepareMarkdownOptions,
+  finish?: (length: number, block: PreparedMarkdown) => void,
+): PreparedMarkdown {
+  // Inline destinations, definitions, angle autolinks and GFM URL/email literals.
+  // Array indexes, non-null assertions and generic types need no JavaScript AST.
+  if (!/\][(:]|<[a-z][a-z\d+.-]*:|@|https?:\/\/|www\./iu.test(source)) {
     return { links: [], markdown: source };
   }
 
@@ -236,9 +278,22 @@ export function prepareMarkdown(text: string, options: PrepareMarkdownOptions): 
     }
   };
 
-  visit(tree, rootEdits, false, false);
+  // Only commit at a blank line between top-level blocks. A blank line inside
+  // a list, HTML block or fenced example belongs to the still-open container.
+  const last = tree.children.at(-1);
+  const complete = last?.type === "paragraph" && source.endsWith("\n\n");
+  for (const child of tree.children) {
+    if (finish && !complete && child === last) {
+      const start = child.position?.start.offset;
+      if (start && source.slice(start - 2, start) === "\n\n") {
+        finish(start, { links: [...links], markdown: applyEdits(source, 0, start, rootEdits) });
+      }
+    }
+    visit(child, rootEdits, false, false);
+  }
 
   const rewritten = applyEdits(source, 0, source.length, rootEdits);
   const markdown = removedDefinitions ? rewritten.replace(/\n+$/u, "") : rewritten;
+  if (complete) finish?.(source.length, { links, markdown });
   return { links, markdown };
 }

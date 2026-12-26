@@ -5,7 +5,11 @@ import { accountOriginMigrationName } from "./account-origin-migration.js";
 import { chatTasksMigrationName } from "./chat-tasks-migration.js";
 import { createDatabase } from "./connection.js";
 import { withLockOrderMode } from "./lock-order-checker.test-support.js";
-import { migrateToLatest, migrationProvider } from "./migrations.js";
+import {
+  migrateToLatest,
+  migrationProvider,
+  retainedChangeBytesMigrationName,
+} from "./migrations.js";
 import type { DatabaseSchema } from "./schema.js";
 import { createStoreFixture, pendingEvent } from "./store.integration.test-support.js";
 
@@ -49,12 +53,13 @@ it("writes on while a newer Home, started beside it, migrates the database", asy
     await migrateToLatest(database, {
       getMigrations: async () =>
         Object.fromEntries(
-          // Its accounts and tasks are written with today's code, which needs these columns.
+          // This code plays the older Home: its accounts, tasks and commits need these columns.
           Object.entries(everything).filter(
             ([name]) =>
               name <= released ||
               name === accountOriginMigrationName ||
-              name === chatTasksMigrationName,
+              name === chatTasksMigrationName ||
+              name === retainedChangeBytesMigrationName,
           ),
         ),
     });

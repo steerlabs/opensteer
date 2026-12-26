@@ -24,7 +24,6 @@ const listOf = (
   rest: (Entry | Group)[],
   openThreadId: string | null = null,
   draft: { readonly groupId: string | null } | null = null,
-  groupsPinnable = true,
 ): readonly TaskSortRow[] => {
   const rows = (entries: readonly Entry[], groupId: string | null = null) =>
     entries.map(
@@ -50,7 +49,7 @@ const listOf = (
     });
   return taskSortRows(
     { pinned: part(pinned, true), items: part(rest, false) },
-    { collapsed, draft, groupsPinnable, openThreadId },
+    { collapsed, draft, openThreadId },
   );
 };
 const keys = (rows: readonly TaskSortRow[]) => rows.map(({ key }) => key);
@@ -453,10 +452,6 @@ describe("with groups", () => {
       "rest:a",
       "rest:a",
     ]);
-    // A Home that pins no group is never asked to.
-    const unpinnable = listOf(["p"], ["a", { sales: ["s"] }], null, null, false);
-    expect(places(unpinnable, "sales")).toEqual(["rest:top", "rest:a"]);
-    expect(places(unpinnable, "a")).toContain("pinned:p");
   });
 
   it("draws and moves a pinned group as it does one in the rest", () => {

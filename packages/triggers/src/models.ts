@@ -252,6 +252,7 @@ export const TriggerSummarySchema = z.strictObject({
       completedAt: IsoDateTimeSchema.nullable(),
       contactLostAt: IsoDateTimeSchema.nullable().optional(),
       createdAt: IsoDateTimeSchema,
+      environmentId: EnvironmentIdSchema.optional(),
       error: z.string().nullable(),
       exitCode: z.number().int().nullable().optional(),
       id: TriggerOccurrenceIdSchema,
@@ -277,6 +278,12 @@ export const TriggerSummaryViewSchema = z.object({
   watch: z.object(TriggerSummarySchema.shape.watch.unwrap().shape).nullable(),
   webhook: TriggerWebhookAddressViewSchema.nullable().optional(),
 });
+export const TriggerListCursorSchema = z.object({
+  archived: z.boolean(),
+  updatedAt: IsoDateTimeSchema,
+  id: TriggerIdSchema,
+});
+export type TriggerListCursor = z.infer<typeof TriggerListCursorSchema>;
 export type TriggerSummary = z.infer<typeof TriggerSummarySchema>;
 
 /** What an Occurrence's stored error says, whichever path recorded it. */

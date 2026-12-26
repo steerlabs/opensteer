@@ -1,3 +1,4 @@
+import { useScreenShowing } from "../thread/screen-showing.js";
 import {
   browserSiteLabel,
   formatRelativeTime,
@@ -12,9 +13,9 @@ import type {
   BrowserSourceSummary,
   BrowserSourcesState,
 } from "@opensteer/protocol/browser-sources";
-import { useIsFocused, type StaticScreenProps } from "@react-navigation/native";
+import { type StaticScreenProps } from "@react-navigation/native";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { AccessibilityInfo, Alert, AppState, ScrollView, StyleSheet, View } from "react-native";
+import { AccessibilityInfo, Alert, ScrollView, StyleSheet, View } from "react-native";
 import { color, material, radius, space, touchTarget } from "../theme.js";
 import { ActionLine } from "../ui/action-line.js";
 import { notDone, readLine, useScreenAction, useScreenRead } from "../ui/client-feedback.js";
@@ -80,31 +81,32 @@ function ChromeSettings(props: {
 }): ReactNode {
   const { deploymentName, hostClient } = props;
   const insets = useListContentInsets(space[32]);
-  const focused = useIsFocused();
-  const [foreground, setForeground] = useState(AppState.currentState === "active");
-  const watching = useRef(false);
-  watching.current = focused && foreground;
+  const showing = useScreenShowing();
+  const wasShowing = useRef(showing);
+  const invalidate = useRef<(() => void) | null>(null);
   const read = useScreenRead(hostClient, {
     key: "browser-sources",
     label: "Chrome",
     read: async () => unwrapRpcResult(await hostClient.rpc["browser.sources.get"]({})),
     // Whether each Chrome is online changes on its own; reread while this is in front.
-    subscribeInvalidation: (invalidate) => {
-      const timer = setInterval(() => {
-        if (watching.current) invalidate();
-      }, refreshEveryMs);
-      return () => clearInterval(timer);
+    subscribeInvalidation: (listener) => {
+      invalidate.current = listener;
+      return () => {
+        invalidate.current = null;
+      };
     },
   });
   const state: BrowserSourcesState | null = read.data;
   const reload = read.refresh;
 
   useEffect(() => {
-    const subscription = AppState.addEventListener("change", (next) =>
-      setForeground(next === "active"),
-    );
-    return () => subscription.remove();
-  }, []);
+    const resumed = showing && !wasShowing.current;
+    wasShowing.current = showing;
+    if (!showing) return;
+    if (resumed) invalidate.current?.();
+    const timer = setInterval(() => invalidate.current?.(), refreshEveryMs);
+    return () => clearInterval(timer);
+  }, [showing]);
 
   const announce = (message: string) => {
     void AccessibilityInfo.announceForAccessibility(message);

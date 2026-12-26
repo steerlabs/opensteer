@@ -262,7 +262,7 @@ export const opensteer_task_interrupt = defineAgentTool({
   targetFields: ["taskId"],
   title: "Interrupt a task",
   description:
-    "Stop a task's current Run and outstanding delegated work, and hold its queue until the person writes to it. A stopped child reports back to its parent. An explicit Voice conversation ID stops only its current Run. opensteer_task_resume releases the hold.",
+    "Stop a task's current Run and outstanding delegated work. A chat can start again on its next wake. Other tasks hold their queue until the person writes or opensteer_task_resume releases it. A stopped child reports back to its parent. An explicit Voice conversation ID stops only its current Run.",
   input: z.strictObject({ taskId: TargetTaskIdSchema }),
   output: ThreadInterruptOutputSchema.or(TaskDecisionSchema),
   access: "write",
@@ -293,7 +293,7 @@ export const opensteer_task_wait = defineAgentTool({
   targetFields: ["taskId"],
   title: "Wait for a task",
   description:
-    "Wait until a task's Run settles or releases completion, a Request is pending, or the timeout passes. A timeout leaves the work running. You cannot wait on this task or a task you work for. When hasMore is true, wait again after the last message.",
+    "Wait until a task's Run settles or releases completion, a Request is pending, or the timeout passes. Work you delegated returns by itself once you end your reply. A timeout leaves the work running. You cannot wait on this task or a task you work for. When hasMore is true, wait again after the last message.",
   input: z.strictObject({
     taskId: ThreadIdSchema,
     afterMessageId: MessageIdSchema.optional().describe(
@@ -400,7 +400,7 @@ export const opensteer_delegation_wait = defineAgentTool({
   name: "opensteer_delegation_wait",
   title: "Wait for a delegation",
   description:
-    "Wait for a delegation to settle or raise a pending Request. Reading a settled result suppresses automatic return; timeout stops nothing.",
+    "Wait for a delegation to settle or raise a pending Request. Without a wait, its result returns by itself once you end your reply. Reading a settled result suppresses automatic return; timeout stops nothing.",
   input: z.strictObject({ delegationId: AssignmentIdSchema, timeoutMs: ThreadWaitTimeoutSchema }),
   output: ThreadWaitOutputSchema,
   access: "read",

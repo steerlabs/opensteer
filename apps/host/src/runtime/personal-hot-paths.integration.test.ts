@@ -347,6 +347,12 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * No count changes.
  * An ordinary sign-in cookie is admitted with one statement instead of four ("home startup": 293 -> 287,
  * "person tab open": 63 -> 60, "workspace activation": 17 -> 14).
+ * Chat replies going out have a drain of their own, which the Host's start runs once: a send whose
+ * lease ran out while the Host was down has nothing else to wake it. It asks whether this Home may start
+ * work, as the drain of incoming messages does, and then whether any reply is open; only then does it
+ * read the next lease, which every start read before ("home startup": 290 -> 291).
+ * A commit also writes the bytes of the change feed it keeps, in the row that holds its count.
+ * The task windows include the last Run status for settled tasks, without another statement.
  * A statement added, removed or changed on any of these paths fails it. Two paths
  * pin your own agents' tool calls as rule 7 asks (B9): "Run MCP task read", a native Run's, and
  * "automation program task read",

@@ -70,12 +70,13 @@ async function watchMotion(page: Page): Promise<{
   jumps: () => Promise<{ jumps: string[]; restless: boolean; frames: number }>;
 }> {
   await page.locator(listSelector).evaluate((list) => {
-    const frames: { at: number; rows: Record<string, [number, number]> }[] = [];
+    const frames: { at: number; rows: Record<string, [number, number, number]> }[] = [];
     const read = () => {
-      const rows: Record<string, [number, number]> = {};
+      const rows: Record<string, [number, number, number]> = {};
       for (const row of list.querySelectorAll<HTMLElement>(":scope > [data-motion-key]")) {
         const box = row.getBoundingClientRect();
-        rows[row.dataset.motionKey!] = [box.top, box.left];
+        const slide = row.getAnimations().find((animation) => animation.id === "row-motion");
+        rows[row.dataset.motionKey!] = [box.top, box.left, Number(slide?.currentTime ?? 0)];
       }
       frames.push({ at: performance.now(), rows });
     };
@@ -93,7 +94,7 @@ async function watchMotion(page: Page): Promise<{
       return page.evaluate(() => {
         const frames = Reflect.get(window, "motionWatch") as {
           at: number;
-          rows: Record<string, [number, number]>;
+          rows: Record<string, [number, number, number]>;
         }[];
         const first = frames[0]!.rows;
         const last = frames.at(-1)!.rows;
@@ -105,6 +106,8 @@ async function watchMotion(page: Page): Promise<{
           for (const [key, now] of Object.entries(frame.rows)) {
             const then = before.rows[key];
             if (!then || !first[key] || !last[key]) continue;
+            // Nor does a slide the browser started late, which catches up in one frame.
+            if (now[2] - then[2] > 40) continue;
             for (const axis of [0, 1] as const) {
               const whole = Math.abs(last[key]![axis] - first[key]![axis]);
               const step = Math.abs(now[axis] - then[axis]);
@@ -764,6 +767,9 @@ try {
     await page.keyboard.type("Draft the renewal email");
     await page.getByRole("button", { name: "Start task" }).click();
     await page.waitForURL(/\/tasks\//u);
+    // It is open at once; its row comes when the Home has made it.
+    const made = new URL(page.url()).pathname.split("/").at(-1);
+    await page.locator(`.side-task[data-thread-id="${made}"]`).waitFor();
     await settle(page);
     const rows = await drawn(page);
     const started = rows[rows.indexOf("# Deals") + 1]!;

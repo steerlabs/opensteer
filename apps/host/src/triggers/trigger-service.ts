@@ -21,7 +21,7 @@ import {
 } from "./automation-script-compatibility.js";
 import type { AutomationSecrets } from "./automation-secrets.js";
 import type { Clock } from "@opensteer/shared/clock";
-import { DeadlineDrain, retryWithBackoff } from "../runtime/deadline-drain.js";
+import { DeadlineDrain, retryWithBackoff } from "@opensteer/shared/deadlineDrain";
 interface TriggerServiceOptions {
   readonly onChanged?: (triggerId: TriggerId) => void;
   readonly onInterruptFiring?: (firing: RunningFiringRef) => void;
@@ -127,11 +127,13 @@ export class TriggerService {
     ownerId: UserId,
     input: {
       readonly limit?: number;
+      readonly after?: Parameters<TriggerStore["listForOwner"]>[0]["after"];
       readonly anchorThreadId?: Parameters<TriggerStore["listForOwner"]>[0]["anchorThreadId"];
       readonly originConnectionId?: string;
     },
   ) {
     const triggers = await this.#store.listForOwner({
+      ...(input.after ? { after: input.after } : {}),
       ...(input.originConnectionId === undefined
         ? {}
         : { originConnectionId: input.originConnectionId }),

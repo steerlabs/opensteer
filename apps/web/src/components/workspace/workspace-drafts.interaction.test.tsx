@@ -267,6 +267,7 @@ describe("the draft's places", () => {
           { timeout: 1000 },
         );
         // Home's next draft follows the page afresh.
+        await click(element('[aria-label="New task"]'));
         expected = place.title;
       }
       if (expected !== null)
@@ -511,9 +512,11 @@ describe("the draft's places", () => {
     });
     await write(element("[data-composer-input]"), "First message");
     await click(element(".composer__send"));
+    await until("The first message never went out", () => expect(sends(dispatch)).toHaveLength(1));
     // The message is out, waiting on the Host, and the next draft has begun.
-    const field = await until("The first message never went out", () => {
-      expect(sends(dispatch)).toHaveLength(1);
+    await click(element('[aria-label="New task"]'));
+    const field = await until("The next draft never opened", () => {
+      expect(history.at(-1)!.path).toBe("/");
       const next = element<HTMLElement>("[data-composer-input]");
       expect(composerText(next)).toBe("");
       return next;

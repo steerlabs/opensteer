@@ -333,6 +333,7 @@ function handleClientMethod(message) {
       capture({
         fakeCodexProcess: {
           argv: process.argv.slice(2),
+          at: Date.now(),
           pid: process.pid,
           sessionsPresent:
             !!process.env.CODEX_HOME && existsSync(join(process.env.CODEX_HOME, "sessions")),
@@ -494,17 +495,6 @@ function handleClientMethod(message) {
     case "account/read": {
       accountRead = true;
       requireInitialized(message);
-      // The computer's own Codex renews its file sign-in in place.
-      if (
-        message.params?.refreshToken &&
-        scenario === "host-token-refresh" &&
-        process.env.FAKE_CODEX_RENEWED_AUTH
-      ) {
-        const auth = JSON.parse(readFileSync(process.env.FAKE_CODEX_RENEWED_AUTH, "utf8"));
-        auth.tokens.access_token = "access-renewed";
-        auth.tokens.refresh_token = "refresh-renewed";
-        writeFileSync(process.env.FAKE_CODEX_RENEWED_AUTH, JSON.stringify(auth), { mode: 0o600 });
-      }
       const signedOut =
         scenario.startsWith("device-auth") ||
         scenario === "signed-out-without-auth-flag" ||
@@ -570,47 +560,8 @@ function handleClientMethod(message) {
     }
     case "account/login/start":
       requireInitialized(message);
-      if (scenario === "host-token-login-retry" || scenario === "host-token-login-internal") {
-        send({
-          id: message.id,
-          error: {
-            code: scenario === "host-token-login-retry" ? -32001 : -32603,
-            message: "temporary failure",
-          },
-        });
-        break;
-      }
-      if (scenario === "host-token-login-refused") {
-        send({
-          id: message.id,
-          error: { code: -32600, message: "unknown variant `chatgptAuthTokens`" },
-        });
-        break;
-      }
-      if (scenario === "echo-worker-key") {
-        const key = message.params.apiKey;
-        send({ id: message.id, error: { code: -1, message: "Rejected " + key, data: key } });
-        break;
-      }
       if (message.params?.type === "apiKey") {
         send({ id: message.id, result: { type: "apiKey" } });
-        break;
-      }
-      if (message.params?.type === "chatgptAuthTokens") {
-        send({ id: message.id, result: { type: "chatgptAuthTokens" } });
-        // A backend answered 401: the host is asked for a newer token, once.
-        if (scenario.startsWith("host-token-refresh"))
-          send({
-            id: "token-refresh-1",
-            method: "account/chatgptAuthTokens/refresh",
-            params: {
-              reason: "unauthorized",
-              previousAccountId:
-                scenario === "host-token-refresh-other-account"
-                  ? "acct-other"
-                  : message.params.chatgptAccountId,
-            },
-          });
         break;
       }
       if (message.params?.type === "chatgpt") {
@@ -2288,27 +2239,6 @@ function handleTurnStart(message) {
     }, 20);
     return;
   }
-  // The backend rejected the token the host could not renew; Codex gives its own advice.
-  if (
-    scenario === "host-token-refresh-stuck" ||
-    scenario === "host-token-refresh-other-account" ||
-    scenario === "host-token-unauthorized"
-  ) {
-    send({
-      method: "error",
-      params: {
-        threadId,
-        turnId,
-        willRetry: false,
-        error: {
-          message: "Your access token could not be refreshed. Please log out and sign in again.",
-          codexErrorInfo: "unauthorized",
-        },
-      },
-    });
-    sendTurnCompleted("failed", { message: "Turn failed" });
-    return;
-  }
   if (scenario === "error-nonretryable-detail") {
     send({
       method: "error",
@@ -3935,7 +3865,6 @@ function replayNext() {
 }
 
 function handleServerResponse(message) {
-  if (message.id === "token-refresh-1") return;
   const { id: threadId, turnId } = current();
   if (scenario.startsWith("recorded-")) {
     replayNext();

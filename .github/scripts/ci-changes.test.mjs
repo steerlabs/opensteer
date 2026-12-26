@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import {
   allNativeMacTasks,
   androidTaskOutputs,
+  darwinTask,
   decide,
   detect,
   laneUniverse,
@@ -593,7 +594,7 @@ test("real browser journeys run for their owners, their dependencies and their r
     // Beside a change to the Host, which alone reaches the real Chromium suites.
     const plan = real([file, "apps/host/src/main.ts"]);
     assert.deepEqual(plan.browser, { chromium: true, extension, web }, file);
-    assert.equal(plan.shards["browser-journeys"], web ? 4 : 2, file);
+    assert.equal(plan.shards["browser-journeys"], web ? 3 : 2, file);
   }
   // The helper alone selects the lane, though the package that owns it has no browser test.
   for (const event of ["pull_request", "push"])
@@ -810,9 +811,9 @@ test("workflow steps name exactly the configured native-mac tasks and their Swif
   const swiftTests = new Map(config.tasks.map(({ task }) => [task, new Set()]));
   const vitestRuns = new Map(config.tasks.map(({ task }) => [task, []]));
   for (const step of steps) {
-    const tasks = [...String(step.if ?? "").matchAll(/matrix\.task == '([^']+)'/gu)].map(
-      (m) => m[1],
-    );
+    const tasks = [
+      ...String(step.if ?? "").matchAll(/(?<!!)contains\(matrix\.tasks, '([^']+)'\)/gu),
+    ].map((m) => m[1]);
     if (String(step.if ?? "") === "matrix.darwin")
       tasks.push(config.tasks.find((task) => task.lane).task);
     for (const task of tasks) {
@@ -847,10 +848,54 @@ test("dictation selects its Swift lane and pins its SDK independently", () => {
     readGraph(process.cwd()),
   );
   assert.ok(plan.nativeMac.includes("dictation"));
-  const [task] = nativeMacMatrix(["dictation"]);
-  assert.equal(task.xcode, "/Applications/Xcode_26.3.app/Contents/Developer");
-  assert.equal(task.swift, "packages/apple-dictation");
+  const [job] = nativeMacMatrix(["dictation"]);
+  assert.equal(job.xcode, "/Applications/Xcode_26.3.app/Contents/Developer");
+  assert.equal(job.swift, "packages/apple-dictation");
   assert.equal(nativeMacMatrix(["iphone"])[0].xcode, "/Applications/Xcode.app/Contents/Developer");
+});
+test("tasks of one machine share a job, which runs only the selected ones", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { tasks } = JSON.parse(readFileSync(".github/scripts/ci-native-mac.json", "utf8"));
+  const jobs = nativeMacMatrix(allNativeMacTasks);
+  // Check compares the jobs' tasks with the plan's in this order.
+  assert.deepEqual(
+    jobs.flatMap((job) => job.tasks),
+    allNativeMacTasks,
+  );
+  const { parse } = await import("yaml");
+  const { steps } = parse(readFileSync(".github/workflows/ci.yml", "utf8")).jobs["native-mac"];
+  const limit = (name) => tasks.find(({ task }) => task === name).timeout;
+  for (const job of jobs)
+    for (const name of job.tasks) {
+      // Each task keeps the limit ci-timeouts.test.mjs holds it to, two minutes of set-up included.
+      assert.equal(
+        job.timeout,
+        job.tasks.reduce((sum, each) => sum + limit(each) - 2, 2),
+        name,
+      );
+      assert.equal(job.limits[name], limit(name) - 2);
+      // A failed task leaves the others on its machine running.
+      if (job.tasks.length > 1)
+        for (const step of steps)
+          if (step.if?.includes(`contains(matrix.tasks, '${name}')`)) {
+            assert.match(step.if, /!cancelled\(\) && steps\.ready\.outcome == 'success' && /, name);
+            assert.equal(step["timeout-minutes"], `\${{ matrix.limits['${name}'] }}`);
+          }
+      const task = tasks.find((entry) => entry.task === name);
+      assert.equal(job.xcode, task.xcode ?? "/Applications/Xcode.app/Contents/Developer", name);
+      assert.equal(job.runner, task.runner ?? "macos-15", name);
+      for (const input of task.swift) assert.ok(job.swift.split(" ").includes(input), name);
+    }
+  // The two that write the plugins' tool lists anew come after the build that reads them.
+  const writes = steps.findIndex((step) => step.name === "Build computer use helper");
+  assert.ok(steps.findIndex((step) => step.name === "Build and test Mac plugins") < writes);
+  assert.ok(writes < steps.findIndex((step) => step.name === "Test computer use"));
+  // Check reads the Darwin-only files' inventory from the artifact named after this one task.
+  assert.deepEqual(jobs.find((job) => job.darwin).tasks, [darwinTask]);
+  const [partly, ...others] = nativeMacMatrix(["passwords-helper"]);
+  assert.deepEqual(partly.tasks, ["passwords-helper"]);
+  assert.equal(partly.timeout, limit("passwords-helper"));
+  assert.deepEqual(others, []);
 });
 
 test("imports across workspaces lead to every file a manifest names, or to the whole package", () => {

@@ -205,6 +205,7 @@ import {
   type MachineOwnershipRecord,
 } from "@opensteer/database";
 import {
+  everyHomeHas,
   HostDescriptorSchema,
   HostIdentityProofSchema,
   hostIdentityProofBytes,
@@ -923,10 +924,8 @@ export async function createHostServer(
   if (ownsHarnessCatalogReconciliations) {
     app.addHook("onClose", async () => harnessCatalogReconciliations.close());
   }
-  const administration = new AdministrationService(
-    dependencies,
-    (id) => harnessCatalogReconciliations.schedule(id),
-    (fields, message) => app.log.warn(fields, message),
+  const administration = new AdministrationService(dependencies, (id) =>
+    harnessCatalogReconciliations.schedule(id),
   );
   const harnessAuthenticationCoordinator = dependencies.harnessAuthenticationCoordinator;
   // Older Runners don't invalidate their catalog after sign-in. Refresh in place:
@@ -1153,14 +1152,20 @@ export async function createHostServer(
     currentRoute: async () =>
       (await dependencies.personalRemoteAccess?.service.status())?.route ?? null,
   };
+  const { deploymentId } = dependencies.discovery.document;
   registerIntegrationAuthorizationRoutes(app, {
     ...(dependencies.pluginOAuth ? { plugins: dependencies.pluginOAuth } : {}),
     attempts: dependencies.integrations.authAttempts,
     authenticator: dependencies.authenticator,
-    deploymentId: dependencies.discovery.document.deploymentId,
+    deploymentId,
   });
   if (dependencies.pluginOAuth)
-    registerPluginOAuthRoutes(app, dependencies.pluginOAuth, dependencies.authenticator);
+    registerPluginOAuthRoutes(
+      app,
+      dependencies.pluginOAuth,
+      dependencies.authenticator,
+      deploymentId,
+    );
   registerTriggerRoutes(app, dependencies.authenticator, dependencies.triggers.service);
   registerTriggerCdpBridge(app, dependencies.browser, dependencies.triggers.controlTokens);
   registerWatchCdpBridge(app, dependencies.browser, dependencies.triggers.watchBrowserTokens);
@@ -2136,13 +2141,25 @@ export async function createHostServer(
       );
     },
     "problems.get": async (_input, context) => {
-      requireRpcSession(context);
+      const ownerId = requireRpcSession(context).user.id;
       if (!dependencies.problems)
         throw new OpensteerError({
           code: "not_found",
           message: "This Opensteer has no problem report",
         });
-      return rpcSuccess(hostApi["problems.get"].success.parse(await dependencies.problems.view()));
+      // These folder names are only for the enrolled workspace's owner. They
+      // never enter HomeProblems, which also supplies the operator and agents.
+      const workspace = await dependencies.managedWorkspace?.identify(
+        dependencies.store.database,
+        ownerId,
+      );
+      const disk = workspace && dependencies.runners.workspaceDisk(workspace.environmentId);
+      return rpcSuccess(
+        hostApi["problems.get"].success.parse({
+          ...(await dependencies.problems.view()),
+          ...(disk ? { workspaceDisk: disk } : {}),
+        }),
+      );
     },
     "mainComputer.change.preview": async (_input, context) => {
       const ownerId = requireRpcSession(context).user.id;
@@ -4363,6 +4380,8 @@ export async function advertisedBootstrapMethods(
  * Each one is read from the same fact that decided whether its routes were
  * registered at all, so the descriptor can never advertise a surface that
  * answers 404.
+ *
+ * Apps of this tree ask for none of `everyHomeHas`. Released ones do, so it stays advertised.
  */
 export function advertisedCapabilities(
   dependencies: Pick<
@@ -4376,49 +4395,18 @@ export function advertisedCapabilities(
   > & { browser?: Pick<BrowserService, "hosted"> },
 ): readonly HostCapability[] {
   return [
-    "automatic-models-v1",
-    "model-access-v1",
+    ...everyHomeHas,
     ...(dependencies.notificationPreviews ? ["notification-preview-v1" as const] : []),
-    "voice-run-v1",
-    "thread-titles-v1",
-    "message-origin-v1",
-    "task-marks-v1",
-    "task-family-v1",
-    "transcript-deferred-work-v1",
-    "workspace-v1",
     "screens-v1",
-    "quiet-tasks-v1",
-    "task-arrangement-v1",
-    "task-groups-v1",
-    "task-group-order-v1",
-    "task-group-pins-v1",
-    "usage-limit-recovery-v1",
-    "ai-setup-v1",
     "mcp-servers-v1",
-    "restore-resume-v1",
-    "message-execution-v1",
+    "task-id-v1",
     "automation-reschedule-v1",
     "file-pieces-v1",
-    "work-follows-main-computer-v1",
     "chat-tasks-v1",
-    "harness-update-v1",
-    "automatic-engine-updates-v1",
-    "ownerViewWindows",
-    "browser-target-control-v1",
-    "browser-backend-v1",
-    "integration-app-finish-v1",
-    "integration-app-return-port-v1",
     ...(dependencies.passkeys === true ? ["browser-passkeys-v1" as const] : []),
-    "browser-control-retarget-v1",
-    "browser-search-suggestions-v1",
     "browser-sign-in-copy-v1",
     ...(offersBrowserExits(dependencies.browser?.hosted) ? [browserExitCapability] : []),
     ...(dependencies.browser?.hosted ? ["hosted-browser-v1" as const] : []),
-    "tab-reopen-v1",
-    "tab-pins-v1",
-    "tab-close-generation-v1",
-    "page-by-tab-v1",
-    "browser-profile-manage-v1",
     ...(dependencies.assets ? (["agent-images-v1", "transcript-media-v1"] as const) : []),
     ...(dependencies.authenticator.identity.nativeOpenIdConfiguration()
       ? (["native-oauth"] as const)
@@ -5336,9 +5324,7 @@ function runnerAuxiliaryModuleDispatch(options: {
         );
       },
       onRenew: (lease) => options.messagingRelay.renew(messagingPeer, lease),
-      onWelcomed: (stream) => {
-        void options.channels.runtimeConnected(stream.identity.runnerId).catch(() => undefined);
-      },
+      onWelcomed: () => options.channels.syncRuntimes(),
       parseMessage: (frame) => MessagingRelayToHostMessageSchema.parse(frame),
       peer: messagingPeer,
       send: (message) => messagingPeer.send(message),

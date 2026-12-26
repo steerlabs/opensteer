@@ -138,6 +138,13 @@
   content: "";
 }
 
+/* What a chat says on the way to its reply is one run with it. */
+.turn--conversation > .reply + :is(.reply, .typing) {
+  margin-top: calc(var(--bubble-gap) - var(--bubble-group-gap));
+}
+
+.turn--conversation > .reply:has(+ :is(.reply, .typing)) .reply__bubble--tail::before,
+.turn--conversation > .reply:has(+ :is(.reply, .typing)) .reply__bubble--tail::after,
 .transcript__row[data-continued] .reply__bubble--tail::before,
 .transcript__row[data-continued] .reply__bubble--tail::after {
   display: none;

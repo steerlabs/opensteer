@@ -460,6 +460,70 @@ integration("Cloud browser lifetime", () => {
     expect(paths).not.toContain("/first");
     expect(JSON.stringify(writes())).not.toContain(browserId);
   });
+  it("gives a running computer such a browser only while nothing leads out of it", async () => {
+    const { id, input, browserId } = await prepare(false);
+    // Free ones of other tests: the first opening would take one of them.
+    await db
+      .updateTable("cloudComputerEgressEndpoints")
+      .set({ retired: true, needsRotation: true })
+      .where("computerId", "is", null)
+      .execute();
+    const { workspaces, ...options } = f.cloudOptions;
+    const { deviceExit: _devices, ...provider } = workspaces!;
+    const store = new CloudComputerStore(db, { ...options, workspaces: provider });
+    const taken = randomUUID();
+    const run = (...args: string[]) => runCloudComputerOperator(store, args);
+    const takeOver = (...args: string[]) => run("browser-take-over", id, taken, ...args);
+    const why = "Suspend this Cloud Computer first, or give it an exit only after the last step";
+    const rows = () =>
+      db
+        .selectFrom("cloudComputerBrowsers")
+        .select(["browser", "state", "startAttempted"])
+        .where("computerId", "=", id)
+        .execute();
+    const untouched = [{ browser: browserId, state: "first", startAttempted: false }];
+    // Where a person may choose a device of theirs as the way out, one could open meanwhile.
+    await expect(runCloudComputerOperator(cloud, ["browser-take-over", id, taken])).rejects.toThrow(
+      why,
+    );
+    const { key } = (await takeOver()) as { key: string };
+    // The Home asks, and the place stays free.
+    expect(await store.browsers.open(deploymentId, input)).toEqual({
+      waiting: "exit not configured",
+    });
+    expect(await rows()).toEqual(untouched);
+
+    // An exit that comes between the two steps, free or its own: refused, and nothing half done.
+    const exit = await addExit();
+    for (const assign of [false, true]) {
+      if (assign) await run("egress-assign", id, exit);
+      await expect(takeOver(key)).rejects.toThrow(why);
+      expect(await rows()).toEqual(untouched);
+    }
+    await db
+      .updateTable("cloudComputerEgressEndpoints")
+      .set({ computerId: null, retired: true, needsRotation: true })
+      .where("id", "=", exit)
+      .execute();
+    controller.mockClear();
+    const answer = { browser: taken, key, taken: true };
+    expect(await takeOver(key)).toEqual(answer);
+    expect(await rows()).toEqual([{ browser: taken, state: "open", startAttempted: true }]);
+    const { state } = await db
+      .selectFrom("cloudComputers")
+      .select("state")
+      .where("id", "=", id)
+      .executeTakeFirstOrThrow();
+    expect(state).toBe("active");
+
+    // The exit comes last. Then it opens as what it is, and the step repeated answers the same.
+    await run("egress-assign", id, await addExit());
+    expect(await takeOver(key)).toEqual(answer);
+    expect(await store.browsers.open(deploymentId, input)).toHaveProperty("url");
+    const paths = writes().map((call) => call.path);
+    expect(paths).toContain("/open");
+    expect(paths).not.toContain("/first");
+  });
   it("tells the browser service's own digest of an allocation", () => {
     // From `digestOf` there: of the JSON string, its quotes included.
     expect(allocationKey("11111111-2222-4333-8444-555555555555")).toBe(

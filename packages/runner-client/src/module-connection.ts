@@ -51,6 +51,8 @@ export interface RunnerModuleStream {
   readonly macSessionVersion?: 1;
   /** The Host reads driver-protocol-12 status: remedy codes, desktop session, input seat. */
   readonly computerUseDriver?: 12;
+  /** The Host sends `host.deliveries.available` when a chat reply may be claimed. */
+  readonly deliveryWake?: 1;
   readonly fence: RunnerAuxiliaryFrameFence;
   /** Present on a browser stream so the relay can verify attach tickets. */
   readonly browserAttachPublicKeys:
@@ -94,6 +96,8 @@ export class RunnerModuleConnection {
   readonly #auxiliaryFence = new RunnerAuxiliaryFenceLedger();
   #identity: RunnerIdentity;
   #enrolled: boolean;
+  /** How long the module's stream was open in the last connection. */
+  #servedMs = 0;
 
   constructor(options: RunnerModuleConnectionOptions) {
     this.#options = options;
@@ -114,12 +118,14 @@ export class RunnerModuleConnection {
   async run(signal: AbortSignal): Promise<void> {
     let failures = 0;
     while (!signal.aborted) {
+      this.#servedMs = 0;
       try {
         await this.#connectOnce(signal);
         failures = 0;
       } catch (error) {
         if (signal.aborted) break;
-        failures += 1;
+        // One that served for longer than the longest wait was no failed attempt in a row.
+        failures = this.#servedMs > maximumReconnectDelayMs ? 1 : failures + 1;
         this.#options.logger.error("Runner module connection closed", {
           module: this.#options.module,
           reason: error instanceof Error ? error.message : String(error),
@@ -149,14 +155,19 @@ export class RunnerModuleConnection {
       );
       try {
         await this.#openStream(auxiliary, auxiliaryFrames, ticket, signal);
-        await this.#pump(
-          primary,
-          primaryFrames,
-          auxiliary,
-          auxiliaryFrames,
-          welcome.heartbeatIntervalMs,
-          signal,
-        );
+        const openedAt = performance.now();
+        try {
+          await this.#pump(
+            primary,
+            primaryFrames,
+            auxiliary,
+            auxiliaryFrames,
+            welcome.heartbeatIntervalMs,
+            signal,
+          );
+        } finally {
+          this.#servedMs = performance.now() - openedAt;
+        }
       } finally {
         this.#auxiliaryFence.release();
         auxiliaryFrames.dispose();
@@ -405,6 +416,7 @@ export class RunnerModuleConnection {
       ...(welcome.screenDriverStandby === 1 ? { screenDriverStandby: 1 } : {}),
       ...(welcome.browserWireVersion ? { browserWireVersion: welcome.browserWireVersion } : {}),
       ...(welcome.passkeys === 1 ? { passkeys: 1 } : {}),
+      ...(welcome.deliveryWake === 1 ? { deliveryWake: 1 } : {}),
       browserAttachPublicKeys: welcome.browserAttachPublicKeys,
       fence,
       send: (frame, binary) => send(socket, frame, binary),

@@ -2,7 +2,7 @@ import { ExitControlSchema } from "@opensteer/protocol";
 import type { BrowserExitService } from "../browser-exit/exit-service.js";
 import { workerCleanupTimeoutMs } from "../computer-use/worker-drain.js";
 import { ComputerUseWorkerCleanup, type ComputerUseSlotPort } from "./computer-use-worker.js";
-import { nodeTrustEnvironment } from "../../../../deploy/container/opensteer-node-trust.mjs";
+import { runnerLaunch, runnerRuntime } from "./runner-launch.js";
 import { DesktopBrowserProfileErasure } from "./browser-profile-erasure.js";
 import { logShutdownError, type ShutdownLog } from "../app/desktop-shutdown.js";
 import { RestartPolicy } from "@opensteer/shared/restartPolicy";
@@ -10,7 +10,8 @@ import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { assertRegularFile } from "@opensteer/shared/privateFiles";
 import { networkCredentialSecrets, redactNetworkCredentials } from "@opensteer/shared/safeMessage";
 import { setPrivateDirectoryMode } from "@opensteer/shared/privateFiles";
-import { cp, lstat, mkdir, readdir, rename, rm } from "node:fs/promises";
+import { copyStoppedDirectory } from "./copy-stopped-directory.js";
+import { lstat, mkdir, readdir, rename, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { desktopDeploymentPaths } from "../app/application-paths.js";
@@ -20,12 +21,10 @@ import {
   EnvironmentIdSchema,
   RunnerIdSchema,
   harnessCatalog,
-  harnessExecutableEnvironmentVariable,
   mainComputerDefaultName,
   shipsHarnessRuntimeBytes,
   type DeploymentId,
   type RunnerId,
-  type ShippedHarnessKind,
   type PresenceProof,
 } from "@opensteer/core";
 import {
@@ -257,12 +256,8 @@ export interface LocalRunnerServiceDependencies {
   readonly restartDelayMs?: (attempt: number) => number;
   /** Backoff delays (ms) for retrying transient automatic session binds. */
   readonly bindRetryDelaysMs?: readonly number[];
-  readonly runtimeRelease?: () => Promise<{
-    readonly agentSkillsDirectory: string;
-    readonly browserHarnessExecutable: string;
-    readonly harnessExecutables: Record<ShippedHarnessKind, string>;
-    readonly nodeExecutable: string;
-  }>;
+  readonly runtimeRelease?: () => Promise<ReturnType<typeof runnerRuntime>>;
+  readonly appVersion?: string;
   /** Bounds on a worker's shutdown; each defaults to the shipped one. */
   readonly stopTimeouts?: {
     readonly workerCleanupMs?: number;
@@ -277,9 +272,16 @@ export interface LocalRunnerServiceDependencies {
   readonly userEnvironment?: PersonalUserEnvironmentPort;
   /** The menu bar's Stop: closed, no Runner launches here, whoever asks. */
   readonly agentsStoppedSince?: () => string | null;
+  readonly assertStartAllowed?: (deploymentId: DeploymentId) => void;
   readonly confirmShutdown?: typeof confirmRunnerShutdown;
   readonly onUncontainedBoot?: (mode: string) => void;
   readonly browserExit?: BrowserExitService;
+}
+
+interface SessionChecks {
+  readonly holdsSession?: () => Promise<boolean>;
+  readonly stillSignedIn?: () => Promise<boolean>;
+  readonly runsElsewhere?: () => Promise<boolean>;
 }
 
 interface RunnerSlot {
@@ -380,6 +382,11 @@ export class LocalRunnerService {
    * reopened forever.
    */
   readonly #awaitingSession = new Set<DeploymentId>();
+  /**
+   * Whose Opensteer runs on another computer now, until that one has confirmed this Mac: under the
+   * intent it was seen with, so that a removal or a new setup forgets it.
+   */
+  readonly #switched = new Map<DeploymentId, number>();
   /** The person pressed Sign in there, and no session has been made since. */
   readonly #signingIn = new Set<DeploymentId>();
   /** Signing in again after a restore: the Host refusing the old session is expected meanwhile. */
@@ -394,6 +401,7 @@ export class LocalRunnerService {
   readonly #computerName: NonNullable<LocalRunnerServiceDependencies["computerName"]>;
   readonly #fork: LocalRunnerServiceDependencies["fork"];
   readonly #homeDirectory: string;
+  readonly #appVersion: string | undefined;
   readonly #inspectIdentity: NonNullable<LocalRunnerServiceDependencies["inspectIdentity"]>;
   readonly #listeners = new Set<() => void>();
   readonly #preferenceMutations = new MutationQueue();
@@ -415,6 +423,7 @@ export class LocalRunnerService {
   #shuttingDown = false;
   readonly #agentsStoppedSince: (() => string | null) | undefined;
   readonly #confirmShutdown: typeof confirmRunnerShutdown;
+  readonly #assertStartAllowed: LocalRunnerServiceDependencies["assertStartAllowed"];
   readonly #onUncontainedBoot: LocalRunnerServiceDependencies["onUncontainedBoot"];
   readonly #onFinishingSignIn: LocalRunnerServiceDependencies["onFinishingSignIn"];
   readonly #browserExit: BrowserExitService | undefined;
@@ -438,19 +447,14 @@ export class LocalRunnerService {
     this.#computerUse = dependencies.computerUse;
     this.#computerName = dependencies.computerName ?? computerName;
     this.#fork = dependencies.fork;
+    this.#appVersion = dependencies.appVersion;
     this.#homeDirectory = path.resolve(dependencies.homeDirectory ?? homedir());
     this.#inspectIdentity = dependencies.inspectIdentity ?? inspectRunnerIdentity;
     this.#runtimeRelease =
       dependencies.runtimeRelease ??
       (async () => {
         try {
-          const release = await readPersonalRuntimeRelease(config.personal.releaseDirectory);
-          return {
-            agentSkillsDirectory: release.assets.agentSkills,
-            browserHarnessExecutable: release.entrypoints.browserHarness,
-            harnessExecutables: release.harnesses,
-            nodeExecutable: release.entrypoints.node,
-          };
+          return runnerRuntime(await readPersonalRuntimeRelease(config.personal.releaseDirectory));
         } catch (error) {
           throw new Error(
             "The bundled Personal agent runtime is unavailable. Repair or reinstall Opensteer to connect this Mac.",
@@ -473,6 +477,7 @@ export class LocalRunnerService {
     this.#userEnvironment = dependencies.userEnvironment ?? new NativePersonalUserEnvironment();
     this.#agentsStoppedSince = dependencies.agentsStoppedSince;
     this.#confirmShutdown = dependencies.confirmShutdown ?? confirmRunnerShutdown;
+    this.#assertStartAllowed = dependencies.assertStartAllowed;
     this.#onUncontainedBoot = dependencies.onUncontainedBoot;
     this.#onFinishingSignIn = dependencies.onFinishingSignIn;
     this.#browserExit = dependencies.browserExit;
@@ -755,30 +760,32 @@ export class LocalRunnerService {
       this.#assertCurrentIntent(slot, intentGeneration);
       const target = await this.#targets.resolve(parsed.deploymentId);
       if (target.source.kind === "account") this.#assertAccountSource(target.source);
-      if (
-        membership?.prepared &&
-        parsed.enrollmentToken &&
-        membership.pendingEnrollment?.tokenHash !==
-          createHash("sha256").update(parsed.enrollmentToken).digest("hex")
-      )
-        throw new Error("This enrollment does not belong to the prepared setup attempt.");
-      if (!hostFollows(membership, target))
-        throw new Error("This Opensteer changed. Add this Mac again.");
       slot.waiting = false;
       this.#assertCurrentIntent(slot, intentGeneration);
       // Membership is durable before the worker exists. A crash between the
       // Runner saving its enrolled identity and this app hearing about it
       // would otherwise leave a computer the Deployment lists and this Mac
       // never starts again — and, on Personal, with no switch to press.
-      const identity = await new FileRunnerIdentityStore({
-        dataDirectory: this.#deploymentDataDirectory(parsed.deploymentId),
-      }).loadOrCreate();
-      this.#assertCurrentIntent(slot, intentGeneration);
-      await this.#mutatePreference((preference) => {
+      await this.#mutatePreference(async (preference) => {
         this.#assertCurrentIntent(slot, intentGeneration);
         const current = preference.runners[parsed.deploymentId];
         if (current && current.state !== "active")
           throw new Error("Device setup was cancelled by removal.");
+        if (
+          current?.prepared &&
+          parsed.enrollmentToken &&
+          current.pendingEnrollment?.tokenHash !==
+            createHash("sha256").update(parsed.enrollmentToken).digest("hex")
+        )
+          throw new Error("This enrollment does not belong to the prepared setup attempt.");
+        if (!hostFollows(current, target))
+          throw new Error("This Opensteer changed. Add this Mac again.");
+        if (target.source.kind === "account") this.#assertAccountSource(target.source);
+        // A former main computer may still be installing this very identity.
+        const identity = await new FileRunnerIdentityStore({
+          dataDirectory: this.#deploymentDataDirectory(parsed.deploymentId),
+        }).loadOrCreate();
+        this.#assertCurrentIntent(slot, intentGeneration);
         if (target.source.kind === "account") this.#assertAccountSource(target.source);
         return {
           ...preference,
@@ -1541,19 +1548,18 @@ export class LocalRunnerService {
   /**
    * That Opensteer refused this Mac for want of a session. `holdsSession` says whether this Mac has
    * one there. Where it has none, and none was ever bound or the person is signing in now, none was
-   * lost: the request only went out before the new one was made.
+   * lost: the request only went out before the new one was made. `runsElsewhere` asks whether
+   * another computer refused it: the address stays when Opensteer switches, and one that never gave
+   * a session ends none. This Mac then follows the account there (`#switched`).
    */
-  sessionLost(
-    deploymentIdInput: string,
-    holdsSession: () => Promise<boolean> = () => Promise.resolve(true),
-  ): Promise<void> {
+  sessionLost(deploymentIdInput: string, checks: SessionChecks = {}): Promise<void> {
     const deploymentId = DeploymentIdSchema.parse(deploymentIdInput);
     // Main hears one loss from every HostSession and from both the ended and
     // the unauthorized report. They are one event: the second must not see the
     // first half-applied and start a confirmation of its own.
     const pending = this.#sessionLosses.get(deploymentId);
     if (pending) return pending;
-    const loss = this.#sessionLostNow(deploymentId, holdsSession).finally(() => {
+    const loss = this.#sessionLostNow(deploymentId, checks).finally(() => {
       if (this.#sessionLosses.get(deploymentId) === loss) this.#sessionLosses.delete(deploymentId);
     });
     this.#sessionLosses.set(deploymentId, loss);
@@ -1562,7 +1568,7 @@ export class LocalRunnerService {
 
   async #sessionLostNow(
     deploymentId: DeploymentId,
-    holdsSession: () => Promise<boolean>,
+    { holdsSession, stillSignedIn, runsElsewhere }: SessionChecks,
   ): Promise<void> {
     // The Host already said it keeps this device and wants a new sign-in, which is under way.
     if (this.#signingInAgain.has(deploymentId)) return;
@@ -1570,7 +1576,13 @@ export class LocalRunnerService {
     if (row?.state !== "active" || !row.runnerId || row.confirmingSession) return;
     // Already fenced and waiting for sign-in: there is nothing to confirm.
     if (row.needsSignIn) return;
-    if ((!row.boundSession || this.#signingIn.has(deploymentId)) && !(await holdsSession())) return;
+    if (!row.boundSession || this.#signingIn.has(deploymentId)) {
+      if (holdsSession && !(await holdsSession())) return;
+      // A request sent before sign-in can be refused just as the new cookie arrives.
+      // Only the Home accepting it now settles that question. A failed check proves nothing.
+      if (await stillSignedIn?.().catch(() => false)) return;
+    }
+    if (await runsElsewhere?.()) return;
     this.#clearBindState(deploymentId);
     if (this.#awaitingSession.has(deploymentId)) {
       await this.#requireSignIn(deploymentId, row.generation);
@@ -1627,8 +1639,9 @@ export class LocalRunnerService {
   }
 
   /**
-   * The Host keeps this device but wants its owner signed in on it again (Opensteer was restored
-   * from a backup, which can't know what was removed after it). That answer is the Host's own word
+   * The Host keeps this device but wants its owner signed in on it again: Opensteer was restored
+   * from a backup, which can't know what was removed after it, or it switched to another computer,
+   * which can't read the session the one before gave. That answer is the Host's own word
    * that this device was not removed, so a confirmation under way is settled by it. With the
    * account still signed in here, a new session at that Opensteer is bound with this device's key
    * and the Runner carries on; the person sees nothing. Without one, this Mac asks them to sign in
@@ -2006,6 +2019,8 @@ export class LocalRunnerService {
         const intentGeneration = this.#enableIntent(slot);
         let target: DesktopLocalRunnerTarget;
         try {
+          // A restart of the worker cannot clear a hold that lasts until this app quits.
+          this.#assertStartAllowed?.(deploymentId);
           target = await this.#targets.resolve(deploymentId);
         } catch (error) {
           await this.#stop(slot);
@@ -2034,6 +2049,13 @@ export class LocalRunnerService {
           const row = current.runners[deploymentId];
           if (row?.state !== "active" || !this.#intentIsCurrent(slot, intentGeneration))
             return current;
+          if (
+            row.hostAuthority &&
+            !isSameHost(row.hostAuthority, target.authority) &&
+            // The computer before had ended the session itself: that stands.
+            !this.#awaitingSession.has(deploymentId)
+          )
+            this.#switched.set(deploymentId, intentGeneration);
           return {
             ...current,
             runners: {
@@ -2091,6 +2113,7 @@ export class LocalRunnerService {
     enrollmentToken: string | undefined,
     intentGeneration: number,
   ): Promise<DesktopLocalExecutionStatus> {
+    this.#assertStartAllowed?.(target.deploymentId);
     const slot = this.#slot(target.deploymentId);
     this.#assertCurrentIntent(slot, intentGeneration);
     if (slot.startPromise) {
@@ -2247,40 +2270,28 @@ export class LocalRunnerService {
       await this.#stopSlotComputerUse(slot);
       this.#assertCurrentIntent(slot, intentGeneration);
     }
-    // This Runner dials its Home over TLS from Electron's utility process,
-    // which takes Node's own variable for the computer's certificates but not
-    // the argument (`opensteer-node-trust.mjs`).
-    const environment = nodeTrustEnvironment(
-      runnerEnvironment({
-        ...(browser ? { browser } : {}),
-        ...(computerUse ? { computerUse } : {}),
-        baseEnvironment: userEnvironment,
-        config: this.#config,
-        deploymentShape: target.deploymentShape,
-        execution: {
-          agentSkillsDirectory: runtimeRelease.agentSkillsDirectory,
-          browserHarnessExecutable: runtimeRelease.browserHarnessExecutable,
-          harnessExecutables: runtimeRelease.harnessExecutables,
-        },
-        hostUrl: target.hostUrl,
-        homeDirectory: this.#homeDirectory,
-        nodeExecutable: runtimeRelease.nodeExecutable,
-        runnerDataDirectory,
-        runnerName,
-      }),
-      { environmentInputs: "drop" },
-    );
-    const networkSecrets = networkCredentialSecrets(environment);
-    const workerSecrets = runnerSecrets({
-      ...(browser ? { browser } : {}),
-      ...(computerUse ? { computerUse } : {}),
+    const launch = runnerLaunch({
+      kind: "local",
+      appVersion: this.#appVersion,
+      baseEnvironment: userEnvironment,
+      browser,
+      computerUse,
+      config: this.#config,
+      dataDirectory: runnerDataDirectory,
       enrollmentToken,
+      homeDirectory: this.#homeDirectory,
+      name: runnerName,
+      runtime: runtimeRelease,
+      target,
     });
+    const networkSecrets = networkCredentialSecrets(launch.environment);
+    const workerSecrets = launch.secretInput;
     this.#assertCurrentIntent(slot, intentGeneration);
     const stoppedSince = this.#agentsStoppedSince?.();
-    const child = this.#fork(this.#config.localExecution.runnerWorkerPath, [], {
-      cwd: runnerDataDirectory,
-      env: environment,
+    this.#assertStartAllowed?.(target.deploymentId);
+    const child = this.#fork(launch.executable, launch.arguments, {
+      cwd: launch.cwd,
+      env: launch.environment,
       serviceName: `Opensteer (${runnerName})`,
       stdio: "pipe",
     });
@@ -2480,14 +2491,19 @@ export class LocalRunnerService {
                       },
                     };
                   });
+                  const switched = this.#switched.get(target.deploymentId) === intentGeneration;
+                  this.#switched.delete(target.deploymentId);
                   if (
                     !(await readMemberships(this.#preferencePath)).runners[target.deploymentId]
                       ?.needsSignIn
                   ) {
-                    // Reopened on the membership alone: until a session works
-                    // again, the next session loss asks for sign-in.
-                    if (confirmedNow) this.#awaitingSession.add(target.deploymentId);
-                    await this.#allowDeployment(target.deploymentId);
+                    if (switched) void this.#signInAgain(target.deploymentId);
+                    else {
+                      // Reopened on the membership alone: until a session works
+                      // again, the next session loss asks for sign-in.
+                      if (confirmedNow) this.#awaitingSession.add(target.deploymentId);
+                      await this.#allowDeployment(target.deploymentId);
+                    }
                   }
                   if (!this.#intentIsCurrent(slot, intentGeneration)) {
                     cancel();
@@ -2513,7 +2529,9 @@ export class LocalRunnerService {
                   const status = await this.status(target.deploymentId);
                   if (messageGeneration !== statusGeneration || slot.child !== child) return;
                   if (settleStartup()) resolvePromise(status);
+                  // After a switch it comes back with everything once the session is there.
                   if (
+                    !switched &&
                     membership?.confirmingSession &&
                     status.membership?.sessionState === "ready" &&
                     (this.#browser || this.#computerUse)
@@ -2842,13 +2860,14 @@ export class LocalRunnerService {
     readonly deploymentId: string;
     readonly identityDirectory: string;
     readonly runnerName: string;
+    readonly onSessionCleared?: () => void;
   }): Promise<void> {
     const deploymentId = DeploymentIdSchema.parse(input.deploymentId);
-    const source = await this.#inspectIdentity(input.identityDirectory);
-    if (!source?.enrolled) return;
     const directory = this.#deploymentDataDirectory(deploymentId);
     let carried = false;
     await this.#mutatePreference(async (preference) => {
+      const source = await this.#inspectIdentity(input.identityDirectory);
+      if (!source?.enrolled) return preference;
       const row = preference.runners[deploymentId];
       if (row?.state === "active") {
         carried = row.runnerId === source.runnerId;
@@ -2857,19 +2876,31 @@ export class LocalRunnerService {
       if (row && (row.state !== "removed" || row.erasePending)) return preference;
       const present = await this.#inspectIdentity(directory);
       if (present && present.runnerId !== source.runnerId) return preference;
+      // Drop the former session before the slow copy. The new Home can already
+      // be open by the time the identity is published, even if only to read notifications.
+      await this.#clearSession(deploymentId);
+      input.onSessionCleared?.();
       if (!present) {
-        await mkdir(path.dirname(directory), { mode: 0o700, recursive: true });
-        await cp(input.identityDirectory, directory, {
-          errorOnExist: false,
-          force: false,
-          preserveTimestamps: true,
-          recursive: true,
-        });
+        // A previous version could quit while writing directly into the live folder.
+        // Preserve any such files apart instead of merging them into a new identity.
+        try {
+          await rename(directory, `${directory}.unclaimed-${randomUUID()}`);
+        } catch (error) {
+          if (nodeErrorCode(error) !== "ENOENT") throw error;
+        }
+        const omit = new Set(
+          ["protocol-logs", "agent-home-copy", "agent-home-pack"].map((name) =>
+            path.join(input.identityDirectory, name),
+          ),
+        );
+        await copyStoppedDirectory(
+          input.identityDirectory,
+          directory,
+          `${directory}.copying`,
+          omit,
+        );
         await syncDirectory(path.dirname(directory));
       }
-      // A session left from an earlier time as its device is worth nothing at the new Home. Kept,
-      // its refusal would read as a session lost, and ask the person to sign in again.
-      await this.#clearSession(deploymentId);
       carried = true;
       return {
         ...preference,
@@ -3412,106 +3443,6 @@ export function electronUtilityProcessFork(
       stdio: options.stdio,
     }) as UtilityProcess;
   };
-}
-
-interface RunnerExecutionEnvironment {
-  readonly agentSkillsDirectory: string;
-  readonly browserHarnessExecutable: string;
-  readonly harnessExecutables: Record<ShippedHarnessKind, string>;
-}
-
-/**
- * The credentials the local Runner needs, which never enter its environment:
- * they are posted to the worker (see `runner-worker-secrets.ts`).
- */
-function runnerSecrets(input: {
-  readonly browser?: PersonalLocalBrowserHandle;
-  readonly computerUse?: { readonly token: string; readonly url: URL };
-  readonly enrollmentToken: string | undefined;
-}): Record<string, string> {
-  return {
-    ...(input.browser ? { OPENSTEER_BROWSER_BRIDGE_TOKEN: input.browser.bridgeToken } : {}),
-    ...(input.computerUse ? { OPENSTEER_COMPUTER_USE_BRIDGE_TOKEN: input.computerUse.token } : {}),
-    ...(input.enrollmentToken ? { OPENSTEER_RUNNER_ENROLLMENT_TOKEN: input.enrollmentToken } : {}),
-  };
-}
-
-function runnerEnvironment(input: {
-  readonly baseEnvironment: Readonly<Record<string, string>>;
-  readonly browser?: PersonalLocalBrowserHandle;
-  readonly computerUse?: { readonly token: string; readonly url: URL };
-  readonly config: DesktopConfiguration;
-  readonly deploymentShape: DesktopLocalRunnerTarget["deploymentShape"];
-  readonly execution: RunnerExecutionEnvironment;
-  readonly hostUrl: string;
-  readonly homeDirectory: string;
-  readonly nodeExecutable: string;
-  readonly runnerDataDirectory: string;
-  readonly runnerName: string;
-}): Record<string, string> {
-  const { execution } = input;
-  return Object.fromEntries(
-    Object.entries({
-      ...input.baseEnvironment,
-      ...(input.browser
-        ? {
-            OPENSTEER_BROWSER_BRIDGE_URL: input.browser.url.toString(),
-            OPENSTEER_BROWSER_RUNTIME_ID: input.browser.runtimeId,
-          }
-        : {}),
-      // Stated rather than implied: without the URL and its token the Runner's
-      // `integrations` handler answers every computer-use frame with
-      // `unsupported` and the sentence that names the desktop app.
-      ...(input.computerUse
-        ? { OPENSTEER_COMPUTER_USE_BRIDGE_URL: input.computerUse.url.toString() }
-        : {}),
-      HOME: input.homeDirectory,
-      OPENSTEER_AGENT_SKILLS_DIRECTORY: execution.agentSkillsDirectory,
-      OPENSTEER_BROWSER_HARNESS: execution.browserHarnessExecutable,
-      // Nothing names an executable for an `installed` engine: the
-      // Runner's variable for it is optional and defaults to the
-      // documented install location on the person's own machine.
-      ...Object.fromEntries(
-        harnessCatalog
-          .filter(shipsHarnessRuntimeBytes)
-          .map((entry) => [
-            harnessExecutableEnvironmentVariable(entry.kind),
-            execution.harnessExecutables[entry.kind],
-          ]),
-      ),
-      OPENSTEER_DEPLOYMENT_KIND: input.deploymentShape.kind,
-      OPENSTEER_HOST_URL: new URL(input.hostUrl).toString(),
-      OPENSTEER_MODE: input.config.mode,
-      OPENSTEER_NATIVE_FS_HELPER: input.config.localExecution.nativeFsHelperBinary,
-      OPENSTEER_NODE_EXECUTABLE: input.nodeExecutable,
-      OPENSTEER_RUNNER_DATA_DIR: input.runnerDataDirectory,
-      // `main` is the Personal Host's own Runner, which this one never is: a
-      // desktop Runner reaches a Personal Deployment over its signed route.
-      OPENSTEER_RUNNER_KIND: "local",
-      OPENSTEER_RUNNER_MODULES: runnerModules(
-        input.browser !== undefined,
-        input.computerUse !== undefined,
-      ),
-      OPENSTEER_RUNNER_NAME: input.runnerName,
-    }).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
-  );
-}
-
-/**
- * What this process runs, independently of its fixed enrollment grant.
- * `messaging` carries the transports only this Mac can hold, through the
- * helper computer use already runs; a Host this desktop reaches speaks its
- * protocol epoch exactly, so it accepts the module.
- */
-export function runnerModules(hasBrowser: boolean, hasComputerUse: boolean): string {
-  const modules = [
-    "agents",
-    ...(hasBrowser ? ["browser"] : []),
-    "integrations",
-    ...(hasComputerUse ? ["messaging"] : []),
-    "shell",
-  ];
-  return modules.join(",");
 }
 
 /**

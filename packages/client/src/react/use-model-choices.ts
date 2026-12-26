@@ -52,7 +52,7 @@ export function useDefaultModel(client: HostClient | null) {
           );
   // A model no computer lists now stays the choice until the person changes it.
   if (current) add(current, current.modelSelection.modelId);
-  if (!client?.getSnapshot().messageExecutionAvailable || models.size === 0) return null;
+  if (!client || models.size === 0) return null;
   return {
     title: "Model for new tasks",
     note: "Used where an account has it. A task can still use another model.",

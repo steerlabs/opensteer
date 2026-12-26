@@ -306,7 +306,7 @@ export class OrdinaryHome {
 
   #taskList(args: Record<string, unknown>) {
     const since = typeof args.changedSince === "string" ? Date.parse(args.changedSince) : null;
-    const query = typeof args.query === "string" ? args.query.toLowerCase() : null;
+    const query = typeof args.query === "string" ? args.query.trim().toLowerCase() : null;
     const tasks = this.#testCase.tasks
       .flatMap(({ task, items }) => {
         if (args.parentTaskId && task.parentTaskId !== args.parentTaskId) return [];
@@ -318,6 +318,7 @@ export class OrdinaryHome {
           return [];
         if (
           query &&
+          !(query.length >= 10 && task.id.startsWith(query)) &&
           !task.title?.toLowerCase().includes(query) &&
           !items.some(
             (item) =>

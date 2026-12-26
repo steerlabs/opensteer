@@ -66,8 +66,6 @@ export interface ObservedDetail {
    * (the Host's history moved to a new epoch). Nothing while it is not subscribed.
    */
   recut(): void;
-  /** Whether the connected Host advertises `transcript-deferred-work-v1`. */
-  acceptDeferredWork(): boolean;
   /** Current confirmed deployment/viewer/epoch identity, if attached and synchronized. */
   identity(): ScopedPersonalIdentity | undefined;
   controller?: AbortController | undefined;
@@ -181,6 +179,9 @@ export class ScopedPersonalStream {
   #shellReady = false;
   #earlyBytes = 0;
   #attachment = 0;
+  // A phone can disconnect in the same turn as the background flush. Only a new
+  // subscription (or loss of authority) supersedes that last synchronized cut.
+  #shellSubscription = 0;
   #watchPending = false;
   readonly #early: Frame[] = [];
   /** Live stream identities this socket's Host named, by handle. */
@@ -207,7 +208,6 @@ export class ScopedPersonalStream {
     resources?: PersonalResourcePort,
     cacheDeploymentId?: string,
     released?: () => void,
-    acceptDeferredWork?: () => boolean,
     whenQuiet?: CheckpointQuietGate,
     savedStart: SavedStartPolicy = "after-confirmation",
     tabs?: PersonalTabsPort,
@@ -218,7 +218,6 @@ export class ScopedPersonalStream {
     this.#resources = resources;
     this.#cacheDeploymentId = cacheDeploymentId;
     this.#released = released;
-    this.#acceptDeferredWork = acceptDeferredWork ?? (() => false);
     if (savedStart === "immediate") {
       const authority = this.#authority;
       this.#startup = this.#restore()
@@ -232,7 +231,6 @@ export class ScopedPersonalStream {
 
   /** Told after the stream lets go of an inactive scope, so what was built on it can go too. */
   readonly #released: (() => void) | undefined;
-  readonly #acceptDeferredWork: () => boolean;
 
   peekDetail(scope: DetailScope) {
     return this.#details.get(scopeKey(scope));
@@ -245,7 +243,7 @@ export class ScopedPersonalStream {
     const detail: ObservedDetail = {
       scope,
       transcript: new ThreadTranscriptStore(),
-      text: new ItemTextStore(),
+      text: new ItemTextStore(() => this.#background),
       observers: 0,
       heldBytes: 0,
       liveBytes: 0,
@@ -254,7 +252,6 @@ export class ScopedPersonalStream {
       recut: () => {
         if (detail.slot) this.#subscribe(detail, false, true);
       },
-      acceptDeferredWork: () => this.#acceptDeferredWork(),
       identity: () => this.#identity,
     };
     this.#details.set(key, detail);
@@ -374,6 +371,7 @@ export class ScopedPersonalStream {
     this.#attachment++;
     this.#fenced = false;
     const generation = ++this.#generation;
+    this.#shellSubscription++;
     this.shell.begin(generation, true);
     const candidate = this.#candidate;
     // A reconnect still holds every row in memory, even when they don't fit on disk.
@@ -412,6 +410,8 @@ export class ScopedPersonalStream {
   }
 
   disconnect() {
+    // Freeze can follow backgrounding before the next checkpoint timer.
+    if (this.#background) this.flushCheckpoints();
     this.#send = undefined;
     this.#handles.clear();
     this.#shellReady = false;
@@ -566,7 +566,10 @@ export class ScopedPersonalStream {
   setBackground(background: boolean) {
     if (background === this.#background) return;
     this.#background = background;
-    if (background) this.flushCheckpoints();
+    if (background) {
+      this.flushCheckpoints();
+      for (const detail of this.#details.values()) detail.text.flush();
+    }
     this.#reconcile();
   }
 
@@ -668,6 +671,7 @@ export class ScopedPersonalStream {
   repairShell() {
     if (!this.#send) return;
     const generation = ++this.#generation;
+    this.#shellSubscription++;
     this.shell.begin(generation, true);
     this.#send({
       type: "client.subscribe",
@@ -752,6 +756,8 @@ export class ScopedPersonalStream {
           ? [...previous.tasks.keys()].filter((id) => !this.shell.getSnapshot().tasks.has(id))
           : [];
     for (const threadId of gone) this.#forgetTask(threadId);
+    // An attach names every task it holds, and reads each view anew by itself.
+    if (this.#shellReady && !firstCut) this.#readNewTasks(previous.tasks);
     this.#ack(frame);
     this.#checkpoint(shellScope);
     if (firstCut) {
@@ -840,6 +846,24 @@ export class ScopedPersonalStream {
       ((this.#shellReady && shell.synchronized) || this.showingSavedStart) &&
       shell.tasks.has(threadId)
     );
+  }
+
+  /**
+   * A view can be open before its task is made, here or on another device. It was told there is no
+   * such task, or is about to be: it asks again once the shell first lists it.
+   */
+  #readNewTasks(before: ReadonlyMap<string, unknown>) {
+    const { tasks } = this.shell.getSnapshot();
+    if (tasks === before) return;
+    let unread = false;
+    for (const detail of this.#details.values()) {
+      const { threadId } = detail.scope;
+      if (before.has(threadId) || !tasks.has(threadId)) continue;
+      if (detail.transcript.getSnapshot().synchronized) continue;
+      if (detail.slot) this.#subscribe(detail, false, true);
+      else unread = true;
+    }
+    if (unread) this.#reconcile();
   }
 
   /** A task the shell no longer holds: its saved and retained cuts go, here and on disk. */
@@ -1233,7 +1257,7 @@ export class ScopedPersonalStream {
       scope: detail.scope,
       generation,
       ...(cursor ? { cursor } : {}),
-      ...(this.#acceptDeferredWork() ? { acceptDeferredWork: true as const } : {}),
+      acceptDeferredWork: true,
     } satisfies Omit<Subscribe, "type">;
     if (!attaching) this.#send?.({ type: "client.subscribe", ...subscription });
     return subscription;
@@ -1312,9 +1336,7 @@ export class ScopedPersonalStream {
 
   #markDirty(key: PersonalCacheScope["scopeKey"], entry: Dirty) {
     this.#dirty.set(key, entry);
-    if (this.#background) {
-      this.flushCheckpoints();
-    } else if (!this.#quietRequest) {
+    if (!this.#quietRequest) {
       this.#flushTimer ??= setTimeout(
         () => this.flushCheckpoints({ defer: true }),
         checkpointIntervalMs,
@@ -1364,8 +1386,7 @@ export class ScopedPersonalStream {
       if (!checkpoint) continue;
       const authority = this.#authority;
       const detail = entry?.detail;
-      const generation = () =>
-        detail ? detail.subscriptions : this.shell.getSnapshot().generation;
+      const generation = () => (detail ? detail.subscriptions : this.#shellSubscription);
       const taken = generation();
       const current = () =>
         authority === this.#authority &&
@@ -1408,6 +1429,7 @@ export class ScopedPersonalStream {
         scope: key,
         cursor,
         kind: "detail",
+        folded: true,
         state: {
           ...snapshot,
           items: snapshot.items.map(strip),
@@ -1514,7 +1536,17 @@ function validDetailCheckpoint(
     frame.data.snapshot.nextAfter != null
   )
     return;
-  return { cursor: cursor.data, state: frame.data.snapshot };
+  const state = frame.data.snapshot;
+  // Saved by an app that did not always ask for folded work: steps may be missing from it, and no
+  // later change brings them.
+  if (
+    scope.kind === "thread" &&
+    !held.folded &&
+    state.nextBefore &&
+    !state.items.some((item) => "deferredWork" in item && item.deferredWork)
+  )
+    return;
+  return { cursor: cursor.data, state };
 }
 
 function sameIdentity(

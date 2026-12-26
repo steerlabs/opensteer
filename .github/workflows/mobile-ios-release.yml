@@ -84,7 +84,7 @@ jobs:
         run: git fetch --no-tags --no-prune origin '+refs/mobile-releases/mobile-*:refs/tags/mobile-*'
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
-          node-version-file: package.json
+          node-version: "24.24.0"
       # The run that waited may carry an older commit than one whose run it replaced, since CI runs
       # finish out of order: the plan ships main's newest commit whose CI passed instead.
       - id: plan
@@ -136,7 +136,7 @@ jobs:
       # Use main's policy and current tags even when promoting an older beta.
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
-          node-version-file: package.json
+          node-version: "24.24.0"
       - name: Check compatibility with installed Homes and select the exact source
         env:
           SHA: ${{ needs.plan.outputs.sha }}
@@ -202,7 +202,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
-          node-version-file: package.json
+          node-version: "24.24.0"
       - name: Check the binary's original source against current policy
         env:
           UPLOAD_SHA: ${{ needs.beta.outputs.upload_sha }}
@@ -241,7 +241,7 @@ jobs:
         run: git fetch --no-tags --no-prune origin '+refs/mobile-releases/mobile-*:refs/tags/mobile-*'
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
-          node-version-file: package.json
+          node-version: "24.24.0"
       - name: Check compatibility with installed Homes and select the exact source
         env:
           SHA: ${{ needs.plan.outputs.sha }}
@@ -295,7 +295,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
-          node-version-file: package.json
+          node-version: "24.24.0"
       - name: Check the proposed App Store release
         env:
           SHA: ${{ needs.plan.outputs.sha }}
@@ -325,7 +325,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
-          node-version-file: package.json
+          node-version: "24.24.0"
       - name: Check the proposed App Store release
         env:
           SHA: ${{ needs.plan.outputs.sha }}
@@ -360,7 +360,7 @@ jobs:
       # Use main's policy and current tags even when promoting an older beta.
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
-          node-version-file: package.json
+          node-version: "24.24.0"
       - name: Check compatibility with installed Homes and select the exact source
         env:
           SHA: ${{ needs.plan.outputs.sha }}
@@ -430,7 +430,7 @@ jobs:
       # Use main's policy and current tags even when promoting an older beta.
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
-          node-version-file: package.json
+          node-version: "24.24.0"
       - name: Check compatibility with installed Homes and select the exact source
         env:
           SHA: ${{ needs.plan.outputs.sha }}

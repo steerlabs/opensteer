@@ -6,13 +6,14 @@ import {
   PersonalHostAccountLinkChallengeIdSchema,
   ConnectOperationIdSchema,
 } from "@opensteer/control-plane-protocol";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PersonalDeploymentManifest } from "../secrets/personal-deployment-store.js";
 import {
   NativePersonalHostControl,
   NativePersonalRemoteHostControl,
   PersonalHostRefusalError,
 } from "./personal-host-control.js";
+import type { PersonalHostRuntimeRecord } from "./personal-host-runtime.js";
 import { testPersonalHostRuntime } from "./personal-host-runtime-test-support.js";
 
 const hostOrigin = "http://127.0.0.1:4310";
@@ -124,6 +125,146 @@ describe("NativePersonalHostControl bootstrap", () => {
       control.ensureAgentHome(hostOrigin, deployment.deploymentId, new AbortController().signal),
     ).resolves.toBeUndefined();
     expect(requests.map(({ url }) => url)).toEqual([shellUrl]);
+  });
+
+  describe("on a busy computer", () => {
+    // The clock runs on by itself; a test that needs hours of it moves it.
+    beforeEach(() => {
+      vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const token = "a".repeat(43);
+    const answers = (request: Request): Response => {
+      if (request.url.endsWith("/v1/rpc/auth.setup.claim")) return ownerClaimRpcData();
+      if (request.url.endsWith("/v1/local-bootstrap"))
+        return json({ runnerEnrollmentToken: "runner-enrollment-token-12345", setupUrl: null });
+      return shellData();
+    };
+
+    /** A Host that takes `tookMs` over every answer, and gives none to a question given up before. */
+    function slowHost(tookMs: number, claimMs = tookMs) {
+      const asked: string[] = [];
+      const fetch = (_deploymentId: string, input: URL | RequestInfo, init: RequestInit) =>
+        new Promise<Response>((resolve, reject) => {
+          const request = new Request(input, init);
+          asked.push(new URL(request.url).pathname);
+          const timer = setTimeout(
+            () => resolve(answers(request)),
+            request.url.endsWith("/v1/rpc/auth.setup.claim") ? claimMs : tookMs,
+          );
+          init.signal?.addEventListener("abort", () => {
+            clearTimeout(timer);
+            reject(init.signal?.reason);
+          });
+        });
+      return { asked, fetch };
+    }
+
+    it("waits for a Host that takes longer than two seconds over each answer", async () => {
+      const deployment = manifest();
+      const host = slowHost(5_000);
+      const control = new NativePersonalHostControl({ fetch: host.fetch });
+      const { signal } = new AbortController();
+
+      const claims = () => host.asked.filter((path) => path.endsWith("auth.setup.claim")).length;
+      for (const ownerInitialized of [false, true]) {
+        const before = claims();
+        const bootstrap = expect(
+          control.bootstrap(hostOrigin, { ...deployment, ownerInitialized }, token, signal),
+        ).resolves.toEqual({ runnerEnrollmentToken: "runner-enrollment-token-12345" });
+        await vi.advanceTimersByTimeAsync(60_000);
+        await bootstrap;
+        // The claim that makes the owner is never put twice: the Host refuses the second for good.
+        expect(claims() - before).toBe(ownerInitialized ? 3 : 1);
+      }
+
+      const home = expect(
+        control.ensureAgentHome(hostOrigin, deployment.deploymentId, signal),
+      ).resolves.toBeUndefined();
+      await vi.advanceTimersByTimeAsync(20_000);
+      await home;
+      // Asked again with twice the time after 2 s and 4 s, not over and over.
+      expect(host.asked.filter((path) => path.endsWith("personal.shell.get"))).toHaveLength(3);
+    });
+
+    it("waits for the claim that makes the owner for as long as the start does, and puts it once", async () => {
+      const deployment = { ...manifest(), ownerInitialized: false };
+      const host = slowHost(10, 240_000);
+      const control = new NativePersonalHostControl({ fetch: host.fetch });
+      const claims = () => host.asked.filter((path) => path.endsWith("auth.setup.claim")).length;
+
+      const claimed = expect(
+        control.bootstrap(hostOrigin, deployment, token, new AbortController().signal),
+      ).resolves.toEqual({ runnerEnrollmentToken: "runner-enrollment-token-12345" });
+      await vi.advanceTimersByTimeAsync(241_000);
+      await claimed;
+      expect(claims()).toBe(1);
+
+      const start = new AbortController();
+      const ended = expect(
+        control.bootstrap(hostOrigin, deployment, token, start.signal),
+      ).rejects.toThrow("The start ended.");
+      await vi.advanceTimersByTimeAsync(100_000);
+      start.abort(new Error("The start ended."));
+      await ended;
+      expect(claims()).toBe(2);
+    });
+
+    it("asks a starting Host again when a connection to it broke, and no other failure", async () => {
+      const deployment = manifest();
+      const seen: string[] = [];
+      let refusal: Response | undefined;
+      const control = new NativePersonalHostControl({
+        fetch: async (_deploymentId, input, init) => {
+          const request = new Request(input, init);
+          const route = `${request.method} ${new URL(request.url).pathname}`;
+          seen.push(route);
+          // Each question's first connection breaks, as when the network changes under it.
+          if (seen.filter((entry) => entry === route).length % 2 === 1)
+            throw new TypeError("net::ERR_NETWORK_CHANGED");
+          return refusal ?? answers(request);
+        },
+        pollIntervalMs: 1,
+      });
+      const { signal } = new AbortController();
+      const returning = { ...deployment, ownerInitialized: true };
+
+      await expect(control.bootstrap(hostOrigin, returning, token, signal)).resolves.toEqual({
+        runnerEnrollmentToken: "runner-enrollment-token-12345",
+      });
+      await expect(
+        control.ensureAgentHome(hostOrigin, deployment.deploymentId, signal),
+      ).resolves.toBeUndefined();
+
+      seen.length = 0;
+      refusal = json(
+        { error: { code: "forbidden", message: "No.", retryable: false }, ok: false },
+        403,
+      );
+      await expect(
+        control.ensureAgentHome(hostOrigin, deployment.deploymentId, signal),
+      ).rejects.toMatchObject({ code: "forbidden", name: "PersonalHostBootstrapRefusedError" });
+      expect(seen).toHaveLength(2);
+    });
+
+    it("ends the wait with the start it belongs to", async () => {
+      const deployment = manifest();
+      const host = slowHost(600_000);
+      const control = new NativePersonalHostControl({ fetch: host.fetch });
+      const start = new AbortController();
+      const ended = expect(
+        control.ensureAgentHome(hostOrigin, deployment.deploymentId, start.signal),
+      ).rejects.toThrow("The start ended.");
+      await vi.advanceTimersByTimeAsync(10_000);
+      start.abort(new Error("The start ended."));
+      await ended;
+      const asked = host.asked.length;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(host.asked).toHaveLength(asked);
+    });
   });
 
   it("recovers a cleared owner session with one typed claim request", async () => {
@@ -531,7 +672,10 @@ describe("NativePersonalRemoteHostControl Account-link failures", () => {
     linkGeneration: AccountLinkGenerationSchema.parse("g".repeat(43)),
   } as const;
   const control = (body: unknown, status: number) =>
-    new NativePersonalRemoteHostControl({ fetch: async () => json(body, status) });
+    new NativePersonalRemoteHostControl({
+      fetch: async () => json(body, status),
+      runtime: { current: async () => runtime },
+    });
   const refusal = (reason: string, status: number) =>
     control({ error: { code: "conflict", message: "reworded prose", reason } }, status);
 
@@ -549,6 +693,7 @@ describe("NativePersonalRemoteHostControl Account-link failures", () => {
     const requests: Request[] = [];
     const host = new NativePersonalRemoteHostControl({
       executorAuthorization: () => capability,
+      runtime: { current: async () => runtime },
       fetch: async (_deploymentId, input, init) => {
         requests.push(new Request(input, init));
         return json(credential);
@@ -583,6 +728,7 @@ describe("NativePersonalRemoteHostControl Account-link failures", () => {
     const requests: Request[] = [];
     const host = new NativePersonalRemoteHostControl({
       executorAuthorization: () => capability,
+      runtime: { current: async () => runtime },
       fetch: async (_deploymentId, input, init) => {
         requests.push(new Request(input, init));
         return new Response(null, { status: 204 });
@@ -600,6 +746,31 @@ describe("NativePersonalRemoteHostControl Account-link failures", () => {
       expect(request.headers.get("authorization")).toBe(capability);
       expect(request.credentials).toBe("omit");
     }
+  });
+
+  // Failure mode: Opensteer came back to this Mac at the same address, with the same sign-in. What
+  // was still under way for the one before changed the new one.
+  it("sends nothing to a Home that took the place of the one it is for", async () => {
+    const discovery = { ...runtime.discovery, hostInstanceId: createId("hostInstance") };
+    let running: PersonalHostRuntimeRecord | null = testPersonalHostRuntime({
+      ...runtime,
+      discovery,
+    });
+    const fetch = vi.fn(async () => new Response(null, { status: 204 }));
+    const host = new NativePersonalRemoteHostControl({
+      fetch,
+      runtime: { current: async () => running },
+    });
+    await expect(host.removeAccountLinkForUnlink(runtime)).rejects.toMatchObject({
+      code: "personal_host_authority_fenced",
+    });
+    running = null;
+    await expect(host.removeAccountLinkForUnlink(runtime)).rejects.toThrow("isn’t running");
+    expect(fetch).not.toHaveBeenCalled();
+    // The same Home, started again.
+    running = { ...runtime, observedAt: new Date().toISOString() };
+    await host.removeAccountLinkForUnlink(runtime);
+    expect(fetch).toHaveBeenCalledOnce();
   });
 
   it("maps a rejected grant to the refreshable recovery and nothing else to it", async () => {

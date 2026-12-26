@@ -57,7 +57,11 @@ import {
 import { computerGlyph, orderDevices } from "@opensteer/client/computers";
 import type { ApprovedComputerApp, OwnerWindowInfo } from "@opensteer/protocol";
 import { classifyClientFailure } from "@opensteer/client/connections";
-import { clientIssue, presentClientIssue } from "@opensteer/client/feedback";
+import {
+  clientIssue,
+  cloudBrowserMissingWords,
+  presentClientIssue,
+} from "@opensteer/client/feedback";
 import { act, failureWords } from "../use-action.js";
 import { AppMark } from "../computer-apps/app-icons.js";
 import { ownAppsFilter } from "../apps/own-apps.js";
@@ -162,12 +166,12 @@ function sameStart(left: HostSnapshot, right: HostSnapshot): boolean {
     left.browserSessions === right.browserSessions &&
     left.browserProfiles === right.browserProfiles &&
     left.browserPlacements === right.browserPlacements &&
+    left.identityConfig === right.identityConfig &&
     left.browserProfileHomes === right.browserProfileHomes &&
     left.browserAvailable === right.browserAvailable &&
     left.machines === right.machines &&
     left.removedDevices === right.removedDevices &&
     left.loadedResources === right.loadedResources &&
-    left.ownerViewWindowsAvailable === right.ownerViewWindowsAvailable &&
     left.connection === right.connection &&
     left.deploymentShape === right.deploymentShape &&
     left.deploymentId === right.deploymentId &&
@@ -538,6 +542,8 @@ export const StartPage = memo(function StartPage({
         text: profileAwayWords(profile) ?? words,
         pick,
       });
+    else if (reason === "cloud-browser-missing")
+      setRefusal({ kind: "message", text: cloudBrowserMissingWords, pick });
     else if (reason === "browser-placement-unavailable")
       setRefusal({
         kind: "message",
@@ -979,7 +985,6 @@ export const StartPage = memo(function StartPage({
           pinnable={pins.canPin(menu.item.key)}
           pinned={pins.pinned.includes(menu.item.key)}
           profileName={startPageResultProfile(index, menu.item.result, choice).presentation.name}
-          windowsAvailable={snapshot.ownerViewWindowsAvailable === true}
         />
       ) : null}
     </div>
@@ -1158,10 +1163,10 @@ function StartTile({
             </span>
           ) : occupant ? (
             <span className="start-tile__task">
-              <TaskMark mark={threadMark(occupant.owner.threadId, snapshot)} size={16} />
               {occupant.acting ? (
                 <WorkingRing mark={threadMark(occupant.owner.threadId, snapshot)} />
               ) : null}
+              <TaskMark mark={threadMark(occupant.owner.threadId, snapshot)} size={16} />
             </span>
           ) : null}
           {item.tabs > 1 ? <span className="start-tile__count">{item.tabs}</span> : null}
@@ -1244,7 +1249,6 @@ function TileMenuPopover({
   pinnable,
   pinned,
   profileName,
-  windowsAvailable,
 }: {
   readonly hostClient: HostClient;
   readonly menu: TileMenu;
@@ -1255,13 +1259,12 @@ function TileMenuPopover({
   readonly pinnable: boolean;
   readonly pinned: boolean;
   readonly profileName: string;
-  readonly windowsAvailable: boolean;
 }) {
   const { item } = menu;
   const app = item.art.kind === "app" ? item.art.app : null;
   const [windows, setWindows] = useState<readonly OwnerWindowInfo[]>([]);
   useEffect(() => {
-    if (!app || app.target.kind !== "app" || !windowsAvailable || !item.result.available) return;
+    if (!app || app.target.kind !== "app" || !item.result.available) return;
     let cancelled = false;
     void hostClient.listComputerAppWindows(app.machineId, app.target.app).then(
       (listed) => {
@@ -1274,7 +1277,7 @@ function TileMenuPopover({
     return () => {
       cancelled = true;
     };
-  }, [app, hostClient, item.result.available, windowsAvailable]);
+  }, [app, hostClient, item.result.available]);
   return (
     <Popover
       anchor={menu.anchor}

@@ -17,7 +17,7 @@ import {
   type Frame,
 } from "playwright-core";
 import { describe, expect, it, vi } from "vitest";
-import { assertImportedCookies, initializeNativePreferences } from "./native-profile-storage.js";
+import { initializeNativePreferences } from "./native-profile-storage.js";
 import { nativeProfileRequest } from "./native-profile.test-support.js";
 import { ChromiumTabLifecycleBridge, type ChromiumTabEntry } from "./tab-lifecycle-extension.js";
 import {
@@ -1279,40 +1279,6 @@ describe("native Chromium profiles", () => {
       expect(launch).not.toHaveBeenCalled();
     },
   );
-
-  it("detects silently rejected imports, preserving partition identities and ignoring legitimate expiry", () => {
-    const cookie = {
-      name: "session",
-      value: "secret",
-      domain: "example.com",
-      path: "/",
-      secure: true,
-      httpOnly: true,
-      expires: -1,
-      partitionKey: "https://top.example",
-      partitionKeyHasCrossSiteAncestor: false,
-    };
-    const live = {
-      ...cookie,
-      partitionKey: { topLevelSite: "https://top.example", hasCrossSiteAncestor: false },
-    };
-    expect(() => assertImportedCookies([cookie], [live])).not.toThrow();
-    expect(() => assertImportedCookies([cookie], [{ ...live, value: "rejected" }])).toThrow(
-      /rejected an imported profile cookie/,
-    );
-    expect(() =>
-      assertImportedCookies(
-        [cookie],
-        [
-          {
-            ...live,
-            partitionKey: { topLevelSite: "https://other.example", hasCrossSiteAncestor: false },
-          },
-        ],
-      ),
-    ).toThrow(/rejected/);
-    expect(() => assertImportedCookies([{ ...cookie, expires: 1 }], [])).not.toThrow();
-  });
 
   it("exposes Linux rendererUsage tracked by owned native process lifetime and omits it on darwin", async () => {
     const procFiles: Record<string, string> = {

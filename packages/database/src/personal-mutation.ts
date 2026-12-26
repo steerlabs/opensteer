@@ -1,6 +1,6 @@
 import { clientSendKeyWireReserve } from "@opensteer/protocol/transcript";
 import type { DatabaseSchema } from "./schema.js";
-import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
+import { sql, type Expression, type Kysely, type Selectable, type Transaction } from "kysely";
 import { addAbortListener } from "node:events";
 import {
   harnessUsageLimitFailureCode,
@@ -54,6 +54,8 @@ const retainedRows = 4_096;
 const retainedBytes = 32 * 1024 * 1024;
 // Pruning frees this many rows at once, so most commits that fill the feed delete nothing.
 const pruneChunkRows = 512;
+/** The same for a feed that fills up by size. */
+const pruneChunkBytes = 4 * 1024 * 1024;
 const maxCommitRows = 128;
 const maxChangeBytes = 500 * 1024;
 const maxCommitBytes = personalChangesFrameMaxBytes;
@@ -138,7 +140,10 @@ export type PersonalCommitReaction =
   | { readonly type: "continuationsChanged" }
   | { readonly type: "automationFailuresChanged" }
   | { readonly type: "deadlinesChanged" }
+  /** A chat has something new to be sent. */
+  | { readonly type: "channelDeliveriesChanged" }
   | { readonly type: "usageLimitRecoveryChanged" }
+  | { readonly type: "idleCompactionChanged" }
   /** Something a task left running was ordered to end. */
   | { readonly type: "backgroundWorkStopped" }
   | { readonly type: "grantsRevoked"; readonly grants: readonly RevokedRunGrant[] }
@@ -228,6 +233,8 @@ interface PersonalMutationHooks {
 const writesAtTheRow = 2;
 interface WriteLine {
   atTheRow: number;
+  /** Writes a person waits for, in the line or at the row. */
+  peopleWaiting: number;
   reportsTurn: boolean;
   readonly persons: PromiseWithResolvers<void>[];
   readonly reports: PromiseWithResolvers<void>[];
@@ -235,18 +242,42 @@ interface WriteLine {
 }
 const lines = new WeakMap<TargetDb, WriteLine>();
 
+function lineOf(database: TargetDb): WriteLine {
+  let line = lines.get(database);
+  if (!line) {
+    line = {
+      atTheRow: 0,
+      peopleWaiting: 0,
+      reportsTurn: false,
+      persons: [],
+      reports: [],
+      others: [],
+    };
+    lines.set(database, line);
+  }
+  return line;
+}
+
 async function inLine<Result>(
   database: TargetDb,
   report: boolean,
   write: () => Promise<Result>,
 ): Promise<Result> {
-  let line = lines.get(database);
-  if (!line)
-    lines.set(
-      database,
-      (line = { atTheRow: 0, reportsTurn: false, persons: [], reports: [], others: [] }),
-    );
-  const waiting = report ? line.reports : aPersonWaits() ? line.persons : line.others;
+  const line = lineOf(database);
+  if (report || !aPersonWaits()) return inTurn(line, report ? line.reports : line.others, write);
+  line.peopleWaiting += 1;
+  try {
+    return await inTurn(line, line.persons, write);
+  } finally {
+    line.peopleWaiting -= 1;
+  }
+}
+
+async function inTurn<Result>(
+  line: WriteLine,
+  waiting: PromiseWithResolvers<void>[],
+  write: () => Promise<Result>,
+): Promise<Result> {
   if (line.atTheRow < writesAtTheRow) line.atTheRow += 1;
   else {
     const turn = Promise.withResolvers<void>();
@@ -616,7 +647,9 @@ class Mutation {
   }
   react(reaction: PersonalCommitReaction) {
     if (
-      (reaction.type === "executionCommandsChanged" || reaction.type === "deadlinesChanged") &&
+      (reaction.type === "executionCommandsChanged" ||
+        reaction.type === "deadlinesChanged" ||
+        reaction.type === "channelDeliveriesChanged") &&
       this.#ownerReactions.some(({ type }) => type === reaction.type)
     )
       return;
@@ -671,6 +704,51 @@ class Mutation {
     this.touchedThreads.add(threadId);
   }
 
+  #positions: Map<ThreadId, { first: string; last: string }> | undefined;
+
+  /** The reports already hold these task rows in ID order. Take places only when an item needs one. */
+  holdTranscriptPosition(threadId: ThreadId, position: string) {
+    (this.#positions ??= new Map()).set(threadId, { first: position, last: position });
+  }
+
+  async allocateTranscriptPosition(tx: PersonalMutationTransaction, threadId: ThreadId) {
+    const held = this.#positions?.get(threadId);
+    if (held) {
+      held.last = (BigInt(held.last) + 1n).toString();
+      return held.last;
+    }
+    const thread = await tx
+      .updateTable("threads")
+      .set({
+        nextTranscriptPosition: sql<string>`next_transcript_position + 1`,
+        revision: this.sequence,
+      })
+      .where("id", "=", threadId)
+      .returning("nextTranscriptPosition")
+      .executeTakeFirstOrThrow();
+    return thread.nextTranscriptPosition;
+  }
+
+  async writeTranscriptPositions(tx: PersonalMutationTransaction) {
+    if (!this.#positions) return;
+    const changed = [...this.#positions].filter(([, position]) => position.first !== position.last);
+    this.#positions = undefined;
+    if (!changed.length) return;
+    // If another kind of write took a place too, roll back and record these Runs separately.
+    const { rows } = await sql`
+      update threads set next_transcript_position = places.last, revision = ${this.sequence}
+      from unnest(
+        ${changed.map(([id]) => id)}::text[],
+        ${changed.map(([, p]) => p.first)}::bigint[],
+        ${changed.map(([, p]) => p.last)}::bigint[]
+      ) as places(id, first, last)
+      where threads.id = places.id and threads.next_transcript_position = places.first
+      returning threads.id
+    `.execute(tx);
+    if (rows.length !== changed.length)
+      throw new Error("Transcript position changed during reports");
+  }
+
   transcriptPlacement(id: string) {
     return this.#transcript.get(id)?.placement;
   }
@@ -697,7 +775,10 @@ class Mutation {
     this.#attention.set(id, { kind, write });
   }
 
-  async write(tx: PersonalMutationTransaction): Promise<CommitNotice> {
+  async write(
+    tx: PersonalMutationTransaction,
+    schema: "current" | "released",
+  ): Promise<CommitNotice> {
     // Source rows and position counters are already settled before derived rows lock.
     for (const id of [...this.#transcript.keys()].sort())
       for (const write of this.#transcript.get(id)!.writes) await write();
@@ -708,33 +789,43 @@ class Mutation {
     const at = new Date(Math.max(state.now.getTime(), state.lastCommitAt.getTime()));
     let floor = state.prunedThroughSequence;
     let count = state.retainedChangeCount;
+    // The schemas repaired by 0153 and 0156 predate the byte total, which 0268 counts afterwards.
+    let bytes = schema === "current" ? state.retainedChangeBytes : 0;
     for (const write of this.#receipts) await write(head);
     for (const id of [...this.#attention.keys()].sort()) await this.#attention.get(id)!.write();
     const feed = () => tx.deleteFrom("clientChanges").where("deploymentId", "=", deploymentId);
+    /** Deletes the oldest commits up to and including `last`, so a replay never sees part of one. */
+    const prune = async (last: Expression<string>) => {
+      const pruned = await feed()
+        .where("sequence", "<=", last)
+        .returning(["sequence", "byteCount"])
+        .execute();
+      count -= pruned.length;
+      for (const { sequence, byteCount } of pruned) {
+        bytes -= byteCount;
+        if (BigInt(sequence) > BigInt(floor)) floor = sequence;
+      }
+    };
     if (this.#reset || this.#forgetsHistory) {
       floor = this.#reset ? head : state.sequence;
       if (count > 0) count -= Number((await feed().executeTakeFirst()).numDeletedRows);
+      bytes = 0;
     } else if (count + changes.length > retainedRows) {
-      // Rounds the cut up to a whole commit, so a replay never sees part of one.
       const cut = Math.min(count, count + changes.length - retainedRows + pruneChunkRows) - 1;
-      const pruned = await feed()
-        .where("sequence", "<=", (eb) =>
-          eb
-            .selectFrom("clientChanges")
-            .select("sequence")
-            .where("deploymentId", "=", deploymentId)
-            .orderBy("sequence")
-            .orderBy("ordinal")
-            .offset(cut)
-            .limit(1),
-        )
-        .returning("sequence")
-        .execute();
-      count -= pruned.length;
-      for (const { sequence } of pruned) if (BigInt(sequence) > BigInt(floor)) floor = sequence;
+      await prune(
+        tx
+          .selectFrom("clientChanges")
+          .select("sequence")
+          .where("deploymentId", "=", deploymentId)
+          .orderBy("sequence")
+          .orderBy("ordinal")
+          .offset(cut)
+          .limit(1)
+          .$asScalar(),
+      );
     }
     if (changes.length) {
-      await tx
+      const inserted = await tx
         .insertInto("clientChanges")
         .values(
           changes.map((change, ordinal) => ({
@@ -749,35 +840,31 @@ class Mutation {
             createdAt: at,
           })),
         )
+        .returning("byteCount")
         .execute();
-      const previousCount = count;
-      count += changes.length;
-      // Bound retained feed bytes alongside row count (rounding cuts to whole commits) so large
-      // inline message commits cannot grow `client_changes` unboundedly. Trigger on any commit
-      // over 16 KiB or whenever the retained row count crosses a 64-row boundary regardless of
-      // commit batch size parity.
-      if (this.#scopeBytes > 16 * 1024 || Math.floor(count / 64) > Math.floor(previousCount / 64)) {
-        const cutoff = await sql<{ cutSequence: string | null }>`
-          select max(sequence)::text as "cutSequence"
-          from (
-            select sequence,
-              sum(byte_count) over (order by sequence desc, ordinal desc) as retained_bytes
-            from client_changes
-            where deployment_id = ${deploymentId}
-          ) ranked
-          where retained_bytes > ${retainedBytes}
-        `.execute(tx);
-        const cutSequence = cutoff.rows[0]?.cutSequence ?? null;
-        if (cutSequence !== null) {
-          const bytePruned = await feed()
-            .where("sequence", "<=", cutSequence)
-            .returning("sequence")
-            .execute();
-          count -= bytePruned.length;
-          for (const { sequence } of bytePruned)
-            if (BigInt(sequence) > BigInt(floor)) floor = sequence;
-        }
-      }
+      count += inserted.length;
+      for (const { byteCount } of inserted) bytes += byteCount;
+      // Large inline messages fill the feed by size long before they fill it by rows. Only then is
+      // it read, for the oldest commits that hold what must go.
+      if (bytes > retainedBytes)
+        await prune(
+          tx
+            .selectFrom((eb) =>
+              eb
+                .selectFrom("clientChanges")
+                .select([
+                  "sequence",
+                  sql<number>`sum(byte_count) over (order by sequence, ordinal)`.as("freed"),
+                ])
+                .where("deploymentId", "=", deploymentId)
+                .as("oldest"),
+            )
+            .select("sequence")
+            .where("freed", ">=", bytes - retainedBytes + pruneChunkBytes)
+            .orderBy("sequence")
+            .limit(1)
+            .$asScalar(),
+        );
     }
     if (
       this.hasVisibleChange ||
@@ -794,8 +881,9 @@ class Mutation {
           sequence: head,
           prunedThroughSequence: floor,
           retainedChangeCount: count,
+          ...(schema === "current" ? { retainedChangeBytes: bytes } : {}),
           lastCommitAt: this.hasVisibleChange ? at : state.lastCommitAt,
-          resourceRevisions: revisions,
+          ...(this.resourceKinds.size ? { resourceRevisions: revisions } : {}),
           pendingRequestCount: state.pendingRequestCount + this.#counters.pendingRequestCount,
           unreadTaskCount: state.unreadTaskCount + this.#counters.unreadTaskCount,
           ...(this.#pendingRequestsChanged ? { pendingRequestsRevision: head } : {}),
@@ -862,6 +950,9 @@ export type PersonalMutation = Pick<
   | "summaryWritten"
   | "reaction"
   | "react"
+  | "holdTranscriptPosition"
+  | "allocateTranscriptPosition"
+  | "writeTranscriptPositions"
   | "transcriptPlacement"
   | "stageTranscript"
   | "attentionKind"
@@ -936,7 +1027,7 @@ async function writePersonalMutation<Result>(
     );
     await publishThreadSummaryValues(tx, mutation, mutation.summariesWritten, work, schema);
   }
-  const notice = await mutation.write(tx);
+  const notice = await mutation.write(tx, schema);
   return { result, notice, mutation };
 }
 
@@ -971,6 +1062,44 @@ export async function commitPersonalMutation<Result>(
     if (!mutation) throw new Error("Personal mutation was called outside its deployment fence");
     return action(tx, mutation);
   }
+  return publishCommitted(
+    database,
+    await inLine(database, mode === "run-report", () =>
+      commitAtTheRow(database, action, retryDiscovery, mode),
+    ),
+  );
+}
+
+/**
+ * A turn at the row for reports. Whoever has one writes what waits beside it as well, so a turn can
+ * come when nothing is left to write: `written` says so, and then no transaction opens. With the
+ * row taken `action` learns whether a person waits behind it.
+ */
+export async function commitReportsInTurn<Result>(
+  database: TargetDb,
+  written: () => boolean,
+  action: (
+    tx: PersonalMutationTransaction,
+    mutation: PersonalMutation,
+    aPersonIsWaiting: boolean,
+  ) => Promise<Result>,
+): Promise<Result | undefined> {
+  const committed = await inLine(database, true, async () =>
+    written()
+      ? undefined
+      : commitAtTheRow(database, (tx, mutation) =>
+          action(tx, mutation, lineOf(database).peopleWaiting > 0),
+        ),
+  );
+  return committed && publishCommitted(database, committed);
+}
+
+function commitAtTheRow<Result>(
+  database: TargetDb,
+  action: (tx: PersonalMutationTransaction, mutation: PersonalMutation) => Promise<Result>,
+  retryDiscovery?: (error: unknown) => boolean,
+  mode?: "non-retrying" | "run-report",
+) {
   const actionUnderFence = async (tx: PersonalMutationTransaction) => {
     inheritExecutionClock(database, tx);
     const state = await lockMutationState(tx);
@@ -979,11 +1108,15 @@ export async function commitPersonalMutation<Result>(
     // A kept plan can turn out outdated, which only running the write again cures.
     return mode === "non-retrying" ? write() : namingFrequentStatements(write);
   };
-  const committed = await inLine(database, mode === "run-report", () =>
-    mode === "non-retrying"
-      ? database.transaction().execute(actionUnderFence)
-      : withDatabaseTransaction(database, actionUnderFence, undefined, retryDiscovery),
-  );
+  return mode === "non-retrying"
+    ? database.transaction().execute(actionUnderFence)
+    : withDatabaseTransaction(database, actionUnderFence, undefined, retryDiscovery);
+}
+
+function publishCommitted<Result>(
+  database: TargetDb,
+  committed: { result: Result; notice: CommitNotice; mutation: Mutation },
+): Result {
   // What a commit sets off is no longer what the person waits for.
   personFirst(false, () => committed.mutation.publish(hooks.get(database), committed.notice));
   return committed.result;

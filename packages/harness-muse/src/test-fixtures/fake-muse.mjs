@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { appendFile } from "node:fs/promises";
 import { existsSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 
 const args = process.argv.slice(2);
@@ -13,6 +13,16 @@ const device = args.find((arg) => arg.startsWith("--test-device="))?.slice("--te
 
 async function record(value) {
   if (capture) await appendFile(capture, `${JSON.stringify(value)}\n`);
+}
+
+// `slow-start-*`: the test holds the answer to turn/start back until it writes this file.
+function onceTestAllows(answer) {
+  const allowed = join(dirname(capture), "answer-turn-start");
+  const poll = setInterval(() => {
+    if (!existsSync(allowed)) return;
+    clearInterval(poll);
+    answer();
+  }, 5);
 }
 
 await record({
@@ -115,6 +125,31 @@ function serve() {
   const lines = createInterface({ input: process.stdin });
   let sessionId = "019a1111-1111-7111-8111-111111111111";
   let turnId = "019a2222-2222-7222-8222-222222222222";
+  let changedBack = false;
+  /** An approval at one stage, as it is while its one choice grants `rule`. */
+  const changing = (rule, scope = "once") => ({
+    approvalId: "chg-1",
+    availableChoices: [
+      {
+        choiceId: rule,
+        decision: "approved",
+        label: "Allow",
+        rulePreview: rule,
+        scope,
+      },
+    ],
+    change: { kind: "reviewCompleted" },
+    currentRequirementId: { approvalId: "chg-1", sourceIndex: 0 },
+    sessionId,
+    subject: {
+      access: "write",
+      command: "x".repeat(30_000),
+      host: "api.example.test",
+      kind: "network",
+      port: 8443,
+      protocol: "https",
+    },
+  });
   const handle = async (line) => {
     const message = JSON.parse(line);
     await record({ message });
@@ -380,13 +415,13 @@ function serve() {
           });
           finishTurn();
         };
-        if (scenario === "slow-start-queued") setTimeout(respond, 100);
+        if (scenario === "slow-start-queued") onceTestAllows(respond);
         else respond();
         return;
       }
       if (scenario === "slow-start-started") {
         turnId = "019a2222-2222-7222-8222-222222222222";
-        setTimeout(() => {
+        onceTestAllows(() => {
           response(id, {
             commandId: params.commandId,
             disposition: "started",
@@ -394,7 +429,7 @@ function serve() {
             status: "accepted",
             turnId,
           });
-        }, 100);
+        });
         return;
       }
       if (scenario === "early-output") {
@@ -541,6 +576,26 @@ function serve() {
             noneReason: "projectionUnavailable",
             sessionId,
           });
+          return;
+        }
+        if (/^approval-(changed-in-flight|changed-back|rule-changed)$/u.test(scenario)) {
+          send({
+            jsonrpc: "2.0",
+            id: 203,
+            method: "approval/request",
+            params: {
+              ...changing("git status:*"),
+              itemId: "tool-item-chg",
+              rawArgs: "x".repeat(30_000),
+              toolCallId: "tool-call-chg",
+              toolName: process.env.FAKE_MUSE_TOOL ?? "fetch",
+              turnId,
+            },
+          });
+          if (scenario === "approval-rule-changed") {
+            notification("approval/updated", changing("git:*"));
+            notification("approval/updated", changing("git:*", "localPersistent"));
+          }
           return;
         }
         if (scenario === "approval-updated-same-stage") {
@@ -1268,7 +1323,30 @@ function serve() {
         }, 25);
         return;
       }
-      if (scenario === "approval-updated-same-stage") {
+      const back = scenario === "approval-changed-back" && !changedBack;
+      if (
+        back ||
+        (scenario === "approval-changed-in-flight" && params.choiceId === "git status:*")
+      ) {
+        notification("approval/updated", changing("git:*"));
+        if (back) notification("approval/updated", changing("git status:*"));
+        changedBack = back;
+        send({
+          jsonrpc: "2.0",
+          id,
+          error: {
+            code: -32052,
+            data: { kind: "approvalChoiceInvalid", retryable: false },
+            message: "choice is not one of the current choices",
+          },
+        });
+        return;
+      }
+      if (
+        scenario === "approval-changed-in-flight" ||
+        scenario === "approval-changed-back" ||
+        scenario === "approval-updated-same-stage"
+      ) {
         response(id, {
           approvalId: params.approvalId,
           commandId: params.commandId,

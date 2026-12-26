@@ -211,6 +211,7 @@ export class CloudComputerStore {
       controller: options.workspaces?.browserController,
       deviceExit: options.workspaces?.deviceExit === true,
       proxy: (tx, id, checkOnly) => this.fleetEgress.login(tx, id, checkOnly),
+      hasWayOut: (tx, id) => this.fleetEgress.hasWayOut(tx, id),
     });
   }
 
@@ -1276,12 +1277,13 @@ export class CloudComputerStore {
         onError(error);
       }
     };
+    // Each replica sells by what it confirmed itself, so each asks, whoever does the pass.
+    await run(() => this.checkOffer());
     return this.#db.connection().execute(async (db) => {
       const acquired = await sql<{ locked: boolean }>`select pg_try_advisory_lock(
         hashtextextended('cloud-computer-billing-reconcile',0)) as locked`.execute(db);
       if (!acquired.rows[0]?.locked) return false;
       try {
-        await run(() => this.checkOffer());
         // Every transaction in the pass commits on the session that holds the replica lock.
         await this.#billingPass(db, run, onError);
         // Under the same lock, so one replica reports each finding once a pass.

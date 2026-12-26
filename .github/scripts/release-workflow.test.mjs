@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import { parseDocument } from "yaml";
 import {
@@ -303,7 +304,9 @@ test("read-only preflight, secret-free discovery and only stable publication app
         : "read",
       ...(["preflight", "home-publish"].includes(name) ? { actions: "read" } : {}),
       // Account and Windows signing federate the run's identity; neither holds a secret.
-      ...(["account", "build-windows"].includes(name) ? { "id-token": "write" } : {}),
+      ...(["account", "account-image", "build-windows"].includes(name)
+        ? { "id-token": "write" }
+        : {}),
       ...(name === "home-publish" ? { packages: "write" } : {}),
     });
     assert.equal(
@@ -314,6 +317,7 @@ test("read-only preflight, secret-free discovery and only stable publication app
         "build-windows": "release",
         "publish-stable": "publish",
         account: "account",
+        "account-image": "account",
       }[name],
     );
     for (const step of job.steps) {
@@ -1466,10 +1470,16 @@ test("final release bytes launch before upload, before insider publication, with
   assert.equal(steps.find((s) => s.name === "Launch failure artifacts").if, "failure()");
 });
 
-test("launch tooling comes from the verified main commit", () => {
+test("an app is launched and checked with the tools of its own commit", () => {
+  // Main's newer tools once refused the file helper of the app they checked.
+  for (const name of ["build", "build-windows"]) {
+    const refs = workflow.jobs[name].steps
+      .filter((step) => step.uses?.startsWith("actions/checkout@"))
+      .map((step) => step.with.ref);
+    assert.deepEqual(refs, Array(2).fill("${{ needs.preflight.outputs.sha }}"), name);
+  }
   const steps = workflow.jobs.build.steps;
   const checkout = steps.find((step) => step.name === "Checkout launch tooling");
-  assert.equal(checkout.with.ref, "${{ needs.preflight.outputs.tooling_sha }}");
   assert.equal(checkout.with["persist-credentials"], false);
   assert.match(
     steps.find((step) => step.name === "Launch check").run,
@@ -1826,9 +1836,7 @@ test("Windows builds in its own signed, launch-checked job only when preflight s
     phone.steps.findIndex((step) => step.run?.includes("stampReleaseVersion")) <
       phone.steps.findIndex((step) => step.name === "Build signed Agent Phone"),
   );
-  // Launch tooling comes from verified main, outside the source checkout.
-  const tooling = steps[named("Checkout launch tooling")];
-  assert.equal(tooling.with.ref, "${{ needs.preflight.outputs.tooling_sha }}");
+  // Launch tooling lies outside the source checkout.
   assert.match(steps[named("Install launch tooling")].run, /Move-Item[^\n]*launch-tooling/);
   // The signing module is pinned and must carry Microsoft's valid catalog signature before any use.
   const module = steps[named("Install TrustedSigning module")];
@@ -1940,6 +1948,42 @@ test("Windows builds in its own signed, launch-checked job only when preflight s
     if (/^(pnpm|node|sdkmanager|az account)\b/m.test(step.run))
       assert.match(step.run, /if \(\$LASTEXITCODE\) \{ exit \$LASTEXITCODE \}/, step.name);
 });
+test("the live Account moves only once its Beta is drafted, onto an image built beside the apps", () => {
+  const { account, "account-image": ahead } = workflow.jobs;
+  assert.deepEqual(account.needs, ["preflight", "discover", "draft", "account-image"]);
+  const enabled = (
+    draft,
+    { skip = "false", reuse = "false", discover = "success", ...rest } = {},
+  ) =>
+    runInNewContext(unwrap(account.if), {
+      needs: {
+        preflight: { outputs: { channel: rest.channel ?? "beta", preview: "false" } },
+        discover: { result: discover, outputs: { skip, reuse } },
+        draft: { result: draft },
+      },
+      cancelled: () => rest.cancelled ?? false,
+    });
+  assert.equal(enabled("success"), true);
+  // A build, a check or the draft failed: the live Account stays as it is.
+  for (const result of ["failure", "skipped", "cancelled"])
+    assert.equal(enabled(result), false, result);
+  // Nothing to draft, because the Beta or its draft is already there.
+  assert.equal(enabled("skipped", { skip: "true" }), true);
+  assert.equal(enabled("skipped", { reuse: "true" }), true);
+  assert.equal(enabled("skipped", { discover: "skipped" }), false);
+  assert.equal(enabled("success", { channel: "stable" }), false);
+  assert.equal(enabled("success", { cancelled: true }), false);
+
+  // Built with the same source, version and stamp. Only `account` waits for it, and its `if` above
+  // was answered without its result: a failure holds nothing back.
+  assert.equal(ahead.steps.at(-1).run, 'bash .github/scripts/deploy-account.sh --build "$SHA"');
+  assert.equal(ahead["continue-on-error"], true);
+  for (const [name, job] of Object.entries(workflow.jobs))
+    assert.equal([job.needs ?? []].flat().includes("account-image"), name === "account", name);
+  for (const [name, value] of Object.entries(ahead.env)) assert.equal(account.env[name], value);
+  const shared = account.steps.filter((step) => ahead.steps.some((own) => own.run === step.run));
+  assert.ok(shared.some((step) => step.run?.includes("stampReleaseVersion")));
+});
 test("the draft holds both platforms, or the Mac alone for a Mac-only Stable", () => {
   const draft = workflow.jobs.draft;
   assert.deepEqual(draft.needs, ["preflight", "build", "build-windows", "home-images"]);
@@ -2048,17 +2092,18 @@ test("the Home's images are built without a right, named in the draft, and pushe
     assert.equal(pushing(result), false, result);
   const archives = build.steps.find((step) => step.with?.["retention-days"]);
   assert.equal(archives.with.name, "home-images-${{ needs.preflight.outputs.version }}");
-  // An Insider is built from its own source; pushing and promoting take main's tooling.
+  // An Insider is built and drafted from its own source; pushing and promoting take main's tooling.
   const ref = (job) => job.steps[0].with.ref;
   const outputs = { sha: "source", tooling_sha: "tooling" };
   for (const [channel, expected] of [
     ["beta", "source"],
     ["stable", "tooling"],
   ])
-    assert.equal(
-      render(ref(build), { needs: { preflight: { outputs: { ...outputs, channel } } } }),
-      expected,
-    );
+    for (const job of [build, draft])
+      assert.equal(
+        render(ref(job), { needs: { preflight: { outputs: { ...outputs, channel } } } }),
+        expected,
+      );
   assert.equal(ref(push), "${{ needs.preflight.outputs.tooling_sha }}");
   // Nobody waits for the push.
   for (const job of Object.values(workflow.jobs))
@@ -2132,7 +2177,8 @@ test("preview dispatch is draft-only, skips account and publication, uses its ow
       draft: { result: "success" },
     },
   };
-  assert.equal(runInNewContext(workflow.jobs.account.if, previewContext), false);
+  assert.equal(runInNewContext(unwrap(workflow.jobs.account.if), previewContext), false);
+  assert.equal(runInNewContext(workflow.jobs["account-image"].if, previewContext), false);
   assert.equal(
     runInNewContext(
       workflow.jobs["publish-insider"].if.replace(/^\$\{\{\s*|\s*\}\}$/gu, ""),
@@ -2150,6 +2196,19 @@ test("preview dispatch is draft-only, skips account and publication, uses its ow
   );
   assert.equal(normalDraft?.if, "needs.preflight.outputs.preview != 'true'");
   assert.equal(previewDraft?.if, "needs.preflight.outputs.preview == 'true'");
+});
+
+test("every workflow runs the Node the apps ship", () => {
+  // `engines` would take the newest one GitHub has, which nothing here is tested with.
+  const [, shipped] = /const nodeVersion = "([\d.]+)"/.exec(
+    readFileSync(new URL("../../scripts/build-desktop-installer.ts", import.meta.url), "utf8"),
+  );
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const files = readdirSync(root, { recursive: true }).filter((file) => /\.ya?ml$/.test(file));
+  for (const file of files) {
+    const named = readFileSync(path.join(root, file), "utf8").matchAll(/node-version(.*)/g);
+    for (const [, value] of named) assert.equal(value, `: "${shipped}"`, file);
+  }
 });
 
 test("the release workflow names no unreviewed signing tool", async () => {

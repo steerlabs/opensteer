@@ -82,6 +82,7 @@ function menuAction(option: NativeMenuOption): AnchoredMenuAction {
     title: option.label,
     ...(Object.keys(attributes).length > 0 ? { attributes } : {}),
     ...(option.detail === undefined ? {} : { subtitle: option.detail }),
+    ...(option.mark === undefined ? {} : { mark: option.mark }),
     ...(option.icon === undefined ? {} : { image: option.icon }),
     ...(option.selected === undefined ? {} : { state: option.selected ? "on" : "off" }),
   };

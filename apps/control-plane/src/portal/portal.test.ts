@@ -21,6 +21,13 @@ import {
   portalSignOutPath,
 } from "./portal.js";
 
+/** Where the Opensteer runs now. It still has the name of its first computer, "Sam’s Mac mini". */
+const studio: AccountDeploymentDirectoryEntry["mainComputer"] = {
+  kind: "mac",
+  name: "Studio",
+  lastSeenAt: "2026-08-21T12:00:00.000Z",
+};
+
 describe("public portal routes", () => {
   it("guards routes, renders safe links, and validates fragments against DeploymentId", async () => {
     const router = createPortalRouter({
@@ -303,11 +310,12 @@ describe("where the website takes a signed-in person", () => {
 
   it("says why it can't open, minting nothing", async () => {
     const { app, headers, issueSessionGrant } = await signedInPortal({
-      deployments: [directoryDeployment(personalDeployment("offline"))],
+      deployments: [directoryDeployment(personalDeployment("offline"), studio)],
     });
     const response = await app.inject({ headers, url: "/" });
     expect(response.statusCode).toBe(200);
-    expect(response.body).toContain("Sam’s Mac mini is asleep");
+    expect(response.body).toContain("Studio is asleep");
+    expect(response.body).not.toContain("Sam’s Mac mini");
     expect(response.body).toContain('href="/account">Account</a>');
     expect(issueSessionGrant).not.toHaveBeenCalled();
     const state = await app.inject({ headers, url: "/state" });
@@ -316,7 +324,7 @@ describe("where the website takes a signed-in person", () => {
   });
 
   it("suggests a Cloud Computer beside a sleeping computer only to who can buy one", async () => {
-    const asleep = directoryDeployment(personalDeployment("offline"));
+    const asleep = directoryDeployment(personalDeployment("offline"), studio);
     for (const salesClosed of [false, true]) {
       const { app, headers } = await signedInPortal({
         computers: [],
@@ -332,7 +340,7 @@ describe("where the website takes a signed-in person", () => {
         }),
       ];
       for (const { body } of pages) {
-        expect(body).toContain("Sam’s Mac mini is asleep");
+        expect(body).toContain("Studio is asleep");
         expect(body.includes("See Cloud Computer")).toBe(!salesClosed);
         expect(body.includes("/cloud-computer")).toBe(!salesClosed);
       }
@@ -400,7 +408,7 @@ describe("where the website takes a signed-in person", () => {
   });
 
   it("says why it can't open when asked to open it again, in the words that fit what it runs on", async () => {
-    const asleep = directoryDeployment(personalDeployment("offline"));
+    const asleep = directoryDeployment(personalDeployment("offline"), studio);
     const cloud = directoryDeployment(personalDeployment("offline"));
     const { app, headers, issueSessionGrant } = await signedInPortal({
       computers: [
@@ -422,7 +430,7 @@ describe("where the website takes a signed-in person", () => {
 
     const computer = await openAgain(asleep.id);
     expect(computer.statusCode).toBe(200);
-    expect(computer.body).toContain("Sam’s Mac mini is asleep");
+    expect(computer.body).toContain("Studio is asleep");
     const cloudComputer = await openAgain(cloud.id);
     expect(cloudComputer.statusCode).toBe(200);
     expect(cloudComputer.body).toContain("Your Cloud Computer isn’t responding");
@@ -488,14 +496,15 @@ describe("the account page", () => {
   });
 
   it("says where the agents run and signs only this browser out", async () => {
-    const deployment = directoryDeployment(personalDeployment("ready"));
+    const deployment = directoryDeployment(personalDeployment("ready"), studio);
     const { app, headers, issueSessionGrant } = await signedInPortal({
       deployments: [deployment],
     });
     const response = await app.inject({ headers, url: "/account" });
     expect(response.statusCode).toBe(200);
     expect(response.body).toContain("Signed in with Google");
-    expect(response.body).toContain("Sam’s Mac mini");
+    expect(response.body).toContain("Studio");
+    expect(response.body).not.toContain("Sam’s Mac mini");
     expect(response.body).toContain(`action="${portalPersonalConnectPath(deployment.id)}"`);
     expect(response.body).toContain("Sign out of this browser");
     expect(response.body).toContain('href="/account/delete"');

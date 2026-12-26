@@ -1,3 +1,4 @@
+import type { MainComputerHoldView } from "@opensteer/client/computers";
 import { feedbackActions } from "@opensteer/client/feedback";
 import type { ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
@@ -5,8 +6,23 @@ import Animated from "react-native-reanimated";
 import { color, controlFontScaleLimit, material, radius, space, touchTarget } from "../theme.js";
 import { useSaidOnce, type ActionLineValue } from "../ui/action-line.js";
 import { enter, exit } from "../ui/motion.js";
-import { AppText } from "../ui/primitives.js";
+import { AppText, Notice } from "../ui/primitives.js";
 import { Symbol, type SymbolName } from "../ui/symbol.js";
+
+/** The same warning above the first message and every reply. */
+export function MainComputerHoldNotice({
+  hold,
+}: {
+  readonly hold: MainComputerHoldView;
+}): ReactNode {
+  return (
+    <Notice
+      title={hold.title}
+      detail={hold.kind === "moving" ? `${hold.step} · ${hold.held}` : hold.detail}
+      tone="neutral"
+    />
+  );
+}
 
 /**
  * What stands between the person and their next message, in one stack above the message box: one

@@ -26,14 +26,14 @@ const execFileAsync = promisify(execFile);
 export const executionScopeVariable = "OPENSTEER_EXECUTION_SCOPE";
 
 /**
- * Starts a launch at `oom_score_adj` 1000, through `shell`: out of memory, the Linux kernel ends
- * this process tree (everything it starts inherits the score) before the Runner, the Host or
- * PostgreSQL. Raising one's own score needs no privilege, the same as the Host's plugin engine
- * does; a write that fails is ignored and the launch runs as it would have, so it never fails a
- * start. The shell `exec`s the launch, which keeps its pid.
+ * On Linux prefer ending a command over the engine waiting for its result, and either
+ * over the Runner. Descendants inherit the score, so only a command launched through
+ * this wrapper can be distinguished from its engine. A failed write must never prevent
+ * a launch. The shell execs the target in place.
  */
-export function startFirstToGoUnderMemoryPressure(
+export function withMemoryPressureScore(
   launch: HarnessProcessLaunch,
+  score: 500 | 1000,
   shell = "/bin/sh",
 ): HarnessProcessLaunch {
   return {
@@ -41,7 +41,7 @@ export function startFirstToGoUnderMemoryPressure(
     executable: shell,
     args: [
       "-c",
-      '{ echo 1000 > /proc/self/oom_score_adj; } 2>/dev/null; exec "$@"',
+      `{ echo ${score} > /proc/self/oom_score_adj; } 2>/dev/null; exec "$@"`,
       "opensteer-execution",
       launch.executable,
       ...launch.args,
@@ -330,7 +330,7 @@ export class ExecutionContainment {
   readonly #selfPid: number;
   readonly #terminationGraceMs: number;
   readonly #cgroups: LinuxExecutionCgroups | null;
-  /** The shell that starts each launch at `oom_score_adj` 1000; none off Linux. */
+  /** The shell that sets each launch's `oom_score_adj`; none off Linux. */
   readonly #oomShell: string | undefined;
   /** The processes noted for each execution before its engine was told to stop. */
   readonly #noted = new Map<string, Set<string>>();
@@ -384,18 +384,13 @@ export class ExecutionContainment {
     this.#oomShell = platform === "linux" && existsSync(oomShell) ? oomShell : undefined;
   }
 
-  groupDirectory(executionId: string) {
-    return this.#cgroups?.directoryPath(this.#bootId, executionId);
-  }
-
   scope(executionId: string): string {
     return `${this.#installation}.${this.#bootId}.${executionId}`;
   }
 
   /**
-   * Marks every process a launch starts as belonging to `executionId`, and on Linux starts it
-   * first to go under memory pressure: a Run, a program or an engine several Runs share is what
-   * the kernel ends, never the Host or PostgreSQL. `asked` gives it more of a busy processor.
+   * Marks every process a launch starts as belonging to `executionId`. On Linux, `asked`
+   * gives it more of a busy processor, independently of its memory pressure score.
    */
   wrap(
     executionId: string,
@@ -405,14 +400,19 @@ export class ExecutionContainment {
     const scope = this.scope(executionId);
     const cgroupPath = this.#cgroups?.prepare(this.#bootId, executionId, asked) ?? null;
     const oomShell = this.#oomShell;
-    return (launch) => {
-      const marked = inner({
-        ...launch,
-        environment: { ...launch.environment, [executionScopeVariable]: scope },
-      });
+    return (launch, role) => {
+      const marked = inner(
+        {
+          ...launch,
+          environment: { ...launch.environment, [executionScopeVariable]: scope },
+        },
+        role,
+      );
       const contained =
         cgroupPath && this.#cgroups ? this.#cgroups.wrapLaunch(cgroupPath, marked) : marked;
-      return oomShell ? startFirstToGoUnderMemoryPressure(contained, oomShell) : contained;
+      return oomShell
+        ? withMemoryPressureScore(contained, role === "command" ? 1000 : 500, oomShell)
+        : contained;
     };
   }
 

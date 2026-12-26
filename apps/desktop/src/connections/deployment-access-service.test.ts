@@ -835,7 +835,7 @@ describe("DeploymentAccessService", () => {
       await settle();
       const before = fixture.establish.mock.calls.length;
 
-      service.movedHere(here.id);
+      service.openMoved(here.id);
       await settle();
       expect(fixture.establish).toHaveBeenCalledTimes(before + (choosesOther ? 0 : 1));
       expect(status()).toBe(choosesOther ? "idle" : "connected");
@@ -1523,7 +1523,7 @@ describe("DeploymentAccessService", () => {
     expect(snapshot.personalSetup).toMatchObject({
       canStart: false,
       issue: {
-        detail: "Couldn't confirm this change.",
+        detail: "Couldn't load your computers.",
       },
       state: "repair-required",
     });
@@ -1629,35 +1629,33 @@ describe("DeploymentAccessService", () => {
     }
   });
 
-  it("projects Account directory failures instead of presenting a silent empty list", async () => {
-    const fixture = fakePorts();
-    vi.spyOn(fixture.ports.account, "currentState").mockResolvedValueOnce({
-      account: {
-        available: true,
-        detail: null,
-        identity: {
-          issuer: "https://accounts.opensteer.test",
-          subject: `acct_${crypto.randomUUID()}`,
-        },
-        status: "signed-in",
-      },
-      schemaVersion: 2,
-    });
-    vi.mocked(fixture.ports.directory.syncAccountDeployments).mockRejectedValueOnce(
-      new ClientOperationError("PRIVATE discovery detail", "blocked", {
+  it.each([
+    {
+      error: new ClientOperationError("PRIVATE discovery detail", "blocked", {
         reason: "rejected",
         provenance: "host",
       }),
-    );
+      code: "directory-rejected",
+      retryable: false,
+    },
+    {
+      error: new ClientOperationError("PRIVATE network detail", "transient"),
+      code: "directory-unexpected",
+      retryable: true,
+    },
+  ])("reports $code as a failed account read", async ({ error, code, retryable }) => {
+    const fixture = fakePorts();
+    fixture.currentState.mockResolvedValueOnce(signedInAccount());
+    vi.mocked(fixture.ports.directory.syncAccountDeployments).mockRejectedValueOnce(error);
     const service = new DeploymentAccessService(fixture.ports);
 
     await service.initialize();
     await settle();
 
     expect(service.snapshot().directoryFailure).toEqual({
-      code: "directory-rejected",
-      detail: "Couldn't read your account.",
-      retryable: false,
+      code,
+      detail: "Couldn't load your account.",
+      retryable,
     });
     service.dispose();
   });
@@ -1743,7 +1741,7 @@ describe("DeploymentAccessService", () => {
       account: { available: true, status: "signed-out" },
       deployments: [],
       personalSetup: {
-        issue: { detail: "Couldn't confirm this change." },
+        issue: { detail: "Couldn't load your computers." },
         state: "repair-required",
       },
     });
@@ -1761,7 +1759,7 @@ describe("DeploymentAccessService", () => {
 
     expect(service.snapshot().account).toMatchObject({
       available: true,
-      detail: "Couldn't confirm this change.",
+      detail: "Couldn't load your account sign-in.",
       status: "error",
     });
     expect(service.snapshot().account.available).toBe(true);
@@ -2736,7 +2734,7 @@ describe("DeploymentAccessService", () => {
         },
         {
           label: "Can’t verify",
-          reason: "Something other than Moved server answered at its address.",
+          reason: "Moved server didn’t answer at its address. Something else did.",
           status: "attention",
         },
         {
@@ -3303,17 +3301,19 @@ function listedDestination(
                   Date.parse(row.accountLivenessExpiresAt) <= now)
               ? ("asleep" as const)
               : null,
+        computer: row.name,
         deploymentId: DeploymentIdSchema.parse(row.id),
         kind: "computer" as const,
-        name: row.name,
+        name: "Its first computer",
       })),
     ...unavailable
       .filter(({ deploymentId }) => !rows.some(({ id }) => id === deploymentId))
       .map(({ deploymentId, kind, name }) => ({
         cantOpen: kind === "cloud" ? ("not-responding" as const) : ("asleep" as const),
+        computer: name,
         deploymentId,
         kind: kind ?? ("computer" as const),
-        name,
+        name: "Its first computer",
       })),
   ];
   const reachable = listed.filter(({ cantOpen }) => cantOpen !== "unreachable");
@@ -3459,6 +3459,144 @@ describe("the main computer", () => {
       ...overrides,
     };
   }
+
+  describe("whose saved copy a window may show before this Mac's Host answers", () => {
+    const here = readyPersonalStatus.deploymentId;
+    const row = deployment({
+      id: here,
+      lastUsedAt: "2026-08-20T10:00:00.000Z",
+      onThisComputer: true,
+      source: "this-device",
+    });
+    /** A launch of a set-up main computer whose Host isn't up: only its marks say whose it is. */
+    const launch = (input: Parameters<typeof mainComputer>[0] = {}) => {
+      const mac = mainComputer({
+        marks: marksFor(here, { owner: { email: null, ...ada } }),
+        personal: { ...readyPersonalStatus, state: "starting", step: "starting-host" },
+        ...input,
+      });
+      mac.fixture.personalAccountStatus.mockResolvedValue(personalLinkStatus);
+      mac.fixture.replaceCatalog({ deployments: [row], selectedDeploymentId: here });
+      return mac;
+    };
+    const copyOf = (who: typeof ada) => JSON.stringify([new URL(who.issuer).origin, who.subject]);
+    /** Everything main names from here on, a row it keeps out of sight counting as nobody's. */
+    const named = (service: DeploymentAccessService, id: string = here) => {
+      const seen = new Set<string | null | undefined>();
+      const read = () => {
+        const shown = service.snapshot().deployments.find((each) => each.id === id);
+        return shown ? shown.heldAccount : null;
+      };
+      service.subscribe(() => seen.add(read()));
+      return { read, seen };
+    };
+
+    it("is the account's signed in here from the first snapshot, with no network", async () => {
+      const mac = launch();
+      mac.fixture.network.online = false;
+      const { seen } = named(mac.service);
+      await mac.start();
+      expect(seen).toEqual(new Set([copyOf(ada)]));
+      mac.service.dispose();
+    });
+
+    it("is nobody's from the first word of a Sign out, and theirs again when they are back", async () => {
+      const mac = launch();
+      await mac.start();
+      const { read, seen } = named(mac.service);
+      await mac.service.signOut();
+      expect(seen).toEqual(new Set([null]));
+      mac.fixture.emitAccount(signedInAccount(ada));
+      await settle();
+      expect(read()).toBe(copyOf(ada));
+      mac.service.dispose();
+    });
+
+    it("is nobody's once a new sign-in is cancelled, which signs out", async () => {
+      const mac = launch();
+      await mac.start();
+      const { read } = named(mac.service);
+      const { account, schemaVersion } = signedInAccount(ada);
+      mac.fixture.emitAccount({ account: { ...account, status: "authorizing" }, schemaVersion });
+      await mac.service.cancel();
+      expect(mac.fixture.signOut).toHaveBeenCalledTimes(1);
+      mac.fixture.emitAccount(await mac.fixture.signOut());
+      await settle();
+      expect(read()).toBeNull();
+      mac.service.dispose();
+    });
+
+    it("is whoever's is signed in for an Opensteer unlinked from the account before", async () => {
+      const mac = mainComputer({ deployments: [row], signedIn: bea });
+      mac.fixture.replaceCatalog({ deployments: [row], selectedDeploymentId: here });
+      const { seen } = named(mac.service);
+      await mac.start();
+      await mac.service.mainComputerSettled();
+      expect(seen).toEqual(new Set([copyOf(bea)]));
+      mac.service.dispose();
+    });
+
+    it.each([
+      ["nobody is signed in", { signedIn: null }],
+      ["another account is", { signedIn: bea }],
+      ["nothing here says whose it is", { marks: null }],
+      ["what this Mac keeps about it can't be read", { marks: "unreadable" as const }],
+      [
+        "a Sign out here was cut short",
+        {
+          marks: marksFor(here, {
+            owner: { email: null, ...ada },
+            parked: { ...ada, signingOut: true as const },
+          }),
+        },
+      ],
+      [
+        "the account's Opensteer replaced it on another computer",
+        { marks: marksFor(here, { owner: { email: null, ...ada }, retired: true }) },
+      ],
+      [
+        "Opensteer is moving onto this Mac",
+        {
+          moves: {
+            startNewOffer: () => null,
+            move: () => ({
+              kind: "change" as const,
+              step: "fetching" as const,
+              until: null,
+              problem: null,
+              neededBytes: null,
+            }),
+            notice: () => null,
+            subscribe: () => () => undefined,
+          },
+        },
+      ],
+    ])("is nobody's while %s", async (_, input) => {
+      const mac = launch(input as Parameters<typeof mainComputer>[0]);
+      const { read, seen } = named(mac.service);
+      await mac.service.initialize();
+      expect(read()).toBeNull();
+      expect(seen).toEqual(new Set([null]));
+      mac.service.dispose();
+    });
+
+    it("isn't said of an Opensteer on another computer, nor in a build without accounts", async () => {
+      const other = deployment({ accountOwner: ada, source: "account" });
+      for (const [id, options] of [
+        [other.id, { deployments: [other], joined: [other.id], selectedDeploymentId: other.id }],
+        [here, { accountFree: true, deployments: [row], selectedDeploymentId: here }],
+      ] as const) {
+        const fixture = fakePorts(options);
+        fixture.currentState.mockResolvedValue(signedInAccount(ada));
+        const service = new DeploymentAccessService(fixture.ports, fixture.options);
+        const { read } = named(service, id);
+        await service.initialize();
+        await settle();
+        expect(read()).toBeUndefined();
+        service.dispose();
+      }
+    });
+  });
 
   it("makes a signed-in Mac's own Opensteer the account's and reachable, once, whatever triggers it again", async () => {
     const mac = mainComputer();
@@ -3877,6 +4015,146 @@ describe("the main computer", () => {
     mac.fixture.emitPersonal(none);
     await settle();
     expect(mac.service.snapshot().mainComputer).toMatchObject({ here: "none", startNew: offer });
+    mac.service.dispose();
+  });
+
+  it("holds off Add through a former main computer's handoff until membership has been read", async () => {
+    const cloud = deployment({ name: "Cloud Computer", source: "account" });
+    const mac = mainComputer({ deployments: [cloud], personal: personalStatus });
+    mac.port.localHome.mockResolvedValue(null as never);
+    await mac.start();
+    const seen: boolean[] = [];
+    mac.service.subscribe(({ mainComputer }) =>
+      seen.push(!!(mainComputer?.handoff || mainComputer?.joined)),
+    );
+    const carry = vi.fn(async () => {
+      expect(mac.service.snapshot().mainComputer?.handoff).toBe("pending");
+      mac.fixture.emitJoined([cloud.id]);
+    });
+    await Promise.all([mac.service.handoff(cloud.id, carry), mac.service.handoff(cloud.id, carry)]);
+    expect(carry).toHaveBeenCalledOnce();
+    expect(mac.service.snapshot().mainComputer?.handoff).toBeUndefined();
+    expect(mac.service.snapshot().mainComputer?.joined).toBe(true);
+    expect(seen).not.toContain(false);
+    mac.service.dispose();
+  });
+
+  it("opens the window again on the computer Opensteer moved away from", async () => {
+    const elsewhere = deployment({ source: "account" });
+    const here = {
+      ...deployment({ id: elsewhere.id, onThisComputer: true, source: "this-device" }),
+      key: "owner:here",
+    };
+    const other = deployment({ source: "account" });
+    const ready = { ...readyPersonalStatus, deploymentId: here.id };
+    for (const meanwhile of ["nothing", "chose another", "kept apart"] as const) {
+      const mac = mainComputer({
+        deployments: [here, other],
+        personal: ready,
+      });
+      await mac.start();
+      await mac.service.select(here.id);
+      await settle();
+      const status = () =>
+        mac.service.snapshot().deployments.find(({ id }) => id === here.id)?.status;
+      expect(status()).toBe("connected");
+      await mac.service.handoff(here.id, async () => {
+        // Its Host stops, and only then the account lists the place where it runs now.
+        for (const place of [{ ...here, access: null, key: null }, elsewhere]) {
+          mac.fixture.replaceCatalog({
+            deployments: [place, other],
+            selectedDeploymentId: here.id,
+          });
+          mac.fixture.emitPersonal({ ...ready, canStart: true, state: "stopped", step: null });
+          await settle();
+        }
+        expect(status()).toBe("idle");
+        if (meanwhile === "chose another") await mac.service.select(other.id);
+        if (meanwhile !== "kept apart") mac.fixture.emitJoined([here.id]);
+      });
+      await settle();
+      expect(status()).toBe(meanwhile === "nothing" ? "connected" : "idle");
+      mac.service.dispose();
+    }
+  });
+
+  it("keeps Add away when a newer membership read overtakes the handoff", async () => {
+    const cloud = deployment({ name: "Cloud Computer", source: "account" });
+    const mac = mainComputer({ deployments: [cloud], personal: personalStatus });
+    mac.port.localHome.mockResolvedValue(null as never);
+    await mac.start();
+    const first = Promise.withResolvers<ReadonlySet<string>>();
+    const next = Promise.withResolvers<ReadonlySet<string>>();
+    const read = vi
+      .spyOn(mac.fixture.ports.devices, "joinedDeploymentIds")
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(next.promise);
+    const finished = mac.service.handoff(cloud.id, async () => undefined);
+    await settle();
+    expect(read).toHaveBeenCalledOnce();
+    mac.fixture.emitJoined([cloud.id]);
+    first.resolve(new Set());
+    await settle();
+    expect(mac.service.snapshot().mainComputer?.handoff).toBe("pending");
+    next.resolve(new Set([cloud.id]));
+    await finished;
+    expect(mac.service.snapshot().mainComputer?.joined).toBe(true);
+    mac.service.dispose();
+  });
+
+  it("does not offer Add from an earlier empty list if membership cannot be read after handoff", async () => {
+    const cloud = deployment({ name: "Cloud Computer", source: "account" });
+    const mac = mainComputer({ deployments: [cloud], personal: personalStatus });
+    mac.port.localHome.mockResolvedValue(null as never);
+    await mac.start();
+    expect(mac.service.snapshot().mainComputer?.joined).toBeUndefined();
+    const seen: boolean[] = [];
+    mac.service.subscribe(({ mainComputer }) =>
+      seen.push(!!(mainComputer?.handoff || mainComputer?.joined)),
+    );
+    vi.spyOn(mac.fixture.ports.devices, "joinedDeploymentIds").mockRejectedValueOnce(
+      new Error("Cannot read membership"),
+    );
+    await mac.service.handoff(cloud.id, async () => undefined);
+    expect(mac.service.snapshot().mainComputer?.handoff).toBe("failed");
+    mac.fixture.emitJoined([cloud.id]);
+    await settle();
+    expect(mac.service.snapshot().mainComputer?.joined).toBe(true);
+    expect(mac.service.snapshot().mainComputer?.handoff).toBeUndefined();
+    expect(seen).not.toContain(false);
+    mac.service.dispose();
+  });
+
+  it("allows a successful empty read when the old identity was kept apart", async () => {
+    const cloud = deployment({ name: "Cloud Computer", source: "account" });
+    const mac = mainComputer({ deployments: [cloud], personal: personalStatus });
+    mac.port.localHome.mockResolvedValue(null as never);
+    await mac.start();
+    await mac.service.handoff(cloud.id, async () => undefined);
+    const standing = mac.service.snapshot().mainComputer;
+    expect(standing?.handoff).toBeUndefined();
+    expect(standing?.joined).toBeUndefined();
+    mac.service.dispose();
+  });
+
+  it("keeps a failed copy distinct from a new computer, and lets the handoff retry", async () => {
+    const cloud = deployment({ name: "Cloud Computer", source: "account" });
+    const mac = mainComputer({ deployments: [cloud], personal: personalStatus });
+    mac.port.localHome.mockResolvedValue(null as never);
+    await mac.start();
+    await expect(
+      mac.service.handoff(cloud.id, async () => {
+        throw new Error("Disk full");
+      }),
+    ).rejects.toThrow("Disk full");
+    expect(mac.service.snapshot().mainComputer?.handoff).toBe("failed");
+    // An authoritative membership update also clears the error without another Add.
+    mac.fixture.emitJoined([cloud.id]);
+    await settle();
+    expect(mac.service.snapshot().mainComputer?.handoff).toBeUndefined();
+    await mac.service.handoff(cloud.id, async () => mac.fixture.emitJoined([cloud.id]));
+    expect(mac.service.snapshot().mainComputer?.handoff).toBeUndefined();
+    expect(mac.service.snapshot().mainComputer?.joined).toBe(true);
     mac.service.dispose();
   });
 

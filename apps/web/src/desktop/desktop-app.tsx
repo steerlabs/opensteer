@@ -1,8 +1,9 @@
 import { realtimeIdleProbeDeadlineMs, realtimeIdleProbeMs } from "@opensteer/client/host";
 import type { AgentConnectionAuthorizationTarget } from "@opensteer/protocol";
-import type { DesktopLocalExecutionStatus } from "@opensteer/protocol/desktop";
+import { desktopRefusalWords, type DesktopLocalExecutionStatus } from "@opensteer/protocol/desktop";
 import {
   lazy,
+  type ReactNode,
   Suspense,
   useCallback,
   useEffect,
@@ -38,6 +39,7 @@ import { observeLocalExecutionStatus } from "./local-execution-status.js";
 import { DesktopPlacesProvider, type DesktopPlaces } from "./places-context.js";
 import { ComputerFactsStore, readComputerFacts } from "./computer-facts.js";
 import { placeCount, thisComputerLabel } from "./places.js";
+import { followSwitchToAMac } from "./switch-to-a-mac.js";
 import { pendingSetupStep } from "../components/first-run/setup-memory.js";
 import {
   AddThisMacScreen,
@@ -66,17 +68,23 @@ import {
   acceptDesktopDeploymentSelection,
   desktopSummaryFromAccess,
 } from "./desktop-deployment-selection.js";
-import { PopUpProvider } from "../components/pop-up.js";
+import { PopUpProvider, usePopUps } from "../components/pop-up.js";
+import { Refusal, useAct } from "../components/use-action.js";
 import { createBrowserHostClient } from "../host/browser-host-client.js";
+import { HostToComeContext } from "./host-to-come.js";
 import { openDesktopHostMediaPort } from "../media/media-viewer-client.js";
-import { disposeMessageOutbox } from "@opensteer/client/host";
+import { connectionName, disposeMessageOutbox } from "@opensteer/client/host";
 import { UnreachableHomeLine } from "../components/asleep-moment.js";
 import { AppUpdateGate, AppUpdateProvider } from "../components/app-update.js";
 import { DesktopUpdateFeedback } from "../components/desktop-update-button.js";
 import { ConnectionGate } from "../components/connection-gate.js";
 import { ConnectionGateView } from "../components/connection-shell.js";
 import { PlaceUpdate } from "../components/places/place-update.js";
-import { clientDisplayName, isClientTooOldReason } from "@opensteer/client/feedback";
+import {
+  clientDisplayName,
+  isClientTooOldReason,
+  presentConnectionStarting,
+} from "@opensteer/client/feedback";
 import {
   CloudComputerSessionProvider,
   useClientConnectionEverReady,
@@ -161,6 +169,16 @@ export function desktopHostTransportIdentity(
     : null;
 }
 
+/** How long the saved copy may stand in for a Host that is starting. */
+const ordinaryStartMs = 30_000;
+
+/** Which saved copy a window may show of this Mac's own Opensteer: this very Host's, for one account. */
+function savedCopyOf(open: DeploymentAccessDeployment | undefined): string | null | undefined {
+  return open?.heldAccount
+    ? JSON.stringify([open.id, open.authorityKey, open.heldAccount])
+    : open?.heldAccount;
+}
+
 export function DesktopApp({ bridge }: { readonly bridge: OpensteerDesktopBridge }) {
   return (
     <AppUpdateProvider bridge={bridge}>
@@ -171,6 +189,39 @@ export function DesktopApp({ bridge }: { readonly bridge: OpensteerDesktopBridge
     </AppUpdateProvider>
   );
 }
+
+type Operate = (operation: () => Promise<unknown>) => void;
+
+/**
+ * One step of the window before its app, with what its own buttons failed with. Its key says which
+ * step it is and for which place, so nothing it says outlives it.
+ */
+function Step({
+  children,
+}: {
+  readonly children: (step: {
+    readonly error: string | null;
+    readonly operate: Operate;
+  }) => ReactNode;
+}) {
+  const { error, run } = useAct(null);
+  return children({
+    error,
+    operate: (operation) =>
+      void run({ label: "do this" }, () =>
+        operation().catch((reason: unknown) => {
+          // The app's own refusal says why; anything else has only this to say.
+          throw desktopRefusalWords(reason) === null
+            ? new Refusal("That didn’t work. Try again.")
+            : reason;
+        }),
+      ),
+  });
+}
+
+/** Why a place doesn't open, and what a button beside that failed with: neither hides the other. */
+const both = <Why extends string | null>(why: Why, failed: string | null): Why | string =>
+  failed === null ? why : why ? `${why} ${failed}` : failed;
 
 function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridge }) {
   const [passkeyMode, setPasskeyMode] = useState<"native" | "notice" | null>(null);
@@ -195,8 +246,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
   const [screen, setScreen] = useState<BrowsingScreen>(null);
   const [chooserFor, setChooserFor] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
-  const [formError, setFormError] = useState<string | null>(null);
-  const [connectingPrivate, setConnectingPrivate] = useState(false);
+  const popUps = usePopUps();
   // This window set this computer up, so setup carries on into the app it
   // opens. A later launch resumes only a setup left unfinished; after that,
   // setup stays one menu away.
@@ -232,8 +282,8 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     requestedMcpSelection.current = id;
     void bridge
       .select({ deploymentId: id })
-      .catch(() => setFormError("That Opensteer could not be opened."));
-  }, [bridge, mcpAuthorization, snapshot]);
+      .catch(() => popUps.failed("That Opensteer could not be opened."));
+  }, [bridge, mcpAuthorization, popUps, snapshot]);
   const [notificationTarget, setNotificationTarget] = useState<DesktopNotificationTarget | null>(
     null,
   );
@@ -293,25 +343,57 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
   // a session; a window connecting first races that attach and the Host's start.
   // Admission holds while the identity does, so status changes keep the client,
   // and ends when it moves: a restarted Host can come back as the same identity.
-  const [admittedIdentity, setAdmittedIdentity] = useState<string | null>(null);
+  // Before the first, a client may open on the copy saved for the account signed in. It asks the
+  // Host nothing until main attaches it, goes on as the same client if main still names that copy
+  // then, and keeps it until main names another.
+  const savedCopy = savedCopyOf(selectedConnection);
+  const [slot, setSlot] = useState({
+    identity: null as string | null,
+    copy: null as string | null,
+    client: 0,
+  });
   const admits = !selected?.onThisComputer || selectedConnection?.status === "connected";
-  if (admittedIdentity !== hostTransportIdentity && (admits || admittedIdentity !== null))
-    setAdmittedIdentity(admits ? hostTransportIdentity : null);
-  const hostClient = useMemo(() => {
-    if (!selected || passkeyMode === null || admittedIdentity !== hostTransportIdentity)
-      return null;
-    const sameComputerOwner = selected.onThisComputer && selected.access === "owner";
-    const home = createDesktopHomeVersion(bridge, DeploymentIdSchema.parse(selected.id), {
-      capabilities: selectedConnection?.capabilities,
-      currentApiVersion: selectedConnection?.currentApiVersion,
+  const moves = slot.identity !== hostTransportIdentity && (admits || slot.identity !== null);
+  const copy = savedCopy ?? (moves ? null : slot.copy);
+  if (moves || copy !== slot.copy) {
+    const replaced = (moves && slot.identity) || (slot.copy && copy !== slot.copy);
+    setSlot({
+      identity: moves ? (admits ? hostTransportIdentity : null) : slot.identity,
+      copy,
+      client: slot.client + (replaced ? 1 : 0),
     });
-    return createBrowserHostClient({
+  }
+  const admitted = slot.identity === hostTransportIdentity;
+  const opens = admitted || (slot.identity === null && Boolean(savedCopy));
+  // Until its Home says so itself (`connectionName`), by the account's word. One added by its
+  // address goes by the name it was added under.
+  const runsOnComputer =
+    (selectedConnection?.source === "manual"
+      ? selectedConnection.name
+      : selectedConnection?.computer) ?? null;
+  const opened = useMemo(() => {
+    if (!selected || passkeyMode === null || !opens) return null;
+    const arrival = admitted ? null : Promise.withResolvers<DeploymentAccessDeployment>();
+    const sameComputerOwner =
+      selected.onThisComputer && (selected.access === "owner" || arrival !== null);
+    const home = createDesktopHomeVersion(
+      bridge,
+      DeploymentIdSchema.parse(selected.id),
+      {
+        capabilities: selectedConnection?.capabilities,
+        currentApiVersion: selectedConnection?.currentApiVersion,
+      },
+      arrival?.promise,
+    );
+    const client = createBrowserHostClient({
       desktopMedia: true,
+      ...(savedCopy === undefined ? {} : { savedCopy }),
+      ...(arrival ? { arrival: arrival.promise } : {}),
       ...(selectedConnection?.authorityKey
         ? { authorityKey: selectedConnection.authorityKey }
         : {}),
       presentation: {
-        name: selected.name,
+        name: runsOnComputer,
         target: "computer",
         route: sameComputerOwner
           ? "same-computer"
@@ -358,10 +440,33 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
           }
         : {}),
     });
-  }, [admittedIdentity, bridge, hostTransportIdentity, passkeyMode]);
+    // The app stays mounted while its client does, whichever address the Host came up at.
+    return { arrival, client, key: `${selected.id}:${selected.activeOrigin}:${savedCopy ?? ""}` };
+  }, [slot.client, opens, selected?.id, bridge, passkeyMode]);
+  const hostClient = admitted ? (opened?.client ?? null) : null;
+  useEffect(() => {
+    if (admitted && selectedConnection) opened?.arrival?.resolve(selectedConnection);
+    // The first admission is the client's; what main learns later is another identity's.
+  }, [admitted, opened]);
 
   // Only whether this window's connection was ever ready; the surface never redraws per publish.
-  const everReady = useClientConnectionEverReady(hostClient?.connection ?? null);
+  const everReady = useClientConnectionEverReady(opened?.client.connection ?? null);
+  const hostToCome =
+    opened?.arrival && !everReady && selected ? presentConnectionStarting(runsOnComputer) : null;
+  // A start that takes long is main's own screen to explain, from then until the Host answers. The
+  // reads held for it are given up with the app, well before their own time limit.
+  const [tookLong, setTookLong] = useState<typeof opened>(null);
+  if (snapshot?.personalSetup?.step === "upgrading-database" && tookLong !== opened)
+    setTookLong(opened);
+  useEffect(() => {
+    const timer = opened?.arrival && setTimeout(() => setTookLong(opened), ordinaryStartMs);
+    return () => clearTimeout(timer ?? undefined);
+  }, [opened]);
+  // One that can't be read never shows, and this Mac starts as it does with nothing saved.
+  const showsSavedCopy = useSyncExternalStore(
+    useCallback((listener) => opened?.client.subscribe(listener) ?? (() => undefined), [opened]),
+    () => opened?.client.getSnapshot().session === "authenticated",
+  );
   const selectedAsleep = selectedConnection?.mainComputerAsleep === true;
   const selectedSignedOut = selectedConnection?.mainComputerSignedOut === true;
   const appliedAsleepRef = useRef<{
@@ -381,22 +486,28 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       previous !== null && previous.client === hostClient && previous.asleep !== selectedAsleep;
     const asleep = asleepChanged ? selectedAsleep : current.asleep;
     appliedAsleepRef.current = { client: hostClient, asleep: selectedAsleep };
-    if (current.signedOut === selectedSignedOut && current.asleep === asleep) return;
+    const name = connectionName(hostClient.connection, runsOnComputer);
+    if (
+      current.signedOut === selectedSignedOut &&
+      current.asleep === asleep &&
+      current.name === name
+    )
+      return;
     hostClient.connection.setPresentation({
-      name: current.name,
+      name,
       target: current.target,
       route: current.route,
       ...(asleep !== undefined ? { asleep } : {}),
       signedOut: selectedSignedOut,
     });
-  }, [hostClient, selectedAsleep, selectedSignedOut]);
+  }, [hostClient, runsOnComputer, selectedAsleep, selectedSignedOut]);
   useEffect(
     () => () => {
-      if (!hostClient) return;
-      disposeMessageOutbox(hostClient);
-      hostClient.dispose();
+      if (!opened) return;
+      disposeMessageOutbox(opened.client);
+      opened.client.dispose();
     },
-    [hostClient],
+    [opened],
   );
 
   const facts = useMemo(
@@ -409,8 +520,9 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     () => ({
       ...bridge,
       select: async (input) => {
-        setChooserFor(null);
         await bridge.select(input);
+        // Refused, the list stays and says why.
+        setChooserFor(null);
       },
     }),
     [bridge],
@@ -436,6 +548,11 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       ? cloudHomeId
       : null,
     Boolean(snapshot?.directoryFailure),
+  );
+  useEffect(
+    () =>
+      hostClient ? followSwitchToAMac(hostClient, () => bridge.refreshDirectory()) : undefined,
+    [bridge, hostClient],
   );
   // Every place this window has been in, so the chooser never reopens one by itself.
   const visited = useRef(new Set<string>());
@@ -519,9 +636,9 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     }
     requestedNotificationSelection.current = deploymentId;
     void bridge.select({ deploymentId }).catch(() => {
-      setFormError("Opensteer on that computer couldn’t be opened.");
+      popUps.failed("Opensteer on that computer couldn’t be opened.");
     });
-  }, [bridge, notificationTarget, snapshot]);
+  }, [bridge, notificationTarget, popUps, snapshot]);
 
   // The account signed in, at the foot of every screen before the workspace, and the one way to
   // sign out: each "Switch account" and "Sign out…" opens the same dialog, kept here so no screen
@@ -568,7 +685,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
         <CloudHomeSelectionProvider value={selection}>
           <SetupAccountProvider value={setupAccount}>
             <SignOutRequestProvider value={canSignOut ? requestSignOut : null}>
-              {shown}
+              <HostToComeContext value={hostToCome}>{shown}</HostToComeContext>
               {signingOut && canSignOut ? (
                 <SignOutDialog
                   bridge={bridge}
@@ -595,11 +712,12 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
         : desktopAccessPresentationFromSnapshot(snapshot);
     const activeScreen = screen;
     const busy =
-      connectingPrivate ||
       snapshot.account.status === "authorizing" ||
       selectedConnection?.status === "authorizing" ||
       selectedConnection?.status === "connecting";
-    const operationError = selectedConnection?.failure?.detail ?? formError;
+    const failed = selectedConnection?.failure?.detail ?? null;
+    // What a step failed with for one account says nothing to the next.
+    const who = snapshot.account.status === "signed-in" ? snapshot.account.subject : "";
     const directoryError = snapshot.directoryFailure?.detail ?? null;
     const personalLoadFailure =
       snapshot.personalSetup?.deploymentId === null &&
@@ -607,29 +725,29 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       snapshot.personalSetup.issue !== null
         ? snapshot.personalSetup.issue.detail
         : null;
-    const runBridgeOperation = (operation: Promise<unknown>) => {
-      void operation.catch(() => setFormError("That didn’t work. Try again."));
-    };
-
     const fresh = startFresh.state;
     if (fresh.phase === "checking") return <DesktopLoadingScreen />;
     if ((fresh.phase === "offer" && !startFreshDeclined) || fresh.phase === "starting") {
       return (
-        <StartFreshScreen
-          conversion={
-            snapshot.personalSetup?.issue?.code === "personal-conversion-failed"
-              ? {
-                  detail: snapshot.personalSetup.issue.detail,
-                  onRetry: () => runBridgeOperation(bridge.retry()),
-                }
-              : undefined
-          }
-          error={fresh.phase === "offer" ? fresh.error : null}
-          moves={fresh.data.entries}
-          onNotNow={() => setStartFreshDeclined(true)}
-          onStartFresh={startFresh.startFresh}
-          working={fresh.phase === "starting"}
-        />
+        <Step key="start-fresh">
+          {({ error, operate }) => (
+            <StartFreshScreen
+              conversion={
+                snapshot.personalSetup?.issue?.code === "personal-conversion-failed"
+                  ? {
+                      detail: both(snapshot.personalSetup.issue.detail, error),
+                      onRetry: () => operate(() => bridge.retry()),
+                    }
+                  : undefined
+              }
+              error={fresh.phase === "offer" ? fresh.error : null}
+              moves={fresh.data.entries}
+              onNotNow={() => setStartFreshDeclined(true)}
+              onStartFresh={startFresh.startFresh}
+              working={fresh.phase === "starting"}
+            />
+          )}
+        </Step>
       );
     }
 
@@ -641,6 +759,16 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       return <AddThisMacScreen places={places} replacing={gate.replacing} />;
     if (gate?.kind === "moving") return <MovingHereScreen places={places} />;
     if (gate?.kind === "checking") return <CheckingAccount />;
+    if (gate?.kind === "handoff")
+      return (
+        <DesktopLoadingScreen
+          error={
+            gate.failed
+              ? "This computer couldn’t finish joining after the move. Quit and reopen Opensteer to try again."
+              : null
+          }
+        />
+      );
 
     if (selected && removedHere && !choosing) {
       return (
@@ -681,15 +809,39 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
 
     if (personalLoadFailure && screen === null && snapshot.account.status !== "signed-in") {
       return (
-        <DesktopPersonalLoadFailure
-          accountAvailable={snapshot.account.available}
-          detail={personalLoadFailure}
-          onAccount={() => runBridgeOperation(bridge.signIn())}
-          // Opening Opensteer by address is for a build without an account.
-          onAddDeployment={snapshot.account.available ? undefined : () => setScreen("address")}
-        />
+        <Step key="load-failure">
+          {({ error, operate }) => (
+            <DesktopPersonalLoadFailure
+              accountAvailable={snapshot.account.available}
+              detail={both(personalLoadFailure, error)}
+              onAccount={() => operate(() => bridge.signIn())}
+              // Opening Opensteer by address is for a build without an account.
+              onAddDeployment={snapshot.account.available ? undefined : () => setScreen("address")}
+            />
+          )}
+        </Step>
       );
     }
+
+    // An ordinary start, with only the Host's answer missing: the app itself shows what was saved.
+    // Every other screen below has something to say or to ask, so it still comes first.
+    const setup = snapshot.personalSetup;
+    const starts =
+      presentation === "personal"
+        ? setup?.issue === null && (setup.state === "checking" || setup.state === "starting")
+        : presentation === "waiting";
+    if (
+      selected &&
+      !hostClient &&
+      showsSavedCopy &&
+      tookLong !== opened &&
+      starts &&
+      activeScreen === null &&
+      failed === null &&
+      !settingUpHere &&
+      pendingSetupStep(selected.id) === null
+    )
+      return signedInApp(selected);
 
     if (presentation === "personal") {
       // Before the list has this computer's Deployment, setting up again is
@@ -698,52 +850,60 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
         ({ id }) => id === snapshot.personalSetup?.deploymentId,
       );
       return (
-        <DesktopPersonalSetup
-          actionError={snapshot.personalSetup?.issue?.detail ?? operationError}
-          computerName={snapshot.personalSetup?.name ?? selected?.name ?? thisComputerLabel()}
-          firstRun={settingUpHere}
-          onBack={listed ? () => runBridgeOperation(bridge.cancel()) : undefined}
-          onRetry={() =>
-            runBridgeOperation(listed ? bridge.retry() : bridge.createPersonalDeployment({}))
-          }
-          requestPending={busy}
-          status={
-            snapshot.personalSetup ?? {
-              canStart: false,
-              components: {
-                browser: { state: "starting", version: null },
-                host: { state: "starting", version: null },
-                messaging: { state: "starting", version: null },
-                postgresql: { state: "starting", version: null },
-                runner: { state: "starting", version: null },
-              },
-              deploymentId: selected?.id ?? null,
-              environmentId: null,
-              issue: null,
-              schemaVersion: 1,
-              state: "starting",
-              step: "checking-computer",
-            }
-          }
-        />
+        <Step key="personal">
+          {({ error, operate }) => (
+            <DesktopPersonalSetup
+              actionError={both(snapshot.personalSetup?.issue?.detail ?? failed, error)}
+              computerName={snapshot.personalSetup?.name ?? selected?.name ?? thisComputerLabel()}
+              firstRun={settingUpHere}
+              onBack={listed ? () => operate(() => bridge.cancel()) : undefined}
+              onRetry={() =>
+                operate(() => (listed ? bridge.retry() : bridge.createPersonalDeployment({})))
+              }
+              requestPending={busy}
+              status={
+                snapshot.personalSetup ?? {
+                  canStart: false,
+                  components: {
+                    browser: { state: "starting", version: null },
+                    host: { state: "starting", version: null },
+                    messaging: { state: "starting", version: null },
+                    postgresql: { state: "starting", version: null },
+                    runner: { state: "starting", version: null },
+                  },
+                  deploymentId: selected?.id ?? null,
+                  environmentId: null,
+                  issue: null,
+                  schemaVersion: 1,
+                  state: "starting",
+                  step: "checking-computer",
+                }
+              }
+            />
+          )}
+        </Step>
       );
     }
 
     if (selected && presentation === "verified") {
       return (
-        <DesktopVerifiedDeployment
-          authorizing={selectedConnection?.status === "authorizing"}
-          deployment={selected}
-          error={operationError}
-          onBack={() => runBridgeOperation(bridge.cancel())}
-          onContinue={() =>
-            runBridgeOperation(
-              selectedConnection?.availableActions.includes("retry")
-                ? bridge.retry()
-                : bridge.select({ deploymentId: selected.id }),
-            )
-          }
-        />
+        <Step key={`verified:${selected.id}`}>
+          {({ error, operate }) => (
+            <DesktopVerifiedDeployment
+              authorizing={selectedConnection?.status === "authorizing"}
+              deployment={selected}
+              error={both(failed, error)}
+              onBack={() => operate(() => bridge.cancel())}
+              onContinue={() =>
+                operate(() =>
+                  selectedConnection?.availableActions.includes("retry")
+                    ? bridge.retry()
+                    : bridge.select({ deploymentId: selected.id }),
+                )
+              }
+            />
+          )}
+        </Step>
       );
     }
 
@@ -769,20 +929,24 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     // A way out of a computer that can't be opened from here: signing out. The asleep screen has
     // it at its foot, as every setup screen does; the others say it beside their own move.
     const wayOut = canSignOut ? { label: "Sign out…", onPress: requestSignOut } : null;
+    const connectionGate = (client: NonNullable<typeof hostClient>) => (
+      <ConnectionGateView
+        connection={client.connection}
+        onSignIn={() => void client.refresh().catch(() => undefined)}
+        scope="app"
+        secondary={wayOut}
+        unreachableAside={unreachableHome}
+      />
+    );
     if (
       presentation === "blocked" &&
       selectedConnection?.failure?.retryable &&
       hostClient &&
       activeScreen === null
     )
+      // The same step as opening it: what its clock has counted goes on.
       return (
-        <ConnectionGateView
-          connection={hostClient.connection}
-          onSignIn={() => void hostClient.refresh().catch(() => undefined)}
-          scope="app"
-          secondary={wayOut}
-          unreachableAside={unreachableHome}
-        />
+        <Step key={`opening:${selectedConnection.id}`}>{() => connectionGate(hostClient)}</Step>
       );
     if (presentation === "blocked" && selectedConnection?.failure) {
       if (isClientTooOldReason(selectedConnection.failure.code)) {
@@ -796,32 +960,43 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       }
       if (selected && selectedConnection.failure.code === "host-too-old")
         return (
-          <ConnectionGate
-            aside={<PlaceUpdate row={selected} />}
-            detail={`${selected.name} runs an older Opensteer than this app. Update it to open it from here.`}
-            scope="app"
-            secondary={
-              placeCount(snapshot) > 1
-                ? {
-                    label: "Choose another computer",
-                    onPress: () => runBridgeOperation(bridge.cancel()),
-                  }
-                : wayOut
-            }
-            stateKey="blocked:update-home"
-            title="Update Opensteer"
-          />
+          <Step key={`blocked:${selected.id}`}>
+            {({ error, operate }) => (
+              <ConnectionGate
+                aside={<PlaceUpdate row={selected} />}
+                detail={both(
+                  `${selected.name} runs an older Opensteer than this app. Update it to open it from here.`,
+                  error,
+                )}
+                scope="app"
+                secondary={
+                  placeCount(snapshot) > 1
+                    ? {
+                        label: "Choose another computer",
+                        onPress: () => operate(() => bridge.cancel()),
+                      }
+                    : wayOut
+                }
+                stateKey="blocked:update-home"
+                title="Update Opensteer"
+              />
+            )}
+          </Step>
         );
       const recovery = blockedConnectionRecovery(selectedConnection);
       return (
-        <StartupFailure
-          bare
-          detail={selectedConnection.failure.detail}
-          onRetry={() =>
-            runBridgeOperation(recovery.action === "retry" ? bridge.retry() : bridge.cancel())
-          }
-          retryLabel={recovery.label}
-        />
+        <Step key={`blocked:${selectedConnection.id}`}>
+          {({ error, operate }) => (
+            <StartupFailure
+              bare
+              detail={both(failed, error)}
+              onRetry={() =>
+                operate(() => (recovery.action === "retry" ? bridge.retry() : bridge.cancel()))
+              }
+              retryLabel={recovery.label}
+            />
+          )}
+        </Step>
       );
     }
 
@@ -829,17 +1004,14 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       return (
         <DesktopConnect
           busy={busy}
-          error={operationError}
+          error={failed}
           kind={activeScreen}
           onBack={() => setScreen(null)}
-          onConnect={(input) => {
-            setConnectingPrivate(true);
-            setFormError(null);
-            void bridge
-              .connectPrivate(input)
-              .catch((error: unknown) => setFormError(desktopConnectFailure(error)))
-              .finally(() => setConnectingPrivate(false));
-          }}
+          onConnect={(input) =>
+            bridge.connectPrivate(input).catch((error: unknown) => {
+              throw new Refusal(desktopConnectFailure(error));
+            })
+          }
         />
       );
     }
@@ -848,25 +1020,30 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       const setup = snapshot.personalSetup;
       const canSetUpHere =
         setup?.deploymentId === null && setup.state === "stopped" && setup.canStart;
-      const setUpHere = canSetUpHere
-        ? (name: string | undefined, _from: StartedFrom) => {
-            // This Mac wins even if a previous browser handoff finishes later.
-            stopFollowingCheckout?.();
-            setScreen(null);
-            setSettingUpHere(true);
-            // Signed in, desktop main makes it the account's Opensteer and lets the person's
-            // other devices reach it by itself: no step here asks for that.
-            runBridgeOperation(bridge.createPersonalDeployment(name ? { name } : {}));
-          }
-        : null;
+      const setUpHere = (operate: Operate) =>
+        canSetUpHere
+          ? (name: string | undefined, _from: StartedFrom) => {
+              // This Mac wins even if a previous browser handoff finishes later.
+              stopFollowingCheckout?.();
+              setScreen(null);
+              setSettingUpHere(true);
+              // Signed in, desktop main makes it the account's Opensteer and lets the person's
+              // other devices reach it by itself: no step here asks for that.
+              operate(() => bridge.createPersonalDeployment(name ? { name } : {}));
+            }
+          : null;
       if (snapshot.deployments.length === 0 && snapshot.unavailable.length === 0) {
         return (
-          <DesktopWelcome
-            error={operationError ?? directoryError ?? personalLoadFailure}
-            onConnect={setScreen}
-            onSetUpHere={setUpHere}
-            places={places}
-          />
+          <Step key={`welcome:${who}`}>
+            {({ error, operate }) => (
+              <DesktopWelcome
+                error={failed ?? error ?? directoryError ?? personalLoadFailure}
+                onConnect={setScreen}
+                onSetUpHere={setUpHere(operate)}
+                places={places}
+              />
+            )}
+          </Step>
         );
       }
       const notice = chooserNotice(
@@ -880,8 +1057,9 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
           // attempt's own failure would only say it again.
           error={
             (!selected ? selection.error : null) ??
-            (notice ? formError : (operationError ?? directoryError ?? personalLoadFailure))
+            (notice ? null : (failed ?? directoryError ?? personalLoadFailure))
           }
+          key={`chooser:${who}`}
           notice={notice}
           // While a checkout is followed, that follower alone opens the Cloud Computer it set up,
           // and never a stale row that only shares its ID. A place this window was already in
@@ -892,35 +1070,38 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       );
     }
 
-    const opening = settingUpHere ? <SetupOpening /> : null;
-    if (!hostClient || (!everReady && selectedConnection?.status !== "connected")) {
-      if (opening && !operationError) return opening;
-      // Main's own first attempt can still be cancelled; once it has
-      // answered, this window's connection explains itself on the shared clock.
-      if (hostClient && !operationError && selectedConnection?.status !== "connecting")
-        return (
-          <ConnectionGateView
-            connection={hostClient.connection}
-            onSignIn={() => void hostClient.refresh().catch(() => undefined)}
-            scope="app"
-            secondary={wayOut}
-            unreachableAside={unreachableHome}
-          />
-        );
+    if (!hostClient || (!everReady && selectedConnection?.status !== "connected"))
       return (
-        <DesktopLoadingScreen
-          error={operationError}
-          onCancel={
-            selectedConnection?.availableActions.includes("cancel")
-              ? () => runBridgeOperation(bridge.cancel())
-              : null
-          }
-        />
+        <Step key={`opening:${selected.id}`}>
+          {({ error, operate }) => {
+            const said = both(failed, error);
+            if (settingUpHere && said === null) return <SetupOpening />;
+            // Main's own first attempt can still be cancelled; once it has
+            // answered, this window's connection explains itself on the shared clock.
+            if (hostClient && said === null && selectedConnection?.status !== "connecting")
+              return connectionGate(hostClient);
+            return (
+              <DesktopLoadingScreen
+                error={said}
+                onCancel={
+                  selectedConnection?.availableActions.includes("cancel")
+                    ? () => operate(() => bridge.cancel())
+                    : null
+                }
+              />
+            );
+          }}
+        </Step>
       );
-    }
 
+    return signedInApp(selected);
+  }
+
+  /** One place in the tree, so the app that opened on its saved copy is the one that goes live. */
+  function signedInApp(selected: DesktopDeploymentSummary) {
+    if (!opened) return <DesktopLoadingScreen />;
     return (
-      <Suspense fallback={opening ?? <DesktopLoadingScreen />}>
+      <Suspense fallback={settingUpHere ? <SetupOpening /> : <DesktopLoadingScreen />}>
         <SignedInApp
           mcpAuthorizationRequestId={
             mcpAuthorization?.deploymentId === selected.id ? mcpAuthorization.requestId : null
@@ -933,8 +1114,8 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
           deploymentAccess={snapshot}
           desktopBridge={bridge}
           desktopDeployment={selected}
-          hostClient={hostClient}
-          key={`${selected.id}:${selected.activeOrigin}`}
+          hostClient={opened.client}
+          key={opened.key}
           onNotificationTargetOpened={() => setNotificationTarget(null)}
           // Handed over only for the Deployment it names, so no foreign id ever
           // reaches a Host that did not issue it.
@@ -993,7 +1174,7 @@ export function chooserNotice(
   if (place.source === "account" && !account.available && account.status === "error") {
     return {
       action: { label: "Try again", run: () => bridge.signIn() },
-      body: `Opensteer couldn’t read your sign-in from this computer’s password storage. If it’s locked, unlock it, then try again. Your work on ${place.name} is safe and still running.`,
+      body: `Opensteer couldn’t read your sign-in from this computer’s password storage. If it’s locked, unlock it, then try again. Your work is safe and still running.`,
       signIn: true,
       title: "Couldn’t read your sign-in",
     };
@@ -1007,7 +1188,7 @@ export function chooserNotice(
     };
     return {
       action: account.available ? { label: "Sign in again", run: signIn } : null,
-      body: `Your sign-in on this computer ended. Your work on ${place.name} is safe and still running.`,
+      body: `Your sign-in on this computer ended. Your work is safe and still running.`,
       signIn: true,
       title: `Sign in again to keep using ${place.name}`,
     };
@@ -1029,7 +1210,7 @@ export function chooserNotice(
       action: { label: "Try again", run: () => bridge.checkDeployments() },
       body: away?.detail ?? place.statusInfo.reason,
       signIn: false,
-      title: away?.title ?? `${place.name} isn’t available right now`,
+      title: away?.title ?? "Opensteer isn’t available right now",
     };
   }
   return null;

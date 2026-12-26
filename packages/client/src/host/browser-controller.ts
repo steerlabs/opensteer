@@ -1,3 +1,5 @@
+import { cloudBrowserMissingWords, unassignedCloudProfileWords } from "../feedback/client-issue.js";
+import { machineSelfRunnerId } from "./device-projection.js";
 import type { TabId, TabTarget } from "@opensteer/core";
 import type { DesktopBrowserLocalCommand } from "@opensteer/protocol/desktop";
 import type {
@@ -66,8 +68,36 @@ export function hostedPlaces(
       : [],
   );
 }
+type BrowserHomes = Partial<
+  Pick<HostSnapshot, "identityConfig" | "machines" | "browserPlacements">
+>;
+
+/** Earlier Homes also list the main runner's browser permission before a browser is assigned. */
+export function cloudWithoutBrowser(snapshot: BrowserHomes) {
+  if (snapshot.identityConfig?.homeKind !== "cloud-computer") return null;
+  const main = snapshot.machines?.find((machine) => machine.kind === "home");
+  const id = main && machineSelfRunnerId(main);
+  return id && !snapshot.browserPlacements?.some((p) => p.runnerId === id && p.hosted) ? id : null;
+}
+
+export type MissingBrowser = HostedMissing | "unassigned" | "no-browser";
+
+export function missingBrowser(
+  snapshot: BrowserHomes,
+  profile: BrowserProfileSummary,
+  place = hostedPlaces(snapshot.browserPlacements).find((p) => p.profileId === profile.id),
+): MissingBrowser | undefined {
+  if (place) return place.missing;
+  const id = profile.homeRunnerId;
+  if (!id) return;
+  if (snapshot.browserPlacements?.some((p) => p.runnerId === id && p.hosted)) return "unassigned";
+  return cloudWithoutBrowser(snapshot) === id ? "no-browser" : undefined;
+}
+
 /** What a page or a profile of such a browser says instead of opening. */
-export function hostedMissingWords(missing: HostedMissing): string {
+export function hostedMissingWords(missing: MissingBrowser): string {
+  if (missing === "no-browser") return cloudBrowserMissingWords;
+  if (missing === "unassigned") return unassignedCloudProfileWords;
   return missing === "erased"
     ? "This cloud browser was erased. Delete its profile to remove its tabs."
     : "This cloud browser isn’t available right now.";

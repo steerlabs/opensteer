@@ -8,6 +8,7 @@ import {
   formatNextRun,
   latestRun,
   sectionAutomations,
+  withAutomationWait,
   taskMark,
   threadInDirectory,
   threadMark,
@@ -42,7 +43,12 @@ export function AutomationsPage() {
   const now = useMinuteClock();
   const { summaries, error, retry } = useAutomations(hostClient);
 
-  const sections = summaries ? sectionAutomations(summaries, now) : [];
+  const sections = summaries
+    ? sectionAutomations(
+        summaries.map((summary) => withAutomationWait(summary, snapshot.environments)),
+        now,
+      )
+    : [];
   return (
     <div className="page">
       <PageTopbar onOpenNavigation={openMobileNavigation} title="Automations" />

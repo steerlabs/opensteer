@@ -24,7 +24,7 @@ public struct PasswordsWindowView: View {
         .transition(.opacity)
         .animation(.easeInOut(duration: 0.18), value: model.screen)
     }
-    .frame(minWidth: 520, idealWidth: 560, minHeight: 440, idealHeight: 600)
+    .frame(minWidth: 520, idealWidth: 560, minHeight: 440, idealHeight: 640)
     .task(id: model.screen == .ready || model.screen == .addPasswords) {
       await model.loadPasswords()
     }
@@ -32,6 +32,7 @@ public struct PasswordsWindowView: View {
       switch sheet {
       case .addCard: CardForm(model: model, editing: nil)
       case .editCard(let card): CardForm(model: model, editing: card)
+      case .passcode(let phone): PasscodeForm(model: model, phone: phone)
       case .add: LoginForm(model: model, editing: nil)
       case .edit(let login): LoginForm(model: model, editing: login)
       case .importing:
@@ -155,6 +156,14 @@ private struct AddPasswordsView: View {
         Spacer()
         Button(Copy.notNow) { model.leave() }
       }
+      if model.phones.count == 1, let phone = model.phones.first {
+        Button(Copy.savePasscodeOf(phone.name)) { model.sheet = .passcode(phone) }
+      } else if !model.phones.isEmpty {
+        Menu(Copy.saveAnyPasscode) {
+          ForEach(model.phones) { phone in Button(phone.name) { model.sheet = .passcode(phone) } }
+        }
+        .fixedSize()
+      }
     }
   }
 }
@@ -208,7 +217,7 @@ private struct FilledBar: View {
   var body: some View {
     HStack(spacing: 8) {
       Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-      if case .shown(let all) = model.logins, !all.isEmpty { Text(Copy.saved(all.count)) }
+      if case .shown(let all) = model.logins { Text(all.isEmpty ? Copy.savedOther : Copy.saved(all.count)) }
       Spacer()
       Button(Copy.backToOpensteer) { model.leave() }
         .buttonStyle(.borderedProminent)
@@ -341,6 +350,31 @@ private struct ReadyView: View {
           }
         }
       }.padding(.vertical, 12)
+
+      if !model.phones.isEmpty {
+        VStack(alignment: .leading) {
+          Text(Copy.passcodes).font(.headline)
+          ForEach(model.phones) { phone in
+            HStack {
+              VStack(alignment: .leading) {
+                Text(phone.name)
+                Text(Copy.passcodeState(phone.passcode, agents: model.agentSignIns))
+                  .font(.callout)
+                  .foregroundStyle(phone.passcode == .refused ? Color.orange : Color.secondary)
+                  .fixedSize(horizontal: false, vertical: true)
+              }
+              Spacer()
+              Button(phone.passcode == .missing ? Copy.savePasscode : Copy.changePasscode) {
+                model.sheet = .passcode(phone)
+              }
+              if phone.passcode != .missing {
+                Button(Copy.deleteAction, role: .destructive) { Task { await model.deletePasscode(of: phone) } }
+                  .disabled(model.working)
+              }
+            }
+          }
+        }.padding(.vertical, 12)
+      }
 
       TextField(Copy.search, text: $model.search, prompt: Text(Copy.search))
         .textFieldStyle(.roundedBorder)
@@ -743,5 +777,37 @@ private struct CardForm: View {
     name = ""
     label = ""
     postal = ""
+  }
+}
+
+/// The passcode of one iPhone. It is typed, never shown.
+struct PasscodeForm: View {
+  @ObservedObject var model: PasswordsWindowModel
+  let phone: PhoneRow
+  @State private var passcode = ""
+  @State private var problem: String?
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text(Copy.passcodeTitle(phone.name)).font(.headline)
+      Text(Copy.passcodeHelp).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      SecureField(Copy.passcode, text: $passcode)
+      if let problem { Text(problem).foregroundStyle(.orange) }
+      HStack {
+        Spacer()
+        Button(Copy.cancel) { model.sheet = nil }.keyboardShortcut(.cancelAction)
+        Button(Copy.save) {
+          Task {
+            if case .stays(let sentence) = await model.savePasscode(passcode, for: phone) { problem = sentence }
+          }
+        }
+        .buttonStyle(.borderedProminent)
+        .keyboardShortcut(.defaultAction)
+        .disabled(passcode.isEmpty || model.working)
+      }
+    }
+    .padding(20)
+    .frame(width: 420)
+    .onDisappear { passcode = "" }
   }
 }

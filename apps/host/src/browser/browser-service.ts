@@ -1,5 +1,10 @@
 import { BrowserConnectionLost, HostedCdp, hostedStandard } from "./hosted-cdp.js";
-import { profileName, type HostedBrowser, type HostedHome } from "./hosted-home.js";
+import {
+  profileName,
+  type HostedBrowser,
+  type HostedHome,
+  type PlacedBrowser,
+} from "./hosted-home.js";
 import { confirmedCommandFailure } from "../commands/command-effect.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { canMergeWheelDeltas } from "@opensteer/shared/browserTouch";
@@ -1578,6 +1583,34 @@ export class BrowserService {
     await this.pruneHistory();
   }
 
+  publicProfile(record: Omit<BrowserProfileRecord, "ownerId">): BrowserProfile {
+    const colour = this.hosted?.ofProfile(record.id)?.colour;
+    return {
+      homeRunnerId: record.homeRunnerId ?? null,
+      id: record.id,
+      name: record.name,
+      ...(colour === undefined ? {} : { colour }),
+      ...(record.purpose === "engine-sign-in" ? { purpose: record.purpose } : {}),
+    };
+  }
+
+  // An enrolled Mac or Linux browser can be asleep. A managed main runner never
+  // runs one locally, and each of its profiles needs its own Account placement.
+  profileHomeRefusal(
+    home: { readonly kind: string; readonly id: RunnerId },
+    profileId?: BrowserProfileId,
+  ) {
+    if (!this.#cloudComputer || home.kind !== "main") return;
+    if (!this.hosted?.runs(home.id)) return noCloudBrowser();
+    if (profileId && !this.hosted.ofProfile(profileId))
+      return new OpensteerError({
+        code: "conflict",
+        reason: "cloud-profile-unassigned",
+        message: "This profile has no cloud browser. Delete it and create a new profile.",
+      });
+    return;
+  }
+
   async workspaceBootstrap(
     ownerId: UserId,
   ): Promise<import("@opensteer/protocol").HostedBrowserBootstrap> {
@@ -1588,8 +1621,8 @@ export class BrowserService {
     if (profiles.length > maxBrowserProfiles)
       throw new OpensteerError({ code: "conflict", message: "Browser catalog limit exceeded." });
     return {
-      profileHomes: homes.map((home) => home.id),
-      profiles: profiles.map(publicProfile),
+      profileHomes: homes.filter((home) => !this.profileHomeRefusal(home)).map((home) => home.id),
+      profiles: profiles.map((profile) => this.publicProfile(profile)),
       available:
         !this.#closed && this.#eligiblePlacements(homes).some((placement) => placement.available),
       placements: this.#eligiblePlacements(homes).map(publicPlacement),
@@ -1661,12 +1694,10 @@ export class BrowserService {
             ? {}
             : { homeRunnerId: homeRunnerId === null ? null : RunnerIdSchema.parse(homeRunnerId) }),
         });
-        return publicProfile(profile);
+        return this.publicProfile(profile);
       }
     }
-    const homeRunnerId =
-      input.homeRunnerId ??
-      (await this.#defaultProfileHome(input.ownerId, undefined, input.homeRunnerId === undefined));
+    const homeRunnerId = await this.#creationHome(input.ownerId, input.homeRunnerId);
     if (this.hosted?.runs(homeRunnerId)) {
       const made = await this.#makeCloudProfile(input.idempotencyKey, input.name);
       const { administration } = input;
@@ -1680,7 +1711,7 @@ export class BrowserService {
     }
     const profile = await this.#repository.createBrowserProfile({ ...input, homeRunnerId });
     await this.#ownerProfilesChanged(input.ownerId);
-    return publicProfile(profile);
+    return this.publicProfile(profile);
   }
 
   /** A profile on the Cloud Computer is a browser of its own, which the Account makes. */
@@ -1690,7 +1721,7 @@ export class BrowserService {
     const profile = await this.#repository.getBrowserProfile(catalog.profileId, catalog.ownerId);
     if (!profile)
       throw new OpensteerError({ code: "not_found", message: "This profile was deleted." });
-    return publicProfile(profile);
+    return this.publicProfile(profile);
   }
 
   async ensureEngineSignInProfile(input: { ownerId: UserId; runnerId: RunnerId; name: string }) {
@@ -1724,7 +1755,7 @@ export class BrowserService {
       if (this.hosted?.room !== undefined) void this.hosted.refresh?.();
     }
     await this.#ownerProfilesChanged(input.ownerId);
-    return publicProfile(profile);
+    return this.publicProfile(profile);
   }
 
   /**
@@ -1794,6 +1825,25 @@ export class BrowserService {
     );
   }
 
+  /**
+   * Deletes the profiles of the cloud browsers that the person erased in another app of theirs, as
+   * if they had said so here. Answers whether none of them is left.
+   */
+  async deleteErasedProfiles(browsers: readonly PlacedBrowser[]): Promise<boolean> {
+    let done = true;
+    for (const { browserId, erasedByPerson } of browsers) {
+      const hosted = erasedByPerson && this.hosted?.ofBrowser(browserId);
+      // The one in front stays: the Home has no other yet.
+      if (!hosted || hosted === this.hosted?.main) continue;
+      const { ownerId, profileId } = hosted.catalog;
+      await this.deleteProfile({ ownerId, profileId }).catch((error: unknown) => {
+        this.#onError(error);
+        done = false;
+      });
+    }
+    return done;
+  }
+
   #stopDeletedProfileSession(session: BrowserSessionRecord): Promise<void> {
     return this.#serialize(async () => {
       this.#endPersonUse(this.#brokers.get(session.id)?.groupId ?? session.id);
@@ -1825,13 +1875,22 @@ export class BrowserService {
       await this.#ownerProfilesChanged(ownerId);
   }
 
-  async #defaultProfileHome(
+  async #creationHome(
     ownerId: UserId,
-    request?: { readonly runnerId: RunnerId | null },
-    legacy = false,
+    chosen: RunnerId | null | undefined,
+    preferredRunner?: RunnerId | null,
   ): Promise<RunnerId | null> {
-    const homes = await this.#repository.listEligibleBrowserRunners(ownerId);
-    const preferred = homes.find((home) => home.id === request?.runnerId);
+    if (chosen && !this.#cloudComputer) return chosen;
+    const enrolled = await this.#repository.listEligibleBrowserRunners(ownerId);
+    if (chosen) {
+      const home = enrolled.find(({ id }) => id === chosen);
+      const refusal = home && this.profileHomeRefusal(home);
+      if (refusal) throw raisedBeforeEffect(refusal);
+      return chosen;
+    }
+    const homes = enrolled.filter((home) => !this.profileHomeRefusal(home));
+    if (!homes.length && enrolled.length) throw raisedBeforeEffect(noCloudBrowser());
+    const preferred = homes.find((home) => home.id === preferredRunner);
     const main = this.#personal ? homes.find((home) => home.kind === "main") : undefined;
     const selected = preferred ?? main ?? (homes.length === 1 ? homes[0] : undefined);
     if (selected) return selected.id;
@@ -1844,7 +1903,7 @@ export class BrowserService {
           message: "No computer can hold your browser profiles.",
         }),
       );
-    if (legacy) return null;
+    if (chosen === undefined) return null;
     throw raisedBeforeEffect(
       new OpensteerError({
         code: "conflict",
@@ -2271,29 +2330,26 @@ export class BrowserService {
         : null;
     const homes = await this.#repository.listEligibleBrowserRunners(ownerId);
     const main = this.#personal ? homes.find((home) => home.kind === "main") : undefined;
+    // A Cloud Computer runs no browser itself. Until it has a cloud browser, a person's Guest page
+    // opens where an agent's does: on the one connected computer that has a browser.
+    const elsewhere = this.#cloudComputer && !this.hosted && !agent;
     const intended: BrowserPlacementSelector | null =
       (boundRunnerId ? { kind: "runner" as const, runnerId: boundRunnerId } : command.placement) ??
-      (main && !profile
+      (main && !profile && !elsewhere
         ? { kind: "runner" as const, runnerId: main.id }
         : holder
           ? placementOf(holder)
           : remembered
             ? { kind: "runner" as const, runnerId: remembered }
             : null);
+    const destination = homes.find((home) => home.id === intended?.runnerId);
+    const refusal = destination && this.profileHomeRefusal(destination, profileId ?? undefined);
+    if (refusal) throw refusal;
     if (intended && this.hosted?.runs(intended.runnerId))
       throw unavailable(
         profileId
           ? "Create this tab in the cloud browser."
           : "Guest is unavailable on this Cloud Computer.",
-      );
-    // There is nothing to wait for.
-    if (
-      this.#cloudComputer &&
-      homes.some((home) => home.id === intended?.runnerId && home.kind === "main")
-    )
-      throw this.#tabOpenRefusal(
-        "browser-placement-unavailable",
-        "This Cloud Computer has no browser yet. Pages open in a browser on one of your Macs.",
       );
     if (intended?.runnerId && this.#shouldWaitForBrowser(homes, intended.runnerId)) {
       if (agent) {
@@ -2336,6 +2392,7 @@ export class BrowserService {
     }
     let placement = intended;
     if (!placement) {
+      if (elsewhere && eligible.length === 0) throw noCloudBrowser();
       if (eligible.length > 1)
         throw this.#tabOpenRefusal(
           "browser-placement-ambiguous",
@@ -8075,8 +8132,20 @@ export class BrowserService {
     return "applied";
   }
 
-  async hasProfile(ownerId: UserId, profileId: BrowserProfileId): Promise<boolean> {
-    return (await this.#repository.getBrowserProfile(profileId, ownerId)) !== null;
+  async hasProfile(
+    ownerId: UserId,
+    profileId: BrowserProfileId,
+    checkHome = false,
+  ): Promise<boolean> {
+    const profile = await this.#repository.getBrowserProfile(profileId, ownerId);
+    if (!profile) return false;
+    if (checkHome && this.#cloudComputer && profile.homeRunnerId) {
+      const homes = await this.#repository.listEligibleBrowserRunners(ownerId);
+      const home = homes.find((entry) => entry.id === profile.homeRunnerId);
+      const refusal = home && this.profileHomeRefusal(home, profile.id);
+      if (refusal) throw raisedBeforeEffect(refusal);
+    }
+    return true;
   }
 
   /** Reads cookies from a Mac/Runner or Cloud profile, waking a sleeping profile if needed. */
@@ -8096,7 +8165,7 @@ export class BrowserService {
         throw raisedBeforeEffect(
           new OpensteerError({ code: "runner_offline", message: "Browser is unavailable." }),
         );
-      if (!(await this.hasProfile(ownerId, profileId)))
+      if (!(await this.hasProfile(ownerId, profileId, true)))
         throw raisedBeforeEffect(
           new OpensteerError({ code: "not_found", message: "Browser profile not found." }),
         );
@@ -8174,7 +8243,7 @@ export class BrowserService {
     }[];
   }> {
     if (this.#closed) throw profileTransferError("session-closed");
-    if (!(await this.hasProfile(ownerId, profileId)))
+    if (!(await this.hasProfile(ownerId, profileId, true)))
       throw raisedBeforeEffect(
         new OpensteerError({ code: "not_found", message: "Browser profile not found." }),
       );
@@ -8510,7 +8579,7 @@ export class BrowserService {
     if (resolved.request.status === "fulfilled" && resolved.profile)
       this.#onProfilesChanged(input.resolvedBy);
     return {
-      profile: resolved.profile ? publicProfile(resolved.profile) : null,
+      profile: resolved.profile ? this.publicProfile(resolved.profile) : null,
       request: resolved.request,
     };
   }
@@ -8540,18 +8609,12 @@ export class BrowserService {
       const profileId = await makeCloudProfile(creation.name);
       return { ...response, value: { decision: "fulfilled" as const, profileId } };
     };
-    if ("homeRunnerId" in creation && creation.homeRunnerId)
-      return this.hosted?.runs(creation.homeRunnerId) ? cloud() : response;
-    const preferred = request.originatingRunId
-      ? await this.#profileRequestRunner?.(request.originatingRunId)
-      : null;
-    const homeRunnerId = await this.#defaultProfileHome(
-      request.requestedBy,
-      {
-        runnerId: preferred ?? null,
-      },
-      !("homeRunnerId" in creation) || creation.homeRunnerId === undefined,
-    );
+    const chosen = "homeRunnerId" in creation ? creation.homeRunnerId : undefined;
+    const preferred =
+      !chosen && request.originatingRunId
+        ? await this.#profileRequestRunner?.(request.originatingRunId)
+        : null;
+    const homeRunnerId = await this.#creationHome(request.requestedBy, chosen, preferred);
     if (this.hosted?.runs(homeRunnerId)) return cloud();
     return {
       ...response,
@@ -9008,6 +9071,9 @@ export class BrowserService {
       (placementHolder
         ? placementOf(placementHolder)
         : this.#defaultPlacement(input, placements, homes));
+    const destination = homes.find((home) => home.id === placement.runnerId);
+    const refusal = destination && this.profileHomeRefusal(destination, profile?.id);
+    if (refusal) throw refusal;
     if (this.hosted?.runs(placement.runnerId))
       throw unavailable(
         profile
@@ -9796,7 +9862,9 @@ export class BrowserService {
   }
 
   async agentBrowserComputers(ownerId: UserId) {
-    return this.#repository.listEligibleBrowserRunners(ownerId);
+    return (await this.#repository.listEligibleBrowserRunners(ownerId)).filter(
+      (home) => !this.profileHomeRefusal(home),
+    );
   }
 
   /**
@@ -10435,9 +10503,11 @@ export class BrowserService {
     return {
       runnerId: home.id,
       name: home.name,
-      reachable: this.#eligiblePlacements(homes).some(
-        (placement) => placement.runnerId === home.id && placement.available,
-      ),
+      reachable:
+        !this.profileHomeRefusal(home, profile.id) &&
+        this.#eligiblePlacements(homes).some(
+          (placement) => placement.runnerId === home.id && placement.available,
+        ),
     };
   }
 
@@ -10474,6 +10544,14 @@ export class BrowserService {
     );
     return result;
   }
+}
+
+function noCloudBrowser() {
+  return new OpensteerError({
+    code: "conflict",
+    reason: "cloud-browser-missing",
+    message: "This Cloud Computer has no browser yet.",
+  });
 }
 
 function profileTransferError(
@@ -13947,15 +14025,6 @@ export class BrowserConsumerOutlet {
     clearInterval(this.#accessTimer);
     this.#onClose();
   }
-}
-
-export function publicProfile(record: BrowserProfileRecord): BrowserProfile {
-  return {
-    homeRunnerId: record.homeRunnerId ?? null,
-    id: record.id,
-    name: record.name,
-    ...(record.purpose === "engine-sign-in" ? { purpose: record.purpose } : {}),
-  };
 }
 
 function publicSession(record: BrowserSessionRecord): HostedBrowserSession {

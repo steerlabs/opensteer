@@ -62,6 +62,7 @@ import {
 } from "@opensteer/protocol";
 import { openAppTunnel } from "../apps/app-tunnel.js";
 import type { HostAppRequest, HostAppsSync } from "@opensteer/protocol";
+import { agentHomeUnpreparedMessage } from "@opensteer/protocol/desktop";
 import type { AppServerState } from "../apps/app-server-manager.js";
 import type { RunnerConfig } from "@opensteer/config";
 import type {
@@ -105,6 +106,7 @@ import {
   managerSkillCapability,
   taskTitleCapability,
   runPlacementCapability,
+  workspaceDiskCapability,
   type RunnerChallenge,
   type RunnerCommand,
   type RunnerConnectionFence,
@@ -306,18 +308,11 @@ function computerAppModuleHandler(
 /** The largest messaging frame: a delivery's content, or a Mac's few connections. */
 const messagingMaxPayloadBytes = 4 * 1_024 * 1_024;
 
-function messagingModuleHandler(
-  messaging: PreparedMessagingModule,
-  logger: RunnerLogger,
-): RunnerModuleHandler {
+function messagingModuleHandler(messaging: PreparedMessagingModule): RunnerModuleHandler {
   return {
-    attach: (stream) => {
-      void messaging.module.attach(stream).catch((error: unknown) => {
-        logger.error("Messaging module could not open its stream", {
-          reason: error instanceof Error ? error.message : String(error),
-        });
-      });
-    },
+    // Awaited, so what the Host says right after its welcome (which accounts this Mac holds, that
+    // a reply waits) finds the module attached. A failure ends the stream, which is opened again.
+    attach: async (stream) => await messaging.module.attach(stream),
     detach: async () => await messaging.module.detach(),
     handleFrame: async (frame, isBinary) => await messaging.module.handleFrame(frame, isBinary),
     maxPayloadBytes: messagingMaxPayloadBytes,
@@ -498,7 +493,6 @@ export class ReconnectingHostConnection {
         drivers: readonly HarnessDriverAvailability[];
         readonly supportsHarnessDriverUpdates: boolean;
         readonly socket: WebSocket;
-        readonly withheldContainment: boolean;
         readonly supportsHarnessCatalogReconciled: boolean;
       }
     | undefined;
@@ -565,7 +559,7 @@ export class ReconnectingHostConnection {
       : undefined;
     this.#messagingDescriptor = options.messagingModule?.descriptor;
     this.#messagingHandler = options.messagingModule
-      ? messagingModuleHandler(options.messagingModule, this.#logger)
+      ? messagingModuleHandler(options.messagingModule)
       : undefined;
     this.#onConnected = options.onConnected;
     this.#onDisconnected = options.onDisconnected;
@@ -900,8 +894,8 @@ export class ReconnectingHostConnection {
     this.#capabilityRecheckTimer.unref?.();
   }
 
-  // Engine readiness and earlier-boot containment require a handshake. A
-  // download or inspection must not disconnect other work on this computer.
+  // Engine readiness requires a handshake. A download or inspection must not
+  // disconnect other work on this computer.
   recheckEngines(): void {
     this.#clearCapabilityRecheckTimer();
     const advertised = this.#advertisedCapabilities;
@@ -912,10 +906,8 @@ export class ReconnectingHostConnection {
       runtime.harnessDriverAvailability(),
       advertised.supportsHarnessCatalogReconciled,
     );
-    const containmentReady = advertised.withheldContainment && !runtime.pendingEarlierStops.length;
     const updates = liveDriverUpdates(advertised.drivers, drivers);
-    if (!containmentReady && updates) {
-      if (advertised.withheldContainment) this.#scheduleCapabilityRecheck();
+    if (updates) {
       // Older Hosts learn these details at the next natural handshake.
       const active = this.#activeSink;
       if (!advertised.supportsHarnessDriverUpdates || active?.socket !== advertised.socket) return;
@@ -939,9 +931,8 @@ export class ReconnectingHostConnection {
       return;
     }
     this.#reconnectForCapabilities = true;
-    const reason = containmentReady ? "Earlier Runner stops confirmed" : "Runner engines changed";
-    this.#logger.info(reason + ", reconnecting to tell the Host");
-    advertised.socket.close(1000, reason);
+    this.#logger.info("Runner engines changed, reconnecting to tell the Host");
+    advertised.socket.close(1000, "Runner engines changed");
   }
 
   #clearIntegrationsRecheckTimer(): void {
@@ -1000,7 +991,6 @@ export class ReconnectingHostConnection {
     }
     const socket = this.#hostTransport.webSocket(hostInternalRoutePaths.runners, {
       over,
-      handshakeTimeout: handshakeTimeoutMs,
       maxPayload: maximumFrameBytes,
     });
     const absorbSocketError = (): void => undefined;
@@ -1282,22 +1272,14 @@ export class ReconnectingHostConnection {
     this.#enrollmentCredential = undefined;
     this.#reenroll = false;
     const advertisedDrivers = descriptor.modules.agents?.harnessDrivers;
-    // Compare the actual hello, since the last proof can arrive during attach.
-    const withheldContainment = !!(
-      (this.#machineBootId && !descriptor.machineBootId) ||
-      (this.#agents?.earlierBootsContained &&
-        !descriptor.capabilities.includes("earlier-boots-contained-v1"))
-    );
     this.#advertisedCapabilities = advertisedDrivers
       ? {
           drivers: advertisedDrivers,
           supportsHarnessDriverUpdates: first.harnessDriverUpdates === true,
           socket,
           supportsHarnessCatalogReconciled,
-          withheldContainment,
         }
       : undefined;
-    if (this.#advertisedCapabilities?.withheldContainment) this.#scheduleCapabilityRecheck();
     const advertisedIntegrations = descriptor.modules.integrations;
     this.#advertisedIntegrations = advertisedIntegrations
       ? {
@@ -1344,22 +1326,21 @@ export class ReconnectingHostConnection {
         agents ? agents.runtime.harnessDrivers() : [],
         bridge ? new LocalBrowserRuntimeBridge(bridge).capabilities() : {},
         this.#collectDeviceFacts({ startup: true }).catch(() => undefined),
-        agents?.runtime.workerRecovery,
       ]),
       Math.min(handshakeTimeoutMs, expiresAt - Date.now()),
       { signal, timeoutError: () => new Error("Runner capability probes timed out") },
     );
     const harnessDrivers = driversForHost(allDrivers, supportsHarnessCatalogReconciled);
-    const pendingStops = !!agents?.runtime.pendingEarlierStops?.length;
     this.#lastReportedDeviceFacts = facts;
     return {
       ...(this.#agentsStoppedSince === undefined
         ? {}
         : { agentsStoppedSince: this.#agentsStoppedSince }),
       bootId: this.#bootId,
-      ...(!pendingStops && this.#machineBootId ? { machineBootId: this.#machineBootId } : {}),
+      ...(this.#machineBootId ? { machineBootId: this.#machineBootId } : {}),
       capabilities: [
         ...runnerCapabilities(harnessDrivers),
+        ...(this.#machineFacts.workspaceDisk ? ([workspaceDiskCapability] as const) : []),
         ...(this.#browserExit ? ["browser-exit-v1" as const] : []),
         ...(agents?.runFileOptions || agents?.runtime.homeFileOptions?.()
           ? [
@@ -1386,9 +1367,7 @@ export class ReconnectingHostConnection {
         ...(harnessDrivers.some((driver) => driver.readiness !== "unavailable" && driver.voiceCalls)
           ? ["voice-run-v1" as const, "voice-view-v1" as const]
           : []),
-        ...(!pendingStops && agents?.earlierBootsContained
-          ? ["earlier-boots-contained-v1" as const]
-          : []),
+        ...(agents?.earlierBootsContained ? ["earlier-boots-contained-v1" as const] : []),
       ],
       ...(this.#device ? { device: this.#device } : {}),
       ...(facts ? { deviceFacts: facts } : {}),
@@ -1986,9 +1965,11 @@ export class ReconnectingHostConnection {
       void Promise.resolve()
         .then(() => {
           const machine = this.#sampleMachine();
+          const disk = this.#machineFacts.workspaceDisk?.();
           return sink.send({
             ...work.activity(),
             ...(machine ? { machine } : {}),
+            ...(welcome.acceptsWorkspaceDisk && disk ? { workspaceDisk: disk } : {}),
             sentAt: this.#fence.heartbeatTimestamp(),
             type: "runner.heartbeat",
           });
@@ -2978,13 +2959,16 @@ export class AgentsWorkSession implements RunnerWorkSession {
       } catch (error) {
         if (this.#signal.aborted) return;
         if (!retrying) {
-          this.#options.logger?.error("Agent home could not be prepared on this computer", {
+          this.#options.logger?.error(agentHomeUnpreparedMessage, {
             code:
               error instanceof Error && "code" in error && typeof error.code === "string"
                 ? error.code
                 : error instanceof Error
                   ? error.name
                   : "unknown",
+            retrying: Boolean(
+              this.#options.agentHomeHandover || !this.#options.agentHomeIsProvisional,
+            ),
           });
         }
         if (this.#options.agentHomeHandover) {

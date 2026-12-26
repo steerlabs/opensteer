@@ -64,6 +64,22 @@ export async function engineDemand(databaseUrl: string): Promise<EngineDemand> {
   });
 }
 
+/** What each active plugin declares as its icons. */
+export async function enginePluginIcons(databaseUrl: string, owner: string): Promise<unknown[]> {
+  return readEngineState(databaseUrl, async (client) => {
+    if (!(await client.query<{ present: boolean }>(present)).rows[0]?.present) return [];
+    const { rows } = await client.query<{ icons: unknown }>(
+      `SELECT deployment.requirements::jsonb->'icons' AS icons
+       FROM plugin_engine.plugin_engine_apps app
+       JOIN plugin_engine.plugin_engine_deployments deployment
+         ON deployment.id = app.active_deployment
+       WHERE app.owner = $1`,
+      [owner],
+    );
+    return rows.map(({ icons }) => icons);
+  });
+}
+
 /** The Host registry, read beside each engine table check in the same round trip. */
 const registryPresent = "to_regclass('public.plugins') IS NOT NULL AS registry";
 

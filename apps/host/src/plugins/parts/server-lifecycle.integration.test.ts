@@ -97,6 +97,7 @@ async function fixture(test: TestContext) {
     bootId: ReturnType<typeof RunnerBootIdSchema.parse>;
     connectionId: ReturnType<typeof RunnerConnectionIdSchema.parse>;
     signal: AbortSignal;
+    withoutApps?: true;
     withoutPluginServers?: string;
   } = {
     bootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
@@ -115,6 +116,8 @@ async function fixture(test: TestContext) {
   const dispatches: { type: string; generation: number }[] = [];
   let loseStop = false;
   let failStarts = false;
+  let failSyncs = 0;
+  let syncs = 0;
   let failRemoval = false;
   let dataOnline = false;
   const removals: string[] = [];
@@ -122,12 +125,19 @@ async function fixture(test: TestContext) {
   const tunnel = new PluginTunnel({
     // A copy, as the registry gives one: a reconnect is a new connection.
     appConnection: () => (connection.signal.aborted ? undefined : { ...connection }),
-    syncApps: async (_runnerId, _connectionId, request) => ({
-      type: "runner.apps.sync.result",
-      requestId: request.requestId,
-      ok: true,
-      fence: wireFence,
-    }),
+    syncApps: async (_runnerId, _connectionId, request) => {
+      syncs += 1;
+      if (failSyncs > 0) {
+        failSyncs -= 1;
+        throw new Error("The computer did not answer in time");
+      }
+      return {
+        type: "runner.apps.sync.result",
+        requestId: request.requestId,
+        ok: true,
+        fence: wireFence,
+      };
+    },
     requestApp: async (_runnerId, _connectionId, request) => {
       if (request.type !== "host.app.start" && request.type !== "host.app.stop")
         throw new Error(`Unexpected frame ${request.type}`);
@@ -329,6 +339,10 @@ async function fixture(test: TestContext) {
     failStarts: (fails = true) => {
       failStarts = fails;
     },
+    failNextSync: () => {
+      failSyncs = 1;
+    },
+    syncs: () => syncs,
   };
 }
 
@@ -349,15 +363,19 @@ function publisherOver(
     readonly activate?: PluginPublisherOptions["sandbox"]["activate"];
     readonly removed?: PluginPublisherOptions["hosting"]["removed"];
     readonly errors?: unknown[];
+    readonly changed?: unknown[];
+    readonly prepare?: PluginPublisherOptions["pages"]["prepare"];
   } = {},
 ) {
   return new PluginPublisher({
     database: f.database,
     plugins: f.plugins,
     pages: {
-      prepare: async () => {
-        throw new Error("This publish has no static pages");
-      },
+      prepare:
+        stands.prepare ??
+        (async () => {
+          throw new Error("This publish has no static pages");
+        }),
       collectGarbage: async () => {},
     },
     sandbox: {
@@ -376,7 +394,7 @@ function publisherOver(
     agentHome: async () => f.home.agentHome,
     deviceRunner: async () => f.home.runnerId,
     revoked: () => {},
-    changed: () => {},
+    changed: (_owner, change) => void stands.changed?.push(change),
     onError: (error) => {
       if (!stands.errors) throw error;
       stands.errors.push(error);
@@ -564,6 +582,28 @@ it("leaves the active version's server running when the engine refuses to restor
   });
   expect(started()).toBe(before + 1);
   expect(f.dispatches.at(-1)?.type).toBe("host.app.start");
+});
+
+it("answers a publish that is live when the server it replaced can't be confirmed stopped", async (test) => {
+  const f = await fixture(test);
+  const owner = f.home.userId;
+  await f.first();
+  const errors: unknown[] = [];
+  const changed: unknown[] = [];
+  const prepare = async () => ({ sha256: "a".repeat(64), sizeBytes: 10 });
+  const publisher = publisherOver(f, f.part, { errors, changed, prepare });
+  const pluginId = (await f.store.list())[0]!.pluginId;
+  f.loseStop();
+  const command = {
+    type: "plugins.publish",
+    idempotencyKey: "pages-only",
+    name: "Server fixture",
+    pluginId,
+    parts: { pages: { path: "pages" } },
+  } as const;
+  await expect(publisher.publish({ owner }, command)).resolves.toEqual({ pluginId, version: 2 });
+  expect(changed).toEqual([{ pluginIds: [pluginId], viewPluginIds: [pluginId] }]);
+  expect(errors).toEqual([expect.any(OperationOutcomeUnknown)]);
 });
 
 /**
@@ -819,6 +859,29 @@ it("tries a server that failed once more each time its computer comes back", asy
     desiredState: "running",
     lastError: null,
   });
+});
+
+it("starts a server on the connection it has, though the first word to the computer was lost", async (test) => {
+  const f = await fixture(test);
+  await f.first();
+  const starts = () => f.dispatches.filter(({ type }) => type === "host.app.start").length;
+  const before = starts();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  test.onTestFinished(() => void vi.useRealTimers());
+  f.failNextSync();
+  f.reconnectRunner();
+  await f.part.connected(f.home.runnerId);
+  expect(starts()).toBe(before);
+  vi.advanceTimersByTime(5_000);
+  await vi.waitFor(() => expect(starts()).toBe(before + 1));
+
+  // A computer that can run none, as a phone, is not asked at all.
+  const asked = f.syncs();
+  f.reconnectRunner();
+  f.connection.withoutApps = true;
+  await f.part.connected(f.home.runnerId);
+  await vi.advanceTimersByTimeAsync(600_000);
+  expect(f.syncs()).toBe(asked);
 });
 
 it("records why reconcile cannot run a server on a 0.1.808 Runner, writing and sending nothing, and runs it once the computer updates (kept for 0.1.808)", async (test) => {

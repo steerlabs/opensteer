@@ -1,10 +1,12 @@
 import { flushQuietNow } from "../platform/scroll-activity.js";
 import { clientIssue, presentClientIssue } from "@opensteer/client/feedback";
 import {
+  connectionName,
   createMessageOutboxStorage,
   disposeMessageOutbox,
   homeFailureText,
   initializeMessageOutbox,
+  nameConnectionFromHost,
   realtimeIdleProbeDeadlineMs,
   realtimeIdleProbeMs,
   heldThread,
@@ -52,6 +54,7 @@ import {
   emptyDeploymentCatalog,
   resolveConnection,
   usesHostNativeOAuth,
+  destinationComputer,
   type AccountDeploymentDirectoryUnavailable,
   type AccountDestination,
   type DeploymentCatalog,
@@ -368,6 +371,7 @@ export class MobileClient {
   #initialAttachment: {
     readonly attempt: number;
     readonly promise: Promise<AttachmentOutcome>;
+    readonly signingIn?: DeploymentConnection["source"];
   } | null = null;
   #initialShell: PromiseWithResolvers<void> | undefined;
   /** The fence generation the open attachment was made against. */
@@ -1150,12 +1154,7 @@ export class MobileClient {
         const epoch = this.#authorizationEpoch;
         const userId = client?.getSnapshot().user?.id;
         return {
-          route: async () => ({
-            returnPath: "/",
-            ...(client?.getSnapshot().integrationAppFinishAvailable
-              ? { finish: "app" as const }
-              : {}),
-          }),
+          route: async () => ({ finish: "app", returnPath: "/" }),
           launch: async (started) => {
             if (deploymentId === null || client === null || origin === null)
               throw new Error("Reconnect to this computer before signing in.");
@@ -1805,7 +1804,7 @@ export class MobileClient {
       return this.#hostClient ? { kind: "attached" } : { kind: "unroutable" };
     }
     const initial = Promise.withResolvers<AttachmentOutcome>();
-    this.#initialAttachment = { attempt: selectionAttempt, promise: initial.promise };
+
     let unwatch = () => {};
     const first = (outcome: AttachmentOutcome) => {
       if (this.#initialAttachment?.attempt === selectionAttempt) {
@@ -1817,6 +1816,13 @@ export class MobileClient {
     const selected = this.#state.catalog.deployments.find(
       (row) => row.authority.document.deploymentId === id,
     );
+    this.#initialAttachment = {
+      attempt: selectionAttempt,
+      promise: initial.promise,
+      ...(options.establishPersonal && selected?.source.kind === "account"
+        ? { signingIn: selected.source }
+        : {}),
+    };
     // A phone on a weak link can sit on a dead socket; a quiet foreground
     // socket is probed and replaced within idle + deadline (35 s). Background
     // pauses the probe.
@@ -1825,7 +1831,7 @@ export class MobileClient {
       liveness: { idleMs: realtimeIdleProbeMs, deadlineMs: realtimeIdleProbeDeadlineMs },
       ...(this.#lifecycle ? { lifecycle: this.#lifecycle } : {}),
       presentation: {
-        name: this.#state.rows.find((row) => row.deploymentId === id)?.name ?? null,
+        name: this.#listedName(id, selected),
         target: "computer",
         route: selected?.source.kind === "manual" ? "private-network" : "connect",
         asleep: this.#effectiveAsleep(id, selected),
@@ -2829,8 +2835,14 @@ export class MobileClient {
           await this.#republish();
           return;
         }
+        // A move can replace the route while the person's Sign in is still in flight.
+        // Only the same Account on this selection inherits that tap.
+        const signingIn = this.#initialAttachment?.signingIn;
         const attempt = await this.#selectLocallyNow(deploymentId, this.#connection !== null);
-        if (attempt !== null) void this.#attachSelection(deploymentId, attempt).catch(noop);
+        if (attempt !== null)
+          void this.#attachSelection(deploymentId, attempt, {
+            establishPersonal: !!signingIn && sameConnectionSource(signingIn, connection.source),
+          }).catch(noop);
       } catch {
         // A revision this release cannot resolve leaves the phone detached and
         // saying so, rather than holding a client for a route that is gone.
@@ -3058,6 +3070,15 @@ export class MobileClient {
       selected.connection,
       verifyOptions,
     );
+    // Connect keeps the same address through a move. Only the signed-in Account can
+    // name its new Host. A changed catalog retires this attempt and verifies the new one.
+    if (
+      agreement === "identity-mismatch" &&
+      selected.resolved.access === "connect" &&
+      selected.connection.source.kind === "account"
+    ) {
+      await this.directoryRefresh.refreshNow("host-moved").catch(noop);
+    }
     if (
       verifyOptions?.signal?.aborted ||
       current?.() === false ||
@@ -3252,12 +3273,15 @@ export class MobileClient {
             ({ authority }) => authority.document.deploymentId === attachedId,
           ) ?? null);
     if (this.#connection && connection && attachedId !== null) {
+      if (this.#hostClient)
+        nameConnectionFromHost(this.#connection, this.#hostClient.getSnapshot());
       const current = this.#connection.getSnapshot();
       const asleep = this.#effectiveAsleep(attachedId, connection);
       const signedOut = connection.mainComputerSignedOut === true;
-      if (current.signedOut !== signedOut || current.asleep !== asleep) {
+      const name = connectionName(this.#connection, this.#listedName(attachedId, connection));
+      if (current.signedOut !== signedOut || current.asleep !== asleep || current.name !== name) {
         this.#connection.setPresentation({
-          name: current.name,
+          name,
           target: current.target,
           route: current.route,
           asleep,
@@ -3337,6 +3361,13 @@ export class MobileClient {
       return false;
     }
     return true;
+  }
+
+  /** The computer it runs on as the account's list says; one added by its address as it was named. */
+  #listedName(id: DeploymentId, connection: DeploymentConnection | undefined): string | null {
+    return connection?.source.kind === "manual"
+      ? connection.name
+      : destinationComputer(this.#directoryState.destination, id);
   }
 
   async #syncDirectory(): Promise<void> {

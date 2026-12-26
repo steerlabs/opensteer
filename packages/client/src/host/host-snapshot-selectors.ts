@@ -31,22 +31,17 @@ export function sameStableHostSnapshot(previous: HostSnapshot, next: HostSnapsho
       previous.machines === next.machines &&
       previous.deviceConnectedNotices === next.deviceConnectedNotices &&
       previous.removedDevices === next.removedDevices &&
-      previous.machineRevision === next.machineRevision &&
+      // A move or a pause of the main computer is published on its own, and Home tells it.
       previous.mainComputer === next.mainComputer &&
+      previous.machineRevision === next.machineRevision &&
       previous.ownerProfile === next.ownerProfile &&
-      previous.runQueue === next.runQueue &&
       previous.session === next.session &&
       previous.sessionSurface === next.sessionSurface &&
       previous.personalSettings === next.personalSettings &&
       previous.can === next.can &&
       previous.triggerRevision === next.triggerRevision &&
       previous.user === next.user &&
-      previous.threadRenameAvailable === next.threadRenameAvailable &&
-      previous.workFollowsMainComputerAvailable === next.workFollowsMainComputerAvailable &&
-      previous.taskMarksAvailable === next.taskMarksAvailable &&
       previous.chatTasksAvailable === next.chatTasksAvailable &&
-      previous.messageExecutionAvailable === next.messageExecutionAvailable &&
-      previous.harnessUpdateAvailable === next.harnessUpdateAvailable &&
       sameThreadsIgnoringActivityTime(previous.threads, next.threads))
   );
 }

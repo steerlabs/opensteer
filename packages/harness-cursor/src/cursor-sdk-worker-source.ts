@@ -272,16 +272,7 @@ function isDisposableStore(store) {
   );
 }
 
-// Startup phase & background shell hooks matching @cursor/sdk global symbols.
-const startupPhaseSymbol = Symbol.for("@cursor/sdk.startupPhase");
-const startupPhaseStorage = new AsyncLocalStorage();
-function withStartupPhases(listener, fn) {
-  globalThis[startupPhaseSymbol] ??= (phase) => {
-    if (typeof phase === "string") startupPhaseStorage.getStore()?.(phase);
-  };
-  return startupPhaseStorage.run(listener, fn);
-}
-
+// Background shell hook matching @cursor/sdk's global symbol.
 const backgroundShellSymbol = Symbol.for("@cursor/sdk.backgroundShell");
 const backgroundShellListeners = new Map();
 function registerBackgroundShellListener(agentId, listener) {
@@ -584,18 +575,11 @@ async function handleSend(req) {
     return session.agent.send(req.message, sendOptions);
   };
 
-  const invokeStart = () =>
-    withStartupPhases((phase) => {
-      if (startingSends.has(req.id)) {
-        writeFrame({ type: "startupPhase", sendId: req.id, phase });
-      }
-    }, startSdkRun);
-
   let run;
   try {
     const canCancelStaleActiveRun = req.resume !== true && session.consumeFirstResumedSend();
     try {
-      run = await invokeStart();
+      run = await startSdkRun();
     } catch (error) {
       if (!canCancelStaleActiveRun || !isActiveRunConflict(error)) throw error;
       const sdk = loadSdk();
@@ -617,7 +601,7 @@ async function handleSend(req) {
       if (!runningRun) throw error;
       if (session.storePlatform) await session.storePlatform.cancelRun(runningRun.id);
       else await sdk.Agent.cancelRun(runningRun.id, session.localRunQuery);
-      run = await invokeStart();
+      run = await startSdkRun();
     }
   } catch (error) {
     startingSends.delete(req.id);

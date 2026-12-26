@@ -1401,9 +1401,11 @@ integration("Host vertical slice", () => {
     });
     // One a phone shows by itself is in no browser here: it is told, and credits nothing.
     const onPhone = { ...page(noBrowserSessionId), tabId: "page-on-phone" };
+    const threadId = createId("thread");
     const startCommand = (sessionId: string) => ({
       ...createBody,
       type: "thread.start" as const,
+      threadId,
       idempotencyKey: "placement-claude",
       content: [page(sessionId), onPhone, { text: "Compare with this", type: "text" as const }],
     });
@@ -1427,7 +1429,7 @@ integration("Host vertical slice", () => {
     );
     if (created.type !== "thread.start") throw new Error("Thread command mismatch.");
     expect(created).toMatchObject({
-      thread: { environmentId, harnessInstanceId: claudeHarness.id },
+      thread: { id: threadId, environmentId, harnessInstanceId: claudeHarness.id },
       wasDuplicate: false,
     });
     expect(created.message.content.slice(0, 2)).toEqual([page(selectedBrowserId), onPhone]);

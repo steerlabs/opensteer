@@ -14,7 +14,7 @@ import {
   type MockHostClient,
 } from "@opensteer/client/mock";
 import { phoneHasApp } from "@opensteer/client/integrations";
-import { client, goTo, mount } from "../workspace/workspace.interaction.test-support.js";
+import { client, goTo, history, mount } from "../workspace/workspace.interaction.test-support.js";
 import * as here from "../computers/here.js";
 import { desktopWithPermissions } from "./device-permissions.test-support.js";
 import { deviceRoute, devicesRoute } from "./device-routes.js";
@@ -68,6 +68,95 @@ async function mountThisMac(
     shell: { desktopBridge, desktopDeployment },
   });
 }
+
+/** The refusal a Home gives someone without access. */
+const refused = () =>
+  Object.assign(new Error("PRIVATE"), { code: "forbidden", status: 403, retryable: false });
+const removable = (source: MockHostClient) =>
+  source
+    .getSnapshot()
+    .machines.filter(({ kind, revocable, device }) => revocable && kind !== "phone" && device)
+    .map(({ id }) => id);
+const askRemoval = () =>
+  act(async () => document.querySelector<HTMLElement>(".device-remove .btn--danger")!.click());
+
+it("says beside the name that it was refused, and saves one at a time", async () => {
+  await mount((source) => deviceRoute(removable(source)[0]!));
+  const saving = Promise.withResolvers<never>();
+  const dispatch = vi.spyOn(client, "dispatch").mockReturnValue(saving.promise);
+  await act(async () =>
+    document.querySelector<HTMLButtonElement>(".computer-header__rename")!.click(),
+  );
+  const name = document.querySelector<HTMLInputElement>('[aria-label="Device name"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, "Den");
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const press = (key: string) =>
+    act(async () => void name.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key })));
+  await press("Enter");
+  await press("Enter");
+  expect(dispatch).toHaveBeenCalledOnce();
+  // Neither the name nor Settings around it is left before the answer.
+  await press("Escape");
+  await act(async () => saving.reject(refused()));
+  // The page is long: at its foot, nobody at the name would see it.
+  expect(document.querySelector(".computer-header + [role=alert]")?.textContent).toContain(
+    "Not renamed.",
+  );
+  await press("Escape");
+  expect(document.querySelector('[aria-label="Device name"]')).toBeNull();
+  expect(document.querySelector(".device-page")).not.toBeNull();
+  expect(document.body.textContent).not.toContain("Not renamed.");
+});
+
+it.each(["answers", "fails"])(
+  "goes back to Devices once a device is removed, also when the read after it %s late",
+  async (end) => {
+    await mount((source) => deviceRoute(removable(source)[0]!));
+    const id = removable(client)[0]!;
+    const read = Promise.withResolvers<void>();
+    vi.spyOn(client, "refresh").mockReturnValue(read.promise);
+    await askRemoval();
+    await confirm("Remove");
+    // The row is gone before the read is through, and the page with it.
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Device not found"));
+    expect(removable(client)).not.toContain(id);
+    await act(async () => (end === "fails" ? read.reject(new Error("lost")) : read.resolve()));
+    expect(history.at(-1)?.path).toBe(devicesRoute);
+  },
+);
+
+it.each([
+  ["another device", [1]],
+  ["another device and back", [1, 0]],
+])("leaves alone a person who went to %s while one is being removed", async (_where, visits) => {
+  const removed = Promise.withResolvers<void>();
+  let ids: string[] = [];
+  await mount((source) => {
+    ids = removable(source);
+    const dispatch = source.dispatch.bind(source);
+    vi.spyOn(source, "dispatch").mockImplementation((async (command: never) => {
+      await removed.promise;
+      return dispatch(command);
+    }) as never);
+    return deviceRoute(ids[0]!);
+  });
+  await askRemoval();
+  await confirm("Remove");
+  for (const at of visits) await act(async () => void goTo!(deviceRoute(ids[at]!)));
+  await askRemoval();
+  const question = () => document.querySelector(".dialog:not(.dialog--large)")?.textContent ?? "";
+  const asked = question();
+  expect(asked).toContain("Remove");
+  await act(async () => removed.resolve());
+  await vi.waitFor(() => expect(removable(client)).not.toContain(ids[0]));
+  await act(async () => undefined);
+  const here = visits.at(-1)!;
+  expect(history.at(-1)?.path).toBe(deviceRoute(ids[here]!));
+  // The question about the other device stands; one about the removed device goes with it.
+  expect(question()).toBe(here === 1 ? asked : "");
+});
 
 it("shows the agent home path without a link to unrelated settings", async () => {
   await mountThisMac({});
@@ -204,6 +293,7 @@ it("cancels a device's setup from Devices, so its token can never join", async (
     { timeout: 2_000 },
   );
   expect(() => client.connectLocalRunner(minted.token)).toThrow(/not waiting to connect/);
+  expect(history.at(-1)?.path).toBe(devicesRoute);
 });
 
 it("removes an iPhone of only its screen, and keeps the Mac it went through", async () => {

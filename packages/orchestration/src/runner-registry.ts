@@ -60,6 +60,8 @@ import {
   liveReadersCapability,
   runWorkingCapability,
   runPlacementCapability,
+  workspaceDiskCapability,
+  type WorkspaceDisk,
   RunnerCommandSchema,
   sameRunnerConnectionFence,
   type HostToRunnerMessage,
@@ -643,6 +645,7 @@ interface RunnerConnection {
    * it is never written to the database, so an idle heartbeat stays free.
    */
   machine: RunnerMachineFacts | undefined;
+  workspaceDisk: WorkspaceDisk | undefined;
   /**
    * Orders authoritative reconciliations against one another, and nothing else.
    * Two reconciliations disagree about the complete desired set, so the later
@@ -1005,6 +1008,7 @@ export class RunnerRegistry {
       observedRunIds: new Set(),
       observedTriggerOccurrenceIds: new Set(),
       machine: undefined,
+      workspaceDisk: undefined,
       sleepAnnouncedAtMs: undefined,
       agentsStoppedAtMs:
         identity.agentsStoppedSince && identity.capabilities.includes(runnerAgentStopCapability)
@@ -1058,6 +1062,9 @@ export class RunnerRegistry {
           : {}),
         ...(identity.capabilities.includes(messagePhaseCapability)
           ? { messagePhaseEvents: true as const }
+          : {}),
+        ...(identity.capabilities.includes(workspaceDiskCapability)
+          ? { acceptsWorkspaceDisk: true as const }
           : {}),
         ...(identity.capabilities.includes(runPlacementCapability)
           ? { acceptsRunPlacement: true as const }
@@ -1226,6 +1233,12 @@ export class RunnerRegistry {
     if (!connection?.machine || connection.leaseExpiresAt <= this.#now()) return undefined;
     return { ...connection.machine, runningTasks: connection.ownedRunIds.size };
   }
+  workspaceDisk(environmentId: EnvironmentId): WorkspaceDisk | undefined {
+    const connection = this.#byEnvironment.get(environmentId);
+    if (!connection?.attached || connection.leaseExpiresAt <= this.#now()) return;
+    return connection.workspaceDisk;
+  }
+
   /**
    * When this disconnected Runner reported it was going to sleep, or null when
    * it is online, never reported sleep, was removed, or exceeded the sleep bound.
@@ -2501,6 +2514,7 @@ export class RunnerRegistry {
         bootId: string;
         signal: AbortSignal;
         phone?: true;
+        withoutApps?: true;
         withoutPluginServers?: string;
       }
     | undefined {
@@ -2513,6 +2527,7 @@ export class RunnerRegistry {
       bootId: connection.identity.bootId,
       signal: connection.disconnected.controller.signal,
       ...(phone ? { phone: true as const } : {}),
+      ...(connection.identity.environmentIds.length ? {} : { withoutApps: true as const }),
       // Kept for 0.1.808: a Runner that cannot run the plugin servers this tree places.
       ...(!phone && !connection.identity.capabilities.includes(pluginServersCapability)
         ? { withoutPluginServers: pluginServersUpdateReason }
@@ -3655,6 +3670,7 @@ export class RunnerRegistry {
         connection.observedTriggerOccurrenceIds = new Set(message.activeTriggerOccurrenceIds);
         // A heartbeat without facts clears the last ones rather than letting them go stale.
         connection.machine = message.machine;
+        connection.workspaceDisk = message.workspaceDisk;
         await connection.peer.send({
           ...connection.identity.fence,
           connectionLeaseExpiresAt: new Date(connection.leaseExpiresAt).toISOString(),
@@ -4545,6 +4561,7 @@ export class RunnerRegistry {
     connection.observedRunIds.clear();
     connection.observedTriggerOccurrenceIds.clear();
     connection.machine = undefined;
+    connection.workspaceDisk = undefined;
     connection.peer.close(code, error.message);
     connection.disconnected.controller.abort(new Error("App connection was lost"));
     connection.disconnected.resolve();
@@ -4719,6 +4736,8 @@ function deferred<T>(): {
     resolve = resolvePromise;
     reject = rejectPromise;
   });
+  // It can fail before anybody waits for it, such as when the computer goes away during the send.
+  promise.catch(() => undefined);
   return {
     promise,
     reject,

@@ -1,7 +1,8 @@
 import { Button, Host, Image, Menu, RNHostView, Section, Text, Toggle } from "@expo/ui/swift-ui";
-import { disabled, menuOrder } from "@expo/ui/swift-ui/modifiers";
-import type { ReactNode } from "react";
-import { ContextMenu } from "../../modules/context-menu/index.js";
+import { disabled, frame, menuOrder, resizable } from "@expo/ui/swift-ui/modifiers";
+import { memo, type ReactNode } from "react";
+import { ContextMenu, menuImages } from "../../modules/context-menu/index.js";
+import type { ProfileMark } from "../ui/profile-disc.js";
 import { radius } from "../theme.js";
 import type { NativeMenuOption, NativeMenuSection } from "./composer-menu.js";
 import type { MenuViewProps } from "./menu-view.js";
@@ -80,20 +81,28 @@ function menuItems({ options, onSelect, title }: MenuViewProps): ReactNode {
     ));
 }
 
+const MenuMark = memo(function MenuMark({ initial, tint }: ProfileMark) {
+  const uri = menuImages?.profileMark?.(initial, tint);
+  return uri ? (
+    <Image uiImage={uri} modifiers={[resizable(), frame({ width: 22, height: 22 })]} />
+  ) : null;
+});
+
 function menuItem(
   option: NativeMenuOption,
   onSelect: (option: NativeMenuOption) => void,
 ): ReactNode {
-  const { detail, icon } = option;
+  const { detail, icon, mark } = option;
   const shared = {
     // A label of two texts is a title and the subtitle under it, and carries its own icon.
-    ...(detail === undefined
+    ...(detail === undefined && mark === undefined
       ? { label: option.label, ...(icon === undefined ? {} : { systemImage: icon }) }
       : {
           children: [
+            ...(mark ? [<MenuMark key="mark" initial={mark.initial} tint={mark.tint} />] : []),
             ...(icon === undefined ? [] : [<Image key="icon" systemName={icon} />]),
             <Text key="label">{option.label}</Text>,
-            <Text key="detail">{detail}</Text>,
+            ...(detail === undefined ? [] : [<Text key="detail">{detail}</Text>]),
           ],
         }),
     ...(option.disabled === true ? { modifiers: [disabled(true)] } : {}),

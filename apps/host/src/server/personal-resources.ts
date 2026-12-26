@@ -197,7 +197,9 @@ export class PersonalResources {
         if (kind === "browser-home")
           return page(rows, (selected) => ({
             kind,
-            homes: selected.map(({ id }) => id),
+            homes: selected
+              .filter((home) => !this.#dependencies.browser.profileHomeRefusal(home))
+              .map(({ id }) => id),
           }));
         const ids = rows.slice(0, resourcePageMaxRows).map(({ id }) => id);
         const placements = this.#dependencies.browser.resourcePlacements(ids);
@@ -314,17 +316,8 @@ export class PersonalResources {
           query = query.where("profile.id", "=", BrowserProfileIdSchema.parse(input.id));
         return page(await query.execute(), (selected) => ({
           kind: "browser-profile",
-          profiles: selected.flatMap(({ archivedAt, id, name, homeRunnerId, purpose }) =>
-            archivedAt
-              ? []
-              : [
-                  {
-                    id,
-                    name,
-                    homeRunnerId,
-                    ...(purpose === "engine-sign-in" ? { purpose } : {}),
-                  },
-                ],
+          profiles: selected.flatMap((row) =>
+            row.archivedAt ? [] : [this.#dependencies.browser.publicProfile(row)],
           ),
           deletions: selected.flatMap(({ id, computerId, deletionState }) =>
             computerId &&

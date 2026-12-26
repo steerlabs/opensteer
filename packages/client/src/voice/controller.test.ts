@@ -198,14 +198,10 @@ describe("VoiceController", () => {
     f.dispose();
   });
 
-  it("gates availability on Host capability, media and an eligible account before mic access", async () => {
+  it("gates availability on media and an eligible account before mic access", async () => {
     const f = setup();
     expect(f.controller.getSnapshot().available).toBe(true);
-    f.publish({ voiceAvailable: false });
-    expect(f.controller.getSnapshot().available).toBe(false);
-    await f.controller.start();
-    expect(f.provider.open).not.toHaveBeenCalled();
-    f.publish({ voiceAvailable: true, harnesses: [] });
+    f.publish({ harnesses: [] });
     await f.controller.start();
     expect(f.provider.open).not.toHaveBeenCalled();
     expect(f.controller.getSnapshot().notice?.kind).toBe("no-account");
@@ -684,7 +680,6 @@ describe("VoiceController", () => {
       user: null,
       deploymentId: null,
       session: "checking",
-      voiceAvailable: false,
       environments: [],
       harnesses: [],
       loadedResources: [],
@@ -695,7 +690,6 @@ describe("VoiceController", () => {
       user: before.user,
       deploymentId: before.deploymentId,
       session: "authenticated",
-      voiceAvailable: true,
     });
     expect(f.controller.getSnapshot().phase).toBe("listening");
     f.publish({
@@ -889,7 +883,9 @@ describe("what the person sees", () => {
     let view: { threadId: string | null; tabId: string | null } = { threadId: chat, tabId: null };
     const f = setup({ view: () => view });
     await f.controller.start();
-    expect(f.call.view).toHaveBeenCalledExactlyOnceWith({ threadId: chat, tabId: null });
+    expect(f.call.view).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ threadId: chat, tabId: null }),
+    );
     const move = async (to: typeof view) => {
       view = to;
       f.screen.refresh();
@@ -902,7 +898,9 @@ describe("what the person sees", () => {
     f.screen.refresh();
     await move({ threadId: chat, tabId: tab });
     expect(f.call.view).toHaveBeenCalledTimes(2);
-    expect(f.call.view).toHaveBeenLastCalledWith({ threadId: chat, tabId: tab });
+    expect(f.call.view).toHaveBeenLastCalledWith(
+      expect.objectContaining({ threadId: chat, tabId: tab }),
+    );
 
     // A change made while one is in flight follows it; an unknown outcome is sent again.
     let finish!: () => void;
@@ -914,10 +912,14 @@ describe("what the person sees", () => {
     finish();
     await settle();
     expect(f.call.view).toHaveBeenCalledTimes(4);
-    expect(f.call.view).toHaveBeenLastCalledWith({ threadId: null, tabId: null });
+    expect(f.call.view).toHaveBeenLastCalledWith(
+      expect.objectContaining({ threadId: null, tabId: null }),
+    );
     await vi.advanceTimersByTimeAsync(2_000);
     expect(f.call.view).toHaveBeenCalledTimes(5);
-    expect(f.call.view).toHaveBeenLastCalledWith({ threadId: null, tabId: null });
+    expect(f.call.view).toHaveBeenLastCalledWith(
+      expect.objectContaining({ threadId: null, tabId: null }),
+    );
 
     // A refusal already ended the call, so nothing is retried.
     f.call.view.mockRejectedValueOnce(new VoiceStartError("connection-failed"));
@@ -977,7 +979,6 @@ it("supplies compact changes and pending request IDs as facts without scripting 
   };
   const f = setup({ view: () => view });
   f.publish({ waitingRequests: [] });
-  Object.defineProperty(f.host, "workspaceAvailable", { value: true });
   await f.controller.start();
   await settle();
   expect(f.call.view).toHaveBeenCalledExactlyOnceWith(

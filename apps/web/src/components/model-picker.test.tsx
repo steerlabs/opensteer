@@ -5,6 +5,7 @@ import { ModelSelectionSchema, ThreadAccessModeSchema } from "@opensteer/core";
 import {
   routePreferenceEntry,
   selectionForModel,
+  selectionForRoute,
   type HostClient,
   type ThreadPlacementOption,
 } from "@opensteer/client/host";
@@ -118,6 +119,38 @@ describe("EnginePickerPanel", () => {
       await act(async () => root.unmount());
       container.remove();
     }
+  });
+
+  it("is its mark alone in a chat, until its AI can't run", () => {
+    const codex = placement("Codex", "hin-codex", [gptOnCodex]);
+    const chosen = selectionForRoute({ model: gptOnCodex, placement: codex }, null, []);
+    const button = (props: Partial<Parameters<typeof ModelPicker>[0]>) => {
+      const host = document.createElement("div");
+      host.innerHTML = renderToStaticMarkup(
+        <ModelPicker
+          history={[]}
+          markOnly
+          onSelect={vi.fn()}
+          placements={[codex]}
+          selection={chosen}
+          summary="Low"
+          {...props}
+        />,
+      );
+      return host.querySelector("button")!;
+    };
+    expect(button({}).textContent).toBe("");
+    expect(button({}).getAttribute("aria-label")).toContain(gptOnCodex.displayName);
+    expect(button({ markOnly: false }).textContent).toContain(gptOnCodex.displayName);
+    const signedOut = { ...codex, availability: "authentication-required", available: false };
+    expect(
+      button({
+        blocked: chosen,
+        placements: [signedOut as ThreadPlacementOption],
+        selection: null,
+        summary: null,
+      }).textContent,
+    ).toMatch(/gpt-5\.6-sol.*Sign in/iu);
   });
 
   it("shows external sign-in instructions and an explicit recheck without offering managed sign-in", () => {

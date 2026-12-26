@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { loadEnv, type Rollup } from "vite";
 import { defineConfig } from "vitest/config";
@@ -11,6 +13,9 @@ import {
 } from "./src/development/dev-server-boundary.js";
 
 const repositoryRoot = resolve(import.meta.dirname, "../..");
+const startWatch = readFileSync(resolve(import.meta.dirname, "src/start-watch.js"), "utf8");
+/** Named by its content, so a browser that opened any earlier release already has it. */
+const startWatchPath = `assets/start-watch-${createHash("sha256").update(startWatch).digest("hex").slice(0, 8)}.js`;
 
 /** The scripts a browser window needs beyond `main.tsx`: the app, its Host client, their imports. */
 function appFiles(bundle: Rollup.OutputBundle): string[] {
@@ -74,8 +79,10 @@ export default defineConfig(({ mode }) => {
       "import.meta.env.OPENSTEER_RUNNER_SOURCE_REVISION": JSON.stringify(
         process.env.OPENSTEER_RUNNER_SOURCE_REVISION ?? process.env.OPENSTEER_SOURCE_REVISION ?? "",
       ),
+      // The release this is. A build that names what it is based on is a person's own, whatever
+      // else its environment says.
       "import.meta.env.OPENSTEER_SOURCE_REVISION": JSON.stringify(
-        process.env.OPENSTEER_SOURCE_REVISION ?? "",
+        process.env.OPENSTEER_INTERFACE_BASE ? "" : (process.env.OPENSTEER_SOURCE_REVISION ?? ""),
       ),
     },
     plugins: [
@@ -91,6 +98,24 @@ export default defineConfig(({ mode }) => {
           });
         },
         name: "opensteer-interface-stamp",
+      },
+      {
+        // What notices that the app's scripts did not arrive cannot be one of them.
+        apply: "build",
+        name: "opensteer-start-watch",
+        generateBundle() {
+          this.emitFile({ type: "asset", fileName: startWatchPath, source: startWatch });
+        },
+        transformIndexHtml: (_html, { filename }) =>
+          filename.endsWith("/index.html")
+            ? [
+                {
+                  attrs: { async: true, src: `/${startWatchPath}` },
+                  injectTo: "head-prepend",
+                  tag: "script",
+                },
+              ]
+            : [],
       },
       {
         // `main.tsx` decides which window this is and then imports the app: found out only once it

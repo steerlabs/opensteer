@@ -17,6 +17,7 @@ const heavyElsewhere = [
   'Other tasks run on this computer at the same time, and heavy commands (a test suite, a large typecheck or build) side by side miss test time limits or run out of memory ("Killed", exit code 137).',
   "Use `pcc run -- <command>`. If extra computers are off, it waits its turn here. Otherwise it runs on a separate computer, on a copy of this project with its installed packages.",
   comesBack,
+  "If a whole-repo check fills 16 GB, try one package at a time (`pnpm -r --workspace-concurrency=1 typecheck`).",
 ].join(" ");
 // Asked for heavy commands, agents kept the type check of one package here: 1 to 11 GB each, and with
 // forty agents that was what filled the computer. So where others are to be had, name the small ones.
@@ -41,7 +42,7 @@ export function sharedComputerNotice(workers: boolean, takesFolder: boolean): st
     "Jobs left with `nohup` or `tmux` can end minutes after your reply. To keep one running use `XDG_RUNTIME_DIR=/run/user/$(id -u) systemd-run --user --unit=<name> <command>`. If it fails, check `systemctl --user show <name> -p Result`. `oom-kill` means out of memory. Enabled services in ~/.config/systemd/user also start after reboot.",
     "The computer sleeps when none of your programs and no container runs on it. cron and timers do not wake it, an automation does (opensteer:automations).",
     "The person and Opensteer browser cannot reach localhost. Publish a dev server as a plugin page using a `start` server here with `page` and `sourceOnTarget` (opensteer:plugins). For a terminal use `ttyd -W -O -i 127.0.0.1 -p $PORT tmux new -A -s main`. Keep `-O` so websites open in a browser here cannot type into the terminal. For an editor use `code-server`.",
-    "`docker` needs `sudo`. With no disk space left no new task can start: see `df -h /` before many gigabytes.",
+    "`docker` needs `sudo`. Check `df -h /` before large writes. If full, show `du -xh -d1 ~` and ask before deleting.",
     workers &&
       !takesFolder &&
       "`pcc run -- <command>` runs a command on a temporary computer of its own, with this computer's files.",

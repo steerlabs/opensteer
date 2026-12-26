@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { isRecord } from "@opensteer/shared/isRecord";
 import {
   engineCommands,
-  workerEligibility,
   planEvents,
   contextMeasurement,
   slashInput,
@@ -94,6 +93,7 @@ import { withTimeout } from "@opensteer/shared/withTimeout";
 import { copyFile, mkdir, realpath, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { MuseHarnessConfigSchema } from "./config.js";
 import { resolveMuseExecutable } from "./executable.js";
 import { museModelDescriptors, museSelectedEffort } from "./model-catalog.js";
@@ -126,6 +126,7 @@ import {
   parseMuseUserInputRequest,
   readMuseSubscriptionUsage,
   MuseUsageRefreshResultSchema,
+  type ApprovalDecideResult,
   type ApprovalRequestParams,
   type ApprovalUpdatedParams,
   type Item,
@@ -378,7 +379,6 @@ export class MuseHarnessDriver implements HarnessDriver {
         commands: engineCommands([{ name: "compact" }, ...skills]),
         models,
         setupMethods: museSetupMethods(context.providerState),
-        workerEligibility: workerEligibility(key ? "api-key" : "subscription"),
         status: "ready",
       };
     } catch (error) {
@@ -829,7 +829,10 @@ type MusePending =
   | {
       readonly kind: "approval";
       readonly nativeId: string;
+      /** What the person was shown, and answers. */
       request: ApprovalRequestParams;
+      /** What Muse has made of it since, while an answer to `request` was on its way. */
+      since?: ApprovalRequestParams;
       /** True after a non-terminal `approval/decide` succeeded for the current requirement stage. */
       stageDecided: boolean;
     }
@@ -1284,6 +1287,14 @@ class MuseHarnessSession implements HarnessSession {
           // Multi-stage approval: retain pending state until the next stage arrives or approval/resolved settles it.
           current.stageDecided = true;
         }
+      } catch (error) {
+        // Muse refused it because the stage had changed: the person is asked about what it is now,
+        // in a Request of its own, since this one has had its answer.
+        if (isMuseMspError(error) && pending.since && this.#pending.get(requestId) === pending) {
+          this.#answering.delete(nativeKey);
+          this.#openApproval(pending.since, true);
+        }
+        throw error;
       } finally {
         if (this.#answering.get(nativeKey) === requirementId.sourceIndex) {
           this.#answering.delete(nativeKey);
@@ -2349,14 +2360,24 @@ class MuseHarnessSession implements HarnessSession {
       return;
     }
     this.#noteApprovalScope(choice);
-    const decided = parseMuseApprovalDecide(
-      await this.#callHostCommand("approval/decide", {
-        approvalId: request.approvalId,
-        choiceId: choice.choiceId,
-        requirementId: request.currentRequirementId,
-        sessionId: this.providerSessionReference,
-      }),
-    );
+    let decided: ApprovalDecideResult;
+    try {
+      decided = parseMuseApprovalDecide(
+        await this.#callHostCommand("approval/decide", {
+          approvalId: request.approvalId,
+          choiceId: choice.choiceId,
+          requirementId: request.currentRequirementId,
+          sessionId: this.providerSessionReference,
+        }),
+      );
+    } catch (error) {
+      const since = this.#autoApprovals.get(request.approvalId);
+      if (!isMuseMspError(error) || !since || asksTheSame(since, request)) throw error;
+      // It changed while the decision was on its way. A new stage has had its own already.
+      if (since.currentRequirementId.sourceIndex === request.currentRequirementId.sourceIndex)
+        await this.#approveTool(since);
+      return;
+    }
     if (decided.terminal) {
       this.#active?.settledRequests.add(nativeApprovalKey(request.approvalId));
       this.#autoApprovals.delete(request.approvalId);
@@ -2372,7 +2393,8 @@ class MuseHarnessSession implements HarnessSession {
     if (choice.decision === "approved" && choice.scope !== "once") this.#approvalOutlivesRun = true;
   }
 
-  #openApproval(request: ApprovalRequestParams): void {
+  /** `anew`: also when it asks for the same as before, whose Request is used up. */
+  #openApproval(request: ApprovalRequestParams, anew = false): void {
     const active = this.#active;
     if (!active || active.terminal) return;
     const nativeKey = nativeApprovalKey(request.approvalId);
@@ -2381,16 +2403,19 @@ class MuseHarnessSession implements HarnessSession {
     const existingId = this.#pendingByNativeId.get(nativeKey);
     const existing = existingId ? this.#pending.get(existingId) : undefined;
     if (existing?.kind === "approval" && existingId) {
-      const sameStage =
-        existing.request.currentRequirementId.sourceIndex ===
-        request.currentRequirementId.sourceIndex;
-      if (sameStage) {
-        existing.request = request;
-        return;
+      const { sourceIndex } = existing.request.currentRequirementId;
+      const wasAnswered = existing.stageDecided || this.#answering.get(nativeKey) === sourceIndex;
+      if (sourceIndex === request.currentRequirementId.sourceIndex) {
+        if (wasAnswered) {
+          if (existing.since || !asksTheSame(existing.request, request)) existing.since = request;
+          return;
+        }
+        // The person answers what they were asked: anything else at this stage is asked anew.
+        if (!anew && asksTheSame(existing.request, request)) {
+          existing.request = request;
+          return;
+        }
       }
-      const wasAnswered =
-        existing.stageDecided ||
-        this.#answering.get(nativeKey) === existing.request.currentRequirementId.sourceIndex;
       this.#deletePending(existingId);
       if (!wasAnswered) {
         this.#publish({
@@ -2421,24 +2446,7 @@ class MuseHarnessSession implements HarnessSession {
           id,
           request.toolCallId,
           "harness.approval",
-          {
-            detail: approvalDetail(request),
-            kind: "choice",
-            options: request.availableChoices.map((choice) => ({
-              hint:
-                choice.scope === "session" && choice.decision === "approved"
-                  ? "allow-for-run"
-                  : choice.scope !== "once"
-                    ? "other"
-                    : choice.decision === "approved"
-                      ? "allow-once"
-                      : "reject-once",
-              id: choice.choiceId,
-              label: choice.label,
-            })),
-            risk: "medium",
-            title: `Allow ${request.toolName}?`,
-          },
+          approvalPresentation(request),
           nodeId,
         ),
       },
@@ -3196,17 +3204,58 @@ function normalizeResumeError(error: unknown, resume: boolean): unknown {
   });
 }
 
-function approvalDetail(request: ApprovalRequestParams): string {
-  return [
-    request.subject.command,
-    request.subject.path,
-    request.subject.host,
-    request.subject.target,
-    request.rawArgs,
-  ]
-    .filter((value): value is string => Boolean(value))
-    .join("\n")
-    .slice(0, 20_000);
+/** Whether two states of an approval ask for the same thing, and offer the same for it. */
+function asksTheSame(one: ApprovalRequestParams, other: ApprovalRequestParams): boolean {
+  return (
+    one.toolName === other.toolName &&
+    one.rawArgs === other.rawArgs &&
+    isDeepStrictEqual(one.subject, other.subject) &&
+    isDeepStrictEqual(one.availableChoices, other.availableChoices)
+  );
+}
+
+/** How long a choice holds, where that is more than this once. */
+const lasting: Readonly<Record<string, string>> = {
+  localPersistent: " (from now on)",
+  once: "",
+  session: " (for this session)",
+};
+
+/** What the person is shown of an approval, with the rule each choice makes. */
+function approvalPresentation(request: ApprovalRequestParams): PendingRequest["presentation"] {
+  const { access, command, host, path, port, protocol, target } = request.subject;
+  const lines = (values: readonly (string | false | null | undefined)[], most: number) =>
+    values.filter(Boolean).join("\n").slice(0, most);
+  const rules = request.availableChoices.map(
+    ({ label, rulePreview, scope }) =>
+      rulePreview && `${label}${lasting[scope] ?? ` (${scope})`}: ${rulePreview}`,
+  );
+  const subject = [
+    command?.slice(0, 10_000),
+    path,
+    host && `${protocol ? `${protocol}://` : ""}${host}${port === undefined ? "" : `:${port}`}`,
+    target,
+    access && `Access: ${access}`,
+  ];
+  return {
+    // A long command or its arguments never push the rules out.
+    detail: lines([lines(subject, 12_000), lines(rules, 6_000), request.rawArgs], 20_000),
+    kind: "choice",
+    options: request.availableChoices.map((choice) => ({
+      hint:
+        choice.scope === "session" && choice.decision === "approved"
+          ? "allow-for-run"
+          : choice.scope !== "once"
+            ? "other"
+            : choice.decision === "approved"
+              ? "allow-once"
+              : "reject-once",
+      id: choice.choiceId,
+      label: choice.label,
+    })),
+    risk: "medium",
+    title: `Allow ${request.toolName}?`,
+  };
 }
 
 function invalidResponse(): OpensteerError {

@@ -28,7 +28,10 @@ export function useTaskNewsIn<Icon extends string>(
   const opens = useRef(open);
   opens.current = open;
   const standing = useRef(
-    new Map<string, { readonly news: TaskNews; readonly close: () => void }>(),
+    new Map<
+      string,
+      { readonly news: TaskNews; readonly finished: boolean; readonly close: () => void }
+    >(),
   );
   // Gone once it is no longer so: answered anywhere, or the task was opened, here or elsewhere.
   useEffect(
@@ -47,6 +50,16 @@ export function useTaskNewsIn<Icon extends string>(
     (notification) => {
       const news = taskNews(notification, hostClient.getSnapshot());
       if (!news) return;
+      // Keep Open task pointing at the same conversation while someone reads it.
+      // Other completions stay unread in the list, without queuing more pop-ups.
+      const finished = news.tone === "done" && notification.runId !== null;
+      if (finished) {
+        for (const [key, card] of standing.current)
+          if (card.finished && key !== news.key) {
+            standing.current.get(news.key)?.close();
+            return;
+          }
+      }
       const forget = () => standing.current.delete(news.key);
       const close = show(news.key, {
         title: news.title,
@@ -62,7 +75,7 @@ export function useTaskNewsIn<Icon extends string>(
           lapse: forget,
         },
       });
-      standing.current.set(news.key, { news, close });
+      standing.current.set(news.key, { news, finished, close });
     },
     [hostClient, show],
   );

@@ -198,20 +198,8 @@ export function threadStartWait(
       kind: "files-arriving",
       label: `Waiting: ${environment.name} is still taking over your agents’ files. This starts by itself. If it takes more than a few minutes, shut the computer down and start it again in Settings.`,
     };
-  // Connected, and its "Run tasks here" is off. A computer that lost its tools can't run any
-  // either, and says so on each of its engines.
-  if (
-    environment &&
-    !environment.can.executeTasks &&
-    !(
-      environment.harnessDrivers.length > 0 &&
-      environment.harnessDrivers.every((driver) => driver.readiness === "unavailable")
-    )
-  )
-    return {
-      kind: "tasks-off",
-      label: `Waiting: tasks are turned off on ${environment.name}. Turn them on for it in Devices.`,
-    };
+  const tasksOff = tasksOffLabel(environment);
+  if (tasksOff) return { kind: "tasks-off", label: tasksOff };
   const { harnessLabel } = input.thread;
   switch (threadAccountStatus(input.environments, input.thread)) {
     case "preparing":
@@ -224,6 +212,20 @@ export function threadStartWait(
     default:
       return null;
   }
+}
+
+/** A disconnected computer or one that lost its tools is not evidence of a switch being off. */
+export function tasksOffLabel(environment: EnvironmentSummary | undefined): string | null {
+  if (
+    !environment?.connected ||
+    environment.agentsStoppedSince ||
+    environment.filesArriving ||
+    environment.can.executeTasks ||
+    (environment.harnessDrivers.length > 0 &&
+      environment.harnessDrivers.every((driver) => driver.readiness === "unavailable"))
+  )
+    return null;
+  return `Waiting: tasks are turned off on ${environment.name}. Turn them on for it in Devices.`;
 }
 
 export function sameThreadStartWait(a: ThreadStartWait | null, b: ThreadStartWait | null): boolean {

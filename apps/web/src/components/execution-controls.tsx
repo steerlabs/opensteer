@@ -33,6 +33,8 @@ interface ExecutionControlsProps extends ModelPickerActions {
   blocked?: ExecutionSelection | null;
   computer?: ComputerPickerOptions;
   disabled?: boolean;
+  /** See `ModelPicker`'s `markOnly`. */
+  markOnly?: boolean;
   onClearContext?: (() => void) | undefined;
   /**
    * Takes a pick: into the draft it is for, or straight to a conversation with no composer. Must
@@ -106,6 +108,7 @@ export function ExecutionControls({
   blocked = null,
   computer,
   disabled = false,
+  markOnly = false,
   onApply,
   onClearContext,
   onAuthenticate,
@@ -155,6 +158,7 @@ export function ExecutionControls({
         favorites={preferences.favorites}
         hiddenModels={preferences.hiddenModels}
         history={preferences.history}
+        markOnly={markOnly}
         onAuthenticate={onAuthenticate}
         onRefresh={onRefresh}
         onRevalidate={onRevalidate}

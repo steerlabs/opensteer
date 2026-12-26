@@ -16,6 +16,7 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -184,6 +185,7 @@ compose() {
   [[ $1 != down || ! -e "${join(work, "stop-at-down")}" ]] || kill -KILL $BASHPID
   printf 'compose %s (%s)\\n' "$*" "\${release_dir##*/}" >> "${log}"
   case $1 in
+    run) echo unchanged ;;
     config) configured "${postgres}" "\${release_env:-$release_dir/images.env}" ;;
     exec) case "$*" in *psql*) echo 1048576 ;; *pg_dump*) echo 'dump of the database' ;; esac ;;
   esac
@@ -634,7 +636,7 @@ it("reports an update that switched as updated, whether or not its units or its 
 });
 
 /** The next start's recovery, by the code of the release `current` names (this checkout's). */
-function nextStart() {
+function nextStart(fault = "", recovery?: string) {
   return spawnSync(
     "bash",
     [
@@ -643,9 +645,12 @@ function nextStart() {
        compose() { printf 'compose %s (%s)\\n' "$*" "\${release_dir##*/}" >> "${log}"; }
        docker() { printf 'docker %s\\n' "$*" >> "${log}"; }
        start_pod() { printf 'start_pod (%s)\\n' "\${release_dir##*/}" >> "${log}"; }
+       if [[ -n $2 ]]; then source "$2"; fi
+       ${fault}
        recover_switch && start_pod`,
       "start",
       join(source, "common.sh"),
+      recovery ?? "",
     ],
     { encoding: "utf8", env: { ...process.env, OPENSTEER_HOME_DIR: home } },
   );
@@ -969,6 +974,7 @@ env() {
   asked="$(basename "$(dirname "$file")") \${limits[*]}"
   case $sub in
     up)
+      [[ \${!#} != postgres ]] || return 0
       printf '%s up %s\\n' "\${asked%% *}" "\${limits[*]}" >> "${composed}"
       if [[ ! -s "${pod}" ]] || [[ " $* " != *" --no-recreate "* && $(cat "${pod}") != "$asked" ]]; then
         printf 'creates the Host: %s\\n' "$asked" >> "${composed}"
@@ -993,6 +999,37 @@ function oldSplitIn(release: string) {
 
 const sourceFiles = () =>
   Object.fromEntries(releaseFiles.map((file) => [file, readFileSync(join(source, file), "utf8")]));
+
+it("keeps a rollback when the older release finishes it with its own recovery code", () => {
+  const { back, b } = rollBackToA("finish_switch() { kill -KILL $BASHPID; }");
+  expect(back.status).not.toBe(0);
+  expect(current(), back.stderr).toBe(`releases/${running}`);
+  const next = nextStart("", join(import.meta.dirname, "home-recovery-legacy.sh"));
+  expect(next.status, next.stderr).toBe(0);
+  expect(readlinkSync(join(home, "previous"))).toBe(`releases/${b}`);
+  expect(existsSync(join(home, "update.pending"))).toBe(false);
+  const again = update(newer);
+  expect(again.stdout, again.stderr).toContain("You went back from 1.2.4");
+  expect(said()).not.toContain("release B release-gate");
+});
+
+it("restores both the way back and prior failures when rollback stops before the rename", () => {
+  const failed = "1.2.5-cccccc other 2024-01-01T01:00:00Z\n";
+  writeFileSync(join(home, "update.failed"), failed);
+  const { back, b } = rollBackToA(`
+    eval "$(declare -f switch_link | sed '1s/switch_link/original_switch_link/')"
+    switch_link() {
+      [[ $2 != "$home_dir/current" ]] || kill -KILL $BASHPID
+      original_switch_link "$@"
+    }`);
+  expect(back.status).not.toBe(0);
+  expect(current(), back.stderr).toBe(`releases/${b}`);
+  const next = nextStart();
+  expect(next.status, next.stderr).toBe(0);
+  expect(readlinkSync(join(home, "previous"))).toBe(`releases/${running}`);
+  expect(readFileSync(join(home, "update.failed"), "utf8")).toBe(failed);
+  expect(existsSync(join(home, "update.pending"))).toBe(false);
+});
 
 it("hands the Home to the release it switched to: after an update only the new release's own code starts it", () => {
   // A Cloud Computer that runs A, with A's split, updates to B, this checkout's code.
@@ -1022,7 +1059,7 @@ it("hands the Home to the release it switched to: after an update only the new r
   expect(steps.filter((step) => step.startsWith("creates the Host"))).toHaveLength(1);
 });
 
-it("hands the Home to the release it went back to: after a rollback only that release's own code starts it", () => {
+function rollBackToA(fault = "") {
   // A Cloud Computer that runs B (this checkout's code, B's split) goes back to A (A's split).
   const a = join(home, "releases", running);
   oldSplitIn(a);
@@ -1030,7 +1067,8 @@ it("hands the Home to the release it went back to: after a rollback only that re
   mkdirSync(join(home, "releases", b));
   for (const file of releaseFiles) cpSync(join(source, file), join(home, "releases", b, file));
   writeFileSync(join(home, "releases", b, "images.env"), selection("1.2.4", "b"));
-  rmSync(join(home, "current"));
+  writeFileSync(join(home, "releases", b, "recipe.sha256"), pinned(release("B")).sha256 + "\n");
+  unlinkSync(join(home, "current"));
   symlinkSync(`releases/${b}`, join(home, "current"));
   symlinkSync(`releases/${running}`, join(home, "previous"));
   const composed = join(work, "composed");
@@ -1040,6 +1078,7 @@ it("hands the Home to the release it went back to: after a rollback only that re
     [
       "-c",
       `source "$1/common.sh"; source "$1/update.sh"; source "$2"
+       ${fault}
        rollback_home`,
       "rollback",
       join(home, "current"),
@@ -1055,6 +1094,30 @@ it("hands the Home to the release it went back to: after a rollback only that re
       },
     },
   );
+  return { back, b, composed };
+}
+
+it.each([
+  ["an ordinary rollback", ""],
+  ["a stop just after the rollback committed", "finish_switch() { kill -KILL $BASHPID; }"],
+  ["a pending rollback finished on restart", "finish_switch() { return 1; }"],
+])("leaves the release a person went back from alone after %s", (_what, fault) => {
+  const { back } = rollBackToA(fault);
+  expect(current(), back.stderr).toBe(`releases/${running}`);
+  if (fault) {
+    expect(back.status).not.toBe(0);
+    const next = nextStart();
+    expect(next.status, next.stderr).toBe(0);
+  } else expect(back.status, back.stderr).toBe(0);
+  const again = update(newer);
+  expect(again.status, again.stderr).toBe(0);
+  expect(again.stdout).toContain("You went back from 1.2.4");
+  expect(current()).toBe(`releases/${running}`);
+  expect(said()).not.toContain("release B release-gate");
+});
+
+it("hands the Home to the release it went back to: after a rollback only that release's own code starts it", () => {
+  const { back, b, composed } = rollBackToA();
   expect(back.status, back.stderr).toBe(0);
   expect(back.stdout).toContain("Back on the previous release (1.2.3).");
   const steps = readFileSync(composed, "utf8").trim().split("\n");
@@ -1515,13 +1578,22 @@ it("keeps the dump a rollback names when the next check changes nothing (the run
   expect(readFileSync(named!, "utf8")).toBe("dump of the database\n");
 });
 
-it("updates a Home whose pod is down: no dump, and the new release started and checked", () => {
+it("takes the database copy only once the old Home has stopped writing", () => {
+  pinned(release("B"));
+  const result = update(newer);
+  expect(result.status, result.stderr).toBe(0);
+  const steps = said();
+  const dump = steps.indexOf("pg_dump");
+  expect(dump).toBeGreaterThan(steps.indexOf(`compose down (${running})`));
+  expect(dump).toBeLessThan(steps.indexOf("release B release-gate"));
+});
+
+it("takes a database copy even when the Home was stopped", () => {
   writeFileSync(join(work, "down"), "");
   pinned(release("B"));
   const result = update(newer);
   expect(result.status, result.stderr).toBe(0);
-  expect(result.stdout).toContain("The Home is not running: no dump is taken");
-  expect(said()).not.toContain("pg_dump");
+  expect(inCurrent("database.dump")).toBe("dump of the database\n");
   expect(current()).toMatch(/^releases\/1\.2\.4-/u);
 });
 
@@ -1694,12 +1766,12 @@ it("does not take Docker's failed answer for a Home that is down", () => {
   untouched();
 });
 
-it("names no dump when a down Home's update is rolled back without one", () => {
+it("keeps the database copy on a failed update of a stopped Home", () => {
   writeFileSync(join(work, "down"), "");
   pinned(release("B", { gate: 1, says: "B fails its gate" }));
   const result = update(newer);
-  expect(result.stderr).toContain("no dump was taken before it (the Home was not running)");
-  expect(result.stderr).not.toContain("database.dump");
+  expect(result.stderr).toContain("database dump taken before");
+  expect(result.stderr).toContain("database.dump");
 });
 
 it("tells a feed line it cannot read, or a config.env it cannot read, from no feed", () => {
@@ -1741,4 +1813,125 @@ it("gives a Home installed without units (--prepare) none from a start", () => {
   expect(started.status, started.stderr).toBe(0);
   expect(readdirSync(join(work, "units"))).toEqual([]);
   expect(said()).not.toContain("systemctl");
+});
+
+function offlineCheck(result: string, fault = "") {
+  pinned(sourceFiles());
+  return update(
+    newer,
+    "scheduled-update",
+    undefined,
+    `
+    prepare_release() { :; }
+    eval "stub_$(declare -f compose)"
+    compose() {
+      if [[ $1 == run && \${compose_adopt:-} == true && \${!#} == check-update ]]; then
+        echo offline >> "${log}"
+        ${result}
+      else stub_compose "$@"; fi
+    }
+    ${fault}
+  `,
+  );
+}
+
+it("puts the stopped Home's database back before starting it after a failed migration", () => {
+  const result = offlineCheck("return 1");
+  expect(result.status).not.toBe(0);
+  expect(said()).toMatch(/offline[\s\S]*pg_restore[\s\S]*start_pod/u);
+  expect(current()).toBe(`releases/${running}`);
+  expect(lastUpdate()).toMatchObject({ result: "rolled-back" });
+});
+
+it("retries an interrupted restore before any Host starts", () => {
+  const result = offlineCheck(
+    "return 1",
+    `
+    eval "checked_$(declare -f compose)"
+    compose() { [[ $* != *pg_restore* ]] || kill -KILL "$BASHPID"; checked_compose "$@"; }
+  `,
+  );
+  expect(result.status).not.toBe(0);
+  expect(said()).not.toContain("start_pod");
+  expect(existsSync(join(home, "update.pending"))).toBe(true);
+  const next = nextStart();
+  expect(next.status, next.stderr).toBe(0);
+  expect(said()).toMatch(/pg_restore[\s\S]*start_pod/u);
+  expect(existsSync(join(home, "update.pending"))).toBe(false);
+});
+
+it("restores on a failed rename after migrating, before the first live start", () => {
+  const result = offlineCheck("echo changed", "switch_link() { return 1; }");
+  expect(result.status).not.toBe(0);
+  expect(said()).toContain("pg_restore");
+  expect(said().indexOf("start_pod")).toBeGreaterThan(said().indexOf("pg_restore"));
+});
+
+it("keeps a migrated database once the new release might have taken work", () => {
+  const result = offlineCheck("echo changed", "start_pod() { return 1; }");
+  expect(result.status).not.toBe(0);
+  expect(current()).not.toBe(`releases/${running}`);
+  expect(result.stderr).toContain("may have taken work");
+  expect(lastUpdate()).toMatchObject({ result: "failed" });
+  expect(nextStart().status).toBe(0);
+  expect(said()).not.toContain("pg_restore");
+});
+
+it("still checks the live pod and keeps its writes when no migration ran", () => {
+  const result = offlineCheck(
+    "echo unchanged",
+    `
+    start_pod() { [[ $release_dir == */${running} ]]; }
+  `,
+  );
+  expect(result.status).not.toBe(0);
+  expect(said()).toContain("offline");
+  expect(current()).toBe(`releases/${running}`);
+  expect(said()).not.toContain("pg_restore");
+});
+
+it("serves only after the switch is durable, even on recovery", () => {
+  const result = offlineCheck("echo changed", "finish_switch() { kill -KILL $BASHPID; }");
+  expect(result.status).not.toBe(0);
+  expect(current()).not.toBe(`releases/${running}`);
+  expect(nextStart("sync() { return 1; }").status).not.toBe(0);
+  expect(said()).not.toContain("start_pod");
+  expect(nextStart().status).toBe(0);
+  expect(said()).not.toContain("pg_restore");
+  expect(existsSync(join(home, "current", "database.undo"))).toBe(false);
+});
+
+it.each([
+  ["the same migrations", "printf 'one\\ntwo\\n'", true],
+  ["a different migration with the same count", "printf 'one\\nthree\\n'", false],
+  ["a missing migration list", "return 1", false],
+] as const)("updates with %s", (_case, list, live) => {
+  pinned(release("B"));
+  const result = update(
+    newer,
+    "scheduled-update",
+    undefined,
+    `
+    eval "stub_$(declare -f docker)"
+    docker() {
+      if [[ $1 == run && $* == *'--network none'* && \${!#} == migration-names ]]; then
+        echo 'read candidate migrations' >> "${log}"
+        ${list}
+      else stub_docker "$@"; fi
+    }
+    eval "stub_$(declare -f compose)"
+    compose() {
+      if [[ $1 == exec && $* == *kysely_migration* ]]; then printf 'one\\ntwo\\n'
+      else stub_compose "$@"; fi
+    }
+  `,
+  );
+  expect(result.status, result.stderr).toBe(0);
+  const steps = said();
+  expect(steps).toContain("read candidate migrations");
+  const stop = steps.indexOf(`compose down (${running})`);
+  expect(steps.indexOf("read candidate migrations")).toBeLessThan(stop);
+  expect(steps.indexOf("pg_dump") < stop).toBe(live);
+  expect(steps.match(/pg_dump/gu)).toHaveLength(1);
+  expect(inCurrent("database.dump")).toBe("dump of the database\n");
 });

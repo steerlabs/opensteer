@@ -1,5 +1,7 @@
 import { useWorkspaceView } from "../workspace/workspace-view.js";
 import { act, failureWords } from "../use-action.js";
+import { useReturn } from "../use-return.js";
+import { useSettingsOpen } from "../workspace/navigation.js";
 import { useMemo, useState, useSyncExternalStore, type FormEvent } from "react";
 import { useParams } from "react-router";
 import {
@@ -51,6 +53,10 @@ export function AutomationEditorPage() {
   const editing = state.data?.definition ?? null;
   useWorkspaceView(editing && { screen: "automation-editor", focusedId: editing.trigger.id });
   const loadError = editing ? null : state.error;
+  const navigate = useAreaNavigate();
+  const onSaved = useReturn(useSettingsOpen() ? null : triggerId, () =>
+    navigate(automationPath(triggerId)),
+  );
 
   const back = (
     <AreaLink className="page__back" to={automationPath(triggerId)}>
@@ -84,16 +90,21 @@ export function AutomationEditorPage() {
           <p className="card__empty">This automation was deleted, so it can’t be changed.</p>
         ) : null}
         {editing && editing.trigger.status !== "archived" ? (
-          <EditorForm editing={editing} key={editing.revision.id} />
+          <EditorForm editing={editing} key={editing.revision.id} onSaved={onSaved} />
         ) : null}
       </div>
     </div>
   );
 }
 
-function EditorForm({ editing }: { readonly editing: TriggerDetail }) {
+function EditorForm({
+  editing,
+  onSaved,
+}: {
+  readonly editing: TriggerDetail;
+  readonly onSaved: () => void;
+}) {
   const { hostClient, snapshot } = useShell();
-  const navigate = useAreaNavigate();
   const [draft, setDraft] = useState<Draft>(() => draftFrom(editing));
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -126,9 +137,10 @@ function EditorForm({ editing }: { readonly editing: TriggerDetail }) {
             type: "trigger.update",
           }),
       );
-      void navigate(automationPath(editing.trigger.id));
+      onSaved();
     } catch (reason) {
       setError(failureWords(reason));
+    } finally {
       setPending(false);
     }
   };

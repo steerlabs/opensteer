@@ -1,5 +1,6 @@
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
+import { createServer as createTcpServer, type Socket } from "node:net";
 import { once } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
@@ -160,6 +161,37 @@ describe("LocalBrowserRuntimeBridge", () => {
       });
     } finally {
       await f.close();
+    }
+  });
+  it("ends a media pipe that never opened as a failed open, never as an error nobody handles", async () => {
+    // A busy computer: the runtime's port accepts, and nothing answers the upgrade in time.
+    const silent = createTcpServer();
+    const accepted: Socket[] = [];
+    silent.on("connection", (socket) => accepted.push(socket.on("error", () => undefined)));
+    silent.listen(0, "127.0.0.1");
+    await once(silent, "listening");
+    const address = silent.address();
+    if (!address || typeof address === "string") throw new Error("missing silent port");
+    const unhandled = vi.fn();
+    process.on("uncaughtExceptionMonitor", unhandled);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const opening = new LocalBrowserRuntimeBridge({
+        bridgeToken: "a".repeat(64),
+        runtimeId: "runtime_test",
+        url: new URL(`http://127.0.0.1:${address.port}`),
+      }).openMediaPipe({ onRecord: () => undefined });
+      const refused = expect(opening).rejects.toThrow("Browser runtime connection timed out.");
+      await vi.advanceTimersByTimeAsync(5_000);
+      await refused;
+      // The socket says on a later tick that it was closed before it opened.
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      process.off("uncaughtExceptionMonitor", unhandled);
+      for (const socket of accepted) socket.destroy();
+      await new Promise<void>((resolve) => silent.close(() => resolve()));
     }
   });
   it("reads the runtime's health projection without mistaking additive facts for failure", async () => {

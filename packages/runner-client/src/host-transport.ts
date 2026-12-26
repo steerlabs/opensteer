@@ -48,6 +48,7 @@ export interface HostRequestInit {
 export interface HostWebSocketOptions {
   readonly headers?: Readonly<Record<string, string>> | undefined;
   readonly maxPayload?: number | undefined;
+  /** How long the Home may take to answer the upgrade: 15 seconds when not given. */
   readonly handshakeTimeout?: number | undefined;
   /** A connection to the Home that is open already, to go over instead of a new one. */
   readonly over?: Socket | undefined;
@@ -801,16 +802,18 @@ export function createHostTransport(policy: RunnerTransportPolicy): HostTranspor
       const target = resolveUrl(path);
       target.protocol = target.protocol === "https:" ? "wss:" : "ws:";
       const over = options?.over;
+      const handshakeTimeout = options?.handshakeTimeout ?? 15_000;
       return new WebSocket(target, {
         followRedirects: false,
         headers: mergeRecordHeaders(options?.headers, { stripOrigin: true }),
         perMessageDeflate: false,
         rejectUnauthorized: true,
         ...(options?.maxPayload !== undefined ? { maxPayload: options.maxPayload } : {}),
-        ...(options?.handshakeTimeout !== undefined
-          ? { handshakeTimeout: options.handshakeTimeout }
+        handshakeTimeout,
+        // Only a socket the library dials itself gets the limit from it.
+        ...(over
+          ? { createConnection: () => goOver(over, target).setTimeout(handshakeTimeout) }
           : {}),
-        ...(over ? { createConnection: () => goOver(over, target) } : {}),
       });
     },
   };

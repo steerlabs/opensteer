@@ -3,7 +3,6 @@ import { readFileSync } from "node:fs";
 import { act } from "react";
 
 import { describe, expect, it, vi } from "vitest";
-import type { HostSnapshot } from "@opensteer/client/host";
 
 import {
   client,
@@ -81,11 +80,17 @@ describe("task marks", () => {
         candidate.querySelector(".task-state")?.getAttribute("data-state") === "working",
     );
     if (!row) throw new Error("The sidebar lists no working task");
+    expect(row.querySelector(".task-state__activity")).not.toBeNull();
+    expect(row.querySelector(".working-ring")).toBeNull();
     const icon = element(".task-mark", row).getAttribute("data-icon");
     await click(element(".side-task__main", row));
     expect(element(".conv-header .task-mark").getAttribute("data-icon")).toBe(icon);
     // Working shows on the task's mark and is spoken with its name, never as a word beside it.
     expect(element(".conv-header__mark > .working-ring").getAttribute("aria-hidden")).toBe("true");
+    // The ring lies under the tile it goes around: its styles read the tile that follows it.
+    expect(
+      document.querySelector(".conv-header__mark > .working-ring + .task-mark"),
+    ).not.toBeNull();
     expect(element(".conv-header__menu").getAttribute("aria-label")).toContain("working");
     expect(element(".conv-header").textContent).not.toContain("Working");
     expect(element(".task-mark").getAttribute("aria-hidden")).toBe("true");
@@ -95,8 +100,10 @@ describe("task marks", () => {
     const row = () => element(`.side-task[data-thread-id="${id}"]`);
     await act(async () => client.stopRun(id));
     await until("The stop never reached the row", () =>
-      expect(element(".task-state", row()).getAttribute("data-state")).toBe("finished"),
+      expect(element(".task-state", row()).getAttribute("data-state")).toBe("stopped"),
     );
+    expect(element(".side-task__main", row()).getAttribute("aria-label")).toContain("stopped");
+    expect(element(".task-state", row()).textContent).toBe("Stopped");
     // Open, it reads like the conversation beside it; nothing about it is news.
     expect(row().classList.contains("is-quiet")).toBe(false);
     expect(element(".task-mark", row()).classList.contains("task-mark--quiet")).toBe(false);
@@ -133,7 +140,7 @@ describe("task marks", () => {
     // The ring hugs the mark, in the task's hue, whatever size its button is.
     expect(
       occupants()[0]
-        ?.querySelector<HTMLElement>(".occupant-mark__mark > .working-ring")
+        ?.querySelector<HTMLElement>(".occupant-mark__mark > .working-ring:has(+ .task-mark)")
         ?.style.getPropertyValue("--working-hue"),
     ).toBeTruthy();
   });
@@ -206,34 +213,5 @@ describe("task marks", () => {
     expect(document.body.textContent).toContain("Couldn't confirm this icon changed.");
     expect(document.body.textContent).not.toContain("Icon refused");
     expect(element(".conv-header .task-mark").getAttribute("data-icon")).toBe("plane");
-  });
-  it("hides task mark edits on a Host without task marks", async () => {
-    let last: HostSnapshot | null = null;
-    let held: HostSnapshot | null = null;
-    await mount(`/tasks/${flights}`, {
-      hostClient: (source) =>
-        new Proxy(source, {
-          get(target, name) {
-            if (name === "getSnapshot")
-              return () => {
-                const current = target.getSnapshot();
-                if (current !== last) {
-                  last = current;
-                  held = { ...current, taskMarksAvailable: false };
-                }
-                return held!;
-              };
-            const value = Reflect.get(target, name);
-            return typeof value === "function" ? value.bind(target) : value;
-          },
-        }),
-    });
-    await act(async () =>
-      element(`.side-task[data-thread-id="${flights}"]`).dispatchEvent(
-        new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
-      ),
-    );
-    expect(document.querySelector('[data-action="rename"]')).not.toBeNull();
-    expect(document.querySelector('[data-action="change-icon"]')).toBeNull();
   });
 });

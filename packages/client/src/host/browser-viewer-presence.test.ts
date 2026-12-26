@@ -23,22 +23,43 @@ class ViewerSocket implements WebSocketClient {
   send(data: string) {
     this.sent.push(data);
   }
-  /** The Home admits the viewer, as it does with its first snapshot. */
+  receive(message: object) {
+    for (const listener of this.listeners.get("message") ?? [])
+      listener({ data: JSON.stringify(message) } as never);
+  }
+  /** The Home admits the viewer: its first snapshot, then the page the viewer asked for. */
   admit(sessionId: string) {
     this.readyState = 1;
     for (const listener of this.listeners.get("open") ?? []) listener({} as never);
-    for (const listener of this.listeners.get("message") ?? [])
-      listener({
-        data: JSON.stringify({
-          type: "browser.snapshot",
-          sessionId,
-          state: "ready",
-          access: "read-write",
-          targetedStreamingVersion: 1,
-          dialog: null,
-          surfaces: [],
-        }),
-      } as never);
+    this.receive({
+      type: "browser.snapshot",
+      sessionId,
+      state: "ready",
+      access: "read-write",
+      targetedStreamingVersion: 1,
+      dialog: null,
+      surfaces: [],
+    });
+    const { surfaceId, subscriptionRevision } = JSON.parse(this.sent.at(-1)!);
+    this.receive({
+      type: "browser.surface",
+      surfaceId,
+      subscriptionRevision,
+      surface: {
+        id: surfaceId,
+        title: "Page",
+        url: "https://example.com/",
+        favicon: null,
+        state: "live",
+        documentId: "document",
+        geometryRevision: 1,
+        loading: false,
+        navigationFailed: false,
+        canGoBack: false,
+        canGoForward: false,
+        sizedByAgent: false,
+      },
+    });
   }
   close(code = 1000, reason = "") {
     if (this.readyState === 3) return;
@@ -128,7 +149,7 @@ async function viewing(visible = true) {
   const sockets: ViewerSocket[] = [];
   const client = new HttpHostClient({
     baseUrl: "http://scoped-host",
-    capabilities: ["browser-target-control-v1"],
+    capabilities: [],
     fetch: host.fetch,
     lifecycle: device.lifecycle,
     webSocketFactory: (url) => {

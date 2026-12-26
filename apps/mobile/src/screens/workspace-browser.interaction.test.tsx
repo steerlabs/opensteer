@@ -235,7 +235,7 @@ vi.mock("./external-agent-mark.js", () => ({ ExternalAgentMark: () => null }));
 vi.mock("expo-haptics", () => ({
   ImpactFeedbackStyle: { Heavy: "heavy" },
   impactAsync: vi.fn(async () => undefined),
-  NotificationFeedbackType: { Success: "success", Warning: "warning" },
+  NotificationFeedbackType: { Success: "success", Warning: "warning", Error: "error" },
   notificationAsync: vi.fn(async () => undefined),
 }));
 vi.mock("../client/mobile-client.js", () => ({
@@ -333,6 +333,11 @@ vi.mock("../phone-browser/runtime.js", () => ({
 }));
 // This phone's own page: the native view stands in as a probe of how often it mounts and captures
 // `usePageChrome()` (barInsets + onPageScroll) so scroll-collapse and veil tests can drive it.
+vi.mock("../../modules/phone-browser/index.js", () => ({
+  PhoneBrowserDownload: ({ downloadId }: { downloadId: string }) => (
+    <button>Share {downloadId}</button>
+  ),
+}));
 vi.mock("../phone-browser/local-tab.js", async () => {
   const React = await vi.importActual<typeof import("react")>("react");
   const { usePageChrome } = await vi.importActual<typeof import("../browser/floating-page.js")>(
@@ -744,10 +749,6 @@ vi.mock("../ui/screen.js", () => ({
 vi.mock("../voice/controls.js", () => ({ VoiceDock: () => null }));
 vi.mock("../voice/use-voice-value.js", () => ({ useVoiceValue: () => false }));
 vi.mock("../computers/here-device.js", () => ({ useHereDeviceId: () => null }));
-vi.mock(
-  "../ui/action-line.js",
-  async () => (await import("../../test-support/tab-screen-mocks.js")).actionLine,
-);
 vi.mock(
   "../ui/connection-gate.js",
   async () => (await import("../../test-support/tab-screen-mocks.js")).connectionGate,
@@ -2329,8 +2330,7 @@ describe("mobile pages", () => {
         { ...firstPage, profile },
         { id: "page-2", profile, title: "Next", url: "https://next.example.com" },
       ]),
-    ]) as HostSnapshot & { tabPinsAvailable: boolean };
-    pages.tabPinsAvailable = true;
+    ]);
     const { render } = await setup({ sessionId: "chosen" }, { snapshot: pages });
     await pressAsync(menu(), "Pin tab");
     expect(organizeTabs).toHaveBeenCalledExactlyOnceWith(
@@ -2396,7 +2396,7 @@ describe("mobile pages", () => {
       say: vi.fn(),
       stands: () => () => undefined,
     };
-    const guest = { ...twoPages(), tabPinsAvailable: true };
+    const guest = twoPages();
     await setup({ sessionId: "chosen" }, { snapshot: guest });
     expect(menu().textContent).toContain("Close tab");
     expect(menu().textContent).not.toContain("Pin tab");
@@ -2718,6 +2718,8 @@ describe("mobile pages", () => {
     // The Host's own sentence is never shown; the refusal is said in the app's words.
     expect(container.textContent).toContain("Couldn't close this tab.");
     expect(container.textContent).not.toContain("Try again.");
+    await pressAsync(container, "Couldn't close this tab.");
+    expect(container.textContent).not.toContain("Couldn't close this tab.");
     expect(state.setParams).not.toHaveBeenCalled();
     expect(state.goBack).not.toHaveBeenCalled();
   });
@@ -3420,7 +3422,7 @@ describe("a plugin page open as a tab", () => {
     await openApp();
     const organizeTabs = vi.fn(async () => undefined);
     Object.assign(state.hostClient, { organizeTabs });
-    state.snapshot = { ...withAgents([]), tabPinsAvailable: true };
+    state.snapshot = withAgents([]);
     syncTabs();
     act(() => {
       for (const listener of clientListeners) listener();
@@ -5222,6 +5224,25 @@ it("fences a menu clipboard read when another page contact changes its destinati
         y: 0.5,
       }),
     );
+  vi.mocked(Clipboard.getStringAsync).mockRejectedValueOnce(new Error("blocked"));
+  menu();
+  await pressAsync(container, "Paste");
+  expect(container.textContent).toContain("Clipboard unavailable.");
+  expect(container.textContent).not.toContain("Page unavailable");
+  await pressAsync(container, "Clipboard unavailable.");
+  expect(container.textContent).not.toContain("Clipboard unavailable.");
+
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  vi.mocked(Clipboard.getStringAsync).mockRejectedValueOnce(new Error("blocked"));
+  menu();
+  await pressAsync(container, "Paste");
+  expect(container.textContent).toContain("Clipboard unavailable.");
+  act(() => {
+    vi.advanceTimersByTime(5000);
+  });
+  expect(container.textContent).not.toContain("Clipboard unavailable.");
+  vi.useRealTimers();
+
   const read = Promise.withResolvers<string>();
   vi.mocked(Clipboard.getStringAsync).mockReturnValueOnce(read.promise);
   menu();
@@ -5434,6 +5455,7 @@ describe("a page this phone draws itself", () => {
       goForward: vi.fn(async () => undefined),
       reload: vi.fn(async () => undefined),
       stop: vi.fn(async () => undefined),
+      dismissDownload: vi.fn(),
       respondDialog: vi.fn(async () => undefined),
     };
     state.phoneManager = manager;
@@ -5896,6 +5918,18 @@ describe("a page this phone draws itself", () => {
     await settle();
     expect(manager.go).toHaveBeenCalledExactlyOnceWith("page-1", "https://example.org/");
     expect(state.hostClient.sendBrowserCommand).not.toHaveBeenCalled();
+  });
+
+  it("offers Share on this phone for the finished file until dismissed", async () => {
+    const { container, manager, update } = await openLocal();
+    await act(async () => {
+      update({ download: { downloadId: "file-1", name: "report.csv", state: "complete" } });
+      await vi.dynamicImportSettled();
+    });
+    expect(text(container)).toContain("report.csv");
+    expect(text(container)).toContain("Share file-1");
+    await pressAsync(container, "Dismiss download");
+    expect(manager.dismissDownload).toHaveBeenCalledWith("page-1", "file-1");
   });
 
   it("presents the page's own dialog and answers it on this phone while offline", async () => {

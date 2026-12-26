@@ -510,6 +510,10 @@ export const AutomationSummarySchema = TriggerSummaryViewSchema.omit({
 }).extend({
   taskId: ThreadIdSchema,
   taskTitle: z.string(),
+  latestOccurrence: TriggerSummaryViewSchema.shape.latestOccurrence
+    .unwrap()
+    .omit({ environmentId: true })
+    .nullable(),
   link: AgentLinkSchema.optional(),
   createdByTaskId: ThreadIdSchema.nullable(),
 });

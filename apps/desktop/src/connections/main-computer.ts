@@ -348,11 +348,11 @@ function destinationElsewhere(facts: MainComputerFacts): {
   const [only] = listed;
   if (listed.length > 1) return { elsewhere: null, choose: true };
   if (!only) return { elsewhere: null, choose: false };
-  const { cantOpen, cloudReason, deploymentId, kind, name } = only;
+  const { cantOpen, cloudReason, computer, deploymentId, kind } = only;
   return {
     elsewhere: {
       deploymentId,
-      name,
+      name: computer,
       kind,
       ...(cantOpen ? { cantOpen } : {}),
       ...(cloudReason ? { cloudReason } : {}),

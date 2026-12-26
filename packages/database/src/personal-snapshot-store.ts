@@ -1,5 +1,5 @@
 import { sql } from "kysely";
-import { nextExecution } from "./thread-inbox.js";
+import { nextExecution, queuedExecutions } from "./thread-inbox.js";
 import type {
   IconName,
   MarkColor,
@@ -34,6 +34,7 @@ import {
   readInitialTaskWindows,
   taskPageThreadSelections,
   taskPageThreadsFromRows,
+  threadLatestRunStatus,
   threadPersonWaiting,
   threadProviderRetry,
   threadRunQueued,
@@ -88,6 +89,7 @@ export function taskView(
     harnessInstanceId: task.harnessInstanceId,
     runQueued: task.runQueued,
     personWaiting: task.personWaiting,
+    latestRunStatus: task.latestRunStatus,
     ...(task.runStartHoldReason ? { runStartHoldReason: task.runStartHoldReason } : {}),
     retry: task.retry ?? null,
   };
@@ -186,7 +188,9 @@ export async function detailThreadValue(
     .select(taskPageThreadSelections())
     .select(threadRunQueued.as("runQueued"))
     .select(threadPersonWaiting.as("personWaiting"))
+    .select(threadLatestRunStatus.as("latestRunStatus"))
     .select(threadProviderRetry.as("retry"))
+    .select(queuedExecutions.as("queuedExecutions"))
     .select((eb) =>
       eb
         .selectFrom("providerSessions")
@@ -204,7 +208,7 @@ export async function detailThreadValue(
     row && view ? await endedOriginForThread(tx, viewerId, row.originConnectionId) : null;
   if (!row || !view) return undefined;
   const currentWork = work ?? (await readTaskWork(tx, [threadId])).get(threadId);
-  const next = await nextExecution(tx, row);
+  const next = nextExecution(row, row.queuedExecutions);
   return {
     ...taskView(row, currentWork),
     thread: view,

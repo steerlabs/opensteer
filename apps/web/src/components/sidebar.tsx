@@ -73,8 +73,8 @@ import {
   type TaskSection,
 } from "@opensteer/client/host";
 import {
+  useDoneTasks,
   useConnectedAgents,
-  selectMessageExecution,
   useHostSelector,
   usePlace,
   usePlaceActivity,
@@ -235,8 +235,6 @@ export function Sidebar({
   const snapshot = useTaskSnapshot(hostClient);
   const deploymentId = useHostSelector(hostClient, (current) => current.deploymentId);
   const userId = useHostSelector(hostClient, (current) => current.user?.id ?? null);
-  const canRenameTasks = useHostSelector(hostClient, selectThreadRenameAvailable);
-  const canChangeTaskIcon = useHostSelector(hostClient, selectTaskMarksAvailable);
   const drafts = useComposerDraftIndex(deploymentId, userId);
   const namedDrafts = drafts.tasks.filter(
     ({ draftId }) => draftId !== homeDraftId && draftId !== managerDraftId,
@@ -297,24 +295,20 @@ export function Sidebar({
   const motion = useRef<RowMotion | null>(null);
   const pinsGrid = useRef<HTMLUListElement | null>(null);
   const pinsMotion = useRef<RowMotion | null>(null);
-  const canPin = useHostSelector(hostClient, selectTabPinsAvailable);
-  const pins = useMemo<TabSortPins | null>(
-    () =>
-      canPin
-        ? {
-            grid: pinsGrid,
-            motion: pinsMotion,
-            divider: newTabRow,
-            section: tabsSection,
-            refusal: (tabId) => {
-              const { tabs } = hostClient.getSnapshot();
-              const tab = tabs.get(tabId);
-              return tab ? pinRefusal(tabs.layout, tab) : null;
-            },
-            refused: popUps.failed,
-          }
-        : null,
-    [canPin, hostClient, popUps],
+  const pins = useMemo<TabSortPins>(
+    () => ({
+      grid: pinsGrid,
+      motion: pinsMotion,
+      divider: newTabRow,
+      section: tabsSection,
+      refusal: (tabId) => {
+        const { tabs } = hostClient.getSnapshot();
+        const tab = tabs.get(tabId);
+        return tab ? pinRefusal(tabs.layout, tab) : null;
+      },
+      refused: popUps.failed,
+    }),
+    [hostClient, popUps],
   );
   const announcer = useRef<HTMLParagraphElement | null>(null);
   const sort = useTabSort({
@@ -387,10 +381,7 @@ export function Sidebar({
   const [scheduledShown, setScheduledShown] = useState(view === "scheduled");
   if (view === "scheduled" && !scheduledShown) setScheduledShown(true);
   const automations = useAutomations(hostClient, scheduledShown);
-  const quietTasks = directory.snapshot.quietTasksAvailable === true;
-  useEffect(() => {
-    if (quietTasks) void hostClient.loadDoneTasks().catch(() => undefined);
-  }, [hostClient, quietTasks, userId]);
+  useDoneTasks(hostClient);
   const doneList = useMemo(() => doneTaskList(directory.snapshot), [directory.snapshot]);
   const doneRows = doneList?.rows ?? list.done;
   const doneCount = doneList ? doneList.total : doneRows.length;
@@ -452,8 +443,6 @@ export function Sidebar({
       }).then(popUpOutcome(popUps)),
     [hostClient, popUps],
   );
-  const groupsAvailable = directory.snapshot.taskGroupsAvailable === true;
-  const groupsPinnable = directory.snapshot.taskGroupPinsAvailable === true;
   const [collapsedGroups, collapseGroup] = useCollapsedTaskGroups(
     quietSeenScope(directory.snapshot),
     list.groups,
@@ -486,21 +475,11 @@ export function Sidebar({
       taskSortRows(list, {
         collapsed: collapsedGroups,
         draft: draftShown ? { groupId: writingIn } : null,
-        groupsPinnable,
         omit: inDone,
         openThreadId: openRowThreadId,
         showPinned: arranging,
       }),
-    [
-      arranging,
-      collapsedGroups,
-      draftShown,
-      groupsPinnable,
-      inDone,
-      list,
-      openRowThreadId,
-      writingIn,
-    ],
+    [arranging, collapsedGroups, draftShown, inDone, list, openRowThreadId, writingIn],
   );
   const [madeGroup, setMadeGroup] = useState<string | null>(null);
   /** Makes a group, with a task in it when one is named, and shows it. */
@@ -724,7 +703,7 @@ export function Sidebar({
   const loadEarlier = () => {
     if (loadingEarlier) return;
     setLoadingEarlier(true);
-    void (doneView && quietTasks ? hostClient.loadEarlierDoneTasks() : onLoadEarlierTasks())
+    void (doneView ? hostClient.loadEarlierDoneTasks() : onLoadEarlierTasks())
       .catch(() => undefined)
       .finally(() => setLoadingEarlier(false));
   };
@@ -921,8 +900,6 @@ export function Sidebar({
           (row.tone === "asking" && row.line ? row.line : null)
         }
         askId={directory.attentionByThread.get(row.threadId)?.requestId ?? null}
-        canChangeIcon={canChangeTaskIcon}
-        canRename={canRenameTasks}
         conversationHref={nav.conversationHref}
         branch={
           !section || section.pinned || section.groupId === null
@@ -992,7 +969,7 @@ export function Sidebar({
                     ...(scheduled ? { scheduled: scheduled.length } : {}),
                   }}
                   onChange={showView}
-                  onNewGroup={groupsAvailable ? newGroup : null}
+                  onNewGroup={newGroup}
                   view={view}
                 />
                 <button
@@ -1025,7 +1002,6 @@ export function Sidebar({
             name={row.name}
             onCollapse={collapseGroup}
             onNewTask={newTaskIn}
-            pinnable={row.pinnable}
             pinned={row.pinned}
             quiet={row.quiet}
             sort={taskSort.handle}
@@ -1638,8 +1614,6 @@ interface TaskRowItemProps {
   readonly ask: string | null;
   /** The request it asks with, which opening the task lands on. */
   readonly askId: string | null;
-  readonly canChangeIcon: boolean;
-  readonly canRename: boolean;
   readonly conversationHref: WorkspaceNavigation["conversationHref"];
   readonly highlight: WorkspaceState["highlight"];
   readonly onDiscardDraft: (target: ComposerDraftTarget) => void;
@@ -1671,8 +1645,6 @@ const TaskRowItem = memo(function TaskRowItem({
   hostClient,
   ask,
   askId,
-  canChangeIcon,
-  canRename,
   conversationHref,
   branch,
   highlight,
@@ -1740,7 +1712,6 @@ const TaskRowItem = memo(function TaskRowItem({
   const placeable = onPlace !== null && !row.done && !chat;
   // Resolve step destinations only when a handle's menu opens.
   const moves = arranging && placeable && menuAt ? taskList(hostClient.getSnapshot()) : null;
-  const remindable = useHostSelector(hostClient, selectMessageExecution);
   // Turning a chat off is the last thing its menu offers.
   const endsChat = chat !== null && chat !== undefined && !row.done;
   const doneItem = row.canBeDone ? (
@@ -1756,13 +1727,6 @@ const TaskRowItem = memo(function TaskRowItem({
       {taskDoneLabel({ chat: endsChat, done: row.done })}
     </button>
   ) : null;
-  const hasMenu =
-    (remindable && (!row.unread || !row.done)) ||
-    canRename ||
-    canChangeIcon ||
-    placeable ||
-    row.canBeDone ||
-    unsent;
   const hold = useRowHold(setMenuAt);
   const path = taskPath(threadId);
   return (
@@ -1772,7 +1736,6 @@ const TaskRowItem = memo(function TaskRowItem({
       data-thread-id={threadId}
       data-voice-row={threadId}
       onContextMenu={(event) => {
-        if (!hasMenu) return;
         event.preventDefault();
         if (sort?.held()) return;
         setMenuAt({ x: event.clientX, y: event.clientY });
@@ -1782,7 +1745,7 @@ const TaskRowItem = memo(function TaskRowItem({
       onPointerEnter={() => highlight.set({ placeKey: null, threadId, threadIds: [] })}
       onPointerLeave={() => highlight.set(null)}
     >
-      {editing && canRename ? (
+      {editing ? (
         <ThreadTitleEditor
           hostClient={hostClient}
           threadId={threadId}
@@ -1794,7 +1757,7 @@ const TaskRowItem = memo(function TaskRowItem({
         />
       ) : (
         <Link
-          {...(hasMenu && !arranging ? hold : {})}
+          {...(arranging ? {} : hold)}
           aria-current={open ? "page" : undefined}
           aria-label={label}
           className="side-task__main"
@@ -1811,10 +1774,7 @@ const TaskRowItem = memo(function TaskRowItem({
             );
           }}
           onKeyDown={(event) => {
-            if (
-              hasMenu &&
-              (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey))
-            ) {
+            if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
               event.preventDefault();
               const box = event.currentTarget.getBoundingClientRect();
               setMenuAt({ x: box.left, y: box.bottom });
@@ -1836,18 +1796,17 @@ const TaskRowItem = memo(function TaskRowItem({
             {work ? <span className="side-task__work">{work}</span> : null}
           </span>
           {unsent ? <UnsentMark /> : null}
-          {row.badge ? (
-            <span aria-hidden="true" className="side-task__work-count">
-              <Icon name="users" />
-              {row.badge}
-            </span>
-          ) : null}
           {settled && !row.unread && !row.done ? <ChatSign chat={chat} /> : null}
           {/* A limit passes by itself: the work waits, it did not break. */}
-          <TaskState state={limit ? "waiting" : tone} unread={row.unread} />
+          <TaskState
+            sidebar
+            state={limit ? "waiting" : tone}
+            unread={row.unread}
+            failureSeen={row.failureSeen}
+          />
         </Link>
       )}
-      {changingIcon && mainRef.current && canChangeIcon ? (
+      {changingIcon && mainRef.current ? (
         <TaskIconEditor
           anchor={mainRef.current}
           hostClient={hostClient}
@@ -1864,7 +1823,7 @@ const TaskRowItem = memo(function TaskRowItem({
           onName={(name) => onNewGroup(name, threadId)}
         />
       ) : null}
-      {menuAt && reminders && mainRef.current && hasMenu ? (
+      {menuAt && reminders && mainRef.current ? (
         <Popover
           anchor={mainRef.current}
           at={menuAt}
@@ -1903,7 +1862,7 @@ const TaskRowItem = memo(function TaskRowItem({
           <InlineFailure>{past ? "Choose a time that is still to come." : null}</InlineFailure>
         </Popover>
       ) : null}
-      {menuAt && mainRef.current && hasMenu && !reminders ? (
+      {menuAt && mainRef.current && !reminders ? (
         <Popover
           anchor={mainRef.current}
           at={menuAt}
@@ -1912,7 +1871,7 @@ const TaskRowItem = memo(function TaskRowItem({
           onClose={() => setMenuAt(null)}
         >
           {endsChat ? null : doneItem}
-          {remindable && !row.done && !chat ? (
+          {!row.done && !chat ? (
             <button
               className="picker__row"
               role="menuitem"
@@ -1926,7 +1885,7 @@ const TaskRowItem = memo(function TaskRowItem({
               {row.snoozedUntil ? "Wake now" : "Remind me…"}
             </button>
           ) : null}
-          {remindable && !row.unread ? (
+          {!row.unread ? (
             <button
               className="picker__row"
               role="menuitem"
@@ -1972,34 +1931,30 @@ const TaskRowItem = memo(function TaskRowItem({
               }}
             />
           ) : null}
-          {canRename ? (
-            <button
-              className="picker__row"
-              role="menuitem"
-              data-action="rename"
-              type="button"
-              onClick={() => {
-                setMenuAt(null);
-                setEditing(true);
-              }}
-            >
-              Rename…
-            </button>
-          ) : null}
-          {canChangeIcon ? (
-            <button
-              className="picker__row"
-              role="menuitem"
-              data-action="change-icon"
-              type="button"
-              onClick={() => {
-                setMenuAt(null);
-                setChangingIcon(true);
-              }}
-            >
-              Change icon…
-            </button>
-          ) : null}
+          <button
+            className="picker__row"
+            role="menuitem"
+            data-action="rename"
+            type="button"
+            onClick={() => {
+              setMenuAt(null);
+              setEditing(true);
+            }}
+          >
+            Rename…
+          </button>
+          <button
+            className="picker__row"
+            role="menuitem"
+            data-action="change-icon"
+            type="button"
+            onClick={() => {
+              setMenuAt(null);
+              setChangingIcon(true);
+            }}
+          >
+            Change icon…
+          </button>
           {onArrange && placeable ? (
             <button
               className="picker__row"
@@ -2446,10 +2401,6 @@ function CloseTabButton({
     </button>
   );
 }
-
-const selectThreadRenameAvailable = (snapshot: HostSnapshot) => snapshot.threadRenameAvailable;
-const selectTaskMarksAvailable = (snapshot: HostSnapshot) => snapshot.taskMarksAvailable;
-const selectTabPinsAvailable = (snapshot: HostSnapshot) => snapshot.tabPinsAvailable === true;
 
 /** Every tab row and group header in layout order, as drag-and-drop sees them. */
 function sortRowsOf(strip: TabStrip): SortRow[] {

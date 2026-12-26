@@ -1411,6 +1411,16 @@ export class ComputerUseService {
       }
       if (outcome.code === "busy") releaseApp();
       this.#forgetAfter(session, outcome.code);
+      // How a Mac from before `unlock()` refuses an action it cannot read.
+      if (
+        target.kind === "display" &&
+        target.definitionId === iphoneScreenDefinitionId &&
+        outcome.message === "The phone action parameters are invalid."
+      )
+        throw new ComputerUseError(
+          "unsupported",
+          `${session.deviceName} did not get this action. Ask the person to update Opensteer on the Mac that drives it.`,
+        );
       throw new ComputerUseError(
         outcome.code,
         this.#sentence(session, target, outcome.code, outcome.message),

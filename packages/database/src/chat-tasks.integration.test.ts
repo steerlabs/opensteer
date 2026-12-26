@@ -559,6 +559,23 @@ describeStore("chat tasks", (it) => {
     expect(await ends()).toEqual([]);
     expect(await heard()).toEqual({ told: ["At 8."], unread: 1, pushed: [] });
     expect(await chat.unread()).toBe(0);
+    // What was said before the person joined is told apart by who wrote each message.
+    const page = await readTranscriptPage(f.database, {
+      viewerId: chat.task.userId,
+      scope: { kind: "thread", threadId: chat.task.threadId },
+      view: "chat",
+    });
+    if (page.kind !== "page") throw new Error("Expected a page");
+    expect(
+      page.items.flatMap((item) =>
+        item.kind === "message" && item.runId === own.runId ? [[item.author?.kind, item.text]] : [],
+      ),
+    ).toEqual([
+      ["trigger", "Look around own"],
+      ["agent", "Nothing new in the mail."],
+      ["human", "What time is dinner?"],
+      ["agent", "At 8."],
+    ]);
   });
 
   it("leaves the reply of an ordinary task to the end of its Run", async ({ storeFixture: f }) => {
@@ -701,6 +718,22 @@ describeStore("chat tasks", (it) => {
         held: true,
         last: { status: what === "a usage limit" ? "failed" : "interrupted" },
       });
+      const { tasks } = await readPersonalTaskPage(f.database, {
+        viewerId: chat.task.userId,
+        window: "recent",
+      });
+      const latestRunStatus = what === "a usage limit" ? "failed" : "interrupted";
+      expect(tasks.find(({ id }) => id === chat.task.threadId)).toMatchObject({ latestRunStatus });
+      const change = await f.database
+        .selectFrom("clientChanges")
+        .select("payload")
+        .where("scopeKey", "=", "shell")
+        .where("entityKind", "=", "task")
+        .where("entityId", "=", chat.task.threadId)
+        .orderBy("sequence", "desc")
+        .limit(1)
+        .executeTakeFirstOrThrow();
+      expect(change.payload).toMatchObject({ latestRunStatus });
     },
   );
 

@@ -247,7 +247,7 @@ describe("Pi inspection", () => {
       });
       expect(result).toMatchObject({
         status: "ready",
-        workerEligibility: { allowed: authType === "api_key" },
+        connections: [{ authKind: authType === "api_key" ? "api-key" : "subscription" }],
       });
     },
   );
@@ -327,7 +327,6 @@ describe("Pi inspection", () => {
     });
     const ready = await driver.inspect(context);
     if (ready.status !== "ready") throw new Error(`Expected ready, got ${ready.status}`);
-    expect(ready).toMatchObject({ workerEligibility: { allowed: true } });
     expect(ready.connections?.[0]).toMatchObject({ authKind: "api-key", logoutSupported: true });
     // Two spellings of one model collapse to one canonical row.
     expect(ready.models).toEqual([
@@ -1354,7 +1353,7 @@ describe("Pi sessions", () => {
   });
 
   it("answers a steer Pi takes between tool rounds within the same turn", async () => {
-    const fixture = await setup({ scenario: "long-tool" });
+    const fixture = await setup({ scenario: "steered-tool" });
     const session = await fixture.adapter.startSession(fixture.context);
     const observer = observe(session.events);
     const running = session.execute(fixture.turn("Take your time"));

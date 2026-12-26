@@ -83,7 +83,28 @@ vi.mock("../ui/screen.js", () => ({
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 vi.mock("../computers/here-device.js", () => ({ useHereDeviceId: () => null }));
 vi.mock("@expo/ui/community/menu", () => ({
-  MenuView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  MenuView: ({
+    children,
+    actions,
+    onPressAction,
+  }: {
+    children?: ReactNode;
+    actions: { id: string; title: string }[];
+    onPressAction: (event: { nativeEvent: { event: string } }) => void;
+  }) => (
+    <div>
+      {children}
+      {actions.map(({ id, title }) => (
+        <button
+          key={id}
+          aria-label={`Choose ${title}`}
+          onClick={() => onPressAction({ nativeEvent: { event: id } })}
+        >
+          {title}
+        </button>
+      ))}
+    </div>
+  ),
 }));
 vi.mock("../ui/icon-glyph.js", () => ({ IconGlyph: () => null }));
 vi.mock("./deployment-gate.js", async () =>
@@ -200,14 +221,13 @@ function text(): string {
   return document.body.textContent ?? "";
 }
 
-function host(manage = true, empty = false) {
+function host(empty = false) {
   let snapshot = {
     connection: "connected",
     deploymentId: "deployment-a",
     network: "online",
     session: "authenticated",
     user: { id: "user-a" },
-    browserProfileManageAvailable: manage,
     browserProfiles: empty
       ? []
       : [
@@ -244,6 +264,7 @@ function host(manage = true, empty = false) {
   const client = {
     browserPreferences,
     dispatch,
+    rpc: { "browser.sources.get": async () => ({ ok: true, data: { sources: [] } }) },
     getSnapshot: () => snapshot,
     subscribe(listener: () => void) {
       listeners.add(listener);
@@ -371,7 +392,7 @@ describe("mobile browser profiles", () => {
   });
 
   it("shows pending disk erasure after profiles leave the list", async () => {
-    const { snapshot } = host(true, true);
+    const { snapshot } = host(true);
     snapshot.browserProfileDeletions = [
       {
         profileId: "bpr_deleted_offline",
@@ -391,14 +412,6 @@ describe("mobile browser profiles", () => {
     snapshot.browserProfileDeletions = [];
     await repaint();
     expect(text()).not.toContain("Deleted profile");
-  });
-
-  it("hides Rename and Delete on older Hosts", async () => {
-    host(false);
-    await render();
-    await press("Work");
-    expect(text()).not.toContain("Rename");
-    expect(text()).not.toContain("Delete");
   });
 
   it("says that there is no room, and creates none", async () => {
@@ -424,11 +437,75 @@ describe("mobile browser profiles", () => {
     expect(dispatch).toHaveBeenCalledTimes(1);
   });
 
+  it("shows the computer beside the sign-in choice and respects a different selection", async () => {
+    const { dispatch, snapshot } = host();
+    const [mac, main] = snapshot.machines;
+    Object.assign(main!, { kind: "home" });
+    Object.assign(snapshot.browserProfiles[0]!, { homeRunnerId: main!.selfRunnerId });
+    Object.assign(snapshot, {
+      browserProfileHomes: [mac!.selfRunnerId, main!.selfRunnerId],
+      browserSignInCopyAvailable: true,
+    });
+    await render();
+    expect(text().match(/Desk Mac/g)).toHaveLength(1);
+    await press("New profile");
+    expect(document.querySelector('[aria-label="Create on Desk Mac"]')).not.toBeNull();
+    expect(document.querySelector('[aria-label="With sign-ins from None"]')).not.toBeNull();
+    await press("Choose Studio Mac");
+    await typeName("Travel");
+    dispatch.mockResolvedValueOnce({
+      type: "browser.profile.create",
+      profile: { id: "bpr_new" },
+    } as never);
+    await press("Create profile");
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ input: { name: "Travel", homeRunnerId: mac!.selfRunnerId } }),
+    );
+    await press("New profile");
+    expect(document.querySelector('[aria-label="Create on Desk Mac"]')).not.toBeNull();
+  });
+
+  it("copies to the new profile, keeps it after a lost copy reply and retries without creating again", async () => {
+    const { dispatch, snapshot } = host();
+    Object.assign(snapshot, { browserSignInCopyAvailable: true });
+    const profile = { id: "bpr_cloud", name: "Cloud", revision: 1 };
+    const repaint = await render();
+    await press("New profile");
+    await typeName(profile.name);
+    expect(text()).toContain("With sign-ins from");
+    await press("Choose Personal");
+    dispatch
+      .mockResolvedValueOnce({ type: "browser.profile.create", profile } as never)
+      .mockRejectedValueOnce(new Error("lost reply"));
+    await press("Create profile");
+    snapshot.browserProfiles.push(profile);
+    await repaint();
+    expect(text()).toContain("confirm the sign-ins were copied");
+    expect(text()).not.toContain("lost reply");
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    dispatch.mockResolvedValueOnce({
+      type: "browser.sign-in.copy",
+      copied: 2,
+      skipped: [{ site: "https://shop.test", reason: "not-allowed" }],
+    } as never);
+    await press("Retry copy");
+    const copy = { type: "browser.sign-in.copy", from: "bpr_personal", to: profile.id };
+    expect(dispatch.mock.calls.map(([c]) => c)).toMatchObject([
+      { type: "browser.profile.create" },
+      copy,
+      copy,
+    ]);
+    expect(text()).toContain("Skipped shop.test.");
+    await press("New profile");
+    expect(document.querySelector('[aria-label="With sign-ins from None"]')).not.toBeNull();
+  });
+
   it("creates from the empty state and shows mutation failures inline", async () => {
-    const { dispatch } = host(true, true);
+    const { dispatch } = host(true);
     await render();
     expect(text()).toContain("No profiles yet.");
     await press("New profile");
+    expect(text()).not.toContain("With sign-ins from");
     await typeName("Travel");
     dispatch.mockRejectedValueOnce(new Error("Try again later"));
     await press("Create profile");

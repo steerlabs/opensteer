@@ -550,6 +550,9 @@ export class PluginHostingStore {
       if (named !== null && (await attempt(named))?.terminalEvidenceAt) return "stale";
       let columns = await heldHostedColumns(tx, app.id, hostedColumns(hosted));
       const own = existing.operationId as string | null;
+      // Asked to end here, it stays so until it is settled, whether or not the cloud says it yet.
+      if (own !== null && own === columns.operationId && existing.operationCancelling)
+        columns = { ...columns, operationCancelling: true };
       if (own !== null && own !== named) {
         const held = await attempt(own);
         if (held && !held.terminalEvidenceAt)

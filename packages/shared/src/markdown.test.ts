@@ -128,6 +128,32 @@ describe("splitMarkdownBlocks", () => {
     }
   });
 
+  it.each([
+    ["generic types in prose", "Use Map<K, V> here.\n\nIt returns Promise<T>.\n\nDone <T>."],
+    ["a line that opens with a tag", "Before\n\n<div>\n\n**inside**\n\n</div>\n\nAfter *it*."],
+    ["a comment around a blank line", "One\n\n<!-- held\n\n**not bold** -->\n\nTwo **bold**"],
+    ["preformatted HTML", "One\n\n<pre>\n**a**\n\n*b*\n</pre>\n\nTwo *c*"],
+    [
+      "an address named at the end",
+      "See [the docs][d] and ![x][i].\n\nMore.\n\n[d]: https://a.co\n[i]: /x.png",
+    ],
+    ["an address named at the start", "[d]: https://a.co\n\nSee [the docs][d].\n\nThen [d] again."],
+    ["an address inside a list", "- item\n\n  [d]: https://a.co\n\n[see][d]\n\nEnd"],
+    ["a footnote", "A claim.[^1]\n\nMore *words*.\n\n[^1]: Its source\n\n    continued"],
+    ["what only looks like an address", "`[d]: x` stays\n\n    [d]: indented\n\n[see][d]"],
+    ["tags inside a fence", "```tsx\n<App>\n\n</App>\n```\n\nThen <b>text</b>\n\nEnd"],
+    ["an autolink on its own line", "One\n\n<https://a.co/x>\n\nTwo"],
+    ["math and a container", "One\n\n$$\nx\n\ny\n$$\n\n:::note\n\n*in*\n\n:::\n\nTwo"],
+  ])("draws in pieces what the whole does, as it grows: %s", (_name, reply) => {
+    // At every line's end and between, where a growing reply changes what it is.
+    for (let end = 1; end <= reply.length; end += 1) {
+      if (end % 5 !== 0 && end !== reply.length && !reply.slice(end - 1, end + 1).includes("\n"))
+        continue;
+      const prefix = reply.slice(0, end);
+      expect(pieces(prefix), JSON.stringify(prefix)).toBe(whole(prefix));
+    }
+  });
+
   it("does not cut text whose syntax ties its blocks together", () => {
     const linked = "[ref][1]\n\n[1]: https://a.co";
     expect(splitMarkdownBlocks(linked)).toEqual([linked]);

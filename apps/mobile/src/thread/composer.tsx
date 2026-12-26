@@ -8,7 +8,7 @@ import type { ClientScope } from "@opensteer/client/connections";
 import { assertMessageLogin, enqueueDraft, hostMessageOutbox } from "@opensteer/client/host";
 import { useMobileNotifications } from "../ui/notifications-context.js";
 import { clientIssue, feedbackActions } from "@opensteer/client/feedback";
-import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
+import type { ActionLineValue } from "../ui/action-line.js";
 import { issueLine, useScreenAction } from "../ui/client-feedback.js";
 import { useMobileClient } from "../ui/mobile-client-context.js";
 import type { ComposerEditorHandle } from "@opensteer/client/references";
@@ -64,7 +64,7 @@ import {
   type ThreadDraftQuote,
   type ThreadDraftStore,
 } from "../client/thread-drafts.js";
-import { space, touchTarget, type } from "../theme.js";
+import { space } from "../theme.js";
 import { enter } from "../ui/motion.js";
 import { useReduceMotion } from "../ui/reduce-motion.js";
 import { ComposerAction } from "../ui/composer-action.js";
@@ -89,7 +89,6 @@ import { QuestionRequestCard } from "./question-card.js";
 import { RequestCard } from "./request-card.js";
 import type { ThreadMutationClaim, ThreadMutationGate } from "./thread-mutation-gate.js";
 import { UsageNotice } from "./usage-notice.js";
-import { setTaskDone, useTaskDoneLine } from "../threads/task-row.js";
 import { ComposerOutcome, ComposerNotice } from "./composer-notice.js";
 
 /**
@@ -129,7 +128,7 @@ export const Composer = memo(function Composer(props: {
     readonly unreadable: boolean;
     readonly reconnecting: boolean;
   };
-  /** The person writes or begins to speak, never a draft that was already there. */
+  /** The person taps into the field, writes or dictates. Restoring focus or a draft does nothing. */
   readonly onWrite?: () => void;
   /**
    * False while the Host is unreachable. A decision is never queued: its
@@ -288,7 +287,6 @@ export const Composer = memo(function Composer(props: {
   useEffect(() => {
     if (stopUnconfirmed && stopEvidence) void reconcileStop();
   }, [reconcileStop, stopEvidence, stopUnconfirmed]);
-  const reopenLine = useTaskDoneLine(hostClient, threadId);
   const [draftFailure, setDraftFailure] = useState<string | null>(null);
   const draftNotice = drafts.readDraftUnsaved(deploymentId, userId, threadId)
     ? "This draft could not be saved on this phone."
@@ -336,20 +334,16 @@ export const Composer = memo(function Composer(props: {
     userId,
   });
 
-  // A Host with quiet-tasks-v1 reopens a Done task when it is written to.
   // While the main computer is asleep, messages still queue, but nothing can stop or answer.
   const away = useMainComputerAway(hostClient.connection);
+  // Writing to a Done task reopens it.
   const selectDone = useCallback(
     (snapshot: HostSnapshot) =>
-      snapshot.threads.find((thread) => thread.id === threadId)?.doneAt != null
-        ? snapshot.quietTasksAvailable === true
-          ? "reopens"
-          : "closed"
-        : null,
+      snapshot.threads.find((thread) => thread.id === threadId)?.doneAt != null,
     [threadId],
   );
   const done = useHostSelector(hostClient, selectDone);
-  const readOnly = done === "closed" || (props.readOnly ?? false);
+  const readOnly = props.readOnly ?? false;
   const disabled = props.disabledReason !== null || outbox === null || readOnly;
   const textHidden = surface !== null && surface.textRole === "hidden";
   // A question the viewer can answer turns this bar into its answer field,
@@ -642,25 +636,6 @@ export const Composer = memo(function Composer(props: {
   // Writing past an open approval answers it: the Home declines it and gives the agent the words.
   const approvalOpen = surface?.request.kind === "harness.approval";
   const firstPlace = view.readOnly ? undefined : places.shown[0];
-  if (done === "closed")
-    return (
-      <ComposerDockRow>
-        <View style={styles.done}>
-          <AppText role="secondary">This task is Done · </AppText>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Reopen"
-            style={styles.reopen}
-            onPress={() => setTaskDone(hostClient, threadId, false)}
-          >
-            <AppText role="secondary" style={type.secondaryMedium}>
-              Reopen
-            </AppText>
-          </Pressable>
-        </View>
-        {reopenLine === null ? null : <ActionLine line={reopenLine} />}
-      </ComposerDockRow>
-    );
   const pills = (
     <ComposerPills
       accessMode={execution.accessMode}
@@ -748,7 +723,7 @@ export const Composer = memo(function Composer(props: {
       {view.readOnly ? null : (
         <UsageNotice notice={props.usageNotice ?? null} onOpen={props.onChangeModel} />
       )}
-      {done === "reopens" ? (
+      {done ? (
         <ComposerNotice icon="checkmark.circle">Done · Sending reopens it</ComposerNotice>
       ) : null}
       {(freshContext || summarize) && !answering ? (
@@ -869,7 +844,10 @@ export const Composer = memo(function Composer(props: {
                   <ComposerField
                     open={view.expanded || dictating}
                     onPress={() => input.current?.focus()}
-                    {...(focused && menuHeld ? { onTouchStart: settle } : {})}
+                    onTouchStart={() => {
+                      if (focused && menuHeld) settle();
+                      if (!disabled) props.onWrite?.();
+                    }}
                     accessibilityLabel="Message"
                     maxImageBytes={attachmentMaxBytes}
                     onBlur={onBlur}
@@ -993,8 +971,6 @@ export const Composer = memo(function Composer(props: {
 });
 
 const styles = StyleSheet.create({
-  done: { alignItems: "center", flexDirection: "row", paddingHorizontal: space[16] },
-  reopen: { minHeight: touchTarget, justifyContent: "center", paddingHorizontal: space[8] },
   archived: {
     flex: 1,
     justifyContent: "center",

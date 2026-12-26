@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { PlacementQuestions } from "./hosted-home.js";
+import { createId } from "@opensteer/core";
+import { HostedAccount, PlacementQuestions } from "./hosted-home.js";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -7,6 +8,23 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
 });
+it("keeps the Account's colours with their browsers, including zero and older answers", async () => {
+  const account = new HostedAccount({} as never, new URL("https://account.test"));
+  vi.spyOn(account, "call").mockResolvedValue({
+    hosted: { browserId: "main" },
+    browsers: [
+      { browserId: "work", main: false, colour: 3 },
+      { browserId: "main", main: true, colour: 0 },
+      { browserId: "old", main: false },
+    ],
+  });
+  expect((await account.placement(createId("runner")))?.browsers).toEqual([
+    { browserId: "main", main: true, colour: 0 },
+    { browserId: "work", main: false, colour: 3 },
+    { browserId: "old", main: false },
+  ]);
+});
+
 const same = { changed: false, settled: true };
 /** Counts the questions, each answered by `answer`. */
 function questions(answer: typeof same | undefined = same) {

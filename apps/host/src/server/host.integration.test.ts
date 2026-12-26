@@ -351,6 +351,12 @@ afterEach(async () => {
   );
 });
 
+/** A Home's descriptor with its features sorted: apps ask whether one is there, never where. */
+const inOrder = (descriptor: { readonly capabilities: readonly string[] }) => ({
+  ...descriptor,
+  capabilities: [...descriptor.capabilities].sort(),
+});
+
 describe("Host signing keys", () => {
   it("expires and renews capabilities across the full injected interval", () => {
     let now = 1_800_000_000_000;
@@ -483,7 +489,7 @@ describe("Host signing keys", () => {
       expect(discovery.statusCode).toBe(200);
       expect(discovery.json().apiVersion).toBe(minimumServedApiVersion);
       expect(discovery.headers["cache-control"]).toBe("no-store");
-      expect(discovery.json()).toEqual({
+      expect(inOrder(discovery.json())).toEqual({
         kind: "personal",
         apiVersion: minimumServedApiVersion,
         currentApiVersion: hostApiVersion,
@@ -510,6 +516,7 @@ describe("Host signing keys", () => {
           "mcp-servers-v1",
           "restore-resume-v1",
           "message-execution-v1",
+          "task-id-v1",
           "automation-reschedule-v1",
           "file-pieces-v1",
           "work-follows-main-computer-v1",
@@ -529,7 +536,7 @@ describe("Host signing keys", () => {
           "tab-close-generation-v1",
           "page-by-tab-v1",
           "browser-profile-manage-v1",
-        ],
+        ].sort(),
       });
       await app.inject({
         headers: {
@@ -651,7 +658,7 @@ describe("Host signing keys", () => {
     try {
       const discovery = await app.inject({ method: "GET", url: "/.well-known/opensteer" });
 
-      expect(discovery.json()).toMatchObject({
+      expect(inOrder(discovery.json())).toMatchObject({
         apiVersion: minimumServedApiVersion,
         currentApiVersion: hostApiVersion,
         capabilities: [
@@ -675,6 +682,7 @@ describe("Host signing keys", () => {
           "mcp-servers-v1",
           "restore-resume-v1",
           "message-execution-v1",
+          "task-id-v1",
           "automation-reschedule-v1",
           "file-pieces-v1",
           "work-follows-main-computer-v1",
@@ -696,7 +704,7 @@ describe("Host signing keys", () => {
           "browser-profile-manage-v1",
           "native-oauth",
           "personal-session-header",
-        ],
+        ].sort(),
       });
     } finally {
       await app.close();

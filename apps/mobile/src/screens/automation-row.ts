@@ -143,8 +143,6 @@ export function sectionNote(id: AutomationSection["id"]): string | null {
 export interface AutomationListProps {
   /** Above the list: the Host is out of reach and this is the last answer. */
   readonly banner: ReactNode;
-  /** The Host answers with at most this many, so a full answer may not be all. */
-  readonly capped: boolean;
   readonly onOpen: (triggerId: string) => void;
   readonly onRefresh: () => Promise<void>;
   readonly sections: readonly {

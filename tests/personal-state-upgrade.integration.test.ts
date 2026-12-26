@@ -52,6 +52,8 @@ import {
   hostedNameMigrationName,
   onePluginMigrationName,
   mainComputerStayedMigrationName,
+  retainedChangeBytesMigrationName,
+  hostedBrowserLogoutNotifyMigrationName,
 } from "../packages/database/src/migrations.js";
 import { deviceAccessRulesMigrationName } from "../packages/database/src/device-access-rules-migration.js";
 import { seedPersonalFixture } from "../packages/database/src/personal-fixture.test-support.js";
@@ -453,6 +455,8 @@ test("carries a person's work from a database the released Home last migrated th
       "0265_account_origin",
       "0266_chat_tasks",
       "0267_memory_passes_end_contract",
+      retainedChangeBytesMigrationName,
+      hostedBrowserLogoutNotifyMigrationName,
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

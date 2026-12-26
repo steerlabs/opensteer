@@ -18,12 +18,14 @@ import {
 } from "@opensteer/client/react";
 import { ContinueOnMainNotice } from "./continue-on-main-notice.js";
 import { MainComputerHeldNotice } from "./devices/main-computer-card.js";
-import { useOutboxTranscript } from "@opensteer/client/react";
+import { useClientConnection, useOutboxTranscript, useTaskStart } from "@opensteer/client/react";
 import {
   chatRecipient,
   hostMessageOutbox,
   managerWords,
   splitLocalMessages,
+  startHeldBack,
+  startingThread,
 } from "@opensteer/client/host";
 import { useThreadStartHold, useThreadVisits, useWakeForPerson } from "@opensteer/client/react";
 import type { PasswordsSetupOffer } from "@opensteer/client/host";
@@ -36,6 +38,7 @@ import {
   useId,
   useLayoutEffect,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
@@ -114,7 +117,12 @@ import { PasswordsSuggestion } from "./passwords-suggestion.js";
 import { EarlierMessages } from "./earlier-button.js";
 import { Icon } from "./icon.js";
 import type { ComposerQuote } from "./composer.js";
-import { composerDraftKeyFor, composerDrafts, useDraftPick } from "./composer-drafts.js";
+import {
+  composerDraftKeyFor,
+  composerDrafts,
+  managerDraftId,
+  useDraftPick,
+} from "./composer-drafts.js";
 import { InputSurface, RequestStack, focusOpenRequest, useRequestDock } from "./input-surface.js";
 import { useVoiceOn } from "@opensteer/client/react";
 import { voiceAccountEligible, voiceHistoryMode } from "@opensteer/client/voice";
@@ -178,9 +186,17 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
     startingEnvironmentIds,
   } = useShell();
   const { nav } = useWorkspace();
+  const { environments, harnesses, machines } = snapshot;
   const navigate = useNavigate();
   const transcript = useThreadTranscript(hostClient, threadId);
-  const thread = useThreadRow(hostClient, threadId);
+  const row = useThreadRow(hostClient, threadId);
+  // A task sent from here is open before the Home has made it, drawn from what this device holds.
+  const start = useTaskStart(hostMessageOutbox(hostClient), row ? null : threadId);
+  const { phase } = useClientConnection(hostClient.connection);
+  const thread = useMemo(
+    () => row ?? (start && startingThread(start, { environments, harnesses })),
+    [environments, harnesses, row, start],
+  );
   const selectLookup = useCallback(
     (snapshot: HostSnapshot) => (threadId === null ? undefined : snapshot.threadLookups[threadId]),
     [threadId],
@@ -193,6 +209,19 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
       [threadId],
     ),
   );
+  // Refused, or never sent, it stands on New task, set to where it was to start.
+  const heldBack = start !== null && startHeldBack(start, phase);
+  const backToNewTask = useEffectEvent(() => {
+    const place = new URLSearchParams({
+      ...(thread?.chat ? { draft: managerDraftId } : {}),
+      ...(thread?.folder && !thread.chat ? { folder: thread.folder } : {}),
+      ...(thread?.groupId ? { group: thread.groupId } : {}),
+    });
+    nav.openConversation(`/?${place}`, { replace: true });
+  });
+  useEffect(() => {
+    if (heldBack) backToNewTask();
+  }, [heldBack]);
   const missing = thread === null && threadId !== null && lookup === "missing";
   useEffect(() => {
     if (!threadId) return;
@@ -218,7 +247,6 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
         ? { resource: "this task", onRetry: () => hostClient.activateThread(threadId) }
         : null,
   });
-  const { environments, harnesses, machines } = snapshot;
   const environmentId = thread?.environmentId ?? null;
   const environmentStatus =
     environments.find((item) => item.id === environmentId)?.status ?? "disconnected";
@@ -277,6 +305,7 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
   const gateView = thread ? null : (
     <div className="thread">{missing ? <Unavailable onBack={back} /> : gate}</div>
   );
+  if (heldBack) return null;
   return (
     <Gated gate={gateView}>
       {thread ? (
@@ -424,7 +453,11 @@ const ThreadView = memo(function ThreadView({
     startingEnvironmentIds,
   } = shell;
   const archived = thread.status === "archived";
-  const wakeComputer = useWakeForPerson(hostClient, taskComputer, archived ? undefined : thread.id);
+  const { wakeComputer, waking } = useWakeForPerson(
+    hostClient,
+    taskComputer,
+    archived ? undefined : thread.id,
+  );
   const pickerActions = useModelPickerActions(hostClient, reportFailure);
   // This task's handed-out work, its questions and its browsers, and nothing of anyone else's.
   const scope = useThreadScope(hostClient, thread.id, entries);
@@ -637,8 +670,8 @@ const ThreadView = memo(function ThreadView({
     [chat, conversation, conversational, userId],
   );
   const observed = useMemo(
-    () => observedPosition(conversation, conversational),
-    [conversation, conversational],
+    () => observedPosition(conversation, conversational, chat),
+    [chat, conversation, conversational],
   );
 
   const threadRunQueue = useMemo(
@@ -650,7 +683,16 @@ const ThreadView = memo(function ThreadView({
   );
   const activity = threadActivity({ entries, runQueue: runQueue, thread });
   const stopTarget = threadStopTarget({ runQueue: runQueue, thread });
-  const workView = taskWorkView(thread);
+  // Until helper cards arrive, the summary can be the only sign of them.
+  const workView = taskWorkView(thread, {
+    subagentsShown:
+      !voiceThread &&
+      thread.work.subagents > 0 &&
+      entries.some(
+        (entry) =>
+          entry.kind === "node" && entry.nodeKind === "subagent" && entry.status === "running",
+      ),
+  });
   // A Voice conversation stops the reply it is giving; anything else, all it has at work.
   const stopsReply = thread.purpose === "voice";
   const stoppable = stopTarget !== null || (!stopsReply && workView.stoppable);
@@ -1144,13 +1186,14 @@ const ThreadView = memo(function ThreadView({
   const revealedActivity = useMemo(() => {
     if (!conversational || revealMessage === null) return null;
     const groups = groupTranscriptEntries(conversation, {
+      chat,
       inputQueuePaused: thread.inputQueuePaused,
     });
     const key = conversationTurnRevealing(groups, revealMessage.id);
     if (key === null) return null;
     const reply = conversationActivityTurn(groups, { key, kind: "turn" })?.reply ?? null;
     return { key, replyId: reply?.id ?? null };
-  }, [conversation, conversational, revealMessage, thread.inputQueuePaused]);
+  }, [chat, conversation, conversational, revealMessage, thread.inputQueuePaused]);
   const revealedRef = useRef<{ readonly id: string } | null>(null);
   useEffect(() => {
     if (revealMessage === null || revealedActivity === null) return;
@@ -1238,6 +1281,20 @@ const ThreadView = memo(function ThreadView({
   );
 
   const canRespond = useHostSelector(hostClient, selectCanRespond) && detailCurrent;
+  const moreSubagents = moreNodes ? (
+    <button
+      className="trace__earlier"
+      disabled={!canRespond}
+      type="button"
+      onClick={() =>
+        void hostClient
+          .loadMoreOverlays(thread.id, "nodes")
+          .catch(reportFailure("load more subagents"))
+      }
+    >
+      Show more subagents
+    </button>
+  ) : null;
   const connectionLive = useConnectionLive(hostClient.connection);
   const current = detailCurrent && connectionLive;
   const live = current && environmentStatus === "connected";
@@ -1285,11 +1342,19 @@ const ThreadView = memo(function ThreadView({
         : `${thread.runnerLabel} was removed`;
   } else if (taskComputer?.agentsStopped) {
     taskLabel = taskComputer.detail;
-  } else if (environmentStatus === "disconnected") {
+  } else if (
+    environmentStatus === "disconnected" &&
+    (executionResourcesLoaded || executionResourcesUnreadable)
+  ) {
+    // Not read yet is not an outage: a task opened from what was saved has no computer to name.
     const name = taskComputer?.name ?? thread.runnerLabel;
     taskLabel = (
       <>
-        {taskComputer && wakesForTask(taskComputer) ? (startHold ? "Waking" : "Asleep") : "Offline"}
+        {taskComputer && wakesForTask(taskComputer)
+          ? startHold || waking
+            ? "Waking"
+            : "Asleep"
+          : "Offline"}
         <span className="thread__connection-name">{` · ${name}`}</span>
       </>
     );
@@ -1497,10 +1562,9 @@ const ThreadView = memo(function ThreadView({
   const historyActions = useTaskHistory(
     hostClient,
     thread.id,
-    !thread.originConnectionId,
+    thread,
     (id) => nav.openConversation(nav.threadPath(id)),
     popUps.failed,
-    thread.revision,
     (accept) => {
       if (window.confirm(`${rewindQuestion}\n\n${rewindDescription}`)) accept();
     },
@@ -1882,6 +1946,7 @@ const ThreadView = memo(function ThreadView({
                   <div className="running-now-slot">
                     {thread.taskList ? <TaskListCard list={thread.taskList} /> : null}
                     <RunningNow
+                      more={moreSubagents}
                       live={live}
                       onOpenChange={showRunning}
                       open={nowOpen}
@@ -1917,27 +1982,21 @@ const ThreadView = memo(function ThreadView({
                     tone="failed"
                   />
                 ) : null}
-                {(["tools", "nodes"] as const).map((kind) =>
-                  (kind === "tools" ? moreTools : moreNodes) ? (
-                    <button
-                      key={kind}
-                      className="btn"
-                      type="button"
-                      disabled={!canRespond}
-                      onClick={() =>
-                        void hostClient
-                          .loadMoreOverlays(thread.id, kind)
-                          .catch(
-                            reportFailure(
-                              kind === "tools" ? "load more tools" : "load more subagents",
-                            ),
-                          )
-                      }
-                    >
-                      {kind === "tools" ? "Show more tools" : "Show more subagents"}
-                    </button>
-                  ) : null,
-                )}
+                {voiceThread ? moreSubagents : null}
+                {moreTools ? (
+                  <button
+                    className="btn"
+                    type="button"
+                    disabled={!canRespond}
+                    onClick={() =>
+                      void hostClient
+                        .loadMoreOverlays(thread.id, "tools")
+                        .catch(reportFailure("load more tools"))
+                    }
+                  >
+                    Show more tools
+                  </button>
+                ) : null}
                 {moreRequests ? (
                   <button
                     className="btn"
@@ -1963,6 +2022,7 @@ const ThreadView = memo(function ThreadView({
                   }
                   browserSessions={tabSource}
                   browserUses={scope.browserUses}
+                  chat={chat}
                   entries={conversation}
                   hostClient={hostClient}
                   id={activityPanelId}
@@ -2078,6 +2138,7 @@ const ThreadView = memo(function ThreadView({
                             startedByOther: thread.startedByOther,
                           }}
                           disabled={thread.status === "archived" || updatingExecution}
+                          markOnly={thread.chat === true}
                           {...pickerActions}
                           onAuthenticate={openHarnessAuthentication ?? undefined}
                           onRefresh={refreshHarnessCatalog}

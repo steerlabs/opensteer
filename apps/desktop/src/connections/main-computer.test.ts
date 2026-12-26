@@ -55,7 +55,13 @@ function listed(
   name: string,
   kind: AccountOpensteer["kind"] = "computer",
 ): AccountOpensteer {
-  return { cantOpen: null, deploymentId: deploymentId as DeploymentId, kind, name };
+  return {
+    cantOpen: null,
+    computer: name,
+    deploymentId: deploymentId as DeploymentId,
+    kind,
+    name: "Its first computer",
+  };
 }
 
 function marks(overrides: Partial<MainComputerMarks> = {}): MainComputerMarks {

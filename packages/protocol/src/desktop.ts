@@ -230,6 +230,11 @@ export const personalUpgradeProgressLine = "Opensteer Personal database upgrade 
 export const personalUpgradeHeartbeatLine = "Opensteer Personal database upgrade is running";
 /** A Personal Host says so once the Account told it: the app beside it need not ask first. */
 export const personalMovedAwayLine = "Opensteer moved to another computer";
+/**
+ * What a Runner logs when it could not prepare Agent home, with `retrying: false` when it leaves it
+ * at that. The desktop app then tells the person instead of waiting for it.
+ */
+export const agentHomeUnpreparedMessage = "Agent home could not be prepared on this computer";
 
 export const DesktopPersonalDeploymentStepSchema = z.enum([
   "checking-computer",
@@ -981,6 +986,8 @@ export type DesktopDeploymentUnavailableReason = z.infer<
 export const DeploymentAccessUnavailableSchema = z.strictObject({
   deploymentId: DeploymentIdSchema,
   name: z.string().trim().min(1).max(120),
+  /** The computer it runs on, as the account knows it: never `name`, which stays after a move. */
+  computer: z.string().trim().min(1).max(120).nullable().optional(),
   reason: DesktopDeploymentUnavailableReasonSchema,
   /** What it runs on, so one that doesn't answer is said the right way. Absent from older apps. */
   kind: z.enum(["cloud", "computer", "server"]).optional(),
@@ -1181,7 +1188,17 @@ export const DeploymentAccessDeploymentSchema = DesktopDeploymentSummarySchema.e
   capabilities: z.array(HostCapabilitySchema).max(64).nullable().optional(),
   currentApiVersion: z.int().positive().optional(),
   attachmentKey: z.string().min(1).max(4096).nullable().optional(),
+  /**
+   * Whose saved copy of this computer's own Deployment a window may show before its Host answers:
+   * the account signed in here, by its stable id. Null shows nothing; absent for any other.
+   */
+  heldAccount: z.string().min(1).max(1_000).nullable().optional(),
   failure: z.lazy(() => DeploymentAccessFailureSchema).nullable(),
+  /**
+   * The computer it runs on, as the account knows it, and null until it does. Never `name`: that is
+   * the Opensteer's own, and stays the one of its first computer after a move.
+   */
+  computer: z.string().trim().min(1).max(120).nullable().optional(),
   /** True when the Account listing says this routed Mac's liveness lapsed. */
   mainComputerAsleep: z.boolean().optional(),
   /** True when the Account listing says the person signed out on the main computer. */
@@ -1260,7 +1277,8 @@ export const DesktopMainComputerStandingSchema = z.strictObject({
   elsewhere: z
     .strictObject({
       deploymentId: DeploymentIdSchema.nullable(),
-      name: z.string().min(1).max(200),
+      /** That computer's own name; null until the account knows it. */
+      name: z.string().min(1).max(200).nullable(),
       kind: z.enum(["cloud", "computer", "server"]).optional(),
       cantOpen: z
         .enum(["asleep", "paused", "unreachable", "not-responding", "cloud-stopped"])
@@ -1279,6 +1297,8 @@ export const DesktopMainComputerStandingSchema = z.strictObject({
    * until Opensteer moved away, or it was added before), so it is never asked to be added again.
    */
   joined: z.boolean().optional(),
+  /** The former main computer is carrying its own identity over to this device. */
+  handoff: z.enum(["pending", "failed"]).optional(),
   /** Whether the account's list was read for the account signed in now. */
   accountKnown: z.boolean(),
   /** Whether this Mac has a network. */

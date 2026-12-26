@@ -1,4 +1,4 @@
-import { hostApiVersion } from "@opensteer/deployment-authority";
+import { hostApiVersion, type HostCapability } from "@opensteer/deployment-authority";
 import { CapabilityVerificationError } from "../connections/operation-error.js";
 import { clientLoginId, createId } from "@opensteer/core";
 import { createClientAction } from "../actions/client-action.js";
@@ -7,13 +7,13 @@ import {
   lastTabIcon,
   unsupportedVersionCloseCode,
 } from "@opensteer/protocol";
+import type { ScopedClientMessage } from "@opensteer/protocol/personal-sync";
 import type { ClientLifecycle, ClientNetworkPath, ClientNetworkState } from "./lifecycle.js";
 import { MockPersonalHost, MockPersonalSocket } from "../mock/mock-personal-host.js";
 import { HostTransportError } from "../connections/host-transport-error.js";
 import { describe, expect, it, vi } from "vitest";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { HttpHostClient, type WebSocketClient } from "./host-session-client.js";
-import { browserPagePart } from "./pending-send.js";
 
 it("does not reopen conversation readers for a late screen event after switching Homes", () => {
   const client = new HttpHostClient({ baseUrl: "http://scoped-host" });
@@ -405,14 +405,14 @@ describe("personal connection admission", () => {
     },
   );
 
-  it("admits a scoped connection before a ready-gated action and names the Host", async () => {
+  it("admits a scoped connection before a ready-gated action and names its computer", async () => {
     const host = new MockPersonalHost();
     const client = new HttpHostClient({
       baseUrl: "http://scoped-host",
       fetch: host.fetch,
       webSocketFactory: host.connect,
     });
-    const releaseIdentity = client.watchPersonalResource("identity", () => {});
+    const releaseMachines = client.watchPersonalResource("machine", () => {});
     const execute = vi.fn(async () => "confirmed");
     const action = createClientAction(client, {
       key: "open:test",
@@ -434,7 +434,7 @@ describe("personal connection admission", () => {
       });
       await vi.waitFor(() =>
         expect(client.connection.getSnapshot().name).toBe(
-          host.client.getSnapshot().identityConfig?.deployment.name,
+          host.client.getSnapshot().machines.find(({ kind }) => kind === "home")?.name,
         ),
       );
       await expect(action.run(undefined)).resolves.toMatchObject({
@@ -443,7 +443,7 @@ describe("personal connection admission", () => {
       });
       expect(execute).toHaveBeenCalledOnce();
     } finally {
-      releaseIdentity();
+      releaseMachines();
       action.dispose();
       client.dispose();
       host.dispose();
@@ -457,7 +457,7 @@ describe("personal connection admission", () => {
       let version = hostApiVersion - 1;
       const reverify = vi.fn(async () => {
         version = hostApiVersion + 3;
-        return ["task-marks-v1"] as const;
+        return ["chat-tasks-v1"] as const;
       });
       const sockets: MockPersonalSocket[] = [];
       const client = new HttpHostClient({
@@ -729,7 +729,7 @@ describe("personal connection admission", () => {
       fetch: host.fetch,
       capabilities: async (options) => {
         calls.push(options);
-        return ["thread-titles-v1"];
+        return ["chat-tasks-v1"];
       },
       webSocketFactory: host.connect,
     });
@@ -737,7 +737,7 @@ describe("personal connection admission", () => {
       await client.load();
       await vi.waitFor(() => expect(calls).toHaveLength(1));
       expect(calls[0]).toBeUndefined();
-      expect(client.getSnapshot().threadRenameAvailable).toBe(true);
+      expect(client.getSnapshot().chatTasksAvailable).toBe(true);
 
       client.connection.retry();
       await client.load();
@@ -802,7 +802,7 @@ it("refreshes unchanged detail cursors after synchronization with at most two si
   let peak = 0;
   const client = new HttpHostClient({
     baseUrl: "http://scoped-host",
-    capabilities: ["task-family-v1"],
+    capabilities: [],
     fetch: async (input, init) => {
       const method = new URL(String(input)).pathname.split("/").at(-1)!;
       if (!sideMethods.includes(method)) return host.fetch(input, init);
@@ -872,6 +872,77 @@ it("refreshes unchanged detail cursors after synchronization with at most two si
   }
 });
 
+it("sends a task its group and where it was written before the Home has said what it can do", async () => {
+  const host = new MockPersonalHost();
+  const groupId = await host.client.createTaskGroup("Sales");
+  const { environmentId, harnessInstanceId, modelSelection } =
+    host.client.getSnapshot().threads[0]!;
+  const sent: unknown[] = [];
+  const client = new HttpHostClient({
+    baseUrl: "http://scoped-host",
+    capabilities: () => new Promise(() => {}),
+    origin: { app: "web", device: "computer" },
+    fetch: (input, init) => {
+      if (String(input).endsWith("/commands.dispatch")) sent.push(JSON.parse(String(init!.body)));
+      return host.fetch(input, init);
+    },
+    webSocketFactory: () => host.connect(),
+  });
+  try {
+    await client.load();
+    await client.dispatch({
+      type: "thread.start",
+      environmentId,
+      content: [{ type: "text", text: "Call the supplier" }],
+      execution: { harnessInstanceId, modelSelection },
+      groupId,
+      idempotencyKey: "start",
+    });
+    expect(sent).toMatchObject([
+      { type: "thread.start", groupId, origin: { app: "web", device: "computer" } },
+    ]);
+  } finally {
+    client.dispose();
+    host.dispose();
+  }
+});
+
+it("reads a task whole at once, not knowing yet what its Home can do", async () => {
+  const host = new MockPersonalHost();
+  const threadId = host.client.getSnapshot().threads.find(({ listed }) => listed)!.id;
+  const calls: string[] = [];
+  const reads: object[] = [];
+  const client = new HttpHostClient({
+    baseUrl: "http://scoped-host",
+    capabilities: () => new Promise(() => {}),
+    fetch: (input, init) => {
+      calls.push(new URL(String(input)).pathname.split("/").at(-1)!);
+      return host.fetch(input, init);
+    },
+    webSocketFactory: () => {
+      const socket = host.connect();
+      const send = socket.send.bind(socket);
+      socket.send = (data) => {
+        const frame = JSON.parse(String(data)) as ScopedClientMessage;
+        if (frame.type === "client.attach" && frame.selected) reads.push(frame.selected);
+        if (frame.type === "client.subscribe" && frame.scope.kind === "thread") reads.push(frame);
+        send(data);
+      };
+      return socket;
+    },
+  });
+  try {
+    client.activateThread(threadId);
+    await client.load();
+    await vi.waitFor(() => expect(client.getSnapshot().threadAutomations[threadId]).toBeDefined());
+    expect(calls.filter((name) => name === "triggers.list")).toHaveLength(1);
+    expect(reads).toMatchObject([{ acceptDeferredWork: true }]);
+  } finally {
+    client.dispose();
+    host.dispose();
+  }
+});
+
 it("holds that a task has no automation once that was read, and nothing while it wasn't", async () => {
   const host = new MockPersonalHost();
   const threadId = host.client.getSnapshot().threads.find(({ listed }) => listed)!.id;
@@ -879,7 +950,7 @@ it("holds that a task has no automation once that was read, and nothing while it
   let asked = 0;
   const client = new HttpHostClient({
     baseUrl: "http://scoped-host",
-    capabilities: ["task-family-v1"],
+    capabilities: [],
     fetch: async (input, init) => {
       if (!String(input).includes("/triggers.list")) return host.fetch(input, init);
       asked++;
@@ -904,6 +975,53 @@ it("holds that a task has no automation once that was read, and nothing while it
     await vi.waitFor(() => expect(client.getSnapshot().threadAutomations[threadId]).toEqual([]));
   } finally {
     client.dispose();
+    host.dispose();
+  }
+});
+
+it("reads a task once the Home has made it, in every view that was open before", async () => {
+  const host = new MockPersonalHost();
+  const [client, other] = [0, 1].map(
+    () =>
+      new HttpHostClient({
+        baseUrl: "http://scoped-host",
+        fetch: host.fetch,
+        webSocketFactory: host.connect,
+      }),
+  ) as [HttpHostClient, HttpHostClient];
+  try {
+    const threadId = createId("thread");
+    for (const viewer of [client, other]) {
+      await viewer.load();
+      viewer.activateThread(threadId);
+      await vi.waitFor(() => expect(viewer.getSnapshot().threadLookups[threadId]).toBe("missing"));
+    }
+    const seed = host.client.getSnapshot();
+    const harness = seed.harnesses[0]!;
+    const started = await client.dispatch({
+      type: "thread.start",
+      threadId,
+      content: [{ type: "text", text: "Start task" }],
+      idempotencyKey: crypto.randomUUID(),
+      environmentId: harness.environmentId,
+      execution: {
+        harnessInstanceId: harness.id,
+        modelSelection: seed.threads[0]!.modelSelection,
+      },
+    });
+    expect(started).toMatchObject({ type: "thread.start", thread: { id: threadId } });
+    for (const viewer of [client, other])
+      await vi.waitFor(() =>
+        expect(viewer.getThreadTranscript(threadId)?.getSnapshot()).toMatchObject({
+          synchronized: true,
+          entries: expect.arrayContaining([
+            expect.objectContaining({ kind: "message", body: "Start task" }),
+          ]),
+        }),
+      );
+  } finally {
+    client.dispose();
+    other.dispose();
     host.dispose();
   }
 });
@@ -1321,7 +1439,7 @@ describe("mutation session fencing", () => {
     };
     const client = new HttpHostClient({
       baseUrl: "http://scoped-host",
-      capabilities: ["message-execution-v1"],
+      capabilities: [],
       fetch,
       reconnectBaseDelayMs: 0,
       webSocketFactory: () => {
@@ -1415,7 +1533,7 @@ describe("mutation session fencing", () => {
     };
     const client = new HttpHostClient({
       baseUrl: "http://scoped-host",
-      capabilities: ["task-marks-v1"],
+      capabilities: [],
       fetch,
       webSocketFactory: host.connect,
     });
@@ -1444,48 +1562,6 @@ describe("mutation session fencing", () => {
     }
   });
 
-  it.each([
-    { home: "a Home that knows a page by its tab", knows: true },
-    { home: "an older Home, which would refuse the whole message", knows: false },
-  ])("sends a page named by its tab to $home", async ({ knows }) => {
-    const host = new MockPersonalHost();
-    const sent: { readonly type: string; readonly content?: unknown }[] = [];
-    const client = new HttpHostClient({
-      baseUrl: "http://scoped-host",
-      capabilities: ["message-execution-v1", ...(knows ? (["page-by-tab-v1"] as const) : [])],
-      fetch: async (input, init) => {
-        const url = new URL(input instanceof Request ? input.url : String(input));
-        if (url.pathname.endsWith("/commands.dispatch") && typeof init?.body === "string")
-          sent.push(JSON.parse(init.body) as (typeof sent)[number]);
-        return host.fetch(input, init);
-      },
-      webSocketFactory: () => host.connect() as unknown as WebSocketClient,
-    });
-    try {
-      await client.load();
-      const page = browserPagePart({
-        auto: false,
-        tabId: createId("tab"),
-        title: "Boiler",
-        url: "https://example.com/boiler",
-      });
-      const ask = { type: "text" as const, text: "Is it safe?" };
-      await client.dispatch({
-        type: "thread.sendMessage",
-        content: [page, ask],
-        delivery: "auto",
-        idempotencyKey: crypto.randomUUID(),
-        threadId: host.client.getSnapshot().threads[0]!.id,
-      });
-      expect(sent.find(({ type }) => type === "thread.sendMessage")?.content).toEqual(
-        knows ? [page, ask] : [ask, { type: "text", text: "Boiler\nhttps://example.com/boiler" }],
-      );
-    } finally {
-      client.dispose();
-      host.dispose();
-    }
-  });
-
   it("preserves scoped mutations across an inline same-session shell history repair", async () => {
     const host = new MockPersonalHost();
     const sent: { readonly type: string; readonly session: string | null }[] = [];
@@ -1504,7 +1580,7 @@ describe("mutation session fencing", () => {
     };
     const client = new HttpHostClient({
       baseUrl: "http://scoped-host",
-      capabilities: ["message-execution-v1"],
+      capabilities: [],
       fetch,
       webSocketFactory: () => {
         const socket = host.connect();
@@ -1647,16 +1723,19 @@ describe("mutation session fencing", () => {
 });
 
 it("asks the Home for an optional feature until its capabilities are known to lack it", async () => {
-  const called = async (capabilities: readonly "workspace-v1"[] | null) => {
+  const called = async (capabilities: readonly HostCapability[] | null) => {
     const fetch = vi.fn(async () => Response.json({}, { status: 503 }));
     const client = new HttpHostClient({ baseUrl: "http://scoped-host", capabilities, fetch });
     try {
-      await client.rpc["automaticModels.get"]({});
+      await client.rpc["harness.mcpServers.list"]({
+        environmentId: createId("environment"),
+        harnessInstanceId: createId("harnessInstance"),
+      });
       return fetch.mock.calls.length > 0;
     } finally {
       client.dispose();
     }
   };
   expect(await called(null)).toBe(true);
-  expect(await called(["workspace-v1"])).toBe(false);
+  expect(await called([])).toBe(false);
 });

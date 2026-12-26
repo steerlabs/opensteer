@@ -79,7 +79,7 @@ import {
   withDatabaseTransaction,
 } from "@opensteer/database";
 import { assertThreadCaller } from "@opensteer/database";
-import type { RealtimeHub } from "@opensteer/orchestration";
+import { runAuthorityScope, type RealtimeHub } from "@opensteer/orchestration";
 import { AgentThreadStartSchema, type HostApiCommand } from "@opensteer/protocol";
 import type { CommandAuthority } from "../../commands/dispatch.js";
 import type { Command } from "@opensteer/protocol/command-table";
@@ -1313,7 +1313,14 @@ export class ProductToolHandlers {
       const { request, revision } = await readUntilSettled({
         signal,
         waitMs: input.waitMs,
-        subscribe: (wake) => this.#realtime.observeScopes(["requests", "authority"], wake),
+        subscribe: (wake) =>
+          this.#realtime.observeScopes(
+            [
+              "requests",
+              caller.kind === "run" ? runAuthorityScope(caller.claims.runId) : "authority",
+            ],
+            wake,
+          ),
         read: async () => {
           const current = await readCurrent();
           // An approved command can outlive its receipt write. Recover the
@@ -2307,6 +2314,7 @@ export class ProductToolHandlers {
       let runId: import("@opensteer/core").RunId | undefined;
       let afterSequence: import("@opensteer/core").Sequence | undefined;
       const anchorId = caller.kind === "connection" ? undefined : callerThread(caller).id;
+      const rights = caller.kind === "run" ? [runAuthorityScope(caller.claims.runId)] : [];
       // What was read last, if it told nothing; and whether anything but the watched task has
       // changed since: the caller's own task (its Run's end, the person's word), its access.
       let quiet:
@@ -2315,9 +2323,14 @@ export class ProductToolHandlers {
       const wait = new ThreadWaitService({
         subscribe: (wake) => {
           const unobserve = this.#realtime.observeScopes(
-            [`thread:${threadId}`, ...(anchorId ? [`thread:${anchorId}`] : [])],
+            [`thread:${threadId}`, ...(anchorId ? [`thread:${anchorId}`] : []), ...rights],
             (scopes) => {
-              if (scopes.has("deployment") || !anchorId || scopes.has(`thread:${anchorId}`))
+              if (
+                scopes.has("deployment") ||
+                rights.some((scope) => scopes.has(scope)) ||
+                !anchorId ||
+                scopes.has(`thread:${anchorId}`)
+              )
                 more = true;
               wake();
             },
@@ -2492,9 +2505,21 @@ export class ProductToolHandlers {
               }
             : result.status === "timed_out"
               ? {
-                  next: this.#isEnvironmentConnected(target.environmentId)
-                    ? waitTimedOutText
-                    : `${waitTimedOutText} The computer was asleep. It was asked to wake and is not connected yet.`,
+                  next: [
+                    waitTimedOutText,
+                    ...(this.#isEnvironmentConnected(target.environmentId)
+                      ? []
+                      : [
+                          "The computer was asleep. It was asked to wake and is not connected yet.",
+                        ]),
+                    ...(waitId && caller.kind === "run"
+                      ? [
+                          "With nothing else to do, end your reply: the result comes back to you by itself.",
+                        ]
+                      : []),
+                    // By name: after a delegation that waited, "again" could start the work twice.
+                    `To keep waiting, call ${input.delegationId ? "opensteer_delegation_wait" : "opensteer_task_wait"}.`,
+                  ].join(" "),
                 }
               : assignment && task
                 ? { next: "The delegated reply, when collected here, is in task.result." }

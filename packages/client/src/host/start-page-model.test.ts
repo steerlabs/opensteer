@@ -13,7 +13,7 @@ import {
   startPageModel,
   startPageResults,
   detectStartPageInput,
-  profileTint,
+  browserIdentity,
   profileBadgesVisible,
   profileAwayWords,
   startPageResultProfile,
@@ -36,6 +36,20 @@ const page = (
   lastVisitAt: now().toISOString(),
 });
 describe("start page projection", () => {
+  it("uses the Account's palette and one whole letter, with grey for unknown numbers", () => {
+    const mark = (name: string, colour?: number) =>
+      browserIdentity(work, [{ id: work, name, homeRunnerId: null, colour }]);
+    expect(mark("Personal", 0)).toMatchObject({ initial: "P", tint: "#2F6FDE" });
+    expect(mark("  élan", 3)).toMatchObject({ initial: "É", tint: "#CC3355" });
+    expect(mark("👩‍💻 dev", 8)).toMatchObject({ initial: "👩‍💻", tint: "#0A7A7D" });
+    expect(mark("ßtudio", 1)).toMatchObject({ initial: "ß", tint: "#6A3FB5" });
+    expect(mark("Future", 99)).toMatchObject({ tint: "#6B7077" });
+  });
+  it("keeps the profile's existing colour by id until the Account supplies one", () => {
+    const profile = { id: work, name: "Work", homeRunnerId: null };
+    expect(browserIdentity(work, [profile])).toMatchObject({ tint: "#8868ae" });
+    expect(browserIdentity(work, [{ ...profile, colour: 0 }])).toMatchObject({ tint: "#2F6FDE" });
+  });
   it("joins authorized profile and computer metadata and invalidates when metadata changes", () => {
     const client = new MockHostClient({ latencyMs: 0, now });
     try {
@@ -62,7 +76,6 @@ describe("start page projection", () => {
             : undefined,
         available: missing?.tab.state !== "unavailable",
       });
-      expect(profileTint("immutable")).toBe(profileTint("immutable"));
       expect(profileBadgesVisible(web)).toBe(true);
       expect(profileBadgesVisible(web.filter((place) => place.identity?.kind === "guest"))).toBe(
         false,
@@ -71,6 +84,42 @@ describe("start page projection", () => {
       client.dispose();
     }
   });
+  it("explains a cloud profile with no browser even when another computer can browse", () => {
+    const client = new MockHostClient({ latencyMs: 0, now });
+    try {
+      const snapshot = client.getSnapshot();
+      const homeRunnerId = snapshot.browserProfiles.find((p) => p.id === work)!.homeRunnerId!;
+      const cloud = {
+        ...snapshot,
+        connection: "connected" as const,
+        identityConfig: { ...snapshot.identityConfig!, homeKind: "cloud-computer" as const },
+        browserPlacements: snapshot.browserPlacements.filter((p) => p.runnerId !== homeRunnerId),
+      };
+      const choice = startPageIndex({ snapshot: cloud }).profiles.find(
+        (p) => p.presentation.name === "Work",
+      )!;
+      expect(choice.available).toBe(false);
+      expect(profileAwayWords(choice)).toBe("This Cloud Computer has no browser yet.");
+      // When the Account adds its browser only the assigned profile can use it.
+      cloud.browserPlacements.push({
+        kind: "runner",
+        runnerId: homeRunnerId,
+        label: "Cloud",
+        available: true,
+        environmentIds: [],
+        runtimeId: null,
+        hosted: { browserId: "one", computerId: homeRunnerId, profileId: personal },
+      });
+      const profiles = startPageIndex({ snapshot: cloud }).profiles;
+      const earlier = profiles.find((p) => p.presentation.name === "Work")!;
+      expect(earlier.available).toBe(false);
+      expect(profileAwayWords(earlier)).toContain("Delete it and create a new profile.");
+      expect(profiles.find((p) => p.presentation.name === "Personal")?.available).toBe(true);
+    } finally {
+      client.dispose();
+    }
+  });
+
   it("says where each profile lives from its home, and refuses one whose home is away by name", () => {
     const client = new MockHostClient({ latencyMs: 0, now });
     try {

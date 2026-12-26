@@ -1,4 +1,7 @@
-import type { QuietTaskDays } from "@opensteer/core";
+import { resolveHostHomeKind, type QuietTaskDays } from "@opensteer/core";
+import { useProblemReport } from "@opensteer/client/react";
+import { useIsFocused } from "@react-navigation/native";
+import { useAppForeground } from "../ui/foreground.js";
 import * as Application from "expo-application";
 import Constants from "expo-constants";
 import { useCallback, useRef, useState, type ReactNode } from "react";
@@ -36,6 +39,12 @@ export function GeneralSettingsController(): ReactNode {
   const [notificationWorking, setNotificationWorking] = useState(false);
   const notificationInFlight = useRef(false);
   const snapshot = useSettingsHost(hostClient);
+  const focused = useIsFocused();
+  const foreground = useAppForeground();
+  const { cloudVersion } = useProblemReport(
+    resolveHostHomeKind(snapshot?.identityConfig) === "cloud-computer" ? hostClient : null,
+    focused && foreground,
+  );
   const desktopUpdate = useDeploymentUpdate(
     selectedRow?.deploymentId ?? null,
     selectedRow?.name ?? "",
@@ -70,7 +79,7 @@ export function GeneralSettingsController(): ReactNode {
   const preferences = hostClient?.browserPreferences ?? null;
   const [suggesting, setSuggesting] = useState(preferences?.showSearchSuggestions ?? true);
   const searchSuggestions: SearchSuggestionsSetting | null =
-    preferences === null || snapshot?.searchSuggestionsAvailable !== true
+    preferences === null
       ? null
       : {
           enabled: suggesting,
@@ -135,6 +144,7 @@ export function GeneralSettingsController(): ReactNode {
           manager={manager}
           interface={interfaceSetting}
           storageError={storageFailure?.message ?? null}
+          cloudVersion={cloudVersion}
           version={
             Application.nativeApplicationVersion ?? Constants.expoConfig?.version ?? "unknown"
           }

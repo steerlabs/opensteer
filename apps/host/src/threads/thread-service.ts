@@ -174,7 +174,7 @@ export class ThreadService {
       };
       let creation: Parameters<OpensteerStore["createThread"]>[0] | undefined;
       if (!(await store.hasAcceptedThreadInput(actor.userId, command.idempotencyKey))) {
-        const id = createId("thread");
+        const id = command.threadId ?? createId("thread");
         const { environmentId, selection, accessMode, account } = await this.placeNewTask(
           actor,
           command,

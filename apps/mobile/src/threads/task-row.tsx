@@ -176,7 +176,6 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
   const [past, setPast] = useState(false);
   const [changingIcon, setChangingIcon] = useState(false);
   const client = props.hostClient;
-  const remindable = client?.getSnapshot().messageExecutionAvailable === true;
   const reportFailure = useReportFailure();
   const change = (action: Promise<unknown>, words: string) => {
     chooseReminder(null);
@@ -185,7 +184,7 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
   // After Mark Done: when it comes back, where it stands, how it looks, and its link.
   const more: readonly TaskMenuItem[] = [
     // A chat stands over the list for good, so it is never put away until later.
-    ...(remindable && client && !row.done && !row.chat
+    ...(client && !row.done && !row.chat
       ? [
           {
             icon: "clock" as const,
@@ -197,7 +196,7 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
           },
         ]
       : []),
-    ...(remindable && client && !row.unread
+    ...(client && !row.unread
       ? [
           {
             icon: "circle" as const,
@@ -207,7 +206,7 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
         ]
       : []),
     ...(props.menu ?? noMore),
-    ...(client?.getSnapshot().taskMarksAvailable === true
+    ...(client
       ? [
           {
             icon: "square.grid.2x2" as const,
@@ -367,6 +366,7 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
         >
           {row.title}
         </AppText>
+        {row.tone === "stopped" ? <Stopped /> : null}
         {drafted ? <DraftPen /> : null}
       </View>
       {line !== null ? (
@@ -550,6 +550,8 @@ export function TaskRowState(
       <AppText role="caption" tone={limit === null ? "danger" : "muted"}>
         {limit ?? "Couldn't finish"}
       </AppText>
+    ) : row.tone === "stopped" ? (
+      <Stopped />
     ) : row.tone === "waiting" ? (
       <AppText role="caption" tone="muted">
         {row.failureCode === runTerminationUnprovenCode ? "Couldn’t confirm it stopped" : "Waiting"}
@@ -573,6 +575,14 @@ export function TaskRowState(
       {row.unread ? <UnreadDot /> : null}
       {when}
     </View>
+  );
+}
+
+function Stopped() {
+  return (
+    <AppText role="caption" tone="muted">
+      Stopped
+    </AppText>
   );
 }
 

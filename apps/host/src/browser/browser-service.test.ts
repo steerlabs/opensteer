@@ -5481,9 +5481,53 @@ describe("BrowserService", () => {
     });
   });
 
-  it.each(["profile", "guest"] as const)(
-    "says at once that a Cloud Computer has no browser yet, for a page in a %s of its own",
-    async (kind) => {
+  it("never offers or creates a plain profile on a Cloud Computer without a browser", async () => {
+    const keys = generateKeyPairSync("ed25519");
+    const ownerId = createId("user");
+    const repository = new MemoryBrowserRepository(ownerId);
+    const main = testRunner({});
+    repository.mainRunnerId = main.runnerId;
+    const service = placementService({
+      keys,
+      ownerId,
+      repository,
+      personal: true,
+      cloudComputer: true,
+      runners: [],
+      runtime: { url: new URL("ws://unused.invalid") },
+    });
+    // The fake relay also registers itself as a runner.
+    for (const id of eligibleRunners.keys()) if (id !== main.runnerId) eligibleRunners.delete(id);
+    const old = repository.addHostedProfile("Earlier", main.runnerId);
+    const missing = {
+      reason: "cloud-browser-missing",
+      message: "This Cloud Computer has no browser yet.",
+    };
+    expect((await service.workspaceBootstrap(ownerId)).profileHomes).not.toContain(main.runnerId);
+    await expect(
+      service.createProfile({
+        ownerId,
+        name: "Cloud",
+        homeRunnerId: main.runnerId,
+        idempotencyKey: "explicit",
+      }),
+    ).rejects.toMatchObject(missing);
+    await expect(
+      service.createProfile({ ownerId, name: "Cloud", idempotencyKey: "implicit" }),
+    ).rejects.toMatchObject(missing);
+    await expect(service.applyProfileCookies(ownerId, old.id, [])).rejects.toMatchObject(missing);
+    expect(await repository.listBrowserProfiles(ownerId)).toEqual([old]);
+    const mac = testRunner({});
+    expect((await service.workspaceBootstrap(ownerId)).profileHomes).toContain(mac.runnerId);
+    const write = vi.spyOn(repository, "createBrowserProfile");
+
+    await service.createProfile({ ownerId, name: "Offline Mac", idempotencyKey: "mac" });
+    expect(write).toHaveBeenCalledWith(expect.objectContaining({ homeRunnerId: mac.runnerId }));
+  });
+
+  it.each(["profile", "guest", "guest, no Mac there"] as const)(
+    "says at once that a Cloud Computer has no browser yet, for a page in a %s",
+    async (page) => {
       const keys = generateKeyPairSync("ed25519");
       const runtime = await startFakeRuntime(keys.publicKey, "host-primary", {});
       const ownerId = createId("user");
@@ -5496,24 +5540,31 @@ describe("BrowserService", () => {
         ownerId,
         repository,
         runtime,
-        runners: [laptop],
+        runners: page === "guest, no Mac there" ? [] : [laptop],
         personal: true,
         cloudComputer: true,
         awaitsBrowsers: true,
       });
-      const open = (identity: Parameters<BrowserService["openTab"]>[1]["identity"]) =>
+      const open = (
+        identity: Parameters<BrowserService["openTab"]>[1]["identity"],
+        runnerId?: RunnerId,
+      ) =>
         service.openTab(ownerId, {
           type: "browser.tab.open",
           identity,
           idempotencyKey: `open-${JSON.stringify(identity)}`,
+          ...(runnerId ? { placement: { kind: "runner", runnerId } } : {}),
         });
       await expect(
-        open(kind === "guest" ? { kind } : { kind, profileId: profile.id }),
+        page === "profile"
+          ? open({ kind: "profile", profileId: profile.id })
+          : // Asked of the Cloud Computer itself, or of whichever computer there is.
+            open({ kind: "guest" }, page === "guest" ? main.runnerId : undefined),
       ).rejects.toMatchObject({
-        reason: "browser-placement-unavailable",
-        message:
-          "This Cloud Computer has no browser yet. Pages open in a browser on one of your Macs.",
+        reason: "cloud-browser-missing",
+        message: "This Cloud Computer has no browser yet.",
       });
+      if (page === "guest, no Mac there") return;
       // One on the person's Mac opens as ever.
       const macs = repository.addHostedProfile("Personal", laptop.runnerId);
       await expect(open({ kind: "profile", profileId: macs.id })).resolves.toMatchObject({
@@ -5521,6 +5572,42 @@ describe("BrowserService", () => {
       });
     },
   );
+
+  it("opens a person's Guest page on their Mac while a Cloud Computer has no browser, and asks which of several", async () => {
+    const keys = generateKeyPairSync("ed25519");
+    const runtime = await startFakeRuntime(keys.publicKey, "host-primary", {
+      targetedStreaming: true,
+    });
+    const ownerId = createId("user");
+    const [main, laptop, studio] = [testRunner({}), testRunner({}), testRunner({})];
+    const guestOn = (runners: TestBrowserRunner[], cloudComputer = true) => {
+      const repository = new MemoryBrowserRepository(ownerId);
+      repository.mainRunnerId = main.runnerId;
+      const service = placementService({
+        keys,
+        ownerId,
+        repository,
+        runtime,
+        runners,
+        personal: true,
+        cloudComputer,
+      });
+      return service
+        .openTab(ownerId, {
+          type: "browser.tab.open",
+          identity: { kind: "guest" },
+          idempotencyKey: "guest",
+        })
+        .then(({ session }) => session.placement);
+    };
+    expect(await guestOn([laptop])).toMatchObject({ runnerId: laptop.runnerId });
+    await expect(guestOn([laptop, studio])).rejects.toMatchObject({
+      reason: "browser-placement-ambiguous",
+      details: { placements: [{ runnerId: laptop.runnerId }, { runnerId: studio.runnerId }] },
+    });
+    // On a computer with a browser of its own it stays there.
+    expect(await guestOn([main, laptop], false)).toMatchObject({ runnerId: main.runnerId });
+  });
 
   it.each(["person", "agent"] as const)(
     "opens a homed profile on a browser-only device for a %s",

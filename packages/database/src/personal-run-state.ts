@@ -249,7 +249,7 @@ export async function advancePersonalRunFinish(
       children: Awaited<ReturnType<typeof readFinishChildren>>,
       intent: FinishIntent,
     ) => Promise<void>;
-    readonly finalize: (intent: FinishIntent) => Promise<void>;
+    readonly finalize: (intent: FinishIntent) => Promise<void | "more">;
   },
 ) {
   const run = await tx
@@ -281,7 +281,7 @@ export async function advancePersonalRunFinish(
     remaining.tools.length
   )
     throw new Error("The finishing Run still has unsettled children");
-  await actions.finalize(run.finishIntent);
+  if ((await actions.finalize(run.finishIntent)) === "more") return "more" as const;
   await recordFinishedRunnerStatement(tx, mutation, runId, run.finishIntent);
   mutation.react({
     type: "runFinished",

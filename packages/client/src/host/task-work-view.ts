@@ -12,7 +12,10 @@ export interface TaskWorkView {
   readonly stoppable: boolean;
 }
 
-export function taskWorkView(thread: Pick<ThreadSummary, "work">): TaskWorkView {
+export function taskWorkView(
+  thread: Pick<ThreadSummary, "work">,
+  { subagentsShown = false } = {},
+): TaskWorkView {
   const { work } = thread;
   const { phase, subagents, commands, tasks } = work;
   const outstanding = taskWorkOutstanding(work);
@@ -20,7 +23,7 @@ export function taskWorkView(thread: Pick<ThreadSummary, "work">): TaskWorkView 
   const parts: string[] = [];
   if (phase === "background") parts.push(backgroundWorkLabel);
   if (phase === "stopping") parts.push("Stopping");
-  if (subagents > 0) parts.push(countLabel(subagents, "subagent"));
+  if (!subagentsShown && subagents > 0) parts.push(countLabel(subagents, "subagent"));
   if (tasks.working > 0) parts.push(`Waiting on ${countLabel(tasks.working, "task")}`);
   if (tasks.needsYou > 0) parts.push(`${countLabel(tasks.needsYou, "task")} asking`);
   if (tasks.stalled > 0) parts.push(`${countLabel(tasks.stalled, "task")} stopped`);

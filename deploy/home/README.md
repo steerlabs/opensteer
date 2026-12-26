@@ -39,6 +39,21 @@ options. The default configuration is `/etc/opensteer-home/config.env`.
 - The [Compose file](compose.yaml) defines resource limits. The installer also
   supports a browser proxy and an optional problem report collector.
 
+## Failed updates
+
+Automatic database recovery requires support in both the installed updater and
+the release it installs. An older updater still uses its original recovery procedure.
+
+An update saves a copy of the database while the Home is running if the new release
+has the same migrations. Otherwise it stops the Home before saving and checks
+migrations offline. If a migration fails or the switch is interrupted before the new release becomes current,
+the updater restores that copy before restarting the old Home. If recovery stops,
+run `sudo opensteer-home start` to continue it.
+
+Once the new release is current it can take work. If startup fails at that point,
+keep the database and repair the release or install a newer one. Manual rollback
+changes the software only. An older release may be unable to read the new database.
+
 ## Backup and restore
 
 Daily restic backups use four files in `/etc/opensteer-home/secrets/` with

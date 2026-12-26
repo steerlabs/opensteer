@@ -124,7 +124,6 @@ export const TaskGroupHeader = memo(function TaskGroupHeader({
   onArrange,
   onCollapse,
   onNewTask,
-  pinnable,
   pinned,
   quiet,
   sort,
@@ -139,8 +138,6 @@ export const TaskGroupHeader = memo(function TaskGroupHeader({
   readonly count: number;
   readonly current: boolean;
   readonly groupId: string;
-  /** The Home takes it into Pinned. */
-  readonly pinnable: boolean;
   readonly pinned: boolean;
   /** It steps back, as every task in it does. */
   readonly quiet: boolean;
@@ -283,14 +280,12 @@ export const TaskGroupHeader = memo(function TaskGroupHeader({
             {item("New task", () => onNewTask(groupId))}
             {item("Rename…", () => setDialog("rename"))}
             {/* To the top of Pinned, or of the rest, as a task is pinned and unpinned. */}
-            {pinnable
-              ? item(pinned ? "Unpin" : "Pin", () =>
-                  place(pinned ? "unpin" : "pin", pinned ? "unpinned" : "pinned", {
-                    pinned: !pinned,
-                    after: null,
-                  }),
-                )
-              : null}
+            {item(pinned ? "Unpin" : "Pin", () =>
+              place(pinned ? "unpin" : "pin", pinned ? "unpinned" : "pinned", {
+                pinned: !pinned,
+                after: null,
+              }),
+            )}
             {onArrange ? item("Arrange tasks…", onArrange) : null}
             {item("Move up", () => step("up"), stepNow("up") === null)}
             {item("Move down", () => step("down"), stepNow("down") === null)}
@@ -510,9 +505,8 @@ export function TaskGroupMenuRow({
   readonly onMove: (groupId: string | null) => void;
   readonly onNewGroup: () => void;
 }) {
-  const available = useHostSelector(hostClient, (snapshot) => snapshot.taskGroupsAvailable);
   const groups = useHostSelector(hostClient, (snapshot) => snapshot.taskGroups);
-  if (!available || !groups) return null;
+  if (!groups) return null;
   return (
     <SurfaceSubmenuRow label={taskGroupOffer(groupId).label}>
       <TaskGroupChoices

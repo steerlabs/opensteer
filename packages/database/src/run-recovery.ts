@@ -20,6 +20,7 @@ import {
   type RunAttemptId,
 } from "@opensteer/core";
 import { sql, type Transaction } from "kysely";
+import { isConstraintViolation } from "./connection.js";
 import { assignmentActivityEventsForRun } from "./assignment-store.js";
 import {
   computeFreshSessionInitialContext,
@@ -306,10 +307,13 @@ export async function recoverLostRunTransaction(
     .where("bindingGeneration", "=", run.bindingGeneration)
     .limit(1)
     .executeTakeFirst();
-  const fail = async (status: "failed" | "interrupted", failure = input.failure) => {
+  const fail = async (
+    status: "failed" | "interrupted",
+    failure: RunFailure | "lease-lost" = input.failure,
+  ) => {
     await finalizeRunTransaction(transaction, {
       completedAt: input.now,
-      failure,
+      ...(failure === "lease-lost" ? { interruptedCause: failure } : { failure }),
       links: input.links,
       mayStillRun: input.mayStillRun,
       queuedInputCancellation: "seed-input",
@@ -380,6 +384,10 @@ export async function recoverLostRunTransaction(
     });
   }
   const children = await readFinishChildren(transaction, run.id);
+  const replacement = children.hasMore
+    ? null
+    : await prepareRunReplacement(transaction, run, lost.id, "recovery");
+  if (replacement === "refused") return fail("interrupted", "lease-lost");
   const requests = await transaction
     .selectFrom("requests")
     .select(["kind", "presentation"])
@@ -617,13 +625,14 @@ export async function recoverLostRunTransaction(
       mode: "recovery",
       attemptId: lost.id,
       bindingGeneration: run.bindingGeneration,
+      ...(input.mayStillRun ? { rotateBrokenSession: true } : {}),
       outcome: "interrupted",
       completedAt: input.now.toISOString(),
       replyMessageId: null,
       requestCancellationReason: "process-lost",
       ...(input.statement ? { statement: input.statement } : {}),
     };
-    if (children.hasMore) {
+    if (!replacement) {
       await beginPersonalRunFinish(tx, mutation, { runId: run.id, intent });
       await recordExecutionRunChange(tx, mutation, {
         runId: run.id,
@@ -645,7 +654,7 @@ export async function recoverLostRunTransaction(
       children,
       true,
     );
-    await completeRunReplacement(tx, mutation, run, lost.id, "recovery", input.now);
+    await completeRunReplacement(tx, mutation, run, replacement, input.now);
     mutation.react({
       type: "runFinished",
       attemptOnly: true,
@@ -659,13 +668,64 @@ export async function recoverLostRunTransaction(
   return { status: "recovered", revokedGrants: [] };
 }
 
-export async function completeRunReplacement(
+/**
+ * Try the command before changing the attempt, session or continuation. The Run
+ * stays locked across the savepoint. Only a refusal of this insert is local to
+ * the Run; other writes, lock conflicts and outages still abort the transaction.
+ */
+async function queueReplacementCommand(
   tx: Transaction<DatabaseSchema>,
-  mutation: PersonalMutation,
+  run: RunRow,
+  kind: "restart" | "recovery" | "session-recovery",
+  successorId: RunAttemptId,
+) {
+  const execute = await tx
+    .selectFrom("commands")
+    .selectAll()
+    .where("runId", "=", run.id)
+    .where("type", "=", "run.execute")
+    .orderBy("createdAt")
+    .orderBy("id")
+    .limit(1)
+    .executeTakeFirstOrThrow();
+  const insert = tx.insertInto("commands").values({
+    actorPrincipalId: execute.actorPrincipalId,
+    authoritySource: jsonValue(execute.authoritySource),
+    dispatcherId: null,
+    environmentId: execute.environmentId,
+    id: createId("command"),
+    idempotencyKey: `${kind}:${successorId}`,
+    lastError: null,
+    payload: jsonValue(execute.payload),
+    requestedBy: execute.requestedBy,
+    runId: run.id,
+    status: "pending",
+    threadId: run.threadId,
+    type: "run.execute",
+  });
+  await sql`savepoint replacement_command`.execute(tx);
+  try {
+    await insert.execute();
+  } catch (error) {
+    if (
+      !isConstraintViolation(error) &&
+      !(error instanceof Error && "code" in error && error.code === "P0001")
+    )
+      throw error;
+    await sql`rollback to savepoint replacement_command`.execute(tx);
+    await sql`release savepoint replacement_command`.execute(tx);
+    console.warn("Opensteer could not resume a Run");
+    return "refused" as const;
+  }
+  await sql`release savepoint replacement_command`.execute(tx);
+  return "queued" as const;
+}
+
+export async function prepareRunReplacement(
+  tx: Transaction<DatabaseSchema>,
   run: RunRow,
   attemptId: RunAttemptId,
   mode: "steer" | "recovery",
-  now: Date,
 ) {
   const replaced = await tx
     .selectFrom("runAttempts")
@@ -682,6 +742,29 @@ export async function completeRunReplacement(
     .executeTakeFirstOrThrow();
   if (mode === "steer" && replaced.supersededBy !== current.id)
     throw new Error("The steer replacement changed during finalization");
+  if (run.bindingGeneration === null || replaced.bindingGeneration !== run.bindingGeneration)
+    throw new Error("The execution binding changed during finalization");
+  const successorId = mode === "steer" ? current.id : createId("runAttempt");
+  if (
+    (await queueReplacementCommand(
+      tx,
+      run,
+      mode === "steer" ? "restart" : "recovery",
+      successorId,
+    )) === "refused"
+  )
+    return "refused" as const;
+  return { mode, replaced, current, successorId };
+}
+
+export async function completeRunReplacement(
+  tx: Transaction<DatabaseSchema>,
+  mutation: PersonalMutation,
+  run: RunRow,
+  replacement: Exclude<Awaited<ReturnType<typeof prepareRunReplacement>>, "refused">,
+  now: Date,
+) {
+  const { mode, replaced, current, successorId } = replacement;
   await tx
     .updateTable("providerSessions")
     .set((eb) => ({
@@ -748,7 +831,6 @@ export async function completeRunReplacement(
       }
     }
   }
-  let successorId = current.id;
   if (mode === "recovery") {
     if (current.id !== replaced.id) await endAttempt(tx, current.id, "cancelled");
     await tx
@@ -756,7 +838,6 @@ export async function completeRunReplacement(
       .set({ status: "superseded", supersededAt: now })
       .where("id", "=", current.id)
       .execute();
-    successorId = createId("runAttempt");
     await tx
       .insertInto("runAttempts")
       .values({
@@ -774,33 +855,6 @@ export async function completeRunReplacement(
       .where("id", "=", current.id)
       .execute();
   }
-  const execute = await tx
-    .selectFrom("commands")
-    .selectAll()
-    .where("runId", "=", run.id)
-    .where("type", "=", "run.execute")
-    .orderBy("createdAt")
-    .orderBy("id")
-    .limit(1)
-    .executeTakeFirstOrThrow();
-  await tx
-    .insertInto("commands")
-    .values({
-      actorPrincipalId: execute.actorPrincipalId,
-      authoritySource: jsonValue(execute.authoritySource),
-      dispatcherId: null,
-      environmentId: execute.environmentId,
-      id: createId("command"),
-      idempotencyKey: `${mode === "steer" ? "restart" : "recovery"}:${successorId}`,
-      lastError: null,
-      payload: jsonValue(execute.payload),
-      requestedBy: execute.requestedBy,
-      runId: run.id,
-      status: "pending",
-      threadId: run.threadId,
-      type: "run.execute",
-    })
-    .execute();
   await updateExecutionThread(tx, run.threadId, now);
   await recordExecutionRunChange(tx, mutation, {
     runId: run.id,
@@ -900,6 +954,9 @@ export async function recoverPreStartBrokenSessionTransaction(
         boundary: await freshContextBoundary(tx, run),
       });
 
+  const successorId = createId("runAttempt");
+  if ((await queueReplacementCommand(tx, run, "session-recovery", successorId)) === "refused")
+    return false;
   await lockRunProjectionRows(tx, { threadIds: [run.threadId], runIds: [run.id] });
 
   // Retire the unreachable native session and create its fresh replacement.
@@ -986,7 +1043,6 @@ export async function recoverPreStartBrokenSessionTransaction(
     .set({ status: "superseded", supersededAt: now })
     .where("id", "=", current.id)
     .execute();
-  const successorId = createId("runAttempt");
   await tx
     .insertInto("runAttempts")
     .values({
@@ -1001,34 +1057,6 @@ export async function recoverPreStartBrokenSessionTransaction(
     .updateTable("runAttempts")
     .set({ supersededBy: successorId })
     .where("id", "=", current.id)
-    .execute();
-
-  const execute = await tx
-    .selectFrom("commands")
-    .selectAll()
-    .where("runId", "=", run.id)
-    .where("type", "=", "run.execute")
-    .orderBy("createdAt")
-    .orderBy("id")
-    .limit(1)
-    .executeTakeFirstOrThrow();
-  await tx
-    .insertInto("commands")
-    .values({
-      actorPrincipalId: execute.actorPrincipalId,
-      authoritySource: jsonValue(execute.authoritySource),
-      dispatcherId: null,
-      environmentId: execute.environmentId,
-      id: createId("command"),
-      idempotencyKey: `session-recovery:${successorId}`,
-      lastError: null,
-      payload: jsonValue(execute.payload),
-      requestedBy: execute.requestedBy,
-      runId: run.id,
-      status: "pending",
-      threadId: run.threadId,
-      type: "run.execute",
-    })
     .execute();
 
   await updateExecutionThread(tx, run.threadId, now);

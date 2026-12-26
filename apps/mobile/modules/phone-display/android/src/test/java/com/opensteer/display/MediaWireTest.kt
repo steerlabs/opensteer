@@ -588,6 +588,29 @@ class MediaWireTest {
   }
 
   @Test
+  fun peerCloseTakesEffectBeforeTheHandshakeFinishesOnEitherSocket() {
+    for (rotate in listOf(false, true)) {
+      val sockets = Sockets()
+      val h = LinkHarness(sockets)
+      val states = ArrayList<MediaViewState>()
+      h.subscribe(states = states, authHeader = "A")
+      sockets.calls.single().open()
+      if (rotate) h.client.updateAuthHeaderLocked("B")
+      val peer = sockets.calls.last()
+      val code = if (rotate) 1008 else 4010
+      peer.listener.onClosing(peer, code, "")
+      assertTrue(peer.closed)
+      assertEquals(if (rotate) "auth-expired" else "update-required", states.last().reason)
+      peer.listener.onFailure(peer, java.io.IOException(), null)
+      assertEquals(if (rotate) "auth-expired" else "update-required", states.last().reason)
+      if (!rotate) {
+        h.advance(60_000)
+        assertEquals(1, sockets.calls.size)
+      }
+    }
+  }
+
+  @Test
   fun idleResubscribeWithNewAuthStaysPooledForTheNextRotation() {
     val sockets = Sockets()
     var pooled: NativeMediaLinkClient? = null
@@ -667,7 +690,7 @@ class MediaWireTest {
     h.frame(11L, 2L, key = true)
     token.decoded(frames[2])
     assertEquals(live(stale = false), states.last())
-    h.client.failAuthRotationLocked("Bearer revoked", 1008, authRejected = true)
+    h.client.failAuthRotationLocked("Bearer revoked", 1008)
     assertEquals(MediaViewState(MediaViewPhase.FAILED, "auth-expired", true), states.last())
   }
 
@@ -717,11 +740,11 @@ class MediaWireTest {
     // AND re-delivering the same token also retries cleanly.
     h.client.updateAuthHeaderLocked("Bearer fresh-token")
     assertEquals(listOf("Bearer fresh-token"), dialedTokens)
-    h.client.failAuthRotationLocked("Bearer fresh-token", 1006, authRejected = false)
+    h.client.failAuthRotationLocked("Bearer fresh-token", 1006)
     assertEquals(live(stale = false), states.last())
     h.advance(1_000L)
     assertEquals(listOf("Bearer fresh-token", "Bearer fresh-token"), dialedTokens)
-    h.client.failAuthRotationLocked("Bearer fresh-token", 1006, authRejected = false)
+    h.client.failAuthRotationLocked("Bearer fresh-token", 1006)
     h.client.updateAuthHeaderLocked("Bearer fresh-token")
     assertEquals(listOf("Bearer fresh-token", "Bearer fresh-token", "Bearer fresh-token"), dialedTokens)
 

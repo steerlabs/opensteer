@@ -9,7 +9,7 @@ import {
 import { useComputerFacts } from "../../desktop/use-computer-facts.js";
 import { usePlaceChecks, type DesktopPlaces } from "../../desktop/places-context.js";
 import { placeRows, thisComputerLabel, type PlaceRow } from "../../desktop/places.js";
-import { act, failureWords } from "../use-action.js";
+import { useAct } from "../use-action.js";
 import { BrandMark } from "../brand.js";
 import { accountInitial, SetupFooter, SetupFrame } from "../first-run/setup-frame.js";
 import { Icon, type IconName } from "../icon.js";
@@ -53,14 +53,10 @@ export function DesktopWelcome({
 }) {
   const { bridge, snapshot } = places;
   const account = snapshot.account;
-  const [actionError, setActionError] = useState<string | null>(null);
+  const { error: actionError, run: start } = useAct(null);
   usePlaceChecks(bridge, account.status === "signed-in");
-  const run = (operation: () => Promise<void>) => {
-    setActionError(null);
-    void act(null, { label: "do this", done: "done" }, operation).catch((reason: unknown) =>
-      setActionError(failureWords(reason)),
-    );
-  };
+  const run = (operation: () => Promise<void>) =>
+    void start({ label: "do this", done: "done" }, operation);
 
   if (account.status === "signed-in") {
     return (
@@ -594,20 +590,26 @@ export function DesktopChooser({
   readonly places: DesktopPlaces;
 }) {
   const { bridge, snapshot } = places;
-  const [pending, setPending] = useState(false);
-  const [actionError, setActionError] = useState<string | null>(null);
-  /** The one place this window already opened by itself; it never does that twice. */
+  /** The last place that was opened from here, by itself or by a person: never again by itself. */
   const [opened, setOpened] = useState<string | null>(null);
   usePlaceChecks(bridge, true);
   const facts = useComputerFacts(places.facts, snapshot.deployments);
   const cloud = usePlaceCloudComputers(bridge);
   const rows = placeRows(snapshot, { thisComputer: thisComputerLabel(), facts, cloud });
-  const run = (operation: () => Promise<void>) => {
-    setPending(true);
-    setActionError(null);
-    void act(null, { label: "do this", done: "done" }, operation)
-      .catch((reason: unknown) => setActionError(failureWords(reason)))
-      .finally(() => setPending(false));
+  const { error: actionError, pending, run: start, say } = useAct(null);
+  // A place that is gone takes its wait and its error along, and keeps no other from opening.
+  const [tried, setTried] = useState<string | null>(null);
+  if (tried !== null && !rows.some(({ id }) => id === tried)) {
+    setTried(null);
+    say(null);
+  }
+  const run = (operation: () => Promise<void>, place: string | null = null) => {
+    setTried(place);
+    void start({ label: "do this", done: "done" }, operation);
+  };
+  const select = (place: string) => {
+    setOpened(place);
+    run(() => bridge.select({ deploymentId: DeploymentIdSchema.parse(place) }), place);
   };
   const check = () => run(() => bridge.checkDeployments());
   const account = snapshot.account;
@@ -616,14 +618,14 @@ export function DesktopChooser({
   // The place this computer is in opens by what it waits on: the sign-in, or another try.
   const open = (row: PlaceRow) => {
     if (!row.current) {
-      run(() => bridge.select({ deploymentId: DeploymentIdSchema.parse(row.id) }));
+      select(row.id);
       return;
     }
     const selected = snapshot.deployments.find(({ id }) => id === row.id);
     if (selected?.source === "account" && account.status !== "signed-in") {
-      if (canSignIn && account.status !== "authorizing") run(() => bridge.signIn());
+      if (canSignIn && account.status !== "authorizing") run(() => bridge.signIn(), row.id);
     } else if (selected?.availableActions.includes("retry")) {
-      run(() => bridge.retry());
+      run(() => bridge.retry(), row.id);
     }
   };
   const signIn =
@@ -676,8 +678,7 @@ export function DesktopChooser({
   const openNow = opensItself && only.status.status === "ready" && opened !== only.id;
   useEffect(() => {
     if (!openNow || only === null) return;
-    setOpened(only.id);
-    run(() => bridge.select({ deploymentId: DeploymentIdSchema.parse(only.id) }));
+    select(only.id);
     // Once per place: `opened` keeps it from running again however often this redraws.
   }, [openNow, only?.id]);
 
@@ -732,11 +733,12 @@ export function DesktopChooser({
       </SetupFrame>
     );
 
+  const runsOn = row.runsOn ? `Your agents run on ${row.runsOn}.` : undefined;
   if (opensItself)
     return (
       <SetupFrame
         art={<span aria-hidden className="setup-spinner" />}
-        description={`Your agents run on ${row.name}.`}
+        description={runsOn}
         stepKey="chooser-opening"
         title="Opening Opensteer…"
       />
@@ -744,7 +746,7 @@ export function DesktopChooser({
   if (waitsOnSignIn)
     return (
       <SetupFrame
-        description={`Your agents run on ${row.name}.`}
+        description={runsOn}
         footer={signInButton}
         stepKey="chooser"
         title="Sign in to open Opensteer"
@@ -755,7 +757,7 @@ export function DesktopChooser({
   const ready = plainStatus(row.status);
   return (
     <SetupFrame
-      description={ready ? `Your agents run on ${row.name}.` : row.status.reason}
+      description={ready ? runsOn : row.status.reason}
       footer={
         <>
           {ready ? null : (
@@ -776,7 +778,7 @@ export function DesktopChooser({
         </>
       }
       stepKey="chooser"
-      title={ready ? "Open Opensteer" : `${row.name} isn’t available right now`}
+      title={ready ? "Open Opensteer" : "Opensteer isn’t available right now"}
     >
       <ErrorNotice message={actionError ?? error} />
       {row.appNeedsUpdate ? <AppUpdateAction compact /> : null}
@@ -790,7 +792,7 @@ export function DesktopChooser({
 }
 
 export function DesktopConnect({
-  busy,
+  busy: waits,
   error,
   onBack,
   onConnect,
@@ -799,11 +801,13 @@ export function DesktopConnect({
   readonly error: string | null;
   readonly kind?: ConnectKind;
   readonly onBack: () => void;
-  readonly onConnect: (input: DesktopConnectPrivateDeploymentInput) => void;
+  readonly onConnect: (input: DesktopConnectPrivateDeploymentInput) => Promise<void>;
 }) {
   const formId = useId();
   const [origin, setOrigin] = useState("");
-  const [formError, setFormError] = useState<string | null>(null);
+  // This form's own attempt: left and opened again, it knows nothing of an earlier one.
+  const { error: formError, pending, run, say } = useAct(null);
+  const busy = waits || pending;
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
@@ -813,11 +817,10 @@ export function DesktopConnect({
     });
     if (!parsed.success) {
       // A validator's issue is never drawn as it is: the form says what to enter.
-      setFormError("Enter a valid Opensteer address.");
+      say("Enter a valid Opensteer address.");
       return;
     }
-    setFormError(null);
-    onConnect(parsed.data);
+    void run({ label: "connect this" }, () => onConnect(parsed.data));
   }
   return (
     <SetupFrame

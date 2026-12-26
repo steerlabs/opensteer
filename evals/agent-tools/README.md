@@ -67,4 +67,5 @@ sign-ins, set `OPENSTEER_EVAL_UNCONFINED=1`. Output folders hold full transcript
 
 The memory cold-read pair uses hand-authored Markdown and does not prove that engines read each
 other's notes.
-Pages have text and simple changes, no real DOM.
+Pages have text and simple changes, no real DOM. A reminder's script gets the start of a plugin answer
+that is too long, where the product refuses it to a script.

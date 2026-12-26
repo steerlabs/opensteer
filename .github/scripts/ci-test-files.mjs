@@ -42,6 +42,7 @@ export const realBrowserTests = [
   "apps/host/src/visuals/runtime.chromium.test.ts",
   "apps/web/src/components/apps/app-isolation.test.ts",
   "apps/web/src/components/browser/hosted-frame-host.chromium.test.ts",
+  "apps/web/src/start-watch.chromium.test.ts",
   "apps/web/src/ui/address-text.chromium.test.tsx",
   "apps/web/src/components/workspace/workspace-tabs-chromium.interaction.test.tsx",
   "tests/browser-page-permissions.test.ts",
@@ -64,7 +65,6 @@ export const defaultTestInclude = [
 // they skip every case, so Linux shards leave them out and the native-mac lane runs them.
 export const darwinOnlyTests = [
   "tests/storage-retention.test.ts",
-  "tests/release-phone-cache.test.ts",
   "tests/desktop-public-release.test.ts",
   "tests/desktop-update-archive.test.ts",
   "tests/kernel-lock.test.ts",
@@ -88,16 +88,14 @@ export const optInIntegrationBenchmarks = [
   "packages/database/src/personal-write-performance.integration.test.ts",
 ];
 // These need the integration lane's time, not its database: they write and verify a package
-// of the most files one may hold, over 10,000 real files each, run the real pinned engines, or
-// wait for real processes to finish (a sign-in renewal, a worker's cleanup over SSH).
+// of the most files one may hold, over 10,000 real files each, start a plugin engine on a database
+// of its own, or wait for real processes to finish (a sign-in renewal).
 export const fileBoundIntegrationTests = [
   "apps/host/src/plugins/folder-plugin-package.integration.test.ts",
   "apps/runner/src/runtime/sign-in-renewal.integration.test.ts",
   "apps/runner/src/skills/plugin-cache.integration.test.ts",
-  "apps/runner/src/workers/worker-commands.integration.test.ts",
   "packages/agent-plugins/src/loader.integration.test.ts",
-  "packages/harness-claude/src/worker-check.integration.test.ts",
-  "packages/harness-codex/src/worker-check.integration.test.ts",
+  "packages/plugin-engine/sdk/src/implementation/idle-engine.integration.test.ts",
 ];
 // Real Windows behaviour (the supervisor's Job, cmd, junctions, a non-administrator token).
 // Only the native-windows lane runs them, through vitest.windows.config.ts.

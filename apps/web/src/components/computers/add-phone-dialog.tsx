@@ -442,7 +442,7 @@ export function AddPhoneDialog({
         };
       case "done": {
         const connected = phone?.secureLock
-          ? "Opensteer Screen Control is installed on it. Agents unlock it with the PIN you give them; after a restart, unlock it once yourself."
+          ? "Opensteer Screen Control is installed on it. Unlock the phone yourself when agents need it."
           : "Opensteer Screen Control is installed on it.";
         if (finished)
           return phoneScreenFinishStage({ client, detail: connected, machine: finished });

@@ -105,7 +105,7 @@ function fixture(cache?: PersonalStreamCache, resources?: PersonalResourcePort) 
     subscriptionId: "shell" as const,
     generation: attach.generation,
   };
-  const { cursor: _cursor, ...address } = attach.selected!;
+  const { acceptDeferredWork: _folds, cursor: _cursor, ...address } = attach.selected!;
   const shellSnapshot = (throughSequence = "1", replacementEpoch = epoch) => ({
     ...shell,
     type: "host.snapshot" as const,
@@ -365,6 +365,32 @@ test("a task let go for recency still saves its pending checkpoint", async () =>
       ),
     ).toBe(true),
   );
+});
+
+test("a task saved by an app that did not ask for folded work is read whole, once", async () => {
+  const { cache, storage } = await savedCache();
+  const [key, entry] = [...storage.values].find(([, { value }]) =>
+    value.includes('"folded":true'),
+  )!;
+  storage.values.set(key, { ...entry, value: entry.value.replace('"folded":true,', "") });
+  const start = async () => {
+    const stream = new ScopedPersonalStream(cache);
+    stream.select(threadScope);
+    await stream.restore();
+    let attach: Extract<ScopedClientMessage, { type: "client.attach" }> | undefined;
+    stream.attach((frame) => {
+      if (frame.type === "client.attach") attach = frame;
+    });
+    stream.clear(false);
+    return attach!;
+  };
+  const first = await start();
+  // The list is resumed; only the task is read again.
+  expect(first.cursor).toBeDefined();
+  expect(first.selected).toMatchObject({ acceptDeferredWork: true });
+  expect(first.selected!.cursor).toBeUndefined();
+  storage.values.set(key, entry);
+  expect((await start()).selected!.cursor).toBeDefined();
 });
 
 async function savedCache() {
@@ -1035,6 +1061,41 @@ test("a rejected socket preparation cannot prevent an immediate saved start", as
   }
 });
 
+test("a Skip before the Home is here is told to it once, when it is", async () => {
+  const { cache } = await savedCache();
+  const attached = Promise.withResolvers<Extract<ScopedClientMessage, { type: "client.attach" }>>();
+  const warm = warmClient(cache, (_, message) => attached.resolve(message), immediate);
+  const { client } = warm;
+  const finishes: string[] = [];
+  const reply = Promise.withResolvers<Response>();
+  const fetch = warm.fetch.getMockImplementation()!;
+  warm.fetch.mockImplementation(async (input, init) => {
+    if (!String(init?.body).includes('"settings.aiSetup.finish"')) return fetch(input, init);
+    finishes.push(client.getSnapshot().connection);
+    return reply.promise;
+  });
+  try {
+    await vi.waitFor(() => expect(client.getSnapshot().user?.id).toBe(viewerId));
+    const ready = client.load();
+    const { generation } = await attached.promise;
+    const skipped = client.finishAiSetup();
+    warm.socket().deliver({
+      subscriptionId: "shell",
+      scope: shellScope,
+      generation,
+      type: "host.synchronized",
+      throughSequence: "1",
+    });
+    await ready;
+    await vi.waitFor(() => expect(finishes.at(-1)).toBe("connected"));
+    reply.resolve(new Response(null, { status: 503 }));
+    await skipped.catch(() => undefined);
+    expect(finishes).toEqual(["connected"]);
+  } finally {
+    client.dispose();
+  }
+});
+
 test("an immediate start joins the construction read and resumes both cuts without repainting", async () => {
   const { cache } = await savedCache();
   const latestShell = vi.spyOn(cache, "latestShell");
@@ -1473,7 +1534,6 @@ test("disconnect drops a revoked late shell and does not re-probe its fence", as
     { ...cache, latestShell: () => late.promise, fence },
     undefined,
     deploymentId,
-    undefined,
     undefined,
     undefined,
     "immediate",

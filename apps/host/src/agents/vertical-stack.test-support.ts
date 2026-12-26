@@ -15,6 +15,7 @@ import type {
   NotificationView,
   ThreadAccessMode,
 } from "@opensteer/core";
+import type { HostCapability } from "@opensteer/deployment-authority";
 import type { HarnessInstanceCatalogView, HarnessModelDescriptor } from "@opensteer/protocol";
 import type { PersonalHostRuntime as HostRuntime } from "../runtime/runtime.js";
 import type { NetworkPartition } from "./network-partition.test-support.js";
@@ -259,8 +260,12 @@ export async function openVerticalViewer(
   { hostOrigin, sessionCookie }: Pick<VerticalStack, "hostOrigin" | "sessionCookie">,
   threadId: ThreadId,
 ) {
+  // What this Home serves, as an app reads it before it connects.
+  const descriptor = await fetch(new URL("/.well-known/opensteer", hostOrigin));
+  const { capabilities } = (await descriptor.json()) as { capabilities: HostCapability[] };
   const client = new HttpHostClient({
     baseUrl: hostOrigin,
+    capabilities,
     fetch: (input, init) => {
       const headers = new Headers(init?.headers);
       headers.set("cookie", sessionCookie);

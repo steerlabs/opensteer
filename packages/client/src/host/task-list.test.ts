@@ -66,6 +66,18 @@ const pending = Object.values(base.requests)
   .flat()
   .find((request) => request.status === "pending")!;
 
+it("says stopped only for an interrupted run with no newer work", () => {
+  const task = entry(1, "Review", "idle", 1, 1);
+  const current = (change: Partial<ThreadSummary>) =>
+    taskList(snapshot([{ ...task, thread: { ...task.thread, ...change } }])).open[0]!;
+  const stopped = current({ latestRunStatus: "interrupted" });
+  expect(stopped).toMatchObject({ tone: "stopped", stopped: true, line: "Stopped" });
+  expect(taskRowLabel(stopped)).toMatch(/, stopped$/u);
+  expect(current({ latestRunStatus: "interrupted", status: "running" }).tone).toBe("working");
+  expect(current({ latestRunStatus: "completed" }).tone).toBe("finished");
+  expect(current({ inputQueuePaused: true }).tone).toBe("finished");
+});
+
 it("moves a snoozed row out of its group until the Home wakes it", () => {
   const task = entry(1, "Review", "idle", 1, 1);
   const snoozed = taskList(
@@ -834,7 +846,6 @@ describe("doneTaskList", () => {
     const held = snapshot(entries, { unread: [3] });
     const state: HostSnapshot = {
       ...held,
-      quietTasksAvailable: true,
       tasks: { entries: [], window: base.tasks!.window },
       doneTasks: { [mainDoneTasks]: { entries: held.tasks!.entries, window: base.tasks!.window } },
     };
@@ -923,7 +934,7 @@ describe("taskWaitingReason", () => {
     expect(taskRowLabel(unprovenRow).toLowerCase()).not.toContain("couldn’t finish");
   });
 
-  it("dismisses a genuine failure badge once visited and does not resurrect it on direct messages", () => {
+  it("keeps a read failure distinct from success without announcing it again on a direct message", () => {
     const failedEntry: TaskEntry = {
       ...entry(101, "Broken task", "failed", 1, 1, {
         failure: "Provider error",
@@ -942,13 +953,14 @@ describe("taskWaitingReason", () => {
 
     const seen = taskList(snapshot([failedEntry])).open[0]!;
     expect(seen).toMatchObject({
-      tone: "finished",
-      line: "Checked the logs.",
+      tone: "failed",
+      failureSeen: true,
+      line: "Provider error",
       unread: false,
       stopped: true,
       quiet: true,
     });
-    expect(seen.failureCode).toBeUndefined();
+    expect(taskRowLabel(seen)).toContain("couldn’t finish");
 
     const withDirectMessage = snapshot([failedEntry]);
     const dmEntry = withDirectMessage.tasks!.entries[0]!;
@@ -968,12 +980,13 @@ describe("taskWaitingReason", () => {
       },
     }).open[0]!;
     expect(afterDirectMessage).toMatchObject({
-      tone: "finished",
+      tone: "failed",
+      failureSeen: true,
       unread: true,
       stopped: true,
       quiet: false,
     });
-    expect(afterDirectMessage.failureCode).toBeUndefined();
+    expect(taskRowLabel(afterDirectMessage)).toContain("unread");
   });
 
   it("settles a stopped parent with only stalled children quietly", () => {
@@ -1555,14 +1568,10 @@ describe("arranging the list", () => {
     });
   });
 
-  it("is arranged on a Home that arranges lists, once it says which groups there are", () => {
-    const home = { taskArrangementAvailable: true, taskGroups: null };
-    expect(tasksArrangeable(home)).toBe(true);
-    expect(tasksArrangeable({ ...home, taskArrangementAvailable: false })).toBe(false);
-    expect(tasksArrangeable({ taskGroups: null })).toBe(false);
+  it("is arranged once the Home says which groups there are", () => {
+    expect(tasksArrangeable({ taskGroups: [] })).toBe(true);
     // Before they arrive every task looks like it is in none, and a drop would take it out of its own.
-    expect(tasksArrangeable({ ...home, taskGroupsAvailable: true })).toBe(false);
-    expect(tasksArrangeable({ ...home, taskGroupsAvailable: true, taskGroups: [] })).toBe(true);
+    expect(tasksArrangeable({ taskGroups: null })).toBe(false);
   });
 
   it("lists a Done task outside Pinned, whatever a stale copy says", () => {

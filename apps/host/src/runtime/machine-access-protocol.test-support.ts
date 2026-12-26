@@ -957,6 +957,18 @@ export async function connectCallerMachine(
       );
       return;
     }
+    // It runs no plugin's server, and says so as every Runner does.
+    if (message.type === "host.apps.sync") {
+      primary.socket.send(
+        JSON.stringify({
+          fence: message.fence,
+          ok: true,
+          requestId: message.requestId,
+          type: "runner.apps.sync.result",
+        }),
+      );
+      return;
+    }
     if (message.type !== "host.inspect-harnesses" && message.type !== "host.reconcile-harnesses") {
       return;
     }

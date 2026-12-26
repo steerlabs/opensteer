@@ -174,15 +174,17 @@ function TaskSwitcherRow({
       type="button"
     >
       <span aria-hidden className="task-switcher__mark">
+        {tone === "working" ? <WorkingRing mark={mark} /> : null}
         {row.chat ? (
           <ContactAvatar mark={mark} name={row.title} size={16} />
         ) : (
           <TaskMark mark={mark} size={16} />
         )}
-        {tone === "working" ? <WorkingRing mark={mark} /> : null}
       </span>
       <span className="picker__label">{row.title}</span>
-      {tone === "working" ? null : <TaskState state={state} unread={row.unread} />}
+      {tone === "working" ? null : (
+        <TaskState state={state} unread={row.unread} failureSeen={row.failureSeen} />
+      )}
     </button>
   );
 }

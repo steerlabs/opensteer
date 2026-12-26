@@ -1,3 +1,5 @@
+import { usePageVisible } from "../../ui-utils.js";
+import { observePageVisibility, pageVisible } from "../../page-visibility.js";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { browserSourceNeedsUpdate, unwrapRpcResult, type HostClient } from "@opensteer/client/host";
 import type { BrowserSourceId } from "@opensteer/core";
@@ -108,9 +110,10 @@ export function ConnectChrome({
 
   // Inside Chromium, detect whether the extension is already installed so we can
   // avoid showing the install steps when it is already present.
+  const visible = usePageVisible();
   const probing = stage.kind === "detecting" || stage.kind === "install";
   useEffect(() => {
-    if (environment.place !== "chromium" || !probing) return;
+    if (environment.place !== "chromium" || !probing || !visible) return;
     let active = true;
     let timer: number | undefined;
     const probe = async () => {
@@ -128,13 +131,13 @@ export function ConnectChrome({
       active = false;
       window.clearTimeout(timer);
     };
-  }, [environment, probing]);
+  }, [environment, probing, visible]);
 
   // Watch for the extension to connect on its own.
   useEffect(() => {
     if (!client || requestOwned || stage.kind === "connected") return;
     let active = true;
-    const timer = window.setInterval(() => {
+    const poll = () => {
       void client.rpc["browser.sources.get"]({})
         .then(unwrapRpcResult)
         .then((state) => {
@@ -165,8 +168,19 @@ export function ConnectChrome({
           onConnectedRef.current?.(added);
         })
         .catch(() => undefined);
-    }, pollEveryMs);
+    };
+    let timer: number | undefined;
+    const sync = () => {
+      window.clearInterval(timer);
+      if (active && pageVisible()) {
+        poll();
+        timer = window.setInterval(poll, pollEveryMs);
+      }
+    };
+    if (pageVisible()) timer = window.setInterval(poll, pollEveryMs);
+    const stop = observePageVisibility(sync);
     return () => {
+      stop();
       active = false;
       window.clearInterval(timer);
     };

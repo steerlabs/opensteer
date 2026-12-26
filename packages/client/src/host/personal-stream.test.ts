@@ -113,18 +113,8 @@ const cursor: TranscriptOrderCursor = {
   beforePosition: item.position,
 };
 
-function fixture(
-  cache?: PersonalStreamCache,
-  resources?: PersonalResourcePort,
-  acceptDeferredWork: () => boolean = () => true,
-) {
-  const stream = new ScopedPersonalStream(
-    cache,
-    resources,
-    undefined,
-    undefined,
-    acceptDeferredWork,
-  );
+function fixture(cache?: PersonalStreamCache, resources?: PersonalResourcePort) {
+  const stream = new ScopedPersonalStream(cache, resources, undefined, undefined);
   const sent: ScopedClientMessage[] = [];
   const detail = stream.detail(threadScope);
   stream.select(threadScope);
@@ -648,50 +638,6 @@ test("subscriptions opt into deferred work and never send anchors or client.anch
   expect(resubscribe.acceptDeferredWork).toBe(true);
   expect(resubscribe.anchorItemId).toBeUndefined();
   expect(f.sent.some((frame) => frame.type === "client.anchor")).toBe(false);
-});
-
-test("omits deferred-work and throughItemId wire fields when the Host lacks transcript-deferred-work-v1", async () => {
-  const f = fixture(undefined, undefined, () => false);
-  f.syncShell();
-  f.syncDetail();
-  const initialAttach = f.sent[0] as Extract<ScopedClientMessage, { type: "client.attach" }>;
-  expect(initialAttach.selected && "acceptDeferredWork" in initialAttach.selected).toBe(false);
-
-  f.stream.setBackground(true);
-  f.stream.setBackground(false);
-  const resubscribe = f.sent.at(-1) as Extract<ScopedClientMessage, { type: "client.subscribe" }>;
-  expect("acceptDeferredWork" in resubscribe).toBe(false);
-  const address = {
-    scope: resubscribe.scope,
-    subscriptionId: resubscribe.subscriptionId,
-    generation: resubscribe.generation,
-  };
-  f.stream.receive({ ...f.detailSnapshot(), ...address });
-  f.stream.receive({ ...address, type: "host.synchronized", throughSequence: "1" });
-
-  const earlier = { ...item, id: "older", messageId: createId("message"), position: "0" };
-  const read = vi.fn().mockResolvedValue({
-    ok: true,
-    data: {
-      kind: "page",
-      threadId,
-      nodeId: null,
-      revision: "1",
-      hasMore: false,
-      nextBefore: null,
-      items: [earlier],
-    },
-  });
-  const reader = new ScopedThreadReader(
-    f.detail,
-    { "thread.items.page": read } as unknown as import("@opensteer/protocol").HostApiClient,
-    new TranscriptBodies(),
-  );
-  await expect(reader.loadEarlier({ throughItemId: earlier.messageId })).resolves.toBe(true);
-  expect(read).toHaveBeenCalledTimes(1);
-  expect("acceptDeferredWork" in read.mock.calls[0]![0]).toBe(false);
-  expect("throughItemId" in read.mock.calls[0]![0]).toBe(false);
-  reader.dispose();
 });
 
 test("pages read for a chat leave gaps, which the whole transcript and a jump read again without", async () => {
@@ -3580,7 +3526,7 @@ test("opening a task reads each follow-up once, beside its snapshot, and the fam
     baseUrl: "http://scoped-host",
     fetch,
     webSocketFactory: connect,
-    capabilities: ["task-family-v1"],
+    capabilities: [],
   });
   try {
     await client.load();
@@ -3694,7 +3640,7 @@ test("a conversation's browsers that could not be read say so in the app's words
     baseUrl: "http://scoped-host",
     fetch,
     webSocketFactory: connect,
-    capabilities: ["task-family-v1"],
+    capabilities: [],
   });
   try {
     await client.load();
@@ -4172,7 +4118,7 @@ describe("task lists from the shell and its pages", () => {
     const client = new HttpHostClient({
       baseUrl: "http://scoped-host",
       webSocketFactory: host.connect,
-      capabilities: ["quiet-tasks-v1"],
+      capabilities: [],
       fetch: async (input) => {
         const url = new URL(String(input));
         if (!url.pathname.endsWith("/tasks.page")) return new Response(null, { status: 404 });
@@ -4791,7 +4737,7 @@ describe("task lists from the shell and its pages", () => {
       };
       /** How often each of the five is in the open list and in Done. */
       const listed = () => {
-        const snapshot = { ...client.getSnapshot(), quietTasksAvailable: true };
+        const snapshot = client.getSnapshot();
         const open = snapshot.tasks!.entries.filter(({ thread }) => !thread.doneAt);
         const done = doneTaskList(snapshot)!.rows;
         return {
@@ -5499,6 +5445,7 @@ test("warms one disk checkpoint on press-in and reuses it when the task opens", 
   stream.select(threadScope);
   checkpoint.resolve({
     kind: "detail",
+    folded: true,
     scope: key,
     cursor: {
       deploymentId,
@@ -6296,7 +6243,7 @@ test("browser usage retention follows reader eviction, drops on task tombstone, 
               kind: "browser-profile",
               profiles: profileArchived
                 ? []
-                : [{ id: profileId, name: "Work", homeRunnerId: null, revision: 1 }],
+                : [{ id: profileId, name: "Work", homeRunnerId: null, colour: 0, revision: 1 }],
               deletions: [],
             },
           },
@@ -6534,6 +6481,7 @@ test("browser usage retention follows reader eviction, drops on task tombstone, 
     const stopProfileWatch = client.subscribe(() => void client.getSnapshot().browserProfiles);
     void client.getSnapshot().browserProfiles;
     await vi.waitFor(() => expect(client.getSnapshot().browserProfiles).toHaveLength(1));
+    expect(client.getSnapshot().browserProfiles[0]).toMatchObject({ colour: 0 });
     profileArchived = true;
     const callsBeforeProfileBump = usageCalls.length;
     socket.deliver({
@@ -6794,7 +6742,7 @@ test("shell snapshot and live task changes carry icon and color into unopened ta
   let failIconSet = false;
   const client = new HttpHostClient({
     baseUrl: "http://scoped-host",
-    capabilities: ["task-marks-v1"],
+    capabilities: [],
     fetch: (input, init) => {
       const requestUrl =
         typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
@@ -6871,7 +6819,7 @@ test("a person's placement shows at once, never steps back as the Home answers, 
   let placing: PromiseWithResolvers<void> | null = null;
   const client = new HttpHostClient({
     baseUrl: "http://scoped-host",
-    capabilities: ["task-arrangement-v1"],
+    capabilities: [],
     fetch: async (input, init) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       const placeCommand =
@@ -6897,7 +6845,6 @@ test("a person's placement shows at once, never steps back as the Home answers, 
   };
   try {
     await client.load();
-    expect(client.getSnapshot().taskArrangementAvailable).toBe(true);
     const before = order().open.filter(
       (id) => !taskList(client.getSnapshot()).open.find((row) => row.threadId === id)?.done,
     );
@@ -6961,7 +6908,7 @@ test("a person's moves reach the Home one at a time, in the order they made them
   let holdFirst: PromiseWithResolvers<void> | null = null;
   const client = new HttpHostClient({
     baseUrl: "http://scoped-host",
-    capabilities: ["task-arrangement-v1"],
+    capabilities: [],
     fetch: async (input, init) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       if (
@@ -7004,14 +6951,6 @@ test("a person's moves reach the Home one at a time, in the order they made them
   }
 });
 
-/** A Home whose person can arrange their tasks, group them, and pin the groups. */
-const groupCapabilities = [
-  "task-arrangement-v1",
-  "task-groups-v1",
-  "task-group-order-v1",
-  "task-group-pins-v1",
-] as const;
-
 test("a restart restores every root task and its group even after an app that dropped membership", async () => {
   const mock = new MockHostClient({ latencyMs: 0 });
   const [member, pinned] = taskList(mock.getSnapshot()).open.filter((row) => !row.done);
@@ -7042,7 +6981,7 @@ test("a restart restores every root task and its group even after an app that dr
   const start = () =>
     new HttpHostClient({
       baseUrl: "http://scoped-host",
-      capabilities: groupCapabilities,
+      capabilities: [],
       streamCache: cache,
       fetch: host.fetch,
       webSocketFactory: host.connect,
@@ -7105,10 +7044,9 @@ test("a person's groups change at once, go to the Home in turn, and step back wh
   let refuse = false;
   let holding: PromiseWithResolvers<void> | null = null;
   const sent: string[] = [];
-  let lastBody = "";
   const client = new HttpHostClient({
     baseUrl: "http://scoped-host",
-    capabilities: ["task-arrangement-v1", "task-groups-v1", "task-group-order-v1"],
+    capabilities: [],
     fetch: async (input, init) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       const command =
@@ -7117,7 +7055,6 @@ test("a person's groups change at once, go to the Home in turn, and step back wh
           : null;
       if (command) {
         sent.push(command);
-        lastBody = init!.body as string;
         if (holding) await holding.promise;
         if (refuse)
           return Response.json(
@@ -7136,7 +7073,6 @@ test("a person's groups change at once, go to the Home in turn, and step back wh
       ?.rows.map(({ threadId }) => threadId);
   try {
     await client.load();
-    expect(client.getSnapshot().taskGroupsAvailable).toBe(true);
     await vi.waitFor(() => expect(client.getSnapshot().taskGroups).toEqual([]));
     const hiring = await client.createTaskGroup("Hiring");
     const sales = await client.createTaskGroup("  Sales  ");
@@ -7166,15 +7102,6 @@ test("a person's groups change at once, go to the Home in turn, and step back wh
     expect(sent).toEqual(["task.group.rename", "task.group.move"]);
     expect(names()).toEqual(["Hiring", "Deals"]);
 
-    // This Home pins no group: it is never told of Pinned, and a pin is refused before it is sent.
-    expect(client.getSnapshot().taskGroupPinsAvailable).toBe(false);
-    expect(lastBody).not.toContain("pinned");
-    await expect(client.moveTaskGroup(hiring, { pinned: true, after: null })).rejects.toThrow(
-      "does not support pinning",
-    );
-    expect(sent).toHaveLength(2);
-    expect(taskList(client.getSnapshot()).pinned).toEqual([]);
-
     // Refused, the group is back, with its task still in it.
     refuse = true;
     const refused = client.deleteTaskGroup(sales);
@@ -7202,7 +7129,7 @@ test("a group is made, moved and deleted in place, with nothing ever drawn out o
   let placing: Promise<void> | undefined;
   const client = new HttpHostClient({
     baseUrl: "http://scoped-host",
-    capabilities: groupCapabilities,
+    capabilities: [],
     fetch: async (input, init) => {
       const body = typeof init?.body === "string" ? init.body : "";
       if (refuse && body.includes('"task.group.'))
@@ -7369,75 +7296,6 @@ test("a group is made, moved and deleted in place, with nothing ever drawn out o
   }
 });
 
-test("a Home that kept groups last reads as one without them", async () => {
-  const mock = new MockHostClient({ latencyMs: 0 });
-  const host = new MockPersonalHost(mock);
-  const places: string[] = [];
-  const client = new HttpHostClient({
-    baseUrl: "http://scoped-host",
-    capabilities: ["task-arrangement-v1", "task-groups-v1"],
-    fetch: async (input, init) => {
-      if (typeof init?.body === "string" && init.body.includes('"thread.place"'))
-        places.push(init.body);
-      const response = await host.fetch(input, init);
-      const body = await response.text();
-      // Its groups carry no place.
-      return new Response(body.replaceAll(/,"orderKey":"[0-9a-f]+"(?=\}\])/gu, ""), response);
-    },
-    webSocketFactory: host.connect,
-  });
-  try {
-    const [task] = taskList(mock.getSnapshot()).open;
-    await mock.createTaskGroup("Sales", task!.threadId);
-    await client.load();
-    expect(client.getSnapshot().taskGroupsAvailable).toBe(false);
-    const list = taskList(client.getSnapshot());
-    expect(list.groups).toEqual([]);
-    expect(list.open[0]).toMatchObject({ threadId: task!.threadId, groupId: null });
-    // A move keeps the group the task has there, which this list does not show.
-    await client.placeTask(list.open.at(-1)!.threadId, {
-      pinned: false,
-      groupId: null,
-      after: null,
-    });
-    expect(places).toHaveLength(1);
-    expect(places[0]).not.toContain("groupId");
-  } finally {
-    client.dispose();
-    host.dispose();
-  }
-});
-
-test("a Home from before groups is never sent one", async () => {
-  const mock = new MockHostClient({ latencyMs: 0 });
-  const host = new MockPersonalHost(mock);
-  const places: string[] = [];
-  const client = new HttpHostClient({
-    baseUrl: "http://scoped-host",
-    capabilities: ["task-arrangement-v1"],
-    fetch: async (input, init) => {
-      if (typeof init?.body === "string" && init.body.includes('"thread.place"'))
-        places.push(init.body);
-      return host.fetch(input, init);
-    },
-    webSocketFactory: host.connect,
-  });
-  try {
-    await client.load();
-    expect(client.getSnapshot().taskGroupsAvailable).toBe(false);
-    const last = taskList(client.getSnapshot()).open.at(-1)!.threadId;
-    await client.placeTask(last, { pinned: false, groupId: null, after: null });
-    expect(places).toHaveLength(1);
-    expect(places[0]).not.toContain("groupId");
-    await expect(client.createTaskGroup("Sales")).rejects.toThrow(
-      "This Home does not support groups",
-    );
-  } finally {
-    client.dispose();
-    host.dispose();
-  }
-});
-
 test("a shell past the saved row limit can resume in memory without saving a partial list", () => {
   const f = fixture();
   const start = f.shellSnapshot();
@@ -7469,6 +7327,39 @@ test("a shell past the saved row limit can resume in memory without saving a par
     ],
   });
   expect(f.stream.shell.checkpoint()?.recentTaskIds).toEqual(recentTaskIds);
+});
+
+test("a shell that many tasks have passed through saves the open ones, and none that finished", () => {
+  const f = fixture();
+  const start = f.shellSnapshot();
+  const tasks = Array.from({ length: 200 }, () => ({ ...task, id: createId("thread") }));
+  const visit = (id: string) => ({ threadId: id, lastVisitedAt: time, revision: "1" });
+  f.stream.receive({
+    ...start,
+    snapshot: { ...start.snapshot, tasks, visits: tasks.map(({ id }) => visit(id)) },
+  });
+  f.stream.receive({ ...f.shell, type: "host.synchronized", throughSequence: "1" });
+  const finished = [tasks[0]!, ...Array.from({ length: 100 }, () => ({ id: createId("thread") }))];
+  finished.forEach(({ id }, index) => {
+    const sequence = String(index + 2);
+    const row = { ...task, id, status: "idle" as const, revision: sequence, doneAt: time };
+    f.stream.receive({
+      ...f.shell,
+      type: "host.changes",
+      fromSequence: String(index + 1),
+      throughSequence: sequence,
+      changes: [
+        { ...upsert("task", id, row), sequence, ordinal: 0 },
+        { ...upsert("visit", id, { ...visit(id), revision: sequence }), sequence, ordinal: 1 },
+      ],
+    });
+  });
+  expect(f.stream.shell.getSnapshot().tasks.size).toBe(300);
+  const open = tasks.slice(1).map(({ id }) => id);
+  const saved = f.stream.shell.checkpoint()!;
+  expect(saved.tasks.map(({ id }) => id)).toEqual(open);
+  const visited = new Set(saved.visits.map(({ threadId }) => threadId));
+  expect(open.every((id) => visited.has(id))).toBe(true);
 });
 
 test("a pause Home ends is over in every app: at once in an open one, on resuming in a closed one", async () => {
@@ -7607,3 +7498,45 @@ test.each(["quiet", "background"] as const)(
     expect(checkpointStringifies()).toHaveLength(1);
   },
 );
+
+test("background saves before suspension even if freeze disconnects in the same turn", async () => {
+  vi.useFakeTimers();
+  const storage = memoryCheckpointStorage();
+  const f = fixture(createPersonalStreamCache(storage));
+  f.syncShell();
+  f.syncDetail();
+  f.stream.setBackground(true);
+  f.stream.disconnect();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(storage.values.size).toBe(2);
+});
+
+test("background shell updates share a checkpoint at the normal deadline", async () => {
+  vi.useFakeTimers();
+  const storage = memoryCheckpointStorage();
+  const write = vi.spyOn(storage, "write");
+  const f = fixture(createPersonalStreamCache(storage));
+  f.syncShell();
+  f.stream.setBackground(true);
+  await vi.advanceTimersByTimeAsync(0);
+  for (let i = 2; i <= 5; i++) {
+    const sequence = String(i);
+    expect(
+      f.stream.receive({
+        ...f.shell,
+        type: "host.changes",
+        fromSequence: String(i - 1),
+        throughSequence: sequence,
+        changes: [
+          { ...upsert("task", task.id, { ...task, revision: sequence }), sequence, ordinal: 0 },
+        ],
+      }),
+    ).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  await vi.advanceTimersByTimeAsync(1999);
+  expect(write).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(write).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(write.mock.calls[1]![1])).toMatchObject({ cursor: { afterSequence: "5" } });
+});

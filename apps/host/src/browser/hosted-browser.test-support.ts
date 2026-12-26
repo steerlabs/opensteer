@@ -33,6 +33,8 @@ export async function hostedFixture() {
   ))!;
   const { tabs } = catalog;
   return {
+    /** For a connection of one's own, as another process has. */
+    url: clone.url,
     catalog,
     empty: { browserId: catalog.browserId, tabs: [], closed: [], visits: [] },
     id: (guest: string) => catalog.id(guest),

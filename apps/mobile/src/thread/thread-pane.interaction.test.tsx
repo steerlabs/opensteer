@@ -2,7 +2,7 @@ import type { NativeMediaStatePayload } from "../computers/phone-display-native.
 import type { MediaSubscribeTarget } from "@opensteer/media";
 import type { FixtureInputQueue, HostSnapshot, NamedPlace } from "@opensteer/client/host";
 import { placeWords } from "./place-row.js";
-import { mockInputQueue, withToolStep } from "@opensteer/client/mock";
+import { mockInputQueue, mockMainComputerStatus, withToolStep } from "@opensteer/client/mock";
 import { DeviceIdSchema, messageTextPartMaxLength } from "@opensteer/core";
 // @vitest-environment happy-dom
 
@@ -181,6 +181,9 @@ const harness = vi.hoisted(() => ({
 const selectionCalls = composerEditorFake.calls;
 composerEditorFake.blur = () => harness.blur();
 let dictation = new DictationController({ port: null, createId: () => crypto.randomUUID() });
+vi.mock("../ui/page-presence.js", () => ({
+  useScreenPresence: () => ({ shown: harness.focused }),
+}));
 vi.mock("./settings/engine-mark.js", () => ({ EngineMark: () => null }));
 vi.mock("../voice/pill-mic.js", () => ({ PillMic: () => null }));
 vi.mock("../ui/bar-new-task.js", () => ({ useBarNewTask: () => true }));
@@ -306,6 +309,7 @@ vi.mock("react-native", async () => {
       readonly children?: ReactNode | ((state: { pressed: boolean }) => ReactNode);
       readonly disabled?: boolean;
       readonly onPress?: () => void;
+      readonly onTouchStart?: () => void;
       readonly testID?: string;
     }) => (
       <button
@@ -315,6 +319,7 @@ vi.mock("react-native", async () => {
         aria-expanded={props.accessibilityState?.expanded}
         aria-label={props.accessibilityLabel}
         disabled={props.disabled}
+        onTouchStart={props.onTouchStart}
         // As on a phone, the innermost Pressable takes the touch; one around it does not.
         onClick={(event) => {
           event.stopPropagation();
@@ -1607,11 +1612,10 @@ function fakeHost(initial: FixtureHostSnapshot) {
     subscribeLatestPlace: () => () => undefined,
     dispatch,
     getSnapshot: () => snapshot,
+    searchFiles: async () => ({ status: "ok", entries: [] }),
     load: vi.fn(async () => undefined),
     loadEarlierTranscript,
     loadDeferredWork,
-    // Asked 120 ms after an @ opens, which a test that ends sooner never sees.
-    searchFiles: vi.fn(async () => ({ status: "ok" as const, entries: [] })),
     showWholeTranscript,
     readAttachment: vi.fn(async () => new Blob()),
     discardAttachment: vi.fn(async () => undefined),
@@ -1997,6 +2001,18 @@ describe("a conversation with a page", () => {
         type: "PUSH",
       }),
     );
+  });
+
+  it("warns in an open task only while a move holds messages", async () => {
+    const task = snapshotFor({ entries: [], run: null, threadId: workId });
+    const host = fakeHost({ ...task, mainComputer: mockMainComputerStatus("moving-copying") });
+    const { container } = await mount(host, workId);
+    const warning = "You may need to send again after the move.";
+    expect(text(container)).not.toContain(warning);
+    host.move({ ...task, mainComputer: mockMainComputerStatus("moving-packing") });
+    expect(text(container)).toContain(warning);
+    host.move({ ...task, mainComputer: mockMainComputerStatus("ok") });
+    expect(text(container)).not.toContain(warning);
   });
 
   it("answers a question, live or durable, in the bar, and leaves a draft its bar until asked", async () => {
@@ -5633,12 +5649,11 @@ describe("paging back through a long task", () => {
 
 describe("a finished task's title", () => {
   it.each([
-    ["a menu to mark Done", false, false],
-    ["a menu to rename it", true, false],
-    ["a menu to open who asked", false, true],
+    ["a menu to rename it", false],
+    ["a menu to open who asked", true],
   ] as const)(
     "says Finished when opened before its ending with %s",
-    async (_, capable, readableRequester) => {
+    async (_, readableRequester) => {
       const earlierRun = createId("run");
       const endingRun = createId("run");
       const ask = said("Plan the Tokyo trip", earlierRun);
@@ -5678,8 +5693,6 @@ describe("a finished task's title", () => {
       const host = fakeHost({
         ...snapshotFor({ entries, run: null, threadId: workId }),
         assignments: { [assignment.id]: assignment },
-        taskMarksAvailable: capable,
-        threadRenameAvailable: capable,
       });
       const { container } = await mount(host, workId, { header: true, messageId: ask.id });
       expect(host.loadEarlierTranscript).toHaveBeenCalledWith(workId, { throughItemId: ask.id });
@@ -5690,7 +5703,7 @@ describe("a finished task's title", () => {
       expect(trigger?.getAttribute("aria-label")).toMatch(/, Finished\. Actions$/);
       expect(bar.textContent).not.toContain("Finished");
       expect(hasButton(container, "Mark Done")).toBe(true);
-      expect(hasButton(container, "Rename…")).toBe(capable);
+      expect(hasButton(container, "Rename…")).toBe(true);
     },
   );
 });
@@ -5794,15 +5807,6 @@ describe("renaming a task on a phone", () => {
       }
     },
   );
-
-  it("hides rename on a Host without the capability", async () => {
-    const host = fakeHost({
-      ...snapshotFor({ entries: [], run: null, threadId: workId }),
-      threadRenameAvailable: false,
-    });
-    const { container } = await mount(host, workId, { header: true });
-    expect(hasButton(container, "Rename…")).toBe(false);
-  });
 });
 
 describe("task marks on a phone", () => {
@@ -5962,40 +5966,20 @@ describe("a conversation in a pane that changes shape", () => {
   });
 });
 
-it.each([false, true])(
-  "a shared Done update respects quiet-task capability %s",
-  async (quietTasksAvailable) => {
-    const initial = {
-      ...snapshotFor({ entries: [], run: null, threadId: workId }),
-      quietTasksAvailable,
-    };
-    const host = fakeHost(initial);
-    const reopen = vi.fn(async () => undefined);
-    Object.assign(host.client, { setTaskDone: reopen });
-    const { container } = await mount(host, workId);
-    const completed = {
-      ...initial,
-      threads: initial.threads.map((thread) =>
-        thread.id === workId ? { ...thread, doneAt: at } : thread,
-      ),
-    };
-    host.move(completed);
-    await settle();
-    if (quietTasksAvailable) {
-      expect(text(container)).toContain("Done · Sending reopens it");
-      expect(container.querySelector("textarea, input")).not.toBeNull();
-      return;
-    }
-    expect(text(container)).toContain("This task is Done");
-    expect(container.querySelector("textarea, input")).toBeNull();
-    await press(container, "Reopen");
-    expect(reopen).toHaveBeenCalledExactlyOnceWith(workId, false);
-    host.move(initial);
-    await settle();
-    expect(text(container)).not.toContain("This task is Done");
-    expect(container.querySelector("textarea, input")).not.toBeNull();
-  },
-);
+it("goes on taking words once the task is Done elsewhere", async () => {
+  const initial = snapshotFor({ entries: [], run: null, threadId: workId });
+  const host = fakeHost(initial);
+  const { container } = await mount(host, workId);
+  host.move({
+    ...initial,
+    threads: initial.threads.map((thread) =>
+      thread.id === workId ? { ...thread, doneAt: at } : thread,
+    ),
+  });
+  await settle();
+  expect(text(container)).toContain("Done · Sending reopens it");
+  expect(container.querySelector("textarea, input")).not.toBeNull();
+});
 
 // Ways a task's page can fail on a phone: it gives no way back to the
 // conversation it works for, or offers a way into one the reader cannot open.
@@ -6749,6 +6733,25 @@ describe("the Voice Thread", () => {
   });
 });
 
+it.each(["voice", "task"] as const)(
+  "edits and forks what was said in a task, never in a Voice conversation: %s",
+  async (purpose) => {
+    // Opened from a saved start, before the settings that name it as Voice are read.
+    const snapshot = snapshotFor({ entries: [said("Hello", null)], run: null, threadId: workId });
+    const host = fakeHost({
+      ...snapshot,
+      voiceThreadId: null,
+      threads: snapshot.threads.map((thread) =>
+        thread.id === workId ? { ...thread, purpose } : thread,
+      ),
+    });
+    const { container } = await mount(host, workId);
+    expect(text(container)).toContain("Hello");
+    for (const action of ["Edit from here", "Fork from here"])
+      expect(text(container).includes(action)).toBe(purpose === "task");
+  },
+);
+
 it("offers voice on Home's composer but not on a new task's", async () => {
   const { FirstMessageComposer } = await import("./first-message.js");
   const host = fakeHost({
@@ -6893,15 +6896,22 @@ it("says nothing of the main computer while it is there, and its offline status 
   });
   await settle();
   expect(container.querySelector("header")?.textContent).toContain(`${name} asleep`);
-  // The first letter of a reply starts it.
+  // Tapping back into the reply starts it, even when the field already has focus.
   const wake = vi.fn(async () => ({ ok: true, data: {} }));
   Object.defineProperty(host.client.rpc, "machines.wakeWorkspace", {
     configurable: true,
     value: wake,
   });
+  await act(async () => {
+    container
+      .querySelector('textarea[aria-label="Message"]')!
+      .dispatchEvent(new Event("touchstart", { bubbles: true }));
+  });
+  expect(wake.mock.calls).toEqual([[{ environmentId: id }]]);
   await type(container, "Message", "A");
   await type(container, "Message", "And");
   expect(wake.mock.calls).toEqual([[{ environmentId: id }]]);
+  expect(container.querySelector("header")?.textContent).toContain(`${name} waking`);
   // Sent, it says what the task waits for, not "Starting" on a computer that is asleep.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const asleep = host.client.getSnapshot() as typeof initial;
@@ -6928,7 +6938,54 @@ it("says nothing of the main computer while it is there, and its offline status 
   expect(wake).toHaveBeenCalledTimes(2);
 });
 
-it("starts a computer that fell asleep under another screen as the person comes back", async () => {
+it("opens a linked task once when it arrives after the screen", async () => {
+  const message = said("Check the changes", null);
+  const initial = snapshotFor({ entries: [message], run: null, threadId: workId });
+  const environmentId = initial.threads.find(({ id }) => id === workId)!.environmentId;
+  const loaded: TranscriptFixtureSnapshot = {
+    ...initial,
+    environments: initial.environments.map((env) =>
+      env.id === environmentId
+        ? {
+            ...env,
+            can: { executeTasks: true, wakeWorkspace: true },
+            connected: false,
+            managedWorkspace: true,
+            status: "disconnected",
+          }
+        : env,
+    ),
+  };
+  const host = fakeHost({
+    ...loaded,
+    environments: [],
+    threadLookups: { [workId]: "loading" },
+    threads: loaded.threads.filter(({ id }) => id !== workId),
+    transcripts: {},
+  });
+  const wake = vi.fn(async () => ({ ok: true, data: {} }));
+  Object.defineProperty(host.client.rpc, "machines.wakeWorkspace", {
+    configurable: true,
+    value: wake,
+  });
+  const { rerender } = await mount(host, workId, { messageId: message.id });
+  expect(wake).not.toHaveBeenCalled();
+  await act(async () => host.move({ ...loaded, environments: [] }));
+  expect(wake).not.toHaveBeenCalled();
+  await act(async () => host.move(loaded));
+  expect(wake.mock.calls).toEqual([[{ environmentId }]]);
+
+  // Returning is not a new opening, even after the duplicate guard has expired.
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+  onTestFinished(() => clock.mockRestore());
+  harness.focused = false;
+  await rerender();
+  harness.focused = true;
+  await rerender();
+  expect(wake).toHaveBeenCalledOnce();
+});
+
+it("leaves a computer asleep when the app returns to a task", async () => {
   const initial = snapshotFor({ entries: [], run: null, threadId: workId });
   const environmentId = initial.threads.find(({ id }) => id === workId)!.environmentId;
   const host = fakeHost(initial);
@@ -6937,7 +6994,7 @@ it("starts a computer that fell asleep under another screen as the person comes 
     configurable: true,
     value: wake,
   });
-  const { root, pane } = await mount(host, workId);
+  const { root, pane, container } = await mount(host, workId);
   const show = async (focused: boolean) => {
     harness.focused = focused;
     await act(async () => root.render(pane(() => undefined)));
@@ -6963,13 +7020,15 @@ it("starts a computer that fell asleep under another screen as the person comes 
   await act(() => harness.appListeners.forEach((listener) => listener("active")));
   expect(wake).not.toHaveBeenCalled();
   await show(true);
-  expect(wake.mock.calls).toEqual([[{ environmentId }]]);
+  expect(wake).not.toHaveBeenCalled();
   // An app that only comes to the front again, as after a glance at the lock screen, asks nothing.
   const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
   onTestFinished(() => clock.mockRestore());
   await act(() => harness.appListeners.forEach((listener) => listener("background")));
   await act(() => harness.appListeners.forEach((listener) => listener("active")));
-  expect(wake).toHaveBeenCalledOnce();
+  expect(wake).not.toHaveBeenCalled();
+  await type(container, "Message", "A");
+  expect(wake.mock.calls).toEqual([[{ environmentId }]]);
 });
 
 it("offers references while an @ is open at the caret", async () => {

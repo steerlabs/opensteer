@@ -55,6 +55,9 @@ test("unit and integration lanes run their planned files; other lanes run all of
   const mac = { kind: "vitest", file: "x.test.ts", job: "native-mac (iphone)" };
   assert.ok(selects({ nativeMac: ["iphone"] }, mac));
   assert.ok(!selects({ nativeMac: ["dictation"] }, mac));
+  const shared = { ...mac, job: "native-mac (passwords-helper, passwords-tests)" };
+  assert.ok(selects({ nativeMac: ["passwords-tests"] }, shared));
+  assert.ok(!selects({ nativeMac: ["iphone"] }, shared));
   const windows = { kind: "vitest", file: "w.windows.test.ts", job: "native-windows" };
   assert.ok(selects({ lanes: { "native-windows": true } }, windows));
   assert.ok(!selects({ lanes: { "native-windows": false } }, windows));
@@ -201,13 +204,45 @@ test("a red shard that did not run the test does not hide its pass", () => {
 
 test("a failed job whose log names no test is listed by its failed step", () => {
   const runs = [
-    ci(1, "b", [{ ...job("build-types", "failure"), step: "Typecheck", failures: [] }]),
+    ci(1, "b", [{ ...job("build-types", "failure"), steps: ["Typecheck"], failures: [] }]),
     ci(2, "b", [green("build-types")], { event: "schedule" }),
   ];
   const [entry] = classify(runs, new Map(), never).flakes;
   assert.equal(entry.kind, "job");
   assert.equal(entry.file, null);
   assert.deepEqual(entry.name, ["Typecheck"]);
+});
+test("a Mac that ran every failed task, and others, proves a flake; one that ran some does not", () => {
+  const failed = (tasks) => ({
+    ...job(`native-mac (${tasks})`, "failure"),
+    failures: [{ kind: "swift", file: "VaultTests", name: ["testOpens"] }],
+  });
+  const proven = (failing, passing) =>
+    classify(
+      [
+        ci(1, "b", [failed(failing)]),
+        ci(2, "b", [green(`native-mac (${passing})`)], { event: "schedule" }),
+      ],
+      new Map(),
+      never,
+    ).flakes.length;
+  assert.equal(proven("passwords-tests", "passwords-helper, passwords-tests"), 1);
+  assert.equal(proven("passwords-helper, passwords-tests", "passwords-tests"), 0);
+  assert.equal(proven("passwords-tests", "passwords-helper"), 0);
+});
+test("a Mac whose tasks failed in several steps lists each step beside the tests its log names", () => {
+  const named = { kind: "swift", file: "VaultTests", name: ["testOpens"] };
+  const mac = job("native-mac (passwords-helper, passwords-tests)", "failure");
+  const names = (steps) =>
+    classify([ci(1, "b", [{ ...mac, steps, failures: [named] }])], new Map(), never)
+      .unproven.map((entry) => entry.name[0])
+      .sort();
+  assert.deepEqual(names(["Test passwords"]), ["testOpens"]);
+  assert.deepEqual(names(["Build passwords broker", "Test passwords"]), [
+    "Build passwords broker",
+    "Test passwords",
+    "testOpens",
+  ]);
 });
 
 test("shards are recomputed only for commits that shard with today's code", () => {

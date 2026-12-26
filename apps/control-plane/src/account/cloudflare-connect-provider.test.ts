@@ -335,49 +335,26 @@ describe("CloudflareConnectProvider", () => {
   });
 
   it("treats already-removed resources as a completed revocation", async () => {
-    const fetch = vi.fn(async () => new Response("not found", { status: 404 }));
-    await expect(
-      createProvider(fetch).delete({
-        deploymentId,
-        expected: {
-          dnsRecordId,
-          hostname,
-          tunnelId,
-          tunnelName: `opensteer-${deploymentId.slice(4)}`,
-        },
-        hostname,
-      }),
-    ).resolves.toBeUndefined();
-    expect(fetch).toHaveBeenCalledTimes(2);
+    const fetch = vi.fn(async (_input: string | URL | Request, _init?: RequestInit) =>
+      envelope([]),
+    );
+    await expect(createProvider(fetch).delete({ deploymentId, hostname })).resolves.toBeUndefined();
+    expect(fetch.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "GET"]);
   });
 
-  it("verifies stored resource identity before destructive requests", async () => {
-    const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
-      expect(init?.method).toBe("GET");
-      const url = String(input);
-      if (url.endsWith(`/cfd_tunnel/${tunnelId}`)) {
-        return envelope({
-          id: tunnelId,
-          name: "someone-elses-tunnel",
-          config_src: "cloudflare",
-        });
-      }
-      throw new Error(`unexpected ${url}`);
-    });
-    await expect(
-      createProvider(fetch).delete({
-        deploymentId,
-        expected: {
-          dnsRecordId,
-          hostname,
-          tunnelId,
-          tunnelName: `opensteer-${deploymentId.slice(4)}`,
-        },
-        hostname,
-      }),
-    ).rejects.toThrow(/identity/u);
-    expect(fetch).toHaveBeenCalledTimes(1);
-  });
+  it.each(["the list", "the id written down"])(
+    "removes nothing when %s holds a tunnel of another name",
+    async (where) => {
+      const other = { id: tunnelId, name: "someone-elses-tunnel", config_src: "cloudflare" };
+      const fetch = vi.fn(async (input: string | URL | Request, _init?: RequestInit) =>
+        envelope(String(input).endsWith(tunnelId) ? other : where === "the list" ? [other] : []),
+      );
+      await expect(
+        createProvider(fetch).delete({ deploymentId, hostname, tunnelId }),
+      ).rejects.toThrow(/identity/u);
+      expect(new Set(fetch.mock.calls.map(([, init]) => init?.method))).toEqual(new Set(["GET"]));
+    },
+  );
 
   it("discovers and removes resources when their create response was lost before persistence", async () => {
     const requests: string[] = [];
@@ -477,6 +454,55 @@ describe("CloudflareConnectProvider", () => {
       `GET /client/v4/zones/${zoneId}/dns_records`,
       `DELETE /client/v4/zones/${zoneId}/dns_records/${dnsRecordId}`,
     ]);
+  });
+
+  // Failure mode: setting a tunnel up again made a new one, then failed before it was written down.
+  // Signing out and deleting the Account then compared Cloudflare with the old one, for ever.
+  it.each(["before", "after"])(
+    "removes the tunnel that took the place of the one written down, %s its address was moved to it",
+    async (moved) => {
+      const replacement = "22222222-2222-4222-8222-222222222222";
+      const target = moved === "after" ? replacement : tunnelId;
+      const removed: string[] = [];
+      const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(String(input));
+        if (init?.method === "DELETE") {
+          removed.push(url.pathname.split("/").slice(-2).join("/"));
+          return envelope({});
+        }
+        const record = {
+          id: dnsRecordId,
+          name: hostname,
+          content: `${target}.cfargotunnel.com`,
+          comment: dnsComment,
+          proxied: true,
+          type: "CNAME",
+        };
+        if (url.pathname.endsWith("/dns_records")) return envelope([record]);
+        if (url.pathname.endsWith(`/dns_records/${dnsRecordId}`)) return envelope(record);
+        if (url.pathname.endsWith("/cfd_tunnel"))
+          return envelope([{ id: replacement, name: tunnelName, config_src: "cloudflare" }]);
+        return new Response("not found", { status: 404 });
+      });
+      await createProvider(fetch).delete({ deploymentId, hostname, tunnelId });
+      expect(removed).toEqual([
+        `dns_records/${dnsRecordId}`,
+        `${replacement}/connections`,
+        `cfd_tunnel/${replacement}`,
+      ]);
+    },
+  );
+
+  it("removes the tunnel written down though Cloudflare's list does not show it", async () => {
+    const removed: string[] = [];
+    const written = { id: tunnelId, name: tunnelName, config_src: "cloudflare" };
+    const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (init?.method === "DELETE") removed.push(url.pathname.split("/").slice(-2).join("/"));
+      return envelope(url.pathname.includes(`/cfd_tunnel/${tunnelId}`) ? written : []);
+    });
+    await createProvider(fetch).delete({ deploymentId, hostname, tunnelId });
+    expect(removed).toEqual([`${tunnelId}/connections`, `cfd_tunnel/${tunnelId}`]);
   });
 
   it("does not delete an exact hostname without the Deployment ownership marker", async () => {

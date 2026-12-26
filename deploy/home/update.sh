@@ -25,7 +25,10 @@ release_waiting() {
 # release_identity SELECTOR RECIPE_SHA: a release named by its images and its installer.
 release_identity() { { cat "$1"; printf '%s\n' "$2"; } | digest; }
 
-# remember_failed RELEASE [went-back]: a release that failed its gate here, or that the operator
+# failed_line RELEASE IDENTITY [went-back]: the line the next update reads.
+failed_line() { printf '%s %s %s%s\n' "${1##*/}" "$2" "$(date -u +'%Y-%m-%dT%H:%M:00Z')" "${3:+ $3}"; }
+
+# remember_failed RELEASE: a release that failed its gate here, or that the operator
 # rolled back from (went-back), is not tried again by itself, until another release commits. One
 # line each ("ID IDENTITY SINCE [went-back]"): the directory of its first failure stays, with the
 # dump taken before it.
@@ -33,7 +36,7 @@ remember_failed() {
   local memory="$home_dir/update.failed" identity
   identity=$(release_identity "$(release_named "$1")" "$(cat "$1/recipe.sha256" 2>/dev/null)")
   [[ -z $(failed_release "$identity") ]] || return 0
-  { cat "$memory" 2>/dev/null; printf '%s %s %s%s\n' "${1##*/}" "$identity" "$(date -u +'%Y-%m-%dT%H:%M:00Z')" "${2:+ $2}"; } > "$memory.new" &&
+  { cat "$memory" 2>/dev/null; failed_line "$1" "$identity"; } > "$memory.new" &&
     publish_file "$memory.new" "$memory" ||
     echo 'The failed release could not be remembered: the next check tries it again.' >&2
 }
@@ -61,7 +64,7 @@ settled() {
 # the running one (nothing outside it is written), then switched to by cutover.
 update_home() (
   [[ $# -le 2 ]] || fail "Usage: opensteer-home update [MANIFEST.json]"
-  local feed old_version new_version bundle_version change identity remembered since why first unit pod old_suffix='' pinned=false unwritten='The release could not be written. Nothing was changed.'
+  local feed old_version new_version bundle_version change identity remembered since why first unit pod offline=1 old_suffix='' pinned=false unwritten='The release could not be written. Nothing was changed.'
   if [[ -f "$home_dir/managed" ]]; then
     pinned=true
     [[ $# == 1 ]] || fail 'Managed Homes update only to the release their Opensteer account names.'
@@ -168,24 +171,28 @@ update_home() (
   images_present || fail "The running release's images are not all on this machine for a rollback. Nothing was changed."
   # The release readies itself with its own code: its images, sandbox policies and units.
   run_release "$to" release-prepare || fail 'The release could not be prepared. Nothing was changed.'
-  # The database as it is before the switch, kept with this release for as long as its directory.
-  if [[ $pod == running ]]; then
-    postgres_tool pg_dump --format=custom > "$to/database.dump" ||
-      fail 'The database could not be dumped before the update. Nothing was changed.'
-  else
-    echo 'The Home is not running: no dump is taken before this update (the last backup is the copy).'
+  if [[ $pod == running ]] && same_migrations "$to"; then
+    snapshot_for_update "$to" || fail 'The database could not be dumped before the update. Nothing was changed.'
+    offline=0
   fi
-
   prepared=true
   # A Home a person stopped is switched and left stopped; one whose start failed is started through
   # its main unit afterwards.
   unit=$(main_state)
   local status=0
-  cutover "$from" "$to" || status=$?
+  OPENSTEER_HOME_UPDATING=$offline cutover "$from" "$to" || status=$?
   case $status in
-    0)
+    0 | 4)
+      # A rename can succeed but fail to sync. Make the decision durable before serving.
+      if ! sync "$home_dir" || ! own_home "$unit"; then
+        record_update_result failed "$old_version" "$new_version"
+        fail "Home $new_version is current but did not start cleanly. It may have taken work. Keep its database and fix this release or install a newer one."
+      fi
       echo "Updated Home to $new_version."
-      own_home "$unit" || echo "The Home is on $new_version but did not start: the next start starts it." >&2
+      if ((status == 4)); then
+        record_update_result updated "$old_version" "$new_version"
+        fail 'What follows the switch could not be finished; the next start finishes it, and no update runs until then.'
+      fi
       refresh_units || echo "The new release's units could not be written yet: the next start writes them." >&2
       record_update_result updated "$old_version" "$new_version"
       ;;
@@ -206,7 +213,7 @@ update_home() (
         if [[ -s "$home_dir/releases/${first:-${to##*/}}/database.dump" ]]; then
           fail "The update was rolled back. This release is not tried again by itself; the database dump taken before its first attempt is kept in $home_dir/releases/${first:-${to##*/}}/database.dump until another release updates this Home."
         fi
-        fail 'The update was rolled back. This release is not tried again by itself; no dump was taken before it (the Home was not running).'
+        fail 'The update was rolled back. This release is not tried again by itself.'
       fi
       record_update_result failed "$old_version" "$new_version"
       fail "The update failed, and $old_version did not start again (sudo opensteer-home logs host)."
@@ -214,12 +221,6 @@ update_home() (
     2)
       prune_releases "$to"
       fail 'The update could not be recorded. Nothing was changed.'
-      ;;
-    4)
-      echo "Updated Home to $new_version."
-      own_home "$unit" || echo "The Home is on $new_version but did not start: the next start starts it." >&2
-      record_update_result updated "$old_version" "$new_version"
-      fail 'What follows the switch could not be finished; the next start finishes it, and no update runs until then.'
       ;;
     *)
       record_update_result failed "$old_version" "$new_version"
@@ -234,7 +235,7 @@ update_home() (
 # Never automatic: the database is as the bad release migrated it, and going back is a person's
 # decision.
 rollback_home() (
-  local back from unit status=0
+  local back from unit identity status=0
   [[ ! -e "$home_dir/update.pending" ]] || fail 'The last switch of releases is not finished yet; the next start finishes it.'
   back=$(readlink -- "$home_dir/previous") && [[ $back =~ ^releases/[a-zA-Z0-9._-]+$ && -d "$home_dir/$back" ]] ||
     fail 'This Home has no previous release to go back to.'
@@ -242,11 +243,12 @@ rollback_home() (
     fail "The previous release's images are not all on this machine. Nothing was changed."
   from=$(current_release) || exit
   unit=$(main_state)
-  cutover "$from" "$home_dir/$back" || status=$?
+  # A restart can finish the switch without ever returning here. Give it the same record.
+  identity=$(release_identity "$(release_named "$from")" "$(cat "$from/recipe.sha256" 2>/dev/null)") || exit
+  cutover "$from" "$home_dir/$back" "$(failed_line "$from" "$identity" went-back)" || status=$?
   case $status in
     0 | 4)
       echo "Back on the previous release ($(sed -n 's/^OPENSTEER_HOME_VERSION=//p' "$home_dir/$back/images.env"))."
-      remember_failed "$from" went-back
       own_home "$unit" || echo 'The previous release is current but did not start: the next start starts it.' >&2
       ((status == 0)) || fail 'What follows the switch could not be finished; the next start finishes it.'
       refresh_units || echo "This Home's units could not be refreshed; the next start tries again." >&2
