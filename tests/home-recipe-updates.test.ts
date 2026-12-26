@@ -1230,10 +1230,7 @@ it("writes a unit only where it differs, and reloads systemd only then", () => {
   expect(schedule().status).toBe(0);
   expect(said()).not.toContain("daemon-reload");
   expect(said()).not.toContain("systemctl enable");
-  // The fleet's update checks spread over a quarter of an hour; an update runs while the Home is down.
-  expect(readFileSync(join(units, "recipe-test-update.timer"), "utf8")).toContain(
-    "RandomizedDelaySec=15min\nFixedRandomDelay=true",
-  );
+  // Even a stopped Home can take a release.
   expect(readFileSync(join(units, "recipe-test-update.service"), "utf8")).not.toContain(
     "Requisite=",
   );
@@ -1242,10 +1239,13 @@ it("writes a unit only where it differs, and reloads systemd only then", () => {
   expect(readFileSync(join(units, "recipe-test-maintain.service"), "utf8")).toContain(
     "Requisite=recipe-test.service",
   );
-  // Self-hosted Homes (without `managed`) still install the host-level restic backup unit.
+  // Self-hosted Homes keep the hourly update check and their restic backup unit.
   rmSync(join(home, "managed"));
   rmSync(log);
   expect(schedule().status).toBe(0);
+  expect(readFileSync(join(units, "recipe-test-update.timer"), "utf8")).toContain(
+    "OnCalendar=hourly\nPersistent=true\nRandomizedDelaySec=15min\nFixedRandomDelay=true",
+  );
   expect(readFileSync(join(units, "recipe-test-backup.service"), "utf8")).toContain(
     "Requisite=recipe-test.service",
   );
@@ -1556,13 +1556,13 @@ it("refuses a release whose units do not do what they are for", () => {
   // A schedule systemd cannot read (asked of systemd-analyze, here a stand-in that knows these).
   writeFileSync(
     join(work, "systemd-analyze"),
-    "#!/usr/bin/env bash\ncase \"$1 $3\" in 'calendar hourly' | 'calendar daily' | timespan\\ *) exit 0 ;; esac\nexit 1\n",
+    "#!/usr/bin/env bash\ncase \"$1 $3\" in 'calendar minutely' | 'calendar hourly' | 'calendar daily' | timespan\\ *) exit 0 ;; esac\nexit 1\n",
   );
   chmodSync(join(work, "systemd-analyze"), 0o755);
   expect(broken("true").status).toBe(0);
   expect(
     broken(
-      "sed -i.was 's/^OnCalendar=hourly$/OnCalendar=never-a-calendar/' opensteer-home-update.timer",
+      "sed -i.was 's/^OnCalendar=minutely$/OnCalendar=never-a-calendar/' opensteer-home-update.timer",
     ).status,
   ).not.toBe(0);
   // Self-hosted Homes also check the restic backup timer.

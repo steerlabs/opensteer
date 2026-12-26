@@ -52,11 +52,6 @@ tasks=(update maintain)
 if [[ ! -f "$home_dir/managed" ]]; then tasks=(update backup maintain); fi
 for task in "${tasks[@]}"; do
   timers+=("$unit-$task.timer")
-  case $task in
-    update) calendar=hourly ;;
-    backup) calendar=daily ;;
-    maintain) calendar='' ;;
-  esac
   subcommand=scheduled-$task
   if [[ $task == maintain ]]; then subcommand=maintain; fi
   # Backups and maintenance need the Home started; an update does not: a Home that is down can still
@@ -75,17 +70,34 @@ Environment=OPENSTEER_HOME_DIR=$home_dir
 $unit_env
 ExecStart=$command $subcommand
 UNIT
-  timer="OnCalendar=$calendar
-Persistent=true"
-  # A fleet on one feed takes a release over a quarter of an hour, not all at :00; each Home keeps
-  # its own fixed offset, so it still checks once an hour.
-  if [[ $task == update ]]; then timer+=$'\nRandomizedDelaySec=15min\nFixedRandomDelay=true'; fi
-  if [[ $task == maintain ]]; then
-    # Each pass rests by itself, and ends its rest when a container dies.
-    timer='OnBootSec=30s
+  case $task in
+    update)
+      # Spread checks across the minute, even with systemd's usual minute of coalescing.
+      # The fixed delay leaves each Home at the same offset across restarts.
+      if [[ -f "$home_dir/managed" ]]; then
+        timer='OnCalendar=minutely
+Persistent=true
+RandomizedDelaySec=59s
+FixedRandomDelay=true
+AccuracySec=100ms'
+      else
+        timer='OnCalendar=hourly
+Persistent=true
+RandomizedDelaySec=15min
+FixedRandomDelay=true'
+      fi
+      ;;
+    backup)
+      timer='OnCalendar=daily
+Persistent=true'
+      ;;
+    maintain)
+      # Each pass rests by itself, and ends its rest when a container dies.
+      timer='OnBootSec=30s
 OnUnitInactiveSec=1s
 AccuracySec=100ms'
-  fi
+      ;;
+  esac
   cat > "$staged/$unit-$task.timer" <<UNIT
 [Unit]
 Description=Schedule Opensteer Home $task

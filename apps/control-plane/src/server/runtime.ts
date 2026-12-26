@@ -465,7 +465,7 @@ export async function startControlPlane(
           releasePass = undefined;
         });
     };
-    const releaseTimer = cloud?.restoreRead ? setInterval(runReleasePass, 300_000) : undefined;
+    const releaseTimer = cloud?.restoreRead ? setInterval(runReleasePass, 30_000) : undefined;
     releaseTimer?.unref();
     runReleasePass();
 

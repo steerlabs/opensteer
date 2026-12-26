@@ -17,8 +17,13 @@ A failed image build or push never holds the apps back. After a failed build, `r
 within 14 days, while no other release waits, because the rerun would take its place in the queue. Or leave it
 and use the next Insider.
 
-**How a release reaches Cloud Computers.** Every five minutes Account looks for a newer Insider and names it as the
-one every Cloud Computer is given; each Home takes it within the hour. It does so only when all of this holds:
+**How a release reaches Cloud Computers.** Account looks for a newer Insider on startup and every 30 seconds.
+Each managed Home checks once a minute at its own fixed offset and catches up after downtime. Older Homes
+take this change on their previous hourly schedule. Self-hosted Homes still check hourly. A managed Home
+asks Account again just before switching. If the release changed or Account cannot confirm it, the running
+Home stays up. A hold after that final check cannot cancel a switch already underway.
+
+Account names an Insider only when all of this holds:
 
 - `release.json.sigstore.json` proves that `release.yml` on `main` drafted this very `release.json`. The job `sign`
   makes it, and nothing else runs there. When that fails, or when an earlier run made the draft and did not sign it,

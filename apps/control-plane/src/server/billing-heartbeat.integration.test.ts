@@ -171,6 +171,29 @@ integration("the heartbeat of the billing pass", () => {
     expect(heartbeat).not.toHaveBeenCalled();
   });
 
+  it("looks for releases every 30 seconds without overlapping a slow look", async () => {
+    const looks = () => asked.mock.calls.filter(([path]) => path.endsWith("/releases.atom")).length;
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      await start({
+        restoreRead: {
+          database: "0001_read",
+          postgres: `postgres:18-alpine@sha256:${"e".repeat(64)}`,
+        },
+      });
+      await vi.waitFor(() => expect(looks()).toBe(1));
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(looks()).toBe(1);
+      releases.resolve(new Response("<feed/>"));
+      releases = Promise.withResolvers();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.waitFor(() => expect(looks()).toBe(2));
+    } finally {
+      releases.resolve(new Response("<feed/>"));
+      vi.useRealTimers();
+    }
+  });
+
   it("ends only after the look at the public releases, which still needs the database", async () => {
     await start({
       restoreRead: {
