@@ -5,6 +5,7 @@ import {
   mainComputerNotice,
   mainComputerStayedLine,
   mainComputerStopCommand,
+  mainComputerStopLabel,
   mainComputerSwitch,
   mainComputerWords,
   runAgentsHere,
@@ -20,6 +21,7 @@ import { useShell } from "../app-shell.js";
 import { DeviceRowContents } from "./device-row-contents.js";
 import { Dialog } from "../dialog.js";
 import { Icon } from "../icon.js";
+import { useSwitchHere } from "../places/switch-here.js";
 import { SettingsGroup, SettingsRow } from "../settings/primitives.js";
 import { useCloudComputerAccount } from "../settings/sections/cloud-computer.js";
 import { act, failureWords } from "../use-action.js";
@@ -115,7 +117,10 @@ export function MainComputerSwitchRow() {
         <span className="card__row-actions">
           {stops ? (
             <button
-              aria-label={mainComputerWords("switch.stopHere", { computer })}
+              aria-label={mainComputerWords("switch.stopHere", {
+                computer,
+                stop: mainComputerStopLabel(stops),
+              })}
               className={target ? "btn btn--small btn--ghost" : "btn btn--small"}
               disabled={pending}
               onClick={() =>
@@ -126,7 +131,7 @@ export function MainComputerSwitchRow() {
               }
               type="button"
             >
-              {mainComputerWords("switch.stop")}
+              {mainComputerStopLabel(stops)}
             </button>
           ) : null}
           {target ? (
@@ -200,9 +205,22 @@ export function MainComputerPausedStatus({ paused }: { readonly paused: MainComp
 
 /** Above a message box while agents can't work, and for no other time. */
 export function MainComputerHeldNotice() {
-  const { snapshot } = useShell();
+  const { deploymentAccess, desktopBridge, snapshot } = useShell();
   const notice = mainComputerNotice(snapshot);
   const resume = useResumeRestore(notice?.restoreId);
+  const here = useSwitchHere(desktopBridge, deploymentAccess);
+  // Only the person can end what the switch waits for, so it comes first and can't be closed.
+  if (here)
+    return (
+      <ComposerNotice
+        about="computer"
+        action={here.action}
+        detail={here.error}
+        icon="laptop"
+        title={here.line}
+        tone="waiting"
+      />
+    );
   return notice ? (
     <ComposerNotice
       about="computer"

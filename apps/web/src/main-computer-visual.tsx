@@ -102,7 +102,7 @@ async function main(): Promise<void> {
     // It stands over whatever is open; a screen behind it gives it the app's ground.
     <>
       <CheckingAccount />
-      <MainComputerNotice places={places} switching />
+      <MainComputerNotice places={places} />
     </>
   ) : (
     <AddThisMacScreen places={places} replacing={false} />
