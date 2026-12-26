@@ -529,7 +529,7 @@ ask_account() {
     curl -q --config - --basic --silent --proto '=https' --tlsv1.2 \
       --connect-timeout 10 --max-time 20 --max-filesize 16384 \
       --output "$answer" --write-out '%{http_code}' \
-      "${options[@]}" -- "$origin/v1/cloud-computers/$id/$route") || return 1
+      ${options[@]+"${options[@]}"} -- "$origin/v1/cloud-computers/$id/$route") || return 1
   if $conditional && [[ $status == 304 ]]; then return 3; fi
   [[ $status == "$expected" ]]
 }
