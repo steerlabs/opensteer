@@ -5078,6 +5078,43 @@ describe("RunnerRuntime", () => {
   );
 
   it.each([
+    ["ends after two of five looks", ["unverifiable", "unverifiable", 1], 3, true],
+    ["is there in every look", ["unverifiable"], 5, false],
+  ] as const)(
+    "decides on another look when one stays open: what it could not read %s",
+    async (_when, answers, looks, kept) => {
+      const registry = new HarnessRegistry();
+      const environmentId = createId("environment");
+      const session = Object.assign(new FakeHarnessSession(), {
+        engineProcess: "own" as const,
+        releaseForReuse: async () => true,
+      });
+      const stop = vi.spyOn(session, "stop");
+      const driver = new FakeHarnessDriver("open-look-test", () => session);
+      driver.capabilities = { ...driver.capabilities, warmReuse: true };
+      registry.registerDriver(driver);
+      const containment = new ExecutionContainment({
+        bootId: "open-look",
+        dataDirectory: testPrivateStateRoot,
+        listProcesses: async () => [],
+      });
+      const liveRoots = vi.spyOn(containment, "liveRoots").mockResolvedValue(answers.at(-1)!);
+      for (const answer of answers.slice(0, -1)) liveRoots.mockResolvedValueOnce(answer);
+      const runtime = configuredRuntime({ environmentId, registry, containment });
+      const command = executeCommand(environmentId, driver.kind);
+      try {
+        await reconcile(registry, command);
+        await runtime.handleCommand(command, { send: async () => undefined });
+        await waitUntil(() => runtime.activeRunIds().length === 0);
+        expect(liveRoots).toHaveBeenCalledTimes(looks);
+        expect(stop).toHaveBeenCalledTimes(kept ? 0 : 1);
+      } finally {
+        await runtime.close();
+      }
+    },
+  );
+
+  it.each([
     [true, "Stopped with the task."],
     [false, "Stopped because the AI session ended."],
   ])(

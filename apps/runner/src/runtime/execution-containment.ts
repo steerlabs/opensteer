@@ -614,7 +614,9 @@ export class ExecutionContainment {
         .sort((left, right) => startOf(left) - startOf(right));
       if (engine) engines.add(engine.pid);
     }
-    const left = roots.filter(({ pid }) => !engines.has(pid));
+    const left = roots
+      .filter(({ pid }) => !engines.has(pid))
+      .sort((left, right) => left.pid - right.pid);
     if (!left.length) return [];
     const found = await this.#arguments(
       left.map(({ pid }) => pid),

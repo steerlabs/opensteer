@@ -433,7 +433,7 @@ describe("ExecutionContainment.liveRoots", () => {
       }),
     });
     const look = async (before: number[], after = before) => {
-      const during = async <T,>(count: () => Promise<T>) => {
+      const during = async <T>(count: () => Promise<T>) => {
         cgroupProcs = before;
         next = after;
         return count();

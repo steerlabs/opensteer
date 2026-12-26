@@ -6105,7 +6105,14 @@ export class RunnerRuntime {
       return false;
     if ((await engine.session.releaseForReuse?.().catch(() => false)) !== true) return false;
     const expectedRoots = engine.session.engineProcess === "shared" ? 0 : 1;
-    const roots = await this.#containment.liveRoots(engine.scope).catch(() => -1);
+    let roots = await this.#containment.liveRoots(engine.scope).catch(() => -1);
+    // A command that ends while it is read leaves a look open. Work in the background starts and
+    // ends many, and an open look here would end all of it, so another one may decide.
+    for (let looks = 1; roots === "unverifiable" && !stopped && looks < 5; looks++) {
+      await sleep(40);
+      if (unsafe()) return false;
+      roots = await this.#containment.liveRoots(engine.scope).catch(() => -1);
+    }
     if (typeof roots !== "number" || roots < expectedRoots) return false;
     if (stopped && (expectedRoots !== 0 || roots !== 0)) return false;
     if (!stopped && roots > 0 && !this.#background.running(engine.scope)) {
