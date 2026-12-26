@@ -2127,6 +2127,101 @@ describe("Muse Code MSP lifecycle, approvals, and userInput parity", () => {
     }
   });
 
+  it("shows all of what an approval grants, and asks again when only its rule changes", async () => {
+    const fixture = await setup("approval-rule-changed");
+    const adapter = await fixture.driver.create({
+      config: {},
+      instanceId: fixture.context.harnessInstanceId,
+      sourceId: "meta",
+    });
+    const session = await adapter.startSession({
+      ...fixture.context,
+      accessMode: "approval-required",
+    });
+    const observer = observe(session.events);
+    const running = session.execute(fixture.turn("change the rule"));
+    try {
+      const first = await observer.waitFor("request.opened");
+      const second = await observer.waitForMatching(
+        (event): event is typeof first =>
+          event.type === "request.opened" && event.data.request.id !== first.data.request.id,
+      );
+      for (const [event, rule] of [
+        [first, "Allow: git status:*"],
+        [second, "Allow: git:*"],
+      ] as const)
+        expect(
+          (event.data.request.presentation as { detail: string }).detail.split("\n").slice(0, 3),
+        ).toEqual(["https://api.example.test:8443", "Access: write", rule]);
+    } finally {
+      await session.stop();
+      await running.catch(() => undefined);
+      await observer.done;
+      await adapter.close();
+    }
+  });
+
+  it("asks again when an approval changed while its answer was on its way", async () => {
+    const fixture = await setup("approval-changed-in-flight");
+    const adapter = await fixture.driver.create({
+      config: {},
+      instanceId: fixture.context.harnessInstanceId,
+      sourceId: "meta",
+    });
+    const session = await adapter.startSession({
+      ...fixture.context,
+      accessMode: "approval-required",
+    });
+    const observer = observe(session.events);
+    const running = session.execute(fixture.turn("change in flight"));
+    try {
+      const first = await observer.waitFor("request.opened");
+      await expect(
+        session.resolveRequest(first.data.request.id, {
+          kind: "choice",
+          optionId: "git status:*",
+        }),
+      ).rejects.toThrow();
+      const second = await observer.waitForMatching(
+        (event): event is typeof first =>
+          event.type === "request.opened" && event.data.request.id !== first.data.request.id,
+      );
+      expect(observer.events).toContainEqual({
+        data: { reason: "source-closed", requestId: first.data.request.id },
+        type: "request.cancelled",
+      });
+      await session.resolveRequest(second.data.request.id, { kind: "choice", optionId: "git:*" });
+      await running;
+      expect(await observer.waitFor("run.completed")).toBeTruthy();
+    } finally {
+      await session.stop();
+      await observer.done;
+      await adapter.close();
+    }
+  });
+
+  it("approves its own tool anew when the approval changed under the decision", async () => {
+    const fixture = await setup("approval-changed-in-flight", {
+      FAKE_MUSE_TOOL: "mcp__opensteer__plugin_call",
+    });
+    const adapter = await fixture.driver.create({
+      config: {},
+      instanceId: fixture.context.harnessInstanceId,
+      sourceId: "meta",
+    });
+    const session = await adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    try {
+      await session.execute(fixture.turn("use a Home tool"));
+      expect(await observer.waitFor("run.completed")).toBeTruthy();
+      expect(observer.events.some(({ type }) => type === "request.opened")).toBe(false);
+    } finally {
+      await session.stop();
+      await observer.done;
+      await adapter.close();
+    }
+  });
+
   it("clears pending approval by native ID on external approval/resolved so session stays reusable", async () => {
     const fixture = await setup("approval-resolved-external");
     const adapter = await fixture.driver.create({

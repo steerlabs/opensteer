@@ -127,6 +127,7 @@ import {
   parseMuseUserInputRequest,
   readMuseSubscriptionUsage,
   MuseUsageRefreshResultSchema,
+  type ApprovalDecideResult,
   type ApprovalRequestParams,
   type ApprovalUpdatedParams,
   type Item,
@@ -830,7 +831,10 @@ type MusePending =
   | {
       readonly kind: "approval";
       readonly nativeId: string;
+      /** What the person was shown, and answers. */
       request: ApprovalRequestParams;
+      /** What Muse has made of it since, while an answer to `request` was on its way. */
+      since?: ApprovalRequestParams;
       /** True after a non-terminal `approval/decide` succeeded for the current requirement stage. */
       stageDecided: boolean;
     }
@@ -1285,6 +1289,13 @@ class MuseHarnessSession implements HarnessSession {
           // Multi-stage approval: retain pending state until the next stage arrives or approval/resolved settles it.
           current.stageDecided = true;
         }
+      } catch (error) {
+        // Muse refused it because the stage had changed: the person is asked about what it is now.
+        if (isMuseMspError(error) && pending.since && this.#pending.get(requestId) === pending) {
+          this.#answering.delete(nativeKey);
+          this.#openApproval(pending.since);
+        }
+        throw error;
       } finally {
         if (this.#answering.get(nativeKey) === requirementId.sourceIndex) {
           this.#answering.delete(nativeKey);
@@ -2350,14 +2361,24 @@ class MuseHarnessSession implements HarnessSession {
       return;
     }
     this.#noteApprovalScope(choice);
-    const decided = parseMuseApprovalDecide(
-      await this.#callHostCommand("approval/decide", {
-        approvalId: request.approvalId,
-        choiceId: choice.choiceId,
-        requirementId: request.currentRequirementId,
-        sessionId: this.providerSessionReference,
-      }),
-    );
+    let decided: ApprovalDecideResult;
+    try {
+      decided = parseMuseApprovalDecide(
+        await this.#callHostCommand("approval/decide", {
+          approvalId: request.approvalId,
+          choiceId: choice.choiceId,
+          requirementId: request.currentRequirementId,
+          sessionId: this.providerSessionReference,
+        }),
+      );
+    } catch (error) {
+      const since = this.#autoApprovals.get(request.approvalId);
+      if (!isMuseMspError(error) || !since || since === request) throw error;
+      // It changed while the decision was on its way. A new stage has had its own already.
+      if (since.currentRequirementId.sourceIndex === request.currentRequirementId.sourceIndex)
+        await this.#approveTool(since);
+      return;
+    }
     if (decided.terminal) {
       this.#active?.settledRequests.add(nativeApprovalKey(request.approvalId));
       this.#autoApprovals.delete(request.approvalId);
@@ -2385,13 +2406,16 @@ class MuseHarnessSession implements HarnessSession {
     if (existing?.kind === "approval" && existingId) {
       const { sourceIndex } = existing.request.currentRequirementId;
       const wasAnswered = existing.stageDecided || this.#answering.get(nativeKey) === sourceIndex;
-      if (
-        sourceIndex === request.currentRequirementId.sourceIndex &&
+      if (sourceIndex === request.currentRequirementId.sourceIndex) {
+        if (wasAnswered) {
+          existing.since = request;
+          return;
+        }
         // The person answers what they see: anything else at this stage is asked anew.
-        (wasAnswered || isDeepStrictEqual(approvalPresentation(existing.request), presentation))
-      ) {
-        existing.request = request;
-        return;
+        if (isDeepStrictEqual(approvalPresentation(existing.request), presentation)) {
+          existing.request = request;
+          return;
+        }
       }
       this.#deletePending(existingId);
       if (!wasAnswered) {
@@ -3181,13 +3205,20 @@ function normalizeResumeError(error: unknown, resume: boolean): unknown {
   });
 }
 
+/** What the person is shown of an approval, with the rule each choice makes. */
 function approvalPresentation(request: ApprovalRequestParams): PendingRequest["presentation"] {
+  const { access, command, host, path, port, protocol, target } = request.subject;
   return {
     detail: [
-      request.subject.command,
-      request.subject.path,
-      request.subject.host,
-      request.subject.target,
+      command,
+      path,
+      host && `${protocol ? `${protocol}://` : ""}${host}${port === undefined ? "" : `:${port}`}`,
+      target,
+      access && `Access: ${access}`,
+      // Before the arguments, whose length has no limit.
+      ...request.availableChoices.map(
+        ({ label, rulePreview }) => rulePreview && `${label}: ${rulePreview}`,
+      ),
       request.rawArgs,
     ]
       .filter((value): value is string => Boolean(value))
