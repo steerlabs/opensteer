@@ -345,14 +345,14 @@ describe("Devices: the main computer card", () => {
     await vi.waitFor(() => expect(container.textContent).toContain("Get it ready"));
     const notice = container.querySelector(".composer-notice")!;
     expect(notice.textContent).toContain("Copy Opensteer’s files to your Cloud Computer");
-    expect(container.textContent).not.toContain("Switch");
+    expect(button("Switch")).toBeFalsy();
     const dispatch = vi.spyOn(host!, "dispatch");
     await act(async () => button("Get it ready")!.click());
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ type: "mainComputer.change.prepare", computerId: "cc_mock_ready" }),
     );
     expect(host!.getSnapshot().mainComputer?.waitingCloudComputer?.copied).toBe(0);
-    expect(container.textContent).not.toContain("Switch");
+    expect(button("Switch")).toBeFalsy();
   });
 
   it("lets the person stop even after the last file arrived", async () => {

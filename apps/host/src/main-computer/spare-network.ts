@@ -15,14 +15,29 @@ export function interfaceToSpare(description: string): boolean {
   );
 }
 
-/** Whether this Mac's way to the internet is one to spare. Never where nobody can say. */
-export async function onNetworkToSpare(): Promise<boolean> {
-  if (process.platform !== "darwin") return false;
+export type CopyPause = "battery" | "network";
+
+/** Wait if the default route is unknown. An explicit move can still go ahead. */
+export async function macCopyPause(read = said): Promise<CopyPause | null> {
   try {
-    const route = await said("/sbin/route", "-n", "get", "default");
+    const power = await read("/usr/bin/pmset", "-g", "batt");
+    if (power.includes("'Battery Power'")) return "battery";
+    const route = await read("/sbin/route", "-n", "get", "default");
     const name = /^\s*interface: (\S+)$/mu.exec(route)?.[1];
-    return name !== undefined && interfaceToSpare(await said("/sbin/ifconfig", "-v", name));
+    if (!name || interfaceToSpare(await read("/sbin/ifconfig", "-v", name))) return "network";
+    return null;
   } catch {
-    return false;
+    return "network";
   }
+}
+
+/** Check once for both receivers and the progress loop, not once per part. */
+export function copyPauseMonitor(): () => Promise<CopyPause | null> {
+  let last: { at: number; result: Promise<CopyPause | null> } | undefined;
+  return () => {
+    if (process.platform !== "darwin") return Promise.resolve(null);
+    const now = Date.now();
+    if (!last || now < last.at || now - last.at >= 5000) last = { at: now, result: macCopyPause() };
+    return last.result;
+  };
 }
