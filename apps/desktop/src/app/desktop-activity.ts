@@ -6,6 +6,7 @@ import {
 import { idleTaskWork } from "@opensteer/core";
 import { taskWorkView } from "@opensteer/client/host";
 import type { DesktopRunnerStateSchema, HostApiClient, MachineSummary } from "@opensteer/protocol";
+import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import type { z } from "zod";
 import { hostApiData } from "../connections/desktop-host-api.js";
 
@@ -26,8 +27,8 @@ export interface HomeRead {
     "agent"
   >)[];
   readonly runningTasks: readonly string[];
-  /** Whether this Mac's own Home is on its way to another computer. */
-  readonly moving: boolean;
+  /** Where this Mac's own Home stands with moving to another computer. */
+  readonly mainComputer: MainComputerStatus | null;
 }
 
 export function readHomeMachines(host: HomeHost) {
@@ -70,7 +71,7 @@ export async function readHome(
     machine: runnerId ? (machines.machines.find((row) => isThisMac(row, runnerId)) ?? null) : null,
     tasks,
     runningTasks: tasks.map((task) => task.title.trim() || "Untitled task"),
-    moving: Boolean(shell?.mainComputer?.change),
+    mainComputer: shell?.mainComputer ?? null,
   };
 }
 
@@ -180,7 +181,7 @@ export class DesktopActivity {
       if (!target.runnerId || !read.value.machine) known = false;
       machines.set(target.deploymentId, { machine: read.value.machine });
       runningTasks.push(...read.value.runningTasks);
-      moving ||= read.value.moving;
+      moving ||= Boolean(read.value.mainComputer?.change);
     }
     let local: ReturnType<DesktopActivityOptions["local"]>;
     try {

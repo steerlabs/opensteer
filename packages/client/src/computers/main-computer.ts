@@ -39,6 +39,7 @@ export const mainComputerCopy = {
   "switch.failed": "Couldn’t switch. Try again.",
   "switch.resting": "Switching to {target}.",
   "switch.goesOn": "Your agents go on in a moment.",
+  "switch.done": "Your agents run on {computer} now.",
   "switch.here": "Run your agents here",
   "switch.asleep": "Wake it to switch",
   "switch.away": "Open Opensteer on it to switch",
@@ -77,6 +78,7 @@ export const mainComputerCopy = {
   "moveHere.tryAgain": "Try again",
   "notice.moveStopped": "Opensteer stays where it was. Nothing on this computer changed.",
   "target.cloud": "your Cloud Computer",
+  "target.thisComputer": "this computer",
   "target.unknown": "another computer",
   "target.other": "Another computer",
 } as const;

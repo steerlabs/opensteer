@@ -339,6 +339,8 @@ import { watchNetworkReturn } from "./app/network-return.js";
 import { BrowserVideoPower } from "./app/browser-video-power.js";
 import { desktopBrowserExit } from "./browser-exit/macos.js";
 import { PowerKeepAwakeService, keepAwakePreferenceFileStore } from "./app/power-keep-awake.js";
+import { SwitchNotice } from "./app/switch-notice.js";
+import { mainComputerWords } from "@opensteer/client/computers";
 import { DesktopMenuBar } from "./app/menu-bar.js";
 import { homeHostApi, hostApiData } from "./connections/desktop-host-api.js";
 import {
@@ -2020,6 +2022,25 @@ async function runDesktop(
       method: "POST",
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
+  let listedOpensteer: ReturnType<typeof listedOf> = null;
+  let notificationsOn: (deploymentId: string) => boolean = () => false;
+  // Held until it goes, or Electron collects it and a click does nothing.
+  const switchNotices = new Set<Notification>();
+  const switchNotice = new SwitchNotice({
+    enabled: (deploymentId) => notificationsOn(deploymentId),
+    looking: () => Boolean(appWindow && !appWindow.isDestroyed() && appWindow.isFocused()),
+    show: (title) => {
+      if (!Notification.isSupported()) return;
+      const notification = new Notification({ title });
+      switchNotices.add(notification);
+      notification.once("close", () => switchNotices.delete(notification));
+      notification.once("click", () => {
+        switchNotices.delete(notification);
+        mainProcess.focus();
+      });
+      notification.show();
+    },
+  });
   /**
    * Opensteer moving onto this Mac: a Change aimed here. Its Home is adopted by the
    * supervisor, and this Mac's device Runner of that Opensteer becomes its main one: once this Mac
@@ -2123,6 +2144,7 @@ async function runDesktop(
     },
     opened: (deploymentId) => {
       access.openMoved(deploymentId);
+      switchNotice.done(deploymentId, mainComputerWords("target.thisComputer"));
       // Brought up as the Home became ready, which can be before the Account has confirmed that it
       // runs here: only now is its address sure to be this computer's.
       void personalRemote
@@ -2175,6 +2197,8 @@ async function runDesktop(
     });
     // Not throttled: the list read before the move still names this Mac.
     await accountDirectoryRefresh.refreshNow("app-focus").catch(() => undefined);
+    const now = listedOpensteer?.activeHostInstanceId !== home.hostInstanceId;
+    switchNotice.done(home.deploymentId, (now && listedOpensteer?.mainComputer?.name) || null);
   };
   /** A Change made this Mac the main computer of an Opensteer it was a device of. */
   const settleDeviceBecameMain = async () => {
@@ -2196,6 +2220,7 @@ async function runDesktop(
   };
   observeMainComputers = (facts) => {
     const listed = listedOf(facts[0]);
+    listedOpensteer = listed;
     mainComputerMove.observe(listed);
     // A Mac that was off while Opensteer moved learns it here: the account pins another Host
     // for this Mac's own Opensteer. Its Host is not asked: it may not be running.
@@ -2607,6 +2632,8 @@ async function runDesktop(
     path.join(loaded.config.dataDirectory, "notification-preferences.json"),
   );
   await notificationPreferences.load();
+  notificationsOn = (deploymentId) =>
+    notificationPreferences.isEnabled(DeploymentIdSchema.parse(deploymentId));
   const notificationPresenter = new DesktopNotificationPresenter({
     onActivate: (target) => activateNotificationTarget(target),
   });
@@ -3319,7 +3346,15 @@ async function runDesktop(
       if (keepAwakeWhilePluggedIn !== powerKeepAwake.enabled)
         void powerKeepAwake.setEnabled(keepAwakeWhilePluggedIn);
     },
-    onMovingAway: (moving) => powerKeepAwake.hold("switch-away", moving),
+    onHostedRead: (read) => {
+      powerKeepAwake.hold("switch-away", Boolean(read?.mainComputer?.change));
+      if (read)
+        switchNotice.observe(
+          read.deploymentId,
+          read.mainComputer,
+          read.machine?.name ?? mainComputerWords("target.thisComputer"),
+        );
+    },
     log: reportEvent,
   });
   const syncKeepAwakePolicy = () => {
