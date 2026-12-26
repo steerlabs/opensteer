@@ -58,7 +58,10 @@ export type CopyAnswerPart =
 /** Where one of a move's copies is made: here, or on the computer that has the files. */
 export interface CopySource {
   readonly progress: CopyProgress;
-  next(position: CopyPosition, state: { readonly seal: string | null }): Promise<CopyAnswerPart>;
+  next(
+    position: CopyPosition,
+    state: Pick<MoveCopyOffer, "seal" | "ahead">,
+  ): Promise<CopyAnswerPart>;
   /** Ends what is being read; the copy stays on disk for the next start. */
   close(): Promise<void>;
 }
