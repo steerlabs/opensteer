@@ -3,6 +3,7 @@ import {
   commandAgentStatus,
   commandStartedWork,
   formatAnswerAttachments,
+  messageTextPartMaxLength,
   requestFormAttachmentParts,
   type ArtifactContentPart,
 } from "@opensteer/core";
@@ -204,11 +205,15 @@ export class ContinuationService {
             publishing = true;
             break;
           }
+          const text = [shownWithAnsweredQuestion(outcome.request), outcome.text]
+            .filter((part) => part !== null)
+            .join("\n\n");
           outcomes.push({
             request,
-            text: [shownWithAnsweredQuestion(outcome.request), outcome.text]
-              .filter((part) => part !== null)
-              .join("\n\n"),
+            text:
+              text.length <= messageTextPartMaxLength
+                ? text
+                : `The person answered Request ${request.id} with more text than a message can hold, so none of it is here. Ask for it as a file.`,
             files: answerAttachments(outcome.request),
           });
         } catch (error) {
@@ -259,7 +264,7 @@ export class ContinuationService {
         // engine reads them as it reads any file the person sends.
         content: [
           {
-            text: outcomes.map((outcome) => outcome.text).join("\n\n"),
+            text: wordsOf(outcomes),
             type: "text",
           },
           ...outcomes.flatMap((outcome) => outcome.files),
@@ -312,6 +317,7 @@ interface ContinuationOutcome {
  * A Run's settled outcomes as the messages that carry them. Each answer's files
  * already fit one message, but two answers' together may not: so a message holds
  * the files of at most one answer, and every outcome without files goes with the first.
+ * Where their words together are more than a message can hold, each has its own.
  */
 export function continuationBatches(
   outcomes: readonly ContinuationOutcome[],
@@ -326,7 +332,15 @@ export function continuationBatches(
       firstHasFiles = true;
     } else rest.push([outcome]);
   }
-  return [first, ...rest].filter((batch) => batch.length > 0);
+  return [first, ...rest]
+    .filter((batch) => batch.length > 0)
+    .flatMap((batch) =>
+      wordsOf(batch).length <= messageTextPartMaxLength ? [batch] : batch.map((one) => [one]),
+    );
+}
+
+function wordsOf(outcomes: readonly ContinuationOutcome[]): string {
+  return outcomes.map(({ text }) => text).join("\n\n");
 }
 
 export function continuationMessage(request: Request, loginRef?: string): string {

@@ -2,6 +2,7 @@ import type { BrowserSignInRequestResponse } from "@opensteer/protocol/browser-s
 import { createBrowserSessionId } from "@opensteer/protocol";
 import { createHash } from "node:crypto";
 import {
+  ContentPartSchema,
   DeviceIdSchema,
   OpensteerError,
   PendingRequestSchema,
@@ -356,6 +357,52 @@ describe("continuationMessage", () => {
       expect(former("fulfilled")).toContain("was allowed. Check what you can use now");
       expect(former("declined")).toContain("was declined. Check what you can use now");
     }
+  });
+  it("gives long answers a message each, and says when one alone is too long for any", async () => {
+    const originatingRunId = createId("run");
+    const answered = (lengths: readonly number[]) =>
+      RequestSchema.parse({
+        ...fulfilledRequest("person.question"),
+        originatingRunId,
+        settlement: undefined,
+        presentation: {
+          kind: "form",
+          title: "Paste the logs",
+          fields: lengths.map((_, index) => ({
+            custom: true,
+            id: `log_${index}`,
+            multiSelect: false,
+            prompt: `Log ${index}`,
+            secret: false,
+          })),
+        },
+        response: {
+          kind: "form",
+          answers: Object.fromEntries(
+            lengths.map((length, index) => [`log_${index}`, ["x".repeat(length)]]),
+          ),
+        },
+      });
+    const texts = async (...requests: Request[]) => {
+      const fixture = makeService(requests);
+      fixture.service.notify();
+      await fixture.service.close();
+      expect(fixture.errors).toEqual([]);
+      return fixture.enqueueThreadInput.mock.calls.map(([input]) => {
+        const [part] = ContentPartSchema.array().parse(input.content);
+        return part!.type === "text" ? part!.text : "";
+      });
+    };
+    const written = (text: string) => text.split("x").length - 1;
+    // Together as long as they fit: what a message is sent under is made of the answers in it.
+    expect((await texts(answered([90_000]), answered([90_000]))).map(written)).toEqual([180_000]);
+    expect(
+      (await texts(answered([90_000, 90_000]), answered([90_000, 90_000]))).map(written),
+    ).toEqual([180_000, 180_000]);
+    const tooLong = answered([90_000, 90_000, 90_000]);
+    expect(await texts(tooLong)).toEqual([
+      `The person answered Request ${tooLong.id} with more text than a message can hold, so none of it is here. Ask for it as a file.`,
+    ]);
   });
   it("tells the agent each answer to its question, chosen or typed", async () => {
     const question = PendingRequestSchema.parse({
