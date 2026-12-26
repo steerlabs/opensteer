@@ -448,6 +448,8 @@ it.each([1, 15, 600])(
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     typeInto(composer, "half a thought");
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", false);
+    composer.focus();
+    expect(document.activeElement === composer).toBe(true);
     const client = vi.mocked(createBrowserHostClient).mock.results.at(-1)!.value;
     expect(client.getSnapshot().agentImagesAvailable).toBe(false);
     const ready = client.connection.getSnapshot().readyRevision;
@@ -477,6 +479,7 @@ it.each([1, 15, 600])(
     expect(client.getSnapshot().agentImagesAvailable).toBe(true);
     expect(composerField(opened.container)).toBe(composer);
     expect(composerText(composer)).toBe("half a thought");
+    expect(document.activeElement === composer).toBe(true);
     expect(opened.bridge.retry).not.toHaveBeenCalled();
     expect(opened.drawn.some(({ text }) => text.includes("Open Opensteer"))).toBe(false);
   },
