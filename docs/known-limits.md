@@ -22,8 +22,9 @@ as Home is reachable. They use inline scripts and styles. External images in
 Markdown load only when you choose to load them.
 
 **Change main computer** transfers your Home. Keep both computers online until it
-finishes. Your files go first, while you work. Then agents pause and running tasks stop
-until the rest has moved. With an older app on either computer they pause for all of it.
+finishes. Your files go first, while you work. Then agents pause until the rest has moved,
+and go on by themselves: one that was in the middle of something is told what was cut off
+and may have taken effect. With an older app on either computer they pause for all of it.
 Your tasks and automations move along. Packages in a `node_modules` folder with a lockfile
 beside it stay behind and are installed again on the new computer. An Agent home that is
 already there is kept beside the new one.
