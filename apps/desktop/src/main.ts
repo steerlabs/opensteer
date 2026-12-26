@@ -2137,9 +2137,11 @@ async function runDesktop(
     readonly hostInstanceId: string;
   }) => {
     if (mainComputerMove.active) return;
-    await personal.retireMoved(home);
-    mainComputerMove.movedAway(home.hostInstanceId);
-    await finishHandoff();
+    await access.handoff(home.deploymentId, async () => {
+      await personal.retireMoved(home);
+      mainComputerMove.movedAway(home.hostInstanceId);
+      await finishHandoff();
+    });
     // Not throttled: the list read before the move still names this Mac.
     await accountDirectoryRefresh.refreshNow("app-focus").catch(() => undefined);
   };
@@ -2383,9 +2385,10 @@ async function runDesktop(
     if (state.account.status !== "signed-in") return;
     mainComputerMove.signedIn();
   });
-  void finishHandoff().catch((error: unknown) =>
-    reportNonFatal("desktop.main-computer.handoff-failed", error),
-  );
+  const handoffFailed = (error: unknown) =>
+    reportNonFatal("desktop.main-computer.handoff-failed", error);
+  const pending = await personalShelf?.pendingHandoff().catch(handoffFailed);
+  if (pending) void access.handoff(pending.deploymentId, finishHandoff).catch(handoffFailed);
   void mainComputerMove
     .resume()
     .catch((error: unknown) => reportNonFatal("desktop.main-computer-move.resume-failed", error))

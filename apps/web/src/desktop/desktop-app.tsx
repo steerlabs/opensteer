@@ -641,6 +641,16 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       return <AddThisMacScreen places={places} replacing={gate.replacing} />;
     if (gate?.kind === "moving") return <MovingHereScreen places={places} />;
     if (gate?.kind === "checking") return <CheckingAccount />;
+    if (gate?.kind === "handoff")
+      return (
+        <DesktopLoadingScreen
+          error={
+            gate.failed
+              ? "This computer couldn’t finish joining after the move. Quit and reopen Opensteer to try again."
+              : null
+          }
+        />
+      );
 
     if (selected && removedHere && !choosing) {
       return (
