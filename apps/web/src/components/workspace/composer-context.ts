@@ -23,7 +23,7 @@ import {
   withPlace,
 } from "@opensteer/client/composer-shelf";
 import { placeContentLabel, type PlaceContentPart } from "@opensteer/core";
-import { act, failureWords } from "../use-action.js";
+import { act, ActionNotDone, failureWords } from "../use-action.js";
 import { composerDrafts } from "../composer-drafts.js";
 import { destinationPlaceKey } from "./navigation.js";
 import { placeEnded, samePlaceEndSource } from "./place-succession.js";
@@ -342,7 +342,10 @@ export function useComposerContext({
       const failed = (cause: unknown) => {
         if (!stillEditing() || !stillWaiting()) return;
         hold((frozenRef.current ?? []).filter((chip) => chip !== waiting));
-        setError(failureWords(cause));
+        // A draft that couldn't be saved, or was changed elsewhere, has no words of its own.
+        setError(
+          cause instanceof ActionNotDone ? failureWords(cause) : "Couldn’t add this. Try again.",
+        );
       };
       void act(hostClient, { label: "add this", done: "added", happened: "this was added" }, () =>
         readPlacePart(hostClient, place),

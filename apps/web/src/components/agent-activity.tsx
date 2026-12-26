@@ -3253,6 +3253,7 @@ function CompactionDivider({ run }: { run: RunEntry }) {
           type="button"
           onClick={() => {
             setBusy(true);
+            setError(null);
             void act(
               client,
               { label: "stop this summary", done: "stopped", happened: "this summary stopped" },
