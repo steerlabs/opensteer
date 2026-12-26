@@ -17,7 +17,7 @@ import {
   reverseEdges,
   workspaceEdges,
 } from "./ci-imports.mjs";
-import { applyReuse, findReuse } from "./ci-reuse.mjs";
+import { applyReuse, findFullRun, findReuse } from "./ci-reuse.mjs";
 import { browserParts, browserShards, unknownDuration } from "./ci-sharding.mjs";
 import { matchesGlob, basename, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -845,14 +845,14 @@ const idle = () => ({
   typecheck: [],
   build: [],
 });
-/** A scheduled run with nothing new on main since the last full run. */
-export function unchangedPlan(sha) {
+/** Nothing but lint: a full run already passed on this tree, as `record` says. */
+function lintOnly(reason, record) {
   return {
     version: 2,
     full: false,
-    unchangedSince: sha,
+    ...record,
     androidTasks: { "agent-phone": false, "mobile-android": false },
-    reasons: [`main has not changed since the full run of ${sha}`],
+    reasons: [reason],
     affected: [],
     nativeMac: [],
     ...idle(),
@@ -860,6 +860,13 @@ export function unchangedPlan(sha) {
     lanes: Object.fromEntries(lanes.map((lane) => [lane, lane === "lint"])),
   };
 }
+/** A scheduled run with nothing new on main since the last full run. */
+export const unchangedPlan = (sha) =>
+  lintOnly(`main has not changed since the full run of ${sha}`, { unchangedSince: sha });
+/** A main push that landed exactly the tree a full run tested. */
+export const fullRunPlan = (fullRun) =>
+  lintOnly(`the full run ${fullRun.run} of ${fullRun.head} passed on this tree`, { fullRun });
+const singleCommit = (root, before) => before === git(root, ["rev-parse", "HEAD^1"]).trim();
 export function detect({
   root = process.cwd(),
   event = process.env.EVENT_NAME,
@@ -893,8 +900,7 @@ export function detect({
     if (event === "push") {
       // A push of one commit, as a merge is, checks what that commit changed; anything
       // else (several commits, a new branch, a force push) runs everything.
-      const single = before === git(root, ["rev-parse", "HEAD^1"]).trim();
-      if (!single) return decide([], graph, graph, { event: "full", repo });
+      if (!singleCommit(root, before)) return decide([], graph, graph, { event: "full", repo });
       return decide(changed(), graph, readGraph(root, base), { event, repo });
     }
     if (event === "schedule" && unchangedSince) return unchangedPlan(unchangedSince);
@@ -918,6 +924,24 @@ export function detect({
       lanes: Object.fromEntries(lanes.map((k) => [k, true])),
     };
   }
+}
+/**
+ * What a main push still has to run, given its `plan`: nothing again that passed on its exact
+ * tree. Any doubt runs. A push of anything but one commit runs everything, as `detect` says.
+ */
+export async function withoutRepeats(plan, { single, options, ran }) {
+  if (plan.detectionError || !single) return plan;
+  const ask = (find) =>
+    find(options).catch((error) => {
+      console.warn(`Running every selected lane: ${error.message}`);
+      return undefined;
+    });
+  const fullRun = await ask(findFullRun);
+  if (fullRun) return fullRunPlan(fullRun);
+  if (plan.full) return plan;
+  const reused = await ask(findReuse);
+  // The pull request may have left out what its change cannot reach: main runs that itself.
+  return reused ? applyReuse(plan, reused, ran()) : plan;
 }
 /** In one line, what a pull request leaves out although its packages own it, and why. */
 export function leftOut({ browser, files, lanes, unreached }) {
@@ -979,19 +1003,16 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     if (last && last === git(process.cwd(), ["rev-parse", "HEAD"]).trim()) unchangedSince = last;
   }
   let plan = detect({ unchangedSince });
-  // A main push reuses the green pull request run that tested its exact tree; any doubt runs.
-  if (process.env.EVENT_NAME === "push" && !plan.full && !plan.detectionError) {
-    const reused = await findReuse({
-      sha: process.env.GITHUB_SHA,
-      repository: process.env.GITHUB_REPOSITORY,
-      token: process.env.GITHUB_TOKEN,
-    }).catch((error) => {
-      console.warn(`Running every selected lane: ${error.message}`);
-      return undefined;
+  if (process.env.EVENT_NAME === "push" && !plan.detectionError)
+    plan = await withoutRepeats(plan, {
+      single: singleCommit(process.cwd(), process.env.BEFORE_SHA),
+      options: {
+        sha: process.env.GITHUB_SHA,
+        repository: process.env.GITHUB_REPOSITORY,
+        token: process.env.GITHUB_TOKEN,
+      },
+      ran: () => detect({ event: "pull_request" }),
     });
-    // The pull request may have left out what its change cannot reach: main runs that itself.
-    if (reused) plan = applyReuse(plan, reused, detect({ event: "pull_request" }));
-  }
   writeFileSync(process.env.CI_PLAN_PATH ?? "ci-plan.json", JSON.stringify(plan, null, 2) + "\n");
   const filters = (scope, suffix = "") =>
     scope === "all" ? "all" : scope.map((name) => `--filter=${name}${suffix}`).join(" ");
