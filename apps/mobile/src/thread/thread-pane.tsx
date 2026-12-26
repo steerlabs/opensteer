@@ -827,11 +827,12 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     () =>
       groupTranscriptEntries(conversation, {
         task: !conversational,
+        chat,
         inputQueuePaused,
         startHold,
         assignments: snapshot.assignments,
       }),
-    [conversation, conversational, inputQueuePaused, startHold, snapshot.assignments],
+    [chat, conversation, conversational, inputQueuePaused, startHold, snapshot.assignments],
   );
   // `groupTranscriptEntries` builds every group afresh, so one streamed delta
   // hands back a hundred new objects for a hundred rows that did not change. An
@@ -1207,8 +1208,8 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     [chat, conversation, conversational, viewerUserId],
   );
   const observed = useMemo(
-    () => observedPosition(conversation, conversational),
-    [conversation, conversational],
+    () => observedPosition(conversation, conversational, chat),
+    [chat, conversation, conversational],
   );
   useEffect(() => {
     if (tail.current.follows) {

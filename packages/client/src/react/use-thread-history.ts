@@ -1,10 +1,5 @@
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
-import {
-  chatLeavesOut,
-  chatRows,
-  groupTranscriptEntries,
-  readsAsConversation,
-} from "../host/agent-activity-model.js";
+import { chatLeavesOut, chatRows, readsAsConversation } from "../host/agent-activity-model.js";
 import type { HostClient, ThreadSummary } from "../host/client.js";
 import type { EarlierPageState } from "../host/conversation-presentation.js";
 import type { ThreadViewState } from "../host/scoped-thread-reader.js";
@@ -86,10 +81,7 @@ export function useThreadHistory(
     );
   }, [chat, client, cut, hasMore, threadId]);
 
-  const rows = useMemo(
-    () => (chat ? chatRows(groupTranscriptEntries(entries)).length : 0),
-    [chat, entries],
-  );
+  const rows = useMemo(() => (chat ? chatRows(entries).length : 0), [chat, entries]);
   const short = chat && hasMore && rows < openingRows && stopped !== cut;
   const fill = useEffectEvent(() => {
     options.onFill?.();

@@ -27,6 +27,9 @@ import {
   activityFeedPresentation,
   conversationActivityTurn,
   conversationTurn,
+  chatRows,
+  conversationActivities,
+  chatLeavesOut,
   conversationRows,
   isRunRestarting,
   silentRunLabel,
@@ -3999,4 +4002,87 @@ it("lets a chat's own automation, such as a reminder it set, speak as the chat d
   // Elsewhere it still says which automation spoke.
   const [row] = conversationRows(groups, { atComputer: () => false, live: false });
   expect(row!.group.kind === "message" && row!.group.entry).toBe(reminder);
+});
+
+describe("what a chat says while the person waits", () => {
+  const asked = input({ position: "1" });
+  const onIt = message({ body: "On it.", position: "2" });
+  const found = message({ body: "Found your flight.", position: "4" });
+  const answer = message({ body: "You fly Friday at 9.", position: "5" });
+  const rows = (...entries: TranscriptEntry[]) =>
+    conversationRows(groupTranscriptEntries(entries, { chat: true }), {
+      atComputer: () => false,
+      chat: true,
+      live: true,
+    }).flatMap(({ group }) => (group.kind === "turn" ? [conversationTurn(group.turn)] : []));
+  const said = (turn: ReturnType<typeof conversationTurn> | undefined) =>
+    turn && [...turn.answers, ...(turn.reply ? [turn.reply] : [])].map(({ body }) => body);
+
+  it("is said as it comes, with typing under it, and stays when the answer does", () => {
+    const working = run({ personWaiting: true, status: "running" });
+    const checked = tool({ position: "3" } as Partial<ToolEntry>);
+    const writing = message({ body: "You fly", id: "stream:run-a", streaming: true });
+    const [live] = rows(working, asked, onIt, checked, found, writing);
+    expect(live).toMatchObject({ composing: true, steps: [checked] });
+    // Words still being written come whole.
+    expect(said(live)).toEqual(["On it.", "Found your flight."]);
+    const during = [working, asked, onIt, checked, found];
+    expect(incomingTranscriptMessages(during, "viewer", true, true)).toContain(found);
+    expect(observedPosition(during, true, true)).toBe("4");
+
+    const done = run({ personWaiting: true, replyMessageId: answer.id });
+    const [ended] = rows(done, asked, onIt, checked, found, answer);
+    expect(ended).toMatchObject({ composing: false, reply: answer, steps: [checked] });
+    expect(said(ended)).toEqual(["On it.", "Found your flight.", "You fly Friday at 9."]);
+    // Stopped, what it had said was still said.
+    const stopped = run({ personWaiting: true, status: "interrupted" });
+    expect(said(rows(stopped, asked, onIt, checked, found)[0])).toEqual([
+      "On it.",
+      "Found your flight.",
+    ]);
+  });
+
+  it("stands on both sides of a message that joins it, and in no reply's Activity", () => {
+    const joined = input({ id: "joined", position: "3" });
+    const entries = [
+      run({ personWaiting: true, replyMessageId: answer.id }),
+      asked,
+      onIt,
+      joined,
+      found,
+      answer,
+    ];
+    expect(rows(...entries).map(said)).toEqual([
+      ["On it."],
+      ["Found your flight.", "You fly Friday at 9."],
+    ]);
+    const groups = groupTranscriptEntries(entries, { chat: true });
+    expect(conversationActivities(groups).map(({ steps }) => steps)).toEqual([[]]);
+    expect(conversationTurnRevealing(groups, onIt.id)).toBeNull();
+    expect(chatLeavesOut(entries, onIt.id)).toBe(false);
+  });
+
+  it("is quiet in a Run of its own, until the person joins it", () => {
+    const own = (more: Partial<RunEntry>) =>
+      run({
+        startedBy: {
+          kind: "trigger",
+          displayName: "Check in",
+          occurrenceId: "toc_1",
+          source: "schedule",
+          triggerId: "trg_1",
+        } as NonNullable<RunEntry["startedBy"]>,
+        ...more,
+      });
+    const looking = message({ body: "Nothing new in mail.", position: "1" });
+    expect(rows(own({ personWaiting: false, status: "running" }), looking)).toEqual([]);
+    const joined = [
+      own({ personWaiting: true, status: "running" }),
+      looking,
+      input({ id: "joined", position: "2" }),
+      found,
+    ];
+    expect(rows(...joined).map(said)).toEqual([["Found your flight."]]);
+    expect(chatRows(joined)).toHaveLength(2);
+  });
 });

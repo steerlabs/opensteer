@@ -20,7 +20,7 @@ const voiceGuide =
   "You are on a live voice call. Speak briefly without Markdown, links or IDs. The view area of `opensteer_state` shows the person's screen.";
 
 const chatGuide =
-  "This task is a chat with the person. When they wrote or answered you in the turn, or it brings what you handed out for them, they read your final reply: say it there, and not with `send_to_person` as well. In any other turn they see only what you send with `send_to_person`. You are not shown what your scripts sent them: when they answer something you don't see, read it with `opensteer_task_read`.";
+  "This task is a chat with the person. When they wrote or answered you in the turn, or it brings what you handed out for them, they see what you write as you write it, like texts, so nothing needs `send_to_person` as well. They shouldn't have to wonder whether you're on it, and they care what it means for them, not how you work. In any other turn they see only what you send with `send_to_person`. You are not shown what your scripts sent them: when they answer something you don't see, read it with `opensteer_task_read`.";
 
 /** Include only facts the engine cannot infer from its tools or the current message. */
 export function platformGuideSectionsForRun(input: {
