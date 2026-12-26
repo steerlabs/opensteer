@@ -1,15 +1,22 @@
 import { HostTransportError } from "@opensteer/client/connections";
 // @vitest-environment happy-dom
-import { act, useSyncExternalStore } from "react";
+import { act, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { MockHostClient } from "@opensteer/client/mock";
-import { unwrapRpcResult, type HostClient } from "@opensteer/client/host";
+import { schedulesClient, unwrapRpcResult, type HostClient } from "@opensteer/client/host";
+import { SettingsLayerContext } from "../workspace/navigation.js";
 import { AutomationDetailPage } from "./automation-detail.js";
 import { AutomationEditorPage } from "./automation-editor.js";
 
 const harness = vi.hoisted(() => ({ client: null as unknown as HostClient }));
+let openSettings!: (open: boolean) => void;
+function UnderSettings({ children }: { readonly children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  openSettings = setOpen;
+  return <SettingsLayerContext value={{ open } as never}>{children}</SettingsLayerContext>;
+}
 vi.mock("../app-shell.js", () => ({
   useShell: () => ({
     hostClient: harness.client,
@@ -17,7 +24,7 @@ vi.mock("../app-shell.js", () => ({
     openMobileNavigation: () => {},
   }),
 }));
-vi.mock("../pop-up.js", () => ({ usePopUps: () => ({ success: vi.fn(), error: vi.fn() }) }));
+vi.mock("../pop-up.js", () => ({ usePopUps: () => ({ done: vi.fn(), failed: vi.fn() }) }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
 let client: MockHostClient;
@@ -40,10 +47,12 @@ async function mount() {
   await act(async () =>
     root!.render(
       <MemoryRouter initialEntries={[`/automations/${trigger.id}`]}>
-        <Routes>
-          <Route path="/automations/:triggerId" element={<AutomationDetailPage />} />
-          <Route path="/automations/:triggerId/edit" element={<AutomationEditorPage />} />
-        </Routes>
+        <UnderSettings>
+          <Routes>
+            <Route path="/automations/:triggerId" element={<AutomationDetailPage />} />
+            <Route path="/automations/:triggerId/edit" element={<AutomationEditorPage />} />
+          </Routes>
+        </UnderSettings>
       </MemoryRouter>,
     ),
   );
@@ -53,6 +62,44 @@ async function mount() {
 function button(node: HTMLElement, name: string) {
   return [...node.querySelectorAll("button")].find((b) => b.textContent?.trim() === name)!;
 }
+/** Saves in the editor; the new version redraws the form before the answer, which waits. */
+async function saveHeld() {
+  const { node, trigger } = await mount();
+  await act(async () =>
+    node.querySelector<HTMLAnchorElement>(`a[href="/automations/${trigger.id}/edit"]`)!.click(),
+  );
+  const form = await vi.waitFor(() => {
+    const found = node.querySelector("form");
+    if (!found) throw new Error("The editor never opened");
+    return found;
+  });
+  const answer = Promise.withResolvers<void>();
+  const dispatch = client.dispatch.bind(client);
+  vi.spyOn(client, "dispatch").mockImplementation((async (command: never) => {
+    const result = await dispatch(command);
+    await schedulesClient(client).detail(trigger.id).refresh();
+    await answer.promise;
+    return result;
+  }) as never);
+  await act(async () => form.requestSubmit());
+  await vi.waitFor(() => expect(node.querySelector("form")).not.toBe(form));
+  return { answer, node };
+}
+
+it("goes back to the automation once its code is saved, though the new version redraws the form first", async () => {
+  const { answer, node } = await saveHeld();
+  await act(async () => answer.resolve());
+  expect(node.querySelector("form")).toBeNull();
+  expect(node.textContent).toContain("Where it runs and talks to you");
+});
+
+it("stays when Settings was opened over the editor meanwhile", async () => {
+  const { answer, node } = await saveHeld();
+  await act(async () => openSettings(true));
+  await act(async () => answer.resolve());
+  expect(node.querySelector("form")).not.toBeNull();
+});
+
 it("opens the code editor once the connection returns, after a read the outage interrupted", async () => {
   client = new MockHostClient({ latencyMs: 0 });
   await client.load();
