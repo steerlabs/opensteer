@@ -83,7 +83,10 @@ class PhoneRuntime(private val service: AgentPhoneAccessibilityService, private 
         .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "opensteer:agent-phone")
 
     /** The module for one identity. Runtime thread only. */
-    private class Session(var identity: PhoneIdentity, val module: IntegrationsModule)
+    internal class Session(var identity: PhoneIdentity, build: (hostUrl: () -> String) -> IntegrationsModule) {
+        // Setup can move this same enrollment while the module lives.
+        val module = build { this.identity.hostUrl }
+    }
 
     @Volatile
     private var session: Session? = null
@@ -163,7 +166,7 @@ class PhoneRuntime(private val service: AgentPhoneAccessibilityService, private 
         if (!needed && wakeLock.isHeld) wakeLock.release()
     }
 
-    private fun open(identity: PhoneIdentity): Session {
+    private fun open(identity: PhoneIdentity) = Session(identity) { hostUrl ->
         val outbox = StreamOutbox()
         lateinit var module: IntegrationsModule
         val operations = executor.forOwner(authorityChanged = display::authorityChanged) { stopped -> module.sessionStopped(stopped.id, stopped.runId) }
@@ -173,13 +176,13 @@ class PhoneRuntime(private val service: AgentPhoneAccessibilityService, private 
             stops = phone.settings.stopJournal(identity.runnerId),
             paused = { phone.settings.paused },
             log = { Log.i(TAG, it) },
-            display = { message -> display.handle(message, identity.hostUrl, operations) { frame -> connection.post {
+            display = { message -> display.handle(message, hostUrl(), operations) { frame -> connection.post {
                 if (outbox.attached?.fence == message.fence) outbox.attached?.send(frame)
             } } },
             displayAvailable = { android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).codecInfos.any { info -> info.isEncoder && info.supportedTypes.any { it.equals("video/avc", ignoreCase = true) } } },
             displayLost = display::lost,
         )
-        return Session(identity, module)
+        module
     }
 
     override val module: IntegrationsModule get() = requireNotNull(session).module
