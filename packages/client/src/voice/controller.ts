@@ -327,8 +327,8 @@ export class VoiceController {
     this.dismissNotice();
     const baseline = this.#input.hostClient.getSnapshot();
     const media = this.#input.media;
-    if (!media || !baseline.voiceAvailable) {
-      this.#publish({ notice: notice(!media ? "microphone-unavailable" : "update-computer") });
+    if (!media) {
+      this.#publish({ notice: notice("microphone-unavailable") });
       return;
     }
     const session: VoiceSession = {
@@ -441,7 +441,6 @@ export class VoiceController {
         harnessInstanceId: opened.harnessInstanceId,
         rpc: this.#input.hostClient.rpc,
         origin: this.#input.hostClient.messageOrigin?.(),
-        workspace: this.#input.hostClient.workspaceAvailable,
         media,
         subscribeMetering: this.#subscribeMetering,
         createId: () => session.id,
@@ -561,9 +560,7 @@ export class VoiceController {
   #readView(session: VoiceSession): void {
     this.#timers.clear(session.viewTimer);
     session.viewTimer = null;
-    const orientation = this.#input.screen?.orientation() ?? { threadId: null, tabId: null };
-    const { threadId, tabId } = orientation;
-    const view = this.#input.hostClient.workspaceAvailable ? orientation : { threadId, tabId };
+    const view = this.#input.screen?.orientation() ?? { threadId: null, tabId: null };
     session.view = { key: JSON.stringify(view), view };
     this.#sendView(session);
   }
@@ -609,7 +606,7 @@ export class VoiceController {
     | undefined;
 
   #availability(snapshot: HostSnapshot) {
-    if (!snapshot.voiceAvailable || !this.#input.media) {
+    if (!this.#input.media) {
       this.#availabilityCache = undefined;
       return { available: false, workspaceHint: null };
     }
@@ -683,8 +680,7 @@ export class VoiceController {
       (viewerKnown &&
         (snapshot.deploymentId !== session.baseline.deploymentId ||
           snapshot.user?.id !== session.baseline.user?.id ||
-          snapshot.session !== "authenticated" ||
-          !snapshot.voiceAvailable)) ||
+          snapshot.session !== "authenticated")) ||
       (viewerKnown &&
         session.account !== null &&
         accountResources.every((kind) => snapshot.loadedResources.includes(kind)) &&
@@ -696,7 +692,7 @@ export class VoiceController {
     if (!viewerKnown) return;
     if (session.waiting !== snapshot.waitingRequests) {
       session.waiting = snapshot.waitingRequests;
-      if (session.call && this.#input.hostClient.workspaceAvailable) this.#scheduleView(session);
+      if (session.call) this.#scheduleView(session);
     }
     this.#readActivity(session);
     this.#readWork(session, snapshot);

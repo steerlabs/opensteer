@@ -1627,9 +1627,7 @@ export function closeLocalTab(client: HostClient, tabId: TabId) {
       client.syncLocalTabs({
         runnerId: opening.input.runnerId,
         tabs: [],
-        ...(client.getSnapshot().tabCloseGenerationAvailable
-          ? { closedTabs: [closed] }
-          : { closedTabIds: [tabId] }),
+        closedTabs: [closed],
       }),
     );
   });

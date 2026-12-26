@@ -3,7 +3,6 @@ import { readFileSync } from "node:fs";
 import { act } from "react";
 
 import { describe, expect, it, vi } from "vitest";
-import type { HostSnapshot } from "@opensteer/client/host";
 
 import {
   client,
@@ -214,34 +213,5 @@ describe("task marks", () => {
     expect(document.body.textContent).toContain("Couldn't confirm this icon changed.");
     expect(document.body.textContent).not.toContain("Icon refused");
     expect(element(".conv-header .task-mark").getAttribute("data-icon")).toBe("plane");
-  });
-  it("hides task mark edits on a Host without task marks", async () => {
-    let last: HostSnapshot | null = null;
-    let held: HostSnapshot | null = null;
-    await mount(`/tasks/${flights}`, {
-      hostClient: (source) =>
-        new Proxy(source, {
-          get(target, name) {
-            if (name === "getSnapshot")
-              return () => {
-                const current = target.getSnapshot();
-                if (current !== last) {
-                  last = current;
-                  held = { ...current, taskMarksAvailable: false };
-                }
-                return held!;
-              };
-            const value = Reflect.get(target, name);
-            return typeof value === "function" ? value.bind(target) : value;
-          },
-        }),
-    });
-    await act(async () =>
-      element(`.side-task[data-thread-id="${flights}"]`).dispatchEvent(
-        new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
-      ),
-    );
-    expect(document.querySelector('[data-action="rename"]')).not.toBeNull();
-    expect(document.querySelector('[data-action="change-icon"]')).toBeNull();
   });
 });

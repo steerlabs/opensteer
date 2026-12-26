@@ -220,7 +220,7 @@ it.each([1, 2, 3, 4, 5, 6, 7, 8])(
         socket = connected;
         return connected as unknown as WebSocketClient;
       },
-      capabilities: ["browser-target-control-v1"],
+      capabilities: [],
     });
     disposals.push(() => {
       client.dispose();

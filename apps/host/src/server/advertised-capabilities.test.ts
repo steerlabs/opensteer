@@ -142,3 +142,48 @@ it("fits a fully enabled Personal Host in the shipped deployment parsers", () =>
     statusInfo: { reason: null, status: "ready" },
   });
 });
+
+// Written out, not read from `everyHomeHas`: a name dropped there is dropped by the Home too. One
+// goes only once no released app that asks for it can still open a Home of this version.
+const releasedAppsAsk = [
+  "ai-setup-v1",
+  "automatic-engine-updates-v1",
+  "automatic-models-v1",
+  "browser-backend-v1",
+  "browser-control-retarget-v1",
+  "browser-profile-manage-v1",
+  "browser-search-suggestions-v1",
+  "browser-target-control-v1",
+  "harness-update-v1",
+  "integration-app-finish-v1",
+  "integration-app-return-port-v1",
+  "message-execution-v1",
+  "message-origin-v1",
+  "model-access-v1",
+  "ownerViewWindows",
+  "page-by-tab-v1",
+  "quiet-tasks-v1",
+  "restore-resume-v1",
+  "tab-close-generation-v1",
+  "tab-pins-v1",
+  "tab-reopen-v1",
+  "task-arrangement-v1",
+  "task-family-v1",
+  "task-group-order-v1",
+  "task-group-pins-v1",
+  "task-groups-v1",
+  "task-marks-v1",
+  "thread-titles-v1",
+  "transcript-deferred-work-v1",
+  "usage-limit-recovery-v1",
+  "voice-run-v1",
+  "work-follows-main-computer-v1",
+  "workspace-v1",
+];
+
+it("advertises what released apps ask for, whatever its setup", () => {
+  const bare = advertisedCapabilities({
+    authenticator: { identity: { nativeOpenIdConfiguration: () => null } } as never,
+  });
+  expect(bare).toEqual(expect.arrayContaining(releasedAppsAsk));
+});

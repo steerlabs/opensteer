@@ -69,9 +69,8 @@ function SearchResults({ query }: { query: string }) {
   const results = searchSettings(
     query,
     {
-      quietTasks: snapshot.quietTasksAvailable === true && snapshot.quietTaskDays !== null,
+      quietTasks: snapshot.quietTaskDays !== null,
       manager: snapshot.chatTasksAvailable === true,
-      suggestions: snapshot.searchSuggestionsAvailable === true,
       privacy: telemetry?.available === true,
       point: pointSettings?.available === true,
       export: !!hostClient.exportEverything,

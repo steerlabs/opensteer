@@ -2,17 +2,16 @@ import { useMemo } from "react";
 import type { HostClient } from "../host/client.js";
 import { compactConversation, conversationRoom } from "../host/conversation-room.js";
 import { hostMessageOutbox } from "../host/message-outbox.js";
-import { heldThread, taskCanBeDone } from "../host/task-list.js";
+import { heldThread } from "../host/task-list.js";
 import { taskMenuRows, type ChatShown, type TaskMenuRow } from "../host/task-menu.js";
 import { threadPlacementOptions } from "../host/thread-placement.js";
 import { sameFields } from "../host/thread-scope.js";
-import { isVoiceThread } from "../voice/controller.js";
 import { useHostSelector } from "./use-host-snapshot.js";
 
 /**
  * The menu behind a task's title, live. The engines summarize by themselves once they have to, so
  * how full the conversation is stands here, to be looked up, and never by the message box. A Voice
- * conversation is no task, and is only searched.
+ * conversation is no task, and is only searched: it says so itself, before the settings do.
  */
 export function useTaskMenu(
   client: HostClient,
@@ -31,14 +30,14 @@ export function useTaskMenu(
   const offers = useHostSelector(
     client,
     (snapshot) => {
-      const voice = isVoiceThread(snapshot, threadId);
-      const thread = voice ? null : heldThread(snapshot, threadId);
-      const room = thread && conversationRoom(thread, placements);
+      const held = heldThread(snapshot, threadId);
+      const task = held?.purpose === "task" ? held : null;
+      const room = task && conversationRoom(task, placements);
       return {
         compacts: room?.compacts === true,
-        done: thread && taskCanBeDone(snapshot, thread) ? thread.doneAt !== null : null,
+        done: task && task.doneAt !== null,
         fullness: room?.fullness ?? null,
-        rename: snapshot.threadRenameAvailable && !voice,
+        rename: task !== null,
       };
     },
     sameFields,

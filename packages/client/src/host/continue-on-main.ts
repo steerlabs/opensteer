@@ -17,10 +17,9 @@ export interface ContinueOnMainOffer {
 /**
  * A task that can't start on its computer now, because that is offline, has tasks turned off or
  * never confirmed that the last Run stopped, can go on at the main computer. Null while it can
- * start, on the main computer itself, and at a Home that can't do it.
+ * start, and on the main computer itself.
  */
 export function continueOnMainOffer(input: {
-  readonly capable: boolean;
   readonly environments: readonly EnvironmentSummary[];
   /** The task's automations; absent until they are read, and when that failed. */
   readonly automations?: readonly ThreadAutomation[] | undefined;
@@ -30,7 +29,7 @@ export function continueOnMainOffer(input: {
   };
 }): ContinueOnMainOffer | null {
   const { environments, thread } = input;
-  if (!input.capable || thread.status === "archived") return null;
+  if (thread.status === "archived") return null;
   const here = environments.find(({ id }) => id === thread.environmentId);
   const main = environments.find(({ kind }) => kind === "main");
   // One that wakes for its work needs no other computer.

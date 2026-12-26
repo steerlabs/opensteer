@@ -571,17 +571,29 @@ it("gates optional RPCs on the current verified descriptor without blocking the 
     fetch,
     onAuthenticationRequired: vi.fn(),
     onVersionMismatch,
-    supports: (capability) => enabled && capability === "automatic-models-v1",
+    supports: (capability) => enabled && capability === "mcp-servers-v1",
   });
   const unsupported = { ok: false, error: { reason: "unsupported", retryable: false } };
-  await expect(client["automaticModels.get"]({})).resolves.toMatchObject(unsupported);
+  const servers = {
+    environmentId: createId("environment"),
+    harnessInstanceId: createId("harnessInstance"),
+  };
+  await expect(client["harness.mcpServers.list"](servers)).resolves.toMatchObject(unsupported);
   await expect(
-    client["commands.dispatch"]({ type: "tab.reopen", idempotencyKey: "newer-app" }),
+    client["commands.dispatch"]({
+      ...servers,
+      type: "harness.mcpServer.signIn",
+      mcpServer: "docs",
+      idempotencyKey: "newer-app",
+    }),
   ).resolves.toMatchObject(unsupported);
   expect(fetch).not.toHaveBeenCalled();
   enabled = true;
-  await expect(client["automaticModels.get"]({})).resolves.toMatchObject(unsupported);
+  await expect(client["harness.mcpServers.list"](servers)).resolves.toMatchObject(unsupported);
   expect(fetch).toHaveBeenCalledOnce();
+  // What every Home has is never asked for, whatever this one is thought to lack.
+  await client["automaticModels.get"]({});
+  expect(fetch).toHaveBeenCalledTimes(2);
   expect(onVersionMismatch).not.toHaveBeenCalled();
 });
 

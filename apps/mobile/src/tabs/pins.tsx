@@ -6,9 +6,8 @@ import {
   tabTakesPin,
   unpinTabInput,
   type HostClient,
-  type HostSnapshot,
 } from "@opensteer/client/host";
-import { useHostSelector, useTab, useTabLayout } from "@opensteer/client/react";
+import { useTab, useTabLayout } from "@opensteer/client/react";
 import type { TabId } from "@opensteer/core";
 import * as Haptics from "expo-haptics";
 import {
@@ -83,8 +82,6 @@ export function useStandsAtFoot(tabId: string | null): RefObject<HostInstance | 
   return view;
 }
 
-export const selectTabPins = (snapshot: HostSnapshot) => snapshot.tabPinsAvailable === true;
-
 /**
  * Pin or Unpin for the tab a screen shows, for that screen's own menu; null where the tab cannot
  * take one. A menu has no line to say why a choice is off, so with every place taken Pin stays
@@ -92,11 +89,10 @@ export const selectTabPins = (snapshot: HostSnapshot) => snapshot.tabPinsAvailab
  */
 export function usePinChoice(hostClient: HostClient, tabId: TabId): NativeMenuOption | null {
   const pins = use(PinsContext);
-  const available = useHostSelector(hostClient, selectTabPins);
   const tab = useTab(hostClient, tabId);
   const layout = useTabLayout(hostClient);
   const pinned = isTabPinned(layout, tabId);
-  const takes = pins !== null && tabTakesPin({ tabPinsAvailable: available }, tab);
+  const takes = pins !== null && tabTakesPin(tab);
   const press = useCallback(() => {
     if (pins !== null) void setPinned(hostClient, tabId, !pinned, pins);
   }, [hostClient, pinned, pins, tabId]);

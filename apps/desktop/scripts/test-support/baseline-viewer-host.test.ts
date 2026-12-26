@@ -101,6 +101,9 @@ it("admits a targeted viewer and carries its input, with no picture on its socke
     "control",
     undefined,
     () => 60_000,
+    undefined,
+    undefined,
+    () => true,
   );
   const release = store.retain(sessionId, surfaceId);
   try {

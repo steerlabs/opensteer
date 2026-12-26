@@ -880,7 +880,7 @@ describe("sidebar Tasks until Done", () => {
             transport = new MockPersonalHost(source);
             http = new HttpHostClient({
               baseUrl: "http://scoped-host",
-              capabilities: ["quiet-tasks-v1"],
+              capabilities: [],
               webSocketFactory: transport.connect,
               fetch: async (input, init) => {
                 const { pathname } = new URL(input instanceof Request ? input.url : String(input));

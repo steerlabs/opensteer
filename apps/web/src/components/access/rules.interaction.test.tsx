@@ -558,7 +558,6 @@ it("finds an app, folder, tool, legacy name, and access rules from Settings", as
         point: true,
         privacy: true,
         quietTasks: true,
-        suggestions: true,
       },
       view,
     );

@@ -3,6 +3,7 @@ import { presentClientIssue } from "@opensteer/client/feedback";
 import Animated from "react-native-reanimated";
 import { move } from "../ui/motion.js";
 import {
+  sameTaskListSource,
   doneDays,
   doneTaskList,
   doneTime,
@@ -16,9 +17,9 @@ import {
   type TaskRow,
 } from "@opensteer/client/host";
 import {
+  useDoneTasks,
   useTaskSearch,
   type TaskMessageMatch,
-  useClientConnection,
   useHostSnapshot,
   useVoiceOn,
 } from "@opensteer/client/react";
@@ -56,7 +57,7 @@ import {
   useTaskGroups,
   type GroupSection,
 } from "./task-groups.js";
-import { sameMobileTaskList, useTaskPlaceMenus } from "./task-place.js";
+import { useTaskPlaceMenus } from "./task-place.js";
 
 /**
  * The reader's tasks as a full screen: every one on the Deployment, for
@@ -127,7 +128,7 @@ export function TasksPane(props: {
   const { hostClient, query } = props;
   const doneOnly = props.done === true;
   const insets = useListContentInsets(space[32]);
-  const { snapshot } = useHostSnapshot(hostClient, sameMobileTaskList);
+  const { snapshot } = useHostSnapshot(hostClient, sameTaskListSource);
   const { width } = useSafeAreaFrame();
   const paddingLeft = Math.max(0, insets.paddingLeft - space[12]);
   const paddingRight = Math.max(0, insets.paddingRight - space[12]);
@@ -138,45 +139,29 @@ export function TasksPane(props: {
     (threadId: string) => hostClient.warmThreadCheckpoint?.(threadId),
     [hostClient],
   );
-  const { readyRevision } = useClientConnection(hostClient.connection);
   const [refreshing, setRefreshing] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   // Show more answers beside itself when the earlier page didn't come.
   const [earlierFailed, setEarlierFailed] = useState(false);
   const loadingEarlierRef = useRef(false);
 
-  // A Host that keeps Done newest Done first lists it apart; an older one
-  // leaves it in the asked-ordered list.
-  const keepsDone = snapshot.quietTasksAvailable === true && doneOnly;
-  const doneList = useMemo(
-    () => (keepsDone ? doneTaskList(snapshot) : null),
-    [keepsDone, snapshot],
-  );
-  const doneLoaded = doneList !== null;
-
-  // Asked again each time the connection is ready, until the list has come.
-  useEffect(() => {
-    if (!keepsDone || doneLoaded || readyRevision === 0) return;
-    void hostClient.loadDoneTasks().catch(() => undefined);
-  }, [doneLoaded, hostClient, keepsDone, readyRevision]);
+  const doneList = useMemo(() => (doneOnly ? doneTaskList(snapshot) : null), [doneOnly, snapshot]);
+  useDoneTasks(doneOnly ? hostClient : null);
 
   const now = Date.now();
   const read = snapshot.tasks;
   const searching = query.trim() !== "";
   const list = useMemo(() => taskList(snapshot), [snapshot]);
-  const available = snapshot.taskGroupsAvailable === true && !doneOnly;
-  const groupsPinnable = snapshot.taskGroupPinsAvailable === true;
   const {
     collapsed,
     toggle,
     select,
     move: moveGroup,
     sheet,
-  } = useTaskGroups(hostClient, list, available, props.onNewTask);
-  const doneAlone = doneOnly && keepsDone;
-  const loaded = doneAlone ? doneList !== null : read !== null;
-  const doneRows = keepsDone ? (doneList?.rows ?? []) : list.done;
-  const moreAsked = !doneAlone && list.hasMore;
+  } = useTaskGroups(hostClient, list, props.onNewTask);
+  const loaded = doneOnly ? doneList !== null : read !== null;
+  const doneRows = doneList?.rows ?? [];
+  const moreAsked = !doneOnly && list.hasMore;
   const moreDone = doneList?.hasMore === true;
   // The shared matcher decides what a query finds; the list decides the order.
   const matches = searching
@@ -187,7 +172,7 @@ export function TasksPane(props: {
           ),
           query,
           taskAttention(snapshot),
-          available ? list.groups : [],
+          doneOnly ? [] : list.groups,
         ).map(({ id }) => id),
       )
     : null;
@@ -209,13 +194,7 @@ export function TasksPane(props: {
     for (const day of doneDays(doneRows.filter(shown), now))
       append(day.title, day.rows, "done", doneTime);
   } else {
-    const { pinned, rest } = taskSections(
-      list,
-      available,
-      collapsed,
-      null,
-      searching ? shown : undefined,
-    );
+    const { pinned, rest } = taskSections(list, collapsed, null, searching ? shown : undefined);
     append("Chats", list.chats.filter(shown), "open");
     // Pinned and the rest are alike: tasks and groups in the person's order.
     for (const [title, entries] of [
@@ -338,15 +317,7 @@ export function TasksPane(props: {
             </View>
           );
         case "group":
-          return (
-            <TaskGroupHeader
-              {...item.header}
-              live={live}
-              pinnable={groupsPinnable}
-              toggle={toggle}
-              select={select}
-            />
-          );
+          return <TaskGroupHeader {...item.header} live={live} toggle={toggle} select={select} />;
         case "section":
           return (
             <View style={styles.section}>
@@ -380,19 +351,7 @@ export function TasksPane(props: {
         }
       }
     },
-    [
-      groupsPinnable,
-      hostClient,
-      live,
-      select,
-      toggle,
-      menuFor,
-      moveTask,
-      onOpenTask,
-      origins,
-      rowWidth,
-      warmTask,
-    ],
+    [hostClient, live, select, toggle, menuFor, moveTask, onOpenTask, origins, rowWidth, warmTask],
   );
 
   return (

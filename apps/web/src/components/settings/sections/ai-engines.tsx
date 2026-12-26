@@ -119,11 +119,7 @@ export function AiEnginesSection({ children = null }: { readonly children?: Reac
     );
   return (
     <AiEngineSettings
-      background={
-        hostClient.automaticModelsAvailable?.()
-          ? { error: background.error !== null, view: background.data }
-          : null
-      }
+      background={{ error: background.error !== null, view: background.data }}
       client={hostClient}
       environments={snapshot.environments}
       footer={children}
@@ -145,7 +141,6 @@ export function AiEnginesSection({ children = null }: { readonly children?: Reac
       placements={placements}
       preferences={snapshot.executionPreferences}
       startingEnvironmentIds={startingEnvironmentIds}
-      updatesAvailable={snapshot.harnessUpdateAvailable === true}
     >
       <DefaultModelSettings client={hostClient} />
       <ModelAccessSettings client={hostClient} />
@@ -366,7 +361,6 @@ export function AiEngineSettings({
   placements,
   preferences = emptyExecutionPreferences,
   startingEnvironmentIds,
-  updatesAvailable = false,
 }: {
   /** What runs Opensteer's own jobs; null where the Host can't say. */
   readonly background?: BackgroundModels | null;
@@ -391,7 +385,6 @@ export function AiEngineSettings({
   /** The person's favorite and hidden models. */
   readonly preferences?: ExecutionPreferences;
   readonly startingEnvironmentIds?: ReadonlySet<string> | undefined;
-  readonly updatesAvailable?: boolean;
 }) {
   // The address carries the chosen computer and any open detail page so reloads,
   // shared links and Back stay on the same computer. With none in the address,
@@ -942,7 +935,6 @@ export function AiEngineSettings({
     engineStatus({
       engine,
       environment,
-      hostTakesUpdates: updatesAvailable,
       pending: pendingStep(engine),
     });
   const installed = engines.filter(engineInstalled);

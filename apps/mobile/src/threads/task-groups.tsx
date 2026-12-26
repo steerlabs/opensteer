@@ -1,5 +1,4 @@
 import {
-  listItemRows,
   taskGroupDeletion,
   taskGroupEmpty,
   taskGroupOffer,
@@ -71,7 +70,7 @@ type Panel =
 
 /** What a group's menu offers, in its sections. */
 function choices(
-  group: Pick<GroupSection["header"], "pinned" | "up" | "down"> & { readonly pinnable: boolean },
+  group: Pick<GroupSection["header"], "pinned" | "up" | "down">,
   choose: (action: GroupAction) => void,
   arrange?: (() => void) | undefined,
 ): readonly (readonly NativeMenuOption[])[] {
@@ -84,11 +83,7 @@ function choices(
     [
       option("new", "New task", "square.and.pencil"),
       option("rename", "Rename", "pencil"),
-      ...(!group.pinnable
-        ? []
-        : group.pinned
-          ? [option("unpin", "Unpin", "pin.slash")]
-          : [option("pin", "Pin", "pin")]),
+      group.pinned ? option("unpin", "Unpin", "pin.slash") : option("pin", "Pin", "pin"),
     ],
     [
       ...(arrange ? [arrangeOption(arrange)] : []),
@@ -105,12 +100,10 @@ export type TaskEntry =
 
 /**
  * Keep each task in exactly one section, including when a list is filtered: Pinned, then the
- * rest, each in the person's order, tasks and groups among each other. Without groups, every
- * task is in none.
+ * rest, each in the person's order, tasks and groups among each other.
  */
 export function taskSections(
   list: TaskList,
-  available: boolean,
   collapsed: ReadonlySet<string>,
   selected: string | null,
   matches?: (row: TaskRow) => boolean,
@@ -118,13 +111,11 @@ export function taskSections(
   const kept = (rows: readonly TaskRow[]) => (matches ? rows.filter(matches) : rows);
   const task = (row: TaskRow): TaskEntry => ({ key: row.threadId, kind: "task", row });
   const part = (items: readonly TaskListItem[]) =>
-    available
-      ? items.flatMap((item): TaskEntry[] => {
-          if (item.kind === "task") return kept([item.row]).map(task);
-          const section = groupSection(item.group, list, collapsed, selected, matches);
-          return section ? [section] : [];
-        })
-      : kept(listItemRows(items)).map(task);
+    items.flatMap((item): TaskEntry[] => {
+      if (item.kind === "task") return kept([item.row]).map(task);
+      const section = groupSection(item.group, list, collapsed, selected, matches);
+      return section ? [section] : [];
+    });
   return { pinned: part(list.pinned), rest: part(list.items) };
 }
 
@@ -133,7 +124,6 @@ export type GroupSection = NonNullable<ReturnType<typeof groupSection>>;
 export function useTaskGroups(
   host: HostClient | null,
   list: TaskList | null,
-  available: boolean,
   newTask: ((id: string) => void) | undefined,
   /** A group just made is in the list, where it stands: brought into view if out of it. */
   onCreated?: (groupId: string) => void,
@@ -143,7 +133,7 @@ export function useTaskGroups(
   const [panel, show] = useState<Panel | null>(null);
   useEffect(() => {
     show(null);
-  }, [host, available]);
+  }, [host]);
   const [made, setMade] = useState<string | null>(null);
   useEffect(() => {
     if (made === null || !list?.groups.some(({ id }) => id === made)) return;
@@ -200,10 +190,10 @@ export function useTaskGroups(
     collapsed,
     select,
     toggle: store.toggle,
-    move: available ? move : null,
-    create: available ? create : null,
+    move,
+    create,
     sheet:
-      available && host && list && panel ? (
+      host && list && panel ? (
         <GroupSheet host={host} list={list} onCreated={setMade} panel={panel} show={show} />
       ) : null,
   };
@@ -318,8 +308,6 @@ export const TaskGroupHeader = memo(function TaskGroupHeader(
       live: boolean;
       /** Match the plain task rows in the sidebar. */
       plain?: boolean;
-      /** The Home takes it into Pinned. */
-      pinnable: boolean;
       rowWidth?: number | undefined;
       onArrange?: (() => void) | undefined;
     },

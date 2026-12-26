@@ -18,6 +18,7 @@ import {
 } from "@opensteer/protocol";
 import {
   apiVersionHeaders,
+  everyHomeHas,
   type HostCapability,
   type ServedApiVersions,
 } from "@opensteer/deployment-authority";
@@ -256,7 +257,8 @@ async function request<Name extends keyof typeof hostApi>(
       : hostFeatureCapabilities[`rpc ${name}`];
   // Refuse here only what the Home is known to lack. Until its capabilities are read, the Home
   // answers for itself: a guess would hide a feature an up-to-date Home has.
-  if (required && options.supports?.(required) === false) return unsupported();
+  if (required && !everyHomeHas.has(required) && options.supports?.(required) === false)
+    return unsupported();
   const serialized = JSON.stringify(payload);
   if (new TextEncoder().encode(serialized).byteLength > maximumRpcPayloadBytes)
     return rpcError("invalid-payload", `Input for ${name} exceeds the RPC byte limit.`, false);

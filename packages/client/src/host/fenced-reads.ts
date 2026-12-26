@@ -126,6 +126,13 @@ export class FencedReads {
     return promise;
   }
 
+  /** Settles as the run of `key` in flight does; null when none flies, or it is to run again. */
+  join(key: string): Promise<void> | null {
+    const slot = this.#slots.get(key);
+    if (!slot?.controller || slot.dirty) return null;
+    return new Promise((resolve, reject) => slot.waiters.push({ resolve, reject }));
+  }
+
   /** What a run of `key` read may be out of date: it will not install, and runs again. */
   changed(key: string) {
     this.#bump(key);

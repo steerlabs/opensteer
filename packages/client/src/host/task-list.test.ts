@@ -846,7 +846,6 @@ describe("doneTaskList", () => {
     const held = snapshot(entries, { unread: [3] });
     const state: HostSnapshot = {
       ...held,
-      quietTasksAvailable: true,
       tasks: { entries: [], window: base.tasks!.window },
       doneTasks: { [mainDoneTasks]: { entries: held.tasks!.entries, window: base.tasks!.window } },
     };
@@ -1569,14 +1568,10 @@ describe("arranging the list", () => {
     });
   });
 
-  it("is arranged on a Home that arranges lists, once it says which groups there are", () => {
-    const home = { taskArrangementAvailable: true, taskGroups: null };
-    expect(tasksArrangeable(home)).toBe(true);
-    expect(tasksArrangeable({ ...home, taskArrangementAvailable: false })).toBe(false);
-    expect(tasksArrangeable({ taskGroups: null })).toBe(false);
+  it("is arranged once the Home says which groups there are", () => {
+    expect(tasksArrangeable({ taskGroups: [] })).toBe(true);
     // Before they arrive every task looks like it is in none, and a drop would take it out of its own.
-    expect(tasksArrangeable({ ...home, taskGroupsAvailable: true })).toBe(false);
-    expect(tasksArrangeable({ ...home, taskGroupsAvailable: true, taskGroups: [] })).toBe(true);
+    expect(tasksArrangeable({ taskGroups: null })).toBe(false);
   });
 
   it("lists a Done task outside Pinned, whatever a stale copy says", () => {
