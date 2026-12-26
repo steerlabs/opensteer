@@ -57,6 +57,7 @@ interface Link {
   bulkCopySites?: Set<string> | undefined;
   generation: number;
   ready: boolean;
+  moveUnconfirmed?: boolean;
   reconnectTimer: ReturnType<typeof setTimeout> | null;
   socket: WebSocket | null;
   state: ConnectionState;
@@ -109,6 +110,7 @@ const attentionStates = new Set<ConnectionState>([
   "update-required",
   "host-outdated",
   "different-opensteer",
+  "move-unconfirmed",
 ]);
 
 let alertQueue: Promise<void> = Promise.resolve();
@@ -344,7 +346,9 @@ function displayState(connection: Connection): ConnectionState {
   if (needsReplacement(connection)) {
     return nativeState === "connecting" ? "connecting" : "waiting-for-desktop";
   }
-  const live = links.get(connection.sourceId)?.state ?? "connecting";
+  const current = links.get(connection.sourceId);
+  if (current?.moveUnconfirmed && connection.held?.state !== "ended") return "move-unconfirmed";
+  const live = current?.state ?? "connecting";
   if (needsEndCheck(connection)) return live === "ended" ? "connecting" : live;
   return persistedState(connection) ?? live;
 }
@@ -647,6 +651,7 @@ async function receive(
     }
     if (current.generation !== generation) return;
     current.ready = true;
+    current.moveUnconfirmed = false;
     current.state = "connected";
     current.backoffAttempt = 0;
     void reconcileAlerts({ clearSourceId: connection.sourceId });
@@ -1127,6 +1132,15 @@ async function connectViaNativeHost(options?: { readonly force?: boolean }): Pro
       ? sameHome.find((item) => item.sourceId === reply.replaces && item.held?.state !== "ended")
       : (pinned ?? ended);
     if (!existing && (reply.replaces || sameHome.length)) {
+      // Older desktops can issue a fresh invitation but cannot confirm a move.
+      // Keep the old pin and its site choices while the desktop updates.
+      if (!reply.replaces && sameHome.length === 1) {
+        const current = links.get(sameHome[0]!.sourceId);
+        if (current && !current.ready) {
+          current.moveUnconfirmed = true;
+          void reconcileAlerts();
+        }
+      }
       nativeState = "needs-desktop";
       return;
     }
