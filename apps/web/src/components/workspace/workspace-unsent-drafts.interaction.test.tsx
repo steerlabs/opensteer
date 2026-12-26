@@ -311,7 +311,7 @@ describe("what a person has written and not sent", () => {
     );
     const own = await until("What was written in it was never a draft of its own", () => {
       const reopen = [
-        ...document.querySelectorAll<HTMLButtonElement>(".side-section--tasks details button"),
+        ...document.querySelectorAll<HTMLButtonElement>(".side-list .side-link__main"),
       ].find((button) => button.textContent === "And tell Ada");
       expect(reopen).toBeDefined();
       return reopen!;
