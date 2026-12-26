@@ -12,6 +12,8 @@ import {
   mainComputerWords,
   waitingCloudComputer,
   waitingCloudComputerView,
+  waitingCloudComputerCommand,
+  type WaitingCloudAction,
   type DeviceScreenRow,
   type HomeKindFact,
   type MainComputerChoice,
@@ -272,20 +274,20 @@ function HeldNotice({ hold }: { readonly hold: MainComputerHoldView }) {
   );
 }
 
-/** Once everything is there, until the person answers. Closing it is "Not now", for every app. */
+/** Only show a choice here. Progress and Stop live in Devices. */
 function CloudComputerReadyNotice() {
   const { snapshot } = useShell();
   const notNow = useNotNow();
-  const switchTo = useSwitchToCloudComputer();
+  const choose = useCloudChoice();
   const waiting = waitingCloudComputer(snapshot.mainComputer);
   if (!waiting || waiting.notNow) return null;
-  const { ready, title, detail } = waitingCloudComputerView(waiting);
-  return ready ? (
+  const { action, title, detail } = waitingCloudComputerView(waiting);
+  return action ? (
     <ComposerNotice
       about="computer"
       action={{
-        label: mainComputerWords("ready.move"),
-        run: () => void switchTo(waiting.computerId).catch(() => undefined),
+        label: mainComputerWords(`ready.${action}`),
+        run: () => choose(action, waiting.computerId),
       }}
       detail={detail}
       icon="cloud"
@@ -295,13 +297,12 @@ function CloudComputerReadyNotice() {
   ) : null;
 }
 
-/** On Devices for as long as the Cloud Computer waits, whatever they answered. */
 function CloudComputerReadyStatus() {
   const { snapshot } = useShell();
-  const notNow = useNotNow();
+  const choose = useCloudChoice();
   const waiting = waitingCloudComputer(snapshot.mainComputer);
   if (!waiting) return null;
-  const { ready, title, detail } = waitingCloudComputerView(waiting);
+  const { action, canStop, title, detail } = waitingCloudComputerView(waiting);
   return (
     <div className="main-hold" role="status">
       <span aria-hidden className="main-hold__glyph">
@@ -311,17 +312,22 @@ function CloudComputerReadyStatus() {
         <span className="main-hold__title">{title}</span>
         <span className="main-hold__detail">{detail}</span>
       </span>
-      {ready ? (
-        <SwitchToCloudComputer className="btn main-hold__stop" computerId={waiting.computerId} />
-      ) : (
-        <button
-          className="btn main-hold__stop"
-          onClick={() => void notNow(waiting.computerId).catch(() => undefined)}
-          type="button"
-        >
-          {mainComputerWords("move.stop")}
-        </button>
-      )}
+      <span className="main-hold__actions">
+        {action ? (
+          <button className="btn" onClick={() => choose(action, waiting.computerId)} type="button">
+            {mainComputerWords(`ready.${action}`)}
+          </button>
+        ) : null}
+        {canStop ? (
+          <button
+            className="btn btn--ghost"
+            onClick={() => choose("stop", waiting.computerId)}
+            type="button"
+          >
+            {mainComputerWords("move.stop")}
+          </button>
+        ) : null}
+      </span>
     </div>
   );
 }
@@ -339,41 +345,19 @@ function useNotNow() {
     );
 }
 
-/** Moves Opensteer to the Cloud Computer that is ready: the one press there is. */
-function useSwitchToCloudComputer() {
+function useCloudChoice() {
   const { hostClient } = useShell();
-  return (computerId: string) =>
-    act(
-      hostClient,
-      { label: "move Opensteer", done: "moved", happened: "Opensteer started moving" },
-      () => hostClient.dispatch(mainComputerChangeCommand({ kind: "cloud-computer", computerId })),
-    );
-}
-
-export function SwitchToCloudComputer({
-  className,
-  computerId,
-}: {
-  readonly className: string;
-  readonly computerId: string;
-}) {
-  const switchTo = useSwitchToCloudComputer();
-  const [pending, setPending] = useState(false);
-  return (
-    <button
-      className={className}
-      disabled={pending}
-      onClick={() => {
-        setPending(true);
-        void switchTo(computerId)
-          .catch(() => undefined)
-          .finally(() => setPending(false));
-      }}
-      type="button"
-    >
-      {mainComputerWords("ready.move")}
-    </button>
-  );
+  return (action: WaitingCloudAction, computerId: string) => {
+    const words =
+      action === "prepare"
+        ? { label: "start copying files", done: "started" }
+        : action === "stop"
+          ? { label: "stop copying files", done: "stopped" }
+          : { label: "move Opensteer", done: "moved", happened: "Opensteer started moving" };
+    void act(hostClient, words, () =>
+      hostClient.dispatch(waitingCloudComputerCommand(action, computerId)),
+    ).catch(() => undefined);
+  };
 }
 
 /**

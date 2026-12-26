@@ -42,7 +42,7 @@ import {
 } from "@opensteer/client/host";
 import {
   cloudComputerStarting,
-  mainComputerChangeCommand,
+  waitingCloudComputerCommand,
   mainComputerHold,
   mainComputerWords,
   waitingCloudComputer,
@@ -285,6 +285,7 @@ function NewTask(
   const hold = mainComputerHold(snapshot.mainComputer);
   const cloudReady = waitingCloudComputer(snapshot.mainComputer);
   const cloudWaits = cloudReady && !cloudReady.notNow ? waitingCloudComputerView(cloudReady) : null;
+  const cloudAction = cloudWaits?.action;
   // Until the socket confirms a scope, we cannot judge the saved workspace owner.
   const wake = useWorkspaceWake(
     scopeKey === null ? null : hostClient,
@@ -662,22 +663,17 @@ function NewTask(
             detail={mainComputerWords("starting.detail")}
             title={mainComputerWords("starting.title")}
           />
-        ) : sent === null && cloudReady && cloudWaits?.ready && deploymentId ? (
+        ) : sent === null && cloudReady && cloudWaits && cloudAction && deploymentId ? (
           <ComposerNotice
             action={{
-              label: mainComputerWords("ready.move"),
+              label: mainComputerWords(`ready.${cloudAction}`),
               onPress: () =>
                 void hostClient
-                  .dispatch(
-                    mainComputerChangeCommand({
-                      kind: "cloud-computer",
-                      computerId: cloudReady.computerId,
-                    }),
-                  )
+                  .dispatch(waitingCloudComputerCommand(cloudAction, cloudReady.computerId))
                   .catch((error: unknown) => {
                     const issue = clientIssue(error, {
                       operation: "action",
-                      label: "move Opensteer",
+                      label: cloudAction === "prepare" ? "start copying files" : "move Opensteer",
                     });
                     if (issue !== null) setLine(issueLine(issue, `switch:${Date.now()}`));
                   }),

@@ -1315,10 +1315,18 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     type: z.literal("mainComputer.restore.resume"),
     restoreId: z.string().uuid(),
   }),
+  /** Copy files while the person continues working. Never authorize a move. */
+  z.strictObject({
+    idempotencyKey: idempotencyKeySchema,
+    computerId: z.string().min(1).max(200),
+    type: z.literal("mainComputer.change.prepare"),
+  }),
   /** Stops moving Opensteer; this computer stays the main computer. Agents never run it. */
   z.strictObject({
     idempotencyKey: idempotencyKeySchema,
     type: z.literal("mainComputer.change.cancel"),
+    /** Stop only a preparation for this computer, never a move that started meanwhile. */
+    copyTo: z.string().min(1).max(200).optional(),
   }),
   /** "Not now" to moving to the Cloud Computer that is ready. */
   z.strictObject({
@@ -1944,6 +1952,10 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("personal.accountLink.unlink") }),
   z.object({
     type: z.literal("mainComputer.change.start"),
+    mainComputer: MainComputerStatusSchema,
+  }),
+  z.object({
+    type: z.literal("mainComputer.change.prepare"),
     mainComputer: MainComputerStatusSchema,
   }),
   z.object({
@@ -2930,6 +2942,7 @@ export const hostFeatureCapabilities: Readonly<
   "command harness.automaticUpdates.set": "automatic-engine-updates-v1",
   "command mainComputer.restore.resume": "restore-resume-v1",
   "rpc mainComputer.change.preview": "work-follows-main-computer-v1",
+  "command mainComputer.change.prepare": "prepare-cloud-computer-v1",
   "command mainComputer.change.notNow": "work-follows-main-computer-v1",
   "command thread.continueOnMainComputer": "work-follows-main-computer-v1",
   "command thread.limitRecovery.set": "usage-limit-recovery-v1",

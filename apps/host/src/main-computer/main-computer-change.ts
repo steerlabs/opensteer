@@ -317,8 +317,8 @@ export class MainComputerChange {
   #serial: Promise<unknown> = Promise.resolve();
   /** The press that started the last move: sent again after a Stop, it starts no other. */
   #startedBy: string | undefined;
-  /** The Cloud Computer files went ahead to since this Home started. One that failed is not asked again. */
-  #aheadTo: string | undefined;
+  /** A delayed repeat of the same press must not undo Stop. */
+  #preparedBy: string | undefined;
   /** For tests: how many failed attempts the next `idle()` lets through before it returns. */
   #failedAttempts = 0;
 
@@ -392,28 +392,25 @@ export class MainComputerChange {
     );
   }
 
-  /**
-   * Copies Opensteer's files to the Cloud Computer that is ready while everybody works, so that
-   * moving there takes a minute later on. Nothing pauses and nothing moves before the person starts
-   * it (`start`). The Home calls this whenever the Account says one is ready.
-   */
-  async copyAhead(computerId: string): Promise<void> {
-    await this.#exclusive(async () => {
+  /** Only the person's Get it ready, for the exact computer the Account offered. */
+  async copyAhead(computerId: string, press: string): Promise<MainComputerStatus> {
+    return this.#exclusive(async () => {
       const row = await this.#ports.state.read();
       if (
         !this.#ports.copies ||
         !row ||
         row.change ||
-        this.#aheadTo === computerId ||
-        row.declinedCloudComputerIds.includes(computerId) ||
+        row.waitingCloudComputerId !== computerId ||
+        press === this.#preparedBy ||
         mainComputerStanding(row, new Date(this.#now())) !== "ok"
       )
-        return;
+        throw refused("Check the Cloud Computer in Devices before getting it ready.");
       await this.#beginMove(
         { kind: "cloud-computer", computerId },
         { step: "waiting", ahead: "beginning" },
       );
-      this.#aheadTo = computerId;
+      this.#preparedBy = press;
+      return mainComputerStatus(await this.#ports.state.read())!;
     });
   }
 
@@ -433,28 +430,22 @@ export class MainComputerChange {
     this.#kick();
   }
 
-  /** The person's "Not now" to the Cloud Computer that is ready. Files still on their way stop. */
+  /** Dismissing the notice leaves any preparation alone. Stop is in Devices. */
   async notNow(computerId: string): Promise<MainComputerStatus> {
-    return this.#exclusive(async () => {
-      await this.#ports.state.recordDeclinedCloudComputer(computerId);
-      const change = await this.#read();
-      if (
-        change?.ahead &&
-        change.ahead !== "copied" &&
-        change.step !== "cancelling" &&
-        change.target.kind === "cloud-computer" &&
-        change.target.computerId === computerId
-      ) {
-        await this.#ports.state.writeChange({ ...change, step: "cancelling" });
-        this.#interrupt();
-      }
-      return mainComputerStatus(await this.#ports.state.read())!;
-    });
+    await this.#ports.state.recordDeclinedCloudComputer(computerId);
+    return mainComputerStatus(await this.#ports.state.read())!;
   }
 
-  async cancel(): Promise<MainComputerStatus> {
+  async cancel(copyTo?: string): Promise<MainComputerStatus> {
     return this.#exclusive(async () => {
       const change = await this.#read();
+      if (
+        copyTo !== undefined &&
+        (!change?.ahead ||
+          change.target.kind !== "cloud-computer" ||
+          change.target.computerId !== copyTo)
+      )
+        throw refused("This copy has already ended.");
       if (!change) {
         const row = await this.#ports.state.read();
         if (row && mainComputerStanding(row, new Date(this.#now())) === "moved")
@@ -549,8 +540,7 @@ export class MainComputerChange {
         this.#now() - Date.parse(change.pausedSince) > pausedAtMostMs;
       if (!ended && !late) return;
       if (!ended) this.#ports.onError?.(staysHere("The other computer took too long to take over"));
-      // It lay ready for as long as the Account keeps a move, and nobody wanted it. Copying it all
-      // again would go on for ever: from now on it waits for the person.
+      // Leave an expired preparation in Devices until the person asks again.
       if (change.ahead === "copied" && change.target.kind === "cloud-computer")
         await this.#ports.state.recordDeclinedCloudComputer(change.target.computerId);
       await this.#ports.state.writeChange({
@@ -1004,10 +994,7 @@ export class MainComputerChange {
         await this.#ports.seal.unseal(change.transferId);
       await this.#ports.state.writeChange(
         null,
-        // Of files that only went ahead nobody was told, and nobody need be.
-        current.failure && !current.ahead
-          ? { reason: current.failure, at: new Date(this.#now()).toISOString() }
-          : undefined,
+        current.failure && { reason: current.failure, at: new Date(this.#now()).toISOString() },
       );
       for (const id of new Set([transferId, change.transferId]))
         if (id) await this.#ports.archive.remove(id).catch(() => undefined);

@@ -263,7 +263,7 @@ describe("Opensteer Cloud Computer on the phone", () => {
       "Only those that work with files on your computer need it awake.",
     );
     expect(section("changes")?.rows[0]?.label).toBe(
-      "If Opensteer runs on one of your computers, its files are copied to your Cloud Computer while you work. You switch when you like, and that computer stays one of your devices. Sign in to your sites and AI accounts again on the Cloud Computer.",
+      "If Opensteer runs on one of your computers, choose Get it ready in Devices to copy Opensteer’s files to the cloud. You decide when to switch. Your computer stays one of your devices. Sign in to your sites and AI accounts again on the Cloud Computer.",
     );
     expect(row("website-checkout", "address")).toMatchObject({
       kind: "status",

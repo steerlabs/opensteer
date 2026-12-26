@@ -275,7 +275,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
       "$20.00 a month",
     );
     expect(page.textContent).toContain(
-      "If Opensteer runs on one of your computers, its files are copied to your Cloud Computer while you work. You switch when you like, and that computer stays one of your devices. Sign in to your sites and AI accounts again on the Cloud Computer.",
+      "If Opensteer runs on one of your computers, choose Get it ready in Devices to copy Opensteer’s files to the cloud. You decide when to switch. Your computer stays one of your devices. Sign in to your sites and AI accounts again on the Cloud Computer.",
     );
   });
 
@@ -705,7 +705,8 @@ describe("Opensteer Cloud Computer on desktop", () => {
     const page = await mount(bridge, { deploymentId: cloudDeployment });
     expect(page.textContent).toContain("Change… next to Your agents run on");
     expect(page.textContent).toContain("Your subscription has started");
-    expect(button(page, "Switch").disabled).toBe(false);
+    expect(page.textContent).not.toContain("Switch");
+    expect(page.querySelector('a[href*="devices"]')?.textContent).toBe("Devices");
     expect(bridge.select).not.toHaveBeenCalled();
     expect(bridge.cloudComputerAct).not.toHaveBeenCalled();
   });

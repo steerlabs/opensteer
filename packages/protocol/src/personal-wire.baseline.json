@@ -29,6 +29,7 @@
   "command harness.automaticUpdates.set": "automatic-engine-updates-v1",
   "command mainComputer.restore.resume": "restore-resume-v1",
   "rpc mainComputer.change.preview": "work-follows-main-computer-v1",
+  "command mainComputer.change.prepare": "prepare-cloud-computer-v1",
   "command mainComputer.change.notNow": "work-follows-main-computer-v1",
   "command thread.continueOnMainComputer": "work-follows-main-computer-v1",
   "command thread.limitRecovery.set": "usage-limit-recovery-v1",
@@ -12400,6 +12401,31 @@
    ],
    "additionalProperties": false
   },
+  "command mainComputer.change.prepare": {
+   "type": "object",
+   "properties": {
+    "idempotencyKey": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 255
+    },
+    "computerId": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 200
+    },
+    "type": {
+     "type": "string",
+     "const": "mainComputer.change.prepare"
+    }
+   },
+   "required": [
+    "idempotencyKey",
+    "computerId",
+    "type"
+   ],
+   "additionalProperties": false
+  },
   "command mainComputer.change.cancel": {
    "type": "object",
    "properties": {
@@ -12411,6 +12437,11 @@
     "type": {
      "type": "string",
      "const": "mainComputer.change.cancel"
+    },
+    "copyTo": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 200
     }
    },
    "required": [
@@ -58123,6 +58154,13 @@
          "type": "number",
          "minimum": 0,
          "maximum": 1
+        },
+        "preparation": {
+         "type": "string",
+         "enum": [
+          "available",
+          "stopping"
+         ]
         }
        },
        "required": [
@@ -131720,6 +131758,238 @@
          "type": "number",
          "minimum": 0,
          "maximum": 1
+        },
+        "preparation": {
+         "type": "string",
+         "enum": [
+          "available",
+          "stopping"
+         ]
+        }
+       },
+       "required": [
+        "computerId",
+        "notNow"
+       ]
+      },
+      "stayed": {
+       "type": "object",
+       "properties": {
+        "reason": {
+         "type": "string",
+         "enum": [
+          "disk-full",
+          "write-failed",
+          "archive-refused"
+         ]
+        },
+        "at": {
+         "type": "string",
+         "format": "date-time",
+         "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+        }
+       },
+       "required": [
+        "reason",
+        "at"
+       ]
+      }
+     },
+     "required": [
+      "state",
+      "lastBackupAt",
+      "backingUp",
+      "change"
+     ]
+    }
+   },
+   "required": [
+    "type",
+    "mainComputer"
+   ]
+  },
+  "command mainComputer.change.prepare": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "mainComputer.change.prepare"
+    },
+    "mainComputer": {
+     "type": "object",
+     "properties": {
+      "state": {
+       "type": "string",
+       "enum": [
+        "ok",
+        "waiting-to-confirm",
+        "moving",
+        "moved"
+       ]
+      },
+      "restoreId": {
+       "type": "string",
+       "format": "uuid",
+       "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      },
+      "restoredFrom": {
+       "type": "string",
+       "format": "date-time",
+       "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+      },
+      "clockWrong": {
+       "type": "boolean"
+      },
+      "startedElsewhere": {
+       "type": "boolean"
+      },
+      "lastBackupAt": {
+       "anyOf": [
+        {
+         "type": "string",
+         "format": "date-time",
+         "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "backingUp": {
+       "type": "boolean"
+      },
+      "change": {
+       "anyOf": [
+        {
+         "oneOf": [
+          {
+           "type": "object",
+           "properties": {
+            "step": {
+             "type": "string",
+             "const": "preparing"
+            }
+           },
+           "required": [
+            "step"
+           ]
+          },
+          {
+           "type": "object",
+           "properties": {
+            "step": {
+             "type": "string",
+             "const": "backing-up"
+            },
+            "fraction": {
+             "type": "number",
+             "minimum": 0,
+             "maximum": 1
+            },
+            "whileWorking": {
+             "type": "boolean",
+             "const": true
+            }
+           },
+           "required": [
+            "step",
+            "fraction"
+           ]
+          },
+          {
+           "type": "object",
+           "properties": {
+            "step": {
+             "type": "string",
+             "const": "waiting-for-other-computer"
+            }
+           },
+           "required": [
+            "step"
+           ]
+          },
+          {
+           "type": "object",
+           "properties": {
+            "step": {
+             "type": "string",
+             "const": "stopping"
+            }
+           },
+           "required": [
+            "step"
+           ]
+          }
+         ]
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "target": {
+       "anyOf": [
+        {
+         "oneOf": [
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "mac"
+            },
+            "name": {
+             "type": "string",
+             "minLength": 1,
+             "maxLength": 120
+            }
+           },
+           "required": [
+            "kind",
+            "name"
+           ]
+          },
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "const": "cloud-computer"
+            }
+           },
+           "required": [
+            "kind"
+           ]
+          }
+         ]
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "waitingCloudComputer": {
+       "type": "object",
+       "properties": {
+        "computerId": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 200
+        },
+        "notNow": {
+         "type": "boolean"
+        },
+        "copied": {
+         "type": "number",
+         "minimum": 0,
+         "maximum": 1
+        },
+        "preparation": {
+         "type": "string",
+         "enum": [
+          "available",
+          "stopping"
+         ]
         }
        },
        "required": [
@@ -131938,6 +132208,13 @@
          "type": "number",
          "minimum": 0,
          "maximum": 1
+        },
+        "preparation": {
+         "type": "string",
+         "enum": [
+          "available",
+          "stopping"
+         ]
         }
        },
        "required": [
@@ -132156,6 +132433,13 @@
          "type": "number",
          "minimum": 0,
          "maximum": 1
+        },
+        "preparation": {
+         "type": "string",
+         "enum": [
+          "available",
+          "stopping"
+         ]
         }
        },
        "required": [
@@ -142781,6 +143065,13 @@
              "type": "number",
              "minimum": 0,
              "maximum": 1
+            },
+            "preparation": {
+             "type": "string",
+             "enum": [
+              "available",
+              "stopping"
+             ]
             }
            },
            "required": [
@@ -158730,6 +159021,13 @@
               "type": "number",
               "minimum": 0,
               "maximum": 1
+             },
+             "preparation": {
+              "type": "string",
+              "enum": [
+               "available",
+               "stopping"
+              ]
              }
             },
             "required": [

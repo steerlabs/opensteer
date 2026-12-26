@@ -18,6 +18,7 @@ import {
   mainComputerMovedLine,
   moveHereProblemLine,
   waitingCloudComputerView,
+  waitingCloudComputerCommand,
 } from "./main-computer.js";
 
 const deploymentId = "dep_00000000-0000-4000-8000-000000000001";
@@ -142,20 +143,38 @@ describe("Opensteer moving or paused", () => {
     });
   });
 
-  it("asks to switch once the files are there, and at once where a Home copies none ahead", () => {
-    const view = (copied?: number) =>
-      waitingCloudComputerView({
-        computerId: "cc_1",
-        notNow: false,
-        ...(copied === undefined ? {} : { copied }),
-      });
-    expect(view(0.999)).toEqual({
-      ready: false,
-      title: "Getting your Cloud Computer ready",
+  it("separates permission to copy from permission to switch", () => {
+    const waiting = { computerId: "cc_1", notNow: false };
+    const view = waitingCloudComputerView({ ...waiting, preparation: "available" });
+    expect(view.action).toBe("prepare");
+    expect(view.detail).toContain("Copy Opensteer’s files to your Cloud Computer");
+    expect(view.detail).toContain("7 days");
+    expect(view.detail).toContain("Devices");
+    expect(view.detail).toContain("files already copied");
+    expect(view.detail).toContain("subscription");
+    expect(waitingCloudComputerCommand("prepare", "cc_1")).toMatchObject({
+      type: "mainComputer.change.prepare",
+      computerId: "cc_1",
+    });
+    expect(waitingCloudComputerCommand("stop", "cc_1")).toMatchObject({
+      type: "mainComputer.change.cancel",
+      copyTo: "cc_1",
+    });
+    expect(waitingCloudComputerView({ ...waiting, copied: 0.999 })).toMatchObject({
+      action: null,
+      canStop: true,
       detail: "Copying your files there while you work · 99%",
     });
-    expect(view(1)).toMatchObject({ ready: true, title: "Your Cloud Computer is ready" });
-    expect(view()).toEqual(view(1));
+    expect(waitingCloudComputerView({ ...waiting, copied: 1 })).toMatchObject({
+      action: "switch",
+      canStop: true,
+      title: "Your Cloud Computer is ready",
+    });
+    expect(waitingCloudComputerView({ ...waiting, preparation: "stopping" })).toMatchObject({
+      action: null,
+      canStop: false,
+    });
+    expect(waitingCloudComputerView(waiting)).toMatchObject({ action: "move", canStop: false });
   });
 
   it("says once, on the old main computer, where Opensteer now runs", () => {

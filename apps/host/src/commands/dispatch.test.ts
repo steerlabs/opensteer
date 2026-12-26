@@ -164,7 +164,7 @@ const admitNothing = async (): Promise<never> => {
 };
 
 describe("dispatchCommand", () => {
-  it("keeps every eligible face of the 15 human approvals out of agent execution", () => {
+  it("keeps every eligible face of the 16 human approvals out of agent execution", () => {
     const approvals = types.filter(
       (type) => (commandTable[type] as CommandRow).requiresHumanApproval,
     );
@@ -176,6 +176,7 @@ describe("dispatchCommand", () => {
         "phone.screen.attach",
         "runner.enrollment.createLocal",
         "runner.enrollment.createPhone",
+        "mainComputer.change.prepare",
         "mainComputer.change.start",
         "session.revoke",
         "connection.authorize",

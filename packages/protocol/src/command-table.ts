@@ -1055,6 +1055,14 @@ export const commandTable: CommandTable = {
     governsKinds: ["home"],
     governs: home("account-link"),
   },
+  "mainComputer.change.prepare": {
+    family: "home",
+    scope: "home",
+    faces: one("identity", { personOnly: true }),
+    governsKinds: ["home"],
+    governs: home("main-computer"),
+    requiresHumanApproval: true,
+  },
   "mainComputer.change.start": {
     family: "home",
     scope: "home",

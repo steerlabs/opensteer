@@ -524,7 +524,8 @@ export interface HostServerDependencies {
       /** The command's idempotency key. */
       press: string,
     ) => Promise<MainComputerStatus>;
-    readonly cancelChange: () => Promise<MainComputerStatus>;
+    readonly prepare: (computerId: string, press: string) => Promise<MainComputerStatus>;
+    readonly cancelChange: (copyTo?: string) => Promise<MainComputerStatus>;
     readonly notNow: (computerId: string) => Promise<MainComputerStatus>;
     readonly releaseLease?: () => Promise<void>;
     readonly renewLease?: () => Promise<void>;
@@ -3478,6 +3479,7 @@ export async function createHostServer(
         await dependencies.resumeRestore(command.restoreId);
         return { type: command.type };
       }
+      case "mainComputer.change.prepare":
       case "mainComputer.change.start":
       case "mainComputer.change.notNow":
       case "mainComputer.change.cancel": {
@@ -3495,7 +3497,9 @@ export async function createHostServer(
               ? await mainComputer.startChange(command.target, command.idempotencyKey)
               : command.type === "mainComputer.change.notNow"
                 ? await mainComputer.notNow(command.computerId)
-                : await mainComputer.cancelChange(),
+                : command.type === "mainComputer.change.prepare"
+                  ? await mainComputer.prepare(command.computerId, command.idempotencyKey)
+                  : await mainComputer.cancelChange(command.copyTo),
         };
       }
       case "personal.accountLink.unlink": {
@@ -4406,6 +4410,7 @@ export function advertisedCapabilities(
     "task-id-v1",
     "automation-reschedule-v1",
     "file-pieces-v1",
+    "prepare-cloud-computer-v1",
     "chat-tasks-v1",
     ...(dependencies.passkeys === true ? ["browser-passkeys-v1" as const] : []),
     "browser-sign-in-copy-v1",

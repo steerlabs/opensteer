@@ -155,6 +155,12 @@ describe("sending a command that needs the person present", () => {
   });
 
   it("names where Opensteer moves in the prompt to move it", () => {
+    expect(
+      presenceReason(
+        { type: "mainComputer.change.prepare", input: { computerId: "cc_1" } },
+        () => null,
+      ),
+    ).toBe("copy Opensteer’s files to your Cloud Computer");
     const move = (target: Readonly<Record<string, unknown>>) =>
       presenceReason({ type: "mainComputer.change.start", input: { target } }, (id) =>
         id === "dev_air" ? "MacBook Air" : null,

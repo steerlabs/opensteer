@@ -58,7 +58,13 @@ export const mainComputerCopy = {
   "ready.title": "Your Cloud Computer is ready",
   "ready.detail":
     "When you switch, running tasks stop and Opensteer is back in a minute or two. Sign in to your AI accounts there once.",
-  "ready.move": "Switch",
+  "ready.switch": "Switch",
+  "ready.prepare": "Get it ready",
+  "ready.move": "Move Opensteer",
+  "ready.stop": "Stop",
+  "ready.offer": "Get your Cloud Computer ready?",
+  "ready.explain":
+    "Copy Opensteer’s files to your Cloud Computer while you work. Switch within 7 days. Stop in Devices ends the transfer but keeps files already copied and doesn’t cancel your subscription.",
   "ready.later": "Not now",
   "ready.copyingTitle": "Getting your Cloud Computer ready",
   "ready.copying": "Copying your files there while you work · {percent}%",
@@ -272,25 +278,65 @@ export function waitingCloudComputer(
   return status?.waitingCloudComputer ?? null;
 }
 
-/**
- * What every app says of it, and whether there is anything to decide yet: not while its files are
- * still on their way. A Home that copies nothing ahead always leaves it to the person.
- */
+export type WaitingCloudAction = "prepare" | "switch" | "move" | "stop";
+
+export function waitingCloudComputerCommand(action: WaitingCloudAction, computerId: string) {
+  if (action === "stop")
+    return {
+      type: "mainComputer.change.cancel" as const,
+      copyTo: computerId,
+      idempotencyKey: mutationIdempotencyKey("stop-copy"),
+    };
+  if (action === "prepare")
+    return {
+      type: "mainComputer.change.prepare" as const,
+      computerId,
+      idempotencyKey: mutationIdempotencyKey("prepare-cloud-computer"),
+    };
+  return mainComputerChangeCommand({ kind: "cloud-computer", computerId });
+}
+
+/** Only a Home that offers preparation can receive Get it ready. */
 export function waitingCloudComputerView({
   copied,
+  preparation,
 }: NonNullable<MainComputerStatus["waitingCloudComputer"]>): {
-  readonly ready: boolean;
+  readonly action: Exclude<WaitingCloudAction, "stop"> | null;
+  readonly canStop: boolean;
   readonly title: string;
   readonly detail: string;
 } {
-  if (copied === undefined || copied >= 1)
+  if (preparation === "available")
     return {
-      ready: true,
+      action: "prepare",
+      canStop: false,
+      title: mainComputerWords("ready.offer"),
+      detail: mainComputerWords("ready.explain"),
+    };
+  if (preparation === "stopping")
+    return {
+      action: null,
+      canStop: false,
+      title: mainComputerWords("move.stopping"),
+      detail: "Opensteer stays here. Files already copied stay on your Cloud Computer.",
+    };
+  if (copied === undefined)
+    return {
+      action: "move",
+      canStop: false,
+      title: mainComputerWords("ready.title"),
+      detail: mainComputerWords("change.pause"),
+    };
+  if (copied >= 1)
+    return {
+      action: "switch",
+      canStop: true,
       title: mainComputerWords("ready.title"),
       detail: mainComputerWords("ready.detail"),
     };
   return {
-    ready: false,
+    action: null,
+    canStop: true,
     title: mainComputerWords("ready.copyingTitle"),
     detail: mainComputerWords("ready.copying", { percent: Math.floor(copied * 100) }),
   };
