@@ -22,6 +22,7 @@ import {
 let receive: (data: unknown) => void;
 const wire = vi.hoisted(() => ({
   failNext: vi.fn(),
+  loseList: vi.fn(),
   history: vi.fn(),
   post: vi.fn(),
   load: vi.fn(),
@@ -52,6 +53,7 @@ vi.mock("./hosted-frame-host.js", () => ({
           ...(initial ? { frontTab: true } : {}),
         },
       });
+      if (wire.loseList()) return;
       receive(
         initial ?? {
           t: "tabs",
@@ -192,6 +194,26 @@ it("says that the browser is opening while another one is awaited, though its ta
   expect(open).toHaveBeenCalledTimes(3);
   expect(wire.load).toHaveBeenCalledTimes(2);
   expect(page.querySelector(".browser-stage .place-state")).toBeNull();
+});
+
+it("reopens the selected page if the replacement connects but never sends its tabs", async () => {
+  const { page, open, browser } = await hostedWorkspace();
+  vi.useFakeTimers();
+  try {
+    wire.loseList.mockReturnValueOnce(true);
+    await act(async () => receive({ t: "open", reason: "ended", tabId: "one" }));
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(page.textContent).toContain("Opening your browser…");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(open).toHaveBeenCalledTimes(3);
+    expect(browser.inputTab()).toBe("one");
+    expect(page.querySelector(".browser-stage .place-state")).toBeNull();
+    expect(wire.post).not.toHaveBeenCalledWith(expect.objectContaining({ t: "new-tab" }));
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("keeps the same person frame behind New tab, creates once on Enter and releases it with the workspace", async () => {

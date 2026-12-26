@@ -510,13 +510,13 @@ export class HostedBrowserFrame {
     const generation = this.#generation;
     this.#startedAt = performance.now();
     this.#startup = setTimeout(() => {
-      if (this.#generation !== generation || this.#connected) return;
-      if (this.#ready) {
+      if (this.#generation !== generation) return;
+      if (this.#ready && !this.#connected) {
         this.reopen("startup");
         return;
       }
-      // A revoked session can lose the very first script. Discard this inert
-      // frame so a new ticket on the same origin can work, but only retry once.
+      // The script or the first list after connected never arrived. Discard
+      // this inert frame so a new ticket can work, but only retry once.
       this.unload();
       if (this.#refreshed) {
         this.stopAdmission();
@@ -637,8 +637,9 @@ export class HostedBrowserFrame {
         this.#reason = undefined;
       } else if (this.#reason) return;
       this.stopAdmission();
-      this.stopDeadline();
-      this.#refreshed = false;
+      // Connected alone cannot uncover a page. Give the first list its own
+      // visible deadline, even when a probe cancelled the handshake timer.
+      this.startDeadline();
       this.#connected = true;
       this.#connectedAt = performance.now();
       // The first list can take seconds. Reconcile what connect advertised
@@ -667,6 +668,8 @@ export class HostedBrowserFrame {
     }
     if (!this.#connected || (message.t === "front-tab" && !this.#frontTab)) return;
     if (message.t === "tabs") {
+      this.stopDeadline();
+      this.#refreshed = false;
       this.#active = message.tabs.find(
         (tab) => tab.id === message.active && !tab.popup && !tab.crashed,
       )?.id;
