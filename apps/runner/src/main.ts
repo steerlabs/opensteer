@@ -522,7 +522,7 @@ export async function runRunnerDaemon(
             const result = proof ?? (await containment.shutdownProof());
             await onShutdown(result);
             if (updating && (result.termination !== "proven" || result.unconfirmedScopes.length))
-              throw new Error("Runner could not confirm shutdown for update");
+              throw new Error("Runner could not confirm its shutdown before the update");
           });
         await cleanup(() => readiness?.settle());
       } finally {
