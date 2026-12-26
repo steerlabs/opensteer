@@ -1725,8 +1725,8 @@ const thinkingHead: ActivityStepHead = {
  * a stretch of one row is that row, and a stretch of two or more is a group.
  * While the agent is at work the trace's last stretch is a group whatever its
  * length, so its key holds as it grows, and it carries what it is doing now.
- * A trace at work that ends anywhere else — on something written, a
- * subagent's card, or nothing yet — ends with a line that says it is
+ * A visible group of working subagents speaks for itself. A trace at work
+ * that ends anywhere else ends with a line that says it is
  * thinking, or that it is waiting on its subagents when they are all that is
  * at work.
  *
@@ -1784,7 +1784,7 @@ export function turnTrace(
 }
 
 /** What a trace at work with nothing under way at its end is doing: thinking, or waiting on its subagents. */
-function thinkingLabel(rows: readonly WorkRow[], waitingOn: number): string {
+function thinkingLabel(rows: readonly WorkRow[], waitingOn: number): string | null {
   const subagents =
     waitingOn +
     rows.filter((row) => row.kind === "subagent" && row.entry.status === "running").length;
@@ -1792,9 +1792,9 @@ function thinkingLabel(rows: readonly WorkRow[], waitingOn: number): string {
   const producing = rows.some(
     (row) => row.kind !== "subagent" && row.kind !== "task" && isProducing(row.entry),
   );
-  return subagents > 0 && !producing
-    ? `Waiting on ${countNoun(subagents, "subagent")}`
-    : "Thinking";
+  if (!subagents || producing) return "Thinking";
+  if (!waitingOn && rows.at(-1)?.kind === "subagent") return null;
+  return `Waiting on ${countNoun(subagents, "subagent")}`;
 }
 
 /** `idle` is set for the stretch under way: what it is doing when no step of it is going. */

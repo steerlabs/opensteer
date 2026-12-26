@@ -1389,17 +1389,16 @@ describe("a turn's trace", () => {
       "note",
     ]);
     expect(trace(live([command("ls")])).at(-1)?.kind).toBe("group");
-    // Its subagents are all that is at work.
+    // A visible group already says how many are at work, even if the last one settled.
     const waiting = trace(live([message(), node(), node(), node({ status: "completed" })]));
-    expect(waiting.at(-1)).toEqual({
-      key: "thinking",
-      kind: "thinking",
-      label: "Waiting on 2 subagents",
+    expect(waiting.at(-1)).toMatchObject({ kind: "row", row: { kind: "subagent" } });
+    expect(trace(live([node({ status: "completed" })])).at(-1)).toMatchObject({
+      label: "Thinking",
     });
-    // A background task runs on by itself, so it does not say the agent is busy.
+    // A background task runs on by itself.
     expect(
-      trace(live([message(), node({ nodeKind: "task", title: "pnpm dev" }), node()])).at(-1),
-    ).toMatchObject({ label: "Waiting on 1 subagent" });
+      trace(live([message(), node(), node({ nodeKind: "task", title: "pnpm dev" })])).at(-1),
+    ).toMatchObject({ group: { live: { head: { label: "Waiting on 1 subagent" } } } });
     // A step finished after the subagent started does not hide that it waits on it.
     expect(trace(live([message(), node(), command("ls")])).at(-1)).toMatchObject({
       group: { live: { head: { label: "Waiting on 1 subagent" } } },

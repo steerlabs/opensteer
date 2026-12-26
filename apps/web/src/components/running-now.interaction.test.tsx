@@ -53,6 +53,7 @@ it.each([
         <RunningNow
           live
           onOpenChange={() => undefined}
+          more={<button>Show more subagents</button>}
           open={false}
           scroller={{ current: null }}
           threadId={thread.id}
@@ -61,6 +62,22 @@ it.each([
     );
     expect(container.querySelector('[aria-label="Running now"]')).not.toBeNull();
     expect(container.textContent).toContain(expected);
+    expect(container.textContent).not.toContain("Show more subagents");
+    act(() =>
+      root.render(
+        <RunningNow
+          live
+          onOpenChange={() => undefined}
+          open
+          scroller={{ current: null }}
+          threadId={thread.id}
+          more={<button>Show more subagents</button>}
+        />,
+      ),
+    );
+    expect(container.querySelector(".running-now__list")?.textContent).toContain(
+      "Show more subagents",
+    );
   },
 );
 
