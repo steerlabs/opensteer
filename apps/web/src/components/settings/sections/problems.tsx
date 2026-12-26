@@ -1,11 +1,9 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { harnessCatalogEntry } from "@opensteer/core";
-import { unwrapRpcResult } from "@opensteer/client/host";
+import type { useProblemReport } from "@opensteer/client/react";
 import type { ProblemReporting } from "@opensteer/protocol";
 import { problemText, type Problem } from "@opensteer/protocol/problems";
 import { Dialog } from "../../dialog.js";
-import { useShell } from "../../app-shell.js";
-import { useSettingsRead } from "../use-settings-read.js";
 import { SettingsDisclosure, SettingsError, SettingsRow } from "../primitives.js";
 
 const operationWords = {
@@ -79,26 +77,9 @@ function ReportPreview({
 }
 
 /** This Home's problems in plain words, and what it sends about them, if anything. */
-export function ProblemsGroup() {
-  const { hostClient } = useShell();
-  const read = useSettingsRead(
-    async () => unwrapRpcResult(await hostClient.rpc["problems.get"]({})),
-    "problems",
-    false,
-    undefined,
-    "problems",
-  );
+export function ProblemsGroup({ read }: { readonly read: ReturnType<typeof useProblemReport> }) {
   const [showing, setShowing] = useState(false);
-  const { data: view, reload } = read;
-  // A fresh guest sample doesn't change any stored Home resource.
-  const cloud = view?.reporting.destination === "operator" || !!view?.workspaceDisk;
-  useEffect(() => {
-    if (!cloud) return;
-    const timer = setInterval(() => {
-      if (!document.hidden) reload();
-    }, 60_000);
-    return () => clearInterval(timer);
-  }, [cloud, reload]);
+  const view = read.data;
   if (!view) return read.error ? <SettingsError message={read.error} /> : null;
   const { problems, reporting, body, workspaceDisk } = view;
   const count = problems.length + (workspaceDisk ? 1 : 0);

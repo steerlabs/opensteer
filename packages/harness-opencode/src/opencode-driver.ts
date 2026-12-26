@@ -31,7 +31,6 @@ import {
   reasoningEffortLabel,
   resolveLightModel,
   secretInputAuthentication,
-  workerEligibility,
   type HarnessAdapter,
   type HarnessAuthenticationContext,
   type HarnessAuthenticationSelection,
@@ -404,7 +403,6 @@ export class OpencodeHarnessDriver implements HarnessDriver {
           detail: `${opencodeConnectionLabel(source.label, config.baseUrl)} is ready`,
           models: discovered.models,
           setupMethods: opencodeSetupMethods(context.sourceId),
-          workerEligibility: workerEligibility(apiKey === undefined ? "none" : "api-key"),
           status: "ready",
         };
       } catch (error) {
@@ -561,9 +559,6 @@ export class OpencodeHarnessDriver implements HarnessDriver {
           ? { lightModel: opencodeLightModel(enabled, providerId, context.sourceId) }
           : {}),
         setupMethods: opencodeSetupMethods(context.sourceId),
-        ...(!ambient
-          ? { workerEligibility: workerEligibility(apiKey === undefined ? "none" : "api-key") }
-          : {}),
         status: "ready",
       };
     } catch (error) {

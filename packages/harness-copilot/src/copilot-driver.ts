@@ -19,7 +19,6 @@ import {
   providerSecretFile,
   secretInputAuthentication,
   withBackgroundTextDirectory,
-  workerEligibility,
   type HarnessAdapter,
   type HarnessAuthenticationContext,
   type HarnessAuthenticationSelection,
@@ -301,7 +300,6 @@ export class CopilotHarnessDriver implements HarnessDriver {
         setupMethods: methods,
         status: "ready",
         subProviders: catalog.subProviders,
-        workerEligibility: workerEligibility("subscription"),
       };
     } finally {
       await runtime.close();

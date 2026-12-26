@@ -10,7 +10,7 @@
     "./process-supervisor": "./src/process-supervisor.ts",
     "./test-support/engine-command": "./src/engine-command.test-support.ts",
     "./test-support/oauth-mcp-server": "./src/oauth-mcp-server.test-support.ts",
-    "./test-support/worker-engine-check": "./src/worker-engine-check.test-support.ts",
+    "./test-support/sign-in-service": "./src/sign-in-service-stand-in.test-support.ts",
     "./test-support/windows-powershell": "./src/windows-powershell.test-support.ts"
   },
   "scripts": {

@@ -2,7 +2,7 @@ import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { readPrivateJsonFile, workerEligibility } from "./worker-sign-in.js";
+import { readPrivateJsonFile } from "./private-json-file.js";
 
 const directories: string[] = [];
 
@@ -72,14 +72,5 @@ describe("readPrivateJsonFile", () => {
       }),
     ).toEqual({ state: "unreadable" });
     expect(pauses).toEqual([50, 150, 400]);
-  });
-});
-
-describe("workerEligibility", () => {
-  it("allows API keys, cloud identities, and explicitly opted-in subscriptions", () => {
-    expect(workerEligibility("api-key")).toEqual({ allowed: true });
-    expect(workerEligibility("cloud-identity")).toEqual({ allowed: true });
-    expect(workerEligibility("subscription")).toMatchObject({ allowed: false });
-    expect(workerEligibility("subscription", { subscription: true })).toEqual({ allowed: true });
   });
 });

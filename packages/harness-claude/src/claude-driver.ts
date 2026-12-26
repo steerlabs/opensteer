@@ -1,15 +1,6 @@
-import {
-  backgroundWakeId,
-  toolOutputWithImages,
-  workerEligibility,
-  type HarnessProcessLaunchWrapper,
-  type WorkerEngine,
-} from "@opensteer/harness";
+import { backgroundWakeId, toolOutputWithImages } from "@opensteer/harness";
 import { type ModelSelection, backgroundLightModels } from "@opensteer/core";
 import {
-  type HarnessWorkerContext,
-  type HarnessWorkerLaunch,
-  type HarnessWorkerSignInFailure,
   type HarnessLog,
   type HarnessModelDescriptor,
   type HarnessSetupMethod,
@@ -23,22 +14,10 @@ import {
 } from "./workflow-progress.js";
 import { workflowSessionRoot } from "./workflow-transcript.js";
 import { type ClaudeExecutableInspection } from "./executable.js";
-import { supervisedClaudeSpawn } from "./sdk-process.js";
-import { examineClaudeRelay } from "./worker-check.js";
-import { claudeRenewalDue } from "./worker-relay.js";
-import {
-  ClaudeRenewalError,
-  holdClaudeStart,
-  openClaudeWorkerRelay,
-  readClaudeSignIn,
-  renewClaudeSignIn,
-  type ClaudeRenewal,
-  type ClaudeStartHold,
-} from "./worker-sign-in.js";
-import { homedir, tmpdir } from "node:os";
+import { holdClaudeStart, type ClaudeStartHold } from "./sign-in-hold.js";
+import { homedir } from "node:os";
 import { isRecord } from "@opensteer/shared/isRecord";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
-import { noFollowFlag } from "@opensteer/shared/privateFiles";
 import {
   engineDiagnosticSecrets,
   networkEnvironmentNames,
@@ -72,7 +51,7 @@ import { mergeEnvironment } from "@opensteer/shared/userEnvironment";
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
-import { closeSync, constants, openSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -324,10 +303,9 @@ const claudeResumeKeepHistoryLabel = "Keep full history";
 const claudeResumeNeverAskLabel = "Don't ask again";
 const currentRunContextHeading = "Opensteer current Run context — computer inventory:";
 /**
- * Model inspection, sign-in renewal, the worker engine check and background
- * text are starts Opensteer makes for itself, not the person's agent at work:
- * they run with none of the person's hooks, skills, connectors or remote
- * control.
+ * Model inspection and background text are starts Opensteer makes for itself,
+ * not the person's agent at work: they run with none of the person's hooks,
+ * skills, connectors or remote control.
  */
 const claudeUtilityManagedSettings = Object.freeze({
   disableAllHooks: true,
@@ -433,11 +411,6 @@ export interface ClaudeAgentSdk {
   ): Promise<ClaudeInspection>;
   /** Starts Claude with the options' MCP servers and hands over their controls. */
   mcpServers?(options: Options, initializeTimeoutMs: number): Promise<ClaudeMcpServerControl>;
-  /** Starts Claude and initializes it, with nothing asked of it yet. */
-  startup?(parameters: {
-    readonly options: Options;
-    readonly initializeTimeoutMs: number;
-  }): Promise<{ close(): void }>;
 }
 
 export interface ClaudeInspection {
@@ -728,7 +701,6 @@ interface ClaudeSkillPlugin {
 function privateMcpConfig(
   args: readonly string[],
   directory: string,
-  prepared?: string,
 ): { readonly args: string[]; readonly remove: () => void } {
   const at = args.indexOf("--mcp-config");
   const inline = at < 0 ? undefined : args[at + 1];
@@ -740,12 +712,8 @@ function privateMcpConfig(
     ...document.mcpServers,
     [localMcpServerName]: { name: localMcpServerName, type: "sdk" },
   };
-  const path = prepared ?? join(directory, `mcp-config-${randomUUID()}.json`);
-  const fd = openSync(
-    path,
-    prepared ? constants.O_WRONLY | constants.O_TRUNC | noFollowFlag() : "wx",
-    0o600,
-  );
+  const path = join(directory, `mcp-config-${randomUUID()}.json`);
+  const fd = openSync(path, "wx", 0o600);
   try {
     writeFileSync(fd, JSON.stringify(document));
   } finally {
@@ -831,7 +799,6 @@ export const claudeAgentSdk: ClaudeAgentSdk = {
   mcpServers: openClaudeMcpServers,
   query: (parameters) => withoutClaudeCanUseToolShadowedWarning(() => anthropicQuery(parameters)),
   resolveSettings: (options) => anthropicResolveSettings(options),
-  startup: (parameters) => anthropicStartup(parameters),
   twoPhaseMcpRegistration: true,
 };
 
@@ -1840,7 +1807,6 @@ export class ClaudeHarnessDriver implements HarnessDriver {
         firstParty: config.provider === "anthropic" && usesAnthropic(inspection),
         lightModel: resolveLightModel(descriptors, claudeLightModels),
         setupMethods: claudeSetupMethods(config, context.providerState),
-        workerEligibility: workerEligibility(connection.authKind, { subscription: true }),
         status: "ready",
       };
     } finally {
@@ -2069,65 +2035,6 @@ class ClaudeHarnessAdapter implements HarnessAdapter {
     this.#log = log;
   }
 
-  async workerEngine(context: Pick<HarnessWorkerContext, "environment" | "providerState">) {
-    if (this.#config.provider !== "anthropic" || !(await claudeSubscriptionFile(context)))
-      return undefined;
-    return this.#installedWorkerEngine(context);
-  }
-
-  async #installedWorkerEngine({
-    environment,
-  }: Pick<HarnessWorkerContext, "environment">): Promise<WorkerEngine | undefined> {
-    const { executable, inspectExecutable } = this.#dependencies;
-    const inspected = await inspectExecutable?.(executable, environment);
-    if (inspected && inspected.status !== "available") return undefined;
-    return claudeWorkerEngine(this.#dependencies, {
-      environment,
-      executable: inspected?.executable ?? executable,
-      version: inspected?.version,
-    });
-  }
-
-  async workerLaunch(context: HarnessWorkerContext) {
-    if (this.#config.provider !== "anthropic") return undefined;
-    if (!context.threadStateDirectory) return undefined;
-    const { inspectExecutable, nodeExecutable, sdk } = this.#dependencies;
-    const engine = await this.#installedWorkerEngine(context);
-    if (!engine) return undefined;
-    const { executable } = engine;
-    const plan = await claudeWorkerLaunch(context, executable, {
-      ...(inspectExecutable ? { inspectExecutable } : {}),
-      ...(nodeExecutable ? { nodeExecutable } : {}),
-      sdk,
-      engine,
-      log: this.#log,
-    });
-    if (!plan) return undefined;
-    const skillPlugin = await synthesizeSkillPlugin({
-      threadStateDirectory: context.threadStateDirectory,
-      skills: context.skills,
-    });
-    return {
-      ...plan,
-      ...(executable.endsWith(".js")
-        ? { executable: nodeExecutable ?? process.execPath, script: executable }
-        : { executable }),
-      mcpConfig: join(context.threadStateDirectory, `mcp-config-${randomUUID()}.json`),
-      ...(skillPlugin
-        ? {
-            skillPlugin,
-            requiredDirectories: [
-              ...(skillPlugin.looseRoot ? [skillPlugin.looseRoot] : []),
-              ...skillPlugin.paths,
-            ],
-            requiredFiles: skillPlugin.paths.map((path) =>
-              join(path, ".claude-plugin", "plugin.json"),
-            ),
-          }
-        : {}),
-    };
-  }
-
   async generateText({
     context,
     modelSelection,
@@ -2242,7 +2149,6 @@ class ClaudeHarnessAdapter implements HarnessAdapter {
       process.env.CLAUDE_CONFIG_DIR ?? (process.env.HOME && join(process.env.HOME, ".claude"));
     if (
       fork &&
-      !context.worker &&
       sdk.forkSession &&
       (sdk !== claudeAgentSdk || (home && local && resolve(home) === resolve(local)))
     ) {
@@ -2280,12 +2186,7 @@ class ClaudeHarnessAdapter implements HarnessAdapter {
     mode: SessionMode,
   ): Promise<ClaudeHarnessSession> {
     let dependencies = this.#dependencies;
-    if (context.worker) {
-      dependencies = {
-        ...dependencies,
-        executable: context.worker.script ?? context.worker.executable,
-      };
-    } else if (dependencies.inspectExecutable) {
+    if (dependencies.inspectExecutable) {
       const result = await dependencies.inspectExecutable(
         dependencies.executable,
         context.environment,
@@ -2468,7 +2369,7 @@ class ClaudeHarnessSession implements HarnessSession {
       dependencies,
       onClose,
       told,
-      context.worker ? context.worker.skillPlugin : await synthesizeSkillPlugin(context),
+      await synthesizeSkillPlugin(context),
       log,
     );
   }
@@ -2687,11 +2588,7 @@ class ClaudeHarnessSession implements HarnessSession {
     ) {
       return false;
     }
-    if (
-      !this.#context.worker &&
-      !this.#work.active &&
-      this.#live.executableRealpath !== undefined
-    ) {
+    if (!this.#work.active && this.#live.executableRealpath !== undefined) {
       const currentRealpath = await realpath(this.#dependencies.executable).catch(() => undefined);
       if (claudeProgramWasReplaced(this.#live.executableRealpath, currentRealpath)) {
         this.#protocolLogger.logMeta("warm_invalidated_binary_replaced", {
@@ -3171,7 +3068,7 @@ class ClaudeHarnessSession implements HarnessSession {
   ): Promise<void> {
     const live = this.#live;
     // Replacing the process would end the work it still runs.
-    if (!live || this.#context.worker || this.#work.active) return;
+    if (!live || this.#work.active) return;
     if (live.tools === "missing" || (await this.#toolsLost(live))) {
       this.#log?.("info", "claude.warm_invalidated", { reason: "tools_missing" });
       await this.#closeQuery(live);
@@ -3239,7 +3136,7 @@ class ClaudeHarnessSession implements HarnessSession {
           isQueuedCommand: Reflect.get(entry, "isQueuedCommand"),
           message: entry.message,
         }));
-      } else if (claudeConfigDir && !this.#context.worker) {
+      } else if (claudeConfigDir) {
         messages = await readClaudeTranscriptMessages(
           claudeConfigDir,
           this.#providerSessionReference,
@@ -3267,7 +3164,7 @@ class ClaudeHarnessSession implements HarnessSession {
     this.#modeLimits ??= await readClaudeModeLimits({
       claudeConfigDir,
       workspacePath: this.#context.workspacePath,
-      ...(resolveSettings && !this.#context.worker
+      ...(resolveSettings
         ? {
             resolve: () =>
               resolveSettings({
@@ -3396,9 +3293,7 @@ class ClaudeHarnessSession implements HarnessSession {
       this.#dependencies.initializeTimeoutMs ?? claudeQueryInitializeTimeoutMs;
     const setMcpTimeoutMs =
       this.#dependencies.setMcpServersTimeoutMs ?? claudeSetMcpServersTimeoutMs;
-    const executableRealpath = this.#context.worker
-      ? undefined
-      : await realpath(this.#dependencies.executable).catch(() => undefined);
+    const executableRealpath = await realpath(this.#dependencies.executable).catch(() => undefined);
 
     const openOnce = async (
       builtInOnly: boolean,
@@ -3418,8 +3313,7 @@ class ClaudeHarnessSession implements HarnessSession {
       const abort = new AbortController();
       const liveInput = new ClaudeTurnInput();
       const targetMcpServers = this.#buildMcpServers(abort, builtInOnly);
-      const deferMcp =
-        this.#dependencies.sdk.twoPhaseMcpRegistration === true && !this.#context.worker;
+      const deferMcp = this.#dependencies.sdk.twoPhaseMcpRegistration === true;
       let spawnedChild: SupervisedProcess | undefined;
       let spawnedStderrCollector: StderrTailCollector | undefined;
       const liveRef: { current?: LiveQuery } = {};
@@ -3660,13 +3554,11 @@ class ClaudeHarnessSession implements HarnessSession {
           throw new OpensteerError({ code: "bad_request", message: "Compaction seed is missing" });
         await this.#pushInput(active, seed, { prompt: "/compact", shouldQuery: true });
       }
-      const environment = this.#context.worker
-        ? buildClaudeEnvironment(active.environment, this.#config)
-        : await claudeProviderEnvironment(
-            active.environment,
-            this.#config,
-            this.#context.providerState,
-          );
+      const environment = await claudeProviderEnvironment(
+        active.environment,
+        this.#config,
+        this.#context.providerState,
+      );
       await this.#checkWarmFreshness(environment);
       await this.#applySelection();
       // An input that only says why Claude started a turn of its own is not sent back to it.
@@ -3678,8 +3570,7 @@ class ClaudeHarnessSession implements HarnessSession {
       active.sawInit = this.#live !== undefined;
       active.usageBaseline = this.#ledger;
       active.usageBaselineKnown = !this.#live || this.#ledger !== undefined;
-      // The Runner reads workflow progress through the account's transcript
-      // tree, including when the engine has a private worker home.
+      // The Runner reads workflow progress through the account's transcript tree.
       const profile = this.#resolveClaudeConfigDir(environment);
       this.#lastClaudeConfigDir = profile;
       if (profile)
@@ -4274,11 +4165,7 @@ class ClaudeHarnessSession implements HarnessSession {
         for (const [name, value] of Object.entries(env)) {
           if (value !== undefined) spawnEnvironment[name] = value;
         }
-        const mcpConfig = privateMcpConfig(
-          args,
-          this.#context.threadStateDirectory,
-          this.#context.worker?.mcpConfig,
-        );
+        const mcpConfig = privateMcpConfig(args, this.#context.threadStateDirectory);
         let supervised: SupervisedProcess;
         try {
           // The wrapper runs last so the Runner's containment sees the complete
@@ -4287,9 +4174,9 @@ class ClaudeHarnessSession implements HarnessSession {
             args: mcpConfig.args,
             cwd: cwd ?? this.#context.workspacePath,
             environment: spawnEnvironment,
-            executable: this.#context.worker?.executable ?? command,
+            executable: command,
           });
-          supervised = launch.start?.(signal) ?? spawnSupervised({ ...launch, signal });
+          supervised = spawnSupervised({ ...launch, signal });
         } catch (error) {
           mcpConfig.remove();
           throw error;
@@ -4322,8 +4209,6 @@ class ClaudeHarnessSession implements HarnessSession {
       settings: {
         showThinkingSummaries: true,
         ...deniedClaudeMcpServers(this.#context.mcpServersOff),
-        // A worker's workspace is on another filesystem, where hooks cannot run.
-        ...(this.#context.worker ? { disableAllHooks: true } : {}),
         ...(selectedOptions[claudeFastModeOptionId] === true ? { fastMode: true } : {}),
         ...(selectedOptions[claudeUltracodeOptionId] === true ? { ultracode: true } : {}),
       },
@@ -5417,15 +5302,12 @@ class ClaudeHarnessSession implements HarnessSession {
         this.#publishInterrupted(active);
         return;
       }
-      const reported = classifyClaudeResult(
+      const failure = classifyClaudeResult(
         message,
         this.#lastAssistantError,
         this.#latestAssistantText,
         this.#planRejection,
       );
-      const signIn = this.#context.worker?.signInFailure?.();
-      if (reported && signIn?.refused) this.#context.worker?.signInRefused?.();
-      const failure = workerSignInFailure(reported, signIn);
       // Claude goes on to the next turn after a failed one, so a message it has yet to read
       // still gets its answer.
       if (failure && this.#owesTurn(active)) {
@@ -6688,123 +6570,6 @@ function mergeEnvironments(
   return { ...sessionEnvironment, ...turnEnvironment };
 }
 
-/** How the computer's own Claude is run when its sign-in needs renewing. */
-export interface ClaudeWorkerRenewal extends ClaudeRenewalDependencies {
-  readonly log?: HarnessLog | undefined;
-  /** Placed with a subscription only once it was seen to run through the relay. */
-  readonly engine: WorkerEngine;
-}
-
-type ClaudeRenewalDependencies = Pick<
-  ClaudeHarnessDependencies,
-  "inspectExecutable" | "nodeExecutable" | "sdk"
->;
-
-/**
- * The exact copy of Claude that Runs use, set up to renew one account's
- * sign-in. The self-check builds its renewal here too, so a copy is trusted
- * only for what was seen of it.
- */
-async function claudeRenewal(
-  dependencies: ClaudeRenewalDependencies,
-  {
-    additions = {},
-    environment,
-    executable,
-    log,
-    providerState,
-    signal,
-    version,
-    wrapProcessLaunch,
-  }: {
-    readonly environment: Readonly<Record<string, string>>;
-    readonly providerState: HarnessProviderState;
-    readonly executable: string;
-    readonly version: string | undefined;
-    readonly log?: HarnessLog | undefined;
-    /** The self-check's stand-ins, its containment, and the end of its time. */
-    readonly additions?: Readonly<Record<string, string>>;
-    readonly wrapProcessLaunch?: HarnessProcessLaunchWrapper;
-    readonly signal?: AbortSignal;
-  },
-): Promise<ClaudeRenewal> {
-  const { inspectExecutable, nodeExecutable, sdk } = dependencies;
-  // An update moves the link it was found by; the copy itself stays.
-  const copy = await realpath(executable).catch(() => executable);
-  return {
-    executable: copy,
-    version,
-    currentVersion: async () => {
-      if (!inspectExecutable) return version;
-      const inspected = await inspectExecutable(copy, environment);
-      return inspected.status === "available" ? inspected.version : undefined;
-    },
-    start: async () => {
-      if (!sdk.startup) throw new Error("This Runner build cannot start Claude for a renewal");
-      const cwd = environment.HOME && isAbsolute(environment.HOME) ? environment.HOME : tmpdir();
-      // Without a signal, never aborted: only `stop` ends a renewal that has started.
-      const abortController = new AbortController();
-      const abort = () => abortController.abort(signal?.reason);
-      if (signal?.aborted) abort();
-      else signal?.addEventListener("abort", abort, { once: true });
-      let engine: SupervisedProcess | undefined;
-      const started = await sdk.startup({
-        initializeTimeoutMs: renewingStartupTimeoutMs,
-        options: {
-          ...claudeInspectionOptions,
-          abortController,
-          cwd,
-          env: {
-            ...(await claudeProviderEnvironment(environment, "anthropic", providerState)),
-            ...claudeUtilityEnvironment,
-            ...additions,
-          },
-          pathToClaudeCodeExecutable: copy,
-          spawnClaudeCodeProcess: supervisedClaudeSpawn({
-            cwd,
-            executable: copy,
-            nodeExecutable,
-            wrapProcessLaunch,
-            started: (process) => (engine = process),
-          }),
-        },
-      });
-      const closed = Promise.withResolvers<{ code: null; signal: null }>();
-      return {
-        exited: engine?.exited ?? closed.promise,
-        end: () => {
-          started.close();
-          closed.resolve({ code: null, signal: null });
-        },
-        stop: async () => {
-          await engine?.terminate();
-          closed.resolve({ code: null, signal: null });
-        },
-      };
-    },
-    finished: ({ abandoned, elapsedMs, error, exit, renewed, started }) =>
-      log?.(renewed ? "info" : "warn", "claude.sign-in-renewal", {
-        executable: copy,
-        version: version ?? null,
-        started,
-        exitCode: exit?.code ?? null,
-        exitSignal: exit?.signal ?? null,
-        ...(abandoned ? { abandoned } : {}),
-        elapsedMs,
-        expiryMoved: renewed,
-        // Only this Runner's words: Claude's own may name the account.
-        ...(error === undefined
-          ? {}
-          : {
-              error:
-                error instanceof ClaudeRenewalError
-                  ? error.message
-                  : "Claude Code could not be started",
-            }),
-      }),
-  };
-}
-
 /** What the engine itself would use instead of the stored sign-in, or a route elsewhere. */
 const claudeOverridingEnvironment = [
   "ANTHROPIC_API_KEY",
@@ -6815,94 +6580,11 @@ const claudeOverridingEnvironment = [
   ...providerRouteFlags,
 ] as const;
 
-/** How long placing a Run waits for a renewal; the Runner allows three seconds in all. */
-const claudePlacementRenewalWaitMs = 2_000;
-
-/**
- * An installed Claude, examined with the environment its Runs get, in a start
- * that loads nothing of the person's.
- */
-export function claudeWorkerEngine(
-  dependencies: ClaudeRenewalDependencies,
-  installed: {
-    readonly environment: Readonly<Record<string, string>>;
-    readonly executable: string;
-    readonly version: string | undefined;
-    /** Tests stand in for another. */
-    readonly platform?: NodeJS.Platform;
-    /** Tests wait less for a sign-in that will not come. */
-    readonly renewalHoldMs?: number;
-  },
-): WorkerEngine {
-  const { environment, executable, version } = installed;
-  const { nodeExecutable, sdk } = dependencies;
-  const platform = installed.platform ?? process.platform;
-  return {
-    name: "Claude Code",
-    executable,
-    // 2: it must also be seen to renew a sign-in.
-    revision: 2,
-    // Read anew by the inspection each launch starts with.
-    version: () => Promise.resolve(version),
-    examine: (examination) =>
-      examineClaudeRelay({
-        ...examination,
-        environment,
-        executable,
-        ...(nodeExecutable ? { nodeExecutable } : {}),
-        ...(installed.renewalHoldMs ? { renewalHoldMs: installed.renewalHoldMs } : {}),
-        sdk,
-        runEnvironment: (supplied) => buildClaudeEnvironment(supplied, "anthropic"),
-        managedSettings: claudeUtilityManagedSettings,
-        // On macOS the sign-in is in the keychain, which workers are never served
-        // from, and a check there would leave its own entry behind.
-        ...(platform === "darwin"
-          ? {}
-          : {
-              renewal: (
-                surroundings: Readonly<Record<string, string>>,
-                additions: Readonly<Record<string, string>>,
-              ) =>
-                claudeRenewal(dependencies, {
-                  environment: { ...environment, ...surroundings },
-                  providerState: examinedProviderState(examination.directory),
-                  executable,
-                  version,
-                  additions,
-                  wrapProcessLaunch: examination.wrapProcessLaunch,
-                  signal: examination.signal,
-                }),
-            }),
-      }),
-  };
-}
-
-/** An account like one that uses the computer's own sign-in, in the check's folder. */
-const examinedProviderState = (directory: string): HarnessProviderState => ({
-  kind: "ambient",
-  continuationKey: "engine-check",
-  privateStateRoot: directory,
-  providerHomeDirectory: undefined,
-  store: { id: "engine-check", directory },
-});
-
-/**
- * The file of the computer's Claude subscription, when that is what this
- * account's Runs use. macOS keeps the sign-in in the keychain; workers serve
- * Linux computers.
- */
-async function claudeSubscriptionFile(
-  context: Pick<HarnessWorkerContext, "environment" | "providerState">,
-): Promise<string | undefined> {
-  const file = await claudeSignInFile(context);
-  return file && (await readClaudeSignIn(file)).state === "signed-in" ? file : undefined;
-}
-
 /** Where Claude would keep the subscription this account's Runs use, if it has one. */
 async function claudeSignInFile({
   environment,
   providerState,
-}: Pick<HarnessWorkerContext, "environment" | "providerState">): Promise<string | undefined> {
+}: Pick<HarnessSessionContext, "environment" | "providerState">): Promise<string | undefined> {
   if (claudeOverridingEnvironment.some((name) => environment[name])) return undefined;
   const directory =
     providerState.kind === "isolated"
@@ -6912,77 +6594,6 @@ async function claudeSignInFile({
   if (providerState.kind === "isolated" && (await claudeProfileApiKey(providerState).read()))
     return undefined;
   return join(directory, ".credentials.json");
-}
-
-/**
- * Select only credentials that cannot renew. An API key goes to the worker
- * as is. A subscription is never given to the engine Opensteer starts on a
- * worker: it holds a placeholder for a per-Run relay on the computer, which
- * forwards with the computer's current sign-in and has the computer's own
- * Claude renew it. The sign-in file itself stays in the shared home, which a
- * worker mounts; the engine there is pointed away from it.
- */
-async function claudeWorkerSignIn(
-  context: HarnessWorkerContext,
-  executable: string,
-  renewal: ClaudeWorkerRenewal,
-): Promise<Pick<HarnessWorkerLaunch, "credentials" | "relay" | "signInRefused"> | undefined> {
-  const { engineVerdicts, environment, providerState } = context;
-  const apiKey =
-    providerState.kind === "isolated" ? await claudeProfileApiKey(providerState).read() : undefined;
-  if (apiKey) return { credentials: { ANTHROPIC_API_KEY: apiKey } };
-  const file = await claudeSubscriptionFile(context);
-  if (!file) return undefined;
-  // An engine not seen to run through the relay keeps its Runs on the computer,
-  // where they work as before.
-  if (!(await engineVerdicts?.placeable(renewal.engine))) return undefined;
-  const copy = await claudeRenewal(renewal, {
-    environment,
-    providerState,
-    executable,
-    version: await renewal.engine.version(),
-    log: renewal.log,
-  });
-  // A sign-in this computer cannot renew just now would fail the Run on a
-  // worker. On the computer Claude has its own ways to renew it.
-  const usable = async () => {
-    const read = await readClaudeSignIn(file);
-    return read.state === "signed-in" && !claudeRenewalDue(read.credential);
-  };
-  if (!(await usable())) {
-    await renewClaudeSignIn(file, copy, claudePlacementRenewalWaitMs);
-    if (!(await usable())) return undefined;
-  }
-  return {
-    credentials: {},
-    relay: () => openClaudeWorkerRelay(file, copy),
-    signInRefused: () => engineVerdicts?.distrust(renewal.engine),
-  };
-}
-
-export async function claudeWorkerLaunch(
-  context: HarnessWorkerContext,
-  executable: string,
-  renewal: ClaudeWorkerRenewal,
-): Promise<HarnessWorkerLaunch | undefined> {
-  const signIn = await claudeWorkerSignIn(context, executable, renewal);
-  if (!signIn) return undefined;
-  const { environment, providerState } = context;
-  const store =
-    providerState.providerHomeDirectory ??
-    environment.CLAUDE_CONFIG_DIR ??
-    (environment.HOME && join(environment.HOME, ".claude"));
-  if (!store || !isAbsolute(store)) return undefined;
-  return {
-    ...signIn,
-    executable,
-    homeVariable: "CLAUDE_CONFIG_DIR",
-    store,
-    // With no team or task-list override, Claude keys tasks by session
-    // and restores a plan by its transcript slug. Legacy todos are not
-    // read on resume. Global settings and process registries stay private.
-    links: ["projects", "file-history", "tasks", "plans"],
-  };
 }
 
 /**
@@ -7152,7 +6763,7 @@ function buildClaudeEnvironment(
   environment.DISABLE_LOGOUT_COMMAND = "1";
   environment.DISABLE_UPGRADE_COMMAND = "1";
   // Already implied by the setting above; said outright so that no engine
-  // Opensteer starts, on a worker or for a renewal, replaces the shared copy.
+  // Opensteer starts replaces the shared copy.
   environment.DISABLE_AUTOUPDATER = "1";
   // The person decides which account their tasks run on. Since 2.1.341 Claude Code can refuse to go
   // on with a conversation after they signed in as someone else; a task would stop there.
@@ -7504,25 +7115,6 @@ const claudeTerminalFailures: Partial<
   tool_deferred_unavailable: "Claude could not resume a deferred tool call.",
   turn_setup_failed: "Claude could not start the turn.",
 };
-
-/**
- * A Run on a worker that failed because the computer's sign-in could not serve
- * it says so in Opensteer's words, not the engine's advice to sign in there,
- * and its conversation continues once the computer can serve it again.
- */
-function workerSignInFailure(
-  failure: ClaudeProviderFailure | undefined,
-  signIn: HarnessWorkerSignInFailure | undefined,
-): ClaudeProviderFailure | undefined {
-  if (!failure || !signIn) return failure;
-  return {
-    category: signIn.signedOut ? "auth_error" : "provider_error",
-    code: signIn.signedOut ? "authentication_failed" : "worker_sign_in_unavailable",
-    message: signIn.message,
-    preserveSession: true,
-    retryable: !signIn.signedOut,
-  };
-}
 
 function classifyClaudeResult(
   result: SDKResultMessage,

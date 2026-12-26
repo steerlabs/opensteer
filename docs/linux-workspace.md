@@ -412,8 +412,5 @@ Turning it off, or shutting down your computer, ends the commands still running
 there. Your files stay as they are, and the results of those commands are lost.
 
 A temporary computer belongs to you alone but is not isolated from you: a
-command there can read your files and sign-ins like a program running here.
-When your computer is full, Opensteer can also run a whole Claude Code or Codex
-conversation on one. The agent there works directly in your home and gets no
-sign-in of its own: it reaches your account through your computer, and only
-your computer renews the sign-in.
+command there can read your files and sign-ins like a program running here. It
+cannot change them: only the project's changed files come back.

@@ -388,17 +388,27 @@ describe.concurrent("the installed Copilot CLI", () => {
       "UPDATE todos SET status = 'done' WHERE id = 'a'",
       "DELETE FROM todos",
     ];
-    await using world = await copilotWorld((_, call) => {
+    // Changes close together are read as one, so each waits until the last is shown.
+    const shown = queries.map(() => Promise.withResolvers<void>());
+    await using world = await copilotWorld(async (_, call) => {
+      await shown[call - 1]?.promise;
       const query = queries[call];
       return query ? { args: { description: "todos", query }, tool: "sql" } : { text: "Done." };
     });
     const session = await adapter.startSession(world.context());
     const seen = record(session);
-    await session.execute(runInput([humanInput("plan it")]));
-    // Two changes close together can be read as one, but the last always shows.
-    const plans = seen.all("tool.started").map(({ data }) => data.arguments);
-    expect(plans[0]).toMatchObject({ plan: [{ step: "Look" }] });
-    expect(plans.at(-1)).toEqual({ plan: [] });
+    const running = session.execute(runInput([humanInput("plan it")]));
+    const plans = () => seen.all("tool.started").map(({ data }) => data.arguments);
+    for (const [index, { resolve }] of shown.entries()) {
+      await seen.until("tool.started", () => plans().length > index);
+      resolve();
+    }
+    await running;
+    expect(plans()).toEqual([
+      { plan: [{ status: "inProgress", step: "Look" }] },
+      { plan: [{ status: "completed", step: "Look" }] },
+      { plan: [] },
+    ]);
     // Its own bookkeeping is not shown as a call.
     expect(new Set(seen.all("tool.started").map(({ data }) => data.tool.name))).toEqual(
       new Set(["update_plan"]),

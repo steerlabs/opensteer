@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { isRecord } from "@opensteer/shared/isRecord";
 import {
   engineCommands,
-  workerEligibility,
   planEvents,
   contextMeasurement,
   slashInput,
@@ -378,7 +377,6 @@ export class MuseHarnessDriver implements HarnessDriver {
         commands: engineCommands([{ name: "compact" }, ...skills]),
         models,
         setupMethods: museSetupMethods(context.providerState),
-        workerEligibility: workerEligibility(key ? "api-key" : "subscription"),
         status: "ready",
       };
     } catch (error) {

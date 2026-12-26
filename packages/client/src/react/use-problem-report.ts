@@ -1,0 +1,39 @@
+import { useEffect, useMemo } from "react";
+import { presentClientIssue } from "../feedback/client-issue.js";
+import type { HostClient } from "../host/client.js";
+import { unwrapRpcResult } from "../host/rpc-result.js";
+import { createClientRead } from "../reads/client-read.js";
+import { cloudComputerVersion } from "../settings/cloud-computer-version.js";
+import { useClientRead } from "./use-client-read.js";
+
+/** Diagnostics and About share one read. Neither the disk sample nor an update result
+ * changes a stored resource, so refresh while General is visible and on reconnect. */
+export function useProblemReport(host: HostClient | null, visible: boolean) {
+  const resource = useMemo(
+    () =>
+      host &&
+      createClientRead(host, {
+        key: "problems",
+        label: "problems",
+        read: async () => unwrapRpcResult(await host.rpc["problems.get"]({})),
+        subscribeInvalidation: (invalidate) =>
+          host.subscribePluginsChanged((change) => {
+            if (!change.categories) invalidate();
+          }),
+      }),
+    [host],
+  );
+  const read = useClientRead(resource, { enabled: visible });
+  const { data, refresh } = read;
+  const cloud = data?.reporting.destination === "operator";
+  const sample = cloud || !!data?.workspaceDisk;
+  useEffect(() => {
+    if (!visible || !sample) return;
+    const timer = setInterval(refresh, 60_000);
+    return () => clearInterval(timer);
+  }, [visible, sample, refresh]);
+  const current =
+    cloud && read.status === "ready" && (!read.stale || read.refreshing) ? data : null;
+  const cloudVersion = useMemo(() => cloudComputerVersion(current?.body ?? null), [current]);
+  return { data, error: read.issue ? presentClientIssue(read.issue).title : null, cloudVersion };
+}

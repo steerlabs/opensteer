@@ -236,7 +236,6 @@ export class CopilotHarnessSession implements HarnessSession {
       ({ code, signal }) => this.#lost(`GitHub Copilot exited (${signal ?? code ?? "unknown"})`),
       () => this.#lost("GitHub Copilot exited"),
     );
-    context.onStartupStep?.("copilot.started");
     const { client } = runtime;
     this.#own = new CopilotOwnModels(client);
     const [{ settings }, models] = await Promise.all([
@@ -284,7 +283,6 @@ export class CopilotHarnessSession implements HarnessSession {
     if (!trusted) await this.#settleTrust(native, withheld);
     await this.#applyAccess(native, user);
     if (context.title) await this.#rename(native, context.title);
-    context.onStartupStep?.("copilot.session");
   }
 
   /** The runtime lets two processes write one conversation, and each then misses the other's turns. */

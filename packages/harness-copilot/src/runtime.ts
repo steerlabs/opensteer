@@ -114,13 +114,11 @@ export const openCopilotRuntime: OpenCopilotRuntime = async (options) => {
           executable,
         };
         const wrapped = options.wrapProcessLaunch?.(launch) ?? launch;
-        const process =
-          wrapped.start?.(options.signal) ??
-          spawnSupervised({
-            ...wrapped,
-            output: "raw",
-            ...(options.signal ? { signal: options.signal } : {}),
-          });
+        const process = spawnSupervised({
+          ...wrapped,
+          output: "raw",
+          ...(options.signal ? { signal: options.signal } : {}),
+        });
         process.child.stdin.on("error", () => undefined);
         const stderrTail = createStderrTailCollector(process.stderr, {
           ...(options.protocolLogger ? { protocolLogger: options.protocolLogger } : {}),
