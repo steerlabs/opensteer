@@ -111,6 +111,7 @@ const attentionStates = new Set<ConnectionState>([
   "host-outdated",
   "different-opensteer",
   "move-unconfirmed",
+  "pairing-incomplete",
 ]);
 
 let alertQueue: Promise<void> = Promise.resolve();
@@ -343,11 +344,14 @@ function needsReplacement(connection: Connection): boolean {
 
 // The popup, badge and notifications all distinguish automatic recovery from a real disconnect.
 function displayState(connection: Connection): ConnectionState {
+  const current = links.get(connection.sourceId);
+  if (current?.moveUnconfirmed && connection.held?.state !== "ended") return "move-unconfirmed";
+  if (connection.pending && !current?.ready) {
+    return nativeState === "connecting" ? "connecting" : "pairing-incomplete";
+  }
   if (needsReplacement(connection)) {
     return nativeState === "connecting" ? "connecting" : "waiting-for-desktop";
   }
-  const current = links.get(connection.sourceId);
-  if (current?.moveUnconfirmed && connection.held?.state !== "ended") return "move-unconfirmed";
   const live = current?.state ?? "connecting";
   if (needsEndCheck(connection)) return live === "ended" ? "connecting" : live;
   return persistedState(connection) ?? live;
@@ -1102,13 +1106,19 @@ async function connectViaNativeHost(options?: { readonly force?: boolean }): Pro
       }
     }
     nativeState = "connecting";
+    const canTarget = (item: Connection) =>
+      item.held?.state !== "ended" || (options?.force && item.pending);
     const profiles = connections
       .filter(
         (item) =>
-          item.held?.state !== "ended" &&
+          canTarget(item) &&
           !connections.some((other) => other !== item && other.deploymentId === item.deploymentId),
       )
-      .map(({ deploymentId, sourceId }) => ({ deploymentId, sourceId }));
+      .map(({ deploymentId, sourceId, pending }) => ({
+        deploymentId,
+        sourceId,
+        ...(pending ? { pending } : {}),
+      }));
     const reply = await requestNativeInvitation(profiles);
     if (!reply.ok) {
       nativeState = "needs-desktop";
@@ -1129,7 +1139,7 @@ async function connectViaNativeHost(options?: { readonly force?: boolean }): Pro
         ? sameHome[0]
         : undefined;
     const existing = reply.replaces
-      ? sameHome.find((item) => item.sourceId === reply.replaces && item.held?.state !== "ended")
+      ? sameHome.find((item) => item.sourceId === reply.replaces && canTarget(item))
       : (pinned ?? ended);
     if (!existing && (reply.replaces || sameHome.length)) {
       // Older desktops can issue a fresh invitation but cannot confirm a move.
@@ -1141,6 +1151,12 @@ async function connectViaNativeHost(options?: { readonly force?: boolean }): Pro
           void reconcileAlerts();
         }
       }
+      nativeState = "needs-desktop";
+      return;
+    }
+    // A missing answer is not permission to create a new profile or to retry
+    // in the background. Try again must resolve the previous pairing first.
+    if (existing?.pending && !(options?.force && reply.replaces && reply.pending)) {
       nativeState = "needs-desktop";
       return;
     }
@@ -1158,6 +1174,22 @@ async function connectViaNativeHost(options?: { readonly force?: boolean }): Pro
     if (!options?.force && !(await mayConnectByItself())) {
       nativeState = "idle";
       return;
+    }
+    if (existing && reply.replaces && reply.pending) {
+      // Persist the lookup before spending the link. addConnection clears it
+      // atomically with saving the new credential, even across worker restarts.
+      const savedPending = await updateConnection(
+        existing.sourceId,
+        (item) => ({
+          connection: { ...item, pending: reply.pending },
+          result: true,
+        }),
+        existing.token,
+      );
+      if (!savedPending) {
+        nativeState = "idle";
+        return;
+      }
     }
     const paired = await requestPairing({
       code: invitation.code,
