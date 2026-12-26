@@ -145,7 +145,7 @@ const rootCommands = new Set([
   "Target.getTargets", "Target.getTargetInfo", "Target.attachToTarget",
   "Target.detachFromTarget", "Target.createTarget", "Target.closeTarget",
   "Target.activateTarget", "Target.setDiscoverTargets", "Target.getBrowserContexts",
-  "Opensteer.resumeTab",
+  "Opensteer.resumeTab", "Opensteer.stageFile", "Opensteer.downloads", "Opensteer.readDownload",
 ]);
 
 function bindPage({ handle, tabId, targetId, sessionId, dialog }) {
