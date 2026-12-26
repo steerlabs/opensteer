@@ -25,6 +25,7 @@ import {
   cloudComputerPortalPath,
   cloudComputerPaymentBody,
   cloudComputerRefusal,
+  cloudComputerSetupBody,
   cloudComputerUnavailableBody,
   cloudComputerWorkspaceAnchor,
   cloudComputerWorkspacePortalPath,
@@ -111,6 +112,7 @@ export function registerCloudComputerPortal(
     }
     return renderLanding(reply, cloudComputers, session, {
       refusal: null,
+      setupId: purchase?.status === "completed" ? purchase.setupId : null,
       notice: purchase?.status === "completed" ? cloudWords("cloud.web.checkout.paid") : null,
     });
   });
@@ -272,7 +274,11 @@ export function registerCloudComputerPortal(
     reply: FastifyReply,
     store: CloudComputerStore,
     session: PortalSession | undefined,
-    input: { readonly refusal: CloudComputerRefusal | null; readonly notice: string | null },
+    input: {
+      readonly refusal: CloudComputerRefusal | null;
+      readonly notice: string | null;
+      readonly setupId?: string | null;
+    },
   ): Promise<string | FastifyReply> {
     let state: CloudComputerLanding;
     if (!session) {
@@ -288,6 +294,24 @@ export function registerCloudComputerPortal(
       const computers = await store.listForAccount(account);
       const current = currentComputer(computers);
       if (store.salesClosed && computers.length === 0) return unavailable(reply);
+      if (
+        current?.status === "preparing" &&
+        current.id === input.setupId &&
+        !current.adoptsDeploymentId
+      ) {
+        // The front door follows a fresh setup through to the workspace. Leave
+        // ordinary status checks on the management page.
+        void reply.header("refresh", `${cloudComputerPreparingRefreshSeconds}; url=/`);
+        return sendBrowserPage(reply, {
+          body: cloudComputerSetupBody({
+            account: pageAccount(session),
+            computer: current,
+            portalHost: portalOrigin.host,
+          }),
+          fonts,
+          title: titles,
+        });
+      }
       state = current
         ? {
             kind: "computer",

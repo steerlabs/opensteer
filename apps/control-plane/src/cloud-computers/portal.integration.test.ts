@@ -252,7 +252,7 @@ integration("Cloud Computer website pages", () => {
       (await page(`/cloud-computer?checkout=${requestId}`, await signIn())).body,
     ).not.toContain(paidNotice);
     expect(preparing.status).toBe(200);
-    expect(preparing.headers.get("refresh")).toBe(String(cloudComputerPreparingRefreshSeconds));
+    expect(preparing.headers.get("refresh")).toBe(`${cloudComputerPreparingRefreshSeconds}; url=/`);
     expect(preparing.body).toContain("Setting up your Cloud Computer");
     // The website's front door follows the same setup, and opens Opensteer once it's on.
     const front = await page("/", person);
@@ -301,6 +301,24 @@ integration("Cloud Computer website pages", () => {
       .execute();
     expect((await page(path, person)).headers.get("refresh")).toBeNull();
   });
+
+  it.each([false, true])(
+    "only sends a new setup on to Opensteer (moving from a Mac %s)",
+    async (moving) => {
+      const person = await signIn();
+      if (moving) await insertMacDeployment(database, person.id);
+      const requestId = randomUUID();
+      await complete(person.id, requestId);
+      const setup = await page(`/cloud-computer?checkout=${requestId}`, person);
+      expect(setup.headers.get("refresh")).toBe(moving ? "5" : "5; url=/");
+      expect(setup.body.includes(escapeHtml("Opensteer opens here when it’s ready."))).toBe(
+        !moving,
+      );
+      const settings = await page("/cloud-computer", person);
+      expect(settings.headers.get("refresh")).toBe("5");
+      expect(settings.body).not.toContain(escapeHtml("Opensteer opens here when it’s ready."));
+    },
+  );
 
   it("returns a stale checkout to the offer page when new placements close", async () => {
     const person = await signIn();

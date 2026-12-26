@@ -372,11 +372,21 @@ export class CloudComputerStore {
   }
 
   async checkoutStatus(accountId: ControlPlaneAccountId, requestId: string) {
+    // Only the computer this checkout first set up can open after it. An old
+    // receipt, renewal or move never chooses a destination for the person.
     return this.#db
-      .selectFrom("cloudComputerCheckouts")
-      .select("status")
-      .where("accountId", "=", accountId)
-      .where("requestId", "=", requestId)
+      .selectFrom("cloudComputerCheckouts as purchase")
+      .leftJoin("cloudComputers as computer", (join) =>
+        join
+          .onRef("purchase.stripeSessionId", "=", "computer.stripeCheckoutId")
+          .onRef("purchase.accountId", "=", "computer.accountId")
+          .on("purchase.targetComputerId", "is", null)
+          .on("purchase.adoptDeploymentId", "is", null)
+          .on("computer.adoptDeploymentId", "is", null),
+      )
+      .select(["purchase.status", "computer.id as setupId"])
+      .where("purchase.accountId", "=", accountId)
+      .where("purchase.requestId", "=", requestId)
       .executeTakeFirst();
   }
 
