@@ -1466,10 +1466,16 @@ test("final release bytes launch before upload, before insider publication, with
   assert.equal(steps.find((s) => s.name === "Launch failure artifacts").if, "failure()");
 });
 
-test("launch tooling comes from the verified main commit", () => {
+test("an app is launched and checked with the tools of its own commit", () => {
+  // Main's newer tools once refused the file helper of the app they checked.
+  for (const name of ["build", "build-windows"]) {
+    const refs = workflow.jobs[name].steps
+      .filter((step) => step.uses?.startsWith("actions/checkout@"))
+      .map((step) => step.with.ref);
+    assert.deepEqual(refs, Array(2).fill("${{ needs.preflight.outputs.sha }}"), name);
+  }
   const steps = workflow.jobs.build.steps;
   const checkout = steps.find((step) => step.name === "Checkout launch tooling");
-  assert.equal(checkout.with.ref, "${{ needs.preflight.outputs.tooling_sha }}");
   assert.equal(checkout.with["persist-credentials"], false);
   assert.match(
     steps.find((step) => step.name === "Launch check").run,
@@ -1826,9 +1832,8 @@ test("Windows builds in its own signed, launch-checked job only when preflight s
     phone.steps.findIndex((step) => step.run?.includes("stampReleaseVersion")) <
       phone.steps.findIndex((step) => step.name === "Build signed Agent Phone"),
   );
-  // Launch tooling comes from verified main, outside the source checkout.
+  // Launch tooling lies outside the source checkout.
   const tooling = steps[named("Checkout launch tooling")];
-  assert.equal(tooling.with.ref, "${{ needs.preflight.outputs.tooling_sha }}");
   assert.match(steps[named("Install launch tooling")].run, /Move-Item[^\n]*launch-tooling/);
   // The signing module is pinned and must carry Microsoft's valid catalog signature before any use.
   const module = steps[named("Install TrustedSigning module")];

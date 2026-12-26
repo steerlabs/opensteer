@@ -244,10 +244,12 @@ jobs:
             ~/.gradle/caches/modules-2
             ~/.gradle/wrapper/dists
           key: release-only-gradle-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.release-cache.outputs.java }}-${{ hashFiles('apps/agent-phone/**', 'scripts/build-agent-phone.ts') }}
+      # From the app's own commit: the check speaks to programs inside the app, and refuses another
+      # version of them.
       - name: Checkout launch tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ needs.preflight.outputs.tooling_sha }}
+          ref: ${{ needs.preflight.outputs.sha }}
           path: launch-tooling
           persist-credentials: false
       - name: Install launch tooling
@@ -577,7 +579,7 @@ jobs:
       - name: Checkout launch tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ needs.preflight.outputs.tooling_sha }}
+          ref: ${{ needs.preflight.outputs.sha }}
           path: launch-tooling
           persist-credentials: false
       - name: Install launch tooling
