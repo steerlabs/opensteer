@@ -31,6 +31,7 @@ import {
   harnessInputHeader,
   harnessTurnPreamble,
   initialContinuationContextPrompt,
+  parseElicitationForm,
   planEvents,
   prepareNativeImage,
   renderHarnessSkillCatalog,
@@ -40,6 +41,7 @@ import {
   runStartedEvent,
   slashInput,
   TurnPublisher,
+  untitledQuestionTitle,
   type HarnessEvent,
   type HarnessInput,
   type HarnessRunInput,
@@ -50,7 +52,6 @@ import {
   type ProviderProtocolLogger,
   type ResolvedAttachment,
 } from "@opensteer/harness";
-import { parseElicitationForm, untitledAcpQuestionTitle } from "@opensteer/harness-acp";
 import { delay } from "@opensteer/shared/delay";
 import { isRecord } from "@opensteer/shared/isRecord";
 import { engineDiagnosticSecrets } from "@opensteer/shared/safeMessage";
@@ -1184,16 +1185,7 @@ export class CopilotHarnessSession implements HarnessSession {
           if (response.kind !== "form") throw invalidResponse();
           const content = form.content(response.answers);
           if (!content) throw invalidResponse();
-          return {
-            action: "accept",
-            content: Object.fromEntries(
-              Object.entries(content).map(([name, value]) => [
-                name,
-                typeof value === "object" ? [...value] : value,
-              ]),
-            ),
-            decisionContext: personAnswered,
-          };
+          return { action: "accept", content, decisionContext: personAnswered };
         },
         cancelled: { action: "cancel" },
         kind: "harness.input",
@@ -1201,7 +1193,7 @@ export class CopilotHarnessSession implements HarnessSession {
         presentation: {
           fields: [...form.fields],
           kind: "form",
-          title: form.title ?? untitledAcpQuestionTitle,
+          title: form.title ?? untitledQuestionTitle,
         },
       });
     }

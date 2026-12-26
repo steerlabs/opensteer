@@ -1273,6 +1273,53 @@ describe("what Copilot may do", () => {
     await end();
   });
 
+  it("shows a server's form and gives back what the person filled in", async () => {
+    const { copilot, end, seen, session } = await asking();
+    const request = {
+      elicitationSource: "tickets",
+      message: "Which ticket?",
+      mode: "form",
+      requestedSchema: {
+        properties: {
+          labels: { items: { enum: ["bug", "docs"], type: "string" }, type: "array" },
+          title: { title: "Title", type: "string" },
+        },
+        required: ["title"],
+        type: "object",
+      },
+      sessionId: "s",
+    };
+    const ask = (requestId: string) =>
+      Promise.resolve(
+        copilot.options!.interaction.onElicitationRequest!({ ...request, requestId }),
+      );
+    const answer = ask("form-1");
+    const { data } = await seen.until("request.opened");
+    expect(data.request).toMatchObject({
+      kind: "harness.input",
+      presentation: {
+        fields: [
+          { custom: false, id: "labels", multiSelect: true },
+          { id: "title", multiSelect: false },
+        ],
+        kind: "form",
+      },
+    });
+    await session.resolveRequest(data.request.id, {
+      answers: { labels: ["bug", "docs"], title: ["Broken link"] },
+      kind: "form",
+    });
+    expect(await answer).toMatchObject({
+      action: "accept",
+      content: { labels: ["bug", "docs"], title: "Broken link" },
+    });
+    // One that the server takes back is not left waiting for the person.
+    const taken = ask("form-2");
+    copilot.emit("elicitation.completed", { requestId: "form-2" });
+    expect(await taken).toEqual({ action: "cancel" });
+    await end();
+  });
+
   it("answers an open question when the person stops the Run", async () => {
     const { copilot, seen, session } = await asking();
     const answer = copilot.ask(command);

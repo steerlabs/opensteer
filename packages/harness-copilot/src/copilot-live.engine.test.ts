@@ -297,15 +297,17 @@ describe.concurrent("the installed Copilot CLI", () => {
   });
 
   it("ends every process with the session", async () => {
+    // Its own length tells this command from one another run of the suite started.
+    const command = `sleep 471.${String(process.pid)}`;
     await using world = await copilotWorld(
-      (_, call) => (call === 0 ? bash("sleep 471.5", "async") : { text: "Running." }),
+      (_, call) => (call === 0 ? bash(command, "async") : { text: "Running." }),
       "full-access",
     );
     const session = await adapter.startSession(world.context());
     await session.execute(runInput([humanInput("serve")]));
     const alive = () => {
       try {
-        return execFileSync("pgrep", ["-f", "sleep 471.5$"], { encoding: "utf8" }).trim();
+        return execFileSync("pgrep", ["-f", `${command}$`], { encoding: "utf8" }).trim();
       } catch {
         return "";
       }
