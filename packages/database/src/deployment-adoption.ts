@@ -319,6 +319,7 @@ export async function completeDeploymentAdoption(
           .where("accessRule", "=", "allow")
           .execute();
       if (input.completion) await awaitAccountConfirmation(transaction, now);
+      await forgetOpenRemoteAccessChanges(transaction);
       rebound = { epoch, ...report };
     });
     await sql`drop table ${sql.table(adoptionMarker)}`.execute(transaction);
@@ -390,6 +391,25 @@ async function awaitAccountConfirmation(
       updatedAt: now,
     })
     .where("singletonKey", "=", "opensteer-account")
+    .execute();
+}
+
+/** A change of Remote access is for the computer it was asked on: its app carries it out, and
+ * offers to try again what failed. A copy keeps only what was done, to know a repeated request. */
+async function forgetOpenRemoteAccessChanges(
+  transaction: Transaction<DatabaseSchema>,
+): Promise<void> {
+  await transaction
+    .selectFrom("personalRemoteAdministration")
+    .select("id")
+    .where("state", "!=", "succeeded")
+    .orderBy("id")
+    // FOR UPDATE: the following statement deletes these rows.
+    .forUpdate()
+    .execute();
+  await transaction
+    .deleteFrom("personalRemoteAdministration")
+    .where("state", "!=", "succeeded")
     .execute();
 }
 
@@ -959,6 +979,7 @@ export async function holdAfterRestore(
     // FOR UPDATE: Delete these restored sign-in records.
     await tx.selectFrom("authSessions").select("id").orderBy("id").forUpdate().execute();
     await tx.deleteFrom("authSessions").execute();
+    await forgetOpenRemoteAccessChanges(tx);
   });
 }
 
