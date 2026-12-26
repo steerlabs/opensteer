@@ -182,7 +182,7 @@ function service(
     local?: Local;
     phase?: MenuBarInput["stop"]["phase"];
     keepAwake?: (on: boolean) => void;
-    movingAway?: (on: boolean) => void;
+    hostedRead?: (change: unknown) => void;
   } = {},
 ) {
   const local: Local = input.local ?? { apps: [], tabs: [] };
@@ -195,7 +195,7 @@ function service(
     stop: () => ({ phase: input.phase ?? "running", stoppedAt: null, problem: null }),
     openAtLogin: async () => ({ on: true, available: true }),
     onPowerStateObserved: (state) => input.keepAwake?.(state.keepAwakeWhilePluggedIn),
-    onMovingAway: (on) => input.movingAway?.(on),
+    onHostedRead: (read) => input.hostedRead?.(read && read.mainComputer?.change),
     log: vi.fn(),
   });
 }
@@ -720,26 +720,25 @@ describe("menu bar item", () => {
   });
 });
 
-it("says for as long as this Mac's own Opensteer is on its way to another computer", async () => {
+it("hands on what this Mac's own Opensteer says of a switch, each time it is read", async () => {
   const { host } = fakeHost();
   let change: object | null = { step: "backing-up", fraction: 0.4, whileWorking: true };
   const shell = vi.fn(async () => ({
     ok: true as const,
     data: { mainComputer: { state: "ok", change }, tasks: [] },
   }));
-  const movingAway = vi.fn();
+  const hostedRead = vi.fn();
   const menuBar = service(
     { ...host, "personal.shell.get": shell as unknown as HomeHost["personal.shell.get"] },
-    { movingAway },
+    { hostedRead },
   );
   await menuBar.refresh();
-  expect(movingAway).toHaveBeenLastCalledWith(true);
+  expect(hostedRead).toHaveBeenLastCalledWith(change);
   change = null;
   await menuBar.refresh();
-  expect(movingAway).toHaveBeenLastCalledWith(false);
-  // Gone, or this Mac is only a device: nothing here moves away.
-  const device = service(host, { hosted: null, movingAway });
-  movingAway.mockClear();
-  await device.refresh();
-  expect(movingAway).toHaveBeenLastCalledWith(false);
+  expect(hostedRead).toHaveBeenLastCalledWith(null);
+  shell.mockRejectedValueOnce(new Error("Host unreachable"));
+  hostedRead.mockClear();
+  await menuBar.refresh();
+  expect(hostedRead).toHaveBeenLastCalledWith(null);
 });
