@@ -277,7 +277,8 @@ export function gradeSkills(expect: EvalCase["expect"], nativeCalls: readonly un
     pass: calls.includes(`"skill":"${name}"`) || calls.includes(`${name}/SKILL.md`),
   }));
 }
-const shells = new Set(["shell", "Bash"]);
+const shells = new Set(["shell", "Bash", "run_command"]);
+const commandKeys = ["command", "CommandLine", "commandLine", "command_line"];
 /** What the agent ran in its engine's shell, against the commands a case forbids. */
 export function gradeCommands(
   { notCommands }: EvalCase["expect"],
@@ -285,8 +286,8 @@ export function gradeCommands(
 ): Check[] {
   const commands = nativeCalls.flatMap((call) => {
     if (!isRecord(call) || !isRecord(call.tool) || !shells.has(String(call.tool.name))) return [];
-    const command = isRecord(call.arguments) ? call.arguments.command : undefined;
-    return typeof command === "string" ? [command] : [];
+    const given = isRecord(call.arguments) ? call.arguments : {};
+    return commandKeys.flatMap((key) => (typeof given[key] === "string" ? [given[key]] : []));
   });
   return notCommands.map((pattern) => ({
     name: `notCommands:${pattern}`,

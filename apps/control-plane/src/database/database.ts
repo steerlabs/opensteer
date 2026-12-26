@@ -18,6 +18,10 @@ export function createControlPlaneDatabase(options: {
     connectionTimeoutMillis: options.connectionTimeoutMs ?? 15_000,
     max: options.maxConnections ?? 10,
   });
+  // A restart of the database ends every connection. One in use tells its query; without these
+  // listeners one between two queries, or idle, ends the whole process instead.
+  pool.on("connect", (client) => client.on("error", () => {}));
+  pool.on("error", () => {});
   const db = new Kysely<ControlPlaneDatabaseSchema>({
     dialect: new PostgresDialect({ pool }),
     plugins: [new CamelCasePlugin()],

@@ -307,7 +307,7 @@ render_caddyfile() {
   local suffix tls_block
   suffix=$(configured_app_host_suffix) || return
   if [[ -z $suffix ]]; then
-    cat <<'CADDYFILE'
+    cat <<'CADDYFILE' || return
 {
 	admin off
 	skip_install_trust
@@ -330,36 +330,14 @@ https://{$OPENSTEER_HOME_HOSTNAME} {
 		stream_close_delay 5m
 	}
 }
-
-http://127.0.0.1:8080 {
-	@direct_ready {
-		path /ready
-		not header X-Forwarded-For *
-		not header X-Forwarded-Host *
-		not header X-Forwarded-Proto *
-		not header Forwarded *
-	}
-	handle @direct_ready {
-		reverse_proxy 127.0.0.1:4310 {
-			header_up -X-Forwarded-For
-			header_up -X-Forwarded-Host
-			header_up -X-Forwarded-Proto
-			header_up -Forwarded
-		}
-	}
-	handle {
-		respond 404
-	}
-}
 CADDYFILE
-    return 0
-  fi
-  if [[ -f "$home_dir/tls.caddy" ]] && grep -qx 'tls internal' "$home_dir/tls.caddy"; then
-    tls_block=$'\ttls {\n\t\tissuer internal\n\t\ton_demand\n\t}'
   else
-    tls_block=$'\ttls {\n\t\ton_demand\n\t}'
-  fi
-  cat <<'CADDYFILE_TOP'
+    if [[ -f "$home_dir/tls.caddy" ]] && grep -qx 'tls internal' "$home_dir/tls.caddy"; then
+      tls_block=$'\ttls {\n\t\tissuer internal\n\t\ton_demand\n\t}'
+    else
+      tls_block=$'\ttls {\n\t\ton_demand\n\t}'
+    fi
+    cat <<'CADDYFILE_TOP' || return
 {
 	admin off
 	skip_install_trust
@@ -388,33 +366,12 @@ https://{$OPENSTEER_HOME_HOSTNAME} {
 	# The certificate question is the proxy's alone. It is the ONLY path withheld: the Home's own
 	# routes under /internal/v1 (connected agents, Runners and devices that dial the Home) are part
 	# of its public surface.
-	@certificate_question path /internal/app-certificate
-	handle @certificate_question {
-		respond 404
-	}
-	handle {
-		reverse_proxy 127.0.0.1:4310 {
-			header_up -X-Opensteer-App-Origin
-			stream_close_delay 5m
-		}
-	}
-}
-
 CADDYFILE_TOP
-  printf 'https://*.%s {\n' "$suffix"
-  printf '%s\n' "$tls_block"
-  cat <<'CADDYFILE_BOTTOM'
-	@certificate_question path /internal/app-certificate
-	handle @certificate_question {
-		respond 404
-	}
-	handle {
-		reverse_proxy 127.0.0.1:4310 {
-			header_up -X-Opensteer-App-Origin
-			stream_close_delay 5m
-		}
-	}
-}
+    render_app_proxy || return
+    printf '\nhttps://*.%s {\n%s\n' "$suffix" "$tls_block" || return
+    render_app_proxy || return
+  fi
+  cat <<'CADDYFILE_READY'
 
 http://127.0.0.1:8080 {
 	@direct_ready {
@@ -436,7 +393,24 @@ http://127.0.0.1:8080 {
 		respond 404
 	}
 }
-CADDYFILE_BOTTOM
+CADDYFILE_READY
+}
+
+# Both the Home and its apps close their site block with the same proxy rules.
+render_app_proxy() {
+  cat <<'CADDYFILE_PROXY'
+	@certificate_question path /internal/app-certificate
+	handle @certificate_question {
+		respond 404
+	}
+	handle {
+		reverse_proxy 127.0.0.1:4310 {
+			header_up -X-Opensteer-App-Origin
+			stream_close_delay 5m
+		}
+	}
+}
+CADDYFILE_PROXY
 }
 
 write_caddyfile() {

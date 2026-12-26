@@ -387,7 +387,7 @@ export function continuationMessage(request: Request, loginRef?: string): string
       if (!outcome.success)
         return `Request ${request.id} was fulfilled. Profile access is approved. Check available profiles with browser_profile_list.`;
       const { id: profileId, name } = outcome.data.profile;
-      return `Request ${request.id} was fulfilled. The person chose browser profile ${JSON.stringify(name)} (${profileId}). Open a page with tab_open({target:{kind:"page",url,profileId:"${profileId}"}}).`;
+      return `Request ${request.id} was fulfilled. The person chose browser profile ${JSON.stringify(name)} (${profileId}). Open a page with tab_open({url,profileId:"${profileId}"}).`;
     }
     case "browser.sign-in": {
       if (request.payload.kind !== "browser.sign-in")

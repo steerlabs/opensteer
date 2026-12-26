@@ -10,6 +10,7 @@ import {
   useHostedLaunch,
   useHostedMissing,
   useHostedState,
+  useHostedDownloadNotice,
   useHostedRestore,
   useHostedWatch,
 } from "@opensteer/client/react";
@@ -23,6 +24,7 @@ import { useAppForeground } from "../ui/foreground.js";
 import { AppText } from "../ui/primitives.js";
 import { color, space } from "../theme.js";
 import { usePageChrome } from "./floating-page.js";
+import { LaunchProfileMenu } from "./page-profile.js";
 import { BrowserPage } from "./browser-page.js";
 import { Modal } from "../ui/modal.js";
 
@@ -250,6 +252,7 @@ export function HostedMobilePage({
   const exit = useHostedExit(props.hostClient, browser);
   const missing = useHostedMissing(props.hostClient, browser);
   const waiting = exit?.notice ? exit.description : undefined;
+  const download = useHostedDownloadNotice(state, tab?.id);
   const notice = state.error ?? tab?.loadError?.name ?? waiting;
   const notices =
     query !== null && caps.find ? (
@@ -281,6 +284,8 @@ export function HostedMobilePage({
       </View>
     ) : notice ? (
       <AppText>{notice}</AppText>
+    ) : download && !props.notices ? (
+      <AppText numberOfLines={1}>{download}</AppText>
     ) : (
       props.notices
     );
@@ -315,7 +320,7 @@ export function HostedMobilePage({
   );
 }
 
-export function HostedLaunch({ client }: { client: HostClient }) {
+export function HostedLaunch({ client, onManage }: { client: HostClient; onManage: () => void }) {
   const browser = useHostedLaunch(client);
   const missing = useHostedMissing(client, browser);
   // A modal stands outside the screens, where a SafeAreaView finds no insets of its own.
@@ -324,7 +329,17 @@ export function HostedLaunch({ client }: { client: HostClient }) {
   return (
     <Modal visible onRequestClose={() => browser.cancel()}>
       <View style={[styles.fill, { paddingTop: top, paddingBottom: bottom }]}>
-        <Button title="Cancel" onPress={() => browser.cancel()} />
+        <View style={styles.launch}>
+          <LaunchProfileMenu
+            client={client}
+            browser={browser}
+            onManage={() => {
+              browser.cancel();
+              onManage();
+            }}
+          />
+          <Button title="Cancel" onPress={() => browser.cancel()} />
+        </View>
         <NativeFrame
           key={browser.placement.browserId}
           browser={browser}
@@ -389,6 +404,12 @@ export function HostedMobileWatch({
 
 const styles = StyleSheet.create({
   fill: { flex: 1, backgroundColor: color.background },
+  launch: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: space[12],
+  },
   watch: { flex: 1, backgroundColor: "transparent" },
   input: { flex: 1, color: color.text },
   search: { flexDirection: "row", alignItems: "center", backgroundColor: color.surface },

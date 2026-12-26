@@ -9,6 +9,7 @@ import {
   click,
   goTo,
   root,
+  resize,
   typeInto,
   pressEnter,
   element,
@@ -46,6 +47,7 @@ vi.mock("./hosted-frame-host.js", () => ({
         v: 1,
         caps: {
           loading: true,
+          files: true,
           documentId: true,
           history: !!wire.history(),
           find: true,
@@ -233,6 +235,73 @@ it("names the cloud profile and computer even when signed out", async () => {
   expect(menu.textContent).toContain("Cloud Computer");
   expect(menu.textContent).toContain("Manage profiles…");
   expect(menu.querySelector("[data-submenu]")).toBeNull();
+});
+
+it("offers the desktop’s actual saved files from a cloud page", async () => {
+  vi.stubGlobal("opensteerDesktop", {
+    setBadgeCount: async () => {},
+    downloads: {
+      onChanged: () => () => {},
+      get: async () => ({
+        downloads: [
+          {
+            id: crypto.randomUUID(),
+            filename: "saved.pdf",
+            site: "example.org",
+            state: "completed",
+            receivedBytes: 1024,
+            totalBytes: 1024,
+          },
+        ],
+      }),
+    },
+  });
+  const { page } = await hostedWorkspace();
+  await click(element('[aria-label="Downloads"]', page));
+  expect(document.body.textContent).toContain("Recent downloads");
+  expect(document.body.textContent).toContain("saved.pdf");
+});
+
+it("only reports a download in the cloud tab it belongs to", async () => {
+  const { page } = await hostedWorkspace();
+  const download = {
+    t: "download",
+    id: "a",
+    name: "guide.pdf",
+    state: "done",
+    received: 1024,
+    total: 1024,
+  };
+  await act(async () => receive({ ...download, tabId: "other" }));
+  expect(page.textContent).not.toContain("guide.pdf");
+  await act(async () => receive({ ...download, tabId: "one" }));
+  expect(page.textContent).toContain("Cloud download finished · guide.pdf");
+});
+
+it("warns about an insecure address on a cloud page", async () => {
+  const { browser, page } = await hostedWorkspace();
+  const tab = browser.getSnapshot().tabs[0]!;
+  await act(async () =>
+    receive({ t: "tabs", active: "one", tabs: [{ ...tab, url: "http://example.org/read" }] }),
+  );
+  expect(page.querySelector('[aria-label="Not secure"]')).not.toBeNull();
+});
+
+it("keeps cloud navigation in Browser options at phone width", async () => {
+  const { page } = await hostedWorkspace();
+  await resize(390);
+  await click(element('[aria-label="Browser options"]', page));
+  const rows = [...element('[role=menu][aria-label="Browser options"]').querySelectorAll("button")];
+  expect(rows.map((row) => row.textContent)).toEqual([
+    "Back",
+    "Forward",
+    "Reload",
+    "Profiles and agent access…",
+    "Close tab",
+  ]);
+  expect(rows[1]?.disabled).toBe(true);
+  await click(rows[0]!);
+  expect(wire.post).toHaveBeenCalledWith({ t: "back", tabId: "one" });
 });
 
 it("opens Find from the page's own shortcut, also outside the desktop app", async () => {

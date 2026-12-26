@@ -10,58 +10,83 @@ import {
   type useBrowserSignInCopy,
   type useNewProfileSignIns,
 } from "@opensteer/client/react";
-import { act, failureWords } from "./use-action.js";
+import { clientScopeKey } from "@opensteer/client/connections";
+import { useAction } from "./use-action.js";
 import { Icon } from "./icon.js";
 import { InlineFailure } from "./notice.js";
 import { Popover } from "./popover.js";
 import { ProfileAvatar } from "./workspace/identity.js";
 
+/** The screen owns the request and its draft even while the form is closed. */
+export function useNewProfile(
+  hostClient: HostClient,
+  signIns: ReturnType<typeof useNewProfileSignIns>,
+  onCreated: (id: string) => void,
+) {
+  const scope = clientScopeKey(hostClient.connection.getSnapshot().scope);
+  const empty = { scope, name: "", home: null as string | null };
+  const [draft, setDraft] = useState(empty);
+  if (draft.scope !== scope) setDraft(empty);
+  const action = useAction(hostClient, {
+    label: "create this profile",
+    done: "created",
+    happened: "this profile was created",
+    execute: (home: string | null, signal) => signIns.create(draft.name.trim(), home, signal),
+  });
+  return {
+    signIns,
+    name: draft.name,
+    chosenHome: draft.home,
+    pending: action.running,
+    error: action.line?.text,
+    setName(name: string) {
+      setDraft({ ...draft, name });
+      action.dismiss();
+    },
+    setHome(home: string) {
+      setDraft({ ...draft, home });
+      signIns.choose(signIns.from, home);
+    },
+    cancel() {
+      if (action.running) return;
+      setDraft(empty);
+      signIns.choose("");
+      action.dismiss();
+    },
+    async create(home: string | null) {
+      const result = await action.run(home);
+      if (result.kind !== "confirmed" || !result.value) return;
+      setDraft(empty);
+      onCreated(result.value);
+    },
+  };
+}
+
 export function NewProfileForm({
-  hostClient,
-  draft,
+  creation,
   homes,
-  signIns,
   noRoom,
-  onDone,
+  onClose,
 }: {
-  readonly hostClient: HostClient;
-  readonly draft?: React.RefObject<string>;
+  readonly creation: ReturnType<typeof useNewProfile>;
   /** Null when the Home provides no eligible destination. */
   readonly homes: ProfileHomeChoice | null;
-  readonly signIns: ReturnType<typeof useNewProfileSignIns>;
   /** Why none can be made, while there is room nowhere. */
   readonly noRoom: string | null;
-  readonly onDone: (id?: string) => void;
+  readonly onClose: () => void;
 }) {
-  const [name, setName] = useState(draft?.current ?? "");
-  const [chosenHome, setHome] = useState<string | null>(null);
+  const { name, chosenHome, signIns, pending, error } = creation;
   // The person's pick stands while it is still on offer; the default follows the list.
   const home = homes
     ? (homes.options.find(({ id }) => id === chosenHome)?.id ?? homes.initial)
     : null;
   const source = signIns.forHome(home);
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   useEffect(() => inputRef.current?.focus(), []);
   const create = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const trimmed = name.trim();
-    if (!trimmed || pending || noRoom || source.unavailable) return;
-    setPending(true);
-    setError(null);
-    void act(
-      hostClient,
-      { label: "create this profile", done: "created", happened: "this profile was created" },
-      (signal) => signIns.create(trimmed, home, signal),
-    )
-      .then((id) => {
-        if (inputRef.current && id) onDone(id);
-      })
-      .catch((reason: unknown) => {
-        setError(failureWords(reason));
-        setPending(false);
-      });
+    if (!name.trim() || pending || noRoom || source.unavailable) return;
+    void creation.create(home);
   };
   return (
     <form className="settings-item__rename browser-profile-settings__create" onSubmit={create}>
@@ -73,15 +98,11 @@ export function NewProfileForm({
           aria-label="New profile name"
           disabled={pending}
           maxLength={120}
-          onChange={(event) => {
-            setName(event.target.value);
-            if (draft) draft.current = event.target.value;
-            setError(null);
-          }}
+          onChange={(event) => creation.setName(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Escape") {
               event.preventDefault();
-              onDone();
+              onClose();
             }
           }}
           placeholder="Name"
@@ -104,10 +125,7 @@ export function NewProfileForm({
           <ProfileSelect
             ariaLabel="Create on"
             disabled={pending}
-            onChoose={(id) => {
-              setHome(id);
-              signIns.choose(signIns.from, id);
-            }}
+            onChoose={creation.setHome}
             options={homes.options.map(({ id, name }) => ({ id, label: name }))}
             value={home}
           />
@@ -127,13 +145,8 @@ export function NewProfileForm({
         </div>
       ) : null}
       <div className="settings-item__confirm-actions">
-        <button
-          className="btn btn--small"
-          disabled={pending}
-          onClick={() => onDone()}
-          type="button"
-        >
-          Cancel
+        <button className="btn btn--small" onClick={onClose} type="button">
+          {pending ? "Close" : "Cancel"}
         </button>
         <button
           className="btn btn--small btn--primary"

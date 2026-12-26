@@ -26,8 +26,10 @@ import {
   ThreadSchema,
 } from "@opensteer/core";
 import { agentToolFailureResult, agentToolRecordResult, agentTools } from "@opensteer/agent-tools";
+import { guestPageHint, tab_close, tab_open, tabOpenTarget } from "@opensteer/agent-tools/tools";
 import { OpensteerMcpService } from "../../apps/host/src/mcp/opensteer-mcp-service.js";
 import type { AgentToolHandlers } from "../../apps/host/src/mcp/handlers/types.js";
+import { stripAntigravityToolSummary } from "../../apps/host/src/mcp/tool-exposure.js";
 import { TriggerToolHandlers } from "../../apps/host/src/mcp/handlers/triggers.js";
 import { serverSourceFolder } from "../../apps/host/src/plugins/parts/server-source.js";
 import { partsFromAgentHome } from "../../apps/host/src/plugins/plugin-publisher.js";
@@ -371,7 +373,7 @@ export async function startFakeHost(
         input: Record<string, unknown>,
         index: number,
       ): Promise<CallToolResult> => {
-        const { tool: name, args } = proxiedCall(asked, input);
+        const { tool: name, args: given } = proxiedCall(asked, input);
         const original = await client.callTool({ name: asked, arguments: input });
         const definition =
           name === "discover" ? discover : agentTools.find((tool) => tool.name === name);
@@ -384,9 +386,10 @@ export async function startFakeHost(
         const called = {
           at: calls[index]?.at ?? Date.now(),
           tool: name,
-          args,
+          args: valid ? tabArguments(name, given) : given,
           via: calls[index]?.via,
         };
+        const { args } = called;
         calls[index] = { ...called, valid };
         if (asked === "tool_search") {
           // Finding a tool is the engine's own step elsewhere, and is not graded.
@@ -484,6 +487,8 @@ export async function startFakeHost(
             return agentToolFailureResult(answered.error);
           }
           result = answered.result;
+          const hint = name === "tab_open" && guestPageHint(tab_open.input.parse(given));
+          if (hint) result = { ...answered.result, next: hint };
         }
         // Keep successful automation changes readable; fixed fixture timestamps otherwise
         // contradict the real Run clock and provoke spurious repair attempts.
@@ -617,11 +622,24 @@ export async function startFakeHost(
   }
 }
 
+const ownArguments = (args: unknown) => {
+  const own = stripAntigravityToolSummary(args);
+  return isRecord(own) ? own : {};
+};
+
+/** Cases say which tab was opened or closed as the Home names it, not how the call was written. */
+function tabArguments(name: string, args: Record<string, unknown>): Record<string, unknown> {
+  if (name === "tab_open") return { target: tabOpenTarget(tab_open.input.parse(args)) };
+  if (name !== "tab_close") return args;
+  const { tabId, tabIds } = tab_close.input.parse(args);
+  return { tabIds: tabIds ?? [tabId] };
+}
+
 /** Antigravity reaches most Opensteer tools through `tool_call`; a case means the tool itself. */
 function proxiedCall(tool: string, args: unknown): { tool: string; args: Record<string, unknown> } {
-  const input = isRecord(args) ? args : {};
+  const input = ownArguments(args);
   return tool === "tool_call" && typeof input.name === "string"
-    ? { tool: input.name.trim(), args: isRecord(input.arguments) ? input.arguments : {} }
+    ? { tool: input.name.trim(), args: ownArguments(input.arguments) }
     : { tool, args: input };
 }
 

@@ -77,6 +77,7 @@ import { ChannelConversationIdSchema, type PrincipalId } from "@opensteer/channe
 import {
   ArtifactContentPartSchema,
   deriveThreadStatus,
+  harnessUsageLimitFailureCode,
   placeInputFailure,
   ContentPartSchema,
   MessageContentSchema,
@@ -3256,14 +3257,34 @@ export async function enqueueThreadInputInTransaction(
   });
   // The connection a Run started from this input works for: the task's own, else the input's.
   const executionConnectionId = thread.originConnectionId ?? inputConnectionId;
-  if (request.source.kind === "trigger" && policy === "queue") {
-    const waiting = await sameScheduledWake(transaction, {
-      content,
-      occurrenceId: request.source.occurrenceId,
-      threadId: thread.id,
-    });
-    if (waiting) return replayThreadInput(transaction, waiting);
-  }
+  // A new request for work can outlive the limit. Leave earlier messages
+  // held until then, even across restarts. Replays already returned above.
+  const wakeAfterLimit =
+    thread.inputQueuePaused &&
+    thread.inputQueuePausedBy === null &&
+    !prelockedActiveRunId &&
+    thread.status === "failed" &&
+    thread.failureCode === harnessUsageLimitFailureCode &&
+    !thread.doneAt &&
+    !thread.unconfirmedStopRunId &&
+    thread.pendingRequestCount === 0 &&
+    thread.limitRecovery === null &&
+    (!thread.usageLimitResetAt || thread.usageLimitResetAt <= executionDate(transaction)) &&
+    policy === "queue" &&
+    executionValid &&
+    (request.source.kind === "agent" ||
+      request.source.kind === "connection" ||
+      request.source.kind === "trigger" ||
+      request.source.kind === "watch");
+  const waiting =
+    request.source.kind === "trigger" && policy === "queue"
+      ? await sameScheduledWake(transaction, {
+          content,
+          occurrenceId: request.source.occurrenceId,
+          threadId: thread.id,
+        })
+      : undefined;
+  if (waiting && !wakeAfterLimit) return replayThreadInput(transaction, waiting);
 
   if (request.source.kind === "human" && policy !== "report" && prelockedActiveRunId) {
     const prior = await transaction
@@ -3333,10 +3354,11 @@ export async function enqueueThreadInputInTransaction(
   // writing again is the go-ahead. What was held goes first, then this message, as if
   // they had pressed Resume and sent it.
   if (
-    thread.inputQueuePaused &&
-    request.source.kind === "human" &&
-    policy !== "report" &&
-    executionValid
+    wakeAfterLimit ||
+    (thread.inputQueuePaused &&
+      request.source.kind === "human" &&
+      policy !== "report" &&
+      executionValid)
   ) {
     await transaction
       .updateTable("threads")
@@ -3345,6 +3367,12 @@ export async function enqueueThreadInputInTransaction(
       .execute();
     thread = { ...thread, inputQueuePaused: false, inputQueuePausedBy: null };
     await publishRunQueue(transaction, thread.id);
+    if (waiting) {
+      // A fresh tick with the same words needs no second message.
+      await refreshInputQueue(transaction, thread.id);
+      await ensureQueuedRun(transaction, thread);
+      return { ...(await replayThreadInput(transaction, waiting)), inputQueuePaused: false };
+    }
   }
   // A message waits rather than act in a reply that may do more than its sender.
   const mayAct = (run: Pick<RunRow, "accessMode">) =>
@@ -3886,6 +3914,7 @@ export async function enqueueThreadInputInTransaction(
           ? "cancelled"
           : "pending",
     input: finalInput,
+    inputQueuePaused: thread.inputQueuePaused,
     message,
     revokedGrants: handed.revokedGrants,
     run: queued?.run?.seedInputId === messageId ? runFromRow(queued.run) : null,

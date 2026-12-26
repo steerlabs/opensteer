@@ -55,11 +55,15 @@ async function makeSignedInvitation(
     expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
     version: 2 as const,
   };
-  return {
-    invitation: encodeBrowserSourceInvitation({
+  const issue = async (code: string) =>
+    encodeBrowserSourceInvitation({
       ...doc,
-      signature: await signBytes(browserSourceInvitationSigningBytes(doc)),
-    }),
+      code,
+      signature: await signBytes(browserSourceInvitationSigningBytes({ ...doc, code })),
+    });
+  return {
+    invitation: await issue(doc.code),
+    issue,
     signBytes,
     spki,
   };
@@ -84,6 +88,29 @@ describe("requestNativeInvitation", () => {
       ok: true,
     });
     expect(sendNativeMessage).toHaveBeenCalledWith(opensteerChromeNativeHostName, {
+      type: "connect",
+      version: 1,
+    });
+  });
+
+  it("uses the original request with an older desktop that rejects the new field", async () => {
+    const sendNativeMessage = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, reason: "unavailable" })
+      .mockResolvedValueOnce({ ok: true, invitation: "older" });
+    vi.stubGlobal("chrome", { runtime: { sendNativeMessage } });
+    const profiles = [
+      {
+        deploymentId: DeploymentIdSchema.parse("dep_11111111-1111-4111-8111-111111111111"),
+        sourceId: BrowserSourceIdSchema.parse("bsr_11111111-1111-4111-8111-111111111111"),
+      },
+    ];
+    await expect(requestNativeInvitation(profiles)).resolves.toEqual({
+      ok: true,
+      invitation: "older",
+    });
+    expect(sendNativeMessage).toHaveBeenCalledTimes(2);
+    expect(sendNativeMessage).toHaveBeenLastCalledWith(opensteerChromeNativeHostName, {
       type: "connect",
       version: 1,
     });
@@ -310,9 +337,13 @@ describe("worker native messaging auto-connect", () => {
     };
   }
 
-  async function proof(signed: Awaited<ReturnType<typeof makeSignedInvitation>>, nonce: string) {
+  async function proof(
+    signed: Awaited<ReturnType<typeof makeSignedInvitation>>,
+    nonce: string,
+    id = sourceId,
+  ) {
     const signature = await signed.signBytes(
-      browserSourceChallengeBytes({ nonce, origin, routeGeneration: null, sourceId }),
+      browserSourceChallengeBytes({ nonce, origin, routeGeneration: null, sourceId: id }),
     );
     return { type: "source.proof", nonce, signature, wire: 5 };
   }
@@ -429,6 +460,183 @@ describe("worker native messaging auto-connect", () => {
     });
     expect(fetchMock).toHaveBeenCalledOnce(); // Only the local manifest, no pairing.
     expect(openedSockets).toEqual([]);
+  });
+
+  it.each([
+    { scenario: "the desktop confirms replacement", confirmed: true },
+    { scenario: "the desktop does not confirm replacement" },
+    { scenario: "the person reconnects an ended profile", reconnect: true },
+    { scenario: "an older desktop needs an update", older: true, confirmed: true },
+  ])(
+    "after a move, $scenario and Chrome keeps the saved site choices",
+    async ({ confirmed, reconnect, older }) => {
+      const before = await makeSignedInvitation(origin, deploymentId);
+      const after = await makeSignedInvitation(origin, deploymentId);
+      const previous = {
+        ...savedEnd(2, before.spki),
+        held: reconnect ? { state: "ended", endReason: "disconnected" } : undefined,
+        connectedAt: Date.now() - 7 * 24 * 60 * 60 * 1000,
+        stoppedSites: ["https://stopped.test"],
+      };
+      stored.connections = [previous];
+      const nextId = BrowserSourceIdSchema.parse("bsr_22222222-2222-4222-8222-222222222222");
+      const moved = { ok: true, invitation: after.invitation };
+      if (older) {
+        // A shipped desktop rejects the extended request. The original request succeeds,
+        // but its signed invitation cannot establish that the new key succeeds this one.
+        sendNativeMessage
+          .mockResolvedValueOnce({ ok: false, reason: "unavailable" })
+          .mockResolvedValueOnce(moved);
+      }
+      sendNativeMessage.mockResolvedValue(confirmed ? { ...moved, replaces: sourceId } : moved);
+      const pair = vi.fn();
+      fetchMock.mockImplementation(async (input, init) => {
+        const path = new URL(input).pathname;
+        if (path.endsWith("/pair/challenge")) {
+          const challenge = JSON.parse(String(init?.body));
+          return Response.json({
+            signature: await after.signBytes(browserSourcePairChallengeBytes(challenge)),
+          });
+        }
+        if (path.endsWith("/pair")) {
+          pair(JSON.parse(String(init?.body)));
+          answer = async (frame) =>
+            frame.type === "source.challenge"
+              ? proof(after, String(frame.nonce), nextId)
+              : { type: "source.ready", sourceId: nextId };
+          return Response.json({ sourceId: nextId, token: "N".repeat(43) });
+        }
+        return new Response(null, { status: 404 });
+      });
+      await import("./worker.js");
+      await vi.advanceTimersByTimeAsync(5_000);
+      if (older) {
+        expect(sendNativeMessage).toHaveBeenCalledTimes(2);
+        expect(sendNativeMessage).toHaveBeenLastCalledWith(opensteerChromeNativeHostName, {
+          type: "connect",
+          version: 1,
+        });
+        expect(pair).not.toHaveBeenCalled();
+        expect(stored.connections).toMatchObject([
+          { sourceId, publicKey: before.spki, stoppedSites: previous.stoppedSites },
+        ]);
+        expect(await ask({ type: "ui.status" })).toMatchObject({
+          value: { connections: [{ state: "move-unconfirmed", sourceId }] },
+        });
+        sendNativeMessage.mockClear();
+      }
+      if (reconnect) expect(sendNativeMessage).not.toHaveBeenCalled();
+      const requested = reconnect || older ? ask({ type: "ui.connect.local" }) : undefined;
+      await vi.waitFor(async () => {
+        expect(sendNativeMessage).toHaveBeenCalledOnce();
+        expect(await ask({ type: "ui.status" })).toMatchObject({
+          value: { nativeState: confirmed || reconnect ? "idle" : "needs-desktop" },
+        });
+      });
+      if (confirmed || reconnect) {
+        expect(await (requested ?? ask({ type: "ui.status" }))).toMatchObject({
+          value: { connections: [{ state: "connected", sourceId: nextId }] },
+        });
+        expect(stored.connections).toMatchObject([
+          {
+            sourceId: nextId,
+            publicKey: after.spki,
+            name: previous.name,
+            stoppedSites: previous.stoppedSites,
+          },
+        ]);
+        expect(pair).toHaveBeenCalledWith(expect.objectContaining({ replaces: null }));
+      } else {
+        expect(pair).not.toHaveBeenCalled();
+        expect(stored.connections).toMatchObject([{ sourceId, publicKey: before.spki }]);
+      }
+      expect(sendNativeMessage).toHaveBeenLastCalledWith(opensteerChromeNativeHostName, {
+        type: "connect",
+        version: 1,
+        ...(reconnect ? {} : { profiles: [{ deploymentId, sourceId }] }),
+      });
+    },
+  );
+
+  it("recovers the exact replacement on Try again when the Home paired but the reply was lost", async () => {
+    const before = await makeSignedInvitation(origin, deploymentId);
+    const after = await makeSignedInvitation(origin, deploymentId);
+    const previous = {
+      ...savedEnd(2, before.spki),
+      held: undefined,
+      stoppedSites: ["https://stopped.test"],
+    };
+    stored.connections = [previous];
+    const pending = { targetId: sourceId, pairingId: "first" };
+    const replacement = BrowserSourceIdSchema.parse("bsr_22222222-2222-4222-8222-222222222222");
+    const recovered = BrowserSourceIdSchema.parse("bsr_33333333-3333-4333-8333-333333333333");
+    const invitation = { ok: true, invitation: after.invitation, replaces: sourceId };
+    sendNativeMessage.mockResolvedValueOnce({ ...invitation, pending });
+    const pair = vi.fn();
+    fetchMock.mockImplementation(async (input, init) => {
+      const path = new URL(input).pathname;
+      if (path.endsWith("/pair/challenge")) {
+        return Response.json({
+          signature: await after.signBytes(
+            browserSourcePairChallengeBytes(JSON.parse(String(init?.body))),
+          ),
+        });
+      }
+      if (!path.endsWith("/pair")) return new Response(null, { status: 404 });
+      pair(JSON.parse(String(init?.body)), stored.connections);
+      if (pair.mock.calls.length === 1) throw new Error("Lost the response after retirement");
+      answer = async (frame) =>
+        frame.type === "source.challenge"
+          ? proof(after, String(frame.nonce), recovered)
+          : { type: "source.ready", sourceId: recovered };
+      return Response.json({ sourceId: recovered, token: "N".repeat(43) });
+    });
+    await import("./worker.js");
+    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.waitFor(() => expect(pair).toHaveBeenCalledOnce());
+    expect(pair.mock.calls[0]?.[1]).toMatchObject([{ sourceId, pending }]);
+    expect(await ask({ type: "ui.status" })).toMatchObject({
+      value: { connections: [{ state: "pairing-incomplete" }] },
+    });
+    vi.clearAllTimers();
+    vi.resetModules();
+    await import("./worker.js");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(sendNativeMessage).toHaveBeenCalledOnce();
+    expect(await ask({ type: "ui.status" })).toMatchObject({
+      value: { connections: [{ state: "pairing-incomplete" }] },
+    });
+    const next = { targetId: replacement, pairingId: "second" };
+    sendNativeMessage.mockResolvedValueOnce({
+      ...invitation,
+      invitation: await after.issue(`code-${"y".repeat(32)}`),
+      pending: next,
+    });
+    const retry = ask({ type: "ui.connect.local" });
+    await vi.waitFor(() => expect(pair).toHaveBeenCalledTimes(2));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await retry).toMatchObject({
+      value: { connections: [{ state: "connected", sourceId: recovered }] },
+    });
+    expect(sendNativeMessage).toHaveBeenLastCalledWith(opensteerChromeNativeHostName, {
+      type: "connect",
+      version: 1,
+      profiles: [{ deploymentId, sourceId, pending }],
+    });
+    expect(pair.mock.calls[1]?.[1]).toMatchObject([{ sourceId, pending: next }]);
+    expect(pair.mock.calls[1]?.[0].code).not.toBe(pair.mock.calls[0]?.[0].code);
+    expect(pair.mock.calls.map(([body]) => body.replaces)).toEqual([null, null]);
+    expect(stored.connections).toMatchObject([
+      {
+        sourceId: recovered,
+        name: previous.name,
+        stoppedSites: previous.stoppedSites,
+        publicKey: after.spki,
+      },
+    ]);
+    expect(stored.connections).toEqual([
+      expect.not.objectContaining({ pending: expect.anything() }),
+    ]);
   });
 
   it("adopts the on-disk worker before a stale worker can check or pair", async () => {

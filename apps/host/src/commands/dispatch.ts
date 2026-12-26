@@ -295,6 +295,62 @@ export function commandRefusal(unavailable: CommandUnavailable, caller: AgentCal
   });
 }
 
+// Each Home has one attempt store. Share only the work of overlapping, identical personal
+// requests. Each distinct key still gets its own durable answer if that window reconnects.
+type CopyFlight = {
+  readonly requests: Map<string, Promise<HostApiCommandOutput>>;
+  work?: Promise<HostApiCommandOutput>;
+};
+const liveCopies = new WeakMap<CommandAttempts, Map<string, CopyFlight>>();
+
+function personalCopy(
+  attempts: CommandAttempts,
+  actor: PersonActor,
+  command: Extract<HostApiCommand, { type: "browser.sign-in.copy" }>,
+  runHandler: () => Promise<HostApiCommandOutput>,
+): Promise<HostApiCommandOutput> {
+  const { type, from, to, sites, idempotencyKey } = command;
+  const scope = JSON.stringify([actor.userId, from, to, sites]);
+  const copies = liveCopies.get(attempts) ?? new Map<string, CopyFlight>();
+  liveCopies.set(attempts, copies);
+  const flight: CopyFlight = copies.get(scope) ?? { requests: new Map() };
+  copies.set(scope, flight);
+  const previous = flight.requests.get(idempotencyKey);
+  if (previous) return previous;
+  const request = runCommandEffect({
+    row: commandRow(type) as CommandRow,
+    attempts,
+    attempt: {
+      requestedBy: actor.userId,
+      callerKey: "person",
+      connectionId: null,
+      type,
+      idempotencyKey,
+      // A key joining work already under way needs a replay guard, not another visible notice.
+      ...(flight.work ? {} : { copy: { from, to } }),
+    },
+    // An old key can replay without supplying the answer to a new request.
+    act: () => (flight.work ??= runHandler()),
+  })
+    .then((effect) => {
+      if (effect.status === "done") return effect.output;
+      if (effect.status === "failed") throw effect.error;
+      if (effect.output) return effect.output;
+      throw effect.error instanceof OperationOutcomeUnknown
+        ? effect.error
+        : new OperationOutcomeUnknown(
+            effect.receipt?.progress.message ??
+              "This change may have happened. Check before trying again.",
+          );
+    })
+    .finally(() => {
+      flight.requests.delete(idempotencyKey);
+      if (!flight.requests.size) copies.delete(scope);
+    });
+  flight.requests.set(idempotencyKey, request);
+  return request;
+}
+
 /**
  * The one door every Home command passes. The person's command runs as it always has: no
  * statement before the handler, the same handler; only an actor `personActor` made is the person.
@@ -335,30 +391,8 @@ export async function dispatchCommand(
       // A person's own sign-in copy uses the same durable attempt and receipt as an agent's so a
       // repeated key replays without overwriting newer sign-ins and `unknown` survives a restart.
       // An approved agent Request is already wrapped in `CommandRequestService.approve`.
-      if (!actor.proposal && door.attempts && command.type === "browser.sign-in.copy") {
-        const effect = await runCommandEffect({
-          row,
-          attempts: door.attempts,
-          attempt: {
-            requestedBy: actor.userId,
-            callerKey: "person",
-            connectionId: null,
-            type: command.type,
-            idempotencyKey: command.idempotencyKey,
-          },
-          act: () => runHandler(),
-        });
-        if (effect.status === "done") return effect.output;
-        if (effect.status === "failed") throw effect.error;
-        // The copy did answer: the person reads of each site what is known.
-        if (effect.output) return effect.output;
-        throw effect.error instanceof OperationOutcomeUnknown
-          ? effect.error
-          : new OperationOutcomeUnknown(
-              effect.receipt?.progress.message ??
-                "This change may have happened. Check before trying again.",
-            );
-      }
+      if (!actor.proposal && door.attempts && command.type === "browser.sign-in.copy")
+        return personalCopy(door.attempts, actor, command, runHandler);
       return runHandler();
     };
     // Its writes go first until it answers: the person waits for that, also where it takes minutes

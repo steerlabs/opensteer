@@ -155,6 +155,7 @@ const nativeSocketDirectory = await mkdtemp(path.join("/tmp", "os-ext-cn-"));
 const nativeSocketPath = path.join(nativeSocketDirectory, "chrome-native.sock");
 const nativeHost = {
   calls: 0,
+  legacy: false,
   next: null,
 };
 const nativeSockets = new Set();
@@ -197,7 +198,7 @@ const nativeServer = createNetServer((socket) => {
       handled = true;
       socket.off("data", onData);
       const parsed = ChromeNativeRequestSchema.safeParse(messages[0]);
-      if (!parsed.success) {
+      if (!parsed.success || (nativeHost.legacy && parsed.data.profiles)) {
         socket.destroy();
         return;
       }
@@ -266,6 +267,7 @@ execFileSync(
 
 const hostKey = generateKeyPairSync("ed25519");
 const impostorKey = generateKeyPairSync("ed25519");
+const officeKey = generateKeyPairSync("ed25519");
 const remoteHost = "remote.opensteer.test";
 const routeGeneration = 7;
 const deploymentName = "Home";
@@ -294,18 +296,24 @@ const host = {
 let loopbackOrigin;
 let remoteOrigin;
 
-function discoveryDocument() {
+function discoveryDocument(key = hostKey) {
   return {
     canonicalOrigin: loopbackOrigin,
-    deploymentId: "dep_11111111-1111-4111-8111-111111111111",
-    hostInstanceId: "hst_22222222-2222-4222-8222-222222222222",
+    deploymentId:
+      key === officeKey
+        ? "dep_33333333-3333-4333-8333-333333333333"
+        : "dep_11111111-1111-4111-8111-111111111111",
+    hostInstanceId:
+      key === officeKey
+        ? "hst_44444444-4444-4444-8444-444444444444"
+        : "hst_22222222-2222-4222-8222-222222222222",
     hostKey: { algorithm: "Ed25519" },
     deploymentShape: { kind: "personal" },
   };
 }
 
 function authority(key = hostKey) {
-  const document = discoveryDocument();
+  const document = discoveryDocument(key);
   return {
     document,
     publicKey: { algorithm: "Ed25519", spki: spki(key) },
@@ -364,9 +372,8 @@ function invitation({
 function keysAt(origin) {
   if (origin !== loopbackOrigin) return { discovery: hostKey, signing: hostKey };
   if (host.loopbackMode === "squatter") return { discovery: hostKey, signing: impostorKey };
-  if (host.loopbackMode === "impostor" || host.loopbackMode === "other") {
-    return { discovery: impostorKey, signing: impostorKey };
-  }
+  if (host.loopbackMode === "impostor") return { discovery: impostorKey, signing: impostorKey };
+  if (host.loopbackMode === "other") return { discovery: officeKey, signing: officeKey };
   return { discovery: hostKey, signing: hostKey };
 }
 
@@ -1408,17 +1415,44 @@ try {
   const [online] = await connections();
   await waitUntil(() => host.clients.get(online.sourceId)?.readyState === 1, "fresh connection");
 
-  // Another Deployment (another key) on loopback: its pairing never carries
-  // Home's token, and both connections are kept.
+  // The same Deployment ID with a new key needs confirmation, even on an explicit request.
+  host.loopbackMode = "down";
+  host.clients.get(online.sourceId).terminate();
+  await waitUntil(
+    async () => (await status()).value.connections[0].state === "offline",
+    "Home moved",
+  );
+  host.loopbackMode = "impostor";
+  nativeHost.legacy = true;
+  const beforeChange = host.pairAttempts.length;
+  const unconfirmed = await connectViaNative({
+    invitation: invitation({ order: "loopback-only", key: impostorKey }).text,
+    ok: true,
+  });
+  nativeHost.legacy = false;
+  assert.equal(unconfirmed.value.nativeState, "needs-desktop");
+  assert.equal(host.pairAttempts.length, beforeChange);
+  assert.deepEqual(await connections(), [online]);
+  await openPopup();
+  await popup.getByText("Move not confirmed", { exact: true }).waitFor();
+  await popup
+    .getByText(/Update Opensteer on this (Mac|computer), sign in, then choose Try again/)
+    .waitFor();
+  passed(
+    "an older desktop after a move prompts for an update without replacing or duplicating Home",
+  );
+
+  // Another Deployment on loopback: its pairing never carries Home's token.
   host.loopbackMode = "other";
   await connectViaNative({
-    invitation: invitation({ order: "loopback-only", key: impostorKey, name: "Office" }).text,
+    invitation: invitation({ order: "loopback-only", key: officeKey, name: "Office" }).text,
     ok: true,
   });
   assert.equal(host.pairRequests.at(-1).replaces, null);
   assert.equal(host.pairRequests.at(-1).dialed, loopbackOrigin);
   const office = (await connections()).find((item) => item.deploymentName === "Office");
   assert.ok(office);
+  assert.notEqual(office.deploymentId, online.deploymentId);
   assert.equal((await connections()).length, 2);
   assert.equal(host.sources.get(online.sourceId).revoked, undefined);
   passed("connecting another Deployment never sends replaces for Home's connection");

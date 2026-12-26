@@ -14,6 +14,18 @@ it("retains immediate and approved completion without tab details", () => {
     if (receipt.status === "answered") expect(result.requestId).toBe(requestId);
   }
 });
+it("gives its hint with a page that opens, now or once approved, and with no other answer", () => {
+  const requestId = createId("request");
+  const next = (receipt: object, hint?: string) =>
+    (tabOpenResult(receipt as Parameters<typeof tabOpenResult>[0], hint) as { next?: string }).next;
+  const tab = { tabId: "one" };
+  const pending = { status: "pending", requestId, next: "Wait for the person." };
+  expect(next({ status: "done", result: { tab } }, "Mind this.")).toBe("Mind this.");
+  expect(next({ status: "done", result: { tab } })).toBeUndefined();
+  expect(next(pending, "Mind this.")).toBe("Wait for the person. Mind this.");
+  expect(next(pending)).toBe("Wait for the person.");
+  expect(next({ status: "declined", requestId }, "Mind this.")).toBeUndefined();
+});
 it("keeps safe command outcomes and drops unprojected failure details", () => {
   const requestId = createId("request");
   const result = tabOpenResult({

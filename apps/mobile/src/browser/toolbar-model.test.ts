@@ -5,11 +5,13 @@ vi.mock("react-native", () => ({ Platform: { OS: "ios", select: () => undefined 
 
 describe("what a narrow bar keeps", () => {
   it("gives room to the address first: Forward leaves for the menu, then Reload", () => {
-    for (const width of [402, 440, null])
-      expect(pageBarRoom(width)).toEqual({ forward: true, reload: true });
-    for (const width of [360, 375, 393])
-      expect(pageBarRoom(width)).toEqual({ forward: false, reload: true });
-    expect(pageBarRoom(320)).toEqual({ forward: false, reload: false });
+    for (const width of [460, null])
+      expect(pageBarRoom(width)).toEqual({ more: true, forward: true, reload: true });
+    for (const width of [402, 440])
+      expect(pageBarRoom(width)).toEqual({ more: true, forward: false, reload: true });
+    for (const width of [360, 375, 390, 393])
+      expect(pageBarRoom(width)).toEqual({ more: true, forward: false, reload: false });
+    expect(pageBarRoom(320)).toEqual({ more: false, forward: false, reload: false });
   });
 
   it("keeps a Mac app's Keyboard in the bar of an ordinary phone, and in More on a small one", () => {

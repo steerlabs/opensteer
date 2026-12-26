@@ -109,6 +109,7 @@ import {
   type UserId,
   type HarnessId,
   type Message,
+  type Run,
   type ThreadId,
   type Thread,
 } from "@opensteer/core";
@@ -632,6 +633,22 @@ export class ProductToolHandlers {
     return response;
   }
 
+  /** A slow start alone does not prove a sign-in is missing. Never forward provider details. */
+  async #taskStartHint(thread: Thread, status: Run["status"] | undefined) {
+    if (status === "starting")
+      return "The AI engine is still starting. If this continues, ask the person to check its connection in Settings → AI. Do not resend the message.";
+    if (status !== "queued" || thread.inputQueuePaused) return undefined;
+    const catalog = await this.#store.getHarnessCatalog(
+      thread.environmentId,
+      thread.harnessInstanceId,
+    );
+    if (catalog?.status === "authentication-required")
+      return "Ask the person to sign in to this task's AI account in Settings → AI. The task starts automatically afterward.";
+    if (catalog?.status === "preparing")
+      return "The AI account is getting ready. The task starts automatically afterward.";
+    return undefined;
+  }
+
   async opensteer_task_read({
     caller,
     input,
@@ -672,7 +689,11 @@ export class ProductToolHandlers {
       64 * 1024,
     );
     const work = await this.#readTaskWork(caller, [thread.id]);
+    const next = this.#isEnvironmentConnected(thread.environmentId)
+      ? await this.#taskStartHint(thread, recent.runs[0]?.status)
+      : undefined;
     const context = {
+      ...(next ? { next } : {}),
       thread: {
         ...taskDetail(caller, thread),
         work: work.get(thread.id) ?? idleTaskWork,
@@ -789,6 +810,7 @@ export class ProductToolHandlers {
           ? { messagesOnly: true }
           : {}),
       ...(input.cursor ? { before: input.cursor } : {}),
+      ...(input.aroundMessageId ? { aroundMessageId: input.aroundMessageId } : {}),
       ...(input.itemId ? { itemId: input.itemId } : {}),
     });
     if (!page)
@@ -850,13 +872,29 @@ export class ProductToolHandlers {
         },
       ];
     });
-    const items = boundedThreadItems(mapped.map(({ view }) => view));
+    let listed = mapped;
+    let items = boundedThreadItems(listed.map(({ view }) => view));
+    // The message asked about keeps its place: the newest items give way to it.
+    const { aroundMessageId } = input;
+    while (
+      aroundMessageId &&
+      listed.length &&
+      !items.some(({ itemId }) => itemId === aroundMessageId)
+    ) {
+      listed = listed.slice(1);
+      items = boundedThreadItems(listed.map(({ view }) => view));
+    }
+    if (aroundMessageId && !items.length)
+      throw new OpensteerError({
+        code: "not_found",
+        message: "Message is unavailable in this conversation",
+      });
     if (input.itemId && !items.length)
       throw hiddenTarget(
         nodeId ? "Item is unavailable in this subagent" : "Item is unavailable in this task",
       );
-    const trimmed = items.length < mapped.length;
-    const last = mapped[items.length - 1]?.item;
+    const trimmed = items.length < listed.length;
+    const last = listed[items.length - 1]?.item;
     return {
       ...(nodeId ? { node: page.node } : {}),
       items,
@@ -2070,7 +2108,9 @@ export class ProductToolHandlers {
         ),
     );
     return {
-      ...(delivered.disposition === "pending" ? { paused: thread.inputQueuePaused } : {}),
+      ...(delivered.disposition === "pending"
+        ? { paused: delivered.inputQueuePaused ?? thread.inputQueuePaused }
+        : {}),
       assignmentId: delivered.input.assignmentId,
       link: formatReferenceLink(delivered.message.id, `Message · ${thread.title}`),
       disposition: delivered.disposition,
@@ -2507,11 +2547,9 @@ export class ProductToolHandlers {
               ? {
                   next: [
                     waitTimedOutText,
-                    ...(this.#isEnvironmentConnected(target.environmentId)
-                      ? []
-                      : [
-                          "The computer was asleep. It was asked to wake and is not connected yet.",
-                        ]),
+                    this.#isEnvironmentConnected(target.environmentId)
+                      ? await this.#taskStartHint(target, result.run?.status)
+                      : "The computer was asleep. It was asked to wake and is not connected yet.",
                     ...(waitId && caller.kind === "run"
                       ? [
                           "With nothing else to do, end your reply: the result comes back to you by itself.",
@@ -2519,7 +2557,9 @@ export class ProductToolHandlers {
                       : []),
                     // By name: after a delegation that waited, "again" could start the work twice.
                     `To keep waiting, call ${input.delegationId ? "opensteer_delegation_wait" : "opensteer_task_wait"}.`,
-                  ].join(" "),
+                  ]
+                    .filter(Boolean)
+                    .join(" "),
                 }
               : assignment && task
                 ? { next: "The delegated reply, when collected here, is in task.result." }

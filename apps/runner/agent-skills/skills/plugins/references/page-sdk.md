@@ -5,7 +5,7 @@ An app is a plugin with a page. The Apps page lists them; `opensteer_plugin_list
 ## Cards and tabs
 
 - Publishing a page adds a card to the chat, where the person can open it in place.
-- A tab opens only through `tab_open` with `{kind:"plugin",pluginId}`; each plugin page has one tab, which `tab_open` reuses. Closing it leaves the plugin and its server running.
+- A tab opens only through `tab_open({ pluginId })`; each plugin page has one tab, which `tab_open` reuses. Closing it leaves the plugin and its server running.
 - A page server's HTTP API is documented in the README in its source; call its `localUrl` from `opensteer_plugin_list` from a Run on that server's computer. A request may change the plugin's data.
 
 ## Page SDK

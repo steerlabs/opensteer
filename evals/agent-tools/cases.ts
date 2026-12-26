@@ -153,6 +153,12 @@ export const BrowserFixtureSchema = z.strictObject({
     )
     .default([]),
   tabs: z.array(fixtureTab).default([]),
+  /** What an address shows with one profile's sign-ins, or signed out (null). */
+  pages: z
+    .array(
+      z.strictObject({ url: z.string(), profileId: z.string().nullable(), pageText: z.string() }),
+    )
+    .default([]),
   groups: z
     .array(
       z.strictObject({
@@ -252,7 +258,7 @@ export const CaseSchema = z
     /** Where the person's turns come from, as their app states it. */
     origin: MessageOriginSchema.optional(),
     engines: z
-      .array(z.enum(["claude", "codex"]))
+      .array(z.enum(["antigravity", "claude", "codex"]))
       .min(1)
       .optional(),
     browser: BrowserFixtureSchema.optional(),
