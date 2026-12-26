@@ -3,7 +3,7 @@ import { Link, useNavigate, useSearchParams } from "react-router";
 import { pluginNoPageReason, pluginOffReason } from "@opensteer/shared/appFrame";
 import { PluginRules } from "../access/plugins.js";
 import { accessPath, useAccessSave } from "../access/editor.js";
-import { act, failureWords, readWords } from "../use-action.js";
+import { readWords } from "../use-action.js";
 import {
   activatePluginVersion,
   configurePluginSchedule,
@@ -16,8 +16,6 @@ import {
   pluginScheduleSkipped,
   pluginScheduleText,
   pluginScheduledRunLabel,
-  pluginWebhookSetupCompletion,
-  pluginWebhookSetupForm,
   pluginWebhookStatusText,
   pluginWorkflowRunLabel,
   pluginWorkflowRunLive,
@@ -26,8 +24,6 @@ import {
   readPluginWebhookSetup,
   removePlugin,
   removePluginWebhook,
-  completePluginWebhookSetup,
-  confirmPluginWebhookRemoval,
   startPluginWorkflow,
   stopPluginWorkflow,
   unlinkPluginAccount,
@@ -51,7 +47,6 @@ import {
 import { AppFrame, AppLoading, AppLoadFailure, useAppTheme } from "../apps/app-frame.js";
 import { useShell } from "../app-shell.js";
 import { TurnOnButton } from "../devices/device-permissions.js";
-import { CopyBlock } from "../copy-block.js";
 import { ConfirmDialog, Dialog } from "../dialog.js";
 import { Icon } from "../icon.js";
 import { PluginIcon } from "../integration-icon.js";
@@ -64,7 +59,8 @@ import {
   SettingsSwitch,
   formatWhen,
 } from "../settings/primitives.js";
-import { useSettingsRead } from "../settings/use-settings-read.js";
+import { usePluginAction } from "./use-plugin-action.js";
+import { WebhookSetup } from "./webhook-setup.js";
 import { PluginSharing } from "./plugin-sharing.js";
 import { PluginServer, pluginPlaceId } from "./plugin-server.js";
 import { RenamePlugin } from "./rename-plugin.js";
@@ -73,22 +69,6 @@ import { AccountEditButton } from "./plugin-accounts.js";
 import { EngineNotice, pluginsPath, usePluginEngine, usePluginView } from "./plugins-area.js";
 import { InlineFailure, Notice } from "../notice.js";
 import { feedbackActions } from "@opensteer/client/feedback";
-
-/** Runs a person's action once at a time, with its failure shown where they acted. */
-function usePluginAction() {
-  const { hostClient } = useShell();
-  const [pending, setPending] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const run = (key: string, action: () => Promise<unknown>) => {
-    if (pending) return;
-    setPending(key);
-    setError(null);
-    void act(hostClient, { label: "change this", done: "changed" }, action)
-      .catch((reason: unknown) => setError(failureWords(reason)))
-      .finally(() => setPending(null));
-  };
-  return { pending, error, run };
-}
 
 export function PluginPage({ pluginId }: { readonly pluginId: string }) {
   const { hostClient } = useShell();
@@ -950,166 +930,6 @@ function WebhooksSection({
         />
       ) : null}
     </section>
-  );
-}
-
-export function WebhookSetup({
-  onClose,
-  pluginId,
-  webhookId,
-}: {
-  readonly onClose: () => void;
-  readonly pluginId: string;
-  readonly webhookId: string;
-}) {
-  const { hostClient } = useShell();
-  const setup = useSettingsRead(
-    () => readPluginWebhookSetup(hostClient, pluginId, webhookId),
-    `webhook:${pluginId}:${webhookId}`,
-    false,
-    { pluginId, categories: ["webhooks", "webhookSources"] },
-  );
-  const titleId = useId();
-  const action = usePluginAction();
-  const [answers, setAnswers] = useState<Record<string, string[]>>({});
-  const [secret, setSecret] = useState("");
-  const [removing, setRemoving] = useState(false);
-  const data = setup.data;
-  const form = data ? pluginWebhookSetupForm(data) : null;
-  const completion = data ? pluginWebhookSetupCompletion(pluginId, data, answers, secret) : null;
-  const remove = () =>
-    action.run("remove", () =>
-      removePluginWebhook(hostClient, pluginId, webhookId).then(async () => {
-        setRemoving(false);
-        const next = await readPluginWebhookSetup(hostClient, pluginId, webhookId).catch(
-          () => null,
-        );
-        if (next?.step === "remove") setup.reload();
-        else onClose();
-      }),
-    );
-  const footer =
-    data?.step === "remove" ? (
-      <button
-        className="btn btn--danger"
-        type="button"
-        disabled={action.pending !== null}
-        onClick={() =>
-          action.run("confirm", () =>
-            confirmPluginWebhookRemoval(hostClient, pluginId, webhookId).then(onClose),
-          )
-        }
-      >
-        I've removed it at the service
-      </button>
-    ) : data?.step === "configure" ? (
-      removing ? (
-        <>
-          <button className="btn btn--ghost" onClick={() => setRemoving(false)} type="button">
-            Keep it
-          </button>
-          <button
-            className="btn btn--danger"
-            disabled={action.pending !== null}
-            onClick={remove}
-            type="button"
-          >
-            {action.pending === "remove" ? "Removing…" : "Remove webhook"}
-          </button>
-        </>
-      ) : (
-        <>
-          <button
-            className="btn btn--ghost"
-            disabled={action.pending !== null}
-            onClick={() => setRemoving(true)}
-            type="button"
-          >
-            Remove
-          </button>
-          <button
-            className="btn btn--primary"
-            disabled={!completion || "problem" in completion || action.pending !== null}
-            onClick={() =>
-              completion &&
-              "command" in completion &&
-              action.run("complete", () =>
-                completePluginWebhookSetup(hostClient, completion.command).then(onClose),
-              )
-            }
-            type="button"
-          >
-            {action.pending === "complete" ? "Finishing…" : "Done"}
-          </button>
-        </>
-      )
-    ) : data?.step === "done" ? (
-      <button className="btn btn--primary" onClick={onClose} type="button">
-        Close
-      </button>
-    ) : undefined;
-  return (
-    <Dialog
-      labelledBy={titleId}
-      onClose={onClose}
-      footer={footer}
-      title={
-        <span id={titleId}>
-          {data?.step === "remove"
-            ? "Remove the webhook"
-            : `Set up ${data?.webhook.name ?? "the webhook"}`}
-        </span>
-      }
-    >
-      <div className="plugins-form">
-        <SettingsError message={action.error ?? setup.error} />
-        {data && form ? (
-          <>
-            {data.unavailable ? (
-              <Notice live tone="caution">
-                {data.unavailable}
-              </Notice>
-            ) : null}
-            {data.step === "done" ? (
-              <p>This webhook is set up. {pluginWebhookStatusText(data.webhook)}.</p>
-            ) : null}
-            {data.instructions ? <p>{data.instructions}</p> : null}
-            {data.step !== "done" ? (
-              <CopyBlock label="Address to give the service" value={data.callbackUrl} />
-            ) : null}
-            {form.secret?.kind === "generated" ? (
-              <CopyBlock label="Signing secret to give the service" value={form.secret.value} />
-            ) : form.secret?.kind === "provider" ? (
-              <label className="plugins-field">
-                <span>Signing secret from the service</span>
-                <input
-                  autoComplete="off"
-                  className="text-input"
-                  onChange={(event) => setSecret(event.currentTarget.value)}
-                  placeholder="Paste it here"
-                  type="password"
-                  value={secret}
-                />
-              </label>
-            ) : null}
-            {form.fields.fields.length || form.fields.unsupported.length ? (
-              <PluginFormFields answers={answers} form={form.fields} onChange={setAnswers} />
-            ) : null}
-            {data.step === "configure" && form.secret?.kind === "generated" ? (
-              <p className="settings-footnote">The secret is shown only until setup is done.</p>
-            ) : null}
-            {removing ? (
-              <p className="settings-footnote">
-                Removing it stops events from reaching this plugin. If the service already has this
-                address, you'll be asked to remove it there too.
-              </p>
-            ) : null}
-          </>
-        ) : setup.error ? null : (
-          <LoadingRows label="Loading setup" rows={2} />
-        )}
-      </div>
-    </Dialog>
   );
 }
 
