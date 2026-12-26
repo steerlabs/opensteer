@@ -600,6 +600,37 @@ describeStore("device facts, persisted sleep, and unified setup asks", (it) => {
     expect((await ask("usage-limit"))?.request.status).toBe("pending");
   });
 
+  it("ignores a late sign-in failure after the account was switched off", async ({
+    storeFixture: f,
+  }) => {
+    const run = await f.startRunFixture("auth-disabled");
+    const account = run.harnessInstance;
+    await f.database
+      .updateTable("harnessInstances")
+      .set({ enabled: false, isDefault: false })
+      .where("id", "=", account.id)
+      .execute();
+    expect(
+      await f.store.requests.createHomeAuthRequest({
+        callId: "late-sign-in",
+        originatingThreadId: run.thread.id,
+        requestedBy: run.userId,
+        harnessId: account.driverKind,
+        harnessInstanceId: account.id,
+        harnessLabel: "Account",
+        authReason: "signed-out",
+        sourceRunId: run.run.id,
+      }),
+    ).toBeNull();
+    expect(
+      await f.database
+        .selectFrom("harnessInstances")
+        .select("authRefusedAt")
+        .where("id", "=", account.id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ authRefusedAt: null });
+  });
+
   it("retains a cancelled warning's account refusal across restart until a later successful run", async ({
     storeFixture: f,
   }) => {

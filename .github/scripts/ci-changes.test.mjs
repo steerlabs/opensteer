@@ -102,7 +102,14 @@ test("selection table: lanes, test files and typecheck scope per change", () => 
       files: ["docs/a.md", "README.md", ".agents/skills/a/SKILL.md"],
       lanes: ["lint"],
     },
-    { name: "workflow only", files: [".github/workflows/ci.yml"], lanes: ["lint"] },
+    {
+      name: "how lanes set up and run",
+      files: [".github/actions/ci-setup/action.yml"],
+      lanes,
+      tests: unitAll,
+      integration: ["apps/host/src/store.integration.test.ts", "tests/team.integration.test.ts"],
+      typecheck: "all",
+    },
     {
       name: "release workflow",
       files: [".github/workflows/release.yml"],
@@ -110,13 +117,13 @@ test("selection table: lanes, test files and typecheck scope per change", () => 
     },
     {
       name: "CI script",
-      files: [".github/scripts/ci-sharding.mjs", "scripts/ci-sequencer.ts"],
+      files: [".github/scripts/ci-sharding.mjs", ".github/workflows/provider-data.yml"],
       lanes: ["lint"],
     },
     {
       name: "leaf package",
       files: ["packages/leaf/src/leaf.ts"],
-      lanes: ["lint", "build-types", "tests"],
+      lanes: ["lint", "build-types", "build", "tests"],
       // tests/tool.test.ts imports the leaf relatively.
       tests: ["packages/leaf/src/leaf.test.ts", "tests/tool.test.ts", guard],
       typecheck: ["leaf"],
@@ -124,7 +131,15 @@ test("selection table: lanes, test files and typecheck scope per change", () => 
     {
       name: "shared core package",
       files: ["packages/core/src/index.ts"],
-      lanes: ["lint", "build-types", "tests", "integration", "browser-journeys"],
+      lanes: [
+        "lint",
+        "build-types",
+        "build",
+        "tests",
+        "integration",
+        "native-windows",
+        "browser-journeys",
+      ],
       // The web app depends on it too, but no import of its test leads there.
       tests: [
         "apps/host/src/main.test.ts",
@@ -140,15 +155,30 @@ test("selection table: lanes, test files and typecheck scope per change", () => 
     {
       name: "a test-only edit runs itself, not its package's dependents",
       files: ["packages/core/src/index.test.ts"],
-      lanes: ["lint", "build-types", "tests"],
+      lanes: ["lint", "build-types", "tests", "native-windows"],
       tests: ["packages/core/src/index.test.ts", guard],
       typecheck: ["core"],
     },
     {
+      name: "the compiler settings of the tests",
+      files: ["tsconfig.tests.json"],
+      lanes: ["lint", "build-types"],
+    },
+    {
       name: "root config",
       files: ["tsconfig.base.json"],
-      lanes: ["lint", "build-types", "tests", "android"],
+      lanes: [
+        "lint",
+        "build-types",
+        "build",
+        "tests",
+        "integration",
+        "native-windows",
+        "android",
+        "browser-journeys",
+      ],
       tests: unitAll,
+      integration: ["apps/host/src/store.integration.test.ts", "tests/team.integration.test.ts"],
       typecheck: "all",
     },
     {
@@ -168,7 +198,7 @@ test("selection table: lanes, test files and typecheck scope per change", () => 
     {
       name: "a loose script runs what imports it",
       files: ["scripts/helper.ts"],
-      lanes: ["lint", "build-types", "tests", "integration"],
+      lanes: ["lint", "build-types", "build", "tests", "integration"],
       tests: ["apps/host/src/main.test.ts", "tests/host-flow.test.ts", guard],
       integration: ["apps/host/src/store.integration.test.ts", "tests/team.integration.test.ts"],
       typecheck: ["host"],
@@ -193,6 +223,7 @@ test("selection table: lanes, test files and typecheck scope per change", () => 
       lanes: [
         "lint",
         "build-types",
+        "build",
         "tests",
         "integration",
         "android",
@@ -211,7 +242,10 @@ test("selection table: lanes, test files and typecheck scope per change", () => 
     assert.deepEqual(plan.files.integration, (c.integration ?? []).toSorted(), c.name);
     if (c.typecheck) assert.deepEqual(plan.typecheck, c.typecheck, c.name);
     assert.equal(plan.shards.tests > 0, plan.files.tests.length > 0, c.name);
-    assert.deepEqual(plan.build, [], `${c.name}: PRs build nothing`);
+    // A pull request builds what it changes, as main will.
+    const main = decide(c.files, fixtureGraph, fixtureGraph, { event: "push", repo: repoWith() });
+    assert.deepEqual(plan.build, main.build, c.name);
+    assert.equal(plan.lanes["native-windows"], main.lanes["native-windows"], c.name);
   }
 });
 test("a root test reaching a package by relative import runs when that package is affected", () => {
@@ -226,7 +260,14 @@ test("a lockfile change selects the importers whose entries changed", () => {
     repo: repoWith({ "pnpm-lock.yaml": lock("19.1.0") }),
   });
   assert.deepEqual(web.affected, ["web"]);
-  assert.deepEqual(on(web), ["lint", "build-types", "tests", "browser-journeys"]);
+  assert.deepEqual(on(web), [
+    "lint",
+    "build-types",
+    "build",
+    "tests",
+    "native-windows",
+    "browser-journeys",
+  ]);
   assert.deepEqual(web.files.tests, ["apps/web/src/app.test.ts", guard, "tests/prettier.test.ts"]);
   // A shared package entry changed: only the importers that install it.
   const shared = lock("19.0.0").replace("react@19.0.0: {}", "react@19.0.0: {resolution: x}");
@@ -356,6 +397,13 @@ test("real graph includes every workspace dependency kind", () => {
   assert.ok(realGraph.length > 40);
   assert.ok(realGraph.find((p) => p.name === "@opensteer/host").deps.length);
 });
+test("app READMEs run the prose checks in lint without building the app", () => {
+  for (const app of ["mobile", "desktop", "browser-extension", "web"]) {
+    const file = `apps/${app}/README.md`;
+    for (const event of ["pull_request", "push"])
+      assert.deepEqual(on(real([file], event)), ["lint"]);
+  }
+});
 test("the Linux unit universe leaves out other lanes' files", () => {
   const { tests, integration } = laneUniverse(realFiles);
   for (const file of [...realBrowserTests, ...darwinOnlyTests])
@@ -377,7 +425,7 @@ test("real native selection: PRs for their own sources, main for everything they
   const cases = [
     // [file, PR tasks, main push tasks]
     [".github/workflows/release.yml", [], []],
-    [".github/workflows/ci.yml", [], allNativeMacTasks],
+    [".github/workflows/ci.yml", allNativeMacTasks, allNativeMacTasks],
     ["apps/web/src/app-model.ts", [], []],
     [
       "apps/desktop/native/passwords/Sources/Broker.swift",
@@ -410,7 +458,7 @@ test("real native selection: PRs for their own sources, main for everything they
     assert.deepEqual(real([file], "push").nativeMac.toSorted(), push.toSorted(), `${file} on main`);
   }
 });
-test("real Windows and Android selection follow their own sources on PRs", () => {
+test("real Windows selection is main's on PRs, and Android's follows its own sources", () => {
   const windows = (file, event) => real([file], event).lanes["native-windows"];
   for (const file of [
     "apps/desktop/process-supervisor/main.go",
@@ -419,13 +467,18 @@ test("real Windows and Android selection follow their own sources on PRs", () =>
     ".github/scripts/run-as-standard-user.ps1",
     ".github/workflows/release.yml",
     "vitest.windows.config.ts",
-  ])
+    "packages/shared/src/processControl.ts",
+    "pnpm-lock.yaml",
+    // The Home's own code and its migrations: Windows runs them on another PostgreSQL.
+    "apps/host/src/main.ts",
+    "packages/database/src/migrations.ts",
+  ]) {
     assert.equal(windows(file, "pull_request"), true, file);
-  for (const file of ["packages/shared/src/processControl.ts", "pnpm-lock.yaml"]) {
-    assert.equal(windows(file, "pull_request"), false, file);
     assert.equal(windows(file, "push"), true, file);
   }
-  assert.equal(windows("docs/releases.md", "push"), false);
+  for (const event of ["pull_request", "push"])
+    for (const file of ["docs/releases.md", "apps/web/src/app/app.tsx"])
+      assert.equal(windows(file, event), false, file);
   const android = (file, event) => androidTaskOutputs(real([file], event))["agent-phone"];
   for (const file of [
     "apps/agent-phone/app/src/main/Phone.kt",
@@ -486,9 +539,30 @@ test("extension changes run the Host browser source journey without selecting th
     assert.ok(!plan.affected.includes("@opensteer/host"), file);
   }
 });
-test("changes to the web app exercise personal actions against the Home", () => {
-  const plan = real(["apps/web/src/components/account-sign-in-dialog.tsx"]);
-  assert.ok(plan.files.integration.includes("tests/personal-actions.integration.test.ts"));
+test("changes to an app run the integration tests that build or start it without importing it", () => {
+  const text = (file) => readFileSync(file, "utf8");
+  const integration = execFileSync("git", ["ls-files", "*.integration.test.ts"], {
+    encoding: "utf8",
+  })
+    .trim()
+    .split("\n");
+  for (const [file, builds] of [
+    ["apps/web/src/components/account-sign-in-dialog.tsx", "buildTestWeb("],
+    ["apps/browser-runtime/src/main.ts", "apps/browser-runtime/dist"],
+  ]) {
+    const users = integration.filter((test) => text(test).includes(builds));
+    assert.ok(users.length, builds);
+    const plan = real([file]);
+    for (const user of users) assert.ok(plan.files.integration.includes(user), `${file}: ${user}`);
+  }
+  // Nearly every process of the suite runs under it.
+  assert.ok(real(["apps/desktop/process-supervisor/main.go"]).whole.integration);
+  assert.ok(real(["apps/desktop/scripts/build-process-supervisor.ts"]).whole.integration);
+  for (const name of ["main_test.go", "wait_windows.go", "wait_darwin.go", "engine-ipc.test.ts"]) {
+    const plan = real([`apps/desktop/process-supervisor/${name}`]);
+    assert.equal(plan.whole.integration, false, name);
+    assert.equal(plan.lanes["native-windows"], true, name);
+  }
 });
 test("real browser journeys run for their owners, their dependencies and their runner", () => {
   for (const file of [

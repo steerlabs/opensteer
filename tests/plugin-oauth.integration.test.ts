@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { pluginCommands } from "./plugin-command.test-support.js";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
@@ -91,6 +91,8 @@ let oldCa: string | undefined;
 let revokeFails = false;
 let loseRefresh = false;
 let providerRefreshes = 0;
+/** What the provider answers a refresh with instead of new tokens. */
+let refreshAnswer: (() => Response) | undefined;
 let drivePickerRefreshes = 0;
 let providerRevocations = 0;
 let googleRevocations = 0;
@@ -488,7 +490,10 @@ beforeAll(async () => {
         return new Response(null, { status: 200 });
       }
       if (url.pathname === "/managed/token") {
-        if (body.get("grant_type") === "refresh_token") providerRefreshes++;
+        if (body.get("grant_type") === "refresh_token") {
+          providerRefreshes++;
+          if (refreshAnswer) return refreshAnswer();
+        }
         return Response.json({
           access_token: providerRefreshes ? "renewed-test-token" : "managed-test-token",
           refresh_token: "refresh-test-token",
@@ -713,11 +718,13 @@ beforeEach(async () => {
   // A failed assertion in the lost-refresh case must not keep the provider offline
   // or issue expired credentials to the remaining fixtures.
   loseRefresh = false;
+  refreshAnswer = undefined;
   revokeFails = false;
   rejectClient = false;
   expiresIn = 3600;
   await link();
   await control.deleteFrom("hostedOAuthBrokerAttempts").execute();
+  await control.deleteFrom("hostedOAuthBrokerRefreshes").execute();
 });
 afterAll(async () => {
   await web?.close();
@@ -1075,6 +1082,83 @@ test("one-click completion commits a reviewed managed link, fulfils its Request 
   await service.removeAccount({ account: againAccount.account! }, ownerContext);
   await deadline(acceptedRevocation, "Provider did not receive revocation");
   expect(providerRevocations).toBeGreaterThan(revocationsBefore);
+});
+
+/** Uses a newly linked account whose first token has run out: linking it refreshes it already. */
+async function linkExpired() {
+  refreshIds.length = 0;
+  expiresIn = 0;
+  const target = await install("managed");
+  const started = await start(target);
+  const proof = await consent(await launch(started));
+  const linked = await oauth.returned(started.attemptId, proof!, personal.userId);
+  expect(linked).toMatchObject({ status: "completed" });
+  const account = linked.account!;
+  // Left linked, it keeps the engine at work for the tests that come after.
+  onTestFinished(async () => {
+    await service.unlinkAccount({ ...target, account }, ownerContext);
+    await service.removeAccount({ account }, ownerContext);
+  });
+  const slug = (await service.detail({ plugin: target.plugin }, ownerContext)).plugin.slug;
+  const calls = { path: `${slug}.probe`, input: {} };
+  return async () => (await service.call({ calls }, ownerContext)).result?.execution?.value;
+}
+
+test("a refresh the provider could not answer is asked for anew once it can", async () => {
+  refreshAnswer = () => new Response(null, { status: 503 });
+  const use = await linkExpired();
+  expect(await use()).toMatchObject({ ok: false });
+  const failed = [...refreshIds];
+  const asked = providerRefreshes;
+  refreshAnswer = undefined;
+  expect(await use()).toMatchObject({ ok: true });
+  expect(providerRefreshes).toBe(asked + 1);
+  expect(failed).not.toContain(refreshIds.at(-1));
+});
+
+test("a refresh whose answer was lost for longer than Account keeps it does not block the next", async () => {
+  loseRefresh = true;
+  onTestFinished(() => void vi.useRealTimers());
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.now() - 121_000 });
+  const use = await linkExpired();
+  expect(await use()).toMatchObject({ ok: false });
+  const asked = providerRefreshes;
+  const lost = [...refreshIds];
+  loseRefresh = false;
+  vi.useRealTimers();
+  expect(await use()).toMatchObject({ ok: true });
+  expect(providerRefreshes).toBe(asked + 1);
+  expect(lost).not.toContain(refreshIds.at(-1));
+});
+
+test("a refresh the provider refuses asks the person to sign in again", async () => {
+  refreshAnswer = () => Response.json({ error: "invalid_grant" }, { status: 400 });
+  const use = await linkExpired();
+  const signIn = { ok: false, error: { response: { code: "OAuthReconnectRequired" } } };
+  expect(await use()).toMatchObject(signIn);
+  const asked = providerRefreshes;
+  refreshAnswer = undefined;
+  expect(await use()).toMatchObject(signIn);
+  expect(providerRefreshes).toBe(asked);
+});
+
+test("a saved request gives way only once it is past its time, and is removed only as itself", async () => {
+  const { store } = oauth.options;
+  const id = `refresh:${randomUUID()}`;
+  const at = (ms: number) => new Date(Date.now() + ms).toISOString();
+  const save = (value: string, expiresAt: string) =>
+    store.save(id, personal.userId, value, expiresAt, true);
+  const read = () => store.read(id, personal.userId, z.string());
+  const [past, first, second] = [at(-1), at(60_000), at(120_000)];
+  await save("past", past);
+  expect(await read()).toBeNull();
+  await save("first", first);
+  await save("second", second);
+  expect(await read()).toBe("first");
+  await store.remove(id, personal.userId, past);
+  expect(await read()).toBe("first");
+  await store.remove(id, personal.userId, first);
+  expect(await read()).toBeNull();
 });
 
 test("a poll while the Home is sealed for a move only reads: it never finishes the exchange", async () => {

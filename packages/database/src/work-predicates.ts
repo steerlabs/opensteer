@@ -1,4 +1,4 @@
-import { nonTerminalRunStatuses, type AssignmentId } from "@opensteer/core";
+import { nonTerminalRunStatuses, type AssignmentId, type ThreadId } from "@opensteer/core";
 import { sql, type RawBuilder } from "kysely";
 
 // Aliases are table names written in code, never input.
@@ -47,6 +47,59 @@ export function runLiveAssignment(alias = "delegations"): RawBuilder<boolean> {
 /** Stop and cancellation also reach work running after its result was returned. */
 export function reachableDelegation(alias = "delegations"): RawBuilder<boolean> {
   return sql<boolean>`(${outstandingDelegation(alias)} or ${completedAssignmentHasLiveResult(alias)})`;
+}
+
+/**
+ * The delegations a change in these tasks can end: their own and every one above. A commit that may end
+ * them locks them at their rank (`lockThreadProjectionParents`), long before it asks at its close.
+ */
+export function assignmentsAbove(threadIds: readonly ThreadId[]): RawBuilder<AssignmentId> {
+  return sql<AssignmentId>`(
+    with recursive above(id, parent_assignment_id) as (
+      select id, parent_assignment_id from delegations where child_thread_id in (${sql.join(threadIds)})
+      union
+      select parent.id, parent.parent_assignment_id
+      from delegations parent join above on parent.id = above.parent_assignment_id
+    )
+    select id from above
+  )`;
+}
+
+/**
+ * Whether anything of a delegation is still alive or owed, which is all its end waits for: a question
+ * or an answer on its way, an input, a child's result, and, for itself and every task below it, a Run
+ * at work or the proof that one has stopped. A report starts no work, so it holds nothing open. What
+ * was cancelled below holds it until it has really ended, down to a command nobody awaits. A computer
+ * that was removed can prove nothing any more, so nothing waits for it.
+ */
+export function assignmentOwesWork(alias: string): RawBuilder<boolean> {
+  const a = sql.raw(alias);
+  return sql<boolean>`(
+    exists (select 1 from requests join runs asker on asker.id = requests.originating_run_id
+      left join request_continuations answer on answer.request_id = requests.id
+      where asker.assignment_id = ${a}.id and (requests.status = 'pending' or ${answerOwed("answer")}))
+    or exists (select 1 from thread_inputs held where held.assignment_id = ${a}.id
+      and held.thread_id = ${a}.child_thread_id and held.state in ('pending', 'claimed') and held.policy <> 'report')
+    or exists (select 1 from delegations child where child.parent_assignment_id = ${a}.id
+      and ${outstandingDelegation("child")})
+    or exists (
+      with recursive tree(id, cancelled) as (
+        select ${a}.id, false
+        union
+        select below.id, tree.cancelled or below.status = 'cancelled'
+        from delegations below join tree on below.parent_assignment_id = tree.id
+      )
+      select 1 from tree
+      join runs work on work.assignment_id = tree.id
+      join threads worker on worker.id = work.thread_id
+      where ${runHoldsCompletion("work")}
+        or (tree.cancelled and work.status in (${activeStatuses}))
+        or (worker.unconfirmed_stop_run_id = work.id and exists (
+          select 1 from execution_environments
+          join runners on runners.id = execution_environments.runner_id
+          where execution_environments.id = work.environment_id and runners.revoked_at is null))
+    )
+  )`;
 }
 
 /**
@@ -101,3 +154,9 @@ export const toldWithNote = (
     and note.author->>'cause' = 'run-recovery'
     and starts_with(note.content->1->>'text', ${answersHeading})
     and position('(Request ' || ${requestId} || ')' in note.content->1->>'text') > 0)`;
+
+/** An answer still on its way to its task, and not told to its agent in a note after a loss. */
+export function answerOwed(alias: string): RawBuilder<boolean> {
+  return sql<boolean>`(${sql.raw(alias)}.status = 'waiting'
+    and not ${toldWithNote(sql.ref("requests.id"), sql.ref("requests.originating_run_id"))})`;
+}

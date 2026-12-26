@@ -1002,7 +1002,8 @@ describe("closing", () => {
       expect(container.textContent).not.toContain("Undo");
       await act(async () => host.load());
       await waitFor(
-        () => sync.mock.calls.some(([input]) => input.closedTabIds?.includes(tabId)),
+        () =>
+          sync.mock.calls.some(([input]) => input.closedTabs?.some((tab) => tab.tabId === tabId)),
         "Guest close synced",
       );
     } finally {
@@ -1038,7 +1039,8 @@ describe("closing", () => {
       expect(f.manager.getTabPresentation(tabId)).toBeNull();
       expect(container.textContent).not.toContain("Undo");
       await waitFor(
-        () => sync.mock.calls.some(([input]) => input.closedTabIds?.includes(tabId)),
+        () =>
+          sync.mock.calls.some(([input]) => input.closedTabs?.some((tab) => tab.tabId === tabId)),
         "saved close sent",
       );
       await act(async () => {

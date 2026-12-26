@@ -2289,6 +2289,19 @@ integration("Cloud Computer Account service", () => {
           mainComputerSeenAt: fixture.now,
         })
         .execute();
+      // As every Deployment has from the moment it is made.
+      await database
+        .insertInto("deploymentConnect")
+        .values({
+          accessRoute: null,
+          deploymentId: id,
+          generation: 0,
+          observedAt: null,
+          origin: null,
+          state: "disabled",
+          updatedAt: fixture.now,
+        })
+        .execute();
       return id;
     };
     const slots = (accountId: ControlPlaneAccountId) =>

@@ -15,6 +15,7 @@ import {
   LocalRunnerService,
   type UtilityProcessLike,
 } from "../apps/desktop/src/supervisor/local-runner-service.js";
+import { sendUtilityProcessMessage } from "./runner-utility-process-ipc.test-support.js";
 import {
   createMachineAccessDatabase,
   enrollmentToken,
@@ -203,7 +204,7 @@ integration("local Runner startup with a real credentialed worker", () => {
                 return utility;
               },
               postMessage: (value) => {
-                child.send(value as Serializable);
+                sendUtilityProcessMessage(child, value as Serializable);
                 if (inject && fault === "credentials") throw failure;
               },
             };

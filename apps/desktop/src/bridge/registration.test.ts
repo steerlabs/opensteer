@@ -550,6 +550,24 @@ describe("desktop bridge", () => {
         issuePaths: "snapshot.threads.[].status;snapshot.threads.[].modelSelection.options.*",
         suppressed: 0,
       });
+      // One that read well, on which the page's own code failed, says where.
+      report({
+        ...record,
+        category: "apply",
+        errorFrames: ["app-DQlB0Nxi.js:1:2", "client-C8WB-QOh.js:3:4"],
+        errorName: "TypeError",
+        issuePaths: [],
+      });
+      expect(log).toHaveBeenLastCalledWith(
+        "host.realtime.frame-rejected",
+        expect.objectContaining({
+          category: "apply",
+          errorFrames: "app-DQlB0Nxi.js:1:2;client-C8WB-QOh.js:3:4",
+          errorName: "TypeError",
+        }),
+      );
+      log.mockClear();
+      report(record);
       const secret = "https://private.test/page?token=os_secret_PRIVATE";
       for (const smuggled of [
         { ...record, frame: "os_secret_PRIVATE-FRAME" },
@@ -562,13 +580,13 @@ describe("desktop bridge", () => {
 
       log.mockClear();
       for (let reported = 0; reported < 130; reported += 1) report(record);
-      expect(log).toHaveBeenCalledTimes(119);
+      expect(log).toHaveBeenCalledTimes(117);
       vi.advanceTimersByTime(10_000);
       log.mockClear();
       report(record);
       expect(log).toHaveBeenCalledExactlyOnceWith(
         "host.realtime.frame-rejected",
-        expect.objectContaining({ suppressed: 11 }),
+        expect.objectContaining({ suppressed: 13 }),
       );
     } finally {
       handlers.unregister();
@@ -585,21 +603,23 @@ describe("desktop bridge", () => {
         { bridgeToken: "b".repeat(43), input },
       );
     const record = {
-      componentFrames: ["at VoiceAsk (app://opensteer/assets/app.js:1:2)"],
-      errorFrames: ["at Island (app://opensteer/assets/app.js:3:4)", "at render (app.js:5:6)"],
+      componentFrames: ["app-DQlB0Nxi.js:1:2"],
+      errorFrames: ["app-DQlB0Nxi.js:3:4", "client-C8WB-QOh.js:5:6"],
       errorName: "TypeError",
     };
     try {
       report(record);
       expect(log).toHaveBeenCalledExactlyOnceWith("desktop.renderer.failed", {
-        componentFrames: "at VoiceAsk (app://opensteer/assets/app.js:1:2)",
-        errorFrames: "at Island (app://opensteer/assets/app.js:3:4);at render (app.js:5:6)",
+        componentFrames: "app-DQlB0Nxi.js:1:2",
+        errorFrames: "app-DQlB0Nxi.js:3:4;client-C8WB-QOh.js:5:6",
         errorName: "TypeError",
         suppressed: 0,
       });
       for (const smuggled of [
         { ...record, message: "os_secret_PRIVATE" },
         { ...record, errorName: "os_secret PRIVATE" },
+        { ...record, errorFrames: ["at os_secret PRIVATE"] },
+        { ...record, componentFrames: ["at PRIVATE (app://opensteer/assets/app-DQlB0Nxi.js:1:2)"] },
       ])
         expect(() => report(smuggled)).toThrow();
       expect(log).toHaveBeenCalledOnce();
@@ -787,8 +807,8 @@ describe("desktop bridge", () => {
       handlers.invoke(desktopBridgeChannels.reportRendererFailure, event, {
         bridgeToken: token,
         input: {
-          componentFrames: ["at Setup (app://opensteer/assets/app.js:1:2)"],
-          errorFrames: ["at render (app.js:3:4)"],
+          componentFrames: ["app-DQlB0Nxi.js:1:2"],
+          errorFrames: ["app-DQlB0Nxi.js:3:4"],
           errorName: "TypeError",
         },
       });
@@ -1467,6 +1487,22 @@ describe("a Home's own UI", () => {
           path,
         ).toBeInstanceOf(Error);
       expect(openStandardUi).toHaveBeenCalledTimes(2);
+    } finally {
+      handlers.unregister();
+    }
+  });
+
+  it("says when a page mounted, Opensteer's own too, for the release launch check", async () => {
+    const homeUi = servedHome();
+    const log = vi.fn();
+    const handlers = registerWith(passwordsPort(), {}, log, { homeUi });
+    try {
+      await handlers.invoke(desktopBridgeChannels.interfaceMounted, ipcEvent("app://opensteer/"), {
+        ...envelope,
+        documentToken: "doc-token-1",
+      });
+      expect(log).toHaveBeenCalledWith("desktop.interface.mounted", { ui: "stock" });
+      expect(homeUi.booted).not.toHaveBeenCalled();
     } finally {
       handlers.unregister();
     }

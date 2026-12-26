@@ -2,11 +2,13 @@ import { recoverLostRunTransaction } from "./run-recovery.js";
 import { setThreadLimitRecovery, admitUsageLimitResume } from "./usage-limit-recovery-store.js";
 import { threadPathLinks, jsonValue } from "./store-primitives.js";
 import { cancelAssignmentInTransaction } from "./assignment-store.js";
+import { cancelPending } from "./request-cancellation.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { readTranscriptItem, readTranscriptPage } from "./personal-sync-store.js";
 import { lockPersonalSyncState } from "./personal-transaction.js";
 import {
   createId,
+  createToolOutput,
   harnessUsageLimitFailureCode,
   ModelSelectionSchema,
   type AssignmentId,
@@ -997,6 +999,502 @@ describeStore("Assignment result delivery", (it) => {
         .where("messageId", "=", returned!.id)
         .executeTakeFirstOrThrow(),
     ).toEqual({ runId: s.f.run.id, steerCommandId: expect.any(String) });
+  });
+
+  for (const cleared of ["child", "message", "request"] as const)
+    it(`ends an idle delegation once the ${cleared} it still waited on goes away`, async ({
+      storeFixture,
+    }) => {
+      const s = await deliveryFixture(storeFixture, `return-idle-${cleared}`);
+      const { f, store, database } = s;
+      const worker = await s.delegate("Plan the release");
+      const workerId = worker.thread.id;
+      const row = () =>
+        database
+          .selectFrom("delegations")
+          .select(["status", "resultText", "resultRunId"])
+          .where("id", "=", worker.assignment.id)
+          .executeTakeFirstOrThrow();
+      const open = { status: "open", resultText: null, resultRunId: null };
+
+      if (cleared === "message") {
+        const queued = await store.enqueueThreadInput({
+          requestedBy: f.userId,
+          threadId: workerId,
+          idempotencyKey: "idle-follow-up",
+          policy: "queue",
+          source: { kind: "human" },
+          content: [{ type: "text", text: "Then tell the team" }],
+        });
+        const stop = {
+          type: "thread.stop",
+          idempotencyKey: "idle-stop",
+          threadId: workerId,
+          requestedBy: f.userId,
+          subject: { kind: "person" },
+          authoritySource: { kind: "user-session", userId: f.userId },
+        } as const;
+        const scope = await store.taskStopScope(stop);
+        await store.stopTask(stop, new Set(scope.threadIds));
+        await worker.emit({ ordinal: 1, type: "run.interrupted", data: { status: "interrupted" } });
+        expect(await row()).toEqual(open);
+        await store.cancelThreadInput({
+          idempotencyKey: "idle-withdraw",
+          messageId: queued.message.id,
+          requestedBy: f.userId,
+          threadId: workerId,
+        });
+        expect(await row()).toEqual({
+          status: "cancelled",
+          resultText: "The task was stopped.",
+          resultRunId: worker.run.id,
+        });
+      } else {
+        const child =
+          cleared === "child"
+            ? await s.delegate("Check the notes", {
+                kind: "run",
+                parentRunId: worker.run.id,
+                parentThreadId: workerId,
+              })
+            : null;
+        const asked = child
+          ? null
+          : await store.requests.create({
+              callId: "idle-question",
+              kind: "person.question",
+              mode: "durable",
+              originatingRunId: worker.run.id,
+              originatingThreadId: workerId,
+              requestedBy: f.userId,
+              requiredActor: "requester",
+              payload: { kind: "person.question" },
+              presentation: {
+                kind: "form",
+                title: "Continue?",
+                fields: [
+                  {
+                    id: "answer",
+                    prompt: "Ready?",
+                    secret: false,
+                    custom: true,
+                    multiSelect: false,
+                  },
+                ],
+              },
+            });
+        await worker.settle("The plan is ready.");
+        expect(await row()).toEqual(open);
+        if (child) {
+          await store.cancelAssignment({
+            assignmentId: child.assignment.id,
+            idempotencyKey: "idle-cancel",
+            requestedBy: f.userId,
+          });
+          // Called off is not stopped: its Run is still at work.
+          expect(await row()).toEqual(open);
+          await child.emit({
+            ordinal: 1,
+            type: "run.interrupted",
+            data: { status: "interrupted" },
+          });
+        } else
+          await commitPersonalMutation(database, (tx) =>
+            cancelPending(tx, {
+              reason: "run-ended",
+              requestIds: [asked!.request.id],
+              resolvedAt: new Date(),
+            }),
+          );
+        expect(await row()).toEqual({
+          status: "completed",
+          resultText: "The plan is ready.",
+          resultRunId: worker.run.id,
+        });
+      }
+
+      await store.drainAssignmentReturn(worker.assignment.id);
+      expect(await s.returns()).toHaveLength(1);
+    });
+
+  it("tells a remark on the way from an answer only where the engine does", async ({
+    storeFixture,
+  }) => {
+    const s = await deliveryFixture(storeFixture, "return-commentary");
+    const result = async (
+      title: string,
+      parts: readonly { text: string; phase?: "commentary" | "final_answer" }[],
+    ) => {
+      const child = await s.delegate(title);
+      let ordinal = 1;
+      for (const { text, phase } of parts)
+        await child.emit({
+          ordinal: ordinal++,
+          type: "assistant.message",
+          data: {
+            content: [{ type: "text", text }],
+            messageId: createId("message"),
+            ...(phase ? { phase } : {}),
+          },
+        });
+      // It cleans up after itself, as an agent does after an answer too.
+      const callId = `status-${title}`;
+      await child.emit({
+        ordinal: ordinal++,
+        type: "tool.started",
+        data: { callId, tool: { namespace: "codex", name: "exec_command" }, arguments: {} },
+      });
+      await child.emit({
+        ordinal: ordinal++,
+        type: "tool.completed",
+        data: { callId, isError: false, output: createToolOutput("ok") },
+      });
+      await child.emit({ ordinal, type: "run.completed", data: { status: "completed" } });
+      return (await s.read(child.assignment.id)).result;
+    };
+    expect(await result("Remark", [{ text: "I'll read the pages.", phase: "commentary" }])).toBe(
+      "The task ended without a final reply. The last it wrote, while it worked:\n\nI'll read the pages.",
+    );
+    expect(await result("Answer", [{ text: "Two links are broken." }])).toBe(
+      "Two links are broken.",
+    );
+    expect(
+      await result("Answer, then a remark", [
+        { text: "Two links are broken.", phase: "final_answer" },
+        { text: "Closing the shell.", phase: "commentary" },
+      ]),
+    ).toBe("Two links are broken.\n\nClosing the shell.");
+  });
+
+  for (const last of ["answer", "result", "proof", "computer"] as const)
+    it(`ends an idle delegation when its last ${last} will never come, or comes late`, async ({
+      storeFixture,
+    }) => {
+      const s = await deliveryFixture(storeFixture, `return-never-${last}`);
+      const { f, store, database } = s;
+      const worker = await s.delegate("Plan the release");
+      const status = async () =>
+        (
+          await database
+            .selectFrom("delegations")
+            .select("status")
+            .where("id", "=", worker.assignment.id)
+            .executeTakeFirstOrThrow()
+        ).status;
+      /** A temporary computer, as the hosting one cannot be removed. */
+      const removeComputer = async () => {
+        await database
+          .updateTable("runners")
+          .set({ kind: "local", ownerKind: "user", ownerUserId: f.userId })
+          .where("id", "=", f.runnerId)
+          .execute();
+        await store.revokeRunner(f.runnerId, f.userId);
+      };
+      if (last === "answer") {
+        const { request } = await store.requests.create({
+          callId: "never-question",
+          kind: "person.question",
+          mode: "durable",
+          originatingRunId: worker.run.id,
+          originatingThreadId: worker.thread.id,
+          requestedBy: f.userId,
+          requiredActor: "requester",
+          payload: { kind: "person.question" },
+          presentation: {
+            kind: "form",
+            title: "Continue?",
+            fields: [
+              { id: "answer", prompt: "Ready?", secret: false, custom: true, multiSelect: false },
+            ],
+          },
+        });
+        await worker.settle("The plan is ready.");
+        await store.requests.answerPersonQuestion({
+          requestId: request.id,
+          expectedRevision: (await store.requests.revision(request.id))!,
+          resolvedBy: f.userId,
+          response: { kind: "form", answers: { answer: ["Yes"] } },
+        });
+        // The answer is on its way.
+        expect(await status()).toBe("open");
+        await store.requests.recordContinuationAttempt({
+          requestId: request.id,
+          status: "undeliverable",
+          reason: "The task's queue refused it",
+        });
+        expect(await status()).toBe("completed");
+      } else if (last === "result") {
+        const child = await s.delegate("Check the notes", {
+          kind: "run",
+          parentRunId: worker.run.id,
+          parentThreadId: worker.thread.id,
+        });
+        await worker.settle("The plan is ready.");
+        await child.settle("The notes are fine.");
+        expect(await status()).toBe("open");
+        // The computer both work on is gone: nothing can go on there with the result.
+        await removeComputer();
+        await store.drainAssignmentReturn(child.assignment.id);
+        expect(await status()).toBe("completed");
+      } else {
+        await worker.emit({
+          ordinal: 1,
+          type: "run.failed",
+          data: {
+            code: "execution_termination_unproven",
+            message: "Stopping could not be confirmed.",
+            retryable: false,
+            status: "failed",
+          },
+        });
+        expect(await status()).toBe("open");
+        if (last === "proof") {
+          await worker.emit({
+            ordinal: 2,
+            type: "run.interrupted",
+            data: { status: "interrupted" },
+          });
+          expect(await status()).toBe("cancelled");
+        } else {
+          // Its computer was removed: nobody can prove it any more.
+          await removeComputer();
+          expect(await status()).toBe("failed");
+        }
+      }
+    });
+
+  for (const end of ["sign-in", "stop", "account"] as const)
+    it(`keeps a delegation open while its Run waits for a sign-in, and ends it once (${end})`, async ({
+      storeFixture,
+    }) => {
+      const s = await deliveryFixture(storeFixture, `return-signs-in-${end}`);
+      const { f, store, database } = s;
+      const account = f.harnessInstance.id;
+      const { assignment, run, thread } = await store.delegateThread({
+        accessMode: f.thread.accessMode,
+        createdBy: f.userId,
+        environmentId: f.environmentId,
+        harnessInstanceId: account,
+        idempotencyKey: `signs-in-${end}`,
+        modelSelection: testModelSelection,
+        origin: { kind: "run", parentRunId: f.run.id, parentThreadId: f.thread.id },
+        task: [{ type: "text", text: "Check the mail" }],
+        title: "Check the mail",
+      });
+      const { catalog: ready } = await database
+        .selectFrom("harnessCatalogs")
+        .select("catalog")
+        .where("harnessInstanceId", "=", account)
+        .executeTakeFirstOrThrow();
+      const reads = (catalog: unknown) =>
+        database
+          .updateTable("harnessCatalogs")
+          .set({ catalog: jsonValue(catalog) } as never)
+          .where("harnessInstanceId", "=", account)
+          .execute();
+      const status = async () =>
+        (
+          await database
+            .selectFrom("delegations")
+            .select("status")
+            .where("id", "=", assignment.id)
+            .executeTakeFirstOrThrow()
+        ).status;
+      await reads({ status: "authentication-required" });
+      const asked = (await store.requests.createHomeAuthRequest({
+        callId: `home-auth:${run.id}`,
+        originatingThreadId: thread.id,
+        requestedBy: f.userId,
+        harnessId: "claude",
+        harnessInstanceId: account,
+        harnessLabel: "Claude Code",
+        authReason: "signed-out",
+        sourceRunId: run.id,
+        waits: true,
+      }))!.request;
+      const question = async () => (await store.requests.get(asked.id))?.status;
+      await store.requests.withdrawEndedWaits();
+      expect([await status(), await question()]).toEqual(["open", "pending"]);
+
+      if (end === "stop") {
+        const stop = {
+          type: "thread.stop",
+          idempotencyKey: "stop-signs-in",
+          threadId: thread.id,
+          requestedBy: f.userId,
+          subject: { kind: "person" },
+          authoritySource: { kind: "user-session", userId: f.userId },
+        } as const;
+        const scope = await store.taskStopScope(stop);
+        await store.stopTask(stop, new Set(scope.threadIds));
+        await store.requests.withdrawEndedWaits();
+        expect([await status(), await question()]).toEqual(["cancelled", "cancelled"]);
+      } else {
+        const goesTo = (harnessInstanceId: typeof account) =>
+          database
+            .updateTable("threads")
+            .set({ harnessInstanceId })
+            .where("id", "=", thread.id)
+            .execute();
+        if (end === "account") {
+          const other = await store.createHarnessInstance({
+            config: {},
+            driverKind: f.harnessInstance.driverKind,
+            environmentId: f.environmentId,
+            name: "Another account",
+            stateKind: "isolated",
+          });
+          await goesTo(other.id);
+          await store.requests.withdrawEndedWaits();
+          expect([await status(), await question()]).toEqual(["open", "cancelled"]);
+          // It waits for the account it goes to, so only the one it left can be turned off.
+          await expect(
+            store.updateHarnessInstance({ id: other.id, enabled: false }),
+          ).rejects.toThrow("still running work");
+          await goesTo(account);
+        } else {
+          await reads(ready);
+          await store.requests.settleHomeAuthForHarness(account, {
+            inspectedAt: new Date(Date.now() + 1_000),
+          });
+          expect([await status(), await question()]).toEqual(["open", "fulfilled"]);
+        }
+        const { bindingGeneration } = await startPersonalQueuedRunFixture(
+          store,
+          run.id,
+          f.runnerBootId,
+        );
+        const event = {
+          environmentId: f.environmentId,
+          bindingGeneration,
+          runId: run.id,
+          threadId: thread.id,
+        };
+        for (const next of [
+          pendingEvent({
+            ...event,
+            ordinal: 1,
+            type: "assistant.message",
+            data: { content: [{ type: "text", text: "Checked" }], messageId: createId("message") },
+          }),
+          pendingEvent({
+            ...event,
+            ordinal: 2,
+            type: "run.completed",
+            data: { status: "completed" },
+          }),
+        ])
+          await store.commitRunnerEvent({
+            environmentId: f.environmentId,
+            runnerId: f.runnerId,
+            runnerBootId: f.runnerBootId,
+            event: next,
+          });
+        expect(await status()).toBe("completed");
+      }
+      await store.drainAssignmentReturn(assignment.id);
+      await store.drainAssignmentReturn(assignment.id);
+      expect(await s.returns()).toHaveLength(1);
+      expect(
+        await database.selectFrom("requestContinuations").select("requestId").execute(),
+      ).toEqual([]);
+    });
+
+  it("never ends a delegation while anything of a cancelled tree runs, in whatever order it stops", async ({
+    storeFixture,
+  }) => {
+    const s = await deliveryFixture(storeFixture, "return-cancelled-tree");
+    const { f, store, database } = s;
+    type Task = Awaited<ReturnType<typeof s.delegate>>;
+    const under = (parent: Task, title: string) =>
+      s.delegate(title, {
+        kind: "run",
+        parentRunId: parent.run.id,
+        parentThreadId: parent.thread.id,
+      });
+    const worker = await s.delegate("Plan the release");
+    const called = await Promise.all(["one", "two"].map((name) => under(worker, name)));
+    const below = await Promise.all(
+      called.flatMap((task, index) => ["a", "b"].map((name) => under(task, `${index}-${name}`))),
+    );
+    await worker.settle("The plan is ready.");
+    /** One read, so it can never see half a commit: closed although something of it still runs. */
+    const state = async () => {
+      const { rows } = await sql<{ status: string; running: number }>`
+        with recursive tree(id) as (
+          select ${worker.assignment.id}::text union
+          select d.id from delegations d join tree on d.parent_assignment_id = tree.id
+        )
+        select (select status from delegations where id = ${worker.assignment.id}) as status,
+          (select count(*)::int from tree join runs on runs.assignment_id = tree.id
+            where runs.status in ('queued', 'starting', 'running', 'waiting')) as running
+      `.execute(database);
+      return rows[0]!;
+    };
+    let stopping = true;
+    const seen: { status: string; running: number }[] = [];
+    const watching = (async () => {
+      while (stopping) seen.push(await state());
+    })();
+    const steps = [
+      ...called.map(
+        (task, index) => () =>
+          store
+            .cancelAssignment({
+              assignmentId: task.assignment.id,
+              idempotencyKey: `cancel-tree-${index}`,
+              requestedBy: f.userId,
+            })
+            .catch((error: unknown) => {
+              // It and all below it had stopped by themselves first.
+              if (!String(error).includes("already finished")) throw error;
+            }),
+      ),
+      ...[...called, ...below].map(
+        (task) => () =>
+          task.emit({ ordinal: 1, type: "run.interrupted", data: { status: "interrupted" } }),
+      ),
+      ...Array.from({ length: 6 }, () => () => store.drainPendingAssignmentReturns()),
+    ];
+    // All at once, begun in another order each time.
+    const order = steps
+      .map((step) => ({ step, at: Math.random() }))
+      .toSorted((one, other) => one.at - other.at);
+    await Promise.all(order.map(({ step }) => step()));
+    // A helper that stopped by itself tells the worker, which reads that in a Run of its own.
+    for (;;) {
+      await store.drainPendingAssignmentReturns();
+      const next = await database
+        .selectFrom("runs")
+        .select("id")
+        .where("threadId", "=", worker.thread.id)
+        .where("status", "=", "queued")
+        .executeTakeFirst();
+      if (!next) break;
+      const active = await startPersonalQueuedRunFixture(store, next.id);
+      await store.commitRunnerEvent({
+        environmentId: f.environmentId,
+        runnerId: f.runnerId,
+        runnerBootId: active.runnerBootId,
+        event: pendingEvent({
+          environmentId: f.environmentId,
+          bindingGeneration: active.bindingGeneration,
+          runId: next.id,
+          threadId: worker.thread.id,
+          ordinal: 1,
+          type: "run.completed",
+          data: { status: "completed" },
+        }),
+      });
+    }
+    stopping = false;
+    await watching;
+    expect(seen.filter(({ status, running }) => status !== "open" && running > 0)).toEqual([]);
+    // Nothing runs and nothing is owed: closed, whatever came first.
+    expect(await state()).toEqual({ status: "completed", running: 0 });
+    await store.drainAssignmentReturn(worker.assignment.id);
+    await store.drainAssignmentReturn(worker.assignment.id);
+    expect(await s.returns()).toHaveLength(1);
   });
 
   it("delivers child questions and results to the running assigner across a model change", async ({

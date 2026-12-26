@@ -234,6 +234,11 @@ createInterface({input:process.stdin}).on("line",line=>{
       return;
     }
     appendFileSync("prompts.jsonl",JSON.stringify(params)+"\\n");
+    if(JSON.stringify(params.prompt).includes("HTTP example")){
+      const quote=JSON.stringify(params.prompt).includes("Quote");
+      update({sessionUpdate:"agent_message_chunk",messageId:quote?"quote":"refused",content:{type:"text",text:"API request failed · HTTP 402 · insufficient_funds: Add credit."}});
+      return reply({stopReason:quote?"end_turn":"refusal"});
+    }
     if(version===2)update({sessionUpdate:"state_update",state:"running"});
     if(copilot){
       send({method:"_github.com/copilot/sessionEvent",params:{sessionId,type:"assistant.message_delta",data:{parentToolCallId:"child",deltaContent:"child-only"}}});
@@ -418,7 +423,25 @@ console.log(JSON.stringify({modes:process.env.FX_HOME && ${full}?[{id:"full-acce
           expect.arrayContaining(["request.opened", "run.completed"]),
         );
         const resumed = await adapter.resumeSession("session-id", sessionContext);
-        await resumed.stop();
+        // fx 0.0.21 reports HTTP 402 with stopReason "refusal". A model may quote the same line.
+        const outcomes: string[] = [];
+        const observeOutcomes = (async () => {
+          for await (const event of resumed.events)
+            if (event.type === "run.completed" || event.type === "run.failed")
+              outcomes.push(event.type);
+        })();
+        try {
+          if (kind === "fx")
+            for (const text of ["Quote the HTTP example", "Try the HTTP example"])
+              await resumed.execute({
+                ...turn(),
+                inputs: [{ ...turn().inputs[0]!, content: [{ type: "text", text }] }],
+              });
+        } finally {
+          await resumed.stop();
+        }
+        await observeOutcomes;
+        if (kind === "fx") expect(outcomes).toEqual(["run.completed", "run.failed"]);
         const requests = await readFile(join(dir, "requests.jsonl"), "utf8");
         expect(requests).toContain("session/load");
         if (kind === "kiro") expect(requests).toContain("_session/steer");

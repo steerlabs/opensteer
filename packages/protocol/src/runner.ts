@@ -920,9 +920,9 @@ export type HarnessCatalogCompleteness = z.infer<typeof HarnessCatalogCompletene
 export const HarnessModelDescriptorSchema = z.strictObject({
   /**
    * Whether this model reads images. Absent means the engine's own catalog
-   * does not say, and the Host treats unknown as false: a picture sent to a
-   * model that cannot see it is a picture nobody saw and nobody can report,
-   * so a tool that has one describes it in words instead.
+   * does not say. A picture a person sends then goes to the engine, which takes
+   * it or says it cannot. A tool's picture does not: nobody would see it and
+   * nobody could report it, so the tool describes it in words instead.
    */
   acceptsImages: z.boolean().optional(),
   /** Search aliases (e.g., short lab slugs like "opus", "sonnet", "spark"). */

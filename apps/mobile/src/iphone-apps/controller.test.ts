@@ -785,6 +785,36 @@ describe("this phone's own session", () => {
     expect(controller.owner.sessionBound(deploymentId)).toBe(true);
   });
 
+  it("stops looking up a session linked to another phone until the session changes", async () => {
+    const { controller, fake } = open();
+    fake.device.enrolledTo({ deploymentId, name: "Phone" });
+    const host = sessionHost();
+    let sessionId = "ses_old";
+    const read = vi.fn(async () => ({
+      ok: true,
+      data: {
+        sessions: [
+          { id: sessionId, current: true, deviceId: sessionId === "ses_old" ? "other" : null },
+        ],
+      },
+    }));
+    Object.assign(host.client.rpc, { "sessions.list": read });
+    Object.assign(host.client, {
+      getSnapshot: () => ({ machines: [], session: "authenticated", sessionId }),
+    });
+    controller.attachHost({ deploymentId, hostClient: host.client });
+    await settle();
+    fake.device.reconnect();
+    await settle();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(controller.owner.sessionBound(deploymentId)).toBe(false);
+    sessionId = "ses_new";
+    fake.device.reconnect();
+    await settle();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(host.bound).toHaveLength(1);
+  });
+
   it("binds once signed in, and retries a failed sessions read", async () => {
     const { controller, fake } = open();
     fake.device.enrolledTo({ deploymentId, name: "Phone" });

@@ -1545,7 +1545,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
     { passwords: "no-login", reason: "no-saved-login" },
     { passwords: "not-set-up", reason: "passwords-not-set-up" },
     { passwords: "off", reason: "passwords-off" },
-    { passwords: "unavailable", reason: "unsupported" },
+    { passwords: "unavailable", reason: "passwords-not-responding" },
   ] as const)(
     "says Passwords is $reason without opening a Request, even with Chrome signed in",
     async ({ passwords: availability, reason }) => {
@@ -1567,6 +1567,19 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
       }
     },
   );
+
+  it("says at once that a computer without Passwords is unsupported, and never asks it", async () => {
+    const ready = await passwordScene();
+    ready.connection.hasPasswordAuthority = false;
+    const site = "https://manual.test";
+    expect(await logins.useSavedLogin({ ...ready.agent, callId: randomUUID(), site })).toEqual({
+      status: "unavailable",
+      reason: "unsupported",
+      site,
+    });
+    expect(ready.connection.received.filter(({ type }) => type === "signin.probe")).toEqual([]);
+    expect(await pendingSignIns(ready.ownerId)).toEqual([]);
+  });
 
   it("uses a saved login on a site whose Chrome cookies the agent already copied", async () => {
     // A bank refused the cookies Chrome sign-in copied; the remembered Chrome
