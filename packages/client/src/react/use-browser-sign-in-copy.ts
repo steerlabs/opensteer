@@ -94,6 +94,8 @@ export function useBrowserSignInCopy(client: HostClient) {
     to: string;
     outcome?: ReturnType<typeof browserSignInCopyResultWords>;
     error?: string;
+    /** Only for a known outdated browser with an approved replacement. Never repeats the copy. */
+    update?: { readonly name: string; readonly pending: boolean; readonly reopen: () => void };
   } | null>(null);
   const clear = () => setResult(null);
   const copy = async (from: string, target: Target) => {
