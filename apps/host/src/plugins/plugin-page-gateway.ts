@@ -56,6 +56,7 @@ import { unversionedRoute } from "../server/unversioned-route.js";
 import type { AppBridgeService } from "./plugin-bridge.js";
 import type { PagesPart } from "./parts/pages-part.js";
 import type { ServerPart } from "./parts/server-part.js";
+import type { TaskPreviews } from "./task-previews.js";
 import type { PluginCatalogue, PluginPage } from "./plugin-catalogue.js";
 import type { PluginService } from "./plugin-service.js";
 import type { UiBuildService } from "../ui/ui-build-service.js";
@@ -400,7 +401,11 @@ export class PluginPageGateway {
         if (!this.#isolated(request.raw, mode.origin, false))
           throw new Error("App request refused");
         const { identity, admitted, cookie, path, entry } = await this.#admit(request.raw, mode);
-        if (entry && this.#options.appHostSuffix !== undefined && request.method === "GET") {
+        if (
+          entry &&
+          (this.#options.appHostSuffix !== undefined || admitted.page.previewSession) &&
+          request.method === "GET"
+        ) {
           // A networked Home's entry, an owner's ticket or a share link: it leaves the address
           // before the app's document, or any request of it, exists; the app loads with its cookie
           // alone. A ticket is spent here; a link is not. A frame whose browser withholds that
@@ -728,7 +733,7 @@ export class PluginPageGateway {
 
     const bridge =
       input.admitted.page.source === "screens" ? this.#options.screensBridge : this.#options.bridge;
-    if (!bridge) {
+    if (!bridge || input.admitted.page.previewSession) {
       sendJson(404, { ok: false, error: { code: "not_found", message: "Not found" } });
       return;
     }
@@ -1026,7 +1031,9 @@ export class PluginPageGateway {
     const bridge =
       admitted.page.source === "screens" ? this.#options.screensBridge : this.#options.bridge;
     const bridgeToken =
-      bridge && this.#isBridgeDocumentLoad(input.method, input.headers)
+      bridge &&
+      !admitted.page.previewSession &&
+      this.#isBridgeDocumentLoad(input.method, input.headers)
         ? this.#signBridgeToken({
             appId: identity.appId,
             userId: admitted.userId,
@@ -1114,6 +1121,7 @@ export class PluginPageGateway {
     const page = await this.#options.pages.page(identity.userId, identity.appId);
     if (
       !page ||
+      (page.previewSession !== undefined && page.previewSession !== identity.sessionId) ||
       (identity.version !== undefined && page.version !== identity.version) ||
       (identity.generation !== undefined && page.generation !== identity.generation)
     )
@@ -1200,6 +1208,7 @@ export interface PluginPageRequest {
 }
 
 export interface PluginPagesOptions {
+  readonly previews?: TaskPreviews;
   /** The one page check: Off, and whether the active version has a page. One statement. */
   readonly catalogue: Pick<PluginCatalogue, "page" | "pageView">;
   readonly plugins: Pick<PluginStore, "get">;
@@ -1239,6 +1248,10 @@ export class PluginPages {
     this.#options = options;
   }
 
+  get previews() {
+    return this.#options.previews;
+  }
+
   forget(plugin: string) {
     for (const [token, view] of this.#views)
       if (view.plugin === plugin) {
@@ -1248,6 +1261,7 @@ export class PluginPages {
   }
 
   async page(user: UserId, plugin: string): Promise<PluginPage | null> {
+    if (this.previews?.has(plugin)) return this.previews.page(user, plugin);
     const screens = await this.#options.screens?.screens(plugin);
     if (screens) {
       await this.#options.assertOwner(user);
@@ -1290,6 +1304,10 @@ export class PluginPages {
 
   /** A tunnel to the exact running generation of the server that serves the page, never a start. */
   connect(user: UserId, plugin: string, page: PluginPage, signal: AbortSignal) {
+    if (page.previewSession) {
+      if (!this.previews) throw unavailable();
+      return this.previews.connect(user, plugin, signal);
+    }
     return this.#options.server.connect(user, plugin, page.version, signal);
   }
 
@@ -1342,6 +1360,7 @@ export class PluginPages {
     try {
       return await requestAppHttp({
         ...input,
+        ...(page.previewSession ? { preview: true as const } : {}),
         connect: (signal) => this.connect(user, input.pluginId, page, signal),
       });
     } catch (error) {
@@ -1362,6 +1381,19 @@ export class PluginPages {
           wantsHtml,
           input.originMode,
         );
+      if (page.previewSession) {
+        const response = pages.errorResponse(
+          503,
+          "The dev server isn’t running. Waiting for it to start…",
+          input.theme,
+          wantsHtml,
+          input.originMode,
+        );
+        // Retry only a document read. Never replay a form submission or socket.
+        return wantsHtml && input.method === "GET"
+          ? { ...response, headers: { ...response.headers, refresh: "3" } }
+          : response;
+      }
       return pages.errorResponse(
         503,
         "This app's server did not answer. Try again, or restart it from Apps.",

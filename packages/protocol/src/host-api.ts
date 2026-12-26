@@ -2325,6 +2325,11 @@ const hostApiGroup3 = defineRpc({
     pluginReads["plugins.installed.page"].input,
     pluginReads["plugins.installed.page"].output,
   ),
+  "task.preview": declaration(
+    "POST",
+    pluginReads["task.preview"].input,
+    pluginReads["task.preview"].output,
+  ),
   "plugins.page.view": declaration(
     "GET",
     pluginReads["plugins.page.view"].input,

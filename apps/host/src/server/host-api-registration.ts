@@ -96,6 +96,7 @@ export const hostApiScopes = {
   "plugins.server.secrets.list": "session",
   "plugins.skills.list": "session",
   "plugins.versions.list": "session",
+  "task.preview": "mutation",
   "plugins.page.view": "session",
   "plugins.call": "mutation",
   "plugins.catalog.list": "session",

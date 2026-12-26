@@ -486,6 +486,7 @@ export function appRequestPath(value: string): string {
   return value;
 }
 export async function requestAppHttp(input: {
+  readonly preview?: true;
   readonly connect: (signal: AbortSignal) => Promise<{ stream: Duplex; port: number }>;
   readonly method: string;
   readonly path: string;
@@ -578,6 +579,7 @@ export async function requestAppHttp(input: {
     }
   }
   if (
+    !input.preview &&
     input.theme &&
     /^text\/html(?:;|$)/iu.test(String(outgoing["content-type"])) &&
     input.method !== "HEAD" &&
@@ -711,6 +713,7 @@ function fromLoopbackListener(request: FastifyRequest): boolean {
 export function appCertificateNames(
   database: Kysely<DatabaseSchema>,
   pluginPage: (plugin: string, activeVersion: string) => Promise<boolean>,
+  previewIds?: () => Iterable<string>,
 ): () => Promise<ReadonlySet<string>> {
   return async () => {
     const versions = await database
@@ -724,7 +727,7 @@ export function appCertificateNames(
       .where("plugin.deleting", "=", false)
       .where("version.prunedAt", "is", null)
       .execute();
-    const ids = new Set<string>();
+    const ids = new Set<string>(previewIds?.());
     for (const { id, pageSource, sandbox } of versions)
       if (pageSource || (sandbox?.hasPage === null && (await pluginPage(id, sandbox.deploymentId))))
         ids.add(id);
