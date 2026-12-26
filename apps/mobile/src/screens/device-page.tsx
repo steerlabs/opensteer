@@ -669,7 +669,11 @@ function DevicePage(props: {
   }
 
   const flagged = attention();
-  const switching = runAgentsHere(props.hostClient.getSnapshot(), machine.id);
+  const switching = runAgentsHere(
+    props.hostClient.getSnapshot(),
+    machine.id,
+    home.computer?.given === true,
+  );
   const signIns = switching && signInsAfterSwitch(props.hostClient.getSnapshot(), machine.id);
   const agentsHere = runAgentsHereSection(switching, signIns, (target) => {
     const start = () =>

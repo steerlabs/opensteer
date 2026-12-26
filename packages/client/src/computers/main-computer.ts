@@ -47,7 +47,9 @@ export const mainComputerCopy = {
   "switch.update": "Update Opensteer on it to switch",
   "switch.leavesCloud": "Switch to {computer}?",
   "switch.leavesCloudDetail":
-    "Your Cloud Computer turns off and its subscription ends. Its browser and files are kept for 30 days, then deleted.",
+    "Your Cloud Computer turns off and your subscription ends. This month isn’t refunded. Its browser and files are kept for 30 days, then deleted.",
+  "switch.leavesGivenCloudDetail":
+    "Your Cloud Computer turns off. Its browser and files are kept for 30 days, then deleted.",
   "starting.title": "Starting your Cloud Computer.",
   "continue.action": "Continue on {main}",
   "continue.detail": "It goes on there with its messages so far.",
@@ -329,6 +331,8 @@ export interface RunAgentsHereView {
 export function runAgentsHere(
   snapshot: Pick<HostSnapshot, "identityConfig" | "machines" | "mainComputer">,
   machineId: string,
+  /** The Cloud Computer it leaves was given by Opensteer: there is no subscription to end. */
+  given = false,
 ): RunAgentsHereView | null {
   const status = snapshot.mainComputer;
   if (status?.state !== "ok" || status.change) return null;
@@ -342,7 +346,9 @@ export function runAgentsHere(
       resolveHostHomeKind(snapshot.identityConfig) === "cloud-computer"
         ? {
             title: mainComputerWords("switch.leavesCloud", { computer: machine.name }),
-            detail: mainComputerWords("switch.leavesCloudDetail"),
+            detail: mainComputerWords(
+              given ? "switch.leavesGivenCloudDetail" : "switch.leavesCloudDetail",
+            ),
           }
         : null,
   };
