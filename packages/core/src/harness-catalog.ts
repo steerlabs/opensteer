@@ -274,6 +274,22 @@ export const harnessCatalog = [
     credentialPaths: [".cursor/sdk/auth.json", ".cursor/cli-config.json"],
   },
   {
+    kind: "copilot",
+    label: "GitHub Copilot",
+    brandProviderId: "github-copilot",
+    runtime: {
+      command: "copilot",
+      installUrl: "https://docs.github.com/copilot/how-tos/copilot-cli",
+      // The oldest release qualified to sign in through the SDK and to resume a conversation on
+      // one of the person's own models.
+      minimumVersion: "1.0.126",
+      shape: "installed",
+    },
+    userEnvironmentVariables: ["COPILOT_HOME"],
+    installDirectories: [".local/bin"],
+    credentialPaths: [".copilot/config.json"],
+  },
+  {
     kind: "kiro",
     label: "Kiro",
     brandProviderId: "kiro",

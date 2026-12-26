@@ -14,7 +14,6 @@ import {
 } from "./workflow-progress.js";
 import { workflowSessionRoot } from "./workflow-transcript.js";
 import { type ClaudeExecutableInspection } from "./executable.js";
-import { claudeSdkProcess } from "./sdk-process.js";
 import { holdClaudeStart, type ClaudeStartHold } from "./sign-in-hold.js";
 import { homedir } from "node:os";
 import { isRecord } from "@opensteer/shared/isRecord";
@@ -180,6 +179,7 @@ import {
   type HarnessProviderStoreScope,
   profileHarnessProviderStoreScope,
   spawnSupervised,
+  supervisedSdkProcess,
   type HarnessInput,
   type HarnessSession,
   type HarnessSessionContext,
@@ -2092,7 +2092,7 @@ class ClaudeHarnessAdapter implements HarnessAdapter {
               const stop = () => void child?.terminate(0).catch(() => undefined);
               abortController.signal.addEventListener("abort", stop, { once: true });
               if (abortController.signal.aborted) stop();
-              return claudeSdkProcess(child);
+              return supervisedSdkProcess(child);
             },
           };
           query = withoutClaudeCanUseToolShadowedWarning(() =>
@@ -4194,7 +4194,7 @@ class ClaudeHarnessSession implements HarnessSession {
           },
         });
         config.onSpawned?.(supervised, stderrCollector);
-        return claudeSdkProcess(supervised);
+        return supervisedSdkProcess(supervised);
       },
       ...(this.#hasProviderTranscript
         ? {

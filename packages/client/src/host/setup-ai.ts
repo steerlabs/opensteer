@@ -1,6 +1,8 @@
 import { harnessCatalogEntry } from "@opensteer/core";
 import type { HarnessSetupMethod } from "@opensteer/protocol";
 import type { EnvironmentSummary } from "./client.js";
+import { addAccountComplete } from "./ai-accounts.js";
+import { observedAccountConnection } from "./connection-usage.js";
 import { placementAccountTitle } from "./model-catalog.js";
 import type { ThreadPlacementOption } from "./thread-placement.js";
 
@@ -30,6 +32,8 @@ export interface SetupPlan {
   /** The lab whose mark the row wears. */
   readonly providerId: string;
   readonly sourceId: string;
+  /** The engine that carries the plan on a computer without its own CLI. */
+  readonly withoutCli?: Pick<SetupPlan, "addable" | "driverKind">;
 }
 
 export const setupPlans: readonly SetupPlan[] = [
@@ -38,7 +42,10 @@ export const setupPlans: readonly SetupPlan[] = [
   plan("gemini", "Gemini", "antigravity", "google", "google", { featured: true }),
   plan("grok", "Grok", "grok", "xai", "xai", { featured: true }),
   plan("cursor", "Cursor", "cursor", "cursor", "cursor"),
-  plan("copilot", "GitHub Copilot", "pi", "github-copilot", "github"),
+  plan("copilot", "GitHub Copilot", "copilot", "github-copilot", "github-copilot", {
+    addable: false,
+    withoutCli: { addable: true, driverKind: "pi" },
+  }),
   plan("meta", "Meta", "muse", "meta", "meta"),
   plan("kimi", "Kimi", "pi", "kimi-coding", "moonshot"),
 ];
@@ -49,7 +56,7 @@ function plan(
   driverKind: string,
   sourceId: string,
   providerId: string,
-  options: { readonly addable?: boolean; readonly featured?: boolean } = {},
+  options: Partial<Pick<SetupPlan, "addable" | "featured" | "withoutCli">> = {},
 ): SetupPlan {
   return {
     addable: options.addable ?? true,
@@ -59,6 +66,7 @@ function plan(
     name,
     providerId,
     sourceId,
+    ...(options.withoutCli ? { withoutCli: options.withoutCli } : {}),
   };
 }
 
@@ -140,11 +148,13 @@ export function setupAiRows(
       matched !== undefined && ready.filter((other) => matches(matched, other)).length > 1;
     return {
       account: shared ? placementAccountTitle(placement) : null,
-      detail: matched
-        ? "Signed in"
-        : placement.source?.kind === "compatible-endpoint"
-          ? "Running on this computer"
-          : "Ready",
+      // An engine can also run on models of the person's own, with nobody signed in.
+      detail:
+        matched && observedAccountConnection(placement.observedConnections)
+          ? "Signed in"
+          : placement.source?.kind === "compatible-endpoint"
+            ? "Running on this computer"
+            : "Ready",
       key: `ready:${placement.harnessInstanceId}`,
       kind: "ready",
       name: matched?.name ?? placement.accountName,
@@ -155,8 +165,9 @@ export function setupAiRows(
   const main = environments.find((environment) => environment.kind === "main") ?? null;
   const planRow = (candidate: SetupPlan): SetupAiRow | null => {
     if (ready.some((placement) => matches(candidate, placement))) return null;
-    const action = planAction(candidate, local, main, options);
-    return action ? { action, key: `plan:${candidate.id}`, kind: "plan", plan: candidate } : null;
+    const offered = runnable(candidate, main);
+    const action = planAction(offered, local, main, options);
+    return action ? { action, key: `plan:${candidate.id}`, kind: "plan", plan: offered } : null;
   };
   const featured = setupPlans.filter(({ featured }) => featured).map(planRow);
   const more = setupPlans.filter(({ featured }) => !featured).map(planRow);
@@ -167,7 +178,19 @@ export function setupAiRows(
 }
 
 function matches(candidate: SetupPlan, placement: ThreadPlacementOption): boolean {
-  return candidate.driverKind === placement.driverKind && candidate.sourceId === placement.sourceId;
+  return (
+    candidate.sourceId === placement.sourceId &&
+    (candidate.driverKind === placement.driverKind ||
+      candidate.withoutCli?.driverKind === placement.driverKind)
+  );
+}
+
+/** The plan on the engine this computer can run it through. */
+function runnable(candidate: SetupPlan, main: EnvironmentSummary | null): SetupPlan {
+  const cli = main?.harnessDrivers.find(({ driverKind }) => driverKind === candidate.driverKind);
+  return candidate.withoutCli && (!cli || cli.readiness === "unavailable")
+    ? { ...candidate, ...candidate.withoutCli }
+    : candidate;
 }
 
 function planAction(
@@ -176,7 +199,10 @@ function planAction(
   main: EnvironmentSummary | null,
   options?: SetupAiOptions,
 ): SetupPlanAction | null {
-  const accounts = local.filter((placement) => matches(candidate, placement));
+  const accounts = local.filter(
+    (placement) =>
+      placement.driverKind === candidate.driverKind && placement.sourceId === candidate.sourceId,
+  );
   if (
     accounts.some(
       ({ availability }) => availability === "preparing" || availability === "runtime-check",
@@ -241,7 +267,7 @@ function planAction(
   }
   if (!candidate.addable) return null;
   const source = driver.sources.find(({ sourceId }) => sourceId === candidate.sourceId);
-  if (!source || !source.stateKinds.includes("isolated") || source.fields.length > 0) return null;
+  if (!source?.stateKinds.includes("isolated") || !addAccountComplete(source, {})) return null;
   if (!main.harnessAuthenticationAllowed || main.harnessDrivers.length === 0) {
     return null;
   }
