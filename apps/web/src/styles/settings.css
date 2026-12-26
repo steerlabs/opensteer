@@ -1041,11 +1041,8 @@
   justify-content: flex-end;
 }
 
-.browser-profile-settings__create .profile-name-field__home {
-  max-width: 55%;
-}
-
-.browser-profile-settings__create:has(.browser-profile-settings__copy-field) .profile-name-field {
+.browser-profile-settings__create:has(.browser-profile-settings__copy-field) .text-input,
+.browser-profile-settings__create .browser-profile-settings__copy-field {
   flex-basis: 100%;
 }
 
@@ -1063,9 +1060,18 @@
   animation: rise-in var(--duration-fast) var(--ease-out);
 }
 
+form.browser-profile-settings__copy {
+  justify-content: flex-end;
+}
+
+.browser-profile-settings__replace {
+  flex: 1 1 12rem;
+  overflow-wrap: anywhere;
+}
+
 .browser-profile-settings__copy-fields {
   display: flex;
-  flex: 1 1 18rem;
+  flex: 1 1 100%;
   flex-wrap: wrap;
   gap: var(--space-10);
   min-width: 0;
@@ -1130,7 +1136,6 @@
     margin-left: var(--space-16);
   }
 
-  .browser-profile-settings__copy-fields,
   .browser-profile-settings__copy-field {
     flex-basis: 100%;
   }
