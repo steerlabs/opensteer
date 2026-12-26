@@ -265,6 +265,7 @@ export class ModelBrowser {
       geometryRevision: 1,
       dialog: null,
       dialogDefault: "",
+      download: null,
     };
   }
   localPresentation = (_deploymentId: string, tabId: string) =>

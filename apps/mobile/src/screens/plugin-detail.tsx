@@ -46,11 +46,11 @@ import {
 import { presentClientIssue, type ClientIssue } from "@opensteer/client/feedback";
 import { mutationIdempotencyKey, type HostClient, type HostSnapshot } from "@opensteer/client/host";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import * as Clipboard from "expo-clipboard";
 import { useCallback, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import { useHereDeviceId } from "../computers/here-device.js";
 import { AppFrame } from "../thread/app-frame.js";
 import { ConversationLinksProvider } from "../thread/conversation-links.js";
+import { useCopy } from "../ui/copy-mark.js";
 import { Sheet } from "../ui/sheet.js";
 import { detail, useAccessSave, useClearedTools, useOpenAccess } from "./access-settings.js";
 import { confirm, confirmDestructive } from "./confirm.js";
@@ -901,13 +901,9 @@ function WebhookSetup(props: {
   const action = usePluginAction(props.host, `webhook:${props.pluginId}:${props.webhookId}`);
   const [answers, setAnswers] = useState<PluginFormAnswers>({});
   const [secret, setSecret] = useState("");
-  const [copied, setCopied] = useState<string | null>(null);
+  const addressCopy = useCopy();
+  const secretCopy = useCopy();
   const data = setup.data;
-  const copy = (key: string, value: string) =>
-    void Clipboard.setStringAsync(value).then(
-      () => setCopied(key),
-      () => action.setError("Copy was blocked. Select the text to copy it."),
-    );
   const remove = () =>
     confirmDestructive({
       title: "Remove this webhook?",
@@ -975,9 +971,11 @@ function WebhookSetup(props: {
               {
                 key: "url",
                 kind: "button" as const,
-                label: copied === "url" ? "Address copied" : "Copy the address to give the service",
+                label: addressCopy.copied
+                  ? "Address copied"
+                  : "Copy the address to give the service",
                 ...addressDetail(data.callbackUrl),
-                onPress: () => copy("url", data.callbackUrl),
+                onPress: () => void addressCopy.copy(data.callbackUrl),
               },
             ]
           : []),
@@ -986,12 +984,11 @@ function WebhookSetup(props: {
               {
                 key: "secret",
                 kind: "button" as const,
-                label:
-                  copied === "secret"
-                    ? "Secret copied"
-                    : "Copy the signing secret to give the service",
+                label: secretCopy.copied
+                  ? "Secret copied"
+                  : "Copy the signing secret to give the service",
                 detail: form.secret.value,
-                onPress: () => copy("secret", (form.secret as { value: string }).value),
+                onPress: () => void secretCopy.copy((form.secret as { value: string }).value),
               },
             ]
           : []),
