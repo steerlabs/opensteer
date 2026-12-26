@@ -5,8 +5,8 @@
 # This copy is never promoted or restored. The switch still takes a fresh dump.
 
 # Under the Home lock. Journal a unique name before creating anything. Remove
-# the Host before PostgreSQL, which owns its anonymous data volume. Both run
-# with --rm. Only the empty socket directory is shared, on a private tmpfs.
+# the Host before PostgreSQL. Name both volumes because after a power loss
+# Docker can discard a container without removing its anonymous volume.
 remove_update_trial() {
   local file="$home_dir/update.trial" trial attempt
   [[ -e $file ]] || return 0
@@ -30,10 +30,11 @@ remove_trial_objects() {
     [[ -n $id ]] || continue
     [[ $id =~ ^[a-f0-9]{64}$ ]] && docker rm -fv "$id" >/dev/null || return 1
   done
-  volume=$(docker volume ls -q --filter "name=^$trial-socket$" --filter "label=org.opensteer.trial=$trial") || return
-  if [[ -n $volume ]]; then
-    [[ $volume == "$trial-socket" ]] && docker volume rm "$volume" >/dev/null || return 1
-  fi
+  for name in "$trial-data" "$trial-socket"; do
+    volume=$(docker volume ls -q --filter "name=^$name$" --filter "label=org.opensteer.trial=$trial") || return
+    [[ -n $volume ]] || continue
+    [[ $volume == "$name" ]] && docker volume rm "$volume" >/dev/null || return 1
+  done
 }
 
 room_for_trial() {
@@ -134,7 +135,10 @@ run_update_trial() {
   docker volume create --label "org.opensteer.trial=$trial" --opt type=tmpfs --opt device=tmpfs \
     --opt o=size=1m,uid=70,gid=70,mode=0755,nosuid,nodev,noexec "$trial-socket" >/dev/null &&
     [[ $(docker volume inspect -f '{{index .Labels "org.opensteer.trial"}}' "$trial-socket") == "$trial" ]] || return 1
+  docker volume create --label "org.opensteer.trial=$trial" "$trial-data" >/dev/null &&
+    [[ $(docker volume inspect -f '{{index .Labels "org.opensteer.trial"}}' "$trial-data") == "$trial" ]] || return 1
   docker run -d "${flags[@]}" --name "$db" --user 70:70 --memory 384m --memory-swap 384m \
+    --mount "type=volume,src=$trial-data,dst=/var/lib/postgresql" \
     --mount "type=volume,src=$trial-socket,dst=/var/run/postgresql,volume-nocopy" \
     -e POSTGRES_USER=opensteer -e POSTGRES_HOST_AUTH_METHOD=trust "$postgres" \
     postgres -c listen_addresses= -c shared_buffers=32MB -c max_connections=24 -c jit=off \

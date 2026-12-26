@@ -2324,7 +2324,8 @@ it("finishes removal when Docker is already deleting a trial container and socke
         "ps "*"-host$ "*) if [[ ! -e "${work}/gone" ]]; then echo "${host}"; fi ;;
         "ps "*"-postgres$ "*) : ;;
         "rm -fv ${host}") touch "${work}/gone"; return 1 ;;
-        "volume ls "*) echo "${name}-socket" ;;
+        "volume ls "*"-socket$ "*) echo "${name}-socket" ;;
+        "volume ls "*"-data$ "*) : ;;
         "volume rm ${name}-socket")
           if [[ ! -e "${work}/unmounted" ]]; then touch "${work}/unmounted"; return 1; fi ;;
         *) return 1 ;;
@@ -2349,6 +2350,26 @@ it.each(["TERM", "INT"])("clears a trial interrupted by %s and keeps the pause",
   expect(said()).not.toContain("compose down");
 });
 
+it("removes the trial database after a reboot has already removed its container", () => {
+  const name = `opensteer-trial-${"d".repeat(32)}`;
+  writeFileSync(join(home, "update.trial"), `${name}\n`);
+  const next = nextStart(`
+    sync() { :; }
+    sleep() { :; }
+    docker() {
+      case "$*" in
+        "ps "*|"volume ls "*"-socket$ "*) : ;;
+        "volume ls -q --filter name=^${name}-data$ --filter label=org.opensteer.trial=${name}") echo "${name}-data" ;;
+        "volume rm ${name}-data") echo "$*" >> "${log}" ;;
+        *) return 1 ;;
+      esac
+    }
+  `);
+  expect(next.status, next.stderr).toBe(0);
+  expect(said()).toContain(`volume rm ${name}-data`);
+  expect(existsSync(join(home, "update.trial"))).toBe(false);
+});
+
 it("removes only the journalled trial on recovery, before starting the Home", () => {
   const name = `opensteer-trial-${"a".repeat(32)}`;
   const host = "b".repeat(64);
@@ -2361,15 +2382,17 @@ it("removes only the journalled trial on recovery, before starting the Home", ()
         "ps -aq --no-trunc --filter name=^/${name}-host$ --filter label=org.opensteer.trial=${name}") echo "${host}" ;;
         "ps -aq --no-trunc --filter name=^/${name}-postgres$ --filter label=org.opensteer.trial=${name}") echo "${db}" ;;
         "volume ls -q --filter name=^${name}-socket$ --filter label=org.opensteer.trial=${name}") echo "${name}-socket" ;;
+        "volume ls -q --filter name=^${name}-data$ --filter label=org.opensteer.trial=${name}") echo "${name}-data" ;;
         "rm -fv "*|"volume rm "*) echo "$*" >> "${log}" ;;
         *) return 1 ;;
       esac
     }
   `);
   expect(result.status, result.stderr).toBe(0);
-  expect(said().split("\n").slice(0, 3)).toEqual([
+  expect(said().split("\n").slice(0, 4)).toEqual([
     `rm -fv ${host}`,
     `rm -fv ${db}`,
+    `volume rm ${name}-data`,
     `volume rm ${name}-socket`,
   ]);
   expect(existsSync(join(home, "update.trial"))).toBe(false);
