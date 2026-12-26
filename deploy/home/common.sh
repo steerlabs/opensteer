@@ -10,7 +10,7 @@ default_home_dir=/etc/opensteer-home
 # sandbox policies and the database dump taken before it. `current` names the one the Home runs.
 # The Home's own state (config.env, volumes.env, secrets, backups, results) lives beside
 # releases/, never in it. The packager, the installer and an update all read this one list.
-release_files=(install.sh managed-boot.sh managed-adopt.sh managed-adopt.py install-managed-unit.sh common.sh firewall.sh backup.sh update.sh machine-status.sh opensteer-home install-scheduler.sh compose.yaml compose.egress.yaml compose.apparmor.yaml compose.ipv6.yaml compose.bbr.yaml compose.managed.yaml compose.local-runner.yaml compose.local-browser.yaml compose.personal-linux.yaml compose.adopt.yaml)
+release_files=(install.sh managed-boot.sh managed-adopt.sh managed-adopt.py install-managed-unit.sh common.sh firewall.sh backup.sh update.sh update-trial.sh machine-status.sh opensteer-home install-scheduler.sh compose.yaml compose.egress.yaml compose.apparmor.yaml compose.ipv6.yaml compose.bbr.yaml compose.managed.yaml compose.local-runner.yaml compose.local-browser.yaml compose.personal-linux.yaml compose.adopt.yaml)
 # The release this code belongs to: its own directory.
 release_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 fail() { printf '%s\n' "$*" >&2; exit 1; }
@@ -1303,6 +1303,11 @@ prepare_release() {
   pin_release || fail "The release's images are not all on this machine."
   install_sandbox_policies || fail "The release's sandbox policies could not be read."
   check_units || fail "The release's units are incomplete."
+  if [[ -f "$home_dir/managed" ]]; then
+    # shellcheck source=deploy/home/update-trial.sh
+    source "$release_dir/update-trial.sh"
+    prepare_migration
+  fi
 }
 
 # check_units: the units this release writes, in staging: the main service and each scheduled task's
@@ -1563,6 +1568,11 @@ finish_switch() {
 # recover_switch: a switch a stop left halfway, decided by `current` alone: FROM goes back, TO finishes.
 recover_switch() {
   local pending="$home_dir/update.pending" from to current direction
+  if [[ -e "$home_dir/update.trial" ]]; then
+    # shellcheck source=deploy/home/update-trial.sh
+    source "$release_dir/update-trial.sh"
+    remove_update_trial || echo 'Could not remove a stopped trial. The next pass will try again.' >&2
+  fi
   # Only a published database.dump can be needed to undo a migration.
   [[ ! -e "$home_dir/releases/database.dump.new" ]] || rm -f -- "$home_dir/releases/database.dump.new" || return
   [[ -e $pending || -L $pending ]] || return 0

@@ -816,6 +816,7 @@ function candidate() {
          ${dockerStub(work, log)}
          sync() { :; } # macOS syncs every disk at each call; when a release flushes is its own test
          check_release_stamps() { :; }
+         same_migrations() { :; }
          prepare_release`,
         "prepare",
         b,
@@ -2172,6 +2173,85 @@ it.each(["failed", "interrupted", "interrupted online"])(
 );
 
 const compactReport = () => JSON.parse(readFileSync(join(work, "reported.json"), "utf8"));
+
+// The incoming recipe runs its own preflight, including when the current
+// updater predates it. Stand in for the containers, keep the real journal.
+const trial = (outcome: "exit" | "room" | "ok") => `
+  same_migrations() { return 1; }
+  gate_release() { echo gate >> "${log}"; }
+  prepare_release() {
+    source "$release_dir/update-trial.sh"
+    room_for_trial() { return ${outcome === "room" ? 1 : 0}; }
+    run_update_trial() {
+      [[ -s "$home_dir/update.trial" && $1 == "$(cat "$home_dir/update.trial")" ]] || return 1
+      echo trial >> "${log}"
+      return ${outcome === "exit" ? 78 : 0}
+    }
+    eval "stub_$(declare -f docker)"
+    docker() {
+      if [[ $1 == ps && $* == *org.opensteer.trial* || $1 == volume ]]; then return 0; fi
+      stub_docker "$@"
+    }
+    prepare_migration
+  }
+`;
+
+it("keeps a rejected migration trial off the live database and remembers the build", () => {
+  pinned(sourceFiles());
+  const first = update(newer, "scheduled-update", undefined, trial("exit"));
+  expect(first.status).not.toBe(0);
+  expect(first.stderr).toContain("failed on a copy");
+  expect(current()).toBe(`releases/${running}`);
+  expect(existsSync(join(home, "update.trial"))).toBe(false);
+  expect(compactReport()).toEqual({ lastUpdate: lastUpdate(), updateFailure: "release" });
+  const again = update(newer, "scheduled-update", undefined, trial("ok"));
+  expect(again.status, again.stderr).toBe(0);
+  expect(compactReport()).toMatchObject({
+    lastUpdate: { result: "not-retried" },
+    updateFailure: "release",
+  });
+  expect(said().match(/^trial$/gmu)).toHaveLength(1);
+  expect(said()).not.toMatch(/compose down|pg_dump|^gate$/mu);
+});
+
+it("tries again after a local shortage and takes a fresh stopped dump after the trial", () => {
+  pinned(sourceFiles());
+  const first = update(newer, "scheduled-update", undefined, trial("room"));
+  expect(first.stderr).toContain("could not be tried here");
+  expect(compactReport()).toEqual({ lastUpdate: lastUpdate(), updateFailure: "local" });
+  expect(said()).not.toMatch(/compose down|^trial$/mu);
+  expect(existsSync(join(home, "update.failed"))).toBe(false);
+  const again = update(newer, "scheduled-update", undefined, trial("ok"));
+  expect(again.status, again.stderr).toBe(0);
+  expect(said()).toMatch(/\ntrial\n[\s\S]*compose down[\s\S]*pg_dump[\s\S]*\ngate\n/u);
+  expect(existsSync(join(home, "update.trial"))).toBe(false);
+});
+
+it("removes only the journalled trial on recovery, before starting the Home", () => {
+  const name = `opensteer-trial-${"a".repeat(32)}`;
+  const host = "b".repeat(64);
+  const db = "c".repeat(64);
+  writeFileSync(join(home, "update.trial"), `${name}\n`);
+  const result = nextStart(`
+    sync() { :; }
+    docker() {
+      case "$*" in
+        "ps -aq --no-trunc --filter name=^/${name}-host$ --filter label=org.opensteer.trial=${name}") echo "${host}" ;;
+        "ps -aq --no-trunc --filter name=^/${name}-postgres$ --filter label=org.opensteer.trial=${name}") echo "${db}" ;;
+        "volume ls -q --filter name=^${name}-socket$ --filter label=org.opensteer.trial=${name}") echo "${name}-socket" ;;
+        "rm -fv "*|"volume rm "*) echo "$*" >> "${log}" ;;
+        *) return 1 ;;
+      esac
+    }
+  `);
+  expect(result.status, result.stderr).toBe(0);
+  expect(said().split("\n").slice(0, 3)).toEqual([
+    `rm -fv ${host}`,
+    `rm -fv ${db}`,
+    `volume rm ${name}-socket`,
+  ]);
+  expect(existsSync(join(home, "update.trial"))).toBe(false);
+});
 
 it.each([
   ["exited", 6, "unconfirmed"],

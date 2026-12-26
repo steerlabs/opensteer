@@ -237,6 +237,11 @@ case "${1:-}" in
       systemctl disable --now "$unit.service"
     fi
     lock_home
+    if [[ -e "$home_dir/update.trial" ]]; then
+      # shellcheck source=deploy/home/update-trial.sh
+      source "$release_dir/update-trial.sh"
+      remove_update_trial || fail 'The temporary database could not be removed.'
+    fi
     if [[ $# == 2 ]]; then
       echo 'Removing Home configuration, database, keys, agent work, and browser profiles.'
       if [[ -f "$home_dir/config.env" ]]; then compose_down_home --volumes; fi

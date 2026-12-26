@@ -203,9 +203,13 @@ update_home() (
   images_present || fail "The running release's images are not all on this machine for a rollback. Nothing was changed."
   # The release readies itself with its own code: its images, sandbox policies and units.
   run_release "$to" release-prepare || {
-    if [[ $? == 78 && $pinned == true ]]; then
+    local preparation=$?
+    if [[ $preparation == 78 && $pinned == true ]]; then
       remember_failed "$to" release
       record_update_result failed "$old_version" "$new_version" "$offered_at" release
+    elif [[ $preparation == 75 && $pinned == true ]]; then
+      record_update_result failed "$old_version" "$new_version" "$offered_at" local
+      fail 'The new Home could not be tried here. Nothing was stopped. The next check tries again.'
     fi
     fail 'The release could not be prepared. Nothing was changed.'
   }
