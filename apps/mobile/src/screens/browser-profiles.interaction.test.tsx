@@ -17,9 +17,11 @@ const state = vi.hoisted(() => ({
     title: string;
   },
   hostClient: null as unknown,
+  popUps: { done: vi.fn(), failed: vi.fn() },
   navigate: vi.fn(),
 }));
 
+vi.mock("../ui/pop-up.js", () => ({ usePopUps: () => state.popUps }));
 vi.mock("@react-navigation/native", () => ({
   useIsFocused: () => true,
   useNavigation: () => ({ navigate: state.navigate }),
@@ -215,6 +217,8 @@ const roots: Root[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
   document.body.replaceChildren();
+  state.popUps.done.mockClear();
+  state.popUps.failed.mockClear();
   state.alert = null;
 });
 
@@ -472,6 +476,30 @@ describe("mobile browser profiles", () => {
     expect(dispatch).toHaveBeenCalledTimes(1);
   });
 
+  it("shows another device’s progress and a refusal after opening Settings again", async () => {
+    const { snapshot, dispatch } = host();
+    const copy = { id: "cat_one", from: "bpr_personal", to: "bpr_work", state: "running" };
+    Object.assign(snapshot, { browserSignInCopies: [copy] });
+    const repaint = await render();
+    expect(text()).toContain("Copying sign-ins from Personal…");
+    Object.assign(snapshot, {
+      browserSignInCopies: [
+        {
+          ...copy,
+          state: "failed",
+          reason: "runner_offline",
+          settledAt: "2026-12-26T13:52:00.000Z",
+        },
+      ],
+    });
+    await repaint();
+    expect(text()).toContain("Check that both browsers are online.");
+    await press("Done");
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "browser.sign-in.copy.dismiss", attemptId: copy.id }),
+    );
+  });
+
   it("keeps Chrome’s given name once beside the other sources", async () => {
     const { client, snapshot } = host();
     Object.assign(snapshot, { browserSignInCopyAvailable: true });
@@ -555,6 +583,25 @@ describe("mobile browser profiles", () => {
     expect(text()).toContain("Copied data for 1 site. You may still need to sign in.");
   });
 
+  it.each([false, true])(
+    "gives one quiet completion notice only after leaving Settings (left %s)",
+    async (left) => {
+      const { dispatch, snapshot } = host();
+      Object.assign(snapshot, { browserSignInCopyAvailable: true });
+      const deferred = Promise.withResolvers<{ type: string }>();
+      dispatch.mockReturnValueOnce(deferred.promise);
+      await render();
+      await press("Work");
+      await press("Copy sign-ins to Work");
+      await press("Choose Personal");
+      await press("Copy");
+      if (left) act(() => roots.pop()!.unmount());
+      const receipt = { type: "browser.sign-in.copy", copied: 2, skipped: [] };
+      await act(async () => deferred.resolve(receipt));
+      expect(state.popUps.done).toHaveBeenCalledTimes(left ? 1 : 0);
+      expect(state.popUps.failed).not.toHaveBeenCalled();
+    },
+  );
   it("keeps progress and the unknown result on a collapsed destination without offering a repeat", async () => {
     const { dispatch, snapshot } = host();
     Object.assign(snapshot, { browserSignInCopyAvailable: true });

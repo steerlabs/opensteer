@@ -3,6 +3,7 @@ import { BrowserExitChoice } from "../browser-exit.js";
 import {
   useBrowserSignInCopy,
   useNewProfileSignIns,
+  useProfileCopyNotices,
   useProfileSignIns,
   useUnreadableResources,
 } from "@opensteer/client/react";
@@ -23,6 +24,7 @@ import {
 } from "@opensteer/client/host";
 import { act, failureWords } from "../../use-action.js";
 import { SettingsUnreadable } from "../primitives.js";
+import { usePopUps } from "../../pop-up.js";
 import { useShell } from "../../app-shell.js";
 import { DeviceLabel } from "../../computers/device-label.js";
 import { useHereId } from "../../computers/here.js";
@@ -39,6 +41,7 @@ const profileKinds = ["browser-profile"] as const;
 
 export function BrowserProfilesSection() {
   const { hostClient, snapshot } = useShell();
+  useProfileCopyNotices(hostClient, usePopUps());
   // A profile list that could not be read says so, rather than showing none or an old list.
   const profilesRead = useUnreadableResources(hostClient, profileKinds);
   const hereId = useHereId();
@@ -382,7 +385,7 @@ function BrowserProfileRow({
       ) : null}
       {signIns.pending ? (
         <div className="browser-profile-settings__copy">
-          <span role="status">Copying sign-ins…</span>
+          <span role="status">{signIns.pendingWords}</span>
           {mode === "copy" && (
             <button className="btn btn--small" onClick={close} type="button">
               Close
@@ -392,7 +395,13 @@ function BrowserProfileRow({
       ) : receipt && (mode === "copy" || mode === "view") ? (
         <div className="browser-profile-settings__copy">
           <CopyResult result={receipt} />
-          {mode === "copy" && (
+          {signIns.dismissError && <InlineFailure>Couldn’t dismiss this result.</InlineFailure>}
+          {signIns.details && (
+            <button className="btn btn--small" type="button" onClick={signIns.details.toggle}>
+              {signIns.details.label}
+            </button>
+          )}
+          {(mode === "copy" || signIns.saved) && (
             <button
               className="btn btn--small"
               disabled={receipt.update?.pending}

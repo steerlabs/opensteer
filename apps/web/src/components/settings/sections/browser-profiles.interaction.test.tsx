@@ -87,6 +87,107 @@ describe("Settings → Browser profiles", () => {
     expect(page.textContent).not.toContain("Deleted profile");
   });
 
+  it("opens on a running Home copy and keeps only its latest receipt on the destination", async () => {
+    const from = createId("browserProfile");
+    const source = {
+      id: from,
+      name: "Personal",
+      homeRunnerId: "rnr_88888888-8888-4888-8888-888888888888",
+    };
+    const target = {
+      id: createId("browserProfile"),
+      name: "Work",
+      homeRunnerId: "rnr_99999999-9999-4999-8999-999999999999",
+    };
+    const copy = { id: "cat_one", from, to: target.id, state: "running" } as const;
+    const { page, dispatch, setCopies } = await mount({
+      profiles: [source, target],
+      copies: [copy],
+    });
+    expect(page.textContent).toContain("Copying sign-ins from Personal (Studio Mac)…");
+    expect(button(page, "Manage Work").disabled).toBe(true);
+    const settledAt = "2026-12-26T13:52:00.000Z";
+    const result = {
+      type: "browser.sign-in.copy",
+      copied: 2,
+      skipped: ["missed", "blocked", "other", "last"].map((name) => ({
+        site: `https://${name}.test`,
+        reason: "not-allowed" as const,
+      })),
+    } as const;
+    await setCopies([
+      { ...copy, state: "done", settledAt, result: { ...result, skipped: [...result.skipped] } },
+    ]);
+    expect(page.textContent).toContain("for 2 sites");
+    expect(page.textContent).toContain(
+      new Date(settledAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }),
+    );
+    expect(page.textContent).not.toContain("missed.test");
+    await click(button(page, "Details"));
+    expect(page.textContent).toContain("missed.test");
+    expect(page.textContent).toContain("last.test");
+    await click(button(page, "Hide details"));
+    expect(page.textContent).not.toContain("last.test");
+    await click(button(page, "Done"));
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "browser.sign-in.copy.dismiss", attemptId: copy.id }),
+    );
+    await setCopies([{ ...copy, id: "cat_next", state: "unknown", settledAt }]);
+    expect(page.textContent).toContain("Check the profile before copying again.");
+    expect(page.textContent).not.toContain("missed.test");
+    await setCopies([]);
+    expect(page.textContent).not.toContain("Check the profile");
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["device-stopped", "Agents are stopped on this device."],
+    ["device-access-off", "Access is off on this device."],
+    ["runner_offline", "Check that both browsers are online."],
+    ["conflict", "Couldn’t copy sign-ins. Sign in on the site instead."],
+    ["bad_request", "Couldn’t copy sign-ins. Sign in on the site instead."],
+    ["chrome-update-required", "Update the Opensteer extension in Chrome"],
+    ["cloud-browser-outdated", "This cloud browser needs an update."],
+    ["runtime-outdated", "Update Opensteer on that computer"],
+    ["cloud-profile-unassigned", "This profile has no cloud browser."],
+  ])("restores an earlier refusal on a fresh visit (%s)", async (reason, words) => {
+    const to = createId("browserProfile");
+    const { page, dispatch } = await mount({
+      profiles: [{ id: to, name: "Work", homeRunnerId: null }],
+      copies: [{ id: "cat_failed", to, from: createId("browserProfile"), state: "failed", reason }],
+    });
+    expect(page.textContent).toContain(words);
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+  it("keeps an interrupted site visible and restores the result when dismissal fails", async () => {
+    const to = createId("browserProfile");
+    const partial = {
+      type: "browser.sign-in.copy" as const,
+      copied: 1,
+      skipped: [],
+      storage: [{ site: "https://check.test", reason: "unknown" as const }],
+    };
+    const { page, dispatch } = await mount({
+      profiles: [{ id: to, name: "Work", homeRunnerId: null }],
+      copies: [
+        {
+          id: "cat_partial",
+          to,
+          from: createId("browserProfile"),
+          state: "unknown",
+          result: partial,
+        },
+      ],
+    });
+    expect(page.textContent).toContain("check.test");
+    expect(page.textContent).toContain("before you copy it again");
+    dispatch.mockRejectedValueOnce(new Error("private diagnostic"));
+    await click(button(page, "Done"));
+    expect(page.textContent).toContain("Couldn’t dismiss this result.");
+    expect(page.textContent).toContain("check.test");
+    expect(page.textContent).not.toContain("private diagnostic");
+  });
+
   it("names a shared computer once while keeping each destination in Copy", async () => {
     const home = RunnerIdSchema.parse("rnr_99999999-9999-4999-8999-999999999999");
     const { page } = await mount({
@@ -1017,6 +1118,7 @@ async function mount(
     readonly browserExit?: HostSnapshot["browserExit"];
     readonly placements?: HostSnapshot["browserPlacements"];
     readonly homes?: HostSnapshot["browserProfileHomes"];
+    readonly copies?: HostSnapshot["browserSignInCopies"];
     readonly profiles?: HostSnapshot["browserProfiles"];
     readonly engineSignIns?: HostSnapshot["engineSignInProfiles"];
     readonly chromeSources?: readonly {
@@ -1101,6 +1203,7 @@ async function mount(
         status: "online",
       },
     ],
+    browserSignInCopies: input.copies ?? [],
     browserProfiles: input.profiles ?? [
       { homeRunnerId: null, id: "bpr_work", name: "Work" },
       { homeRunnerId: null, id: "bpr_shopping", name: "Shopping" },
@@ -1133,6 +1236,10 @@ async function mount(
   return {
     async setDeletions(deletions: HostSnapshot["browserProfileDeletions"]) {
       snapshot.browserProfileDeletions = deletions;
+      await act(async () => paint());
+    },
+    async setCopies(copies: NonNullable<HostSnapshot["browserSignInCopies"]>) {
+      snapshot.browserSignInCopies = copies;
       await act(async () => paint());
     },
     async setProfiles(profiles: HostSnapshot["browserProfiles"]) {
