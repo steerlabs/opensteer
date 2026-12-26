@@ -52,43 +52,55 @@ async function mount(
   options: {
     readonly select?: () => Promise<undefined>;
     readonly opensItself?: (deploymentId: string) => boolean;
+    readonly selected?: string;
   } = {},
 ) {
-  const snapshot = DeploymentAccessSnapshotSchema.parse({
-    account: {
-      available: account.available ?? true,
-      status: account.status ?? "signed-in",
-      detail: account.detail,
-    },
-    deployments,
-    directoryFailure: null,
-    personalAccountLink: {
-      account: null,
-      deploymentId: null,
-      displayName: null,
-      status: "unavailable",
-      unlinkStep: null,
-    },
-    personalSetup: null,
-    revision: 1,
-    selectedDeploymentId: deployments.find(({ status }) => status === "connected")?.id ?? null,
-    unavailable: [],
-  });
+  const snapshotOf = (deployments: readonly ReturnType<typeof place>[]) =>
+    DeploymentAccessSnapshotSchema.parse({
+      account: {
+        available: account.available ?? true,
+        status: account.status ?? "signed-in",
+        detail: account.detail,
+      },
+      deployments,
+      directoryFailure: null,
+      personalAccountLink: {
+        account: null,
+        deploymentId: null,
+        displayName: null,
+        status: "unavailable",
+        unlinkStep: null,
+      },
+      personalSetup: null,
+      revision: 1,
+      selectedDeploymentId:
+        deployments.find(({ id, status }) => status === "connected" || id === options.selected)
+          ?.id ?? null,
+      unavailable: [],
+    });
   const select = vi.fn(options.select ?? (async () => undefined));
   const checkDeployments = vi.fn(async () => undefined);
   const signIn = vi.fn(async () => undefined);
-  const bridge = { select, checkDeployments, signIn } as unknown as OpensteerDesktopBridge;
+  const retry = vi.fn(async () => undefined);
+  const bridge = { select, checkDeployments, signIn, retry } as unknown as OpensteerDesktopBridge;
   root = createRoot(document.body.appendChild(document.createElement("div")));
   const places = {
     bridge,
     facts: new ComputerFactsStore(unanswered),
-    snapshot,
     onAddPlace: vi.fn(),
   };
-  await act(async () =>
-    root?.render(<DesktopChooser error={null} opensItself={options.opensItself} places={places} />),
-  );
-  return { select, checkDeployments, signIn };
+  const show = (deployments: readonly ReturnType<typeof place>[]) =>
+    act(async () =>
+      root?.render(
+        <DesktopChooser
+          error={null}
+          opensItself={options.opensItself}
+          places={{ ...places, snapshot: snapshotOf(deployments) }}
+        />,
+      ),
+    );
+  await show(deployments);
+  return { select, checkDeployments, signIn, retry, show };
 }
 
 const buttons = () =>
@@ -228,6 +240,32 @@ describe("a legacy account with two or more Opensteers that can open", () => {
     ).toEqual(["Open anyway", "Try again"]);
     await click(".place-row__actions button");
     expect(fixture.select).toHaveBeenCalledWith({ deploymentId: lab.id });
+  });
+
+  it("asks once for the one that was picked, also when it is the only one left by then", async () => {
+    const [lab, studio] = [place(), place({ name: "Studio server" })];
+    const answer = Promise.withResolvers<undefined>();
+    const fixture = await mount([lab, studio], {}, { select: () => answer.promise });
+    await click("ul.place-list .place-row");
+    await fixture.show([lab]);
+    expect(fixture.select).toHaveBeenCalledExactlyOnceWith({ deploymentId: lab.id });
+    await act(async () => answer.reject(new Error("private")));
+    // A second question would have been answered in place of the first, and its refusal lost.
+    expect(document.querySelector('[role="alert"]')).not.toBeNull();
+    expect(fixture.select).toHaveBeenCalledOnce();
+    expect(buttons()).toEqual(["Open"]);
+  });
+
+  it("lets go of a refused try at one that is gone, so the one that is left opens", async () => {
+    const lab = place({ availableActions: ["select", "retry"] });
+    const studio = place({ name: "Studio server" });
+    const fixture = await mount([lab, studio], {}, { selected: lab.id });
+    fixture.retry.mockRejectedValueOnce(new Error("private"));
+    await click("ul.place-list .place-row.is-current");
+    expect(fixture.retry).toHaveBeenCalledOnce();
+    expect(document.querySelector('[role="alert"]')).not.toBeNull();
+    await fixture.show([studio]);
+    expect(fixture.select).toHaveBeenCalledExactlyOnceWith({ deploymentId: studio.id });
   });
 
   describe("what opening one says when it can't", () => {

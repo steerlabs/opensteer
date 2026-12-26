@@ -1,8 +1,9 @@
 import { realtimeIdleProbeDeadlineMs, realtimeIdleProbeMs } from "@opensteer/client/host";
 import type { AgentConnectionAuthorizationTarget } from "@opensteer/protocol";
-import type { DesktopLocalExecutionStatus } from "@opensteer/protocol/desktop";
+import { desktopRefusalWords, type DesktopLocalExecutionStatus } from "@opensteer/protocol/desktop";
 import {
   lazy,
+  type ReactNode,
   Suspense,
   useCallback,
   useEffect,
@@ -67,7 +68,8 @@ import {
   acceptDesktopDeploymentSelection,
   desktopSummaryFromAccess,
 } from "./desktop-deployment-selection.js";
-import { PopUpProvider } from "../components/pop-up.js";
+import { PopUpProvider, usePopUps } from "../components/pop-up.js";
+import { Refusal, useAct } from "../components/use-action.js";
 import { createBrowserHostClient } from "../host/browser-host-client.js";
 import { HostToComeContext } from "./host-to-come.js";
 import { openDesktopHostMediaPort } from "../media/media-viewer-client.js";
@@ -188,6 +190,39 @@ export function DesktopApp({ bridge }: { readonly bridge: OpensteerDesktopBridge
   );
 }
 
+type Operate = (operation: () => Promise<unknown>) => void;
+
+/**
+ * One step of the window before its app, with what its own buttons failed with. Its key says which
+ * step it is and for which place, so nothing it says outlives it.
+ */
+function Step({
+  children,
+}: {
+  readonly children: (step: {
+    readonly error: string | null;
+    readonly operate: Operate;
+  }) => ReactNode;
+}) {
+  const { error, run } = useAct(null);
+  return children({
+    error,
+    operate: (operation) =>
+      void run({ label: "do this" }, () =>
+        operation().catch((reason: unknown) => {
+          // The app's own refusal says why; anything else has only this to say.
+          throw desktopRefusalWords(reason) === null
+            ? new Refusal("That didn’t work. Try again.")
+            : reason;
+        }),
+      ),
+  });
+}
+
+/** Why a place doesn't open, and what a button beside that failed with: neither hides the other. */
+const both = <Why extends string | null>(why: Why, failed: string | null): Why | string =>
+  failed === null ? why : why ? `${why} ${failed}` : failed;
+
 function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridge }) {
   const [passkeyMode, setPasskeyMode] = useState<"native" | "notice" | null>(null);
   useEffect(() => {
@@ -211,8 +246,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
   const [screen, setScreen] = useState<BrowsingScreen>(null);
   const [chooserFor, setChooserFor] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
-  const [formError, setFormError] = useState<string | null>(null);
-  const [connectingPrivate, setConnectingPrivate] = useState(false);
+  const popUps = usePopUps();
   // This window set this computer up, so setup carries on into the app it
   // opens. A later launch resumes only a setup left unfinished; after that,
   // setup stays one menu away.
@@ -248,8 +282,8 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     requestedMcpSelection.current = id;
     void bridge
       .select({ deploymentId: id })
-      .catch(() => setFormError("That Opensteer could not be opened."));
-  }, [bridge, mcpAuthorization, snapshot]);
+      .catch(() => popUps.failed("That Opensteer could not be opened."));
+  }, [bridge, mcpAuthorization, popUps, snapshot]);
   const [notificationTarget, setNotificationTarget] = useState<DesktopNotificationTarget | null>(
     null,
   );
@@ -474,8 +508,9 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     () => ({
       ...bridge,
       select: async (input) => {
-        setChooserFor(null);
         await bridge.select(input);
+        // Refused, the list stays and says why.
+        setChooserFor(null);
       },
     }),
     [bridge],
@@ -589,9 +624,9 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     }
     requestedNotificationSelection.current = deploymentId;
     void bridge.select({ deploymentId }).catch(() => {
-      setFormError("Opensteer on that computer couldn’t be opened.");
+      popUps.failed("Opensteer on that computer couldn’t be opened.");
     });
-  }, [bridge, notificationTarget, snapshot]);
+  }, [bridge, notificationTarget, popUps, snapshot]);
 
   // The account signed in, at the foot of every screen before the workspace, and the one way to
   // sign out: each "Switch account" and "Sign out…" opens the same dialog, kept here so no screen
@@ -665,11 +700,12 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
         : desktopAccessPresentationFromSnapshot(snapshot);
     const activeScreen = screen;
     const busy =
-      connectingPrivate ||
       snapshot.account.status === "authorizing" ||
       selectedConnection?.status === "authorizing" ||
       selectedConnection?.status === "connecting";
-    const operationError = selectedConnection?.failure?.detail ?? formError;
+    const failed = selectedConnection?.failure?.detail ?? null;
+    // What a step failed with for one account says nothing to the next.
+    const who = snapshot.account.status === "signed-in" ? snapshot.account.subject : "";
     const directoryError = snapshot.directoryFailure?.detail ?? null;
     const personalLoadFailure =
       snapshot.personalSetup?.deploymentId === null &&
@@ -677,29 +713,29 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       snapshot.personalSetup.issue !== null
         ? snapshot.personalSetup.issue.detail
         : null;
-    const runBridgeOperation = (operation: Promise<unknown>) => {
-      void operation.catch(() => setFormError("That didn’t work. Try again."));
-    };
-
     const fresh = startFresh.state;
     if (fresh.phase === "checking") return <DesktopLoadingScreen />;
     if ((fresh.phase === "offer" && !startFreshDeclined) || fresh.phase === "starting") {
       return (
-        <StartFreshScreen
-          conversion={
-            snapshot.personalSetup?.issue?.code === "personal-conversion-failed"
-              ? {
-                  detail: snapshot.personalSetup.issue.detail,
-                  onRetry: () => runBridgeOperation(bridge.retry()),
-                }
-              : undefined
-          }
-          error={fresh.phase === "offer" ? fresh.error : null}
-          moves={fresh.data.entries}
-          onNotNow={() => setStartFreshDeclined(true)}
-          onStartFresh={startFresh.startFresh}
-          working={fresh.phase === "starting"}
-        />
+        <Step key="start-fresh">
+          {({ error, operate }) => (
+            <StartFreshScreen
+              conversion={
+                snapshot.personalSetup?.issue?.code === "personal-conversion-failed"
+                  ? {
+                      detail: both(snapshot.personalSetup.issue.detail, error),
+                      onRetry: () => operate(() => bridge.retry()),
+                    }
+                  : undefined
+              }
+              error={fresh.phase === "offer" ? fresh.error : null}
+              moves={fresh.data.entries}
+              onNotNow={() => setStartFreshDeclined(true)}
+              onStartFresh={startFresh.startFresh}
+              working={fresh.phase === "starting"}
+            />
+          )}
+        </Step>
       );
     }
 
@@ -761,13 +797,17 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
 
     if (personalLoadFailure && screen === null && snapshot.account.status !== "signed-in") {
       return (
-        <DesktopPersonalLoadFailure
-          accountAvailable={snapshot.account.available}
-          detail={personalLoadFailure}
-          onAccount={() => runBridgeOperation(bridge.signIn())}
-          // Opening Opensteer by address is for a build without an account.
-          onAddDeployment={snapshot.account.available ? undefined : () => setScreen("address")}
-        />
+        <Step key="load-failure">
+          {({ error, operate }) => (
+            <DesktopPersonalLoadFailure
+              accountAvailable={snapshot.account.available}
+              detail={both(personalLoadFailure, error)}
+              onAccount={() => operate(() => bridge.signIn())}
+              // Opening Opensteer by address is for a build without an account.
+              onAddDeployment={snapshot.account.available ? undefined : () => setScreen("address")}
+            />
+          )}
+        </Step>
       );
     }
 
@@ -785,7 +825,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       tookLong !== opened &&
       starts &&
       activeScreen === null &&
-      !operationError &&
+      failed === null &&
       !settingUpHere &&
       pendingSetupStep(selected.id) === null
     )
@@ -798,52 +838,60 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
         ({ id }) => id === snapshot.personalSetup?.deploymentId,
       );
       return (
-        <DesktopPersonalSetup
-          actionError={snapshot.personalSetup?.issue?.detail ?? operationError}
-          computerName={snapshot.personalSetup?.name ?? selected?.name ?? thisComputerLabel()}
-          firstRun={settingUpHere}
-          onBack={listed ? () => runBridgeOperation(bridge.cancel()) : undefined}
-          onRetry={() =>
-            runBridgeOperation(listed ? bridge.retry() : bridge.createPersonalDeployment({}))
-          }
-          requestPending={busy}
-          status={
-            snapshot.personalSetup ?? {
-              canStart: false,
-              components: {
-                browser: { state: "starting", version: null },
-                host: { state: "starting", version: null },
-                messaging: { state: "starting", version: null },
-                postgresql: { state: "starting", version: null },
-                runner: { state: "starting", version: null },
-              },
-              deploymentId: selected?.id ?? null,
-              environmentId: null,
-              issue: null,
-              schemaVersion: 1,
-              state: "starting",
-              step: "checking-computer",
-            }
-          }
-        />
+        <Step key="personal">
+          {({ error, operate }) => (
+            <DesktopPersonalSetup
+              actionError={both(snapshot.personalSetup?.issue?.detail ?? failed, error)}
+              computerName={snapshot.personalSetup?.name ?? selected?.name ?? thisComputerLabel()}
+              firstRun={settingUpHere}
+              onBack={listed ? () => operate(() => bridge.cancel()) : undefined}
+              onRetry={() =>
+                operate(() => (listed ? bridge.retry() : bridge.createPersonalDeployment({})))
+              }
+              requestPending={busy}
+              status={
+                snapshot.personalSetup ?? {
+                  canStart: false,
+                  components: {
+                    browser: { state: "starting", version: null },
+                    host: { state: "starting", version: null },
+                    messaging: { state: "starting", version: null },
+                    postgresql: { state: "starting", version: null },
+                    runner: { state: "starting", version: null },
+                  },
+                  deploymentId: selected?.id ?? null,
+                  environmentId: null,
+                  issue: null,
+                  schemaVersion: 1,
+                  state: "starting",
+                  step: "checking-computer",
+                }
+              }
+            />
+          )}
+        </Step>
       );
     }
 
     if (selected && presentation === "verified") {
       return (
-        <DesktopVerifiedDeployment
-          authorizing={selectedConnection?.status === "authorizing"}
-          deployment={selected}
-          error={operationError}
-          onBack={() => runBridgeOperation(bridge.cancel())}
-          onContinue={() =>
-            runBridgeOperation(
-              selectedConnection?.availableActions.includes("retry")
-                ? bridge.retry()
-                : bridge.select({ deploymentId: selected.id }),
-            )
-          }
-        />
+        <Step key={`verified:${selected.id}`}>
+          {({ error, operate }) => (
+            <DesktopVerifiedDeployment
+              authorizing={selectedConnection?.status === "authorizing"}
+              deployment={selected}
+              error={both(failed, error)}
+              onBack={() => operate(() => bridge.cancel())}
+              onContinue={() =>
+                operate(() =>
+                  selectedConnection?.availableActions.includes("retry")
+                    ? bridge.retry()
+                    : bridge.select({ deploymentId: selected.id }),
+                )
+              }
+            />
+          )}
+        </Step>
       );
     }
 
@@ -869,20 +917,24 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     // A way out of a computer that can't be opened from here: signing out. The asleep screen has
     // it at its foot, as every setup screen does; the others say it beside their own move.
     const wayOut = canSignOut ? { label: "Sign out…", onPress: requestSignOut } : null;
+    const connectionGate = (client: NonNullable<typeof hostClient>) => (
+      <ConnectionGateView
+        connection={client.connection}
+        onSignIn={() => void client.refresh().catch(() => undefined)}
+        scope="app"
+        secondary={wayOut}
+        unreachableAside={unreachableHome}
+      />
+    );
     if (
       presentation === "blocked" &&
       selectedConnection?.failure?.retryable &&
       hostClient &&
       activeScreen === null
     )
+      // The same step as opening it: what its clock has counted goes on.
       return (
-        <ConnectionGateView
-          connection={hostClient.connection}
-          onSignIn={() => void hostClient.refresh().catch(() => undefined)}
-          scope="app"
-          secondary={wayOut}
-          unreachableAside={unreachableHome}
-        />
+        <Step key={`opening:${selectedConnection.id}`}>{() => connectionGate(hostClient)}</Step>
       );
     if (presentation === "blocked" && selectedConnection?.failure) {
       if (isClientTooOldReason(selectedConnection.failure.code)) {
@@ -896,32 +948,43 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       }
       if (selected && selectedConnection.failure.code === "host-too-old")
         return (
-          <ConnectionGate
-            aside={<PlaceUpdate row={selected} />}
-            detail={`${selected.name} runs an older Opensteer than this app. Update it to open it from here.`}
-            scope="app"
-            secondary={
-              placeCount(snapshot) > 1
-                ? {
-                    label: "Choose another computer",
-                    onPress: () => runBridgeOperation(bridge.cancel()),
-                  }
-                : wayOut
-            }
-            stateKey="blocked:update-home"
-            title="Update Opensteer"
-          />
+          <Step key={`blocked:${selected.id}`}>
+            {({ error, operate }) => (
+              <ConnectionGate
+                aside={<PlaceUpdate row={selected} />}
+                detail={both(
+                  `${selected.name} runs an older Opensteer than this app. Update it to open it from here.`,
+                  error,
+                )}
+                scope="app"
+                secondary={
+                  placeCount(snapshot) > 1
+                    ? {
+                        label: "Choose another computer",
+                        onPress: () => operate(() => bridge.cancel()),
+                      }
+                    : wayOut
+                }
+                stateKey="blocked:update-home"
+                title="Update Opensteer"
+              />
+            )}
+          </Step>
         );
       const recovery = blockedConnectionRecovery(selectedConnection);
       return (
-        <StartupFailure
-          bare
-          detail={selectedConnection.failure.detail}
-          onRetry={() =>
-            runBridgeOperation(recovery.action === "retry" ? bridge.retry() : bridge.cancel())
-          }
-          retryLabel={recovery.label}
-        />
+        <Step key={`blocked:${selectedConnection.id}`}>
+          {({ error, operate }) => (
+            <StartupFailure
+              bare
+              detail={both(failed, error)}
+              onRetry={() =>
+                operate(() => (recovery.action === "retry" ? bridge.retry() : bridge.cancel()))
+              }
+              retryLabel={recovery.label}
+            />
+          )}
+        </Step>
       );
     }
 
@@ -929,17 +992,14 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       return (
         <DesktopConnect
           busy={busy}
-          error={operationError}
+          error={failed}
           kind={activeScreen}
           onBack={() => setScreen(null)}
-          onConnect={(input) => {
-            setConnectingPrivate(true);
-            setFormError(null);
-            void bridge
-              .connectPrivate(input)
-              .catch((error: unknown) => setFormError(desktopConnectFailure(error)))
-              .finally(() => setConnectingPrivate(false));
-          }}
+          onConnect={(input) =>
+            bridge.connectPrivate(input).catch((error: unknown) => {
+              throw new Refusal(desktopConnectFailure(error));
+            })
+          }
         />
       );
     }
@@ -948,25 +1008,30 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       const setup = snapshot.personalSetup;
       const canSetUpHere =
         setup?.deploymentId === null && setup.state === "stopped" && setup.canStart;
-      const setUpHere = canSetUpHere
-        ? (name: string | undefined, _from: StartedFrom) => {
-            // This Mac wins even if a previous browser handoff finishes later.
-            stopFollowingCheckout?.();
-            setScreen(null);
-            setSettingUpHere(true);
-            // Signed in, desktop main makes it the account's Opensteer and lets the person's
-            // other devices reach it by itself: no step here asks for that.
-            runBridgeOperation(bridge.createPersonalDeployment(name ? { name } : {}));
-          }
-        : null;
+      const setUpHere = (operate: Operate) =>
+        canSetUpHere
+          ? (name: string | undefined, _from: StartedFrom) => {
+              // This Mac wins even if a previous browser handoff finishes later.
+              stopFollowingCheckout?.();
+              setScreen(null);
+              setSettingUpHere(true);
+              // Signed in, desktop main makes it the account's Opensteer and lets the person's
+              // other devices reach it by itself: no step here asks for that.
+              operate(() => bridge.createPersonalDeployment(name ? { name } : {}));
+            }
+          : null;
       if (snapshot.deployments.length === 0 && snapshot.unavailable.length === 0) {
         return (
-          <DesktopWelcome
-            error={operationError ?? directoryError ?? personalLoadFailure}
-            onConnect={setScreen}
-            onSetUpHere={setUpHere}
-            places={places}
-          />
+          <Step key={`welcome:${who}`}>
+            {({ error, operate }) => (
+              <DesktopWelcome
+                error={failed ?? error ?? directoryError ?? personalLoadFailure}
+                onConnect={setScreen}
+                onSetUpHere={setUpHere(operate)}
+                places={places}
+              />
+            )}
+          </Step>
         );
       }
       const notice = chooserNotice(
@@ -980,8 +1045,9 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
           // attempt's own failure would only say it again.
           error={
             (!selected ? selection.error : null) ??
-            (notice ? formError : (operationError ?? directoryError ?? personalLoadFailure))
+            (notice ? null : (failed ?? directoryError ?? personalLoadFailure))
           }
+          key={`chooser:${who}`}
           notice={notice}
           // While a checkout is followed, that follower alone opens the Cloud Computer it set up,
           // and never a stale row that only shares its ID. A place this window was already in
@@ -992,32 +1058,29 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       );
     }
 
-    const opening = settingUpHere ? <SetupOpening /> : null;
-    if (!hostClient || (!everReady && selectedConnection?.status !== "connected")) {
-      if (opening && !operationError) return opening;
-      // Main's own first attempt can still be cancelled; once it has
-      // answered, this window's connection explains itself on the shared clock.
-      if (hostClient && !operationError && selectedConnection?.status !== "connecting")
-        return (
-          <ConnectionGateView
-            connection={hostClient.connection}
-            onSignIn={() => void hostClient.refresh().catch(() => undefined)}
-            scope="app"
-            secondary={wayOut}
-            unreachableAside={unreachableHome}
-          />
-        );
+    if (!hostClient || (!everReady && selectedConnection?.status !== "connected"))
       return (
-        <DesktopLoadingScreen
-          error={operationError}
-          onCancel={
-            selectedConnection?.availableActions.includes("cancel")
-              ? () => runBridgeOperation(bridge.cancel())
-              : null
-          }
-        />
+        <Step key={`opening:${selected.id}`}>
+          {({ error, operate }) => {
+            const said = both(failed, error);
+            if (settingUpHere && said === null) return <SetupOpening />;
+            // Main's own first attempt can still be cancelled; once it has
+            // answered, this window's connection explains itself on the shared clock.
+            if (hostClient && said === null && selectedConnection?.status !== "connecting")
+              return connectionGate(hostClient);
+            return (
+              <DesktopLoadingScreen
+                error={said}
+                onCancel={
+                  selectedConnection?.availableActions.includes("cancel")
+                    ? () => operate(() => bridge.cancel())
+                    : null
+                }
+              />
+            );
+          }}
+        </Step>
       );
-    }
 
     return signedInApp(selected);
   }
