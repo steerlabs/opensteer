@@ -3,9 +3,11 @@ import { z } from "zod";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import { requireReleaseProof } from "./home-release-proof.js";
 import {
+  beyondRestore,
   findHomeRelease,
   newerVersion,
   RestoreReadSchema,
+  type FollowedReleaseSchema,
   type HomeRelease,
   type RestoreRead,
 } from "./home-releases.js";
@@ -128,15 +130,8 @@ async function check(options: FollowerOptions, version: string) {
     JSON.parse(new TextDecoder().decode(list)),
   );
   if (named.version !== version) throw new Refusal("Its list names another version.");
-  const { database, postgres } = options.restoreRead;
-  // The same number with another name is another step.
-  const [step, readStep] = [home.restore.database.slice(0, 4), database.slice(0, 4)];
-  if (step > readStep || (step === readStep && home.restore.database !== database))
-    throw new Refusal(
-      `Its database stands at ${home.restore.database}, and the restore was read through ${database}.`,
-    );
-  if (home.restore.postgres !== postgres)
-    throw new Refusal("It brings a PostgreSQL the restore was not read with.");
+  const beyond = beyondRestore(home.restore, options.restoreRead);
+  if (beyond) throw new Refusal(beyond);
   for (const [name, image] of Object.entries(home.images))
     await requireImage(options, name, version, image);
   return {
@@ -147,7 +142,8 @@ async function check(options: FollowerOptions, version: string) {
       installerSha256: assets["opensteer-home.sh"],
       // A Cloud Computer never fetches the other names. They stay what the settings say.
       images: { ...options.configured.images, ...home.images },
-    } satisfies HomeRelease,
+      restore: home.restore,
+    } satisfies z.infer<typeof FollowedReleaseSchema>,
   };
 }
 

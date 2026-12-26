@@ -194,7 +194,13 @@ export class BackgroundWork {
       .map(({ id, output }) => ({ id, text: output }));
   }
 
-  /** Quiet work keeps its engine, but may let the computer sleep or update. */
+  /** Even a silent server, or an answer waiting for acknowledgment, needs this process. */
+  canRestart() {
+    for (const session of this.#sessions.values()) if (session.running.size) return false;
+    return this.#latest.size === 0 && this.#reports.size === 0;
+  }
+
+  /** Quiet work keeps its engine, but may let the computer sleep. */
   holdsComputer() {
     const cutoff = Date.now() - runBackgroundMaxMs;
     for (const { running } of this.#sessions.values())

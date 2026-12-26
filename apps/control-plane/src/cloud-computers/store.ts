@@ -7,6 +7,7 @@ import {
   holdHomeRelease,
   homeReleaseHeld,
   listHomeReleases,
+  newerVersion,
   type HomeRelease,
 } from "./home-releases.js";
 import { givenBilling, givenSubscription, isGiven } from "./given.js";
@@ -64,6 +65,7 @@ import {
   type CloudComputerDesired,
   type CloudComputerDesiredResponse,
   type CloudComputerId,
+  type CloudComputerReleaseFeedResponse,
   accountOpensteerCapacity,
   type CloudComputerReport,
   type CloudComputerView,
@@ -196,6 +198,10 @@ export interface StoreOptions {
    * can still erase one that was paid for: the watch reports each that is due. Tests turn it on.
    */
   readonly deletesLapsed?: boolean;
+}
+
+export function releaseFeedTag(feed: CloudComputerReleaseFeedResponse) {
+  return `"${createHash("sha256").update(JSON.stringify(feed)).digest("hex")}"`;
 }
 
 export class CloudComputerStore {
@@ -1473,6 +1479,8 @@ export class CloudComputerStore {
     run: (action: () => Promise<unknown>) => Promise<void>,
     onError: (error: unknown) => void,
   ) {
+    for (const { id } of await this.#neverStarted(db).select("cloudComputers.id").execute())
+      await run(() => this.#giveUpUnstarted(db, CloudComputerIdSchema.parse(id)));
     const checkouts = await db
       .selectFrom("cloudComputerCheckouts")
       .select(["accountId", "requestId"])
@@ -1515,6 +1523,101 @@ export class CloudComputerStore {
       .execute();
     for (const row of deleted)
       await run(() => this.#settleDeletion(db, CloudComputerIdSchema.parse(row.id), onError));
+  }
+
+  /**
+   * Paid for as long ago as an order may take, and never started. Only a first generation without a
+   * boot has certainly never run or held anything. One that takes over an Opensteer is a move, which
+   * nobody but its owner ends (`view` tells them), and a given one has no order to pay back.
+   */
+  #neverStarted(db: Database) {
+    return db
+      .selectFrom("cloudComputers")
+      .innerJoin("cloudComputerCheckouts", (join) =>
+        join
+          .onRef("cloudComputerCheckouts.stripeSessionId", "=", "cloudComputers.stripeCheckoutId")
+          .onRef("cloudComputerCheckouts.accountId", "=", "cloudComputers.accountId"),
+      )
+      .where("cloudComputerCheckouts.status", "=", "completed")
+      .where(
+        "cloudComputerCheckouts.paidAt",
+        "<=",
+        new Date(this.#now().getTime() - paidFulfillmentDeadlineMs),
+      )
+      .where("cloudComputers.generation", "=", 1)
+      .where("cloudComputers.adoptDeploymentId", "is", null)
+      .where("cloudComputers.state", "=", "active")
+      .where("cloudComputers.deletionRequestedAt", "is", null)
+      .where("cloudComputers.deploymentId", "is", null)
+      .where("cloudComputers.bootCompletedAt", "is", null)
+      .where("cloudComputers.sealedHostCredential", "is", null);
+  }
+
+  /**
+   * No release to start it with in the time a paid order has: it ends as an order that could not be
+   * fulfilled. The order counted as done once the computer was made, so it is opened again and the
+   * computer given up; from there `#applyStripeEvent` cancels and refunds, and tries again until
+   * Stripe has.
+   */
+  async #giveUpUnstarted(db: Database, id: CloudComputerId) {
+    await db.transaction().execute(async (tx) => {
+      const order = await this.#neverStarted(tx)
+        .select(["cloudComputerCheckouts.accountId", "cloudComputerCheckouts.requestId"])
+        .where("cloudComputers.id", "=", id)
+        .executeTakeFirst();
+      if (!order) return;
+      const { accountId, requestId } = order;
+      await lockAccountDeploymentCapacity(tx, accountId);
+      await tx
+        .selectFrom("cloudComputerCheckouts")
+        .select("requestId")
+        .where("accountId", "=", accountId)
+        .where("requestId", "=", requestId)
+        .forNoKeyUpdate()
+        .executeTakeFirst();
+      const row = await lockedComputer(tx, id);
+      // It may have been given a release, started or deleted meanwhile.
+      if (
+        !(await this.#neverStarted(tx)
+          .select("cloudComputers.id")
+          .where("cloudComputers.id", "=", id)
+          .executeTakeFirst()) ||
+        !(await needsFirstRelease(tx, row)) ||
+        (await findHomeRelease(tx, this.#options.config))
+      )
+        return;
+      const now = this.#now();
+      await tx
+        .updateTable("cloudComputers")
+        .where("id", "=", id)
+        .set({ ...clearBootToken, deletionRequestedAt: now, updatedAt: now })
+        .execute();
+      await tx
+        .updateTable("cloudComputerCheckouts")
+        .where("accountId", "=", accountId)
+        .where("requestId", "=", requestId)
+        .set({ status: "open" })
+        .execute();
+      const paid = StripePaidCheckoutSchema.parse({
+        id: row.stripeCheckoutId,
+        mode: "subscription",
+        client_reference_id: accountId,
+        metadata: { account_id: accountId, request_id: requestId },
+        customer: row.stripeCustomerId,
+        subscription: row.stripeSubscriptionId,
+        currency: row.billingCurrency,
+        payment_status: "paid",
+      });
+      await tx
+        .insertInto("cloudComputerStripeEvents")
+        .values({
+          id: `unstarted_${id}`,
+          type: "checkout.session.completed",
+          receivedAt: now,
+          deferredCheckout: JSON.stringify(paid),
+        })
+        .execute();
+    });
   }
 
   /** The Cloud Computers whose billing lapsed longer than they are kept. */
@@ -1967,7 +2070,8 @@ export class CloudComputerStore {
       .set({
         ...(replace
           ? this.#nextGeneration(row, this.#now(), release)
-          : { release: JSON.stringify(release) }),
+          : // It may have waited for this one: its time to get ready begins now.
+            { release: JSON.stringify(release), readinessStartedAt: this.#now() }),
         bootstrapDigest: bootDigest({ id: row.id, generation }, token),
         sealedBootstrapToken: this.#options.cipher.seal(`boot:${row.id}`, generation, token),
         bootstrapExpiresAt: null,
@@ -1996,11 +2100,7 @@ export class CloudComputerStore {
         if (awaitsFirstBoot(row)) {
           const issued = await this.#db.transaction().execute(async (tx) => {
             const current = await lockedComputer(tx, snapshot.id);
-            if (
-              !awaitsFirstBoot(current) ||
-              (current.bootstrapDigest && !(await homeReleaseHeld(tx, current.release.version)))
-            )
-              return current;
+            if (!(await needsFirstRelease(tx, current))) return current;
             return this.#issueFirstBoot(tx, current);
           });
           if (!issued) return undefined;
@@ -2755,20 +2855,37 @@ export class CloudComputerStore {
     return this.operatorHomeReleases();
   }
 
+  #homeFeed(row: Computer, { images, installerSha256, installerUrl, version }: HomeRelease) {
+    return {
+      release: { version, images },
+      ...this.#portal(),
+      appHostSuffix: this.#appHostSuffix(row),
+      recipe: { url: installerUrl, sha256: installerSha256 },
+    };
+  }
+
+  // A cached decision may save a check, never authorize an update. Share that one read across
+  // Homes for a second. Each still proves its own credentials, without a transaction or row lock.
+  #feedCheck: { until: number; release: Promise<HomeRelease | undefined> } | undefined;
+  async releaseFeedUnchanged(id: CloudComputerId, authorization: string | undefined, tag: string) {
+    const row = await this.#requireBootedHome(this.#db, id, authorization, "read");
+    const now = this.#now().getTime();
+    if (!this.#feedCheck || this.#feedCheck.until <= now) {
+      const release = findHomeRelease(this.#db, this.#options.config).catch((error: unknown) => {
+        if (this.#feedCheck?.release === release) this.#feedCheck = undefined;
+        throw error;
+      });
+      this.#feedCheck = { until: now + 1_000, release };
+    }
+    const release = await this.#feedCheck.release;
+    return !!release && releaseFeedTag(this.#homeFeed(row, release)) === tag;
+  }
+
   /** The feed this account gives now, to a booted Home that proves its credentials. */
   async releaseFeedForHome(id: CloudComputerId, authorization: string | undefined) {
     return this.#db.transaction().execute(async (tx) => {
       const row = await this.#requireBootedHome(tx, id, authorization, "share");
-      const { images, installerSha256, installerUrl, version } = await currentHomeRelease(
-        tx,
-        this.#options.config,
-      );
-      return {
-        release: { version, images },
-        ...this.#portal(),
-        appHostSuffix: this.#appHostSuffix(row),
-        recipe: { url: installerUrl, sha256: installerSha256 },
-      };
+      return this.#homeFeed(row, await currentHomeRelease(tx, this.#options.config));
     });
   }
 
@@ -2779,40 +2896,75 @@ export class CloudComputerStore {
   async reportHealthForHome(
     id: CloudComputerId,
     authorization: string | undefined,
-    report: HomeHealthReport,
+    report: HomeHealthReport | { lastUpdate: NonNullable<HomeHealthReport["lastUpdate"]> },
     supportsWorkspace = false,
-  ): Promise<ProblemCode[]> {
+  ) {
     // Reject bad credentials without a transaction. Recheck under the row
     // lock so rotation or deletion between the read and write wins.
     await this.#requireBootedHome(this.#db, id, authorization, "read");
-    const setup = await this.#db.transaction().execute(async (tx) => {
+    const { setup, held } = await this.#db.transaction().execute(async (tx) => {
       const home = await this.#requireBootedHome(tx, id, authorization, "share");
-      const workspaceGeneration = supportsWorkspace ? home.generation : null;
       const receivedAt = this.#now();
-      await tx
-        .insertInto("cloudComputerHealth")
-        .values({ computerId: id, receivedAt, workspaceGeneration, report: JSON.stringify(report) })
-        .onConflict((conflict) =>
-          conflict
-            .column("computerId")
-            .doUpdateSet({ receivedAt, workspaceGeneration, report: JSON.stringify(report) }),
-        )
-        .execute();
-      return (
-        supportsWorkspace &&
-        home.personalLinux &&
-        !home.workspaceAllocated &&
-        home.bootstrapReceiptAt
-      );
+      // Only a full Host report replaces health. Lock that row before the release row.
+      const fullReport = "schema" in report;
+      if (fullReport) {
+        const workspaceGeneration = supportsWorkspace ? home.generation : null;
+        const values = { receivedAt, workspaceGeneration, report: JSON.stringify(report) };
+        await tx
+          .insertInto("cloudComputerHealth")
+          .values({ computerId: id, ...values })
+          .onConflict((conflict) => conflict.column("computerId").doUpdateSet(values))
+          .execute();
+      }
+      return {
+        held: await this.#holdFailedUpdate(tx, report.lastUpdate, receivedAt),
+        setup:
+          fullReport &&
+          supportsWorkspace &&
+          home.personalLinux &&
+          !home.workspaceAllocated &&
+          home.bootstrapReceiptAt,
+      };
     });
     if (setup) await this.#ensurePrimaryComputer(id);
-    return [
-      ...new Set(
-        report.problems
-          .filter(({ code }) => problemTable[code].severity === "needs-you")
-          .map(({ code }) => code),
-      ),
-    ];
+    const problems = "schema" in report ? report.problems : [];
+    const codes = new Set<ProblemCode>(
+      problems
+        .filter(({ code }) => problemTable[code].severity === "needs-you")
+        .map(({ code }) => code),
+    );
+    return { codes: [...codes], held };
+  }
+
+  // One authenticated Home can stop the release it was offered. It cannot name a release,
+  // change a manual hold, block a future version or make an old failure follow a new offer.
+  async #holdFailedUpdate(tx: TransactionDb, update: HomeHealthReport["lastUpdate"], now: Date) {
+    if (
+      !this.#options.config.restoreRead ||
+      !update?.fromVersion ||
+      !update.toVersion ||
+      !["rolled-back", "failed", "not-retried"].includes(update.result)
+    )
+      return;
+    const version = update.toVersion;
+    const at = Date.parse(update.at);
+    if (
+      !Number.isFinite(at) ||
+      at > now.getTime() ||
+      !newerVersion(version, update.fromVersion) ||
+      (await findHomeRelease(tx, this.#options.config))?.version !== version
+    )
+      return;
+    const why = `A Home reported ${update.result} updating from ${update.fromVersion} to ${version}. This release is held.`;
+    const changed = await tx
+      .updateTable("homeReleases")
+      .set({ state: "held", why, lookedAt: now })
+      .where("version", "=", version)
+      .where("state", "=", "named")
+      // The reporter truncates to a minute.
+      .where("namedAt", "<", new Date(at + 60_000))
+      .executeTakeFirstOrThrow();
+    return changed.numUpdatedRows ? { version, message: why } : undefined;
   }
 
   /**
@@ -4345,6 +4497,23 @@ function awaitsFirstBoot(row: Computer) {
   );
 }
 
+/** It has not booted, and has been given no release to boot, or one that is held now. */
+async function needsFirstRelease(tx: TransactionDb, row: Computer) {
+  return (
+    awaitsFirstBoot(row) &&
+    (!row.bootstrapDigest || (await homeReleaseHeld(tx, row.release.version)))
+  );
+}
+
+/** Still nothing to start it with after the time a paid order has. Someone has to look at it. */
+function startOverdue(row: Computer, now: Date) {
+  return (
+    awaitsFirstBoot(row) &&
+    !row.bootstrapDigest &&
+    now.getTime() - row.readinessStartedAt.getTime() >= paidFulfillmentDeadlineMs
+  );
+}
+
 function needsVm(row: Computer) {
   return (
     row.state === "active" &&
@@ -4731,6 +4900,13 @@ function view(
       reasonCode: "cloud-computer-billing-problem",
     };
   }
+  if (startOverdue(row, now))
+    return {
+      ...base,
+      status: "needs_attention",
+      reason: cloudComputerSetupIssue(claimTookTooLong),
+      reasonCode: "cloud-computer-provisioning-failed",
+    };
   // Waiting for the account's Opensteer to move onto it.
   if (row.adoptDeploymentId) {
     if (row.phase === "failed")

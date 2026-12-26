@@ -3,10 +3,13 @@ import {
   accountCloudComputerCheckoutPath,
   CloudComputerReleaseFeedResponseSchema,
   cloudComputerReleaseFeedPath,
+  cloudWords,
 } from "@opensteer/control-plane-protocol";
+import { cloudComputerHealthPath, reportTime } from "@opensteer/protocol/problems";
 import { expect, it } from "vitest";
+import { insertMacDeployment } from "../main-computer/main-computer.test-support.js";
 import { cloudComputerFixture, integration } from "./cloud-computers.test-support.js";
-import { newerVersion } from "./home-releases.js";
+import { findHomeRelease, newerVersion, type RestoreRead } from "./home-releases.js";
 import { runCloudComputerOperator } from "./operator.js";
 
 it("compares versions as numbers", () => {
@@ -19,11 +22,13 @@ it("compares versions as numbers", () => {
 integration("the release a Cloud Computer is given", () => {
   const f = cloudComputerFixture();
   const { cloud, config, database } = f;
-  Object.assign(config, {
-    restoreRead: { database: "0001_read", postgres: `postgres:18-alpine@sha256:${"e".repeat(64)}` },
-  });
+  const read = {
+    database: "0002_read",
+    postgres: `postgres:18-alpine@sha256:${"e".repeat(64)}`,
+  } satisfies RestoreRead;
+  Object.assign(config, { restoreRead: read });
   const operator = (...args: string[]) => runCloudComputerOperator(cloud, args);
-  const name = async (version: string) => {
+  const name = async (version: string, restore: RestoreRead | null = read) => {
     const digest = version.replaceAll(".", "").padEnd(64, "b");
     const images = Object.fromEntries(
       Object.keys(config.release.images).map((image) => [
@@ -33,7 +38,7 @@ integration("the release a Cloud Computer is given", () => {
     );
     const release = { ...config.release, version, installerSha256: digest, images };
     const row = {
-      release: JSON.stringify(release),
+      release: JSON.stringify(restore ? { ...release, restore } : release),
       sourceSha: "c".repeat(40),
       state: "named" as const,
       why: null,
@@ -69,6 +74,117 @@ integration("the release a Cloud Computer is given", () => {
     expect(await given()).toBe("1.2.9");
     await expect(operator("home-release-unhold", "1.2.9")).rejects.toThrow("Nobody holds");
     await expect(operator("home-release-hold", "latest", "why")).rejects.toThrow("x.y.z");
+  });
+
+  it.each(["rolled-back", "failed", "not-retried"])(
+    "holds the offered release once on an authenticated update failure (%s)",
+    async (result) => {
+      f.app.log.level = "warn";
+      const { id } = await f.buy();
+      const made = (await f.getDesired(id))!;
+      const booted = await f.bootable(made);
+      expect((await f.complete(made)).statusCode).toBe(200);
+      const { clientId, clientSecret } = booted.managedHome!.oidc;
+      const authorization = `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString("base64")}`;
+      const report = (toVersion: string, at = reportTime(f.now), auth = authorization) =>
+        f.http({
+          method: "POST",
+          url: cloudComputerHealthPath(id),
+          headers: { authorization: auth },
+          payload: {
+            schema: 1,
+            home: "cloud-computer",
+            version: "1.2.3",
+            problems: [],
+            lastUpdate: { result, at, fromVersion: "1.2.3", toVersion },
+          },
+        });
+      await name("1.2.8");
+      await name("1.2.9");
+      expect((await report("1.2.9", reportTime(f.now), "Basic wrong")).statusCode).not.toBe(204);
+      expect((await report("1.2.8")).statusCode).toBe(204);
+      expect((await report("1.2.9", reportTime(f.now.getTime() - 120000))).statusCode).toBe(204);
+      expect(await given()).toBe("1.2.9");
+      await Promise.all([report("1.2.9"), report("1.2.9")]);
+      expect(await given()).toBe("1.2.8");
+      expect(f.logs.filter((line) => line.includes("account.home_release.refused"))).toHaveLength(
+        1,
+      );
+      expect(await operator("home-releases")).toMatchObject({
+        releases: [{ state: "held", why: expect.stringContaining(result) }, { state: "named" }],
+      });
+    },
+  );
+
+  it("can hold immediately without a working Host or replacing its last report", async () => {
+    const { id } = await f.buy();
+    const made = (await f.getDesired(id))!;
+    const { clientId, clientSecret } = (await f.bootable(made)).managedHome!.oidc;
+    expect((await f.complete(made)).statusCode).toBe(200);
+    const authorization = `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString("base64")}`;
+    const post = (payload: object) =>
+      f.http({
+        method: "POST",
+        url: cloudComputerHealthPath(id),
+        headers: { authorization },
+        payload,
+      });
+    const health = {
+      schema: 1,
+      home: "cloud-computer",
+      version: "1.2.3",
+      disk: "70-85",
+      problems: [],
+    };
+    expect((await post(health)).statusCode).toBe(204);
+    await name("1.2.10");
+    const update = { fromVersion: "1.2.3", toVersion: "1.2.10", at: reportTime(f.now) };
+    expect((await post({ lastUpdate: { ...update, result: "updated" } })).statusCode).toBe(400);
+    expect(
+      (await post({ lastUpdate: { ...update, result: "failed", note: "private" } })).statusCode,
+    ).toBe(400);
+    expect(await given()).toBe("1.2.10");
+    const failed = { lastUpdate: { ...update, result: "failed" } };
+    expect((await post(failed)).statusCode).toBe(204);
+    expect(await given()).toBe("1.2.3");
+    expect(await database.selectFrom("cloudComputerHealth").select("report").execute()).toEqual([
+      { report: health },
+    ]);
+    // A later operator decision wins over replay of an earlier attempt.
+    f.now = new Date(f.now.getTime() + 120_000);
+    await operator("home-release-unhold", "1.2.10");
+    await name("1.2.10");
+    expect((await post(failed)).statusCode).toBe(204);
+    expect(await given()).toBe("1.2.10");
+  });
+
+  it("is one the restore still reads, by the settings of whoever chooses", async () => {
+    const chosen = async (restoreRead: RestoreRead) =>
+      (await findHomeRelease(database, { release: config.release, restoreRead }))?.version;
+    const newer = `postgres:18.1-alpine@sha256:${"f".repeat(64)}`;
+    await name("1.2.8", { ...read, database: "0001_before" });
+    await name("1.2.9");
+    await name("1.2.10", { ...read, postgres: newer });
+    await name("1.2.11", { ...read, database: "0003_not_read_yet" });
+    // Saved without what it needs: nothing says that it could be brought back.
+    await name("1.2.12", null);
+
+    expect(await chosen(read)).toBe("1.2.9");
+    // The settings change, or another copy of the Account still runs with others.
+    expect(await chosen({ ...read, database: "0003_not_read_yet" })).toBe("1.2.11");
+    expect(await chosen({ ...read, database: "0003_another_step" })).toBe("1.2.9");
+    expect(await chosen({ ...read, postgres: newer })).toBe("1.2.10");
+    expect(await chosen({ ...read, database: "0001_before" })).toBe("1.2.8");
+    // None of them fits: the settings' own.
+    expect(await chosen({ ...read, database: "0000_first" })).toBe("1.2.3");
+    // Passed over, never thrown away.
+    expect(await database.selectFrom("homeReleases").select("state").distinct().execute()).toEqual([
+      { state: "named" },
+    ]);
+    expect(await chosen(read)).toBe("1.2.9");
+    // What is given out says nothing of the restore.
+    const { id } = await f.buy();
+    expect((await f.getDesired(id))!.release).not.toHaveProperty("restore");
   });
 
   it("is none, and a Home is told nothing, while the only one there is is held", async () => {
@@ -307,5 +423,111 @@ integration("what a person has or pays for while every release is held", () => {
     await expect(operator("give", (await f.createAccount()).id)).rejects.toMatchObject({
       code: "unavailable",
     });
+  });
+
+  const minutes = async (count: number) => {
+    f.now = new Date(+f.now + count * 60_000);
+    expect(await cloud.lease(f.lease, true)).toBe(true);
+  };
+  const orderOf = (requestId: string) =>
+    f.database
+      .selectFrom("cloudComputerCheckouts")
+      .select("status")
+      .where("requestId", "=", requestId)
+      .executeTakeFirstOrThrow();
+
+  it("is paid back once a computer that never started has had none for as long as an order may wait", async () => {
+    const { account, id, order } = await f.buy();
+    await hold();
+    expect(await f.getDesired(id)).toBeUndefined();
+    await minutes(14);
+    expect(await settle()).toEqual({ ran: true, errors: [] });
+    expect(await cloud.show(id)).toMatchObject({ status: "preparing" });
+    expect(await orderOf(order.requestId)).toEqual({ status: "completed" });
+
+    await minutes(1);
+    f.stripe.refundCheckout.mockResolvedValueOnce(false);
+    expect(await settle()).toEqual({ ran: true, errors: [] });
+    expect(f.stripe.cancel).toHaveBeenCalledWith(order.subscription);
+    expect(f.stripe.refundCheckout).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        id: order.session.id,
+        customer: order.customer,
+        subscription: order.subscription,
+      }),
+    );
+    // Stripe has not finished. The order says so until it has, and nothing starts meanwhile.
+    expect(await operator("checkout-list")).toMatchObject({
+      paidAttempts: [{ accountId: account.id }],
+      deferredEvents: [{ stripeSessionId: order.session.id }],
+    });
+    await operator("home-release-unhold", "1.2.3");
+    expect((await f.getDesired(id))!).toMatchObject({ state: "deleted" });
+    expect(await settle()).toEqual({ ran: true, errors: [] });
+    expect(await orderOf(order.requestId)).toEqual({ status: "refunded" });
+    expect(await operator("checkout-list")).toEqual({ paidAttempts: [], deferredEvents: [] });
+    expect(await settle()).toEqual({ ran: true, errors: [] });
+    expect(f.stripe.refundCheckout).toHaveBeenCalledTimes(2);
+  });
+
+  it("takes back no computer that ran, was given, or is to take over an Opensteer", async () => {
+    const booted = async () => {
+      const { id } = await f.buy();
+      const made = (await f.getDesired(id))!;
+      await f.report(made, { phase: "provisioning", observedIdentity: null });
+      expect((await f.boot(made)).statusCode).toBe(200);
+      expect((await f.complete(made)).statusCode).toBe(200);
+      return id;
+    };
+    await booted();
+    const rebuilt = await booted();
+    await operator("reissue-bootstrap", rebuilt);
+    const mover = await f.createAccount();
+    await insertMacDeployment(f.database, mover.id);
+    const moving = await f.buy(mover);
+    const { id: gift } = (await operator("give", (await f.createAccount()).id)) as { id: string };
+    const ready = await f.buy();
+    await f.getDesired(ready.id);
+
+    await hold();
+    await f.getDesired(moving.id);
+    await minutes(30);
+    // Its turn comes just as there is a release again.
+    await f.database.deleteFrom("homeReleases").execute();
+    expect(await settle()).toEqual({ ran: true, errors: [] });
+    expect((await f.getDesired(ready.id))!.bootstrapToken).toBeDefined();
+    expect(await cloud.show(ready.id)).toMatchObject({ status: "preparing" });
+    await cloud.mutate(ready.id, "suspend");
+
+    await hold();
+    await f.getDesired(moving.id);
+    await minutes(15);
+    expect(await settle()).toEqual({ ran: true, errors: [] });
+    expect(
+      await f.database
+        .selectFrom("cloudComputers")
+        .select("id")
+        .where("deletionRequestedAt", "is not", null)
+        .execute(),
+    ).toEqual([]);
+    expect(f.stripe.refundCheckout).not.toHaveBeenCalled();
+    // Nobody ends a move for its owner. They read that it does not go on, and we are paged.
+    for (const id of [moving.id, gift, rebuilt])
+      expect(await cloud.show(id as typeof moving.id)).toMatchObject({
+        status: "needs_attention",
+        reason: cloudWords("cloud.setup.timeout"),
+      });
+    await operator("home-release-unhold", "1.2.3");
+    expect((await f.getDesired(moving.id))!.bootstrapToken).toBeDefined();
+    expect(await cloud.show(moving.id)).toMatchObject({ status: "preparing" });
+  });
+
+  it("starts a computer's time to get ready with the release it waited for", async () => {
+    const { id } = await f.buy();
+    await hold();
+    expect(await f.getDesired(id)).toBeUndefined();
+    await minutes(12);
+    await operator("home-release-unhold", "1.2.3");
+    expect((await f.getDesired(id))!.readinessStartedAt).toBe(f.now.toISOString());
   });
 });

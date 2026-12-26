@@ -1145,6 +1145,22 @@ export class RunnerRuntime {
     );
   }
 
+  /** A sleeping computer keeps these in memory. A replacement Runner cannot. */
+  canRestart(): boolean {
+    return (
+      this.idleForUpdate() &&
+      !this.hasActiveAuthenticationAttempts() &&
+      this.#settledRuns.size === 0 &&
+      this.#unverifiedRunEnds.size === 0 &&
+      this.#unverifiedTriggerEnds.size === 0 &&
+      ![...this.#endedAttempts.values()].some(
+        (end) => typeof end !== "string" && end.type !== "runner.watch-status",
+      ) &&
+      this.activeWatchActivationIds().length === 0 &&
+      this.#background.canRestart()
+    );
+  }
+
   activeRunIds(): readonly RunId[] {
     return [...this.#runs.keys()];
   }

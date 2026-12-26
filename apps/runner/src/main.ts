@@ -163,6 +163,8 @@ export async function runRunnerDaemon(
      * when the daemon starts. A Runner that runs no agents never calls it.
      */
     readonly onStarted?: (ready: DesktopRunnerReady) => void | Promise<void>;
+    /** A workspace supervisor can replace this process after a proven shutdown. */
+    readonly onUpdate?: () => void;
     readonly onShutdown?: (proof: RunnerShutdownProof) => void | Promise<void>;
     /**
      * Told to stop while the computer's own engine renews a sign-in, which must
@@ -218,6 +220,7 @@ export async function runRunnerDaemon(
   const shutdown = new AbortController();
   let started: StartedRunner | undefined;
   let connection: ReconnectingHostConnection | undefined;
+  let updating = false;
   const externalAbort = () => {
     if (signInRenewalsUnderWay().length > 0) options.onFinishingSignIn?.();
     const stop = () => shutdown.abort(signal?.reason ?? new Error("Runner stopping"));
@@ -225,13 +228,14 @@ export async function runRunnerDaemon(
       stop();
       return;
     }
-    // Being told to stop is a planned stop (losing the lock below is not). Work
-    // stops at once, but the Runner stays connected until the Home has recorded
-    // it, so the Runs this stop interrupts resume as a restart, not a crash.
+    // Stay connected for the Home to record a planned stop. Losing the lock
+    // below is different and aborts immediately.
     const runtime = started?.agents?.runtime;
-    void Promise.allSettled([connection.notifyStopping(), runtime?.drainTerminalJournals()]).then(
-      stop,
-    );
+    const notice = connection.notifyStopping(updating);
+    // We control the deadline for an update. Give the Home the held events
+    // and planned-stop notice before interrupting an engine.
+    const drain = () => runtime?.drainTerminalJournals();
+    void Promise.allSettled([notice, updating ? notice.then(drain, drain) : drain()]).then(stop);
   };
   if (signal?.aborted) externalAbort();
   else signal?.addEventListener("abort", externalAbort, { once: true });
@@ -448,6 +452,8 @@ export async function runRunnerDaemon(
     }
     if (options.onStarted) {
       const workspace = isLinuxWorkspace(config, applicationConfig);
+      const mayExchange = () =>
+        !!options.onUpdate && proveShutdown && !shutdown.signal.aborted && !signal?.aborted;
       desktopControl = await startDesktopRunnerControl(
         () =>
           earlierBootsContained &&
@@ -469,7 +475,22 @@ export async function runRunnerDaemon(
           : undefined,
         () => runtime?.onlyLooked() === true,
         workspace
-          ? { sleep: () => running.sleep(), wake: () => running.wakeFromSleep() }
+          ? {
+              sleep: () => running.sleep(),
+              wake: () => running.wakeFromSleep(),
+              canUpdate: () =>
+                mayExchange() && running.idleForUpdate() && runtime?.canRestart() === true,
+              canRestartForUpdate: () =>
+                mayExchange() &&
+                running.canPlanStop() &&
+                !!runtime &&
+                !runtime.hasActiveAuthenticationAttempts() &&
+                signInRenewalsUnderWay().length === 0,
+              update: () => {
+                updating = true;
+                externalAbort();
+              },
+            }
           : undefined,
       );
       await options.onStarted(desktopControl.ready);
@@ -500,7 +521,12 @@ export async function runRunnerDaemon(
         await cleanup(() => startupCache?.flush());
         const onShutdown = options.onShutdown;
         if (onShutdown)
-          await cleanup(async () => onShutdown(proof ?? (await containment.shutdownProof())));
+          await cleanup(async () => {
+            const result = proof ?? (await containment.shutdownProof());
+            await onShutdown(result);
+            if (updating && (result.termination !== "proven" || result.unconfirmedScopes.length))
+              throw new Error("Runner could not confirm its shutdown before the update");
+          });
         await cleanup(() => readiness?.settle());
       } finally {
         await cleanup(() => lock.release());
@@ -510,6 +536,7 @@ export async function runRunnerDaemon(
   }
   if (failures.length === 1) throw failures[0];
   if (failures.length > 1) throw new AggregateError(failures, "Runner encountered multiple errors");
+  if (updating) options.onUpdate?.();
 }
 
 function isLinuxWorkspace(config: RunnerConfig, application: RunnerApplicationConfig) {
@@ -870,6 +897,7 @@ export const runnerFinishingSignInReceipt = "finishing-sign-in";
  */
 export function runnerReceiptHandlers(receipt: string, removalReceipt?: string) {
   let revoked = false;
+  let started = false;
   let earlierBootsContained = false;
   let finishingSignIn: Promise<unknown> | undefined;
   return {
@@ -878,9 +906,13 @@ export function runnerReceiptHandlers(receipt: string, removalReceipt?: string) 
         () => undefined,
       );
     },
-    onStarted(ready: DesktopRunnerReady) {
+    get started() {
+      return started;
+    },
+    async onStarted(ready: DesktopRunnerReady) {
       earlierBootsContained = ready.earlierBootsContained;
-      return replacePrivateFileAtomically(receipt, JSON.stringify(ready));
+      await replacePrivateFileAtomically(receipt, JSON.stringify(ready));
+      started = true;
     },
     onRevoked() {
       revoked = true;
@@ -933,12 +965,26 @@ async function main(): Promise<void> {
   };
   const handlers = shutdownSignals.map((name) => [name, () => stop(name)] as const);
   for (const [name, handler] of handlers) process.on(name, handler);
+  const hooks = receipt ? runnerReceiptHandlers(receipt, removalReceipt) : undefined;
   try {
     await runRunnerDaemon(
       process.env,
       shutdown.signal,
-      receipt ? runnerReceiptHandlers(receipt, removalReceipt) : {},
+      hooks
+        ? {
+            ...hooks,
+            // Only the workspace service understands this successful exit. It
+            // selects the approved release after this process has gone.
+            onUpdate: () => {
+              process.exitCode = 75;
+            },
+          }
+        : {},
     );
+  } catch (error) {
+    // Only a local startup failure. A Home outage cannot trigger rollback.
+    if (removalReceipt && hooks && !hooks.started && !receivedSignal) process.exitCode = 76;
+    throw error;
   } finally {
     for (const [name, handler] of handlers) process.off(name, handler);
   }
@@ -946,7 +992,7 @@ async function main(): Promise<void> {
 
 if (startedDirectly(import.meta.url)) {
   main().catch((error: unknown) => {
-    process.exitCode = 1;
+    process.exitCode ??= 1;
     const secrets = networkCredentialSecrets(process.env);
     const message = error instanceof Error ? error.message : "Runner failed";
     process.stderr.write(

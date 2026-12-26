@@ -9,7 +9,7 @@ import { truncateSync, type ReadStream } from "node:fs";
 import { get } from "node:http";
 import { connect } from "node:net";
 import { text as readText } from "node:stream/consumers";
-import { gunzipSync } from "node:zlib";
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -143,6 +143,7 @@ describe("Host static Web distribution", () => {
 async function distributionFixture(
   options: {
     readonly embeddedBuildId?: string;
+    readonly brotli?: boolean;
     readonly files?: Readonly<Record<string, string>>;
   } = {},
 ) {
@@ -165,6 +166,7 @@ async function distributionFixture(
   const manifestPath = path.join(directory, "opensteer-web.json");
   await writeWebDistributionManifest({
     buildId: "fixture-web-build",
+    brotli: options.brotli ?? false,
     directory,
     hostVersion: "1.0.0",
   });
@@ -199,9 +201,13 @@ describe("compressed Web files", () => {
       readonly files?: Readonly<Record<string, string>>;
       readonly ui?: UiBuildService;
       readonly cookie?: string;
+      readonly brotli?: boolean;
     } = {},
   ) {
-    const fixture = await distributionFixture({ files: { ...files, ...options.files } });
+    const fixture = await distributionFixture({
+      files: { ...files, ...options.files },
+      brotli: options.brotli ?? false,
+    });
     const app = Fastify();
     if (options.cookie)
       app.addHook("onRequest", async (_request, reply) => {
@@ -267,6 +273,35 @@ describe("compressed Web files", () => {
       },
     );
   }
+
+  it("serves the built Brotli copy by negotiation under the original asset URL", async () => {
+    const app = await stockApp({ brotli: true });
+    for (const file of [script, style]) {
+      const url = `/${file}`;
+      const answer = await app.inject({ url, headers: gzip });
+      expect(answer.headers["content-encoding"]).toBe("br");
+      expect(answer.headers["content-length"]).toBe(String(answer.rawPayload.length));
+      expect(brotliDecompressSync(answer.rawPayload).toString()).toBe(text);
+      expect(answer.headers.vary).toBe("Accept-Encoding");
+      const head = await app.inject({ method: "HEAD", url, headers: gzip });
+      expect(head.headers["content-length"]).toBe(answer.headers["content-length"]);
+      expect(head.headers["content-encoding"]).toBe("br");
+      const again = await app.inject({
+        url,
+        headers: { "accept-encoding": "br", "if-none-match": answer.headers.etag! },
+      });
+      expect(again.statusCode).toBe(304);
+      for (const encoding of ["br;q=0, gzip", "gzip, br;q=0.5", "x-br, gzip"]) {
+        const fallback = await app.inject({ url, headers: { "accept-encoding": encoding } });
+        expect(fallback.headers["content-encoding"]).toBe("gzip");
+        expect(fallback.headers.etag).toBe(answer.headers.etag);
+      }
+      const plain = await app.inject({ url, headers: { "accept-encoding": "br;q=0" } });
+      expect(plain.body).toBe(text);
+      expect((await app.inject({ url: url + ".br" })).statusCode).toBe(404);
+    }
+    await app.close();
+  });
 
   it("sends hashed scripts and styles compressed to a browser that accepts gzip", async () => {
     const app = await stockApp();
