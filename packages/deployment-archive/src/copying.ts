@@ -160,6 +160,8 @@ interface Part {
   readonly sizeBytes: number;
   readonly files: number;
   readonly lines: readonly SentLine[];
+  /** By how much it changes the bytes of the files the target has. */
+  readonly bytes: number;
 }
 
 export type NextPart =
@@ -225,6 +227,7 @@ export class TreeCopySender {
   #looks = 0;
   #restUntil = 0;
   #sentBytes = 0;
+  #heldBytes = 0;
 
   private constructor(options: TreeCopySenderOptions) {
     this.#options = options;
@@ -266,6 +269,11 @@ export class TreeCopySender {
   /** The bytes of the files the target has, or will have once the parts already made arrive. */
   get sentBytes(): number {
     return this.#sentBytes;
+  }
+
+  /** The bytes of the files the target has said are whole on its disk. */
+  get heldBytes(): number {
+    return this.#heldBytes;
   }
 
   /**
@@ -351,6 +359,7 @@ export class TreeCopySender {
     const held: HeldLine = { ...part.position, endsSeal: part.endsSeal };
     await appendDurable(this.#log, `${lines}${JSON.stringify(held)}\n`);
     this.#held = part.position;
+    this.#heldBytes += part.bytes;
     this.#completed = part.endsSeal;
     this.#pending = undefined;
     await this.#drop(part.position.part);
@@ -392,6 +401,7 @@ export class TreeCopySender {
         whole = read;
       } else lines.push(value);
     }
+    this.#heldBytes = this.#sentBytes;
     if (whole < read) {
       const handle = await open(this.#log, "r+");
       try {
@@ -408,8 +418,10 @@ export class TreeCopySender {
         await rm(join(this.#options.stateDirectory, name), { force: true });
     const pending = await readOptional(`${this.#file(next)}.json`);
     if (pending !== null) {
-      this.#pending = JSON.parse(pending) as Part;
-      this.#remember(this.#pending.lines);
+      const part = JSON.parse(pending) as Part;
+      this.#remember(part.lines);
+      // One made by an earlier release doesn't say its own.
+      this.#pending = { ...part, bytes: this.#sentBytes - this.#heldBytes };
     }
   }
 
@@ -433,6 +445,7 @@ export class TreeCopySender {
     if (this.#look && this.#look.seal !== seal) await this.#endLook();
     const lines: SentLine[] = [];
     const filesBefore = this.#report.files;
+    const bytesBefore = this.#sentBytes;
     let ended = false;
     let empty = true;
     let final = false;
@@ -517,6 +530,7 @@ export class TreeCopySender {
       sizeBytes,
       files: this.#report.files - filesBefore,
       lines,
+      bytes: this.#sentBytes - bytesBefore,
     };
   }
 
@@ -1049,6 +1063,8 @@ export interface CopyProgress {
   /** The seal the target has everything under. */
   readonly completed: string | null;
   readonly sentBytes: number;
+  /** The bytes the target confirmed to hold; absent from a source of an earlier release. */
+  readonly heldBytes?: number | undefined;
   /** The bytes of all the files the copy brings, once counted. */
   readonly totalBytes: number | null;
 }
@@ -1083,8 +1099,8 @@ export class ServedCopy {
   }
 
   get progress(): CopyProgress {
-    const { caughtUp, completed, looks, sentBytes } = this.#sender;
-    return { caughtUp, completed, looks, sentBytes, totalBytes: this.#totalBytes };
+    const { caughtUp, completed, heldBytes, looks, sentBytes } = this.#sender;
+    return { caughtUp, completed, heldBytes, looks, sentBytes, totalBytes: this.#totalBytes };
   }
 
   async next(

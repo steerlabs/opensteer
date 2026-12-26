@@ -174,6 +174,7 @@ describe("a move whose files travel first", () => {
     caughtUp: false,
     done: null as string | null,
     fraction: null as number | null,
+    confirmed: null as { held: number; total: number } | null,
     begin: () => undefined,
     reach: async () => true,
     tooOld: (_transferId: string) => false,
@@ -218,6 +219,30 @@ describe("a move whose files travel first", () => {
     expect(account.transfer?.state).toBe("ready");
     expect(account.transfers.at(-1)?.archive?.dataKey).toBe(account.copies[0]!.dataKey);
     expect(offeredMoveCopies(state.row, "trf_1")?.seal).toBe(state.row!.sealedAt!.toISOString());
+  });
+
+  it("says how long the files take only while that is measured, and forgets it at the pause", async () => {
+    const copies = fakeCopies();
+    copies.done = "always";
+    const { change, state, advance } = await harness({ copies });
+    const said = async () => mainComputerStatus(await state.read())?.change;
+    await change.start(cloud);
+    for (let second = 1; second <= 120; second += 1) {
+      advance(1_000);
+      copies.confirmed = { held: second * 10_000_000, total: 12_000_000_000 };
+      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    // 1.2 of 12 GB are there after two minutes.
+    await vi.waitFor(async () => expect(await said()).toMatchObject({ minutesLeft: 20 }));
+    // Asleep for an hour: nothing before it says anything.
+    advance(3_600_000);
+    await vi.waitFor(async () => expect(await said()).not.toHaveProperty("minutesLeft"));
+    copies.caughtUp = true;
+    await vi.waitFor(async () =>
+      expect(mainComputerStatus(await state.read())).toMatchObject({ state: "moving" }),
+    );
+    expect(await said()).not.toHaveProperty("minutesLeft");
   });
 
   describe("files that go ahead", () => {
@@ -545,14 +570,14 @@ describe("a move whose files travel first", () => {
       expect(account.calls).not.toContain("transfer.cancel");
     });
 
-    it("reports a failed copy and waits for a fresh press after expiry", async () => {
+    it("ends a failed copy without a word nobody waits for, and one that ran out", async () => {
       const failing = fakeCopies();
       failing.reach = async () => false;
       const failed = await harness({ copies: failing });
       await failed.change.copyAhead("cc_1", "prepare");
       await failed.change.idle();
       expect(failed.state.row!.change).toBeNull();
-      expect(failed.state.row!.stayed).toMatchObject({ reason: "write-failed" });
+      expect(failed.state.row!.stayed).toBeNull();
       await expect(failed.change.copyAhead("cc_1", "prepare")).rejects.toMatchObject({
         code: "conflict",
       });

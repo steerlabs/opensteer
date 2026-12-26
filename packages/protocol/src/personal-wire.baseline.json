@@ -58064,6 +58064,11 @@
             "whileWorking": {
              "type": "boolean",
              "const": true
+            },
+            "minutesLeft": {
+             "type": "integer",
+             "exclusiveMinimum": 0,
+             "maximum": 9007199254740991
             }
            },
            "required": [
@@ -131675,6 +131680,11 @@
             "whileWorking": {
              "type": "boolean",
              "const": true
+            },
+            "minutesLeft": {
+             "type": "integer",
+             "exclusiveMinimum": 0,
+             "maximum": 9007199254740991
             }
            },
            "required": [
@@ -131907,6 +131917,11 @@
             "whileWorking": {
              "type": "boolean",
              "const": true
+            },
+            "minutesLeft": {
+             "type": "integer",
+             "exclusiveMinimum": 0,
+             "maximum": 9007199254740991
             }
            },
            "required": [
@@ -132139,6 +132154,11 @@
             "whileWorking": {
              "type": "boolean",
              "const": true
+            },
+            "minutesLeft": {
+             "type": "integer",
+             "exclusiveMinimum": 0,
+             "maximum": 9007199254740991
             }
            },
            "required": [
@@ -132371,6 +132391,11 @@
             "whileWorking": {
              "type": "boolean",
              "const": true
+            },
+            "minutesLeft": {
+             "type": "integer",
+             "exclusiveMinimum": 0,
+             "maximum": 9007199254740991
             }
            },
            "required": [
@@ -143010,6 +143035,11 @@
                 "whileWorking": {
                  "type": "boolean",
                  "const": true
+                },
+                "minutesLeft": {
+                 "type": "integer",
+                 "exclusiveMinimum": 0,
+                 "maximum": 9007199254740991
                 }
                },
                "required": [
@@ -158973,6 +159003,11 @@
                  "whileWorking": {
                   "type": "boolean",
                   "const": true
+                 },
+                 "minutesLeft": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
                  }
                 },
                 "required": [
