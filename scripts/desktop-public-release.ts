@@ -88,8 +88,8 @@ export function assetsFor(
 /** The installer a Cloud Computer's machine runs, one self-contained script. */
 export const HOME_INSTALLER_NAME = "opensteer-home.sh";
 /**
- * GitHub's signature under release.json: which workflow, on which branch, drafted it. The publish job
- * adds it to the draft, so no manifest can name it. The Account gives Cloud Computers no release
+ * GitHub's signature under release.json: which workflow, on which branch, drafted it. It joins the
+ * finished draft, so no manifest can name it. The Account gives Cloud Computers no release
  * without it (apps/control-plane/src/cloud-computers/home-release-follower.ts).
  */
 export const PROOF_NAME = "release.json.sigstore.json";
@@ -1020,14 +1020,19 @@ const releaseTransferTimeoutMs = 900_000;
 async function verifyDraftAssets(repo: string, tag: string, run: Run, expectedBytes?: Buffer) {
   const temp = await mkdtemp(path.join(tmpdir(), "opensteer-draft-check-"));
   try {
-    await run("gh", ["release", "download", tag, "--repo", repo, "--dir", temp], {
-      timeoutMs: releaseTransferTimeoutMs,
-    });
+    // Only the files the list names: a half-finished signature beside them must not stop a release.
+    const download = ["release", "download", tag, "--repo", repo, "--dir", temp];
+    const fetchFiles = (names: readonly string[]) =>
+      run("gh", [...download, ...names.flatMap((name) => ["--pattern", name])], {
+        timeoutMs: releaseTransferTimeoutMs,
+      });
+    await fetchFiles(["release.json"]);
     const bytes = await readFile(path.join(temp, "release.json"));
     if (expectedBytes && !bytes.equals(expectedBytes))
       throw new Error("Existing release.json differs");
     const manifest = manifestSchema.parse(JSON.parse(bytes.toString("utf8")));
     if (manifest.tag !== tag) throw new Error("Manifest tag disagrees");
+    await fetchFiles(Object.keys(manifest.assets));
     await verifyAssets(temp, manifest);
     return { manifest, bytes };
   } finally {

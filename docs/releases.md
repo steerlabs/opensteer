@@ -20,9 +20,9 @@ and use the next Insider.
 **How a release reaches Cloud Computers.** Every five minutes Account looks for a newer Insider and names it as the
 one every Cloud Computer is given; each Home takes it within the hour. It does so only when all of this holds:
 
-- `release.json.sigstore.json` proves that `release.yml` on `main` drafted this very `release.json`. The publish job
-  signs it. When that fails, or when an earlier run made the draft, the apps go out all the same and Cloud Computers
-  wait for the next Insider.
+- `release.json.sigstore.json` proves that `release.yml` on `main` drafted this very `release.json`. The job `sign`
+  makes it, and nothing else runs there. When that fails, or when an earlier run made the draft and did not sign it,
+  the apps go out all the same with a warning in the run, and Cloud Computers wait for the next Insider.
 - Account's own restore was read up to this Home: `home.restore` in `release.json` names its newest migration and its
   PostgreSQL, and `OPENSTEER_CLOUD_COMPUTER_RESTORE_READ_JSON` says how far somebody read. Without that setting Account
   follows nothing and gives out `OPENSTEER_CLOUD_COMPUTER_RELEASE_JSON`.
