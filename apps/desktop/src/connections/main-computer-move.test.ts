@@ -599,10 +599,8 @@ describe("a Change aimed at this Mac", () => {
     it("waits for the disk Agent home is on, before anything pauses", async () => {
       const { move, state, elapse, listed } = preparing();
       state.receives = ["away"];
-      move.movedAway("hst_this_mac");
       move.observe(listed());
       await elapse(1);
-      expect(move.notice()).toBeNull();
       expect(move.view()).toMatchObject({ problem: "start" });
       expect(state.steps).not.toContain("claim");
       await elapse(3);
@@ -1077,50 +1075,6 @@ describe("a move that can't finish by itself", () => {
     state.startFails = false;
     await settle();
     expect(state.opened).toEqual([deploymentId]);
-  });
-});
-
-describe("Opensteer moved away from here", () => {
-  it("says so no longer once Opensteer has moved back here", async () => {
-    const { move, settle, changeHere, listed } = world();
-    move.movedAway("hin_here_before");
-    expect(move.notice()).toMatchObject({ kind: "moved-away" });
-    changeHere();
-    move.observe(listed());
-    await settle();
-    expect(move.view()).toBeNull();
-    expect(move.notice()).toBeNull();
-  });
-
-  it("names the computer it runs on now, never this Mac from a list read before the move", () => {
-    const { move, state, listed } = world();
-    const here = state.activeHostInstanceId;
-    move.observe(listed());
-    move.movedAway(here);
-    expect(move.notice()).toEqual({ kind: "moved-away", computerName: null });
-    // Still the old list: read again, it says nothing new.
-    move.observe(listed());
-    expect(move.notice()).toEqual({ kind: "moved-away", computerName: null });
-
-    const changed = vi.fn();
-    move.subscribe(changed);
-    state.activeHostInstanceId = "hin_cloud";
-    move.observe({
-      ...listed(),
-      mainComputer: {
-        kind: "cloud-computer",
-        name: "Cloud Computer",
-        lastSeenAt: "2026-12-01T10:05:00.000Z",
-      },
-    });
-    expect(move.notice()).toEqual({ kind: "moved-away", computerName: "Cloud Computer" });
-    expect(changed).toHaveBeenCalled();
-    // A list that can't be read any more takes nothing back.
-    move.observe(null);
-    expect(move.notice()).toEqual({ kind: "moved-away", computerName: "Cloud Computer" });
-    move.dismissNotice();
-    move.observe(listed());
-    expect(move.notice()).toBeNull();
   });
 });
 

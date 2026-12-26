@@ -41,14 +41,12 @@ import {
   type PhoneHere,
 } from "./devices-model.js";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
-import { ChangeMainComputer } from "./change-main-computer.js";
 import { selectMachinesLoaded } from "./device-page-model.js";
 import { mainComputerRows } from "./main-computer-model.js";
 import {
   besideSwitch,
   mainComputerChangeCommand,
   mainComputerStopCommand,
-  mainComputerWords,
   type MainComputerSwitchView,
 } from "@opensteer/client/computers";
 import { useSettingsHost } from "./use-settings-host.js";
@@ -58,7 +56,6 @@ const machineKinds = ["machine"] as const;
 
 export function DevicesSettingsController(): ReactNode {
   const [adding, setAdding] = useState(false);
-  const [changing, setChanging] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const navigation = useNavigation();
   const client = useMobileClient();
@@ -240,8 +237,6 @@ export function DevicesSettingsController(): ReactNode {
     failure === null
       ? settingsFooter(resumeRestore.line ?? signOutDevice.line ?? stop.line ?? switchTo.line)
       : { text: failure, tone: "danger" as const };
-  const mainName =
-    snapshot?.machines.find((machine) => machine.kind === "home")?.name ?? deploymentName;
   const missing = settingsFooter(readLine(sessions, sessions.refresh));
   // Devices that could not be read are said so, with Try again, never listed empty or stale.
   const unreadableDevices: NativeSettingsSection[] = machinesRead.unreadable
@@ -320,7 +315,7 @@ export function DevicesSettingsController(): ReactNode {
           rows: mainComputerRows({
             status: mainComputer,
             computer: section.rows[0],
-            onChange: live ? () => setChanging(true) : null,
+            live,
             onSwitch: (target) => void switchTo.run(target),
             onStop: (stops) => void stop.run(stops),
             onResume: (id) => void resumeRestore.run(id),
@@ -339,27 +334,6 @@ export function DevicesSettingsController(): ReactNode {
           sections={shownSections}
         />
       )}
-      <Sheet
-        open={changing}
-        title={mainComputerWords("change.title")}
-        onClose={() => setChanging(false)}
-      >
-        {changing && host ? (
-          <ChangeMainComputer
-            from={mainName}
-            host={host}
-            mainMachineId={
-              snapshot?.machines.find((machine) => machine.kind === "home")?.id ?? null
-            }
-            onCloudComputer={homeKind.kind === "cloud"}
-            onGetCloudComputer={() => {
-              setChanging(false);
-              navigation.navigate("CloudComputer");
-            }}
-            onStarted={() => setChanging(false)}
-          />
-        ) : null}
-      </Sheet>
       <Sheet open={adding} title="Add a device" onClose={() => setAdding(false)}>
         <AddDeviceGuide
           sections={addDeviceGuideSections({
