@@ -978,7 +978,10 @@ function HomeNotices(props: {
   if (deploymentId === null || hostClient === null) return null;
   return (
     <>
-      <HostedLaunch client={hostClient} />
+      <HostedLaunch
+        client={hostClient}
+        onManage={() => navigationRef.navigate("BrowserProfiles", { deploymentId })}
+      />
       <DeviceConnected
         controller={props.controller}
         deploymentId={deploymentId}

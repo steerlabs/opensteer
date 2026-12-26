@@ -44,6 +44,7 @@ export const AddressCapsule = memo(function AddressCapsule(props: {
   readonly loading: boolean;
   readonly localManager?: PhoneBrowserManager | null;
   readonly menu: ReactNode;
+  readonly more?: ReactNode;
   readonly onEdit: () => void;
   readonly place: { readonly hostClient: HostClient; readonly tabId: string };
   readonly progress?: number | null;
@@ -122,6 +123,7 @@ export const AddressCapsule = memo(function AddressCapsule(props: {
               </Animated.View>
             </View>
           </Pressable>
+          {props.more ? <ShrinkFade>{props.more}</ShrinkFade> : null}
           <ShrinkFade>{props.reload}</ShrinkFade>
           {props.loading ? (
             <ShrinkFade pointerEvents="none" style={StyleSheet.absoluteFill}>

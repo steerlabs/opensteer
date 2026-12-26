@@ -4282,10 +4282,14 @@ describe("the tab's own agents", () => {
     state.layout = { height: 568, width: 320 };
     const { container } = await openThree({ threadId: undefined });
     expect(element(container, "Tabs, 3")).not.toBeNull();
-    expect(menu().textContent).not.toContain("Tabs");
+    const combined = container.querySelector<HTMLElement>(
+      '[aria-label$="Profile and page options"]',
+    );
+    expect(combined?.textContent).toContain("Manage profiles…");
+    expect(combined?.textContent).not.toContain("Tabs");
     // The menu offers only what the tap does not.
-    expect(menu().textContent).not.toContain("In this tab");
-    expect(menu().textContent).toContain("Ask about this page");
+    expect(combined?.textContent).not.toContain("In this tab");
+    expect(combined?.textContent).toContain("Ask about this page");
     act(() => chatButton().click());
     expect(state.dispatch).toHaveBeenLastCalledWith({
       name: "PlaceAgents",
@@ -4985,11 +4989,14 @@ describe("native page layout and controls", () => {
     press(container, "Forward");
     expect(send).toHaveBeenLastCalledWith(...go("navigation.forward"));
 
-    // The narrowest bar gives Forward's room to the address, and More has it.
+    // At this width the profile and page actions share one menu.
     state.layout = { height: 568, width: 320 };
     await render();
     expect(element(container, "Forward")).toBeNull();
-    press(menu(), "Forward");
+    press(
+      container.querySelector<HTMLElement>('[aria-label$="Profile and page options"]')!,
+      "Forward",
+    );
     expect(send).toHaveBeenLastCalledWith(...go("navigation.forward"));
   });
 
@@ -5292,13 +5299,90 @@ const pageHistory = {
   ],
 };
 
+it("opens a local page in the chosen cloud profile without changing the source tab", async () => {
+  const profileId = createId("browserProfile");
+  const computerId = createId("runner");
+  const source = snapshot([session("chosen")]);
+  source.browserProfiles.push({ id: profileId, name: "Cloud work", homeRunnerId: computerId });
+  source.browserPlacements.push({
+    kind: "runner",
+    runnerId: computerId,
+    label: "Cloud",
+    runtimeId: null,
+    available: true,
+    environmentIds: [],
+    hosted: { browserId: "cloud", computerId, profileId },
+  });
+  const { container } = await setup({ sessionId: "chosen" }, { snapshot: source });
+  const target = { kind: "page" as const, profileId, url: firstPage.url };
+  const controller = workspaceBrowsers(state.hostClient as unknown as HostClient).forTarget(target);
+  expect(controller.hosted).toBeDefined();
+  const copy = hostedTabId("cloud", "copy");
+  const open = vi.spyOn(controller.hosted!, "create").mockResolvedValue(
+    tabFixture({
+      tabId: copy,
+      url: firstPage.url,
+      profile: { profileId, name: "Cloud work" },
+    }),
+  );
+  const chip = element(container, "Using Guest. Profile options");
+  expect(chip?.textContent).toContain("Open in Cloud work");
+  await pressAsync(chip!, "Open in Cloud work");
+  expect(open).toHaveBeenCalledWith(firstPage.url, undefined);
+  expect(state.dispatch).toHaveBeenCalledWith(
+    expect.objectContaining({
+      name: "WorkspaceBrowser",
+      params: expect.objectContaining({ tabId: copy }),
+    }),
+  );
+  expect(element(container, "Using Guest. Profile options")).not.toBeNull();
+});
+
+it("shows the profile on a cloud page even before the frame answers", async () => {
+  const profileId = createId("browserProfile");
+  const computerId = createId("runner");
+  const tabId = hostedTabId("cloud", "one");
+  const page = { ...firstPage, id: tabId, profile: { profileId, name: "Personal" } };
+  const source = snapshot([session("chosen", "ready", [page])]);
+  source.browserProfiles.push({ id: profileId, name: "Personal", homeRunnerId: computerId });
+  source.browserPlacements.push({
+    kind: "runner",
+    runnerId: computerId,
+    label: "Cloud",
+    runtimeId: null,
+    available: true,
+    environmentIds: [],
+    hosted: { browserId: "cloud", computerId, profileId },
+  });
+  state.hostClient.rpc = {
+    "browser.hosted.open": async () => ({
+      ok: false,
+      error: { code: "unauthorized", message: "expired" },
+    }),
+  };
+  const { container } = await setup({ sessionId: "chosen", tabId }, { snapshot: source });
+  const profile = container.querySelector<HTMLElement>(
+    '[aria-label="Using Personal. Profile options"]',
+  );
+  expect(profile?.textContent).toBe("Manage profiles…");
+  await pressAsync(profile!, "Manage profiles…");
+  expect(state.dispatch).toHaveBeenCalledWith(expect.objectContaining({ name: "BrowserProfiles" }));
+});
+
 it("hands the hosted browser the exact address and index from the phone history sheet", async () => {
   const browserId = "cloud";
   const computerId = createId("runner");
   const profileId = createId("browserProfile");
   const tabId = hostedTabId(browserId, "one");
-  const surface = { ...firstPage, id: tabId };
+  const surface = { ...firstPage, id: tabId, profile: { profileId, name: "Personal" } };
   const source = snapshot([session("chosen", "ready", [surface])]);
+  const work = createId("browserProfile");
+  const open = vi.fn(async () => ({ tabId: TabIdSchema.parse("copy") }));
+  state.hostClient.openTab = open;
+  source.browserProfiles.push(
+    { id: profileId, name: "Personal", homeRunnerId: computerId },
+    { id: work, name: "Work", homeRunnerId: studio.computerId },
+  );
   source.browserPlacements.push({
     kind: "runner",
     runnerId: computerId,
@@ -5339,6 +5423,15 @@ it("hands the hosted browser the exact address and index from the phone history 
     ],
   });
   await render();
+  const chip = container.querySelector<HTMLElement>(
+    '[aria-label="Using Personal. Profile options"]',
+  );
+  expect(chip?.textContent).toContain("Open in Work");
+  expect(chip?.textContent).not.toContain("Open in Personal");
+  await pressAsync(chip!, "Open in Work");
+  expect(open).toHaveBeenCalledWith(
+    expect.objectContaining({ kind: "page", profileId: work, url: surface.url }),
+  );
   hold(container, "Forward");
   press(container, "Later");
   expect(history).toHaveBeenLastCalledWith("one", { index: 9, url: "https://later.test/" });

@@ -17,16 +17,17 @@ const pageGaps = 2 * space[12] + 2 * space[8];
 
 /**
  * What a page's bar `width` wide (null before it is measured) has room for. Back, chat, Tabs and
- * the page's menu always stand, a full touch target each. Where the address would be too short to
- * read, Forward waits in the page's menu, and on the very narrowest screens Reload does too.
+ * the profile always stand. Make room for More, then Reload, then Forward. On the narrowest
+ * screen a single menu holds profile and page actions.
  */
 export function pageBarRoom(width: number | null): {
+  readonly more: boolean;
   readonly forward: boolean;
   readonly reload: boolean;
 } {
   const fits = (controls: number) =>
     width === null || width - pageGaps - controls * touchTarget >= addressLeast;
-  return { forward: fits(6), reload: fits(5) };
+  return { more: fits(5), forward: fits(7), reload: fits(6) };
 }
 
 /**

@@ -89,7 +89,7 @@ vi.mock("../voice/use-voice-value.js", () => ({ useVoiceValue: () => false }));
 
 const { useTabSwipe } = await import("./tab-swipe.js");
 const { AddressCapsule } = await import("./address-bar.js");
-const { Toolbar, ToolbarButton, ToolbarGroup } = await import("./toolbar.js");
+const { Toolbar, ToolbarButton, ToolbarGroup, ToolbarMenu } = await import("./toolbar.js");
 const { pageBarRoom } = await import("./toolbar-model.js");
 const { PlaceBarProvider } = await import("./place-bar.js");
 const { ToolbarDock } = await import("./place-dock.js");
@@ -167,7 +167,15 @@ function PageBar(props: {
         <AddressCapsule
           acting
           loading={false}
-          menu={<ToolbarButton label="More" onPress={noop} symbol="ellipsis" />}
+          menu={
+            <ToolbarMenu
+              label="Using Personal. Profile options"
+              sections={[]}
+              symbol="person.crop.circle"
+              mark={{ initial: "P", tint: "#3475bf" }}
+            />
+          }
+          more={room.more ? <ToolbarButton label="More" onPress={noop} symbol="ellipsis" /> : null}
           onEdit={noop}
           place={place}
           reload={
@@ -202,7 +210,7 @@ const barPhones = [
 ] as const;
 
 describe("a page's bar at every iPhone width", () => {
-  const widths = [320, 375, 390, 393, 402, 440];
+  const widths = [320, 375, 390, 393, 402, 440, 460];
   const cases = widths.flatMap((width) =>
     layoutTextSizes.flatMap((fontScale) =>
       [false, true].map((forward) => ({ fontScale, forward, width })),
@@ -219,24 +227,36 @@ describe("a page's bar at every iPhone width", () => {
       const named = (label: string) =>
         frames.frame(container.querySelector(`[aria-label="${label}"]`)!);
       const bar = frames.frame(container.querySelector('[data-testid="bar"]')!);
-      const reloads = width > 320;
-      const shown = ["Back", "More", ...(reloads ? ["Reload"] : []), "Ask", "Tabs, 16"];
+      const reloads = width >= 402;
+      const shown = [
+        "Back",
+        "Using Personal. Profile options",
+        ...(width > 320 ? ["More"] : []),
+        ...(reloads ? ["Reload"] : []),
+        "Ask",
+        "Tabs, 16",
+      ];
       for (const control of shown.map(named)) {
         expect(control.width).toBeGreaterThanOrEqual(44);
         expect(control.height).toBeGreaterThanOrEqual(44);
         expect(inside(control, bar)).toBe(true);
       }
       expect(container.querySelector('[aria-label="Forward"]') !== null).toBe(
-        forward && width >= 402,
+        forward && width >= 460,
       );
-      // The menu leads the capsule and Reload trails it, the site in the middle of the two.
-      const [menu, site, address] = ["More", "example.com", "Address, example.com"].map(named);
+      // The site stays centred between the profile and More. Reload follows if it fits.
+      const [menu, site, address] = [
+        "Using Personal. Profile options",
+        "example.com",
+        "Address, example.com",
+      ].map(named);
       expect(address!.width).toBeGreaterThanOrEqual(94);
       expect(inside(site!, address!)).toBe(true);
       expect(overlaps(site!, menu!)).toBe(false);
-      if (!reloads) return;
-      const reload = named("Reload");
-      const middle = (menu!.x + reload.x + reload.width) / 2;
+      if (width === 320) return;
+      const more = named("More");
+      expect(overlaps(site!, more)).toBe(false);
+      const middle = (menu!.x + more.x + more.width) / 2;
       expect(Math.abs(site!.x + site!.width / 2 - middle)).toBeLessThanOrEqual(1);
     },
   );

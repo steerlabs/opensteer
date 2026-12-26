@@ -5,6 +5,8 @@ import { useVerticalBar } from "../ui/vertical-bar.js";
 import { contactSupport } from "../report-mail.js";
 import {
   workspaceBrowsers,
+  openInputForIdentity,
+  type BrowserIdentityChoice,
   hostedIdentity,
   canRespondToRequests,
   placeAgentState,
@@ -81,7 +83,7 @@ import {
   type ReservedRegion,
 } from "react-native-reserved-regions";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { tabLinkTarget, useBrowserHere } from "../browser/browser-here.js";
+import { pageTargetFrom, tabLinkTarget, useBrowserHere } from "../browser/browser-here.js";
 import { BrowserPage, type PageDevice, type PagePairChrome } from "../browser/browser-page.js";
 import {
   AppPill,
@@ -867,20 +869,28 @@ function Focused(
   const phoneManager = usePhoneBrowserManager();
   const viewport = useOpeningViewport(useWindowDimensions(), useContentInsets());
   const onOpenTab = useCallback(
-    (url: string) => {
+    (url: string, identity?: BrowserIdentityChoice) => {
       if (tab.kind !== "page") return;
-      const target = tabLinkTarget(
-        hostClient,
-        here,
-        { computerId: tab.computer.computerId, profileId: tab.profile?.profileId },
-        url,
-      );
+      const snapshot = hostClient.getSnapshot();
+      const target = identity
+        ? pageTargetFrom(
+            openInputForIdentity(snapshot, here, identity),
+            url,
+            here,
+            snapshot.machines,
+          )
+        : tabLinkTarget(
+            hostClient,
+            here,
+            { computerId: tab.computer.computerId, profileId: tab.profile?.profileId },
+            url,
+          );
       const local =
         phoneManager?.localPresentation(deploymentId, tab.tabId) ||
         localTabStarting(hostClient, tab.tabId);
       const open = () =>
         openMobileTab({
-          openerTabId: tab.tabId,
+          ...(identity ? {} : { openerTabId: tab.tabId }),
           viewport,
           navigation,
           hostClient,
@@ -1143,6 +1153,7 @@ function Focused(
       />
     ) : hosted ? (
       <HostedMobilePage
+        deploymentId={deploymentId}
         pinChoice={pinChoice}
         browser={hosted}
         presence={props.presence}
@@ -1423,7 +1434,7 @@ function BrowserTab(props: {
   readonly hostClient: HostClient;
   readonly pendingStatus: ReactNode;
   readonly notices?: ReactNode;
-  readonly onOpenTab: (url: string) => void;
+  readonly onOpenTab: (url: string, identity?: BrowserIdentityChoice) => void;
   readonly onSearch: (address: string | null) => void;
   readonly onWent: () => void;
   readonly onPopup: (tabId: string) => void;
@@ -1552,6 +1563,7 @@ function BrowserTab(props: {
   // followed in place, so the page, its address and this phone's own view never remount.
   const page = (nativeContent: ReactNode) => (
     <BrowserPage
+      deploymentId={deploymentId}
       nativeContent={nativeContent}
       pendingStatus={
         props.pendingStatus ??

@@ -12,7 +12,7 @@ import { frontTabCases } from "@opensteer/client/test-support";
 import { MockHostClient } from "@opensteer/client/mock";
 import { createId, TabSchema, TabIdSchema } from "@opensteer/core";
 import type { WebViewMessageEvent, WebViewProps } from "react-native-webview";
-import { NativeFrame, HostedMobilePage } from "./hosted-browser.js";
+import { NativeFrame, HostedMobilePage, HostedLaunch } from "./hosted-browser.js";
 
 const native = vi.hoisted(() => ({
   injectJavaScript: vi.fn(),
@@ -31,7 +31,7 @@ vi.mock("react-native", () => ({
     <button onClick={onPress}>{title}</button>
   ),
   TextInput: "input",
-  Modal: "div",
+  Modal: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   Image: "img",
   StyleSheet: { create: (styles: unknown) => styles, absoluteFill: {} },
 }));
@@ -40,6 +40,24 @@ vi.mock("../ui/foreground.js", () => ({ useAppForeground: () => native.foregroun
 vi.mock("../ui/primitives.js", () => ({ AppText: "span" }));
 vi.mock("../theme.js", () => ({ color: {}, space: {} }));
 vi.mock("./floating-page.js", () => ({ usePageChrome: () => null }));
+vi.mock("./toolbar.js", () => ({
+  ToolbarMenu: ({
+    title,
+    sections,
+  }: {
+    title: string;
+    sections: { label: string; onPress: () => void }[][];
+  }) => (
+    <div>
+      {title}
+      {sections.flat().map((row) => (
+        <button key={row.label} onClick={row.onPress}>
+          {row.label}
+        </button>
+      ))}
+    </div>
+  ),
+}));
 vi.mock("./browser-page.js", () => ({
   BrowserPage: ({ nativeContent }: { nativeContent: React.ReactNode }) => nativeContent,
 }));
@@ -350,6 +368,37 @@ it("discards a failed native load and ignores late messages until a manual retry
   }
 });
 
+it("knows which profile is launching before the cloud returns a tab", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const client = new MockHostClient({ latencyMs: 0 });
+  await client.load();
+  const browser = new HostedBrowser(
+    client,
+    {
+      browserId: "cloud",
+      profileId: client.getSnapshot().browserProfiles[0]!.id,
+      computerId: createId("runner"),
+    },
+    { open: async () => ({ signedOut: true }), hint: vi.fn() },
+  );
+  const manage = vi.fn();
+  vi.spyOn(workspaceBrowsers(client), "launching").mockReturnValue(browser);
+  try {
+    await act(async () => root.render(<HostedLaunch client={client} onManage={manage} />));
+    expect(container.textContent).toContain("Using Personal · Cloud Computer");
+    const button = [...container.querySelectorAll("button")].find(
+      (b) => b.textContent === "Manage profiles…",
+    );
+    await act(async () => button!.click());
+    expect(manage).toHaveBeenCalledOnce();
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
 it("offers a sleeping pin its saved page without opening a WebView over the wrong tab", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");
@@ -394,6 +443,7 @@ it("offers a sleeping pin its saved page without opening a WebView over the wron
     act(async () =>
       root.render(
         <HostedMobilePage
+          deploymentId="test"
           browser={browser}
           hostClient={client}
           tabId={tabId}
@@ -453,6 +503,7 @@ it.each(frontTabCases)(
       selected = TabIdSchema.parse(tabId);
       root.render(
         <HostedMobilePage
+          deploymentId="test"
           browser={browser}
           hostClient={client}
           tabId={selected}
