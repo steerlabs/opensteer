@@ -170,6 +170,7 @@ async function runTrial(trial: Trial): Promise<FirstRunTrialVerdict> {
       .click();
     if (trial === "settled") await homeReady(page);
     await skipToPhoneStep(page);
+    await page.locator(".add-device-card", { hasText: phoneStepTitle }).click();
     const shown = await phoneStepSettles(page);
     await page.screenshot({ path: path.join(directory, "phone-step.png") });
     const accountLink = await page.evaluate(accountLinkStatus);
@@ -261,15 +262,18 @@ async function signIn(app: ElectronApplication, page: Page, accountOrigin: strin
   const authorizeUrl = await openedByPress(
     app as unknown as ElectronAppCalls,
     `${accountOrigin}/api/auth/oauth2/authorize`,
-    // Google's way in; the account service's App Review form below it signs the journey in.
     () =>
       page
         .getByRole("button", { name: desktopFirstScreenWords.continueWithGoogle, exact: true })
         .click(),
     settleMs,
   );
+  // The account service sends a person straight on to the provider they pressed. The journey signs
+  // in on the service's own page, as App Review does, so its browser asks without that choice.
+  const ownPage = new URL(authorizeUrl);
+  ownPage.searchParams.delete("provider");
   const { callback } = await signInAtAccount({
-    authorizeUrl,
+    authorizeUrl: ownPage.toString(),
     email: journeyAccount.email,
     password: journeyAccount.password,
     tls: { ca: accountTls.ca },
@@ -286,13 +290,23 @@ async function homeReady(page: Page): Promise<void> {
 /** Through the setup steps, as soon as each appears, to the New task page's "Add your phone" card. */
 async function skipToPhoneStep(page: Page): Promise<void> {
   let previous: string | null = null;
-  for (let step = 0; step < 6; step += 1) {
+  for (let step = 0; step < 8; step += 1) {
     const title = await nextSetupStep(page, previous);
     if (title === phoneStepTitle) return;
     const move = setupMoves[title];
     if (move === undefined) throw new Error(`the setup walk has no move for "${title}"`);
-    await page.getByRole("button", { name: move, exact: true }).click();
-    previous = title;
+    // The app can move on from a step by itself; the walk then goes on from the one it shows.
+    const moved = await page
+      .getByRole("button", { name: move, exact: true })
+      .click({ timeout: 10_000 })
+      .then(
+        () => true,
+        () => false,
+      );
+    process.stdout.write(
+      `first-run step "${title}": ${moved ? `pressed "${move}"` : "gone before it could be pressed"}\n`,
+    );
+    if (moved) previous = title;
   }
   throw new Error(`the setup steps never reached "${phoneStepTitle}"`);
 }
