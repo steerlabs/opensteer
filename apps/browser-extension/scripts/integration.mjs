@@ -155,6 +155,7 @@ const nativeSocketDirectory = await mkdtemp(path.join("/tmp", "os-ext-cn-"));
 const nativeSocketPath = path.join(nativeSocketDirectory, "chrome-native.sock");
 const nativeHost = {
   calls: 0,
+  legacy: false,
   next: null,
 };
 const nativeSockets = new Set();
@@ -197,7 +198,7 @@ const nativeServer = createNetServer((socket) => {
       handled = true;
       socket.off("data", onData);
       const parsed = ChromeNativeRequestSchema.safeParse(messages[0]);
-      if (!parsed.success) {
+      if (!parsed.success || (nativeHost.legacy && parsed.data.profiles)) {
         socket.destroy();
         return;
       }
@@ -1415,16 +1416,31 @@ try {
   await waitUntil(() => host.clients.get(online.sourceId)?.readyState === 1, "fresh connection");
 
   // The same Deployment ID with a new key needs confirmation, even on an explicit request.
+  host.loopbackMode = "down";
+  host.clients.get(online.sourceId).terminate();
+  await waitUntil(
+    async () => (await status()).value.connections[0].state === "offline",
+    "Home moved",
+  );
   host.loopbackMode = "impostor";
+  nativeHost.legacy = true;
   const beforeChange = host.pairAttempts.length;
   const unconfirmed = await connectViaNative({
     invitation: invitation({ order: "loopback-only", key: impostorKey }).text,
     ok: true,
   });
+  nativeHost.legacy = false;
   assert.equal(unconfirmed.value.nativeState, "needs-desktop");
   assert.equal(host.pairAttempts.length, beforeChange);
   assert.deepEqual(await connections(), [online]);
-  passed("a new key alone cannot replace Home or add a duplicate connection");
+  await openPopup();
+  await popup.getByText("Move not confirmed", { exact: true }).waitFor();
+  await popup
+    .getByText(/Update Opensteer on this (Mac|computer), sign in, then choose Try again/)
+    .waitFor();
+  passed(
+    "an older desktop after a move prompts for an update without replacing or duplicating Home",
+  );
 
   // Another Deployment on loopback: its pairing never carries Home's token.
   host.loopbackMode = "other";
