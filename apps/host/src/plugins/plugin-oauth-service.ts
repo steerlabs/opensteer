@@ -1053,12 +1053,24 @@ export class PluginOAuthService {
       provider: input.binding.provider,
       registryRevision: input.binding.revision,
       requestedScopes: input.binding.scopes,
-      binding: authorization.context.binding,
+      // The person may have signed in on a computer this Opensteer has moved away from since.
+      binding: {
+        ...authorization.context.binding,
+        deploymentAuthorityDigest: broker.deploymentAuthorityDigest,
+      },
     };
     if (operation === "oauthRefresh") {
       const refresh = raw as PluginBrokerInput<"oauthRefresh">;
       const key = `refresh:${refresh.resultId}`;
       let pending = await this.options.store.read(key, owner, refreshSchema);
+      if (
+        pending &&
+        pending.context.binding.deploymentAuthorityDigest !== broker.deploymentAuthorityDigest
+      ) {
+        // Asked before a move, with the proof of the computer it left: Account refuses that one.
+        await this.options.store.remove(key, owner, pending.context.expiresAt);
+        pending = null;
+      }
       if (!pending) {
         const keys = generateOAuthBrokerEphemeralKeyPair();
         const context = OAuthBrokerPluginRefreshContextSchema.parse({
