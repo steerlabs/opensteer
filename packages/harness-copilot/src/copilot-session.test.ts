@@ -151,6 +151,19 @@ describe("a GitHub Copilot turn", () => {
     expect(seen.all("run.completed")).toHaveLength(1);
   });
 
+  it("never sends a message ahead of the prompt it follows", async () => {
+    const copilot = new FakeCopilot();
+    const { session } = await start(copilot);
+    copilot.onSend = () => undefined;
+    const running = session.execute(runInput([humanInput("hi")]));
+    await expect(session.steer!({ input: humanInput("more") })).rejects.toMatchObject({
+      code: "conflict",
+    });
+    await vi.waitFor(() => expect(copilot.called("send")).toHaveLength(1));
+    await session.stop();
+    await running;
+  });
+
   it("does not call a message undelivered when the process ends under it", async () => {
     const copilot = new FakeCopilot();
     copilot.onSend = ({ clientTurnId }) => {
@@ -440,6 +453,19 @@ describe("work Copilot leaves running", () => {
     // The same news again finds nothing left to show.
     await session.execute(runInput([wakeInput(wakeId)]));
     expect(copilot.called("send")).toHaveLength(1);
+  });
+
+  it("reports a command although its list changed again as the Run ended", async () => {
+    const copilot = new FakeCopilot();
+    copilot.tasks = [{ ...shell, status: "running" }];
+    copilot.onSend = ({ clientTurnId }) => {
+      copilot.read(clientTurnId);
+      copilot.emit("assistant.idle", {});
+      copilot.emit("session.background_tasks_changed", {});
+    };
+    const { background, session } = await start(copilot);
+    await session.execute(runInput([humanInput("run it")]));
+    expect(background).toMatchObject([{ id: "0", type: "running" }]);
   });
 
   it("shows Copilot's own turn first when the person writes before it is taken", async () => {

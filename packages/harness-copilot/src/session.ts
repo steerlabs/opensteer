@@ -154,7 +154,9 @@ export class CopilotHarnessSession implements HarnessSession {
   readonly #agents: CopilotAgents = new Map();
   #settling = 0;
   #stopping: Promise<void> | undefined;
-  #taskRevision = 0;
+  /** Copilot's list of tasks: how often it was asked for, and the latest answer taken. */
+  #tasksAsked = 0;
+  #tasksRead = 0;
   #todoRevision = 0;
   #turn: CopilotTurn | undefined;
   /** Copilot compares folders by their real path, so one reached through a link would lose its trust. */
@@ -688,7 +690,8 @@ export class CopilotHarnessSession implements HarnessSession {
     const native = this.#requireNative();
     const turn = this.#turn;
     if (
-      !turn ||
+      // Before Copilot has read the prompt, this message would come first.
+      !turn?.prompted ||
       turn.terminal ||
       turn.interrupted ||
       turn.compacting ||
@@ -927,25 +930,27 @@ export class CopilotHarnessSession implements HarnessSession {
   /** Ends the Run, first reporting what the agent leaves running. */
   async #settle(turn: CopilotTurn): Promise<void> {
     const settling = (this.#settling += 1);
-    if (!turn.interrupted && !turn.failure) await this.#readTasks("ending");
+    if (!turn.interrupted && !turn.failure) await this.#readTasks();
     if (turn.terminal || this.#settling !== settling) return;
     if (turn.interrupted) this.#finish(turn, "interrupted");
     else if (turn.failure) this.#fail(turn, turn.failure);
     else this.#finish(turn, "completed");
   }
 
-  async #readTasks(run: "ending" | undefined = undefined): Promise<void> {
+  async #readTasks(): Promise<void> {
     const native = this.#native;
     if (!native) return;
-    const revision = (this.#taskRevision += 1);
+    const order = (this.#tasksAsked += 1);
     try {
       const { tasks } = await withTimeout(native.rpc.tasks.list(), taskListMs, {
         timeoutError: () => new Error("GitHub Copilot did not list its tasks in time"),
       });
       // The lists are read side by side. A late one must not bring back a finished command.
-      if (!this.usable || this.#taskRevision !== revision) return;
-      this.#work.reconcile(tasks, run ?? (this.#turn ? "active" : "none"));
-      if (this.#turn?.reconcile(tasks)) this.#reconsider(this.#turn);
+      if (!this.usable || order < this.#tasksRead) return;
+      this.#tasksRead = order;
+      const turn = this.#turn;
+      this.#work.reconcile(tasks, turn ? (turn.idle ? "ending" : "active") : "none");
+      if (turn?.reconcile(tasks)) this.#reconsider(turn);
     } catch (error) {
       // What still runs is unknown, so no later Run may inherit it.
       this.#reusable = false;

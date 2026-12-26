@@ -2,6 +2,7 @@ import { harnessCatalogEntry } from "@opensteer/core";
 import type { HarnessSetupMethod } from "@opensteer/protocol";
 import type { EnvironmentSummary } from "./client.js";
 import { addAccountComplete } from "./ai-accounts.js";
+import { observedAccountConnection } from "./connection-usage.js";
 import { placementAccountTitle } from "./model-catalog.js";
 import type { ThreadPlacementOption } from "./thread-placement.js";
 
@@ -147,9 +148,9 @@ export function setupAiRows(
       matched !== undefined && ready.filter((other) => matches(matched, other)).length > 1;
     return {
       account: shared ? placementAccountTitle(placement) : null,
+      // An engine can also run on models of the person's own, with nobody signed in.
       detail:
-        matched &&
-        placement.observedConnections?.every(({ status }) => status === "connected") !== false
+        matched && observedAccountConnection(placement.observedConnections)
           ? "Signed in"
           : placement.source?.kind === "compatible-endpoint"
             ? "Running on this computer"

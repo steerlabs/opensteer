@@ -12,6 +12,7 @@ function placement(overrides: Partial<ThreadPlacementOption>): ThreadPlacementOp
     environmentKind: "main",
     harnessAuthenticationAllowed: true,
     harnessInstanceId: "hin_claude",
+    observedConnections: [{ connectionSlot: "primary", label: "Claude", status: "connected" }],
     setupAvailable: true,
     setupMethods: [],
     source: null,
@@ -190,6 +191,19 @@ describe("setup AI rows", () => {
         [environment([available("copilot", "github-copilot"), pi])],
       ),
     ).toMatchObject({ more: [], rows: [{ kind: "ready", name: "GitHub Copilot" }] });
+    // Models of the person's own run with nobody signed in.
+    expect(
+      setupAiRows(
+        [
+          placement({
+            driverKind: "copilot",
+            observedConnections: [{ status: "authentication-required" }] as never,
+            sourceId: "github-copilot",
+          }),
+        ],
+        [environment([available("copilot", "github-copilot")])],
+      ).rows,
+    ).toMatchObject([{ detail: "Ready", kind: "ready" }]);
   });
 
   it("offers nothing new while this computer is away", () => {
