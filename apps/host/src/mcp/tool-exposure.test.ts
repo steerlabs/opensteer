@@ -6,10 +6,12 @@ import {
   type AgentGrant,
   type Thread,
   type ThreadAccessMode,
+  ThreadAccessModeSchema,
 } from "@opensteer/core";
 import type { RunToolCapabilities } from "@opensteer/agent-tools";
 import { describe, expect, it, vi } from "vitest";
 import { runToolCapabilitiesFor } from "../agents/browser-capability.js";
+import { agentToolsPlanForRun } from "../agents/agent-tools-plan.js";
 import type { AgentCaller } from "./agent-caller.js";
 import { OpensteerMcpService } from "./opensteer-mcp-service.js";
 import {
@@ -236,6 +238,70 @@ describe("tool-exposure helpers", () => {
       }),
     ).toEqual({ tabs: true, pages: false, computerUse: true, apps: true });
   });
+});
+
+describe("the tools a Run's engine is told to expect", () => {
+  // Codex refuses a conversation whose tools differ from the plan's, so a name only one side has
+  // would stop every Run there.
+  const grants: (AgentGrant | undefined)[] = [
+    undefined,
+    { scope: "everything" },
+    { scope: "selected", tasks: true, resources: [] },
+    {
+      scope: "selected",
+      tasks: false,
+      resources: [
+        { kind: "plugin", target: { kind: "installed", pluginId: "fixture" }, access: "read" },
+      ],
+    } as AgentGrant,
+  ];
+  it.each(ThreadAccessModeSchema.options)(
+    "are exactly what the Host serves (%s)",
+    async (accessMode) => {
+      const seen = new Set<string>();
+      for (const driverKind of ["codex", "claude"])
+        for (const personalContext of [true, false])
+          for (const computerTool of [true, false])
+            for (const grant of grants) {
+              const capabilities = runToolCapabilitiesFor({
+                driverKind,
+                accessMode,
+                personalContext,
+                computerTool,
+              });
+              const plan = agentToolsPlanForRun({
+                purpose: "task",
+                accessMode,
+                capabilities,
+                personalContext,
+                ...(grant ? { grant } : {}),
+              });
+              const caller = makeRunCaller({
+                accessMode,
+                capabilities,
+                personalContext,
+                ...(grant ? { grant } : {}),
+              });
+              const service = new OpensteerMcpService({
+                callers: { authenticate: async () => caller },
+                handlers: {},
+                store: {} as never,
+              });
+              const { client, close } = await connectClient(service, caller);
+              try {
+                const served = (await client.listTools()).tools.map(({ name }) => name);
+                expect(served).toEqual(plan.tools);
+                expect(client.getServerCapabilities()).not.toHaveProperty("resources");
+                seen.add(served.join());
+              } finally {
+                await close();
+                await service.close();
+              }
+            }
+      // The combinations reach different tool lists, not one list many times.
+      expect(seen.size).toBeGreaterThan(3);
+    },
+  );
 });
 
 describe("OpensteerMcpService deferred-proxy exposure", () => {

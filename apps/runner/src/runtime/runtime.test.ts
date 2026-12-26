@@ -91,7 +91,7 @@ import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { z } from "zod";
 import WebSocket from "ws";
 import { delay } from "@opensteer/shared/delay";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { thoughtHoldMs } from "./held-for-readers.js";
 import { getCurrentTest } from "vitest/suite";
 import {
@@ -104,7 +104,6 @@ import {
   prepareHarnessProviderState,
 } from "../harness/harness-provider-state.js";
 import { createHarnessRegistry } from "../harness/harness-registry.js";
-import { loadAgentSkillBundle } from "../skills/agent-skills.js";
 import {
   AgentsWorkSession,
   CausallyOrderedRunnerSink,
@@ -141,8 +140,10 @@ const testAgentSkills = {
     "opensteer:skills": "/runner/agent-skills/skills/skills",
     "opensteer:memory": "/runner/agent-skills/skills/memory",
     "opensteer:home-setup": "/runner/agent-skills/skills/home-setup",
+    "opensteer:manager": "/runner/agent-skills/skills/manager",
     "opensteer:plugins": "/runner/agent-skills/skills/plugins",
     "opensteer:browser": "/runner/agent-skills/skills/browser",
+    "opensteer:code": "/runner/agent-skills/skills/code",
     "opensteer:computer-use": "/runner/agent-skills/skills/computer-use",
     "opensteer:computers": "/runner/agent-skills/skills/computers",
     "opensteer:devices": "/runner/agent-skills/skills/devices",
@@ -461,6 +462,89 @@ describe("RunnerRuntime", () => {
     } finally {
       await runtime.close();
     }
+  });
+
+  /** A Run of an engine that would be kept warm, whose processes are listed only while `answers`. */
+  async function listedRun(answers: () => boolean) {
+    const registry = new HarnessRegistry();
+    const driver = new FakeHarnessDriver("listed-run", () =>
+      Object.assign(new FakeHarnessSession(), { releaseForReuse: async () => true }),
+    );
+    driver.capabilities = { ...driver.capabilities, warmReuse: true };
+    registry.registerDriver(driver);
+    const environmentId = createId("environment");
+    const command = executeCommand(environmentId, driver.kind);
+    const containment = new ExecutionContainment({
+      bootId: "listed-run",
+      dataDirectory: testPrivateStateRoot,
+      listAnswerMs: 20,
+      listProcesses: () => (answers() ? Promise.resolve([]) : new Promise(() => undefined)),
+      terminationGraceMs: 20,
+    });
+    const runtime = configuredRuntime({
+      containment,
+      environmentId,
+      registry,
+      stopTimings: { graceMs: 20, uncontainedRetryMs: 30 },
+    });
+    onTestFinished(async () => void (await runtime.close()));
+    const ends: string[] = [];
+    const sink: RunnerMessageSink = {
+      async send(report) {
+        if (
+          report.type === "runner.event" &&
+          ["run.completed", "run.failed", "run.interrupted"].includes(report.event.type)
+        )
+          ends.push(report.event.type);
+      },
+    };
+    await reconcile(registry, command);
+    await runtime.attach(
+      { ...testConnectionFence, type: "host.executions.attached", leaseMs: 60_000, results: [] },
+      sink,
+    );
+    await expect(runtime.handleCommand(command, sink)).resolves.toMatchObject({
+      status: "accepted",
+    });
+    const next = () =>
+      runtime.handleCommand(
+        RunnerCommandSchema.parse({
+          ...command,
+          commandId: createId("command"),
+          context: { ...command.context, runId: createId("run") },
+        }),
+        sink,
+      );
+    return { ends, next };
+  }
+
+  it("ends a Run as it ended when one look at its processes gets no answer", async () => {
+    let looks = 0;
+    const { ends, next } = await listedRun(() => (looks += 1) > 1);
+    await vi.waitFor(() => expect(ends).toEqual(["run.completed"]), { timeout: 5_000 });
+    await vi.waitFor(async () => expect(await next()).toMatchObject({ status: "accepted" }));
+  });
+
+  it("holds the next Run while no look gets an answer, and confirms the end when one does", async () => {
+    vi.useFakeTimers({
+      toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+    onTestFinished(() => void vi.useRealTimers());
+    let answers = false;
+    const { ends, next } = await listedRun(() => answers);
+    const passUntilEnds = async (count: number) => {
+      while (ends.length < count) await vi.advanceTimersByTimeAsync(100);
+    };
+    await passUntilEnds(1);
+    expect(ends).toEqual(["run.failed"]);
+    expect(await next()).toMatchObject({
+      error: { reason: "previous-stop-unconfirmed", retryable: true },
+      status: "rejected",
+    });
+    answers = true;
+    await passUntilEnds(2);
+    expect(ends).toEqual(["run.failed", "run.interrupted"]);
+    expect(await next()).toMatchObject({ status: "accepted" });
   });
 
   it.each(["timeout", "shutdown"] as const)("reaps background processes on %s", async (mode) => {
@@ -1867,6 +1951,71 @@ describe("RunnerRuntime", () => {
     }
   });
 
+  it("has several reports of every Run of a large team on the way at once", async () => {
+    const driverKind = HarnessIdSchema.parse("large-team-reports-test");
+    const registry = new HarnessRegistry();
+    const sessions: HeldHarnessSession[] = [];
+    const start = async () => {
+      const session = new HeldHarnessSession();
+      sessions.push(session);
+      return session;
+    };
+    registry.registerDriver({
+      ...catalogDriver(driverKind),
+      create: async ({ instanceId }) => ({
+        capabilities: fakeHarnessCapabilities,
+        accessModes: fakeHarnessAccessModes,
+        sources: fakeHarnessSources,
+        close: async () => undefined,
+        instanceId,
+        resumeSession: start,
+        startSession: start,
+      }),
+    });
+    const environmentId = createId("environment");
+    const runtime = configuredRuntime({ environmentId, registry });
+    const first = executeCommand(environmentId, driverKind);
+    const team = 200;
+    const each = 5;
+    // The Host reads everything and has committed nothing yet.
+    const said = new Map<string, number>();
+    const sink: RunnerMessageSink = {
+      send: async (message) => {
+        if (message.type === "runner.event" && message.event.type === "assistant.message")
+          said.set(message.event.runId, (said.get(message.event.runId) ?? 0) + 1);
+      },
+    };
+    try {
+      await reconcile(registry, first);
+      for (let index = 0; index < team; index += 1) {
+        const next = index === 0 ? first : executeCommand(environmentId, driverKind);
+        const { harness, harnessInstanceId } = first.context;
+        await expect(
+          runtime.handleCommand(
+            { ...next, context: { ...next.context, harness, harnessInstanceId } },
+            sink,
+          ),
+        ).resolves.toEqual({ status: "accepted" });
+      }
+      await waitUntil(() => sessions.length === team);
+      for (let index = 0; index < each; index += 1)
+        for (const session of sessions)
+          session.publish({
+            type: "assistant.message",
+            data: {
+              content: [{ type: "text", text: `Step ${index}` }],
+              messageId: createId("message"),
+            },
+          });
+      await waitUntil(
+        () => [...said.values()].reduce((sum, count) => sum + count, 0) === team * each,
+      );
+      expect([...said.values()]).toEqual(Array.from({ length: team }, () => each));
+    } finally {
+      await runtime.close();
+    }
+  });
+
   it("refuses to sign an AI engine out or remove it while a Run is executing on it", async () => {
     const driverKind = HarnessIdSchema.parse("profile-busy-test");
     const registry = new HarnessRegistry();
@@ -2765,8 +2914,13 @@ describe("RunnerRuntime", () => {
       messages.flatMap((message) =>
         message.type === "runner.harness-installation" ? [message.installation] : [],
       );
-    vi.spyOn(registry, "driverInstallation").mockImplementation(async () => ({
-      descriptor: { latestVersion: "2.0.0", scope: "all", update: "available", version: "1.0.0" },
+    const available = {
+      descriptor: {
+        latestVersion: "2.0.0",
+        scope: "all" as const,
+        update: "available" as const,
+        version: "1.0.0",
+      },
       plan: {
         // Holds the update open until the test lets it fail, changing nothing.
         args: [
@@ -2780,7 +2934,16 @@ describe("RunnerRuntime", () => {
         serializationKey: "npm",
         targetVersion: "2.0.0",
       },
-    }));
+    };
+    let midway: AbortSignal | undefined;
+    vi.spyOn(registry, "driverInstallation").mockImplementation(async (_kind, signal, mode) => {
+      if (mode === "cached") {
+        // Asked for during the update, and slower than it.
+        midway = signal;
+        await once(signal!, "abort");
+      }
+      return available;
+    });
     const runtime = configuredRuntime({
       environmentId,
       registry,
@@ -2809,8 +2972,10 @@ describe("RunnerRuntime", () => {
       await writeFile(finish, "");
       await vi.waitFor(
         () => expect(reports().at(-1)).toMatchObject({ automaticUpdates: true, update: "failed" }),
-        { timeout: 5_000 },
+        { timeout: 4_000 },
       );
+      // Its answer, "available", would have replaced the failure.
+      expect(midway?.aborted).toBe(true);
     } finally {
       await runtime.close();
       await rm(directory, { recursive: true, force: true });
@@ -11801,6 +11966,7 @@ function configuredRuntime(
     readonly networkSecrets?: readonly string[];
     readonly privateStateDirectory?: string;
     readonly registry: HarnessRegistry;
+    readonly stopTimings?: ConstructorParameters<typeof RunnerRuntime>[0]["stopTimings"];
     readonly workspacePrepare?: ConstructorParameters<
       typeof RunnerRuntime
     >[0]["agentHome"]["prepare"];
@@ -11825,6 +11991,7 @@ function configuredRuntime(
       ...(input.logger ? { logger: input.logger } : {}),
       ...(input.machineAccess ? { machineAccess: input.machineAccess } : {}),
       ...(input.memoryKills ? { memoryKills: input.memoryKills } : {}),
+      ...(input.stopTimings ? { stopTimings: input.stopTimings } : {}),
       ...(input.engineKilled ? { engineKilled: input.engineKilled } : {}),
       ...(input.enginesStartingAtOnce
         ? { enginesStartingAtOnce: input.enginesStartingAtOnce }
@@ -12120,6 +12287,45 @@ it("retains a plugin through the Run and its idle warm engine until disposal", a
     await expect(stat(directory)).rejects.toMatchObject({ code: "ENOENT" });
   } finally {
     await rm(stateDirectory, { recursive: true, force: true });
+  }
+});
+
+it("tells its person in plain words that the computer's disk is full", async () => {
+  const root = await mkdtemp(join(tmpdir(), "runtime-disk-full-"));
+  const environmentId = createId("environment");
+  const { command } = commandWithRequiredAttachment(environmentId);
+  const messages: RunnerOperationalReport[] = [];
+  const registry = new HarnessRegistry();
+  const driver = new FakeHarnessDriver("test-driver", () => new FakeHarnessSession());
+  Object.defineProperty(driver, "capabilities", {
+    value: { ...fakeHarnessCapabilities, messageAttachments: {} },
+  });
+  registry.registerDriver(driver);
+  const hostTransport = createHostTransport({
+    mode: "development",
+    hostOrigin: new URL("https://host.example"),
+  });
+  const full = Object.assign(new Error(`ENOSPC: no space left on device, mkdir '${root}'`), {
+    code: "ENOSPC",
+  });
+  const runtime = configuredRuntime({
+    environmentId,
+    registry,
+    attachmentCache: new AttachmentCache({
+      root: join(root, "cache"),
+      hostTransport: { ...hostTransport, request: () => Promise.reject(full) },
+    }),
+  });
+  try {
+    await reconcile(registry, command);
+    await runtime.handleCommand(command, { send: async (message) => void messages.push(message) });
+    await waitUntil(() => hasEvent(messages, "run.failed"));
+    const said = JSON.stringify(messages);
+    expect(said).toContain("This computer's disk is full. Free some space on it.");
+    expect(said).not.toContain("ENOSPC");
+  } finally {
+    await runtime.close();
+    await rm(root, { recursive: true, force: true });
   }
 });
 
@@ -13182,72 +13388,45 @@ it("emits runner.run-working after session-bound, gates on Host support, and rep
   }
 });
 
-it("seeds memory pass prompts on Agent home attach, preserves edits, and re-seeds when deleted", async () => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "runner-memory-prompts-")));
+it("writes nothing of its own in Agent home: a task's folder is there once one starts in it, empty", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "runner-agent-home-files-")));
   const homePath = join(root, "home");
-  const privateDir = join(root, "private");
-  await mkdir(homePath, { recursive: true });
-  await mkdir(privateDir, { recursive: true });
-  const environmentId = createId("environment");
+  const runnerData = join(root, "runner-data");
+  await mkdir(homePath);
+  await mkdir(runnerData);
+  const manager = new AgentHomeManager(createId("runner"), runnerData);
+  const driver = new FakeHarnessDriver("claude");
   const registry = new HarnessRegistry();
-  const realBundle = await loadAgentSkillBundle(
-    fileURLToPath(new URL("../../agent-skills", import.meta.url)),
-  );
-  const runtime = runtimeWithLeaseGrants({
-    agentHome: {
-      folder: async ({ path }) => path,
-      prepare: async () => ({
-        path: homePath,
-        instructions: undefined,
-      }),
-    },
-    agentSkills: realBundle,
-    bootId: "boot-memory-prompts",
-    browserHarnessExecutable: testBrowserHarnessExecutable,
-    dataDirectory: privateDir,
-    deploymentShape: testPersonalDeploymentShape,
+  registry.registerDriver(driver);
+  const environmentId = createId("environment");
+  const runtime = configuredRuntime({
     environmentId,
-    harnesses: registry,
-    mode: "development",
-    nativeFsHelperBinary: testNativeFsHelperBinary,
-    nodeExecutable: process.execPath,
-    privateStateDirectory: privateDir,
-    projectContinuationIdentity,
+    registry,
+    workspacePrepare: (input) => manager.prepare(input),
   });
-  try {
-    const controller = new AbortController();
-    const home = {
-      agentHome: {
-        computerId: createId("runner"),
-        path: homePath,
-      },
-      signal: controller.signal,
+  const workspace = {
+    kind: "agent-home" as const,
+    folder: { computerId: manager.computerId, path: homePath },
+  };
+  const run = async (folder?: string) => {
+    const execute = {
+      ...executeCommand(environmentId, "claude"),
+      workspace,
+      ...(folder ? { folder } : {}),
     };
-    await runtime.observeAgentHomeSettings(async () => undefined, home);
-    const bundledLight = await readFile(
-      join(realBundle.paths["opensteer:memory"], "references/light-pass.md"),
-      "utf8",
-    );
-    const bundledNightly = await readFile(
-      join(realBundle.paths["opensteer:memory"], "references/nightly.md"),
-      "utf8",
-    );
-    expect(await readFile(join(homePath, "memory/prompts/light.md"), "utf8")).toBe(bundledLight);
-    expect(await readFile(join(homePath, "memory/prompts/nightly.md"), "utf8")).toBe(
-      bundledNightly,
-    );
-
-    // Custom edits survive subsequent syncs.
-    await writeFile(join(homePath, "memory/prompts/light.md"), "# Custom light pass\n", "utf8");
-    await runtime.observeAgentHomeSettings(async () => undefined, home);
-    expect(await readFile(join(homePath, "memory/prompts/light.md"), "utf8")).toBe(
-      "# Custom light pass\n",
-    );
-
-    // Deleting a customized file resets it to the bundled default on the next sync.
-    await rm(join(homePath, "memory/prompts/light.md"));
-    await runtime.observeAgentHomeSettings(async () => undefined, home);
-    expect(await readFile(join(homePath, "memory/prompts/light.md"), "utf8")).toBe(bundledLight);
+    await reconcile(registry, execute);
+    await runtime.handleCommand(execute, { send: async () => undefined });
+    await waitUntil(() => runtime.activeRunIds().length === 0);
+  };
+  try {
+    await runtime.observeAgentHomeSettings(async () => undefined, {
+      agentHome: workspace.folder,
+      signal: new AbortController().signal,
+    });
+    await run();
+    expect(await readdir(homePath)).toEqual([]);
+    await run("manager");
+    expect(await readdir(homePath, { recursive: true })).toEqual(["manager"]);
   } finally {
     await runtime.close();
     await rm(root, { force: true, recursive: true });

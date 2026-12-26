@@ -29,19 +29,31 @@ function arrival(folder: string, archiveId: string) {
   };
 }
 
-/** Brings the Home's own files here until all of the sealed source's are; its answer is `arrive`'s. */
+/**
+ * Brings the Home's own files here until all of the sealed source's are; its answer is `arrive`'s.
+ * With `latestMigration`, a source with a newer database than this computer can read ends the move
+ * at once. A Mac leaves it out: there the move waits, and goes on once Opensteer is updated.
+ */
 export async function receiveHostCopy(
   folder: string,
   offer: TransferCopyOffer,
   signal?: AbortSignal,
+  latestMigration?: string,
 ): Promise<number> {
   const copy = offer.copies.find(({ name }) => name === "host");
   if (!copy) throw new Error("This offer has none of the Home's own files");
   await mkdir(folder, { recursive: true, mode: 0o700 });
-  // What an earlier move that ended brought is of no use to this one.
-  for (const name of await readdir(folder))
-    if (name !== offer.archiveId) await rm(join(folder, name), { recursive: true, force: true });
-  return arrive({ ...offer, ...copy }, arrival(folder, offer.archiveId), signal);
+  const status = await arrive(
+    { ...offer, ...copy, ...(latestMigration ? { latestMigration } : {}) },
+    arrival(folder, offer.archiveId),
+    signal,
+  );
+  // What earlier moves brought that ended stays until this one has everything, or needs their room:
+  // then the Opensteer it comes from is at work, with all its files.
+  if (status === 0 || status === 6)
+    for (const name of await readdir(folder))
+      if (name !== offer.archiveId) await rm(join(folder, name), { recursive: true, force: true });
+  return status;
 }
 
 /**

@@ -42,7 +42,6 @@ import {
   testMessagingRunnerId,
   testModelSelection,
 } from "./store.integration.test-support.js";
-import { personTaskReader } from "./task-reader.js";
 import { TriggerStore } from "./trigger-store.js";
 
 /** The route tables the release before chats had, exactly as its schema (the baseline) made them. */
@@ -1059,12 +1058,7 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
     );
     expect(blankThread.title).toBe("Task");
 
-    const triggerDetail = await triggers.getForOwner(
-      trigger.id,
-      fixture.userId,
-      5,
-      personTaskReader,
-    );
+    const triggerDetail = await triggers.getForOwner(trigger.id, fixture.userId, 5);
     const cleanedTrigger = TriggerViewSchema.parse(triggerDetail!.trigger);
     expect(cleanedTrigger.name).toBe(outsideName(hundredEmoji, 160));
     expect(cleanedTrigger.name.length).toBe(160);

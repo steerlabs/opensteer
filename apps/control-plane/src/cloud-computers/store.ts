@@ -11,7 +11,7 @@ import type {
   WorkspaceWake,
 } from "@opensteer/control-plane-protocol";
 import { connectLastSeen } from "../account/connect-last-seen.js";
-import { homeMayStartWork, keepsLease } from "../main-computer/lease.js";
+import { homeMayStartWork, keepsLease, leaseRunOut } from "../main-computer/lease.js";
 import { cancelAndRefundCheckout } from "./checkout-compensation.js";
 import {
   CloudComputerCancelledLate,
@@ -63,7 +63,7 @@ import {
 import { TransferTargetSchema } from "@opensteer/control-plane-protocol/main-computer";
 import { digestSecret, equalSecretDigests } from "@opensteer/shared/secretDigest";
 import { z } from "zod";
-import { DeploymentIdSchema, HostKeyFingerprintSchema } from "@opensteer/core";
+import { DeploymentIdSchema, HostKeyFingerprintSchema, type DeploymentId } from "@opensteer/core";
 import type { HostDiscoveryEnvelope } from "@opensteer/deployment-authority";
 import {
   sql,
@@ -139,6 +139,12 @@ export type CloudComputerFinding =
       readonly minutes: number;
     }
   | {
+      /** Its lapse is over, and has been for these minutes. It is kept; see `deletesLapsed`. */
+      readonly event: "account.cloud_computer.deletion_due";
+      readonly computerId: CloudComputerId;
+      readonly minutes: number;
+    }
+  | {
       readonly event: "account.pool.low";
       readonly pool: "backup" | "egress" | "computer";
       readonly free: number;
@@ -175,6 +181,11 @@ export interface StoreOptions {
   readonly onBillingAttention?: (message: string) => void;
   /** Where Stripe's checkout and billing pages send the person back. */
   readonly returnUrl?: URL;
+  /**
+   * Whether the end of a lapse deletes the Cloud Computer. The service leaves it off, since that
+   * can still erase one that was paid for: the watch reports each that is due. Tests turn it on.
+   */
+  readonly deletesLapsed?: boolean;
 }
 
 export class CloudComputerStore {
@@ -221,6 +232,11 @@ export class CloudComputerStore {
    * while only invited people can buy. */
   get offer() {
     return this.invitations.open ? this.#sellable : null;
+  }
+
+  /** Whether nobody can buy, invited or not: an operator may still give one. */
+  get salesClosed() {
+    return this.#options.config.sales === "closed";
   }
 
   /** The plan a checkout would sell to this person now. */
@@ -319,7 +335,7 @@ export class CloudComputerStore {
 
   async checkOffer(): Promise<void> {
     // Nothing is for sale: there is nothing to confirm with Stripe, and nobody can check out.
-    if (this.#options.config.sales === "closed") return;
+    if (this.salesClosed) return;
     try {
       // Snapshot-backed Homes never issue a repository encryption key.
       if (this.#options.config.snapshotCapacity === undefined) this.#vault();
@@ -1033,9 +1049,21 @@ export class CloudComputerStore {
    * Gives a person a Cloud Computer without payment, under the same limits as a sale: one
    * Opensteer for each person, room in the pool, a controller that will build it. One that was
    * given before and has ended comes back with its browser and files, as a renewal's does.
-   * With the address named again, it may be somebody who has not signed in yet.
+   * With the address named again, it may be somebody who has not signed in yet. `beside` names old
+   * entries of theirs that do not count this time (`oldEntriesBeside`).
    */
-  async give(person: string, again?: string) {
+  async give(
+    person: string,
+    {
+      again,
+      forTheirOpensteer,
+      beside: named = [],
+    }: {
+      again?: string | undefined;
+      forTheirOpensteer?: boolean;
+      beside?: readonly DeploymentId[];
+    } = {},
+  ) {
     const { config } = this.#options;
     if (config.snapshotCapacity === undefined)
       throw new ControlPlaneError("conflict", "Set the snapshot capacity before giving a computer");
@@ -1049,6 +1077,7 @@ export class CloudComputerStore {
       await lockAccountDeploymentCapacity(tx, accountId);
       await lockSnapshotCapacity(tx);
       if (!(await lockOwner(tx, accountId, now))) throw missing();
+      const beside = await oldEntriesBeside(tx, accountId, named, now);
       const existing = await tx
         .selectFrom("cloudComputers")
         .selectAll()
@@ -1072,7 +1101,14 @@ export class CloudComputerStore {
         randomUUID(),
         existing,
         now,
+        beside,
       );
+      // Somebody's Opensteer is only offered this computer when the operator knows it is there.
+      if (adopts && !forTheirOpensteer)
+        throw new ControlPlaneError(
+          "conflict",
+          "This person already has an Opensteer. To give a computer it can move to, add --for-their-opensteer",
+        );
       const billing = { ...givenBilling(), billingCurrency: config.plan.currency };
       if (!existing) {
         const id = CloudComputerIdSchema.parse(`cc_${randomUUID()}`);
@@ -1371,8 +1407,15 @@ export class CloudComputerStore {
           minutes: minutesSince(reported),
         });
     }
+    if (!this.#options.deletesLapsed)
+      for (const { id, billingLapsedAt } of await this.#lapsesOver(db))
+        findings.push({
+          event: "account.cloud_computer.deletion_due",
+          computerId: id,
+          minutes: minutesSince(new Date(+billingLapsedAt! + billingLapseKeptMilliseconds)),
+        });
     // Room is counted for the next buyer. With nothing for sale there is none.
-    if (this.#options.config.sales === "closed") return findings;
+    if (this.salesClosed) return findings;
     const capacity = this.#options.config.snapshotCapacity;
     const backup =
       capacity === undefined
@@ -1425,21 +1468,9 @@ export class CloudComputerStore {
         db.transaction().execute((tx) => this.#refreshSubscription(tx, row.stripeSubscriptionId)),
       );
     // Lapsed for longer than kept: let the Opensteer go, then delete.
-    const lapsed = await db
-      .selectFrom("cloudComputers")
-      .select("id")
-      .where(
-        "billingLapsedAt",
-        "<=",
-        new Date(this.#now().getTime() - billingLapseKeptMilliseconds),
-      )
-      .where("billingStatus", "!=", "active")
-      .where("deletionRequestedAt", "is", null)
-      .where("tombstonedAt", "is", null)
-      .orderBy("id")
-      .execute();
-    for (const row of lapsed)
-      await run(() => this.#endLapse(db, CloudComputerIdSchema.parse(row.id)));
+    if (this.#options.deletesLapsed)
+      for (const row of await this.#lapsesOver(db))
+        await run(() => this.#endLapse(db, CloudComputerIdSchema.parse(row.id)));
     // Deleted, not yet settled with Stripe.
     const deleted = await db
       .selectFrom("cloudComputers")
@@ -1450,6 +1481,23 @@ export class CloudComputerStore {
       .execute();
     for (const row of deleted)
       await run(() => this.#settleDeletion(db, CloudComputerIdSchema.parse(row.id), onError));
+  }
+
+  /** The Cloud Computers whose billing lapsed longer than they are kept. */
+  #lapsesOver(db: Database) {
+    return db
+      .selectFrom("cloudComputers")
+      .select(["id", "billingLapsedAt"])
+      .where(
+        "billingLapsedAt",
+        "<=",
+        new Date(this.#now().getTime() - billingLapseKeptMilliseconds),
+      )
+      .where("billingStatus", "!=", "active")
+      .where("deletionRequestedAt", "is", null)
+      .where("tombstonedAt", "is", null)
+      .orderBy("id")
+      .execute();
   }
 
   /**
@@ -4235,10 +4283,14 @@ async function requireOpensteerSlotForCloudComputer(
   requestId: string,
   existing: Pick<Computer, "id" | "deploymentId"> | undefined,
   now: Date,
+  beside: readonly DeploymentId[] = [],
 ) {
   // Buying a Cloud Computer while Opensteer runs on a Mac means moving it there: same one slot.
-  const movable = existing?.deploymentId ? undefined : await movableDeployment(tx, accountId);
+  const movable = existing?.deploymentId
+    ? undefined
+    : await movableDeployment(tx, accountId, beside);
   const held = await accountOpensteerSlots(tx, accountId, {
+    besideDeploymentIds: beside,
     excludingCheckoutRequestId: requestId,
     ...(existing
       ? {
@@ -4259,18 +4311,71 @@ async function requireOpensteerSlotForCloudComputer(
 }
 
 /**
+ * The entries an operator says are old, once nothing speaks against it: each belongs to this
+ * Account, never kept a lease, its first time is over, and neither a Connect address nor a Cloud
+ * Computer hangs on it. Locked, so one whose Host comes back in this moment is seen as living.
+ * They stay as they are. One that comes back later lives as a second Opensteer, as any would.
+ */
+async function oldEntriesBeside(
+  tx: TransactionDb,
+  accountId: ControlPlaneAccountId,
+  named: readonly DeploymentId[],
+  now: Date,
+): Promise<readonly DeploymentId[]> {
+  if (!named.length) return [];
+  const rows = await tx
+    .selectFrom("deployments")
+    .select(["id", "mainComputerKind", "mainComputerLeaseGeneration", "leaseExpiresAt"])
+    .where("ownerAccountId", "=", accountId)
+    .where("id", "in", named)
+    .orderBy("id")
+    .forNoKeyUpdate()
+    .execute();
+  const reached = await tx
+    .selectFrom("deploymentConnectResources")
+    .select("deploymentId")
+    .where("deploymentId", "in", named)
+    .where("state", "!=", "revoked")
+    .execute();
+  const computers = await tx
+    .selectFrom("cloudComputers")
+    .select(["deploymentId", "adoptDeploymentId"])
+    .where("tombstonedAt", "is", null)
+    .where((eb) => eb.or([eb("deploymentId", "in", named), eb("adoptDeploymentId", "in", named)]))
+    .execute();
+  for (const id of named) {
+    const row = rows.find((entry) => entry.id === id);
+    if (
+      !row ||
+      keepsLease(row) ||
+      row.mainComputerLeaseGeneration !== null ||
+      !leaseRunOut(row.leaseExpiresAt, now) ||
+      reached.some((entry) => entry.deploymentId === id) ||
+      computers.some((entry) => entry.deploymentId === id || entry.adoptDeploymentId === id)
+    )
+      throw new ControlPlaneError(
+        "conflict",
+        `${id} is not an old entry of this person. Only one that never kept a lease, whose time is over and that nothing reaches can stay beside a given computer`,
+      );
+  }
+  return named;
+}
+
+/**
  * The account's Opensteer when it runs on a Mac: anywhere but one of its Cloud Computers, and
- * keeping a lease (a self-hosted Home never moves).
+ * keeping a lease (a self-hosted Home never moves). Old entries an operator named are passed over.
  */
 async function movableDeployment(
   tx: TransactionDb,
   accountId: ControlPlaneAccountId,
+  beside: readonly DeploymentId[],
 ): Promise<string | undefined> {
   const row = await tx
     .selectFrom("deployments")
     .select(["id", "mainComputerKind"])
     .where("ownerAccountId", "=", accountId)
     .where("oidcClientId", "is", null)
+    .$if(beside.length > 0, (query) => query.where("id", "not in", beside))
     .orderBy("id")
     .executeTakeFirst();
   return row && keepsLease(row) ? row.id : undefined;

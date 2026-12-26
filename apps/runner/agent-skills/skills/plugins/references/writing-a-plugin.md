@@ -122,7 +122,7 @@ Read `server.installations` in `opensteer_plugin_list`. Each copy has its own pr
 
 ### Source: snapshot or in place
 
-By default `source` is a folder in Agent home. On the Home's computer the server runs from that folder in place; on another computer it runs a snapshot, and publishing again ships changes. Dependency caches, dotenv files and mutable data are not copied, so a snapshot that needs dependencies declares `prepare`. To run a folder that already lives on the target computer (a project checkout, a tool the person installed), pass its absolute path there as `source` with `sourceOnTarget: true`: it runs in place, edits there take effect on restart, and nothing is copied.
+By default `source` is a folder in Agent home. On the Home's computer the server runs from that folder in place; on another computer it runs a snapshot, and publishing again ships changes. Dependency caches, dotenv files and mutable data are not copied, so a snapshot that needs dependencies declares `prepare`. To run a folder that already lives outside Agent home on the target computer (a project checkout, a tool the person installed), pass its absolute path there as `source` with `sourceOnTarget: true`: it runs in place, edits there take effect on restart, and nothing is copied (such an app cannot be shared).
 
 ### Persistent paths
 
@@ -142,7 +142,7 @@ Plugin tool calls can nest at most eight levels through `tools.call` and Home to
 
 ## Verify, update and roll back
 
-Build errors come back with the publish result. To update, publish with the same `pluginId`; every publication creates a new numeric version and every card updates. Publishing a version without a server part retires the server. For a sandbox plugin whose source is not in Agent home, `opensteer_plugin_export` writes a version into a new folder; preserve unrelated files, edit, and publish with that `pluginId`. A page or server part is not exported: publish it again from its folder. `opensteer_plugin_list` with `pluginId` lists its versions; `opensteer_plugin_activate` with `{pluginId,version}` rolls back code and page, not plugin data.
+Build errors come back with the publish result. To update, publish with the same `pluginId` and `expectedVersion`, the version your files were made from (`opensteer_plugin_list` names the active one). Other tasks may work on the same plugin: when one published meanwhile, yours is refused, so bring your change into their version instead of over it. Every publication creates a new numeric version and every card updates. Publishing a version without a server part retires the server. For a sandbox plugin whose source is not in Agent home, `opensteer_plugin_export` writes a version into a new folder; preserve unrelated files, edit, and publish with that `pluginId`. A page or server part is not exported: publish it again from its folder. `opensteer_plugin_list` with `pluginId` lists its versions; `opensteer_plugin_activate` with `{pluginId,version}` rolls back code and page, not plugin data.
 
 ## Hosting and sharing
 

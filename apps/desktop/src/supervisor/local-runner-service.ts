@@ -2663,7 +2663,9 @@ export class LocalRunnerService {
     this.#emit();
     slot.stopPromise = (async () => {
       if (keep) slot.browser?.prepareRunnerRestart?.();
-      else await stopSlotBrowser(slot, this.#log);
+      // The two stops share the quit deadline. Start both now and join the
+      // browser shutdown chain below, including any stop requested on exit.
+      else void stopSlotBrowser(slot, this.#log);
       let gone = false;
       slot.finishingSignIn = false;
       try {
@@ -2865,6 +2867,9 @@ export class LocalRunnerService {
         });
         await syncDirectory(path.dirname(directory));
       }
+      // A session left from an earlier time as its device is worth nothing at the new Home. Kept,
+      // its refusal would read as a session lost, and ask the person to sign in again.
+      await this.#clearSession(deploymentId);
       carried = true;
       return {
         ...preference,
@@ -2908,7 +2913,10 @@ export class LocalRunnerService {
       if (current?.state !== "active" || current.runnerId !== runnerId) return preference;
       const directory = this.#deploymentDataDirectory(deploymentId);
       const aside = `${directory}.main-${runnerId}`;
-      if ((await this.#inspectIdentity(directory)) && !(await pathExists(aside))) {
+      if ((await this.#inspectIdentity(directory))?.runnerId === runnerId) {
+        // The one from the time before is the same identity, only older. Left here, this folder
+        // would make this Mac a device of its own Opensteer again.
+        await rm(aside, { force: true, recursive: true });
         await rename(directory, aside);
         await syncDirectory(path.dirname(directory));
       }
@@ -3599,7 +3607,7 @@ async function assertRegularExecutable(filePath: string, label: string): Promise
  */
 /**
  * The worker's own output on disk: `runner.log` in its data folder, beside
- * `browser.log`, rotated at 256 KB into `runner.log.1` as desktop.log is. A
+ * `browser.log`, rotated at 2 MB into `runner.log.1` as desktop.log is. A
  * released app has no terminal, so without it a device's Runner says nothing
  * anyone can read. Every line is redacted of the credentials this app hands the
  * worker (its enrollment and bridge tokens, its network credentials) and of
@@ -3659,16 +3667,6 @@ function redactSecrets(message: string, secrets: readonly string[]): string {
 function safeDetail(error: unknown, secrets = networkCredentialSecrets(process.env)): string {
   const message = error instanceof Error ? error.message : "The Runner failed on this Mac.";
   return redactSecrets(message, secrets).slice(0, 2_000);
-}
-
-async function pathExists(file: string): Promise<boolean> {
-  try {
-    await lstat(file);
-    return true;
-  } catch (error) {
-    if (nodeErrorCode(error) === "ENOENT") return false;
-    throw error;
-  }
 }
 
 /**

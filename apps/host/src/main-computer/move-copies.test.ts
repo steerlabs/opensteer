@@ -13,6 +13,7 @@ import {
   CopyLostError,
   TreeCopyReceiver,
   copyAnswerHeader,
+  copyMigrationHeader,
   receiveCopy,
 } from "@opensteer/deployment-archive";
 import Fastify, { type FastifyInstance } from "fastify";
@@ -60,6 +61,7 @@ beforeEach(async () => {
       }),
     reach: async () => true,
     agentHome: async () => join(root, "agent-home"),
+    migrations: ["0001_first", "0002_second"],
   });
   app = Fastify();
   registerMoveCopies(app, copies, async (transferId) =>
@@ -115,6 +117,26 @@ it("serves both copies side by side until each target has everything under the s
   await vi.waitFor(() => expect(copies.completed("sealed")).toBe(true));
   expect(await readFile(join(root, "at-host", "file"), "utf8")).toBe("of host\n");
   expect(await readFile(join(root, "at-agent-home", "file"), "utf8")).toBe("the last word\n");
+});
+
+it("hands nothing to a computer whose Opensteer is too old for this Home's data", async () => {
+  const knowing = (migration: string, token?: string) =>
+    ask("host", token, { [copyMigrationHeader]: migration });
+  // As new as this one, or newer: it brings the database forward itself.
+  for (const migration of ["0002_second", "0003_not_known_here"]) {
+    const answer = await knowing(migration);
+    expect(answer.headers.get(copyAnswerHeader)).toBe("part");
+    await answer.arrayBuffer();
+  }
+  // Only from whom the copy is for.
+  expect((await knowing("0001_first", `otd_${"X".repeat(43)}`)).status).toBe(404);
+  expect(copies.tooOld("dtr_1")).toBe(false);
+  const answer = await knowing("0001_first");
+  expect(answer.status).toBe(204);
+  expect(answer.headers.get(copyAnswerHeader)).toBe("unchanged");
+  expect(copies.tooOld("dtr_1")).toBe(true);
+  // The next move is judged by what its own target says.
+  expect(copies.tooOld("dtr_2")).toBe(false);
 });
 
 it("knows whether every target ever asked, not only one", async () => {
@@ -192,6 +214,7 @@ describe("a part that another computer sends through here", () => {
       open: async () => source,
       reach: async () => true,
       agentHome: async () => "/home/me/Opensteer",
+      migrations: [],
     });
     const server = Fastify();
     registerMoveCopies(server, relayed, async () => offer);
@@ -238,11 +261,15 @@ describe("a part that another computer sends through here", () => {
     const { ask, close } = await serving(async () => {
       throw failures.shift()!;
     });
-    for (const status of [409, 503]) {
+    // Only the first is a reason to give up what has arrived, so only it says so.
+    for (const [status, says] of [
+      [409, "start-over"],
+      [503, null],
+    ] as const) {
       const answer = await ask();
       expect(answer.status).toBe(status);
       expect(await answer.text()).toBe("");
-      expect(answer.headers.get(copyAnswerHeader)).toBeNull();
+      expect(answer.headers.get(copyAnswerHeader)).toBe(says);
     }
     await close();
   });

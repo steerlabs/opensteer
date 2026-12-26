@@ -21,6 +21,7 @@ import { EventEmitter } from "node:events";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import {
   chmod,
+  cp,
   lstat,
   mkdir,
   mkdtemp,
@@ -1450,7 +1451,13 @@ describe("LocalRunnerService", () => {
     await mkdir(movedRunner, { recursive: true });
     writeTestIdentity(movedRunner, true);
     const former = readTestIdentity(movedRunner)!;
-    const running = fixture(config, targets);
+    // It was a device of it once before, was the main computer again, and still holds that session.
+    let holdsSession = true;
+    const running = fixture(config, targets, undefined, undefined, {
+      clearDeploymentSession: async () => {
+        holdsSession = false;
+      },
+    });
     try {
       await running.service.continueAsDevice({
         deploymentId: target.deploymentId,
@@ -1470,6 +1477,11 @@ describe("LocalRunnerService", () => {
       expect((await running.service.status(target.deploymentId)).membership).toMatchObject({
         state: "active",
         runnerId: former.runnerId,
+        sessionState: "ready",
+      });
+      // The new Home refuses the first requests, sent before this Mac has a session there.
+      await running.service.sessionLost(target.deploymentId, async () => holdsSession);
+      expect((await running.service.status(target.deploymentId)).membership).toMatchObject({
         sessionState: "ready",
       });
       // Copied, never moved: the copy set aside keeps it too. Asking again changes nothing.
@@ -1547,10 +1559,29 @@ describe("LocalRunnerService", () => {
       expect([...(await running.service.joinedDeploymentIds())]).toEqual([]);
       expect(readTestIdentity(`${child.dataDirectory}.main-${runnerId}`)?.runnerId).toBe(runnerId);
       // Nothing finds that identity again and calls this Mac a device of its own Opensteer.
-      await running.service.accountSignOutPreview();
-      expect(
-        (await readMemberships(path.join(directory, "runner", "desktop-runner.json"))).runners,
-      ).toEqual({});
+      const memberships = async () => {
+        await running.service.accountSignOutPreview();
+        return (await readMemberships(path.join(directory, "runner", "desktop-runner.json")))
+          .runners;
+      };
+      expect(await memberships()).toEqual({});
+
+      // Nor after it moved away and came back a second time.
+      const moved = path.join(directory, "moved");
+      await cp(`${child.dataDirectory}.main-${runnerId}`, moved, { recursive: true });
+      await running.service.continueAsDevice({
+        deploymentId: target.deploymentId,
+        identityDirectory: moved,
+        runnerName: "Studio Mac",
+      });
+      await eventually(() => running.children.length === 2);
+      const again = childAt(running.children, 1);
+      connect(again);
+      const endingAgain = running.service.becameMain(target.deploymentId, runnerId);
+      await eventually(() => hasStopMessage(again));
+      again.emit("exit", 0);
+      await endingAgain;
+      expect(await memberships()).toEqual({});
     } finally {
       const stopped = running.service.shutdown();
       running.children.forEach((child) => child.kill());
@@ -2665,6 +2696,52 @@ describe("LocalRunnerService", () => {
     await expect(running.service.status(target.deploymentId)).resolves.toMatchObject({
       runner: { detail: "Waiting for this Opensteer to be reachable.", state: "disabled" },
     });
+  });
+
+  it("starts worker shutdown while its browser is still stopping and waits for both", async () => {
+    const targets = mutableTargetAuthority();
+    const target = targets.add("https://shutdown.opensteer.test");
+    const browser = Promise.withResolvers<void>();
+    const stopping = Promise.withResolvers<void>();
+    const running = fixture(
+      await configuration(await temporaryDirectory()),
+      targets,
+      undefined,
+      async (input) => ({
+        bridgeToken: "t".repeat(43),
+        signIn: false,
+        personFill: false,
+        runtimeId: input.runtimeId,
+        stop: async () => {
+          stopping.resolve();
+          await browser.promise;
+        },
+        url: new URL("http://127.0.0.1:7788/"),
+      }),
+    );
+    const start = running.service.start(startInput(target.deploymentId));
+    await eventually(() => running.children.length === 1);
+    const child = childAt(running.children, 0);
+    connect(child);
+    await start;
+
+    let done = false;
+    const shutdown = running.service.shutdown().then(() => {
+      done = true;
+    });
+    await stopping.promise;
+    const asked = hasStopMessage(child);
+    if (asked) child.emit("exit", 0);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const endedEarly = done;
+    browser.resolve();
+    if (!asked) {
+      await eventually(() => hasStopMessage(child));
+      child.emit("exit", 0);
+    }
+    await shutdown;
+    expect(asked).toBe(true);
+    expect(endedEarly).toBe(false);
   });
 
   it("stops every Runner on app shutdown without clearing durable intent", async () => {

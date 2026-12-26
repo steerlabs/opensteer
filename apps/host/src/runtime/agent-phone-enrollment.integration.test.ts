@@ -1038,7 +1038,9 @@ async function presentPhone(
   const privateKey =
     keys?.privateKey ?? ("privateKey" in credentials ? credentials.privateKey : null);
   if (!privateKey) throw new Error("No key to prove the phone's identity with.");
-  const socket = new WebSocket(`ws://127.0.0.1:${host.hostPort}/internal/v1/runners`);
+  const socket = new WebSocket(`ws://127.0.0.1:${host.hostPort}/internal/v1/runners`, {
+    headers: { "user-agent": "okhttp/4.12.0" },
+  });
   const frames: { type: string; [key: string]: unknown }[] = [];
   let welcome: Record<string, unknown> | null = null;
   const close = await new Promise<{ code: number; reason: string } | null>((resolve, reject) => {
@@ -1050,6 +1052,20 @@ async function presentPhone(
       const message = JSON.parse(data.toString()) as { type: string; [key: string]: unknown };
       frames.push(message);
       if (message.type === "host.challenge") {
+        // Phone apps up to 0.1.808 end the connection at any field they do not know.
+        const {
+          challengeId: _id,
+          expiresAt: _expiry,
+          hostSessionId: _session,
+          nonce: _nonce,
+          proofFormatVersion: _format,
+          type: _type,
+          ...unknown
+        } = message;
+        if (Object.keys(unknown).length > 0) {
+          reject(new Error(`A released phone refuses ${Object.keys(unknown).join(", ")}.`));
+          return;
+        }
         const challenge = RunnerChallengeSchema.parse(message);
         if ("token" in credentials && keys) {
           const publicKeyPem = keys.publicKey.export({ format: "pem", type: "spki" }).toString();

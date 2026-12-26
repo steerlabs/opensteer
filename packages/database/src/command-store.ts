@@ -40,6 +40,7 @@ import {
 import {
   attemptForBinding,
   pendingReplacementAttempt,
+  runAccount,
   type RunAttemptRow,
 } from "./run-attempts.js";
 import {
@@ -1397,6 +1398,10 @@ async function applyRunnerControl(
     wasDuplicate: false,
   };
 }
+/**
+ * What was waiting when the person pressed Stop waits for them. Not in a chat: Stop ends what it is
+ * doing, and held, its own wakes would wait unseen until the person wrote again.
+ */
 export async function pauseThreadQueueForStop(
   transaction: Transaction<DatabaseSchema>,
   threadId: ThreadId,
@@ -1405,9 +1410,10 @@ export async function pauseThreadQueueForStop(
   await transaction
     .updateTable("threads")
     .set({
-      inputQueuePaused: true,
+      inputQueuePaused: sql<boolean>`input_queue_paused or not chat`,
       // A hold the Home put there, such as after a usage limit, becomes the Stop's.
-      inputQueuePausedBy: sql<UserId>`coalesce(input_queue_paused_by, ${requestedBy})`,
+      inputQueuePausedBy: sql<UserId | null>`case when input_queue_paused or not chat
+        then coalesce(input_queue_paused_by, ${requestedBy}) end`,
       // Stop is the later word than any schedule to go on when a limit resets, whoever made it.
       limitRecovery: sql<null>`case when limit_recovery->>'autoResume' = 'true' then null
         else limit_recovery end`,
@@ -1719,15 +1725,18 @@ export async function listPendingCommands(
       .leftJoin("threads", "threads.id", "commands.threadId")
       .leftJoin("runs", "runs.id", "commands.runId")
       .selectAll("commands")
-      // The account it will run on: a Run not yet claimed starts on its task's choice.
       .select(
-        sql<PendingCommandRow["runHarnessInstanceId"]>`case when runs.id is null then null
-          when runs.report_context is null and runs.maintenance is null
-          then threads.harness_instance_id else runs.harness_instance_id end`.as(
-          "runHarnessInstanceId",
-        ),
+        sql<
+          PendingCommandRow["runHarnessInstanceId"]
+        >`case when runs.id is not null then ${runAccount} end`.as("runHarnessInstanceId"),
       )
       .select("runs.personWaited as runPersonWaited")
+      // A voice call and a compaction fail at once where a message waits for its account's sign-in.
+      .select(
+        sql<boolean>`(runs.voice_session_id is not null or runs.maintenance is not null)`.as(
+          "runCannotWait",
+        ),
+      )
       .where("commands.status", "=", "pending")
       .where("runs.finishIntent", "is", null)
       .where(sqlDispatchableRunSteer("commands"))
@@ -1737,10 +1746,11 @@ export async function listPendingCommands(
           expression("commands.type", "!=", "run.execute"),
           expression.and([
             expression("threads.inputQueuePaused", "=", false),
+            // An unconfirmed stop holds the Run until its computer proves it. A computer that holds a
+            // task for an engine no Run waits for has nothing to report once that engine is gone, so
+            // a refusal alone (`startHoldReason`) only says why it waits: it is offered again.
             expression("threads.unconfirmedStopRunId", "is", null),
             expression("runs.status", "=", "queued"),
-            // An unconfirmed stop holds the Run.
-            expression("runs.startHoldReason", "is", null),
             // A Run on a computer whose Agents switch is off is held there, queued, until the
             // person turns it on again.
             sql<boolean>`not ${environmentAgentsOff(sql.ref("commands.environmentId"))}`,

@@ -1,8 +1,10 @@
 import { readFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterAll, describe, expect, it, vi } from "vitest";
+import type { TestModule } from "vitest/node";
 import { z } from "zod";
 import { formatFailureSummary, localReproCommand } from "../scripts/ci-inventory-reporter.js";
 import { CommandTimeoutError, runBounded } from "../scripts/command-runner.js";
@@ -13,6 +15,8 @@ import {
   runIntegrationTests,
   assertDockerBindSource,
 } from "../scripts/test-integration.js";
+import { runRecordVariable } from "../scripts/run-record.js";
+import type { RunRecordReporter } from "../packages/database/src/run-record.test-support.js";
 import { integrationBudgetMs, integrationWorkers } from "../.github/scripts/ci-sharding.mjs";
 import integrationConfig from "../vitest.integration.config.js";
 
@@ -31,6 +35,27 @@ async function sharingHome(root: string): Promise<string> {
   );
   return home;
 }
+/** A run with its own databases, a 5 s bound and its record in `directory`. */
+const boundRun = (directory: string, environment: NodeJS.ProcessEnv = {}) => ({
+  environment: {
+    OPENSTEER_CONTROL_PLANE_TEST_DATABASE_URL: "postgres://cp.example/test",
+    OPENSTEER_TEST_DATABASE_URL: "postgres://host.example/test",
+    OPENSTEER_INTEGRATION_TIMEOUT_MS: "5000",
+    ...environment,
+  },
+  packageManager: "/test/pnpm.cjs",
+  repositoryRoot: resolve(import.meta.dirname, ".."),
+  record: {
+    directory,
+    contract: {
+      identity: { sourceRevision: "a".repeat(40) },
+      suite: "integration",
+      recipe: ["pnpm test:integration"],
+      inputs: { "lock-order": "enforce" },
+    },
+    filtered: true,
+  },
+});
 describe("integration-test launcher", () => {
   it.each(["--help", "-h"])("handles %s after a package script's preset config", (flag) => {
     const preset = ["--config", "vitest.device.config.ts"];
@@ -102,9 +127,14 @@ describe("integration-test launcher", () => {
     expect(create[create.indexOf("--name") + 1]).toMatch(/^opensteer-integration-[a-f0-9-]{36}$/);
     expect(create[create.indexOf("--publish") + 1]).toBe("127.0.0.1::5432");
     // The image, then the server's own settings: a lock table large enough for files that drop
-    // their schema at the same time.
-    expect(create.at(-3)).toMatch(/^postgres:18-alpine@sha256:[a-f0-9]{64}$/);
-    expect(create.slice(-2)).toEqual(["-c", "max_locks_per_transaction=512"]);
+    // their schema at the same time, and plans that have to fit any values.
+    expect(create.at(-5)).toMatch(/^postgres:18-alpine@sha256:[a-f0-9]{64}$/);
+    expect(create.slice(-4)).toEqual([
+      "-c",
+      "max_locks_per_transaction=512",
+      "-c",
+      "plan_cache_mode=force_generic_plan",
+    ]);
     expect(commands.at(-1)?.arguments_).toEqual(["rm", "--force", "--volumes", "a".repeat(64)]);
     expect(commands[4]?.environment).toMatchObject({
       OPENSTEER_CONTROL_PLANE_TEST_DATABASE_URL:
@@ -301,24 +331,7 @@ describe("integration-test launcher", () => {
     const directory = join(work, "record");
     await expect(
       runIntegrationTests({
-        environment: {
-          OPENSTEER_CONTROL_PLANE_TEST_DATABASE_URL: "postgres://cp.example/test",
-          OPENSTEER_TEST_DATABASE_URL: "postgres://host.example/test",
-          OPENSTEER_INTEGRATION_TIMEOUT_MS: "5000",
-          GITHUB_STEP_SUMMARY: summaryPath,
-        },
-        packageManager: "/test/pnpm.cjs",
-        repositoryRoot: resolve(import.meta.dirname, ".."),
-        record: {
-          directory,
-          contract: {
-            identity: { sourceRevision: "a".repeat(40) },
-            suite: "integration",
-            recipe: ["pnpm test:integration"],
-            inputs: { "lock-order": "enforce" },
-          },
-          filtered: true,
-        },
+        ...boundRun(directory, { GITHUB_STEP_SUMMARY: summaryPath }),
         runCommand: async (_command, _arguments, options) => {
           expect(options?.timeoutMs).toBe(5_000);
           await writeFile(
@@ -340,6 +353,75 @@ describe("integration-test launcher", () => {
       "OPENSTEER_LOCK_ORDER_MODE=enforce pnpm test:integration -- tests/hung.integration.test.ts",
     );
     expect(summary).not.toContain("finished");
+  });
+
+  it.each([
+    ["No test file had started", undefined],
+    [
+      "No test file was running",
+      `${JSON.stringify({ event: "start", file: "a", at: 1 })}\n${JSON.stringify({ event: "end", file: "a", at: 2 })}\n`,
+    ],
+  ])("says %s when that is so", async (expected, log) => {
+    const directory = await mkdtemp(join(tmpdir(), "opensteer-integration-bound-"));
+    ownedRoots.push(directory);
+    await expect(
+      runIntegrationTests({
+        ...boundRun(directory),
+        runCommand: async () => {
+          if (log) await writeFile(join(directory, "running.jsonl"), log);
+          throw new CommandTimeoutError("vitest exceeded its deadline (5000 ms)");
+        },
+      }),
+    ).rejects.toThrow(expected);
+  });
+
+  it("keeps the log of running files when the command line names other reporters", async () => {
+    const work = await mkdtemp(join(tmpdir(), "opensteer-integration-reporters-"));
+    ownedRoots.push(work);
+    const root = resolve(import.meta.dirname, "..");
+    const launched = async (vitestArguments: readonly string[]) => {
+      let command: readonly string[] = [];
+      await runIntegrationTests({
+        ...boundRun(join(work, "record")),
+        vitestArguments,
+        runCommand: async (_command, arguments_) => {
+          command = arguments_;
+          return "";
+        },
+      });
+      return command.filter((argument) => argument.startsWith("--reporter="));
+    };
+    // The configuration's own reporters already keep it.
+    expect(await launched(["--shard=1/12"])).toEqual([]);
+    const reporters = await launched(["--reporter=default"]);
+    expect(reporters).toHaveLength(2);
+    // Vitest makes the module's default export without arguments.
+    const added = reporters.find((reporter) => reporter !== "--reporter=default")!;
+    const { default: Reporter } = (await import(
+      pathToFileURL(resolve(root, added.replace("--reporter=", ""))).href
+    )) as { default: new () => RunRecordReporter };
+    vi.stubEnv(runRecordVariable, join(work, "attempt"));
+    try {
+      const reporter = new Reporter();
+      const module = { moduleId: join(process.cwd(), "tests/one.integration.test.ts") };
+      await reporter.onTestModuleStart(module as TestModule);
+      await reporter.onTestModuleEnd(module as TestModule);
+      await reporter.onTestRunEnd([], [], "passed");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    // It cannot tell whether the other reporters failed, so it must not say that the run is complete.
+    expect(await readdir(join(work, "attempt"))).toEqual(["running.jsonl"]);
+    const log = await readFile(join(work, "attempt", "running.jsonl"), "utf8");
+    expect(
+      log
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as unknown),
+    ).toMatchObject([
+      { event: "start", file: "tests/one.integration.test.ts" },
+      { event: "end", file: "tests/one.integration.test.ts" },
+    ]);
   });
 
   it("formats exact local repro commands for every CI test lane", () => {

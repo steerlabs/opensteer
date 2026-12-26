@@ -2,7 +2,7 @@
 import { act } from "react";
 import { expect, it, vi, type MockInstance } from "vitest";
 import { TabTargetSchema } from "@opensteer/core";
-import { placeList } from "@opensteer/client/host";
+import { HostClientRequestError, placeList } from "@opensteer/client/host";
 import type { MockHostClient } from "@opensteer/client/mock";
 import { beginLocalPage, localOpening, registerOpening, finishLocalOpening } from "./navigation.js";
 import { click, client, element, goTo, mount } from "./workspace.interaction.test-support.js";
@@ -60,6 +60,33 @@ it("activates a selected tab once across republished rows, then again on Try aga
     [tabId, tabId, other.key, tabId].map((id) => [id, asked(true)]),
   );
   expect(document.querySelector(".place-state .btn")).toBeNull();
+});
+
+it("waits out a refusal that will pass, asking again on its own and waking nothing", async () => {
+  let activate!: MockInstance<MockHostClient["activateTab"]>;
+  let tabId = "";
+  await mount((source) => {
+    const page = placeList(source.getSnapshot()).find((place) => place.kind === "page")!;
+    tabId = page.key;
+    // The other computer drops out for a moment as the Home restarts.
+    activate = vi.spyOn(source, "activateTab").mockRejectedValueOnce(
+      new HostClientRequestError({
+        code: "conflict",
+        message: "The profile's computer is away.",
+        reason: "browser-profile-home-unavailable",
+        retryable: true,
+        status: 409,
+      }),
+    );
+    return `/?panel=browser&tab=${tabId}`;
+  });
+  expect(activate).toHaveBeenCalledExactlyOnceWith(tabId, asked(true));
+  expect(document.body.textContent).not.toContain("This tab could not open.");
+  await act(async () => {
+    await vi.waitFor(() => expect(activate).toHaveBeenCalledTimes(2), { timeout: 10_000 });
+  });
+  expect(activate).toHaveBeenLastCalledWith(tabId, asked(false));
+  expect(document.body.textContent).not.toContain("This tab could not open.");
 });
 
 it("asks again for a tab it shows that is not open, so a sleep under the Home's answer never leaves it unopened (TS10)", async () => {

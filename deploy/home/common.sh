@@ -79,7 +79,7 @@ compose() {
   env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root \
     OPENSTEER_HOME_RUNNER_APPARMOR="$apparmor" OPENSTEER_HOME_OIDC_CLIENT_SECRET_PATH="$oidc_path" \
     OPENSTEER_HOME_RELEASE_DIR="$release_dir" OPENSTEER_HOME_APP_HOST_SUFFIX="$app_host_suffix" \
-    "${limits[@]}" docker compose "${args[@]}" "$@"
+    ${limits[@]+"${limits[@]}"} docker compose "${args[@]}" "$@"
 }
 
 # The services that run on this Home, one per line. A Cloud Computer's browser runs at the hosted
@@ -267,7 +267,7 @@ valid_hostname() {
   for label in "${labels[@]}"; do
     [[ $label =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || return 1
   done
-  [[ ${labels[-1]} =~ ^[a-z] ]]
+  [[ $label =~ ^[a-z] ]]
 }
 
 # A lowercase DNS name with room for a 26-character base32 app key label plus its dot (<= 253).
@@ -848,7 +848,7 @@ await_pod() {
 # joins its network namespace and still joins the old one is created anew in the same start, after
 # the firewall; a Host that stayed leaves every other container as it is.
 start_pod() {
-  local pid namespace host stranded joined=()
+  local pid namespace host stranded line joined=()
   write_caddyfile || return
   prepare_runner_apparmor || return
   if compose up -d --wait --wait-timeout 240 --pull never postgres host &&
@@ -856,7 +856,8 @@ start_pod() {
     apply_firewall "$pid" && check_firewall "$pid" &&
     [[ $(host_pid) == "$pid" && $(readlink "/proc/$pid/ns/net") == "$namespace" ]] &&
     host=$(host_container) && stranded=$(stranded_services "$host") &&
-    { [[ -z $stranded ]] || { mapfile -t joined <<< "$stranded" &&
+    { [[ -z $stranded ]] || {
+      while IFS= read -r line; do joined+=("$line"); done <<< "$stranded" &&
       compose up -d --force-recreate --no-deps --pull never "${joined[@]}"; }; } &&
     compose up -d --no-recreate --pull never && await_pod &&
     [[ $(host_pid) == "$pid" && $(readlink "/proc/$pid/ns/net") == "$namespace" ]] &&
@@ -880,7 +881,10 @@ mend_pod() {
     case $service in postgres) database=false ;; host) host=false ;; ?*) broken+=("$service") ;; esac
   done <<< "$1"
   $database || host=false
-  if ! $host; then mapfile -t broken < <(running_services | grep -vx host); fi
+  if ! $host; then
+    broken=()
+    while IFS= read -r service; do broken+=("$service"); done < <(running_services | grep -vx host)
+  fi
   if ! { { ((${#broken[@]} == 0)) || compose rm --stop --force "${broken[@]}"; } &&
     { $host || compose stop host; } && { $database || compose stop postgres; }; }; then
     compose down

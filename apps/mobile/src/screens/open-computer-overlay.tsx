@@ -1,5 +1,7 @@
 import type { ComponentType, ReactNode } from "react";
+import { Platform } from "react-native";
 import type { MobileClientState } from "../client/mobile-client.js";
+import { useStackCovered } from "../navigation-ref.js";
 import { useMobileSelector } from "../ui/mobile-client-context.js";
 
 const selectOpenComputerWanted = (state: MobileClientState): boolean =>
@@ -12,7 +14,10 @@ const selectOpenComputerWanted = (state: MobileClientState): boolean =>
  */
 export function OpenComputerOverlay(props: { readonly load: () => ComponentType }): ReactNode {
   const wanted = useMobileSelector(selectOpenComputerWanted);
-  if (!wanted) return null;
+  // iOS shows nothing presented from under a sheet, then or later, so the link waits for the sheet
+  // to go. Android draws a modal in a window of its own, over any sheet.
+  const covered = useStackCovered() && Platform.OS === "ios";
+  if (!wanted || covered) return null;
   const Sheet = props.load();
   return <Sheet />;
 }

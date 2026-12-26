@@ -11,6 +11,7 @@ export * from "./desktop-return.js";
 export * from "./errors.js";
 export * from "./events.js";
 export * from "./execution-preferences.js";
+export * from "./account-name.js";
 export * from "./harness-catalog.js";
 export * from "./home-auth-failure.js";
 export * from "./engine-version.js";
@@ -58,6 +59,7 @@ export * from "./personal.js";
 export * from "./idle-compaction.js";
 export * from "./usage-limit-recovery.js";
 export * from "./background-work.js";
+export * from "./task-done.js";
 
 export * from "./references.js";
 export * from "./hrefs.js";

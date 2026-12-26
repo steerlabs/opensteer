@@ -264,7 +264,7 @@ async function invoke<T>(channel: string, input?: unknown): Promise<T> {
 }
 
 // A network request or preload call can precede a failed first render.
-if (location.hostname.startsWith("home-ui-")) {
+if (location.protocol === "app:") {
   const mounted = new MutationObserver(() => {
     if (!document.getElementById("root")?.firstElementChild) return;
     mounted.disconnect();

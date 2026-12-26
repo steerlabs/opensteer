@@ -160,6 +160,7 @@ import { threadsExecutingOnRunner } from "./execution-authority.js";
 import { type RunDispatchContext } from "./execution-store.js";
 import * as harnessStore from "./harness-store.js";
 import {
+  type AccountOrigin,
   type CreateHarnessInstanceInput,
   type HarnessCatalogRecord,
   type HarnessInstanceRecord,
@@ -208,7 +209,6 @@ import { readThreadHistory, type ThreadHistoryQuery } from "./thread-history.js"
 import { latestRunStoppedByPerson, type AssignmentReturnDrain } from "./thread-inbox.js";
 import { executionNodeFromRow, runAttemptFromRow } from "./thread-row-mappers.js";
 import * as threadStore from "./thread-store.js";
-import type { TaskReader } from "./task-reader.js";
 import {
   type AdmittedThreadDelegationRequest,
   type AdmittedThreadInputRequest,
@@ -1027,6 +1027,11 @@ export class OpensteerStore {
   }): Promise<readonly RunId[]> {
     return executionStore.renewActiveExecutionBindings(this.#database, input, this.#executionNow);
   }
+  async recordAccountOrigins(
+    origins: ReadonlyMap<HarnessInstanceId, AccountOrigin>,
+  ): Promise<void> {
+    return harnessStore.recordAccountOrigins(this.#database, origins);
+  }
   async createHarnessInstance(input: CreateHarnessInstanceInput): Promise<HarnessInstanceRecord> {
     return harnessStore.createHarnessInstance(this.#database, input);
   }
@@ -1561,7 +1566,6 @@ export class OpensteerStore {
   async getAssignmentForOwner(input: {
     readonly assignmentId: AssignmentId;
     readonly ownerId: UserId;
-    readonly reader: TaskReader;
     readonly connectionAuthority?: Extract<
       import("./thread-caller.js").ThreadCallerAuthority,
       { kind: "connection" }
@@ -1594,7 +1598,6 @@ export class OpensteerStore {
     readonly scopeId: string;
     readonly parentThreadId?: ThreadId;
     readonly changedSince?: Date;
-    readonly reader: TaskReader;
     readonly done?: boolean;
     readonly hasPendingRequests?: boolean;
     readonly omitPendingRequests?: boolean;
@@ -1623,14 +1626,13 @@ export class OpensteerStore {
       connectionAuthority,
     );
   }
-  /** A task as its reader may see it; one it may not read is null, as a missing one. */
+  /** A task as an agent reads it: one its options leave out is null, as a missing one. */
   async readTask(
-    reader: TaskReader,
     threadId: ThreadId,
     ownerId: UserId,
-    options?: Parameters<typeof threadStore.readTask>[4],
+    options?: Parameters<typeof threadStore.readTask>[3],
   ): Promise<Thread | null> {
-    return threadStore.readTask(this.#database, reader, threadId, ownerId, options);
+    return threadStore.readTask(this.#database, threadId, ownerId, options);
   }
 
   readAgentTaskWork(
@@ -1800,6 +1802,11 @@ export class OpensteerStore {
     input: Parameters<typeof threadStore.setThreadIcon>[1],
   ): Promise<ThreadUpdateResult> {
     return threadStore.setThreadIcon(this.#database, input);
+  }
+  setThreadChat(
+    input: Parameters<typeof threadStore.setThreadChat>[1],
+  ): Promise<ThreadUpdateResult> {
+    return threadStore.setThreadChat(this.#database, input);
   }
   setThreadGroup(
     input: Parameters<typeof threadStore.setThreadGroup>[1],
@@ -2332,7 +2339,7 @@ export type { AnnouncedExecution } from "./execution-recovery.js";
 export type { ResumedExecution } from "./execution-recovery.js";
 export type { ExecutionAttachment } from "./execution-recovery.js";
 export type { RunRecoveryOutcome } from "./execution-recovery.js";
-export type { HarnessInstanceRecord } from "./harness-store.js";
+export type { AccountOrigin, HarnessInstanceRecord } from "./harness-store.js";
 export type { CreateHarnessInstanceInput } from "./harness-store.js";
 export type { ExecutionEnvironmentRecord, PersonalEnvironmentRecord } from "./environment-store.js";
 export type { AgentThreadListPage } from "./thread-store.js";

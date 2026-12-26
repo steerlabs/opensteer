@@ -17,10 +17,13 @@ import {
   exportDeployment,
   prepareRestoredDeployment,
 } from "./deployment-transfer.js";
+import { homeMigrationNames } from "../runtime/home-migrations.js";
 import { receiveCopies, receiveHostCopy } from "./arrived-copies.js";
 
 const usage = `Usage, with the Host's own configuration in the environment:
-  deployment-transfer restored [--epoch <n> --host-credential-file <0600-file>]
+  deployment-transfer restored [--epoch <n> --host-credential-file <0600-file>
+      | --transfer-id <id> --completion-token-file <0600-file> --from-epoch <n>
+        --connect-generation <n>]
   deployment-transfer receive --into <folder> [--agent-home <dir>]
   deployment-transfer export --output <file|-> [--quiesced] [--agent-home <dir>]
   deployment-transfer adopt --input <file|->
@@ -30,7 +33,9 @@ const usage = `Usage, with the Host's own configuration in the environment:
        --from-epoch <n>]
 
 restored readies a database that came back from a backup, before its Host starts; a Cloud
-Computer's takes the epoch and credential its Account gave it. Repeat it until it exits 0.
+Computer's takes the epoch and credential its Account gave it. The copy a Mac kept of a Home that
+moved away takes the transfer its Account opened for it; after a failure, start from a fresh copy.
+Repeat any other until it exits 0.
 receive brings the Home's own files of a move into a folder here while the person still works on the
 old computer. It reads the offer of the move's copies as JSON from stdin, and goes on where it stopped
 when it is run again. adopt then takes them from there: --arrived. With --agent-home it brings Agent
@@ -44,7 +49,7 @@ line.
 Exit 3: the archive needs a newer Opensteer ("Update Opensteer on this computer").
 Exit 4: the archive did not authenticate under its key, or is not an archive: nothing was placed,
 and a fresh download of it may go through.
-Exit 5: the old computer no longer offers the copies; what arrived is gone. Exit 6: the disk is full.
+Exit 6: the disk is full. Exit 8: nobody offers the copies at the old address now; what arrived stays.
 Exit 7: Agent home has no place here now, as when the disk it is on is not connected.`;
 
 async function readSecretFile(path: string, name: string): Promise<string> {
@@ -141,14 +146,33 @@ export async function deploymentTransferMain(
 ): Promise<number> {
   const [command, ...rest] = argv;
   if (command === "restored") {
-    const { epoch, "host-credential-file": file } = parseArgs({
+    const {
+      epoch,
+      "host-credential-file": file,
+      "transfer-id": transferId,
+      "completion-token-file": tokenFile,
+      "from-epoch": fromEpoch,
+      "connect-generation": connectGeneration,
+    } = parseArgs({
       args: rest,
-      options: { epoch: { type: "string" }, "host-credential-file": { type: "string" } },
+      options: {
+        epoch: { type: "string" },
+        "host-credential-file": { type: "string" },
+        "transfer-id": { type: "string" },
+        "completion-token-file": { type: "string" },
+        "from-epoch": { type: "string" },
+        "connect-generation": { type: "string" },
+      },
       strict: true,
     }).values;
     if (
       (epoch === undefined) !== (file === undefined) ||
-      !/^[1-9][0-9]{0,8}$/u.test(epoch ?? "1")
+      (transferId === undefined) !== (tokenFile === undefined) ||
+      (transferId === undefined) !== (fromEpoch === undefined) ||
+      (transferId === undefined) !== (connectGeneration === undefined) ||
+      (epoch !== undefined && fromEpoch !== undefined) ||
+      !/^[1-9][0-9]{0,8}$/u.test(epoch ?? fromEpoch ?? "1") ||
+      !/^[0-9]{1,15}$/u.test(connectGeneration ?? "0")
     ) {
       process.stderr.write(`${usage}\n`);
       return 2;
@@ -157,7 +181,16 @@ export async function deploymentTransferMain(
       file === undefined
         ? undefined
         : { epoch: Number(epoch), hostCredential: await readSecretFile(file, "Host credential") };
-    await prepareRestoredDeployment(parseHostConfig(environment), fence);
+    const reclaim =
+      transferId === undefined
+        ? undefined
+        : {
+            transferId,
+            completionToken: await readSecretFile(tokenFile!, "completion token"),
+            fromEpoch: Number(fromEpoch),
+            connectGeneration: Number(connectGeneration),
+          };
+    await prepareRestoredDeployment(parseHostConfig(environment), fence, reclaim);
     return 0;
   }
   if (command === "receive") {
@@ -175,7 +208,7 @@ export async function deploymentTransferMain(
     process.once("SIGTERM", () => stop.abort(new Error("Stopped")));
     return agentHome
       ? receiveCopies(into, agentHome, offer, stop.signal)
-      : receiveHostCopy(into, offer, stop.signal);
+      : receiveHostCopy(into, offer, stop.signal, (await homeMigrationNames()).at(-1));
   }
   const { values } = parseArgs({
     args: rest,

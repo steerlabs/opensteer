@@ -60,7 +60,7 @@ import {
 import { RestartPolicy } from "@opensteer/shared/restartPolicy";
 import { throwIfAborted } from "@opensteer/shared/throwIfAborted";
 import type { TransferCopyOffer } from "@opensteer/control-plane-protocol/main-computer-completion";
-import { clearArrivals } from "@opensteer/deployment-archive";
+import { removeArrival } from "@opensteer/deployment-archive";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { z } from "zod";
 import { randomBytes, randomUUID, timingSafeEqual, type KeyObject } from "node:crypto";
@@ -141,6 +141,7 @@ import {
 
 import {
   PersonalOldDatabaseError,
+  isNewerDatabaseDiagnostic,
   isOldDatabaseDiagnostic,
   type PersonalDataReset,
   type PersonalOldDataState,
@@ -911,9 +912,9 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     }
   }
 
-  /** Removes what travelled ahead of a move that is over and lies beside Agent home. */
-  async forgetArriving(): Promise<void> {
-    if (this.#shelf) await clearArrivals(this.#shelf.agentHome);
+  /** Removes the Agent home that this archive's files brought beside the one here, and only that. */
+  async forgetArriving(archiveId: string): Promise<void> {
+    if (this.#shelf) await removeArrival(this.#shelf.agentHome, archiveId);
   }
 
   /**
@@ -923,6 +924,8 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
    * never deleted (`PersonalHomeShelf`). Repeating it for the same attempt starts the adoption
    * over on an empty Home. The new Home is made with `input.hostInstanceId`, and with this Mac's
    * device Runner (its id, environment and identity) when that Runner becomes the main one.
+   * With `input.kept` there is no archive: it is made from a copy of that Home, kept here since it
+   * moved away, and waits for the person's Resume like any restored one.
    */
   adopt(input: PersonalAdoption): Promise<void> {
     const shelf = this.#shelf;
@@ -939,9 +942,19 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       try {
         if (this.#children.size || this.#browser) await this.#stopChildren();
         const release = await this.#release();
-        await shelf.clearForAdoption(input.deploymentId, input.hostInstanceId);
+        const { kept } = input;
+        if (kept)
+          await shelf.copyKept(
+            { deploymentId: input.deploymentId, hostInstanceId: kept },
+            input.hostInstanceId,
+          );
+        else await shelf.clearForAdoption(input.deploymentId, input.hostInstanceId);
         this.#configuredManifestLookup = undefined;
-        let manifest = await this.#createAdoptedManifest(release, input);
+        let manifest = kept
+          ? await this.#loadOrCreateManifest(release)
+          : await this.#createAdoptedManifest(release, input);
+        if (manifest.release.postgresMajor !== release.identity.postgresMajor)
+          throw new Error("The Opensteer kept on this Mac needs an older version of the app.");
         this.#setStatus({
           components: componentsWithVersions(release),
           deploymentId: manifest.deploymentId,
@@ -970,7 +983,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
           await rm(keyOut, { force: true });
           try {
             const result = await this.#processes.run(
-              adoptSpec(
+              (kept ? reclaimSpec : adoptSpec)(
                 hostSpec(
                   release,
                   manifest,
@@ -1001,11 +1014,13 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
                   result.stderr || `exit ${result.code ?? result.signal}`,
                 )}`,
               );
-            const key = (await readFile(keyOut, "utf8")).trim();
-            if (!key) throw new Error("The adopted archive did not provide a credential key.");
-            if (!this.#credentials.adoptCredentialKey)
-              throw new Error("This Mac can't keep the moved Host credential key.");
-            await this.#credentials.adoptCredentialKey(manifest, paths, key);
+            if (!kept) {
+              const key = (await readFile(keyOut, "utf8")).trim();
+              if (!key) throw new Error("The adopted archive did not provide a credential key.");
+              if (!this.#credentials.adoptCredentialKey)
+                throw new Error("This Mac can't keep the moved Host credential key.");
+              await this.#credentials.adoptCredentialKey(manifest, paths, key);
+            }
           } finally {
             await rm(keyOut, { force: true }).catch(() => undefined);
           }
@@ -1076,7 +1091,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
    * Stops the Home adopted as `hostInstanceId` and keeps it aside, never deleted, when the move
    * ended without it, and puts back whatever adopting set aside. Any other Home is left as it is.
    */
-  parkAdopted(hostInstanceId: string): Promise<void> {
+  parkAdopted(hostInstanceId: string, kept = false): Promise<void> {
     const shelf = this.#shelf;
     if (!shelf) return Promise.reject(new Error("Moving Opensteer isn't available."));
     const observedStartupIntentEpoch = this.#startupIntentEpoch;
@@ -1092,7 +1107,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
         this.#desiredRunning = false;
         await this.#stopChildren();
       }
-      await shelf.parkAdopted(hostInstanceId);
+      await shelf.parkAdopted(hostInstanceId, { agentHomeStays: kept });
       this.#configuredManifestLookup = undefined;
       // Any other Home that runs here (one put back earlier, before a crash) runs on.
       if (adopted || this.#children.size === 0)
@@ -2863,13 +2878,9 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
             running.exit.then(async (exit) => {
               running.logs.flush();
               running.stderr.flush();
-              if (
-                running.component === "host" &&
-                isOldDatabaseDiagnostic(running.stderr.text || running.logs.text)
-              ) {
-                throw new PersonalOldDatabaseError();
-              }
               if (running.component === "host") {
+                const refusal = databaseRefusal(running.stderr.text || running.logs.text);
+                if (refusal) throw refusal;
                 const conversion = await this.#conversionFailure(
                   `${running.stderr.text}\n${running.logs.text}`,
                 );
@@ -2900,8 +2911,8 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
         throw error;
       const hostDiagnostic = this.#children.get("host");
       hostDiagnostic?.stderr.flush();
-      if (hostDiagnostic && isOldDatabaseDiagnostic(hostDiagnostic.stderr.text))
-        throw new PersonalOldDatabaseError();
+      const refusal = hostDiagnostic && databaseRefusal(hostDiagnostic.stderr.text);
+      if (refusal) throw refusal;
       this.#logWaitFailure(component, error);
       throw error;
     } finally {
@@ -3601,6 +3612,18 @@ class PersonalUpdateRequiredError extends Error {
     super(message);
     this.name = "PersonalUpdateRequiredError";
   }
+}
+
+/** Why the Host refused its database before it wrote anything, by its own last words. */
+function databaseRefusal(
+  diagnostic: string,
+): PersonalOldDatabaseError | PersonalUpdateRequiredError | null {
+  if (isOldDatabaseDiagnostic(diagnostic)) return new PersonalOldDatabaseError();
+  if (isNewerDatabaseDiagnostic(diagnostic))
+    return new PersonalUpdateRequiredError(
+      "A newer Opensteer updated this computer’s data. Nothing is lost: update Opensteer to open it.",
+    );
+  return null;
 }
 
 export type PostgresPrivilege = "elevated" | "unprivileged";
@@ -4490,6 +4513,10 @@ export interface PersonalAdoption {
   readonly completionTokenPath: string;
   /** The epoch the claim moves from; the adopted Home takes the next one. */
   readonly fromEpoch: number;
+  /** A Home kept here since it moved away, by its Host instance: adopted instead of an archive. */
+  readonly kept?: string | undefined;
+  /** With `kept`: the number of the last route the Account knows. */
+  readonly connectGeneration?: number | undefined;
   /** This Mac's device Runner of that Opensteer, which becomes its main one (a Change here). */
   readonly runner: {
     readonly runnerId: string;
@@ -4518,12 +4545,12 @@ export class PersonalAdoptionArchiveRefusedError extends Error {
 const adoptNeedsUpdateExitCode = 3;
 /** ...and 4 when the archive didn't authenticate. */
 const adoptArchiveRefusedExitCode = 4;
-/** `deployment-transfer receive`: the old main computer offers the copies no longer. */
-const copiesEndedExitCode = 5;
-/** ...and the disk is full. */
+/** `deployment-transfer receive`: the disk is full. */
 const diskFullExitCode = 6;
 /** ...and Agent home has no place now: the disk it is on is not connected. */
 const agentHomeAwayExitCode = 7;
+/** ...and nobody offers the copies at the old main computer's address now. */
+const copiesEndedExitCode = 8;
 /** The longest one adoption may take: the process port's own ceiling for a one-shot. */
 const oneCommandMs = 10 * 60_000;
 
@@ -4559,6 +4586,31 @@ function adoptSpec(
       "--credential-key-out",
       credentialKeyOut,
       ...(input.runner ? ["--promote-runner", input.runner.runnerId] : []),
+    ],
+    executable: release.entrypoints.node,
+  };
+}
+
+/** Readies the copy of a Home kept here as a restored one, which completes `input`'s transfer. */
+function reclaimSpec(
+  host: PersonalProcessSpec,
+  release: VerifiedPersonalRuntimeRelease,
+  input: PersonalAdoption,
+): PersonalProcessSpec {
+  const { secretInput: _secretInput, ...spec } = host;
+  return {
+    ...spec,
+    arguments: [
+      path.join(release.directory, "services", "deployment-transfer.mjs"),
+      "restored",
+      "--transfer-id",
+      input.transferId,
+      "--completion-token-file",
+      input.completionTokenPath,
+      "--from-epoch",
+      String(input.fromEpoch),
+      "--connect-generation",
+      String(input.connectGeneration ?? 0),
     ],
     executable: release.entrypoints.node,
   };

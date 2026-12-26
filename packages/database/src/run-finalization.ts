@@ -23,7 +23,6 @@ import { threadExecutionAdmitted } from "./resource-access.js";
 import { sql } from "kysely";
 import { recordPersonWaited } from "./run-visibility.js";
 import { publishThreadSummary } from "./thread-status.js";
-import { pauseTriggerInTransaction } from "./trigger-store.js";
 import { standingAutomations } from "./standing-automation.js";
 import { recordAutomationFailure } from "./automation-failure-store.js";
 import { refreshInputQueue } from "./waiting-inputs.js";
@@ -55,7 +54,7 @@ import { jsonValue, type ChannelLinks } from "./store-primitives.js";
 import { enqueueChannelConversationStatus, enqueueChannelReply } from "./channel-deliveries.js";
 import { runAnswers, runReply, undeliveredRunAnswers } from "./run-reply.js";
 import type { CommandRow, DatabaseSchema, RunRow, ThreadRow } from "./schema.js";
-import { settleAssignmentAfterRun, threadOrAssignmentHasPendingWork } from "./assignment-store.js";
+import { settleAssignmentAfterRun, threadHasPendingWork } from "./assignment-store.js";
 import { endLiveExecutionNodes } from "./execution-nodes.js";
 import { endOpenAttempts } from "./run-attempts.js";
 import { runStopCause, runWasStopped } from "./run-grants.js";
@@ -664,7 +663,7 @@ async function finalizeRunOutcome(
             : `The agent was stopped. Open the task in Opensteer: ${threadUrl}`,
     });
   }
-  if (!run.personWaited) await recordPersonWaited(transaction, run.id);
+  const personWaited = run.personWaited || (await recordPersonWaited(transaction, run.id));
   if (run.runStatus !== "queued") {
     const rotateBrokenSession =
       input.rotateBrokenSession === true ||
@@ -838,7 +837,7 @@ async function finalizeRunOutcome(
     .execute();
   for (const row of [...cancelled, ...unconfirmedReports])
     await publishExecutionInput(transaction, row);
-  const normalizedFailure =
+  let normalizedFailure: RunFailure | null =
     input.status === "failed" && input.failure
       ? input.failure.code === harnessUsageLimitFailureCode && !input.failure.usageLimitResetAt
         ? (() => {
@@ -852,6 +851,12 @@ async function finalizeRunOutcome(
           })()
         : input.failure
       : null;
+  if (
+    normalizedFailure &&
+    !personWaited &&
+    (await failedSoBefore(transaction, run.id, normalizedFailure))
+  )
+    normalizedFailure = { ...normalizedFailure, repeated: true };
   const finalizedRun = await transaction
     .updateTable("runs")
     .set({
@@ -908,22 +913,8 @@ async function finalizeRunOutcome(
       thread.doneAt === null &&
       // Set up after the agent asked for Done: it keeps running, so its task stays open.
       (await standingAutomations(transaction, run.threadId)).length === 0 &&
-      !(await threadOrAssignmentHasPendingWork(transaction, {
-        threadId: run.threadId,
-      }))
+      !(await threadHasPendingWork(transaction, run.threadId))
     ) {
-      const memoryPasses = await transaction
-        .selectFrom("triggers")
-        .selectAll()
-        .where("anchorThreadId", "=", run.threadId)
-        .where("status", "=", "active")
-        .execute();
-      for (const trigger of memoryPasses) {
-        await pauseTriggerInTransaction(transaction, trigger, {
-          pauseReason: "Paused because its task was marked done.",
-          pausedBy: "system",
-        });
-      }
       const doneAt = input.completedAt;
       const updated = await transaction
         .updateTable("threads")
@@ -953,7 +944,8 @@ async function finalizeRunOutcome(
   if (!offline) {
     // When a shared engine had to retire under an innocent neighbour, or when a Run hit its
     // usage limit while follow-up messages are already queued, pause queued follow-ups rather
-    // than silently continuing over partial work or hammering an exhausted account.
+    // than silently continuing over partial work or hammering an exhausted account. A chat goes on
+    // with its next wake: held, it would be dead without anyone hearing of it.
     const pauseForEngineRetired = interruptedCause === "engine-retired";
     const pauseForUsageLimit =
       input.status === "failed" &&
@@ -970,6 +962,7 @@ async function finalizeRunOutcome(
     if (
       (pauseForEngineRetired || pauseForUsageLimit) &&
       thread.purpose !== "voice" &&
+      !thread.chat &&
       !thread.doneAt &&
       !thread.inputQueuePaused
     ) {
@@ -1003,11 +996,37 @@ async function finalizeRunOutcome(
   await endOpenAttempts(transaction, run.id, input.status, { locked: !offline });
 }
 
+const quietUsageLimitMs = 24 * 60 * 60 * 1_000;
+
+/** The Run before failed the same way, which was said then: an unproven stop never is (`runNewsAt`). */
+async function failedSoBefore(
+  transaction: Transaction<DatabaseSchema>,
+  runId: RunId,
+  { code }: RunFailure,
+): Promise<boolean> {
+  const previous = await transaction
+    .selectFrom("runs as run")
+    .innerJoin("runs as previous", "previous.threadId", "run.threadId")
+    .select(["previous.status", "previous.failure"])
+    .where("run.id", "=", runId)
+    .where("previous.maintenance", "is", null)
+    .whereRef("previous.runOrdinal", "<", "run.runOrdinal")
+    .orderBy("previous.runOrdinal", "desc")
+    .limit(1)
+    .executeTakeFirst();
+  return (
+    code !== runTerminationUnprovenCode &&
+    previous?.status === "failed" &&
+    previous.failure?.code === code
+  );
+}
+
 /**
  * An automation's own task is off the task list and alerts nobody, and its script succeeded once it
  * woke the agent. So a wake that fails is reported as a failing script is: to the task above, and
- * once until a wake works again. Not reported are a usage limit with a known reset, which ends by
- * itself, and a lost AI sign-in, which the person is asked for and the task above may lack too.
+ * once until a wake works again. Not reported are a usage limit that ends by itself within a day, and
+ * a lost AI sign-in, which the person is asked for and the task above may lack too. A weekly limit
+ * can leave the work undone for days, so that one is told.
  */
 async function reportFailedWake(
   transaction: Transaction<DatabaseSchema>,
@@ -1017,7 +1036,9 @@ async function reportFailedWake(
 ): Promise<void> {
   if (
     thread.parentThreadId === null ||
-    (failure?.code === harnessUsageLimitFailureCode && failure.usageLimitResetAt) ||
+    (failure?.code === harnessUsageLimitFailureCode &&
+      failure.usageLimitResetAt &&
+      Date.parse(failure.usageLimitResetAt) - Date.now() <= quietUsageLimitMs) ||
     (failure && classifyHomeAuthFailure(failure.code, failure.message))
   )
     return;
@@ -1045,7 +1066,7 @@ async function reportFailedWake(
 }
 
 /** One sentence a person can act on, never a stack trace. */
-function failureSummary(failure: RunFailure | undefined): string {
+export function failureSummary(failure: RunFailure | undefined): string {
   const message = failure?.message.trim() ?? "";
   if (message.length === 0) return "";
   const sentence = message.length > 240 ? `${message.slice(0, 239).trimEnd()}\u2026` : message;

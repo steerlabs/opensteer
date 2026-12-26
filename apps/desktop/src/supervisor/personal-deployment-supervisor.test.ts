@@ -1853,6 +1853,35 @@ describe("PersonalDeploymentSupervisor", () => {
     expect(fixture.files.markPersonalStateConverted).not.toHaveBeenCalled();
   });
 
+  it("asks for an update, and never offers to start fresh, when a newer Opensteer updated the data", async () => {
+    const plan = vi.fn();
+    const fixture = supervisorFixture(null, undefined, undefined, undefined, {
+      dataReset: { plan, pending: async () => null } as unknown as PersonalDataReset,
+    });
+    fixture.host.waitForHost.mockImplementationOnce(() => new Promise(() => undefined));
+    const starting = fixture.supervisor.start();
+    await vi.waitFor(() => {
+      expect(
+        fixture.processes.children.find(({ component }) => component === "host"),
+      ).toBeDefined();
+    });
+    const host = fixture.processes.children.find(({ component }) => component === "host")!;
+    host.stderr.write(
+      "NewerDatabaseError: A newer Opensteer updated this database (9999_future). Use that release or a later one to open it.\n",
+    );
+    host.stderr.end();
+    host.emit("exit", 1, null);
+
+    await expect(starting).rejects.toThrow("update Opensteer to open it");
+    expect(fixture.supervisor.status).toMatchObject({
+      canStart: false,
+      issue: { code: "update-incompatible", repairAction: "update-opensteer" },
+      state: "update-required",
+    });
+    expect(plan).not.toHaveBeenCalled();
+    expect(fixture.supervisor.oldData).toBeNull();
+  });
+
   it("keeps what the services wrote out of the words for a wait that reached its limit", async () => {
     const fixture = supervisorFixture(null);
     fixture.host.waitForRunner.mockImplementationOnce(() => new Promise(() => undefined));
@@ -5632,7 +5661,7 @@ describe("this Mac's own Opensteer moving", () => {
       archiveId: "arc_1",
       copies: [],
     };
-    const outcomes: (number | Error)[] = [0, new PersonalProcessTimeoutError(600_000), 5, 6, 7, 1];
+    const outcomes: (number | Error)[] = [0, new PersonalProcessTimeoutError(600_000), 8, 6, 7, 1];
     const specs: PersonalProcessSpec[] = [];
     fixture.processes.run = async (spec) => {
       specs.push(spec);
@@ -5662,12 +5691,15 @@ describe("this Mac's own Opensteer moving", () => {
     // This Mac's own Home has no part in it.
     expect(fixture.lifecycle).toEqual([]);
 
-    const left = `${agentHome}.arriving-arc_0192f4a1-1111-4000-8000-000000000001`;
-    for (const folder of [left, agentHome, `${agentHome}.before-hin_1`])
-      await mkdir(folder, { recursive: true });
-    await fixture.supervisor.forgetArriving();
+    // Only this archive's goes: another's may be all that is left of an Opensteer.
+    const archiveId = "arc_0192f4a1-1111-4000-8000-000000000001";
+    const other = "arc_0192f4a1-2222-4000-8000-000000000002";
+    for (const name of ["", `.arriving-${archiveId}`, `.arriving-${other}`, ".before-hin_1"])
+      await mkdir(agentHome + name, { recursive: true });
+    await fixture.supervisor.forgetArriving(archiveId);
     expect((await readdir(path.dirname(agentHome))).sort()).toEqual([
       "Opensteer",
+      `Opensteer.arriving-${other}`,
       "Opensteer.before-hin_1",
     ]);
     await rm(path.dirname(agentHome), { force: true, recursive: true });

@@ -366,6 +366,9 @@ class AdoptionController:
             urllib.request.HTTPSHandler(context=self.ssl_context),
             _NoRedirectHandler(),
         )
+        # Named, because Cloudflare, which stands before every Connect address, refuses Python's own
+        # name for its client (error 1010): the archive then never arrived.
+        self.claim_opener.addheaders = [("User-Agent", "opensteer-home")]
 
     def _basic_auth_header(self) -> str:
         raw = f"{self.oidc_client_id}:{self.oidc_client_secret}".encode("utf-8")
@@ -925,7 +928,8 @@ class AdoptionController:
                 # Still offered: its agents may go on working if the rest takes too long.
                 self.next_receive = time.monotonic() + RECEIVED_AGAIN_SECONDS
             else:
-                # 5: no longer offered; 6: the disk is full; else whatever may pass by itself.
+                # 6: the disk is full; 8: nobody offers them at the old address now, and what is here
+                # stays; else whatever may pass by itself. The Account ends it, by offering nothing.
                 self.receive_failures += 1
                 # Bounded before the power: a disk may stay full for days.
                 delay = min(2.0 ** min(self.receive_failures, 10), self.max_backoff)
@@ -1123,7 +1127,8 @@ class AdoptionController:
                     log("Keeping the not-holding report to send again.")
                     return EXIT_ERROR
                 self._clear_attempt_dir()
-                shutil.rmtree(self.arrived_dir, ignore_errors=True)
+                # The files that arrived stay: the same move may go on, and the next one that brings
+                # all of its own clears them away.
                 if answer == "waiting":
                     download_failures = 0
                     claim_failures = 0
@@ -1229,17 +1234,20 @@ class AdoptionController:
                     self._save_state("downloaded", claim["transferId"])
                     log(f"Downloaded archive for transfer {claim['transferId']} ({claim['sizeBytes']} bytes).")
                     continue
-                if dl_outcome == "reclaim":
-                    log(f"Archive download requires a fresh claim ({reason}); re-claiming.")
-                    reclaim_outcome, _ = self._reclaim_for_current_attempt(claim)
-                    if reclaim_outcome == "called_off":
-                        return EXIT_CALLED_OFF
-                    continue
                 download_failures += 1
                 delay = min(
                     max(self.poll_interval, 1.0) * (2 ** min(download_failures - 1, 3)),
                     self.max_backoff,
                 )
+                if dl_outcome == "reclaim":
+                    log(f"Archive download requires a fresh claim ({reason}); re-claiming.")
+                    # A refused token is replaced at once; what a fresh one did not cure waits.
+                    if download_failures > 1:
+                        sleep_interruptible(delay)
+                    reclaim_outcome, _ = self._reclaim_for_current_attempt(claim)
+                    if reclaim_outcome == "called_off":
+                        return EXIT_CALLED_OFF
+                    continue
                 log(f"Archive download failed ({reason}); retrying in {delay:.1f}s.")
                 sleep_interruptible(delay)
                 continue

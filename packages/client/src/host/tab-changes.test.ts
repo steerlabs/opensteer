@@ -83,7 +83,8 @@ class TabHost {
     const tab = this.tabs.get(tabId);
     if (!tab) return;
     this.tabs.delete(tabId);
-    this.closed.set(tabId, tab);
+    // As the Home counts: a close is one step, and opening it again another.
+    this.closed.set(tabId, { ...tab, generation: tab.generation! + 1 });
     this.layoutRevision++;
     this.#revisions.tab++;
     this.#revisions["tab-layout"]++;
@@ -280,7 +281,6 @@ it.each([1, 2, 3, 4, 5, 6, 7, 8])(
     await quiet();
     await loading;
     expect(shown()).toEqual(held());
-    const closing = new Set<TabId>();
     for (let round = 0; round < 6; round++) {
       home.old = round === 3;
       for (let step = 0; step < 40; step++) {
@@ -290,8 +290,8 @@ it.each([1, 2, 3, 4, 5, 6, 7, 8])(
         if (what === 25) home.move(any);
         else if (what > 22) void client.activateTab(any).catch(() => undefined);
         else if (what > 19) {
-          // One this app is still closing is left alone: its close hides it until it is seen gone.
-          const elsewhere = [...home.closed.keys()].filter((tabId) => !closing.has(tabId));
+          // Also one this app is still closing: its close says nothing of the tab opened again.
+          const elsewhere = [...home.closed.keys()];
           home.open(elsewhere[random(elsewhere.length || 1)]);
         } else if (what < 6) home.retitle(any, `Changed ${round}.${step}`);
         else if (what < 8) home.open();
@@ -301,7 +301,6 @@ it.each([1, 2, 3, 4, 5, 6, 7, 8])(
             .openTab({ kind: "page", guest: true, url: "https://a.example/" })
             .catch(() => undefined);
         else if (what === 11 && client.getSnapshot().tabs.get(any)) {
-          closing.add(any);
           client.markLocalClosed(any);
           // As `reconcileClose` does: a close shown as done here is asked for until it is answered.
           const close = () => void client.closeTabs([any]).catch(() => setTimeout(close, 1_000));

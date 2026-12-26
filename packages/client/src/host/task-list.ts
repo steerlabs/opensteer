@@ -25,6 +25,7 @@ import {
 import { startOfDay } from "./automation-presentation.js";
 import { threadStartWait } from "./thread-activity.js";
 import { mergeTaskEntries, taskOrderKeyOf } from "./task-entries.js";
+import { chatTimeLabel, managerWords } from "./personal-manager.js";
 import { conversationSurfaces, type SurfaceItem } from "./surfaces.js";
 import { formatRelativeTime } from "./thread-list-model.js";
 import { hasUnseenRunFailure, isThreadUnread } from "./thread-unread.js";
@@ -38,6 +39,13 @@ import { taskUsageLimitLabel, type TaskUsageLimit } from "./usage-limit-recovery
  */
 export type TaskTone = "asking" | "working" | "waiting" | "idle" | "failed" | "finished";
 
+export interface ChatLine {
+  /** When either last said something. */
+  readonly at: string;
+  /** It is writing an answer to them. Work of its own is not said. */
+  readonly typing: boolean;
+}
+
 export interface TaskRow {
   readonly snoozedUntil?: string;
   readonly threadId: string;
@@ -50,8 +58,16 @@ export interface TaskRow {
   readonly failureCode?: string | null;
   /** Stopped on a usage limit: `taskUsageLimitLabel` says it as the row draws, for it passes. */
   readonly usageLimit?: TaskUsageLimit;
-  /** What is happening, in words: what it needs, where it works, why it stopped, what it said. */
+  /**
+   * What is happening, in words: what it needs, where it works, why it stopped, what it said. Empty
+   * for a chat with nothing the person has to know.
+   */
   readonly line: string;
+  /**
+   * A chat: the person texts it, so a list says when it last spoke and never what it works on. It is
+   * `idle` meanwhile, with no work line and no count.
+   */
+  readonly chat?: ChatLine;
   /** Live work supplies a second line and a count of live subagents and working tasks. */
   readonly workLine?: string | null;
   readonly badge?: number;
@@ -103,6 +119,8 @@ export interface TaskSection {
 }
 
 export interface TaskList {
+  /** The person's open chats, a personal manager for one, in list order. They stand on their own. */
+  readonly chats: readonly TaskRow[];
   readonly snoozed: readonly TaskRow[];
   /** The tasks and groups the person pinned, in the order they put them. */
   readonly pinned: readonly TaskListItem[];
@@ -184,13 +202,17 @@ export function taskList(snapshot: TaskListSource, options: TaskListOptions = {}
 }
 
 /**
- * The task to show once `threadId` leaves the list: the next one down, or the
+ * The task to show once `threadId` leaves the list, chats at its top: the next one down, or the
  * one above at the bottom. Null when it is the last task or not listed.
  */
-export function taskAfter({ open }: Pick<TaskList, "open">, threadId: string): string | null {
-  const at = open.findIndex((row) => row.threadId === threadId);
+export function taskAfter(
+  { chats, open }: Pick<TaskList, "chats" | "open">,
+  threadId: string,
+): string | null {
+  const rows = [...chats, ...open];
+  const at = rows.findIndex((row) => row.threadId === threadId);
   if (at === -1) return null;
-  return (open[at + 1] ?? open[at - 1])?.threadId ?? null;
+  return (rows[at + 1] ?? rows[at - 1])?.threadId ?? null;
 }
 
 /**
@@ -271,16 +293,51 @@ export function taskCanBeDone(
   return thread.purpose === "task";
 }
 
-/** What marking an under-way task Done stops, as the confirmation says it on every surface. */
-export const taskDoneConfirmation =
-  "This stops its work and the tasks it handed out, and pauses its schedules. Automations running in their own tasks keep going.";
-
 /** Work that marking the task Done would stop, which a person confirms first. */
 export function taskUnderWay(thread: Pick<ThreadSummary, "doneAt" | "status" | "work">): boolean {
   return (
     thread.doneAt === null &&
     (thread.status === "running" || thread.status === "waiting" || taskWorkView(thread).stoppable)
   );
+}
+
+/** The way to Done and back, as every menu says it. A chat's Done ends it, so it says that. */
+export function taskDoneLabel(of: { readonly chat: boolean; readonly done: boolean }): string {
+  return of.done ? "Reopen" : of.chat ? managerWords.turnOff : "Mark Done";
+}
+
+export interface TaskDoneQuestion {
+  readonly title: string;
+  readonly detail: string;
+  readonly keep: string;
+  readonly confirm: string;
+}
+
+/**
+ * What the person confirms before a task moves to Done, in the same words on every surface: what
+ * stops with one under way, and always for a chat, which works on its own while it stands.
+ */
+export function taskDoneQuestion(
+  thread: Pick<ThreadSummary, "chat" | "doneAt" | "status" | "title" | "work">,
+): TaskDoneQuestion | null {
+  if (thread.doneAt !== null) return null;
+  if (thread.chat)
+    return {
+      title: `Turn off ${thread.title}?`,
+      detail:
+        "It stops working and pauses its schedule. Nothing is deleted, and you can bring it back from Done.",
+      keep: "Cancel",
+      confirm: "Turn off",
+    };
+  return taskUnderWay(thread)
+    ? {
+        title: "Stop and mark Done?",
+        detail:
+          "This stops its work and the tasks it handed out, and pauses its schedules. Automations running in their own tasks keep going.",
+        keep: "Keep working",
+        confirm: "Mark Done",
+      }
+    : null;
 }
 
 function arrange(
@@ -309,6 +366,7 @@ function arrange(
   const rest: TaskListItem[] = [];
   const orderKeys = new Map<string, string>();
   const done: TaskRow[] = [];
+  const chats: TaskRow[] = [];
   const snoozed: TaskRow[] = [];
   const { openThreadId, previous } = options;
   const previousRows = taskRows.get(snapshot.tabs);
@@ -322,6 +380,10 @@ function arrange(
     const held = previousRows?.get(next.threadId);
     const row = held && sameTaskRow(held, next) ? held : next;
     nextRows.set(row.threadId, row);
+    if (entry.thread.chat && !row.done) {
+      chats.push(row);
+      continue;
+    }
     if (row.snoozedUntil && !row.done) {
       snoozed.push(row);
       continue;
@@ -365,6 +427,7 @@ function arrange(
   done.sort(newestDone);
   return {
     ...parts,
+    chats,
     snoozed,
     open: listItemRows(drawn),
     groups: drawn.flatMap((item) => (item.kind === "group" ? [item.group] : [])),
@@ -578,20 +641,32 @@ function rowOf(
     thread.work.tasks.working === 0 &&
     thread.work.tasks.needsYou === 0 &&
     thread.work.tasks.stalled > 0;
-  const tone =
+  const found =
     thread.pendingRequests > 0 || asks.length > 0
       ? "asking"
       : taskTone(thread, work, { unprovenStop, usageLimit, unseenFailure, onlyStalledChildren });
+  const done = thread.doneAt !== null;
+  const chat = thread.chat === true;
+  // What a chat works on and waits for by itself is nobody's news: it asks, it failed, it may not
+  // have stopped, or it is there to text.
+  const settled =
+    chat &&
+    found !== "asking" &&
+    found !== "failed" &&
+    !(found === "waiting" && (unprovenStop || stopHold));
+  const tone = settled ? (done ? "finished" : "idle") : found;
   const failureCode =
     tone === "failed"
       ? rawFailureCode
       : tone === "waiting" && (unprovenStop || stopHold)
         ? runTerminationUnprovenCode
         : null;
-  const done = thread.doneAt !== null;
-  const stopped = tone === "finished" || tone === "failed" || (tone === "waiting" && unprovenStop);
+  // A chat goes on by itself until it is Done.
+  const stopped = chat
+    ? done
+    : tone === "finished" || tone === "failed" || (tone === "waiting" && unprovenStop);
   const surface = tone === "working" ? workingSurface(snapshot, thread.id) : null;
-  const workLine = onlyStalledChildren ? null : work.line;
+  const workLine = chat || onlyStalledChildren ? null : work.line;
   const place = taskPlaceOf(thread);
   return {
     threadId: thread.id,
@@ -610,8 +685,9 @@ function rowOf(
           },
         }
       : {}),
-    line:
-      tone === "waiting"
+    line: settled
+      ? ""
+      : tone === "waiting"
         ? unprovenStop
           ? "Couldn’t confirm it stopped"
           : (taskWaitingReason(snapshot, thread.id)?.label ??
@@ -624,7 +700,7 @@ function rowOf(
           ? "Waiting for your answer"
           : taskLine(entry, tone, asks, surface, workLine),
     workLine,
-    badge: work.badge,
+    ...(chat ? { chat: chatLine(thread) } : { badge: work.badge }),
     place: surface === null ? null : placeName(surface),
     done,
     doneAt: thread.doneAt,
@@ -639,6 +715,16 @@ function rowOf(
     pinned: !done && (pending?.pinned ?? place.pinned),
     // A group the person no longer has was deleted, and its tasks are in none.
     groupId: groupId !== null && groups.has(groupId) ? groupId : null,
+  };
+}
+
+function chatLine(thread: ThreadSummary): ChatLine {
+  return {
+    at: [thread.askedAt, thread.latestRunCompletedAt, thread.latestDirectMessageAt]
+      .filter((at) => at != null)
+      .sort()
+      .at(-1)!,
+    typing: thread.personWaiting === true && thread.runQueued !== true,
   };
 }
 
@@ -728,10 +814,18 @@ function taskLine(
 /**
  * How long ago a person asked for work, as of `now`; a task still under way
  * shows no time. A list reads it as it draws rather than a row keeping it, so
- * a row that has not changed still ages.
+ * a row that has not changed still ages. A chat's is when something was last said.
  */
 export function taskTime(row: TaskRow, now: number): string | null {
+  if (row.chat) return chatTimeLabel(row.chat.at, now);
   return row.stopped ? formatRelativeTime(row.askedAt, new Date(now)) : null;
+}
+
+/** What stands under a chat's name in Settings: what a list says of it, or that it is at work. */
+export function chatStanding(row: Pick<TaskRow, "line" | "usageLimit">, now: number): string {
+  return row.usageLimit
+    ? taskUsageLimitLabel(row.usageLimit, now)
+    : row.line || managerWords.working;
 }
 
 /**
@@ -746,6 +840,8 @@ export function taskRowLabel(row: TaskRow, now: number = Date.now()): string {
     const limit = taskUsageLimitLabel(row.usageLimit, now);
     return `${head}, ${limit[0]!.toLocaleLowerCase()}${limit.slice(1)}`;
   }
+  if (row.chat && row.line === "")
+    return row.chat.typing ? `${head}, ${managerWords.typing}` : head;
   const state = stateWord(row.tone);
   if (state === null) return `${head}: ${row.line}`;
   return row.line.toLocaleLowerCase() === state.toLocaleLowerCase()
@@ -785,6 +881,8 @@ export function sameTaskRow(left: TaskRow, right: TaskRow): boolean {
     left.usageLimit?.scheduled === right.usageLimit?.scheduled &&
     left.line === right.line &&
     left.workLine === right.workLine &&
+    left.chat?.at === right.chat?.at &&
+    left.chat?.typing === right.chat?.typing &&
     left.badge === right.badge &&
     left.place === right.place &&
     left.unread === right.unread &&
@@ -972,7 +1070,9 @@ export function taskWaitingReason(
     // The task list names an account getting ready, and what else holds a connected computer, as it
     // always has.
     const kind =
-      wait.kind === "agents-stopped" || wait.kind === "files-arriving"
+      wait.kind === "agents-stopped" ||
+      wait.kind === "files-arriving" ||
+      wait.kind === "account-signed-out"
         ? "account-preparing"
         : wait.kind;
     return { kind, label: wait.label };

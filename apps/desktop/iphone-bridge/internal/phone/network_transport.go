@@ -377,13 +377,7 @@ func (m *Manager) dialTransport(lifetime, ctx context.Context, p *localPhone) (*
 	if !hasPair {
 		return nil, wire.Fail(wire.WifiPairingRequired)
 	}
-	var candidates []NetworkCandidate
-	var err error
-	if m.browse != nil {
-		candidates, err = m.browse(ctx)
-	} else {
-		candidates, err = browseRemoteFor(ctx, state.Pair.PeerIRK)
-	}
+	candidates, err := m.browseFor(ctx, state.Pair.PeerIRK)
 	if err != nil {
 		reason := networkFailure(err)
 		slog.Debug("bridge.wifi-transport", "stage", "browse", "reason", string(reason.Code))
@@ -524,6 +518,15 @@ func (m *Manager) preemptWifi(ref wire.PhoneRef) (wire.PhoneRef, error) {
 	}
 	return ref, nil
 }
+
+// browseFor looks for one paired phone on the local network. Only tests set m.browse.
+func (m *Manager) browseFor(ctx context.Context, irk []byte) ([]NetworkCandidate, error) {
+	if m.browse != nil {
+		return m.browse(ctx)
+	}
+	return browseRemoteFor(ctx, irk)
+}
+
 func (m *Manager) probeWifi(ctx context.Context, candidateID string) (wire.WifiProbeResult, error) {
 	m.mu.Lock()
 	p := m.phones[candidateID]
@@ -540,12 +543,11 @@ func (m *Manager) probeWifi(ctx context.Context, candidateID string) (wire.WifiP
 		return wire.WifiProbeResult{Reachable: true, Transport: &transport}, nil
 	}
 	state := m.wifi[p.identity]
-	browse := m.browse
 	m.mu.Unlock()
 	if !state.Enabled || !state.Pair.Valid() {
 		return wire.WifiProbeResult{Reachable: false}, nil
 	}
-	candidates, err := browse(ctx)
+	candidates, err := m.browseFor(ctx, state.Pair.PeerIRK)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return wire.WifiProbeResult{}, Classify(err, wire.DeadlineExceeded)

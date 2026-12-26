@@ -1470,7 +1470,7 @@ describe("closing a group", () => {
     const f = fixture([openPage, asleepPage, windowTab]);
     const storeMock = f.options.store as unknown as Record<string, unknown>;
     storeMock.resourceTabs = vi.fn(async () => [openPage, asleepPage, windowTab]);
-    storeMock.resourceTabGroups = vi.fn(async () => new Map());
+    storeMock.resourcePageGroups = vi.fn(async () => new Map());
     f.options.pages.state = vi.fn(async (_actor, record) =>
       record.id === asleepPage.id
         ? { state: "asleep" as const, usedBy: [] }

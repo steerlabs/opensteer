@@ -69,6 +69,13 @@ async function mountThisMac(
   });
 }
 
+it("shows the agent home path without a link to unrelated settings", async () => {
+  await mountThisMac({});
+  const folder = document.querySelector('[aria-labelledby="device-home-folder"]');
+  expect(folder?.textContent).toContain(client.getSnapshot().personalSettings!.agentHome.path);
+  expect(folder?.querySelector("a")).toBeNull();
+});
+
 it("says on this Mac's page why its plugins are off, and turns one on", async () => {
   window.localStorage.clear();
   const turnOnPermissions = vi.fn(async () => undefined);
@@ -271,6 +278,7 @@ it("offers screen control on a phone that has only the app, set up from its page
   expect(screenControl()).toContain("Let agents see and tap this phone’s screen.");
   expect(button("Turn off screen control")).toBeUndefined();
   await act(async () => button("Set up")!.click());
+  await act(async () => vi.dynamicImportSettled());
   expect(document.querySelector("#add-phone-title")?.textContent).toBe("Set up screen control");
 });
 

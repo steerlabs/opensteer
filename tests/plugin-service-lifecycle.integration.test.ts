@@ -12,6 +12,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { sql } from "kysely";
 import { test, expect, vi } from "vitest";
 import {
@@ -51,7 +52,7 @@ async function fixture(context: { onTestFinished(fn: () => unknown): void }) {
   context.onTestFinished(() => registry.close());
   const options: PluginServiceOptions = {
     processEntry: new URL("../apps/host/dist/plugin-engine.js", import.meta.url),
-    bridge: new URL("../apps/host/dist/plugin-engine-bridge.json", import.meta.url).pathname,
+    bridge: fileURLToPath(new URL("../apps/host/dist/plugin-engine-bridge.json", import.meta.url)),
     databaseUrl: clone.url,
     dataDirectory: directory,
     owner: "owner",

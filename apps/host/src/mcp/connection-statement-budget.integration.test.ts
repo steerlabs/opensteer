@@ -213,11 +213,12 @@ describeStore("a connected agent's reads stay within their statement budgets", (
     // TaskWork adds a grant check and a batched read in one read transaction on the
     // first settled or timed-out wait snapshot and on task read. A task's taskId names no kind of
     // work: a connected agent's direct work is in no task, so no snapshot reads the task's worker.
+    // A task whose own row says that it cannot be compacted is read without asking further.
     expect({ ...counts, discoverQueries }).toEqual({
       discover: 17,
-      childWaitSettled: 82,
-      childWaitTimedOut: 82,
-      taskRead: 31,
+      childWaitSettled: 73,
+      childWaitTimedOut: 73,
+      taskRead: 29,
       discoverQueries: { lending: 1, standing: 3, owner: 2, home: 1 },
     });
   });

@@ -78,6 +78,64 @@ it("persists and sends messages through IndexedDB without Web Locks", async () =
   }
 });
 
+it("shows what waited before the Opensteer moved, and sends it only when asked", async () => {
+  vi.stubGlobal("navigator", {});
+  vi.stubGlobal("BroadcastChannel", undefined);
+  vi.stubGlobal("indexedDB", new IDBFactory());
+  vi.stubGlobal("window", new EventTarget());
+  const session = controlledClientSession();
+  const home = session.connection.getSnapshot().scope!;
+  const records = browserMessageRecords();
+  const storage = createMessageOutboxStorage(records);
+  const command = sendMessageCommand(createId("thread"), {
+    body: "Written while the Opensteer moved",
+    attachments: [],
+    idempotencyKey: "in-the-pause",
+  });
+  await storage.put(
+    home,
+    {
+      localId: "in-the-pause",
+      command: command as StoredCommand,
+      createdAt: new Date().toISOString(),
+      order: 1,
+      attempted: true,
+      uncertain: true,
+      phase: "waiting",
+    },
+    // A draft's own mark stands beside the messages in the same store.
+    { consumedDraft: { key: "a draft", revision: "1" } },
+  );
+  expect(await records.keys!()).toHaveLength(2);
+  const scope = {
+    ...home,
+    authorityKey: "the key after the move",
+    loginId: clientLoginId("sign-in after the move"),
+  };
+  session.change({ scope, epoch: 2 });
+  const dispatch = vi.fn(async () => ({ messageId: "ack", threadId: "thread" }));
+  const outbox = createMessageOutbox({
+    session,
+    storage,
+    dispatch,
+    drafts: { restore: async () => "restored" },
+  });
+  try {
+    await vi.waitFor(() =>
+      expect(outbox.getSnapshot().messages).toMatchObject([
+        { localId: "in-the-pause", phase: "rejected", rejection: { code: "unconfirmed" } },
+      ]),
+    );
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(await storage.load(home)).toEqual([]);
+    await outbox.retry("in-the-pause");
+    await vi.waitFor(() => expect(outbox.getSnapshot().messages).toEqual([]));
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(command, scope);
+  } finally {
+    outbox.dispose();
+  }
+});
+
 it("fences a paused dispatch in another window after a refusal is edited", async () => {
   vi.stubGlobal("navigator", {});
   vi.stubGlobal("BroadcastChannel", undefined);

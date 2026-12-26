@@ -4725,8 +4725,15 @@ describe("BrowserService", () => {
 
     // Access that stops answering ends the viewer within one check and its
     // deadline, rather than leaving it streaming unchecked.
+    // The end of a login is final for its own viewers, and only for them.
+    const signingOut = consumerOptions();
+    const leaving = new RecordingPeer("ui-signing-out");
+    await service.attach(ownerId, started.session.id, leaving, signingOut);
     const viewer = new RecordingPeer("ui-stalled");
     await service.attach(ownerId, started.session.id, viewer, consumerOptions());
+    service.closeAuthSession(signingOut.authSessionId);
+    expect(leaving.closed?.code).toBe(4003);
+    expect(viewer.closed).toBeNull();
     repository.hangSessionReads = true;
     await waitFor(() => viewer.closed !== null, 12_000);
     expect(viewer.closed?.code).toBe(1013);
@@ -5363,6 +5370,47 @@ describe("BrowserService", () => {
       session: { placement: { kind: "runner", runnerId: laptop.runnerId } },
     });
   });
+
+  it.each(["profile", "guest"] as const)(
+    "says at once that a Cloud Computer has no browser yet, for a page in a %s of its own",
+    async (kind) => {
+      const keys = generateKeyPairSync("ed25519");
+      const runtime = await startFakeRuntime(keys.publicKey, "host-primary", {});
+      const ownerId = createId("user");
+      const [main, laptop] = [testRunner({}), testRunner({})];
+      const repository = new MemoryBrowserRepository(ownerId);
+      repository.mainRunnerId = main.runnerId;
+      const profile = repository.addHostedProfile("Work", main.runnerId);
+      const service = placementService({
+        keys,
+        ownerId,
+        repository,
+        runtime,
+        runners: [laptop],
+        personal: true,
+        cloudComputer: true,
+        awaitsBrowsers: true,
+      });
+      const open = (identity: Parameters<BrowserService["openTab"]>[1]["identity"]) =>
+        service.openTab(ownerId, {
+          type: "browser.tab.open",
+          identity,
+          idempotencyKey: `open-${JSON.stringify(identity)}`,
+        });
+      await expect(
+        open(kind === "guest" ? { kind } : { kind, profileId: profile.id }),
+      ).rejects.toMatchObject({
+        reason: "browser-placement-unavailable",
+        message:
+          "This Cloud Computer has no browser yet. Pages open in a browser on one of your Macs.",
+      });
+      // One on the person's Mac opens as ever.
+      const macs = repository.addHostedProfile("Personal", laptop.runnerId);
+      await expect(open({ kind: "profile", profileId: macs.id })).resolves.toMatchObject({
+        browserStarted: true,
+      });
+    },
+  );
 
   it.each(["person", "agent"] as const)(
     "opens a homed profile on a browser-only device for a %s",
@@ -6081,6 +6129,7 @@ function testRunner(input: {
 
 function placementService(options: {
   readonly personal?: boolean;
+  readonly cloudComputer?: boolean;
   /** Admission waits that never settle: an open that waits on an absent computer hangs. */
   readonly awaitsBrowsers?: boolean;
   readonly keys: { readonly privateKey: KeyObject };
@@ -6128,6 +6177,7 @@ function placementService(options: {
     ...nativeProfileOptions(),
     ...profileStateOptions,
     personal: options.personal === true,
+    cloudComputer: options.cloudComputer === true,
     repository: options.repository ?? new MemoryBrowserRepository(options.ownerId),
     signer: new BrowserAttachTicketSigner({
       keyId: "host-primary",

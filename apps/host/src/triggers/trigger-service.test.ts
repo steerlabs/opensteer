@@ -412,7 +412,7 @@ describe("TriggerService", () => {
       threads: {} as never,
     });
 
-    const personGet = (await service.get(ownerId, triggerId, 10, { kind: "person" })) as {
+    const personGet = (await service.get(ownerId, triggerId, 10)) as {
       readonly trigger: typeof triggerRow;
       readonly webhook?: { readonly scope: string; readonly url: string | null } | null;
     };
@@ -421,9 +421,7 @@ describe("TriggerService", () => {
       url: `https://home.opensteer.example/hooks/v1/${routeKey}`,
     });
 
-    const personList = (await service.list(ownerId, {
-      reader: { kind: "person" },
-    })) as ReadonlyArray<
+    const personList = (await service.list(ownerId, {})) as ReadonlyArray<
       typeof triggerRow & {
         readonly webhook?: { readonly scope: string; readonly url: string | null } | null;
       }
@@ -695,7 +693,6 @@ describe("TriggerService", () => {
       pauseReason: null,
       pausedBy: null,
       status: "active" as const,
-      systemRole: null,
       updatedAt: now,
       webhookRouteKey: null,
     };
@@ -759,7 +756,7 @@ describe("TriggerService", () => {
     expect(onChanged).toHaveBeenCalledTimes(1);
     expect(onWatchChanged).toHaveBeenCalledWith(triggerId);
 
-    const detail = (await service.get(userId, triggerId, 10, { kind: "person" })) as {
+    const detail = (await service.get(userId, triggerId, 10)) as {
       secretNames?: readonly string[];
     };
     expect(detail.secretNames).toEqual(["A_KEY", "Z_KEY"]);

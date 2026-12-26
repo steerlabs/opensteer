@@ -1,6 +1,18 @@
-import { mkdir, mkdtemp, readdir, realpath, rename, rm, symlink } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { agentHomeArrival, agentHomePlace, arriveAgentHome, clearArrivals } from "./index.js";
 
@@ -22,7 +34,7 @@ it("removes what copies brought and nothing else, but for the one still wanted",
   const { folder } = agentHomeArrival(agentHome, wanted);
   await mkdir(join(folder, "tree"), { recursive: true });
   await mkdir(agentHomeArrival(agentHome, earlier).directories["agent-home"], { recursive: true });
-  await clearArrivals(agentHome, folder);
+  await clearArrivals(agentHome, wanted);
   expect((await readdir(root)).sort()).toEqual([...others, `Opensteer.arriving-${wanted}`].sort());
   await clearArrivals(agentHome);
   expect((await readdir(root)).sort()).toEqual([...others].sort());
@@ -62,4 +74,48 @@ it("knows Agent home's place through a link, there or not, and that its disk is 
   });
   await expect(answer).resolves.toBe(7);
   expect((await readdir(me)).sort()).toEqual(["Elsewhere", "Opensteer"]);
+});
+
+it("never gives up what arrived because nobody at the source's address knows of it", async () => {
+  const agentHome = join(root, "Opensteer");
+  const { directories, folder, stateDirectory } = agentHomeArrival(agentHome, wanted);
+  const nobody = createServer((_request, response) => void response.writeHead(404).end());
+  await new Promise<void>((resolve) => nobody.listen(0, "127.0.0.1", resolve));
+  const bring = () =>
+    arriveAgentHome(agentHome, {
+      archiveId: wanted,
+      deploymentId: "dep_01234567-89ab-4cde-8f01-23456789abcd" as never,
+      name: "agent-home",
+      url: `http://127.0.0.1:${(nobody.address() as AddressInfo).port}/copy`,
+      dataKey: Buffer.alloc(32, 7).toString("base64"),
+      downloadToken: `otd_${"d".repeat(43)}`,
+    });
+  const has = async (state: object) => {
+    await mkdir(stateDirectory, { recursive: true });
+    await mkdir(directories["agent-home"], { recursive: true });
+    await writeFile(join(stateDirectory, "position.json"), JSON.stringify(state));
+    await writeFile(join(directories["agent-home"], "notes.md"), "mine");
+  };
+  const notes = () => readFile(join(directories["agent-home"], "notes.md"), "utf8");
+  try {
+    // Half of it, and an earlier move's: neither goes. Whoever knows how the move ended decides.
+    await mkdir(agentHomeArrival(agentHome, earlier).folder);
+    const applied = { part: 3, chain: "c".repeat(64) };
+    await has({ applied, held: [], complete: false });
+    await expect(bring()).resolves.toBe(8);
+    await expect(notes()).resolves.toBe("mine");
+    // All of it: the move went through, and another Opensteer answers there now.
+    await has({ applied, held: [], complete: true });
+    await expect(bring()).resolves.toBe(0);
+    await expect(notes()).resolves.toBe("mine");
+    expect((await readdir(root)).sort()).toEqual(
+      [`Opensteer.arriving-${wanted}`, `Opensteer.arriving-${earlier}`].sort(),
+    );
+    // Nothing at all: no empty folder stays behind.
+    await rm(folder, { recursive: true });
+    await expect(bring()).resolves.toBe(8);
+    expect(await readdir(root)).toEqual([`Opensteer.arriving-${earlier}`]);
+  } finally {
+    await new Promise((resolve) => nobody.close(resolve));
+  }
 });
