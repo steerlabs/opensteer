@@ -59,7 +59,10 @@ export function taskPreviewLink(
 /** Console output is still copied verbatim. Offer each local link once beside it. */
 export function previewLinks(output: string): string[] {
   const found = new Set<string>();
-  for (const match of output.matchAll(
+  // Vite colors the port separately. Strip only terminal styling, and only for matching.
+  // oxlint-disable-next-line no-control-regex -- ANSI styling begins with ESC.
+  const text = output.replace(/\u001b\[[0-9;]*m/gu, "");
+  for (const match of text.matchAll(
     /(?:^|[\s('"<>])((?:http:\/\/)?(?:localhost|127\.0\.0\.1|\[::1\]):\d{4,5}(?:[/?#][^\s<>"')\p{Cc}]*)?)(?=$|[\s)'"<>\p{Cc}])/giu,
   )) {
     if (address(match[1]!)) found.add(match[1]!);

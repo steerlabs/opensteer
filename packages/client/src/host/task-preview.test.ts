@@ -52,3 +52,10 @@ it("keeps typed localhost in the originating task and leaves ordinary tabs alone
   expect(taskForPreview("person")).toBeNull();
   expect(taskForPreview({ connectionId: createId("agentConnection") })).toBeNull();
 });
+
+it("recognizes Vite's colored localhost address exactly once", () => {
+  const color = String.fromCharCode(27) + "[";
+  const output = `  ➜  Local:   ${color}36mhttp://localhost:${color}1m5173${color}22m/${color}39m\nhttp://localhost:5173/`;
+  expect(previewLinks(output.split("\n")[0]!)).toEqual(["http://localhost:5173/"]);
+  expect(previewLinks(output)).toEqual(["http://localhost:5173/"]);
+});
