@@ -558,31 +558,6 @@ describe("task titles", () => {
     expect(document.body.textContent).toContain("Couldn't confirm this task was renamed.");
     expect(document.body.textContent).not.toContain("Rename refused");
   });
-
-  it("hides rename on a Host without task titles", async () => {
-    await mount((source) => {
-      const read = source.getSnapshot;
-      const cache = new WeakMap<TranscriptFixtureSnapshot, TranscriptFixtureSnapshot>();
-      vi.spyOn(source, "getSnapshot").mockImplementation(() => {
-        const snapshot = read();
-        let held = cache.get(snapshot);
-        if (!held) {
-          held = { ...snapshot, threadRenameAvailable: false };
-          cache.set(snapshot, held);
-        }
-        return held;
-      });
-      return `/tasks/${source.getSnapshot().threads.find((thread) => thread.purpose === "task")!.id}`;
-    });
-    await click(element(".conv-header__menu"));
-    expect(titleMenuRow("Rename…")).toBeUndefined();
-    await act(async () =>
-      element(".side-task[data-thread-id]").dispatchEvent(
-        new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
-      ),
-    );
-    expect(document.querySelector('[data-action="rename"]')).toBeNull();
-  });
 });
 
 it("draws the initial conversation cut from one scoped subscription", async () => {

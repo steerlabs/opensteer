@@ -6008,8 +6008,6 @@ export class MockHostClient implements HostClient {
     return this.#state.insertTask(input);
   }
   async renameThread(threadId: string, title: string): Promise<ThreadSummary> {
-    if (!this.#state.getSnapshot().threadRenameAvailable)
-      throw new Error("This Host does not support task renaming.");
     const result = await this.dispatch({
       type: "thread.rename",
       threadId,
@@ -16980,11 +16978,8 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
       image: null,
     },
     executionPreferences: emptyExecutionPreferences,
-    threadRenameAvailable: true,
     workFollowsMainComputerAvailable: true,
-    taskMarksAvailable: true,
     chatTasksAvailable: true,
-    messageExecutionAvailable: true,
     taskIdAvailable: true,
     harnessUpdateAvailable: true,
 

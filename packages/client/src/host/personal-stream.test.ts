@@ -6742,7 +6742,7 @@ test("shell snapshot and live task changes carry icon and color into unopened ta
   let failIconSet = false;
   const client = new HttpHostClient({
     baseUrl: "http://scoped-host",
-    capabilities: ["task-marks-v1"],
+    capabilities: [],
     fetch: (input, init) => {
       const requestUrl =
         typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;

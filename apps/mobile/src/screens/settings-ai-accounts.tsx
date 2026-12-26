@@ -846,8 +846,7 @@ export function useAiAccounts(
             line: row.line,
             menu: [
               ...actions.menu.flatMap(offered),
-              ...(host.getSnapshot().messageExecutionAvailable &&
-              actions.menu.some(({ id }) => id === "rename")
+              ...(actions.menu.some(({ id }) => id === "rename")
                 ? [{ id: "extra-models" as const, label: "Other model IDs" }]
                 : []),
               ...(environment &&

@@ -116,8 +116,6 @@ async function menu(
   const history = earlierCalls
     ? {
         voiceThreadId: current,
-        taskMarksAvailable: true,
-        threadRenameAvailable: true,
         personalSettings: {
           ...snapshot.personalSettings!,
           voiceThreadId: current,

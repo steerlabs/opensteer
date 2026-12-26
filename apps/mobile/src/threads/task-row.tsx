@@ -176,7 +176,6 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
   const [past, setPast] = useState(false);
   const [changingIcon, setChangingIcon] = useState(false);
   const client = props.hostClient;
-  const remindable = client?.getSnapshot().messageExecutionAvailable === true;
   const reportFailure = useReportFailure();
   const change = (action: Promise<unknown>, words: string) => {
     chooseReminder(null);
@@ -185,7 +184,7 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
   // After Mark Done: when it comes back, where it stands, how it looks, and its link.
   const more: readonly TaskMenuItem[] = [
     // A chat stands over the list for good, so it is never put away until later.
-    ...(remindable && client && !row.done && !row.chat
+    ...(client && !row.done && !row.chat
       ? [
           {
             icon: "clock" as const,
@@ -197,7 +196,7 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
           },
         ]
       : []),
-    ...(remindable && client && !row.unread
+    ...(client && !row.unread
       ? [
           {
             icon: "circle" as const,
@@ -207,7 +206,7 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
         ]
       : []),
     ...(props.menu ?? noMore),
-    ...(client?.getSnapshot().taskMarksAvailable === true
+    ...(client
       ? [
           {
             icon: "square.grid.2x2" as const,

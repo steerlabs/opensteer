@@ -5649,12 +5649,11 @@ describe("paging back through a long task", () => {
 
 describe("a finished task's title", () => {
   it.each([
-    ["a menu to mark Done", false, false],
-    ["a menu to rename it", true, false],
-    ["a menu to open who asked", false, true],
+    ["a menu to rename it", false],
+    ["a menu to open who asked", true],
   ] as const)(
     "says Finished when opened before its ending with %s",
-    async (_, capable, readableRequester) => {
+    async (_, readableRequester) => {
       const earlierRun = createId("run");
       const endingRun = createId("run");
       const ask = said("Plan the Tokyo trip", earlierRun);
@@ -5694,8 +5693,6 @@ describe("a finished task's title", () => {
       const host = fakeHost({
         ...snapshotFor({ entries, run: null, threadId: workId }),
         assignments: { [assignment.id]: assignment },
-        taskMarksAvailable: capable,
-        threadRenameAvailable: capable,
       });
       const { container } = await mount(host, workId, { header: true, messageId: ask.id });
       expect(host.loadEarlierTranscript).toHaveBeenCalledWith(workId, { throughItemId: ask.id });
@@ -5706,7 +5703,7 @@ describe("a finished task's title", () => {
       expect(trigger?.getAttribute("aria-label")).toMatch(/, Finished\. Actions$/);
       expect(bar.textContent).not.toContain("Finished");
       expect(hasButton(container, "Mark Done")).toBe(true);
-      expect(hasButton(container, "Rename…")).toBe(capable);
+      expect(hasButton(container, "Rename…")).toBe(true);
     },
   );
 });
@@ -5810,15 +5807,6 @@ describe("renaming a task on a phone", () => {
       }
     },
   );
-
-  it("hides rename on a Host without the capability", async () => {
-    const host = fakeHost({
-      ...snapshotFor({ entries: [], run: null, threadId: workId }),
-      threadRenameAvailable: false,
-    });
-    const { container } = await mount(host, workId, { header: true });
-    expect(hasButton(container, "Rename…")).toBe(false);
-  });
 });
 
 describe("task marks on a phone", () => {

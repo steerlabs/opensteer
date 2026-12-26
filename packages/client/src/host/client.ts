@@ -1114,24 +1114,12 @@ export interface HostSnapshot {
   /** Resolution state for Threads referenced (e.g. by URL) but not yet loaded. */
   threadLookups: Record<string, ThreadLookupState>;
   /**
-   * The Host serves `thread-titles-v1`: a person can rename a Thread, and a new
-   * Thread started from a message is named by background work.
-   */
-  threadRenameAvailable: boolean;
-  /**
    * The Host serves `work-follows-main-computer-v1`: it counts what moves along with the main
    * computer, and a task that stayed can go on there.
    */
   workFollowsMainComputerAvailable?: boolean;
-  /** The Host serves `task-marks-v1`: task icons and colours can be chosen. */
-  taskMarksAvailable: boolean;
   /** The Home serves `chat-tasks-v1`: a task can be a chat, a personal manager for one. */
   chatTasksAvailable?: boolean;
-  /**
-   * The Home serves `message-execution-v1`: a message carries the AI picked for it, and a task can
-   * be forked, edited from an earlier message, marked unread, put off and searched.
-   */
-  messageExecutionAvailable: boolean;
   /** The Home serves `task-id-v1`: this app names the task it starts, and opens it at once. */
   taskIdAvailable?: boolean;
   /**
@@ -1416,10 +1404,7 @@ export interface HostClient extends TabsClient {
   /** Starts a local checkpoint read for a likely navigation without observing the Thread. */
   warmThreadCheckpoint?(threadId: string): void;
   watchNode(threadId: string, nodeId: string): import("./node-detail.js").NodeDetailSubscription;
-  /**
-   * Names a Thread for good; its engine never renames it afterwards. Only
-   * while `threadRenameAvailable`.
-   */
+  /** Names a Thread for good; its engine never renames it afterwards. */
   renameThread(threadId: string, title: string): Promise<ThreadSummary>;
   /** Has a task that waits for another computer go on at the main one. */
   continueOnMainComputer(threadId: string): Promise<void>;

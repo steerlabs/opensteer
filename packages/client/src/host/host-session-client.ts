@@ -182,7 +182,6 @@ import { browserProfileHomeCommand } from "./browser-access.js";
 import type { ExecutionChoice, ExecutionSelection } from "./execution-preferences.js";
 import { createHttpHostApiClient, hostRpcGetRequest } from "./host-api-client.js";
 import { threadInDirectory } from "./host-snapshot-selectors.js";
-import { writePagesOut } from "./older-home.js";
 import { RunPlaceStore, type RunPlace } from "./run-place.js";
 import { heldThread, taskList, taskPlacementNow } from "./task-list.js";
 import {
@@ -1462,18 +1461,7 @@ export class HttpHostClient {
     if (login) assertMessageLogin(login, expectedSessionId ? currentScope : null);
     try {
       if (parsedCommand.type === "thread.icon.set") {
-        if (!this.#snapshot.taskMarksAvailable)
-          throw new Error("This Host does not support task marks.");
         return await this.#setThreadIcon(parsedCommand, expectedSessionId);
-      }
-      if (sendsMessages.has(parsedCommand.type)) {
-        // What a message is sent as depends on the Home, so an unread answer is waited for.
-        if (this.#capabilities === null) await this.#refreshCapabilities();
-        const message =
-          "content" in parsedCommand && this.#capabilities?.includes("page-by-tab-v1") === false
-            ? writePagesOut(parsedCommand)
-            : parsedCommand;
-        return await this.#dispatchCommand(message, expectedSessionId);
       }
       return await this.#dispatchCommand(parsedCommand, expectedSessionId);
     } catch (error) {
@@ -4043,8 +4031,6 @@ export class HttpHostClient {
   }
 
   async renameThread(threadId: string, title: string): Promise<ThreadSummary> {
-    if (!this.#snapshot.threadRenameAvailable)
-      throw new Error("This Host does not support task renaming.");
     const trimmed = ThreadTitleSchema.parse(title);
     const thread = threadInDirectory(threadId, this.#snapshot);
     if (thread) this.#threadState.reconcile(thread, zeroSequence);
@@ -4397,8 +4383,6 @@ export class HttpHostClient {
 
   async searchFiles(place: FileSearchPlace, query: string, signal: AbortSignal) {
     const input = FileSearchInputSchema.parse({ place, query: query.slice(0, fileSearchQueryMax) });
-    if (!this.#flags.snapshot.messageExecutionAvailable)
-      return { status: "update-required" as const };
     return unwrapRpcResult(await this.rpc["file.search"](input, { signal }));
   }
 
@@ -6507,22 +6491,12 @@ export class HttpHostClient {
   }
 }
 
-/** Sent in other words to an older Home. */
-const sendsMessages: ReadonlySet<HostApiCommand["type"]> = new Set([
-  "thread.start",
-  "thread.sendMessage",
-  "thread.inputQueue.resume",
-]);
-
 function capabilityFlags(capabilities: readonly HostCapability[] | null) {
   const available = new Set(capabilities);
   return {
     snapshot: {
-      threadRenameAvailable: available.has("thread-titles-v1"),
       workFollowsMainComputerAvailable: available.has("work-follows-main-computer-v1"),
-      taskMarksAvailable: available.has("task-marks-v1"),
       chatTasksAvailable: available.has("chat-tasks-v1"),
-      messageExecutionAvailable: available.has("message-execution-v1"),
       taskIdAvailable: available.has("task-id-v1"),
       harnessUpdateAvailable: available.has("harness-update-v1"),
       agentImagesAvailable: capabilities ? available.has("agent-images-v1") : undefined,
@@ -6590,10 +6564,7 @@ function emptySnapshot(tabs: TabStore): HostSnapshot {
     pluginDataVersions: {},
     personalSettings: null,
     can: null,
-    threadRenameAvailable: false,
-    taskMarksAvailable: false,
     chatTasksAvailable: false,
-    messageExecutionAvailable: false,
 
     harnessUpdateAvailable: false,
     agentImagesAvailable: undefined,

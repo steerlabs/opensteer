@@ -38,7 +38,7 @@ export function useTaskMenu(
         compacts: room?.compacts === true,
         done: thread && taskCanBeDone(thread) ? thread.doneAt !== null : null,
         fullness: room?.fullness ?? null,
-        rename: snapshot.threadRenameAvailable && !voice,
+        rename: !voice,
       };
     },
     sameFields,

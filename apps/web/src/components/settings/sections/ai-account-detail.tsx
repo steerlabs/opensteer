@@ -440,9 +440,7 @@ export function AccountDetail({
       ) : sizes ? (
         <ModelsCard actions={sizes} />
       ) : null}
-      {changeable && client.getSnapshot().messageExecutionAvailable ? (
-        <ExtraModels account={profile} client={client} />
-      ) : null}
+      {changeable ? <ExtraModels account={profile} client={client} /> : null}
       {catalog?.status === "ready" ? (
         <McpServersCard
           account={profile}
