@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import type { CdpParameters } from "@opensteer/browser-core";
+import { BrowserRuntimeError } from "@opensteer/browser-runtime-core";
 import type { BrowserClientMessage, BrowserRuntimeServerMessage } from "@opensteer/protocol";
 import type { FakeSink } from "@opensteer/browser-runtime-core/test-support";
 import { browserTestSignal, withBrowserTestSignal } from "./browser-test-lifecycle.js";
@@ -59,6 +60,14 @@ export function runHarness(
   });
 }
 
+// An agent only hears that the browser refused. A test that fails on it also says why.
+const { toProtocolError } = BrowserRuntimeError.prototype;
+let lastRefusal: unknown;
+BrowserRuntimeError.prototype.toProtocolError = function (this: BrowserRuntimeError) {
+  lastRefusal = this.cause;
+  return toProtocolError.call(this);
+};
+
 /** Speaks to a session as the Host's broker does for Browser Harness. */
 export async function sendAsAgent(
   deliver: (message: BrowserClientMessage) => Promise<void>,
@@ -85,7 +94,7 @@ export async function sendAsAgent(
       message.requestId === requestId,
   );
   if (reply?.type === "cdp.error")
-    throw Object.assign(new Error(reply.error.message), {
+    throw Object.assign(new Error(reply.error.message, { cause: lastRefusal }), {
       code: reply.error.code,
       reason: reply.error.reason,
     });
