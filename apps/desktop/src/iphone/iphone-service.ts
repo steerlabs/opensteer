@@ -740,13 +740,25 @@ export class IphoneService {
                 standby: update.standby ?? [],
                 key,
               });
-              for (const record of this.#records.filter((r) => r.deploymentId === deploymentId)) {
-                if (!sameOwner(record, owner)) {
-                  this.#invalidate(record, "no-session");
-                  await this.#release(record, true);
+              for (const record of this.#records.filter(
+                (r) => r.deploymentId === deploymentId && !sameOwner(r, owner),
+              )) {
+                this.#invalidate(record, "no-session");
+                await this.#wifiWork.get(record.udid);
+                await this.#release(record, true);
+                // This Mac is still the same device of the same Opensteer, which moved to a new
+                // main computer. Added to it anew, it has another ID and starts without iPhones.
+                // A setup that isn't finished starts over.
+                if (
+                  record.runnerId !== owner.runnerId ||
+                  !["bound", "pending-detach"].includes(record.phase) ||
+                  !(await this.store.follow(record, owner.hostInstanceId))
+                )
                   await this.store.remove(record);
-                  this.#records = await this.store.records();
-                } else if (
+                this.#records = await this.store.records();
+              }
+              for (const record of this.#records.filter((r) => r.deploymentId === deploymentId)) {
+                if (
                   record.phase === "bound" &&
                   !update.assignments.some(
                     (a) =>
