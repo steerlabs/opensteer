@@ -44,6 +44,7 @@
     "@opensteer/harness-antigravity": "workspace:*",
     "@opensteer/harness-claude": "workspace:*",
     "@opensteer/harness-codex": "workspace:*",
+    "@opensteer/harness-copilot": "workspace:*",
     "@opensteer/harness-cursor": "workspace:*",
     "@opensteer/harness-grok": "workspace:*",
     "@opensteer/harness-muse": "workspace:*",

@@ -24,6 +24,10 @@ The registry, Copilot event handling, and Kiro and fx conventions in
 `packages/harness-acp` adapt the corresponding T3 Code providers at
 [68239d8](https://github.com/pingdotgg/t3code/tree/68239d8575aff2d26c44fd49f0011aba7d4661b7/packages).
 
+The GitHub Copilot engine in `packages/harness-copilot` adapts the event handling, permission
+mapping, sign-in steps and model rules of
+[T3 Code's Copilot provider](https://github.com/pingdotgg/t3code/tree/18edef415d/packages/provider-copilot).
+
 Opensteer also adapts the Antigravity release targets, ACP tool metadata, native CLI
 update checks, model search ranking, sub-provider grouping, and a subset of the model manifest
 from [T3 Code's provider implementation](https://github.com/pingdotgg/t3code/tree/e8980ca5c128d568d79d8d1c821bc8ecbdecffdc/apps/server/src/provider).
@@ -309,6 +313,10 @@ Opensteer also ships the Claude Agent SDK JavaScript (`@anthropic-ai/claude-agen
 [legal agreements](https://code.claude.com/docs/en/legal-and-compliance).
 Desktop users install Claude Code separately. The Linux Runner image includes
 Claude Code and its publisher's notice at `/usr/local/share/licenses/claude-code/LICENSE.md`.
+
+Opensteer includes the GitHub Copilot SDK (`@microsoft/copilot-sdk`), MIT License, Copyright
+GitHub, Inc., changed so that Opensteer starts the CLI process. Users install the Copilot CLI
+separately.
 
 ### Pi and bundled dependencies
 

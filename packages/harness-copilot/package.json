@@ -1,0 +1,26 @@
+{
+  "name": "@opensteer/harness-copilot",
+  "license": "MIT",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "clean": "node ../../scripts/clean.mjs dist *.tsbuildinfo"
+  },
+  "dependencies": {
+    "@microsoft/copilot-sdk": "catalog:",
+    "@opensteer/core": "workspace:*",
+    "@opensteer/harness": "workspace:*",
+    "@opensteer/harness-acp": "workspace:*",
+    "@opensteer/shared": "workspace:*",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:"
+  }
+}

@@ -11,6 +11,7 @@ catalog:
   fflate: 0.8.3
   "@anthropic-ai/claude-agent-sdk": 0.3.358
   "@cursor/sdk": 1.6.1
+  "@microsoft/copilot-sdk": 2.0.16
   "@better-auth/core": 1.7.17
   "@earendil-works/pi-coding-agent": 1.10.0
   "@better-auth/oauth-provider": 1.7.17
@@ -64,6 +65,8 @@ packageExtensions:
         optional: true
 
 patchedDependencies:
+  # Lets the process supervisor start the Copilot CLI, as Claude's SDK allows without a patch.
+  "@microsoft/copilot-sdk@2.0.16": patches/@microsoft__copilot-sdk@2.0.16.patch
   "@better-auth/oauth-provider@1.7.17": patches/@better-auth__oauth-provider@1.7.17.patch
   "effect@4.1.4": patches/plugin-engine-effect@4.1.4.patch
   "@opencode-ai/codemode@0.0.0-dev-19272": patches/plugin-engine-@opencode-ai__codemode@0.0.0-dev-19272.patch
@@ -89,6 +92,15 @@ overrides:
   "undici@>=8.0.0 <8.14.1": 8.14.1
   # The broad undici overrides narrow OpenAI’s >=5 <9 peer to 6.x. Pi supplies 8.x.
   "openai@7.59.0>undici": 8.14.1
+  # Copilot runs the person's own CLI. The SDK's bundled copies are 340 MB each and never start.
+  "@microsoft/copilot-sdk>@microsoft/copilot-sdk-darwin-arm64": "-"
+  "@microsoft/copilot-sdk>@microsoft/copilot-sdk-darwin-x64": "-"
+  "@microsoft/copilot-sdk>@microsoft/copilot-sdk-linux-arm64": "-"
+  "@microsoft/copilot-sdk>@microsoft/copilot-sdk-linux-x64": "-"
+  "@microsoft/copilot-sdk>@microsoft/copilot-sdk-linuxmusl-arm64": "-"
+  "@microsoft/copilot-sdk>@microsoft/copilot-sdk-linuxmusl-x64": "-"
+  "@microsoft/copilot-sdk>@microsoft/copilot-sdk-win32-arm64": "-"
+  "@microsoft/copilot-sdk>@microsoft/copilot-sdk-win32-x64": "-"
   "postcss>source-map-js": 1.2.2
   # Vitest pins its own Vite; keep every copy on the patched release.
   "vite@<8.4.4": 8.4.4

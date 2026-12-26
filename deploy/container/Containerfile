@@ -134,6 +134,7 @@ COPY packages/harness-acp/package.json ./packages/harness-acp/package.json
 COPY packages/harness-antigravity/package.json ./packages/harness-antigravity/package.json
 COPY packages/harness-claude/package.json ./packages/harness-claude/package.json
 COPY packages/harness-codex/package.json ./packages/harness-codex/package.json
+COPY packages/harness-copilot/package.json ./packages/harness-copilot/package.json
 COPY packages/harness-cursor/package.json ./packages/harness-cursor/package.json
 COPY packages/harness-grok/package.json ./packages/harness-grok/package.json
 COPY packages/harness-muse/package.json ./packages/harness-muse/package.json
@@ -285,6 +286,7 @@ COPY packages/harness-acp/package.json ./packages/harness-acp/package.json
 COPY packages/harness-antigravity/package.json ./packages/harness-antigravity/package.json
 COPY packages/harness-claude/package.json ./packages/harness-claude/package.json
 COPY packages/harness-codex/package.json ./packages/harness-codex/package.json
+COPY packages/harness-copilot/package.json ./packages/harness-copilot/package.json
 COPY packages/harness-cursor/package.json ./packages/harness-cursor/package.json
 COPY packages/harness-grok/package.json ./packages/harness-grok/package.json
 COPY packages/harness-muse/package.json ./packages/harness-muse/package.json

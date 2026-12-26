@@ -1,7 +1,8 @@
 # AI engines
 
 Engine sign-ins belong to the computer running the task. When you use an existing
-Codex, Claude or Cursor sign-in, Opensteer uses that computer's installed CLI.
+Codex, Claude, Cursor or GitHub Copilot sign-in, Opensteer uses that computer's
+installed CLI.
 If every installed copy of Codex is too old, Opensteer can use its bundled
 copy with your existing sign-in. Settings shows which copy is in use.
 
@@ -176,13 +177,56 @@ local copy so an offline check never prevents model discovery.
 
 ## GitHub Copilot
 
-Choose **Settings → AI** and select the computer that will run the task.
+Opensteer runs the [Copilot CLI](https://docs.github.com/copilot/how-tos/copilot-cli)
+installed on the computer that runs the task.
 
-- To use your Copilot subscription with Pi, add a **GitHub Copilot** account under **Pi**.
-- To run GitHub's own CLI, choose **Add account → ACP agents → ACP Registry**, enter
-  `github-copilot-cli`, and choose **Install agent**. Leave the optional fields blank.
-  Once installation finishes, choose **Sign in** and complete the device challenge on
-  GitHub. The CLI needs an accessible credential store to persist a device login.
+1. In **Settings → AI**, select that computer. Under **GitHub Copilot**, choose
+   **Install**, or install the CLI yourself.
+2. If you already use Copilot in the terminal, or the GitHub CLI (`gh`), the account is
+   ready. Otherwise choose **Sign in** and enter the code on GitHub.
+
+**Signing in**
+
+- Copilot keeps its sign-in in the computer's keychain, and your terminal uses the same
+  one. On a Linux computer without a keychain, it is kept unencrypted in `~/.copilot`.
+- **Sign out** also signs out Copilot in your terminal. It isn't offered while Copilot
+  uses the `gh` sign-in: run `gh auth logout` for that.
+- To use a second GitHub account, choose **Add account** and paste a fine-grained token
+  with the **Copilot Requests** permission. That account uses only its token.
+- For GitHub Enterprise Cloud on your company's own `ghe.com` address, sign in with
+  `copilot login` in the terminal.
+- Opensteer never hands Copilot a `GH_TOKEN` or `GITHUB_TOKEN` from your environment.
+
+**Models**
+
+- Models come from your plan, and those your company turned off are left out. Where the
+  larger context window costs more per token, Copilot uses it only when you choose it.
+- Models you added to the CLI's `providers.json` are listed too, and need no GitHub account.
+
+**Access**
+
+- **Supervised** asks before edits and commands. Copilot reads the task's folders, and runs
+  commands it considers read-only, without asking.
+- **Accept edits** allows edits inside the task's folders and asks about the rest.
+- **Auto** lets Copilot review its own actions and asks about those it is unsure of.
+- **Full access** doesn't ask, except where Copilot always does.
+- If your company manages Copilot, its rules apply in every mode. When it turns off Full
+  access or Auto, Copilot asks before each action instead.
+- A project's own hooks, language servers and the MCP servers in its agent files run with
+  Full access, or when you trusted the repository in the Copilot CLI.
+
+**During a task**
+
+- A message you send during a reply joins it. If a command is running, Copilot moves it to
+  the background and lets it finish.
+- When a command left running ends, the task continues by itself.
+- `/compact`, `/review`, `/security-review`, `/research`, `/rubber-duck`, `/init` and your
+  Copilot skills work as they do in the CLI.
+- Close a conversation in the Copilot CLI before you continue it in Opensteer.
+
+A computer without the CLI can still use a Copilot plan through Pi: add a **GitHub Copilot**
+account under **Pi**. Accounts that run Copilot from the ACP Registry keep working, with
+their tasks. The engine above doesn't take over their conversations, so start new tasks on it.
 
 ## ACP Registry and local commands
 

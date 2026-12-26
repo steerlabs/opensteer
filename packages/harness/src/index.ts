@@ -26,6 +26,7 @@ export * from "./provider-secret-file.js";
 export * from "./registry.js";
 export * from "./retired-config.js";
 export * from "./runtime-artifact.js";
+export * from "./sdk-process.js";
 export * from "./secret-authentication.js";
 export * from "./session-directory.js";
 export * from "./session-registry.js";

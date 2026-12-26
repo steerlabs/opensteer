@@ -788,6 +788,7 @@
     "packages/harness-antigravity",
     "packages/harness-claude",
     "packages/harness-codex",
+    "packages/harness-copilot",
     "packages/harness-cursor",
     "packages/harness-grok",
     "packages/harness-muse",

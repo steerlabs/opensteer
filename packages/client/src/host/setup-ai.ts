@@ -30,6 +30,8 @@ export interface SetupPlan {
   /** The lab whose mark the row wears. */
   readonly providerId: string;
   readonly sourceId: string;
+  /** The engine that carries the plan on a computer without its own CLI. */
+  readonly withoutCli?: Pick<SetupPlan, "addable" | "driverKind">;
 }
 
 export const setupPlans: readonly SetupPlan[] = [
@@ -38,7 +40,10 @@ export const setupPlans: readonly SetupPlan[] = [
   plan("gemini", "Gemini", "antigravity", "google", "google", { featured: true }),
   plan("grok", "Grok", "grok", "xai", "xai", { featured: true }),
   plan("cursor", "Cursor", "cursor", "cursor", "cursor"),
-  plan("copilot", "GitHub Copilot", "pi", "github-copilot", "github"),
+  plan("copilot", "GitHub Copilot", "copilot", "github-copilot", "github", {
+    addable: false,
+    withoutCli: { addable: true, driverKind: "pi" },
+  }),
   plan("meta", "Meta", "muse", "meta", "meta"),
   plan("kimi", "Kimi", "pi", "kimi-coding", "moonshot"),
 ];
@@ -49,7 +54,7 @@ function plan(
   driverKind: string,
   sourceId: string,
   providerId: string,
-  options: { readonly addable?: boolean; readonly featured?: boolean } = {},
+  options: Partial<Pick<SetupPlan, "addable" | "featured" | "withoutCli">> = {},
 ): SetupPlan {
   return {
     addable: options.addable ?? true,
@@ -59,6 +64,7 @@ function plan(
     name,
     providerId,
     sourceId,
+    ...(options.withoutCli ? { withoutCli: options.withoutCli } : {}),
   };
 }
 
@@ -155,8 +161,9 @@ export function setupAiRows(
   const main = environments.find((environment) => environment.kind === "main") ?? null;
   const planRow = (candidate: SetupPlan): SetupAiRow | null => {
     if (ready.some((placement) => matches(candidate, placement))) return null;
-    const action = planAction(candidate, local, main, options);
-    return action ? { action, key: `plan:${candidate.id}`, kind: "plan", plan: candidate } : null;
+    const offered = runnable(candidate, main);
+    const action = planAction(offered, local, main, options);
+    return action ? { action, key: `plan:${candidate.id}`, kind: "plan", plan: offered } : null;
   };
   const featured = setupPlans.filter(({ featured }) => featured).map(planRow);
   const more = setupPlans.filter(({ featured }) => !featured).map(planRow);
@@ -167,7 +174,19 @@ export function setupAiRows(
 }
 
 function matches(candidate: SetupPlan, placement: ThreadPlacementOption): boolean {
-  return candidate.driverKind === placement.driverKind && candidate.sourceId === placement.sourceId;
+  return (
+    candidate.sourceId === placement.sourceId &&
+    (candidate.driverKind === placement.driverKind ||
+      candidate.withoutCli?.driverKind === placement.driverKind)
+  );
+}
+
+/** The plan on the engine this computer can run it through. */
+function runnable(candidate: SetupPlan, main: EnvironmentSummary | null): SetupPlan {
+  const cli = main?.harnessDrivers.find(({ driverKind }) => driverKind === candidate.driverKind);
+  return candidate.withoutCli && (!cli || cli.readiness === "unavailable")
+    ? { ...candidate, ...candidate.withoutCli }
+    : candidate;
 }
 
 function planAction(
