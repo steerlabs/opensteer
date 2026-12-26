@@ -5,6 +5,7 @@ import { basename, dirname, join } from "node:path";
 import type { Writable } from "node:stream";
 import { text } from "node:stream/consumers";
 import { parseArgs } from "node:util";
+import { z } from "zod";
 import { parseHostConfig } from "@opensteer/config";
 import { TransferCopyOfferSchema } from "@opensteer/control-plane-protocol/main-computer-completion";
 import { OpensteerError, RunnerIdSchema } from "@opensteer/core";
@@ -24,7 +25,7 @@ import { receiveCopies, receiveHostCopy } from "./arrived-copies.js";
 const usage = `Usage, with the Host's own configuration in the environment:
   deployment-transfer migration-names
   deployment-transfer check-update
-  deployment-transfer restored [--epoch <n> --host-credential-file <0600-file>
+  deployment-transfer restored [--epoch <n> --host-credential-file <0600-file> [--snapshot-created-at <iso-time>]
       | --transfer-id <id> --completion-token-file <0600-file> --from-epoch <n>
         --connect-generation <n>]
   deployment-transfer receive --into <folder> [--agent-home <dir>]
@@ -169,6 +170,7 @@ export async function deploymentTransferMain(
     const {
       epoch,
       "host-credential-file": file,
+      "snapshot-created-at": snapshotCreatedAt,
       "transfer-id": transferId,
       "completion-token-file": tokenFile,
       "from-epoch": fromEpoch,
@@ -178,6 +180,7 @@ export async function deploymentTransferMain(
       options: {
         epoch: { type: "string" },
         "host-credential-file": { type: "string" },
+        "snapshot-created-at": { type: "string" },
         "transfer-id": { type: "string" },
         "completion-token-file": { type: "string" },
         "from-epoch": { type: "string" },
@@ -187,6 +190,9 @@ export async function deploymentTransferMain(
     }).values;
     if (
       (epoch === undefined) !== (file === undefined) ||
+      (snapshotCreatedAt !== undefined &&
+        (epoch === undefined ||
+          !z.iso.datetime({ offset: true }).safeParse(snapshotCreatedAt).success)) ||
       (transferId === undefined) !== (tokenFile === undefined) ||
       (transferId === undefined) !== (fromEpoch === undefined) ||
       (transferId === undefined) !== (connectGeneration === undefined) ||
@@ -200,7 +206,11 @@ export async function deploymentTransferMain(
     const fence =
       file === undefined
         ? undefined
-        : { epoch: Number(epoch), hostCredential: await readSecretFile(file, "Host credential") };
+        : {
+            epoch: Number(epoch),
+            hostCredential: await readSecretFile(file, "Host credential"),
+            ...(snapshotCreatedAt && { snapshotCreatedAt: new Date(snapshotCreatedAt) }),
+          };
     const reclaim =
       transferId === undefined
         ? undefined

@@ -153,13 +153,19 @@ case "$action" in
     install -d -m 0700 "$stage"
     install -o 10001 -g 10001 -m 0600 "$credential_file" "$stage/host.credential"
     compose up -d --wait --wait-timeout 240 --pull never postgres
+    # The same handoff the repair service read. Older copies do not name the snapshot time.
+    handoff="$home_dir/boot/restore-lease.json"
+    restored_args=(--epoch "$epoch" --host-credential-file /run/adopt/host.credential)
+    if [[ -f $handoff && ! -L $handoff ]]; then
+      copied=$(jq -r --argjson epoch "$epoch" 'select(.epoch == $epoch) | .snapshotCreatedAt // empty' "$handoff")
+      [[ -z $copied ]] || restored_args+=(--snapshot-created-at "$copied")
+    fi
     # No network: this Home reaches nobody until it holds the fence that sets it apart from the
     # machine its disk came from. It may start only once this has succeeded.
     # Nor does it read anything: the rest of a script that calls this from its own stdin stays there.
     compose_adopt=true compose run --rm -T --no-deps \
       -v "$stage/host.credential:/run/adopt/host.credential:ro" \
-      host node dist/deployment-transfer.js restored \
-        --epoch "$epoch" --host-credential-file /run/adopt/host.credential </dev/null
+      host node dist/deployment-transfer.js restored "${restored_args[@]}" </dev/null
     ;;
 
   reset-attempt)

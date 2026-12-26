@@ -186,6 +186,7 @@ export async function prepareRestoredDeployment(
               ((held) =>
                 reclaimKeptHome(held, config.deploymentIdentity!.hostInstanceId, reclaim, now)),
         config.managedHome?.personalLinux === true,
+        fence?.snapshotCreatedAt,
       ),
     );
   } finally {

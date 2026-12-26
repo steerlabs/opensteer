@@ -466,7 +466,7 @@ export const MainComputerStatusSchema = z.object({
   state: z.enum(["ok", "waiting-to-confirm", "moving", "moved"]),
   /** Only a fresh owner confirmation for this restore can release its pause. */
   restoreId: z.string().uuid().optional(),
-  /** How old the backup is, to five minutes. Only with `restoreId`, on a Home of an Account. */
+  /** The restored copy’s time, retained after Resume. Older Homes estimate it only while paused. */
   restoredFrom: z.iso.datetime().optional(),
   /**
    * Waiting because the account refused this computer's date and time: the person should check

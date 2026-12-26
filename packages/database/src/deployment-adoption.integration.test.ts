@@ -992,6 +992,7 @@ describeStore("restoring a backup", (test) => {
           now,
           fence && ((held) => installRestoreFence(held, fence, now)),
           personalLinux,
+          fence?.snapshotCreatedAt,
         ),
       );
     } finally {
@@ -1087,7 +1088,13 @@ describeStore("restoring a backup", (test) => {
 
     // The second fence, after the first was lost on the way; and the same step again.
     await restore(f, true, fence(3, "c"));
-    const id = await restore(f, true, fence(3, "c"));
+    // Older handoffs only have the lease renewal as an estimate, here two minutes early.
+    expect(mainComputerStatus(await readMainComputer(f.database))?.restoredFrom).toBe(
+      backup.toISOString(),
+    );
+    const snapshotCreatedAt = new Date("2026-12-24T11:54:45-08:00");
+    const handoff = { ...fence(3, "c"), snapshotCreatedAt };
+    const last = await restore(f, true, handoff);
     expect(await held()).toEqual(fence(3, "c"));
     const row = await readMainComputer(f.database);
     expect(row).toMatchObject({
@@ -1095,22 +1102,29 @@ describeStore("restoring a backup", (test) => {
       supersededEpoch: null,
       restoreStandalone: false,
     });
-    expect(mainComputerStatus(row)?.restoredFrom).toBe(backup.toISOString());
+    expect(mainComputerStatus(row)?.restoredFrom).toBe(snapshotCreatedAt.toISOString());
     for (const stale of [fence(2, "b"), fence(3, "d"), fence(4, "c")])
       await expect(restore(f, true, stale)).rejects.toThrow(/not the newest fence/u);
     expect(await held()).toEqual(fence(3, "c"));
 
     // Resume alone starts nothing: work waits for the lease only this machine can take.
-    const last = (await readMainComputer(f.database))!.restoreId ?? id;
+    expect(mainComputerStatus(await readMainComputer(f.database))?.restoredFrom).toBe(
+      snapshotCreatedAt.toISOString(),
+    );
     await resumeAfterRestore(f.database, last);
     expect(mainComputerStanding(await readMainComputer(f.database), new Date())).toBe(
       "waiting-to-confirm",
     );
     expect(await f.store.claimCommand(queued.command.id, "held")).toBeNull();
-    await f.database
-      .updateTable("mainComputer")
-      .set({ leaseUntil: new Date(Date.now() + 60_000) })
-      .execute();
+    const renewed = await recordLeaseRenewed(f.database, {
+      leaseUntil: new Date(Date.now() + 60_000),
+      renewedAt: new Date(),
+    });
+    expect(mainComputerStatus(renewed)).toMatchObject({
+      state: "ok",
+      restoredFrom: snapshotCreatedAt.toISOString(),
+    });
+    expect(mainComputerStatus(renewed)).not.toHaveProperty("restoreId");
     expect(await f.store.claimCommand(queued.command.id, "leased")).not.toBeNull();
   });
   test("holds a queued Run, skips missed schedules and starts at the next regular time", async ({

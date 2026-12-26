@@ -226,7 +226,8 @@ export interface MainComputerTable {
   pausedAt: Generated<Date | null>;
   /** With `pausedAt`: a newer start of this same Opensteer holds the lease; this process waits. */
   leaseTakenAt: Generated<Date | null>;
-  /** The backup of this database in flight, by scope (`main-computer-pending-backups-migration`). */
+  /** Backup state for this computer. Older releases wrote pending uploads by scope here.
+   * A restored Cloud Computer keeps only `restoredFrom`, the reviewed snapshot time. */
   pendingBackups: Generated<Record<string, unknown>>;
   updatedAt: Generated<Date>;
 }
