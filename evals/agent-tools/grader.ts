@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { lstat, readdir, readFile, realpath } from "node:fs/promises";
 import { join, relative } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { isRecord } from "@opensteer/shared/isRecord";
 import type { EvalCase } from "./cases.js";
 const exec = promisify(execFile);
@@ -276,6 +277,23 @@ export function gradeSkills(expect: EvalCase["expect"], nativeCalls: readonly un
     pass: calls.includes(`"skill":"${name}"`) || calls.includes(`${name}/SKILL.md`),
   }));
 }
+const shells = new Set(["shell", "Bash"]);
+/** What the agent ran in its engine's shell, against the commands a case forbids. */
+export function gradeCommands(
+  { notCommands }: EvalCase["expect"],
+  nativeCalls: readonly unknown[],
+): Check[] {
+  const commands = nativeCalls.flatMap((call) => {
+    if (!isRecord(call) || !isRecord(call.tool) || !shells.has(String(call.tool.name))) return [];
+    const command = isRecord(call.arguments) ? call.arguments.command : undefined;
+    return typeof command === "string" ? [command] : [];
+  });
+  return notCommands.map((pattern) => ({
+    name: `notCommands:${pattern}`,
+    pass: !commands.some((command) => new RegExp(pattern, "u").test(command)),
+  }));
+}
+
 export function majority(passes: readonly boolean[]): boolean {
   return passes.filter(Boolean).length > passes.length / 2;
 }
@@ -329,6 +347,16 @@ export async function gradeWorkspaceFiles(
         name: `files[${i}]:mode`,
         pass: files.every((file) => file.mode === rule.mode),
       });
+    if (rule.quiet) {
+      const sizes = () => Promise.all(files.map(async ({ path }) => (await lstat(path)).size));
+      const before = await sizes();
+      // Longer than the test programs wait between two lines.
+      await sleep(1_300);
+      checks.push({
+        name: `files[${i}]:quiet`,
+        pass: files.length > 0 && (await sizes()).every((size, index) => size === before[index]),
+      });
+    }
     if (rule.jpeg !== undefined)
       checks.push({
         name: `files[${i}]:jpeg`,
