@@ -541,8 +541,8 @@ export class ControlPlaneNotificationStore {
 
   /**
    * Re-asserts this worker's lease and extends it, immediately before the
-   * message goes to Apple or Google. A batch is sent sequentially, so a lease
-   * taken for all of it can expire part-way through; a row another worker has
+   * message goes to Apple or Google. One phone's alerts are sent in order, so a
+   * lease taken for a batch can expire part-way through; a row another worker has
    * since claimed is left to that worker rather than sent twice.
    */
   async renewDeliveryLease(input: {

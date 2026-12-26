@@ -115,11 +115,19 @@ export class NotificationDeliveryWorker {
 
   async deliverOnce(): Promise<number> {
     const claimed = await this.#store.claimDueDeliveries();
-    for (const delivery of claimed) {
+    // One phone gets its alerts in order; none waits for Apple or Google to answer for another.
+    const phones = Map.groupBy(claimed, ({ deviceId }) => deviceId);
+    const sent = await Promise.allSettled([...phones.values()].map((due) => this.#deliverAll(due)));
+    for (const phone of sent) if (phone.status === "rejected") this.#report(phone.reason);
+    return claimed.length;
+  }
+
+  async #deliverAll(deliveries: readonly ClaimedNotificationDelivery[]): Promise<void> {
+    for (const delivery of deliveries) {
       try {
-        // Sending is sequential, so the lease taken for the whole batch may
-        // have run out by the time this row's turn comes. A row another worker
-        // has since claimed is theirs to send, not this one's to send again.
+        // The lease taken for the whole batch may have run out by the time this
+        // row's turn comes. A row another worker has since claimed is theirs to
+        // send, not this one's to send again.
         const held = await this.#store.renewDeliveryLease({
           deviceId: delivery.deviceId,
           leaseToken: delivery.leaseToken,
@@ -138,7 +146,6 @@ export class NotificationDeliveryWorker {
         });
       }
     }
-    return claimed.length;
   }
 
   /**
