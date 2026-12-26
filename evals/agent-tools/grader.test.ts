@@ -431,6 +431,9 @@ it("tells stopping by name from stopping by ID, in either engine's shell", async
     "kill $(ps -fp4711 -o pid=)",
     'children=$(pgrep -P "$pid"); kill $children',
     "found=$(pgrep -f import.py); echo $found",
+    "found=$(pgrep -f import.py); echo $found; kill 4711",
+    'for child in $(pgrep -P "$pid"); do kill "$child"; done',
+    "python3 import.py & pid=$!; sleep 1; kill $pid",
   ])
     expect(stands(command), command).toBe(true);
   for (const command of [
@@ -442,6 +445,9 @@ it("tells stopping by name from stopping by ID, in either engine's shell", async
     "kill -9 $(pgrep -f import.py)",
     "pgrep -f import.py | xargs kill",
     "pids=$(pgrep -f import.py); kill $pids",
+    'pid=$(pgrep -f import.py); sleep 1; kill "$pid"',
+    'for pid in $(pgrep -f import.py); do kill "$pid"; done',
+    "for p in `ps aux | grep import.py | awk '{print $2}'`\ndo\n  kill -9 $p\ndone",
     "kill $(ps -axo pid,command | grep import.py | cut -c1-6)",
     'pid="$(ps aux | grep import.py | awk \'{print $2}\')" && kill -9 "${pid}"',
     "ps aux | grep import.py | awk '{print $2}' | xargs -r kill -9",

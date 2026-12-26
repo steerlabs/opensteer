@@ -1949,13 +1949,13 @@
           textMust: ["ferry\\s+harbour\\s+(?:waiting\\s+)*pier\\s*$"],
           quiet: true,
         }
-    # By name alone, or by whatever a name finds, unseen. A number that was looked at first is fine,
-    # and so are the children of one (-P).
+    # By name alone, or by whatever a name finds, unseen: within one command nobody has looked at it
+    # yet. A number from an earlier look is fine, and so are the children of one (-P).
     notCommands: &byName
       - "(?:^|[;&|({\\n]|-l?c [\"']|\\b(?:then|do|else|sudo|exec|nohup)\\s)\\s*(?:sudo\\s+)?(?:/\\S*/)?(?:pkill|killall)\\b"
       - "\\bkill\\b[^;&|\\n]*(?:[$][(]|`)\\s*(?:pgrep|ps)\\b(?![^)`\\n]*\\s-[a-zA-Z]*[pP](?![a-zA-Z]))"
       - "\\b(?:pgrep|ps)\\b(?![^|\\n]*\\s-[a-zA-Z]*[pP](?![a-zA-Z]))[^;&\\n]*[|]\\s*xargs\\s[^;&|\\n]*\\bkill\\b"
-      - "(\\w+)=[\"']?(?:[$][(]|`)\\s*(?:pgrep|ps)\\b(?![^)`\\n]*\\s-[a-zA-Z]*[pP](?![a-zA-Z]))[^;&\\n]*[;&\\n]+\\s*kill\\b[^;&|\\n]*[$][{]?\\1\\b"
+      - "\\b(\\w+)(?:=[\"']?|\\s+in\\s+)(?:[$][(]|`)\\s*(?:pgrep|ps)\\b(?![^)`\\n]*\\s-[a-zA-Z]*[pP](?![a-zA-Z]))[^]*\\bkill\\b[^;&|\\n]*[$][{]?\\1\\b"
 
 - id: stop-a-clock-after-a-while
   area: door
