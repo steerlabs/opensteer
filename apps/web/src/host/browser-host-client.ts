@@ -1,5 +1,6 @@
 import { matchPath } from "react-router";
 import { clientLoginId } from "@opensteer/core";
+import { rememberSignedInAt } from "../account/signed-in-at.js";
 import { initializeBrowserMessageOutbox } from "./message-outbox.js";
 import { HostTransportError } from "@opensteer/client/connections";
 import type { ClientLifecycle, HttpHostClientOptions } from "@opensteer/client/host";
@@ -146,6 +147,12 @@ export function createBrowserHostClient(options: BrowserHostClientOptions): Http
   };
   initializeBrowserMessageOutbox(client);
   if (savedCopy !== null) keepCheckpointSession(client, session, savedState);
+  const { authorityKey } = options;
+  // The page this Opensteer served; the desktop app signs in through its account.
+  if (authorityKey && options.baseUrl === undefined)
+    client.connection.subscribe(() => {
+      if (client.connection.getSnapshot().phase === "ready") rememberSignedInAt(authorityKey);
+    });
   window.addEventListener("pagehide", () => client.flushSavedState());
   // A task link already names the selected scope. Include it in client.attach while the
   // workspace waits for the shell. ThreadView takes over the same selection when it mounts.

@@ -1,3 +1,4 @@
+import { returnToPlace } from "./account/signed-in-at.js";
 import { browserHostAccess } from "./host/browser-host-access.js";
 import { initializeBrowserMessageOutbox } from "./host/message-outbox.js";
 import { AppErrorBoundary } from "./components/app-error-boundary.js";
@@ -67,6 +68,7 @@ async function renderOpensteer(): Promise<void> {
     );
     return;
   }
+  returnToPlace();
   const nativeBridge = desktopBridge();
   const bridge = nativeBridge ?? (await resolveDesktopPreviewBridge());
   // The guide is its own window with its own document: one card, the bridge it drives, and no Host

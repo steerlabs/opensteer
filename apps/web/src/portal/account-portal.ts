@@ -46,6 +46,16 @@ export function accountPortalSignInUrl(
 }
 
 /**
+ * The same with nothing to choose: the website opens this Opensteer again for whoever is signed in
+ * to it in this browser, and shows its Welcome when nobody is.
+ */
+export function accountPortalSilentSignInUrl(portalOrigin: string): string {
+  const url = new URL("/auth/sign-in", portalOrigin);
+  url.searchParams.set("silent", "1");
+  return url.toString();
+}
+
+/**
  * Ends the website's session in this browser, and the browser's Account sign-in with it, then
  * lands on the website's Welcome. It is a top-level form POST, so it runs as the website's own
  * page does; nothing is sent with it. The phone and the computers stay signed in.

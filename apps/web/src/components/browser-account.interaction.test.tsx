@@ -2,9 +2,15 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MockHostClient } from "@opensteer/client/mock";
+import {
+  signTestDiscoveryEnvelope,
+  testHostAuthorityKeys,
+  testHostDescriptor,
+} from "@opensteer/client/test-support";
+import { createId } from "@opensteer/core";
 import { rpcFailure } from "@opensteer/protocol";
-import { afterEach, expect, it, vi } from "vitest";
-import { BrowserAccount } from "./browser-account.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { BrowserAccount, SignInAgain } from "./browser-account.js";
 import { useSignOutRequest } from "./places/place-account.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -14,6 +20,7 @@ afterEach(() => {
   act(() => root?.unmount());
   document.body.innerHTML = "";
   window.localStorage.clear();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -127,4 +134,54 @@ it("at this Opensteer's own address, ends this browser's session and signs in he
   await vi.waitFor(() => expect(text()).not.toContain("Signing out…"));
   expect(submitted).toEqual([]);
   expect(window.localStorage.getItem("opensteer.signed-out-here")).toBe("1");
+});
+
+describe("a sign-in in this browser that ended", () => {
+  const portalOrigin = "https://app.opensteer.test";
+  async function ended(answeringKeys: ReturnType<typeof testHostAuthorityKeys>) {
+    (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(
+      connectAddress,
+    );
+    const home = {
+      canonicalOrigin: window.location.origin,
+      deploymentId: createId("deployment"),
+      deploymentShape: { kind: "personal" },
+      hostInstanceId: createId("hostInstance"),
+      hostKey: { algorithm: "Ed25519" },
+    } as const;
+    vi.stubGlobal("fetch", async () =>
+      Response.json(testHostDescriptor(signTestDiscoveryEnvelope(home, answeringKeys))),
+    );
+    const replace = vi.spyOn(window.location, "replace").mockImplementation(() => {});
+    document.body.innerHTML = '<div id="root"></div>';
+    root = createRoot(document.querySelector("#root")!);
+    await act(async () =>
+      root!.render(<SignInAgain opening={<p>Signing you in…</p>} portalOrigin={portalOrigin} />),
+    );
+    return replace;
+  }
+  const signedInAt = (keys: ReturnType<typeof testHostAuthorityKeys>) =>
+    window.localStorage.setItem("opensteer.signed-in-at", JSON.stringify(["home", keys.spki]));
+
+  it("comes back by itself where Opensteer switched computers", async () => {
+    signedInAt(testHostAuthorityKeys());
+    const replace = await ended(testHostAuthorityKeys());
+    await vi.waitFor(() =>
+      expect(replace).toHaveBeenCalledExactlyOnceWith(`${portalOrigin}/auth/sign-in?silent=1`),
+    );
+    expect(text()).toBe("Signing you in…");
+    expect(window.localStorage.getItem("opensteer.signed-in-at")).toBe("");
+  });
+
+  it("is asked for once the person signed out here", async () => {
+    signedInAt(testHostAuthorityKeys());
+    const { submitted } = await show(portalOrigin);
+    await act(async () => button("Sign out…").click());
+    await act(async () => button("Sign out").click());
+    await vi.waitFor(() => expect(submitted).toHaveLength(1));
+    act(() => root?.unmount());
+    const replace = await ended(testHostAuthorityKeys());
+    expect(text()).toContain("Sign in again");
+    expect(replace).not.toHaveBeenCalled();
+  });
 });
