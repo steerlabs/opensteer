@@ -25,6 +25,11 @@ const documentSchema = z.strictObject({
   mappings: z.array(iphoneMappingSchema).max(64),
 });
 
+/** Work that began before a move holds the mapping of the main computer before, which is over. */
+function sameMapping(a: IphoneMapping, b: IphoneMapping): boolean {
+  return a.udid === b.udid && a.setupId === b.setupId && a.hostInstanceId === b.hostInstanceId;
+}
+
 export class IphoneServiceError extends Error {
   readonly code: string;
   readonly effect: "not-started" | "submitted" | "unknown";
@@ -61,6 +66,10 @@ export class IphoneStore {
       `${createHash("sha256").update(udid).digest("hex")}.json`,
     );
   }
+  /**
+   * Whether the iPhone is reserved by this very setup. The Host may differ: a move changes it, and a
+   * crash can leave the reservation one move ahead of the mapping.
+   */
   async #reservationMatches(record: IphoneMapping): Promise<boolean> {
     const content = await this.#reservations.readFile(this.#reservation(record.udid), 8192);
     if (!content) return false;
@@ -69,7 +78,6 @@ export class IphoneStore {
       stored.udid === record.udid &&
       stored.setupId === record.setupId &&
       stored.deploymentId === record.deploymentId &&
-      stored.hostInstanceId === record.hostInstanceId &&
       stored.runnerId === record.runnerId
     );
   }
@@ -122,9 +130,7 @@ export class IphoneStore {
     return this.#serialize(async () => {
       const record = iphoneMappingSchema.parse(value);
       const current = await this.#read();
-      const index = current.findIndex(
-        ({ udid, setupId }) => udid === record.udid && setupId === record.setupId,
-      );
+      const index = current.findIndex((entry) => sameMapping(entry, record));
       if (index < 0) throw new IphoneServiceError("candidate-gone");
       if (!(await this.#reservationMatches(record)))
         throw new IphoneServiceError("owned-by-another-deployment");
@@ -136,12 +142,26 @@ export class IphoneStore {
       await this.#write(current);
     });
   }
+  /**
+   * The same Opensteer runs on a new main computer: its iPhone stays with this Mac, under the ID of
+   * the Host there. False when the iPhone is no longer reserved for it.
+   */
+  follow(record: IphoneMapping, hostInstanceId: string): Promise<boolean> {
+    return this.#serialize(async () => {
+      const current = await this.#read();
+      const index = current.findIndex((entry) => sameMapping(entry, record));
+      if (index < 0 || !(await this.#reservationMatches(record))) return false;
+      const next = { ...current[index]!, hostInstanceId };
+      await this.#reservations.writeFileAtomic(this.#reservation(next.udid), JSON.stringify(next));
+      current[index] = next;
+      await this.#write(current);
+      return true;
+    });
+  }
   remove(record: IphoneMapping): Promise<void> {
     return this.#serialize(async () => {
       const current = await this.#read();
-      const matched = current.find(
-        ({ udid, setupId }) => udid === record.udid && setupId === record.setupId,
-      );
+      const matched = current.find((entry) => sameMapping(entry, record));
       if (!matched) return;
       if (await this.#reservationMatches(record))
         await this.#reservations.removeFile(this.#reservation(record.udid));
