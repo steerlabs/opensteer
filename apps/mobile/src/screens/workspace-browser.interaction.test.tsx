@@ -333,6 +333,11 @@ vi.mock("../phone-browser/runtime.js", () => ({
 }));
 // This phone's own page: the native view stands in as a probe of how often it mounts and captures
 // `usePageChrome()` (barInsets + onPageScroll) so scroll-collapse and veil tests can drive it.
+vi.mock("../../modules/phone-browser/index.js", () => ({
+  PhoneBrowserDownload: ({ downloadId }: { downloadId: string }) => (
+    <button>Share {downloadId}</button>
+  ),
+}));
 vi.mock("../phone-browser/local-tab.js", async () => {
   const React = await vi.importActual<typeof import("react")>("react");
   const { usePageChrome } = await vi.importActual<typeof import("../browser/floating-page.js")>(
@@ -5434,6 +5439,7 @@ describe("a page this phone draws itself", () => {
       goForward: vi.fn(async () => undefined),
       reload: vi.fn(async () => undefined),
       stop: vi.fn(async () => undefined),
+      dismissDownload: vi.fn(),
       respondDialog: vi.fn(async () => undefined),
     };
     state.phoneManager = manager;
@@ -5896,6 +5902,18 @@ describe("a page this phone draws itself", () => {
     await settle();
     expect(manager.go).toHaveBeenCalledExactlyOnceWith("page-1", "https://example.org/");
     expect(state.hostClient.sendBrowserCommand).not.toHaveBeenCalled();
+  });
+
+  it("offers Share on this phone for the finished file until dismissed", async () => {
+    const { container, manager, update } = await openLocal();
+    await act(async () => {
+      update({ download: { downloadId: "file-1", name: "report.csv", state: "complete" } });
+      await vi.dynamicImportSettled();
+    });
+    expect(text(container)).toContain("report.csv");
+    expect(text(container)).toContain("Share file-1");
+    await pressAsync(container, "Dismiss download");
+    expect(manager.dismissDownload).toHaveBeenCalledWith("page-1", "file-1");
   });
 
   it("presents the page's own dialog and answers it on this phone while offline", async () => {

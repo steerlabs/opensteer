@@ -43,6 +43,8 @@ import { BrowserSurfaceIdSchema, type BrowserPageContentPart } from "@opensteer/
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
 import {
+  lazy,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -158,6 +160,11 @@ import { PageDialog } from "./page-dialog.js";
 import type { PhoneBrowserManager, PhoneTabPresentation } from "../phone-browser/manager.js";
 import { pageRunsUnderBars } from "../phone-browser/page-place.js";
 import { sameChromePresentation, usePhoneTabSelector } from "../phone-browser/presentation.js";
+
+// Only a local page with a completed download needs the native Share button.
+const PhoneBrowserDownload = lazy(async () => ({
+  default: (await import("../../modules/phone-browser/index.js")).PhoneBrowserDownload,
+}));
 
 const identityPresentation = (
   presentation: PhoneTabPresentation | null,
@@ -277,6 +284,7 @@ export function BrowserPage(props: {
   );
   const foreground = useAppForeground();
   const network = useHostSelector(hostClient, (snapshot) => snapshot.network);
+  const download = localPresentation?.download;
   const hostDialog = session?.dialog?.surfaceId === tabId ? session.dialog : null;
   // While this phone's own browser holds the page its word on a dialog is the only one: one it
   // has answered (or never had) is never brought back by an older word of the Host's.
@@ -1684,6 +1692,32 @@ export function BrowserPage(props: {
                     tone="neutral"
                   />
                 </Animated.View>
+              ) : null}
+              {download && localManager ? (
+                <View style={styles.localNotice}>
+                  <View style={[styles.card, styles.row]}>
+                    <AppText role="secondary" style={styles.grow} numberOfLines={2}>
+                      {download.state === "complete" ? "Downloaded" : "Couldn’t download"}{" "}
+                      {download.name}
+                    </AppText>
+                    {download.state === "complete" ? (
+                      <Suspense fallback={null}>
+                        <PhoneBrowserDownload
+                          downloadId={download.downloadId}
+                          style={styles.iconButton}
+                        />
+                      </Suspense>
+                    ) : null}
+                    <Pressable
+                      accessibilityLabel="Dismiss download"
+                      accessibilityRole="button"
+                      onPress={() => localManager.dismissDownload(tabId, download.downloadId)}
+                      style={styles.iconButton}
+                    >
+                      <Symbol name="xmark" size={13} tint={color.muted} weight="semibold" />
+                    </Pressable>
+                  </View>
+                </View>
               ) : null}
               <PlaceVoiceDock />
             </>,
