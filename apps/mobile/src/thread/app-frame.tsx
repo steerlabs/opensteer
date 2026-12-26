@@ -219,7 +219,7 @@ export function frameSource(url: string, mock: boolean): FrameSource | null {
 const allOrigins = ["*"];
 const renderAppLoading = () => <ActivityIndicator accessibilityLabel="Loading app" />;
 
-function useIsolationProps(
+export function useIsolationProps(
   url: string,
   source: FrameSource,
   open: (url: string) => void,

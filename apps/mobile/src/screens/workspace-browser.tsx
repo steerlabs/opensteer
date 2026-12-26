@@ -1,3 +1,5 @@
+import { TaskPreview } from "../thread/task-preview.js";
+import { taskPreviewLink, taskForPreview } from "@opensteer/client/host";
 import { placePartKey, withoutPlace } from "@opensteer/client/composer-shelf";
 import { HostedMobilePage } from "../browser/hosted-browser.js";
 import { useVoiceAction } from "../voice/use-voice-action.js";
@@ -920,6 +922,11 @@ function Focused(
     [deploymentId, navigation, tab.tabId],
   );
   const onWent = useCallback(() => navigation.setParams({ goTo: undefined }), [navigation]);
+  const task = taskForPreview(tab.openedBy, route.threadId);
+  const preview = useMemo(
+    () => route.goTo && taskPreviewLink(task, route.goTo.url),
+    [route.goTo, task],
+  );
   // Another tab of the same browser takes this one's place in the route, as
   // Safari's tab swipe does; the way out still returns where the page came from.
   const onSwitchTab = useCallback(
@@ -1158,7 +1165,7 @@ function Focused(
         browser={hosted}
         presence={props.presence}
         connected={props.connected}
-        goTo={route.goTo}
+        goTo={preview ? undefined : route.goTo}
         hostClient={hostClient}
         notices={notices}
         onOpenTab={onOpenTab}
@@ -1178,7 +1185,7 @@ function Focused(
         connected={props.connected}
         deploymentId={deploymentId}
         hereId={here.runnerId}
-        goTo={route.goTo}
+        goTo={preview ? undefined : route.goTo}
         hostClient={hostClient}
         notices={notices}
         onOpenTab={onOpenTab}
@@ -1276,6 +1283,7 @@ function Focused(
       // A web page's own controls stand where the vertical bar's native Back would.
       verticalBar={verticalBar && viewer.kind !== "page"}
     >
+      {preview ? <TaskPreview target={preview} client={hostClient} onClose={onWent} /> : null}
       <PlaceHeader
         agents={agents}
         app={appMenu}

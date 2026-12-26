@@ -85,3 +85,18 @@ it("never tries a private address here when the conversation's computer is away 
   expect(open).toHaveBeenCalledOnce();
   expect(showLauncher).toHaveBeenCalledExactlyOnceWith({ address: preview, open: false });
 });
+
+it("opens a task's development link privately without navigating a browser or changing its profile", async () => {
+  const { client, nav, studio, thread, open } = await secondMac();
+  const showPreview = vi.fn();
+  openWorkspaceWebLink(client, nav, preview, studio, thread.id, showPreview);
+  expect(showPreview).toHaveBeenCalledWith({
+    threadId: thread.id,
+    port: 5173,
+    path: "/tiger",
+    hash: "",
+  });
+  expect(open).not.toHaveBeenCalled();
+  openWorkspaceWebLink(client, nav, preview, studio, null, showPreview);
+  expect(showPreview).toHaveBeenCalledTimes(1);
+});

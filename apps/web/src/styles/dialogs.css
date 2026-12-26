@@ -842,3 +842,39 @@ button.agent-row:hover,
 }
 
 /* ---- The stage: the pages and apps beside a conversation ---- */
+
+.task-preview {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.task-preview form {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  padding: var(--space-12) var(--space-64) var(--space-12) var(--space-16);
+}
+
+.task-preview input {
+  min-width: 0;
+  flex: 1;
+  border-radius: 8px;
+  padding: var(--space-8) var(--space-12);
+  font: inherit;
+  color: inherit;
+  background: var(--fill-control);
+  border: 1px solid var(--rim-sheet);
+}
+
+.task-preview iframe {
+  border: none;
+  flex: 1;
+  width: 100%;
+  background: white;
+}
+
+.task-preview p {
+  margin: var(--space-16);
+}

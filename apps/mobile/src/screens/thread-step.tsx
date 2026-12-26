@@ -3,6 +3,8 @@ import { RetainedToolImage } from "../markdown/asset-image.js";
 import { useThreadTranscript } from "@opensteer/client/react";
 import { TranscriptImageContext } from "@opensteer/client/react";
 import { AssetImage } from "../markdown/asset-image.js";
+import { usePreviewLink } from "../thread/task-preview.js";
+import { previewLinks } from "@opensteer/client/host";
 import { useToolOutput } from "@opensteer/client/react";
 import {
   activityStepHead,
@@ -122,6 +124,7 @@ function ToolDetail(props: {
   hostClient: HostClient;
   threadId: string;
 }): ReactNode {
+  const preview = usePreviewLink(props.hostClient, props.threadId);
   const detail = useToolOutput(props.hostClient, props.threadId, props.tool);
   const tool = detail.tool;
   const head = activityStepHead(tool);
@@ -142,6 +145,14 @@ function ToolDetail(props: {
           <AssetImage key={image.path} path={image.path} />
         ))}
       </TranscriptImageContext>
+      {preview.view}
+      {body.output
+        ? previewLinks(body.output).map((url) => (
+            <Pressable key={url} accessibilityRole="link" onPress={() => preview.open(url)}>
+              <AppText>Open {url}</AppText>
+            </Pressable>
+          ))
+        : null}
       {body.summary ? (
         <AppText role="body" selectable tone="soft">
           {body.summary}
