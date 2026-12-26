@@ -60,6 +60,20 @@ export default defineConfig(({ mode }) => {
       // Integration pictures have their own content names. Home needs none of the gallery.
       assetsInlineLimit: (file) => (file.includes("/assets/integrations/") ? false : undefined),
       rollupOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              // Group by the windows that use them. A change to the editor should not
+              // invalidate React, or make a menu bar popup import a text editor.
+              {
+                name: "react",
+                test: /\/node_modules\/(?:react|react-dom|scheduler|use-sync-external-store)\//u,
+              },
+              { name: "editor", test: /\/node_modules\/(?:@tiptap|prosemirror-[^/]+)\//u },
+              { name: "vendor", test: /\/node_modules\/(?:zod|@noble|tldts)\//u },
+            ],
+          },
+        },
         input: {
           main: resolve(import.meta.dirname, "index.html"),
           glass: resolve(import.meta.dirname, "glass.html"),
