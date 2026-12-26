@@ -2,7 +2,7 @@ import { ExitControlSchema } from "@opensteer/protocol";
 import type { BrowserExitService } from "../browser-exit/exit-service.js";
 import { workerCleanupTimeoutMs } from "../computer-use/worker-drain.js";
 import { ComputerUseWorkerCleanup, type ComputerUseSlotPort } from "./computer-use-worker.js";
-import { nodeTrustEnvironment } from "../../../../deploy/container/opensteer-node-trust.mjs";
+import { runnerLaunch, runnerRuntime } from "./runner-launch.js";
 import { DesktopBrowserProfileErasure } from "./browser-profile-erasure.js";
 import { logShutdownError, type ShutdownLog } from "../app/desktop-shutdown.js";
 import { RestartPolicy } from "@opensteer/shared/restartPolicy";
@@ -21,12 +21,10 @@ import {
   EnvironmentIdSchema,
   RunnerIdSchema,
   harnessCatalog,
-  harnessExecutableEnvironmentVariable,
   mainComputerDefaultName,
   shipsHarnessRuntimeBytes,
   type DeploymentId,
   type RunnerId,
-  type ShippedHarnessKind,
   type PresenceProof,
 } from "@opensteer/core";
 import {
@@ -258,12 +256,8 @@ export interface LocalRunnerServiceDependencies {
   readonly restartDelayMs?: (attempt: number) => number;
   /** Backoff delays (ms) for retrying transient automatic session binds. */
   readonly bindRetryDelaysMs?: readonly number[];
-  readonly runtimeRelease?: () => Promise<{
-    readonly agentSkillsDirectory: string;
-    readonly browserHarnessExecutable: string;
-    readonly harnessExecutables: Record<ShippedHarnessKind, string>;
-    readonly nodeExecutable: string;
-  }>;
+  readonly runtimeRelease?: () => Promise<ReturnType<typeof runnerRuntime>>;
+  readonly appVersion?: string;
   /** Bounds on a worker's shutdown; each defaults to the shipped one. */
   readonly stopTimeouts?: {
     readonly workerCleanupMs?: number;
@@ -396,6 +390,7 @@ export class LocalRunnerService {
   readonly #computerName: NonNullable<LocalRunnerServiceDependencies["computerName"]>;
   readonly #fork: LocalRunnerServiceDependencies["fork"];
   readonly #homeDirectory: string;
+  readonly #appVersion: string | undefined;
   readonly #inspectIdentity: NonNullable<LocalRunnerServiceDependencies["inspectIdentity"]>;
   readonly #listeners = new Set<() => void>();
   readonly #preferenceMutations = new MutationQueue();
@@ -441,19 +436,14 @@ export class LocalRunnerService {
     this.#computerUse = dependencies.computerUse;
     this.#computerName = dependencies.computerName ?? computerName;
     this.#fork = dependencies.fork;
+    this.#appVersion = dependencies.appVersion;
     this.#homeDirectory = path.resolve(dependencies.homeDirectory ?? homedir());
     this.#inspectIdentity = dependencies.inspectIdentity ?? inspectRunnerIdentity;
     this.#runtimeRelease =
       dependencies.runtimeRelease ??
       (async () => {
         try {
-          const release = await readPersonalRuntimeRelease(config.personal.releaseDirectory);
-          return {
-            agentSkillsDirectory: release.assets.agentSkills,
-            browserHarnessExecutable: release.entrypoints.browserHarness,
-            harnessExecutables: release.harnesses,
-            nodeExecutable: release.entrypoints.node,
-          };
+          return runnerRuntime(await readPersonalRuntimeRelease(config.personal.releaseDirectory));
         } catch (error) {
           throw new Error(
             "The bundled Personal agent runtime is unavailable. Repair or reinstall Opensteer to connect this Mac.",
@@ -2256,41 +2246,28 @@ export class LocalRunnerService {
       await this.#stopSlotComputerUse(slot);
       this.#assertCurrentIntent(slot, intentGeneration);
     }
-    // This Runner dials its Home over TLS from Electron's utility process,
-    // which takes Node's own variable for the computer's certificates but not
-    // the argument (`opensteer-node-trust.mjs`).
-    const environment = nodeTrustEnvironment(
-      runnerEnvironment({
-        ...(browser ? { browser } : {}),
-        ...(computerUse ? { computerUse } : {}),
-        baseEnvironment: userEnvironment,
-        config: this.#config,
-        deploymentShape: target.deploymentShape,
-        execution: {
-          agentSkillsDirectory: runtimeRelease.agentSkillsDirectory,
-          browserHarnessExecutable: runtimeRelease.browserHarnessExecutable,
-          harnessExecutables: runtimeRelease.harnessExecutables,
-        },
-        hostUrl: target.hostUrl,
-        homeDirectory: this.#homeDirectory,
-        nodeExecutable: runtimeRelease.nodeExecutable,
-        runnerDataDirectory,
-        runnerName,
-      }),
-      { environmentInputs: "drop" },
-    );
-    const networkSecrets = networkCredentialSecrets(environment);
-    const workerSecrets = runnerSecrets({
-      ...(browser ? { browser } : {}),
-      ...(computerUse ? { computerUse } : {}),
+    const launch = runnerLaunch({
+      kind: "local",
+      appVersion: this.#appVersion,
+      baseEnvironment: userEnvironment,
+      browser,
+      computerUse,
+      config: this.#config,
+      dataDirectory: runnerDataDirectory,
       enrollmentToken,
+      homeDirectory: this.#homeDirectory,
+      name: runnerName,
+      runtime: runtimeRelease,
+      target,
     });
+    const networkSecrets = networkCredentialSecrets(launch.environment);
+    const workerSecrets = launch.secretInput;
     this.#assertCurrentIntent(slot, intentGeneration);
     const stoppedSince = this.#agentsStoppedSince?.();
     this.#assertStartAllowed?.(target.deploymentId);
-    const child = this.#fork(this.#config.localExecution.runnerWorkerPath, [], {
-      cwd: runnerDataDirectory,
-      env: environment,
+    const child = this.#fork(launch.executable, launch.arguments, {
+      cwd: launch.cwd,
+      env: launch.environment,
       serviceName: `Opensteer (${runnerName})`,
       stdio: "pipe",
     });
@@ -3433,108 +3410,6 @@ export function electronUtilityProcessFork(
       stdio: options.stdio,
     }) as UtilityProcess;
   };
-}
-
-interface RunnerExecutionEnvironment {
-  readonly agentSkillsDirectory: string;
-  readonly browserHarnessExecutable: string;
-  readonly harnessExecutables: Record<ShippedHarnessKind, string>;
-}
-
-/**
- * The credentials the local Runner needs, which never enter its environment:
- * they are posted to the worker (see `runner-worker-secrets.ts`).
- */
-function runnerSecrets(input: {
-  readonly browser?: PersonalLocalBrowserHandle;
-  readonly computerUse?: { readonly token: string; readonly url: URL };
-  readonly enrollmentToken: string | undefined;
-}): Record<string, string> {
-  return {
-    ...(input.browser ? { OPENSTEER_BROWSER_BRIDGE_TOKEN: input.browser.bridgeToken } : {}),
-    ...(input.computerUse ? { OPENSTEER_COMPUTER_USE_BRIDGE_TOKEN: input.computerUse.token } : {}),
-    ...(input.enrollmentToken ? { OPENSTEER_RUNNER_ENROLLMENT_TOKEN: input.enrollmentToken } : {}),
-  };
-}
-
-function runnerEnvironment(input: {
-  readonly baseEnvironment: Readonly<Record<string, string>>;
-  readonly browser?: PersonalLocalBrowserHandle;
-  readonly computerUse?: { readonly token: string; readonly url: URL };
-  readonly config: DesktopConfiguration;
-  readonly deploymentShape: DesktopLocalRunnerTarget["deploymentShape"];
-  readonly execution: RunnerExecutionEnvironment;
-  readonly hostUrl: string;
-  readonly homeDirectory: string;
-  readonly nodeExecutable: string;
-  readonly runnerDataDirectory: string;
-  readonly runnerName: string;
-}): Record<string, string> {
-  const { execution } = input;
-  return Object.fromEntries(
-    Object.entries({
-      ...input.baseEnvironment,
-      ...(input.browser
-        ? {
-            OPENSTEER_BROWSER_BRIDGE_URL: input.browser.url.toString(),
-            OPENSTEER_BROWSER_RUNTIME_ID: input.browser.runtimeId,
-            ...(input.browser.signIn ? { OPENSTEER_BROWSER_SIGN_IN: "1" } : {}),
-            ...(input.browser.personFill ? { OPENSTEER_BROWSER_PERSON_FILL: "1" } : {}),
-          }
-        : {}),
-      // Stated rather than implied: without the URL and its token the Runner's
-      // `integrations` handler answers every computer-use frame with
-      // `unsupported` and the sentence that names the desktop app.
-      ...(input.computerUse
-        ? { OPENSTEER_COMPUTER_USE_BRIDGE_URL: input.computerUse.url.toString() }
-        : {}),
-      HOME: input.homeDirectory,
-      OPENSTEER_AGENT_SKILLS_DIRECTORY: execution.agentSkillsDirectory,
-      OPENSTEER_BROWSER_HARNESS: execution.browserHarnessExecutable,
-      // Nothing names an executable for an `installed` engine: the
-      // Runner's variable for it is optional and defaults to the
-      // documented install location on the person's own machine.
-      ...Object.fromEntries(
-        harnessCatalog
-          .filter(shipsHarnessRuntimeBytes)
-          .map((entry) => [
-            harnessExecutableEnvironmentVariable(entry.kind),
-            execution.harnessExecutables[entry.kind],
-          ]),
-      ),
-      OPENSTEER_DEPLOYMENT_KIND: input.deploymentShape.kind,
-      OPENSTEER_HOST_URL: new URL(input.hostUrl).toString(),
-      OPENSTEER_MODE: input.config.mode,
-      OPENSTEER_NATIVE_FS_HELPER: input.config.localExecution.nativeFsHelperBinary,
-      OPENSTEER_NODE_EXECUTABLE: input.nodeExecutable,
-      OPENSTEER_RUNNER_DATA_DIR: input.runnerDataDirectory,
-      // `main` is the Personal Host's own Runner, which this one never is: a
-      // desktop Runner reaches a Personal Deployment over its signed route.
-      OPENSTEER_RUNNER_KIND: "local",
-      OPENSTEER_RUNNER_MODULES: runnerModules(
-        input.browser !== undefined,
-        input.computerUse !== undefined,
-      ),
-      OPENSTEER_RUNNER_NAME: input.runnerName,
-    }).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
-  );
-}
-
-/**
- * What this process runs, independently of its fixed enrollment grant.
- * `messaging` carries the transports only this Mac can hold, through the
- * helper computer use already runs; a Host this desktop reaches speaks its
- * protocol epoch exactly, so it accepts the module.
- */
-export function runnerModules(hasBrowser: boolean, hasComputerUse: boolean): string {
-  const modules = [
-    "agents",
-    ...(hasBrowser ? ["browser"] : []),
-    "integrations",
-    ...(hasComputerUse ? ["messaging"] : []),
-    "shell",
-  ];
-  return modules.join(",");
 }
 
 /**

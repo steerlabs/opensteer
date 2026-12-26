@@ -51,6 +51,7 @@ import {
   type RunnerId,
 } from "@opensteer/core";
 import type { HostApiClient, HostApiCommandInput } from "@opensteer/protocol";
+import { runnerLaunch } from "./runner-launch.js";
 import type { DesktopConfiguration } from "../config.js";
 import {
   LocalRunnerDeploymentUnavailableError,
@@ -3010,6 +3011,60 @@ describe("LocalRunnerService", () => {
     });
   });
 
+  it("keeps the same capabilities and private inputs when the main computer becomes a device", async () => {
+    const directory = await temporaryDirectory();
+    const config = await configuration(directory);
+    const target = mutableTargetAuthority().add("https://moved.opensteer.test");
+    const common = {
+      appVersion: "0.1.430-insider",
+      baseEnvironment: { HOME: directory },
+      browser: {
+        bridgeToken: "browser-token",
+        personFill: true,
+        runtimeId: "local-browser",
+        signIn: true,
+        stop: vi.fn(),
+        url: new URL("http://127.0.0.1:7777"),
+      },
+      computerUse: { token: "computer-token", url: new URL("http://127.0.0.1:7778") },
+      dataDirectory: directory,
+      enrollmentToken: "enrollment-token",
+      runtime: await testRuntimeRelease(directory)(),
+    };
+    const main = runnerLaunch({
+      ...common,
+      kind: "main",
+      entrypoints: { nativeFsHelper: config.localExecution.nativeFsHelperBinary, runner: "runner" },
+      manifest: {
+        environmentId: createId("environment"),
+        runnerId: createId("runner"),
+        hostPort: 4310,
+        name: "This computer",
+      },
+    });
+    const device = runnerLaunch({
+      ...common,
+      kind: "local",
+      config,
+      target,
+      homeDirectory: directory,
+      name: "This computer",
+    });
+    const expected = { ...main.environment };
+    delete expected.OPENSTEER_ENVIRONMENT_ID;
+    delete expected.OPENSTEER_RUNNER_ID;
+    expect(device.environment).toEqual({
+      ...expected,
+      OPENSTEER_HOST_URL: new URL(target.hostUrl).toString(),
+      OPENSTEER_MODE: config.mode,
+      OPENSTEER_RUNNER_KIND: "local",
+    });
+    expect(device.secretInput).toEqual(main.secretInput);
+    for (const token of Object.values(device.secretInput)) {
+      expect(Object.values(device.environment)).not.toContain(token);
+    }
+  });
+
   it.each([
     { signIn: false, personFill: false },
     { signIn: true, personFill: false },
@@ -3043,6 +3098,7 @@ describe("LocalRunnerService", () => {
 
       expect(child.environment.OPENSTEER_RUNNER_MODULES).toBe("agents,browser,integrations,shell");
       expect(child.environment.OPENSTEER_BROWSER_BRIDGE_URL).toBe("http://127.0.0.1:7777/");
+      expect(child.environment.OPENSTEER_APP_VERSION).toBe("0.1.430-insider");
       expect(child.environment.OPENSTEER_BROWSER_SIGN_IN).toBe(signIn ? "1" : undefined);
       expect(child.environment.OPENSTEER_BROWSER_PERSON_FILL).toBe(personFill ? "1" : undefined);
     },
@@ -4633,6 +4689,7 @@ function fixture(
     ...(options.bindReply ? { bindReply: options.bindReply } : {}),
   });
   const service = new LocalRunnerService(config, {
+    appVersion: "0.1.430-insider",
     ...(options.assertStartAllowed ? { assertStartAllowed: options.assertStartAllowed } : {}),
     ...(options.assertAccountSource ? { assertAccountSource: options.assertAccountSource } : {}),
     ...(options.onFinishingSignIn ? { onFinishingSignIn: options.onFinishingSignIn } : {}),
