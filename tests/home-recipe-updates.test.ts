@@ -1732,7 +1732,8 @@ it.each([false, true])(
     expect(steps).not.toContain("offline");
     expect(steps).not.toContain("--file=/dev/null");
     expect(steps.match(/pg_dump/gu)).toHaveLength(1);
-    expect(inCurrent("database.dump")).toBe("dump of the database\n");
+    // The copy goes once the new release has taken over.
+    expect(existsSync(join(home, "current", "database.dump"))).toBe(false);
   },
 );
 
