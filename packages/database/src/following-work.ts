@@ -454,6 +454,19 @@ async function placeTasks(
     .orderBy("id")
     .forNoKeyUpdate()
     .execute();
+  if (watches.length > 0)
+    await tx
+      .selectFrom("triggerWatchActivations")
+      .select("id")
+      .where(
+        "triggerId",
+        "in",
+        watches.map(({ id }) => id),
+      )
+      .where("desired", "=", "active")
+      .orderBy("id")
+      .forNoKeyUpdate()
+      .execute();
   for (const { id } of watches) await moveWatchActivation(tx, id, environmentId, now);
   const told = notices.filter(({ threadId }) => ids.includes(threadId));
   await lockThreadProjectionParents(tx, {
