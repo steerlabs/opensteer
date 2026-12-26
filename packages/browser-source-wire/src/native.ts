@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { maximumBrowserSourceInvitationLength } from "./frozen/index.js";
+import {
+  BrowserSourceIdSchema,
+  DeploymentIdSchema,
+  maximumBrowserSourceInvitationLength,
+} from "./frozen/index.js";
 
 /**
  * The Opensteer extension's Chrome ID, fixed by the public `key` in its
@@ -23,6 +27,11 @@ export const chromeNativeMaxResponseBytes = 64 * 1024;
 export const ChromeNativeRequestSchema = z.strictObject({
   type: z.literal("connect"),
   version: z.literal(1),
+  /** This Chrome profile's saved connections. Only the desktop chooses the Home. */
+  profiles: z
+    .array(z.strictObject({ deploymentId: DeploymentIdSchema, sourceId: BrowserSourceIdSchema }))
+    .max(16)
+    .optional(),
 });
 export type ChromeNativeRequest = z.infer<typeof ChromeNativeRequestSchema>;
 
@@ -39,6 +48,8 @@ export const ChromeNativeResponseSchema = z.discriminatedUnion("ok", [
     defaultName: z.string().trim().min(1).max(120).optional(),
     invitation: z.string().min(1).max(maximumBrowserSourceInvitationLength),
     ok: z.literal(true),
+    /** The signed-in desktop obtained an invitation targeting this live source. */
+    replaces: BrowserSourceIdSchema.optional(),
   }),
   z.strictObject({
     ok: z.literal(false),
