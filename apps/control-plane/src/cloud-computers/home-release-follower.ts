@@ -99,7 +99,9 @@ export async function followHomeReleases(options: FollowerOptions) {
 function published(atom: Uint8Array): string[] {
   const link =
     /<link\b[^>]*\bhref="https:\/\/github\.com\/steerlabs\/opensteer\/releases\/tag\/v(\d+\.\d+\.\d+)-insider"/gu;
-  const feed = new TextDecoder().decode(atom).replaceAll(/<content\b.*?<\/content>/gsu, "");
+  const feed = new TextDecoder()
+    .decode(atom)
+    .replaceAll(/<content\b[^>]*?(?:\/>|>.*?<\/content>)/gsu, "");
   return [...feed.matchAll(link)].map(([, version]) => version!);
 }
 
