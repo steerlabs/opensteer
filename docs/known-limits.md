@@ -21,7 +21,7 @@ conversation. They can be viewed while the task computer is offline, as long
 as Home is reachable. They use inline scripts and styles. External images in
 Markdown load only when you choose to load them.
 
-**Change main computer** transfers your Home. Keep both computers online until it
+**Switch** in Devices moves your Home to another computer. Keep both computers online until it
 finishes. Your files go first, while you work. Then agents pause until the rest has moved,
 and go on by themselves: one that was in the middle of something is told what was cut off
 and may have taken effect. With an older app on either computer they pause for all of it.
