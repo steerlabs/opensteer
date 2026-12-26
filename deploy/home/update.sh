@@ -184,6 +184,10 @@ update_home() (
   if [[ $pod == running ]] && same_migrations "$to"; then
     snapshot_for_update "$to" || fail 'The database could not be dumped before the update. Nothing was changed.'
     offline=0
+  elif [[ $pod == running && -f $home_dir/personal-linux ]]; then
+    # Warm the disk cache while the Home can still answer. Only the fresh,
+    # durable copy taken after the last writer stops is used for recovery.
+    postgres_tool pg_dump --file=/dev/null --lock-wait-timeout=2s || :
   fi
   # A release can be held while its images are being pulled or its database copy is made.
   # Ask again before stopping anything, including for a rebuild of the same version.

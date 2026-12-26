@@ -1705,8 +1705,12 @@ it("keeps PostgreSQL running alone for the Cloud Computer's stopped copy", () =>
     "compose down host gateway runner browser-runtime browser-egress channel-runtime",
   );
   expect(steps).not.toContain("compose up ");
-  expect(steps.indexOf("pg_dump")).toBeGreaterThan(steps.indexOf("compose down"));
-  expect(steps.indexOf("release B release-gate")).toBeGreaterThan(steps.indexOf("pg_dump"));
+  const read = steps.indexOf("pg_dump --file=/dev/null");
+  const copy = steps.indexOf("pg_dump --format=custom");
+  expect(read).toBeGreaterThan(-1);
+  expect(read).toBeLessThan(steps.indexOf("compose down"));
+  expect(copy).toBeGreaterThan(steps.indexOf("compose down"));
+  expect(steps.indexOf("release B release-gate")).toBeGreaterThan(copy);
 });
 
 it("refuses the stopped copy if a Cloud Computer writer is still present", () => {
@@ -1716,7 +1720,7 @@ it("refuses the stopped copy if a Cloud Computer writer is still present", () =>
     'pod_snapshot() { printf "postgres running healthy 42\\nhost running healthy 43\\n"; }',
   );
   expect(result.status).not.toBe(0);
-  expect(said()).not.toContain("pg_dump");
+  expect(said()).not.toContain("pg_dump --format=custom");
   expect(said()).not.toContain("offline");
   expect(current()).toBe(`releases/${running}`);
 });
@@ -1733,7 +1737,9 @@ it("restarts PostgreSQL before the copy if a backend has outlived its client", (
   `,
   );
   expect(result.status, result.stderr).toBe(0);
-  expect(said()).toMatch(/compose down \(.*\)\ncompose up .* postgres [\s\S]*pg_dump[\s\S]*offline/u);
+  expect(said()).toMatch(
+    /compose down \(.*\)\ncompose up .* postgres [\s\S]*pg_dump[\s\S]*offline/u,
+  );
 });
 
 it("takes a database copy even when the Home was stopped, then releases it", () => {
