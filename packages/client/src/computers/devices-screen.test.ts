@@ -287,6 +287,26 @@ describe("the Devices screen", () => {
     );
   });
 
+  it("says of no computer how it is before its Home knows", () => {
+    const off = { status: "offline", asleepSince: "2026-12-26T04:00:00.000Z" } as const;
+    const mini = machine("Mac mini", { ...off, kind: "home", unconfirmed: true });
+    const air = machine("MacBook Air", { ...off, unconfirmed: true });
+    const screen = (machines: readonly MachineSummary[]) =>
+      devicesScreen({
+        machines,
+        sessions: [],
+        hereId: air.id,
+        home: { kind: "mac" } as never,
+        deploymentName: "Studio",
+      });
+    for (const { status, tone } of screen([mini, air]).computers)
+      expect({ status, tone }).toEqual({ status: "Connecting…", tone: "waiting" });
+    expect(computerStatus(air)).toEqual({ label: "Connecting…", tone: "waiting" });
+    // Half a minute later it does.
+    const { unconfirmed: _, ...known } = air;
+    expect(screen([mini, known]).computers[1]?.status).toMatch(/^Asleep/u);
+  });
+
   it("orders This device first in Phones, and Main then This device in Computers", () => {
     const phoneA = machine("Phone A", { kind: "phone" });
     const phoneHere = machine("Phone B", { kind: "phone" });
