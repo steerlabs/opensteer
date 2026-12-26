@@ -7,6 +7,7 @@ import proof from "./home-release-proof.fixture.json" with { type: "json" };
 const cli: ReleaseMaker = {
   workflow: "https://github.com/cli/cli/.github/workflows/deployment.yml@refs/heads/trunk",
   repositoryId: "212613049",
+  subject: "repository_owner_id:59704711:repository_id:212613049:environment:production",
 };
 const file = new TextEncoder().encode("the released file");
 const proven = "12bccbf21c9e85fc4a291a1cc701b875534f460433197ef4aa7924cfbe2d7554";
@@ -35,6 +36,7 @@ describe("the proof of a release", () => {
     ["ours", opensteerReleases],
     ["another repository with that name", { ...cli, repositoryId: "1" }],
     ["another workflow", { ...cli, workflow: cli.workflow.replace("deployment", "test") }],
+    ["a job outside its environment", { ...cli, subject: "repo:cli/cli:ref:refs/heads/trunk" }],
     // A pattern would take both: the name goes on after it, or a dot stands for any character.
     ["the beginning of a branch's name", { ...cli, workflow: cli.workflow.slice(0, -2) }],
     [

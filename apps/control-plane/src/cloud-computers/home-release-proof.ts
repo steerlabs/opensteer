@@ -10,16 +10,25 @@ export interface ReleaseMaker {
   readonly workflow: string;
   /** GitHub's own number for the repository. It stays the same when a name is given away. */
   readonly repositoryId: string;
+  /**
+   * Whom GitHub gave the identity to. A job in an environment has that in here in place of the
+   * branch, and other jobs of the same workflow run whatever their packages bring.
+   */
+  readonly subject: string;
 }
 
 export const opensteerReleases: ReleaseMaker = {
   workflow: "https://github.com/steerlabs/opensteer/.github/workflows/release.yml@refs/heads/main",
   repositoryId: "1155837015",
+  subject: "repo:steerlabs/opensteer:ref:refs/heads/main",
 };
 
 const issuer = "https://token.actions.githubusercontent.com";
-// Fulcio's "Source Repository Identifier".
-const repositoryIdentifier = [1, 3, 6, 1, 4, 1, 57264, 1, 15];
+// Fulcio's "Source Repository Identifier" and "Token Subject". Its "Deployment Environment" (23) is no
+// help: GitHub's own CLI is released from an environment, and there the field is empty.
+const fulcio = (field: number) => ({ id: [1, 3, 6, 1, 4, 1, 57264, 1, field] });
+/** A short DER UTF8String, as the certificate holds it. */
+const der = (text: string) => Buffer.concat([Buffer.from([0x0c, text.length]), Buffer.from(text)]);
 const statementSchema = z.object({
   predicateType: z.literal("https://slsa.dev/provenance/v1"),
   subject: z.array(z.object({ digest: z.object({ sha256: z.string() }) })).min(1),
@@ -43,7 +52,10 @@ export function requireReleaseProof(
   });
   const signer = verifier.verify(toSignedEntity(bundle), {
     extensions: { issuer },
-    oids: [{ oid: { id: repositoryIdentifier }, value: Buffer.from(maker.repositoryId) }],
+    oids: [
+      { oid: fulcio(15), value: der(maker.repositoryId) },
+      { oid: fulcio(24), value: der(maker.subject) },
+    ],
   });
   // The library's own check of this name takes it as a pattern, which a branch "main-2" also fits.
   if (signer.identity?.subjectAlternativeName !== maker.workflow)
