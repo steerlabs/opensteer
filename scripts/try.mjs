@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
-const usage = `From a clean Opensteer checkout:
+const usage = `Usage, from a clean Opensteer checkout:
   node scripts/try.mjs web                  Build and ask the owner to switch
   node scripts/try.mjs web back BUILD_ID    Ask to undo that exact switch
   node scripts/try.mjs web SOURCE_REVISION [FROM_BUILD_ID]
