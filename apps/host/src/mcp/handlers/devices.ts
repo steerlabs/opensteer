@@ -764,7 +764,8 @@ function agentScriptOutput(
  * persisted in durable operation logs or approval prompts.
  *
  * Simple `p.unlock("...")` and `{ type: "unlock", passcode: "..." }` literals
- * are replaced in-place for readable audit logs; any other JS form that
+ * are replaced in-place for readable audit logs, and `p.unlock()`, which takes no
+ * passcode, stays as it is; any other JS form that
  * references `unlock` or `passcode` (bracket access like `p["unlock"]`,
  * inline comments, variables, or expressions) collapses the entire saved script
  * to a static placeholder so passcodes cannot leak into durable records.
@@ -780,6 +781,7 @@ export function redactPhonePasscodes(code: string): string {
       '$1"[REDACTED]"',
     );
   const residual = scrubbed
+    .replace(/(?:\.|\?\.)\s*unlock\s*\(\s*\)/gu, "")
     .replace(/(?:\.|\?\.)\s*unlock\s*\(\s*"\[REDACTED\]"\s*\)/gu, "")
     .replace(/(?:["']?type["']?)\s*:\s*["']unlock["']/gu, "")
     .replace(/(?:["']?passcode["']?)\s*:\s*"\[REDACTED\]"/gu, "");

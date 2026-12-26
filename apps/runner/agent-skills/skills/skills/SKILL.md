@@ -5,7 +5,7 @@ description: Maintain standing instructions, skills, scripts and settings.json i
 
 # Durable instructions and skills
 
-Agent home is on the Home computer; edit it with ordinary file tools, over `ssh` from a task on another computer. Facts about the person belong to opensteer:memory; this skill covers how work is done. Read [durable context](references/durable-context.md) for what goes where, including the one secret that may be kept.
+Agent home is on the Home computer; edit it with ordinary file tools, over `ssh` from a task on another computer. Facts about the person belong to opensteer:memory; this skill covers how work is done. Read [durable context](references/durable-context.md) for what goes where.
 
 ## Skills
 

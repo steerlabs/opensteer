@@ -93,7 +93,9 @@ export const iphoneNativeCapabilitiesSchema = z.strictObject({
   unlock: iphoneNativeReasonSchema.nullable().optional(),
 });
 const id = z.string().min(1).max(128);
-export const iphonePasscodeSchema = z
+export const iphonePasscodeRefused =
+  "The iPhone refused the saved passcode, so it is not tried again. Ask the person to unlock it, and to open Passwords in Opensteer on the Mac that drives it and save the right passcode.";
+const iphonePasscodeSchema = z
   .string()
   .min(1)
   .max(64)
@@ -925,11 +927,7 @@ export const iphoneRunnerParams = {
     observationToken: id,
     actions: z.array(iphoneScreenNativeActionSchema).min(1).max(32),
   }),
-  "iphone.unlock": z.strictObject({
-    ...sessionRef,
-    nativeEpoch: positive,
-    passcode: iphonePasscodeSchema,
-  }),
+  "iphone.unlock": z.strictObject({ ...sessionRef, nativeEpoch: positive }),
   "iphone.session.close": z.strictObject(sessionRef),
   "iphone.installedApps": z.strictObject({
     ...driverRef,

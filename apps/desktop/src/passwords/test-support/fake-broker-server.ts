@@ -140,7 +140,10 @@ export class FakePasswordsBroker {
     this.#grants.clear();
   }
   readonly #handlers = new Map<string, (params: FakeBrokerFrame) => unknown>();
-  readonly #failures = new Map<string, { code: string; message: string }>();
+  readonly #failures = new Map<
+    string,
+    { error: { code: string; message: string }; when: (params: FakeBrokerFrame) => boolean }
+  >();
   readonly #arrivals = new Set<() => void>();
   #nextRelease: Promise<void> | null = null;
   /** Every listener started; a relaunch binds the path again while older ones keep serving. */
@@ -195,9 +198,13 @@ export class FakePasswordsBroker {
     this.#handlers.set(method, handler);
   }
 
-  /** Refuses `method` with the broker's own error shape. */
-  fail(method: string, error: { code: string; message: string }): void {
-    this.#failures.set(method, error);
+  /** Refuses `method`, or only the calls `when` picks, with the broker's own error shape. */
+  fail(
+    method: string,
+    error: { code: string; message: string },
+    when: (params: FakeBrokerFrame) => boolean = () => true,
+  ): void {
+    this.#failures.set(method, { error, when });
   }
 
   clearFailure(method: string): void {
@@ -371,8 +378,8 @@ export class FakePasswordsBroker {
     params: FakeBrokerFrame,
   ): Promise<void> {
     const failure = this.#failures.get(method);
-    if (failure) {
-      this.#write(socket, connection, { error: failure, id });
+    if (failure?.when(params)) {
+      this.#write(socket, connection, { error: failure.error, id });
       return;
     }
     if (method === "signin.request") {
