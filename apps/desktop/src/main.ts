@@ -339,7 +339,7 @@ import { watchNetworkReturn } from "./app/network-return.js";
 import { BrowserVideoPower } from "./app/browser-video-power.js";
 import { desktopBrowserExit } from "./browser-exit/macos.js";
 import { PowerKeepAwakeService, keepAwakePreferenceFileStore } from "./app/power-keep-awake.js";
-import { SwitchNotice } from "./app/switch-notice.js";
+import { followSwitchAway, SwitchNotice } from "./app/switch-notice.js";
 import { mainComputerWords } from "@opensteer/client/computers";
 import { DesktopMenuBar } from "./app/menu-bar.js";
 import { homeHostApi, hostApiData } from "./connections/desktop-host-api.js";
@@ -3328,6 +3328,14 @@ async function runDesktop(
     browserExitCarrying: browserExit?.carrying === true,
     movingHere: mainComputerMove.holdsUpdate,
   });
+  const observeSwitchAway = followSwitchAway((current) => {
+    powerKeepAwake.hold("switch-away", Boolean(current?.mainComputer?.change));
+    switchNotice.observe(
+      current?.deploymentId ?? null,
+      current?.mainComputer ?? null,
+      current?.machine?.name ?? mainComputerWords("target.thisComputer"),
+    );
+  });
   const menuBarService = new DesktopMenuBarService({
     hostedHome,
     deviceHomes,
@@ -3353,14 +3361,7 @@ async function runDesktop(
       if (keepAwakeWhilePluggedIn !== powerKeepAwake.enabled)
         void powerKeepAwake.setEnabled(keepAwakeWhilePluggedIn);
     },
-    onHostedRead: (read) => {
-      powerKeepAwake.hold("switch-away", Boolean(read?.mainComputer?.change));
-      switchNotice.observe(
-        read?.deploymentId ?? null,
-        read?.mainComputer ?? null,
-        read?.machine?.name ?? mainComputerWords("target.thisComputer"),
-      );
-    },
+    onHostedRead: (read) => observeSwitchAway(access.snapshot(), read),
     log: reportEvent,
   });
   const syncKeepAwakePolicy = () => {
@@ -3371,7 +3372,10 @@ async function runDesktop(
   syncKeepAwakePolicy();
   powerMonitor.on("on-ac", syncKeepAwakePolicy);
   powerMonitor.on("unlock-screen", syncKeepAwakePolicy);
-  const detachKeepAwakeAccess = access.subscribe(syncKeepAwakePolicy);
+  const detachKeepAwakeAccess = access.subscribe((snapshot) => {
+    observeSwitchAway(snapshot);
+    syncKeepAwakePolicy();
+  });
   const detachKeepAwakeRunner = localRunner.subscribe(syncKeepAwakePolicy);
   shutdown.add({
     component: "desktop",

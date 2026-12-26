@@ -1,5 +1,23 @@
 import { mainComputerStayedLine, mainComputerWords } from "@opensteer/client/computers";
+import type { DeploymentAccessSnapshot } from "@opensteer/protocol/desktop";
 import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
+import type { HomeRead } from "./desktop-activity.js";
+
+/** The Mac's own switch as the menu bar reads it, and whenever the account changes. */
+export function followSwitchAway(report: (current: HomeRead | null) => void) {
+  let hosted: string | undefined;
+  return (snapshot: DeploymentAccessSnapshot, read?: HomeRead | null) => {
+    // An account change can join a refresh still reading the previous Home. Tell the listener
+    // at once when this Home is no longer ours, and check again when that read arrives.
+    const previous = hosted;
+    hosted =
+      snapshot.account.status === "signed-in" && snapshot.mainComputer?.here === "main"
+        ? snapshot.deployments.find((place) => place.onThisComputer)?.id
+        : undefined;
+    if (read === undefined && hosted === previous) return;
+    report(read && read.deploymentId === hosted ? read : null);
+  };
+}
 
 interface SwitchNoticeOptions {
   /** Notifications of that Opensteer are on here. */

@@ -1,6 +1,8 @@
 import { mockMainComputerStatus } from "@opensteer/client/mock";
 import { describe, expect, it, vi } from "vitest";
-import { SwitchNotice } from "./switch-notice.js";
+import type { DeploymentAccessSnapshot } from "@opensteer/protocol/desktop";
+import type { HomeRead } from "./desktop-activity.js";
+import { followSwitchAway, SwitchNotice } from "./switch-notice.js";
 
 const home = "dep_00000000-0000-4000-8000-000000000001";
 
@@ -90,4 +92,28 @@ describe("the one notification about a switch", () => {
       expect(show).not.toHaveBeenCalled();
     }
   });
+});
+
+it("drops the outgoing switch on sign-out or a different Home, even if an old read arrives", () => {
+  const owner = {
+    account: { status: "signed-in" },
+    mainComputer: { here: "main" },
+    deployments: [{ id: home, onThisComputer: true }],
+  } as DeploymentAccessSnapshot;
+  const read = { deploymentId: home, mainComputer: mockMainComputerStatus("moving") } as HomeRead;
+  const report = vi.fn();
+  const observe = followSwitchAway(report);
+  for (const next of [
+    { ...owner, account: { status: "signed-out" } },
+    { ...owner, mainComputer: { here: "other-account" } },
+    { ...owner, deployments: [{ id: "another", onThisComputer: true }] },
+  ]) {
+    observe(owner, read);
+    observe(owner);
+    expect(report).toHaveBeenLastCalledWith(read);
+    observe(next as DeploymentAccessSnapshot);
+    expect(report).toHaveBeenLastCalledWith(null);
+    observe(next as DeploymentAccessSnapshot, read);
+    expect(report).toHaveBeenLastCalledWith(null);
+  }
 });
