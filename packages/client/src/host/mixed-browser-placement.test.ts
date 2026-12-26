@@ -827,6 +827,21 @@ it("correlates history and zoom and follows site zoom changes in authoritative r
   expect(browser.getSnapshot().tabs[0]?.zoom).toBe(1);
 });
 
+it("keeps a visible desktop's presence on a minute cadence through clock changes", async () => {
+  const { mount, browser } = setup();
+  const frame = mount(browser, { presence: async () => true });
+  await frame.connect();
+  const count = () => frame.sent.filter((m) => m.t === "here").length;
+  expect(count()).toBe(1);
+  vi.setSystemTime(Date.now() - 3_600_000);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(count()).toBe(2);
+  vi.setSystemTime(Date.now() + 7_200_000);
+  browser.visibility(true, false);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(count()).toBe(2);
+});
+
 it("sends desktop presence at most once per minute and never while hidden or absent", async () => {
   const { mount, browser } = setup();
   const presence = vi.fn().mockResolvedValue(true);

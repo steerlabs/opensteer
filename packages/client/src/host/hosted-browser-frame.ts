@@ -276,7 +276,7 @@ export class HostedBrowserFrame {
   private presence() {
     const host = this.#host;
     if (!this.#visible || !this.#connected || !host?.presence) return;
-    const remaining = minute - (Date.now() - this.#lastHere);
+    const remaining = minute - (performance.now() - this.#lastHere);
     // After a brief occlusion the existing lease still sets the next deadline.
     this.#heartbeat ??= setTimeout(
       () => {
@@ -295,10 +295,10 @@ export class HostedBrowserFrame {
           !this.#visible ||
           !this.#connected ||
           generation !== this.#generation ||
-          Date.now() - this.#lastHere < minute
+          performance.now() - this.#lastHere < minute
         )
           return;
-        this.#lastHere = Date.now();
+        this.#lastHere = performance.now();
         host.post({ t: "here" });
       })
       .catch(() => undefined);
