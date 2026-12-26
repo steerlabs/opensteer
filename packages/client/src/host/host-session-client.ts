@@ -1767,7 +1767,7 @@ export class HttpHostClient {
     }
   }
 
-  async loadMoreOverlays(threadId: string, kind: "requests" | "tools" | "nodes") {
+  async loadMoreOverlays(threadId: string, kind: "requests" | "nodes") {
     await this.#reader(threadId)?.loadMoreOverlays(kind);
   }
 

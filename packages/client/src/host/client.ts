@@ -1523,7 +1523,7 @@ export interface HostClient extends TabsClient {
   showWholeTranscript(threadId: string): void;
   /** Hydrates completed work items folded into `workAnchorId`. */
   loadDeferredWork(threadId: string, workAnchorId: string): Promise<boolean>;
-  loadMoreOverlays(threadId: string, kind: "requests" | "tools" | "nodes"): Promise<void>;
+  loadMoreOverlays(threadId: string, kind: "requests" | "nodes"): Promise<void>;
   /**
    * Takes back one of the reader's own queued messages before any Run picks
    * it up. The snapshot's queue drops it at once; a lost answer is retried

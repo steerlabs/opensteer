@@ -2340,6 +2340,10 @@ function handleTurnStart(message) {
     finishTurnWith("Done.");
     return;
   }
+  if (scenario === "mcp-cancellations") {
+    for (const id of ["first", "retry"]) sendRead(id);
+    return;
+  }
   if (scenario === "direct-tools") {
     const item = {
       arguments: { site: "https://example.test" },
@@ -3562,8 +3566,52 @@ function handleTurnStart(message) {
   });
 }
 
+function sendRead(id, child = false) {
+  const item = {
+    id,
+    type: "mcpToolCall",
+    server: "opensteer",
+    tool: "opensteer_task_read",
+    arguments: {},
+    status: "inProgress",
+  };
+  if (child) sendChildItem("item/started", item);
+  else
+    send({
+      method: "item/started",
+      params: { threadId: current().id, turnId: current().turnId, item },
+    });
+}
+
 function handleTurnSteer(message) {
   const { id: threadId, turnId } = current();
+  if (scenario === "mcp-cancellations") {
+    send({ id: message.id, result: { turnId } });
+    sendRead("early");
+    send({
+      method: "item/completed",
+      params: {
+        threadId,
+        turnId,
+        item: {
+          id: "retry",
+          type: "mcpToolCall",
+          server: "opensteer",
+          tool: "opensteer_task_read",
+          arguments: {},
+          status: "completed",
+          result: { content: [{ type: "text", text: "done" }] },
+        },
+      },
+    });
+    sendSubagentActivity("spawn-1", "started");
+    send({
+      method: "turn/started",
+      params: { threadId: announceChildThread(), turn: childTurn("child-turn-1", "inProgress") },
+    });
+    sendRead("first", true);
+    return;
+  }
   if (scenario === "conversation") {
     // Every message steered in is kept; one without `[hold]` ends the turn,
     // which then answers all of them in the order they arrived.

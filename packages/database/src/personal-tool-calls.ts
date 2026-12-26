@@ -159,13 +159,17 @@ async function lockToolScope(tx: Transaction, key: ToolKey, held?: HeldToolScope
   return run;
 }
 
+function acceptsTools(run: Awaited<ReturnType<typeof lockToolScope>>) {
+  return (
+    !run.finishIntent &&
+    run.status !== "completed" &&
+    run.status !== "failed" &&
+    run.status !== "interrupted"
+  );
+}
+
 function requireToolAdmission(run: Awaited<ReturnType<typeof lockToolScope>>) {
-  if (
-    run.finishIntent ||
-    run.status === "completed" ||
-    run.status === "failed" ||
-    run.status === "interrupted"
-  )
+  if (!acceptsTools(run))
     throw new OpensteerError({
       code: "conflict",
       message: "The Run no longer accepts tool activity",
@@ -459,7 +463,16 @@ async function completeToolCall(
       code: "conflict",
       message: "Tool call belongs to another namespace",
     });
-  if (call?.status === "completed" || call?.status === "interrupted")
+  if (call?.status === "completed") return { call, completed: false };
+  // The engine can report a result after cancelling its MCP wait. Only a cancelled
+  // wait has output. An interruption by Run cleanup must stay final.
+  if (
+    call?.status === "interrupted" &&
+    (input.origin !== "runner" ||
+      call.output === null ||
+      input.outcome === "cancelled" ||
+      !acceptsTools(run))
+  )
     return { call, completed: false };
   if (!call && input.origin !== "runner")
     throw new OpensteerError({
