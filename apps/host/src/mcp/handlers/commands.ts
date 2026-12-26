@@ -176,6 +176,7 @@ export class CommandTools {
   readonly #reads: () => Partial<OwnerStateReads> | undefined;
   readonly #secretDigestKey: Buffer;
   readonly #counted: AgentCommandDoor["counted"];
+  readonly #scope: AgentCommandDoor["scope"];
   constructor(options: {
     /** The person's read handlers, as the Host registered them. */
     readonly screens?: Pick<ScreenTools, "look">;
@@ -188,8 +189,11 @@ export class CommandTools {
     readonly secretDigestKey: Buffer;
     /** Counts an agent's command for the seal's drain (`SealedHome.count`). */
     readonly counted?: AgentCommandDoor["counted"];
+    /** What the caller holds; read from the database by default. */
+    readonly scope?: AgentCommandDoor["scope"];
   }) {
     this.#database = options.database;
+    this.#scope = options.scope ?? agentCommandScope(options.database);
     this.#screens = options.screens;
     this.#registry = options.registry;
     this.#requests = options.requests;
@@ -218,7 +222,7 @@ export class CommandTools {
   }
 
   async opensteer_commands({ caller, input }: ToolCall<"opensteer_commands">) {
-    const holder = await agentCommandScope(this.#database)(caller);
+    const holder = await this.#scope(caller);
     if (holder === "gone") throw notFound();
     if (input.type) {
       if (!Object.hasOwn(commandTable, input.type)) throw unknownCommandType();
@@ -470,7 +474,7 @@ export class CommandTools {
 
   /** The Agents directory, admitted like every other area and cut by who reads it (X13). */
   async #readConnections({ caller, input }: ToolCall<"opensteer_state">) {
-    const holder = await agentCommandScope(this.#database)(caller);
+    const holder = await this.#scope(caller);
     if (holder === "gone") throw notFound();
     const execution = holder.execution;
     const connectionId = execution?.agentConnection?.agentConnectionId;
@@ -485,7 +489,7 @@ export class CommandTools {
       return { area: input.area, view: await this.#readConnections(call) };
     // Admitted like a command: the live grant from the same read the door makes (AD2). An ended
     // connection reads nothing; a chat anyone may speak in counts as selected.
-    const holder = await agentCommandScope(this.#database)(caller);
+    const holder = await this.#scope(caller);
     if (holder === "gone") throw notFound();
     const { scope, grant, mode } = holder;
     const connectionId =

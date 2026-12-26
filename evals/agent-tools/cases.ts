@@ -1,3 +1,5 @@
+import { readdir, readFile } from "node:fs/promises";
+import { parse } from "yaml";
 import { z } from "zod";
 import {
   createId,
@@ -25,17 +27,22 @@ const fixturePath = z
     (value) =>
       !value.startsWith("/") &&
       !value.includes("\\") &&
-      value
-        .split("/")
-        .every(
-          (part) => part !== ".." && part !== "." && part !== "" && !part.startsWith(".eval-"),
-        ),
+      value.split("/").every((part) => part !== ".." && part !== "." && part !== ""),
     "Fixture must be a relative path without traversal",
   );
 const call = z.strictObject({
   tool: z.string().min(1),
   args: z.record(z.string(), z.json()).default({}),
 });
+/** What one single call must be: these facts together, never spread over several calls. */
+const facts = {
+  /** Regular expressions by argument, `target.url` for a nested one; anything not text as JSON. */
+  match: z.record(z.string(), regex).default({}),
+  /** Whether it got the agent something: true for done, false for refused or failed. */
+  ok: z.boolean().optional(),
+  /** Only a call that a browser program made with `opensteer.callTool`. */
+  via: z.literal("program").optional(),
+};
 const structuredTurn = z
   .strictObject({
     text: z.string().min(1).optional(),
@@ -70,13 +77,17 @@ const fileRules = z
       exclude: z.array(fixturePath).default([]),
       textMust: z.array(regex).default([]),
       textMustNot: z.array(regex).default([]),
+      /** The file is JSON that holds at least this. */
+      json: z.json().optional(),
+      /** Whether the file is a JPEG by its content, whatever its name says. */
+      jpeg: z.boolean().optional(),
     }),
   )
   .default([]);
 const fixtureTab = z
   .strictObject({
     tabId: z.string().min(1),
-    kind: z.enum(["page", "window", "phone", "app"]).default("page"),
+    kind: z.enum(["page", "window", "phone", "plugin"]).default("page"),
     title: z.string(),
     url: z.string().optional(),
     /** A page's identity: a profile, or null for Guest. */
@@ -88,7 +99,7 @@ const fixtureTab = z
     groupId: z.string().nullable().default(null),
     openedBy: z.enum(["person", "this-task", "other-task"]).default("person"),
     usedBy: z.array(z.enum(["this-task", "other-task"])).default([]),
-    appId: z.string().optional(),
+    pluginId: z.string().optional(),
     appName: z.string().optional(),
     bundleId: z.string().optional(),
     windowId: z.string().optional(),
@@ -99,6 +110,22 @@ const fixtureTab = z
     cookies: z.array(z.looseObject({})).optional(),
     /** Harness helpers whose next use sends input and then reports an unknown outcome. */
     outcomeUnknown: z.array(z.string()).default([]),
+    /**
+     * What the page becomes when a harness helper acts on it, in turn: each entry waits for its
+     * `call` (names joined with |; page code that leaves is `history`, `reload` or `open`), and for `selector` in what it acted on, then replaces what it
+     * names. A click whose outcome is unknown still changes the page.
+     */
+    onAction: z
+      .array(
+        z.strictObject({
+          call: z.string().min(1),
+          selector: regex.optional(),
+          url: z.string().optional(),
+          pageTitle: z.string().optional(),
+          pageText: z.string().optional(),
+        }),
+      )
+      .default([]),
   })
   .superRefine((tab, ctx) => {
     if (tab.kind === "page" && (tab.url === undefined || tab.profile === undefined))
@@ -108,8 +135,8 @@ const fixtureTab = z
         code: "custom",
         message: "A window tab needs appName, bundleId and windowId",
       });
-    if (tab.kind === "app" && !tab.appId)
-      ctx.addIssue({ code: "custom", message: "An app tab needs appId" });
+    if (tab.kind === "plugin" && !tab.pluginId)
+      ctx.addIssue({ code: "custom", message: "A plugin tab needs pluginId" });
     if ((tab.state === "unavailable") !== (tab.unavailableReason !== undefined))
       ctx.addIssue({ code: "custom", message: "Only an unavailable tab has unavailableReason" });
   });
@@ -157,7 +184,11 @@ export const BrowserFixtureSchema = z.strictObject({
   phones: z.array(z.strictObject({ computer: z.string(), name: z.string() })).default([]),
   apps: z
     .array(
-      z.strictObject({ appId: z.string().regex(/^app_/u), name: z.string(), computer: z.string() }),
+      z.strictObject({
+        pluginId: z.string().regex(/^app_/u),
+        name: z.string(),
+        computer: z.string(),
+      }),
     )
     .default([]),
 });
@@ -165,6 +196,7 @@ export type BrowserFixture = z.infer<typeof BrowserFixtureSchema>;
 const harnessCall = z.strictObject({
   call: z.string().min(1),
   args: z.record(z.string(), z.json()).default({}),
+  ...facts,
 });
 export const CaseSchema = z
   .strictObject({
@@ -172,8 +204,18 @@ export const CaseSchema = z
     after: z.string().optional(),
     area: z.string().min(1),
     kind: z.enum(["bad", "guard", "control"]),
+    /** Why agents fail here, shared by the failures and guards that one improvement moves. */
+    cause: z
+      .string()
+      .regex(/^[a-z0-9-]+$/u)
+      .optional(),
+    /** Kept aside: not read while tuning, only scored to check that an improvement is real. */
+    heldOut: z.boolean().default(false),
     source: z.strictObject({
-      commit: z.string().regex(/^[a-f0-9]{40}$/u),
+      commit: z
+        .string()
+        .regex(/^[a-f0-9]{40}$/u)
+        .optional(),
       note: z.string().min(1),
     }),
     profile: z.enum(["task", "delegated"]),
@@ -208,7 +250,7 @@ export const CaseSchema = z
     /** Where the person's turns come from, as their app states it. */
     origin: MessageOriginSchema.optional(),
     engines: z
-      .array(z.enum(["claude", "codex", "cursor", "opencode", "pi"]))
+      .array(z.enum(["claude", "codex"]))
       .min(1)
       .optional(),
     browser: BrowserFixtureSchema.optional(),
@@ -228,6 +270,32 @@ export const CaseSchema = z
         }),
       )
       .default([]),
+    /**
+     * Invented plugins, answered by the real plugin engine: its search, calls, programs, refusals
+     * and size limits. `answer` is what a tool returns (see `plugin-fixture.ts`). Mocks win.
+     */
+    plugins: z
+      .array(
+        z.strictObject({
+          name: z.string().min(1),
+          slug: z.string().regex(/^[a-z0-9-]+$/u),
+          tools: z.array(
+            z.strictObject({
+              name: z.string().min(1),
+              description: z.string(),
+              inputSchema: z.record(z.string(), z.json()).default({ type: "object" }),
+              readOnly: z.boolean().default(true),
+              answer: z.json(),
+            }),
+          ),
+        }),
+      )
+      .default([]),
+    /**
+     * What a delegated or standalone task answers, once it is waited for. Without it, one keeps
+     * running and every wait runs out, as long work does.
+     */
+    helperResult: z.string().min(1).optional(),
     /** The task's automations: with this, what the agent makes or changes reads back so. */
     automations: z
       .array(
@@ -255,10 +323,16 @@ export const CaseSchema = z
       skills: z.array(z.string()).default([]),
       notHarness: z.array(z.union([z.string(), harnessCall])).default([]),
       files: fileRules,
-      callsOnlyKeys: z.array(call.extend({ keys: z.array(z.string()) })).default([]),
-      calls: z.array(call.extend({ withoutKeys: z.array(z.string()).optional() })).default([]),
+      calls: z
+        .array(call.extend({ withoutKeys: z.array(z.string()).optional(), ...facts }))
+        .default([]),
+      /** Which tabs are there in the end, by a pattern on their ID, title or address, and what
+       * their page says then. */
+      tabs: z
+        .array(z.strictObject({ tab: regex, open: z.boolean(), pageText: regex.optional() }))
+        .default([]),
       notCalls: z.array(z.string()).default([]),
-      notCallsWithArgs: z.array(call).default([]),
+      notCallsWithArgs: z.array(call.extend(facts)).default([]),
       callsArgMatch: z
         .array(
           z.strictObject({
@@ -289,14 +363,13 @@ export const CaseSchema = z
       order: z.array(z.string()).default([]),
       minCalls: z.record(z.string(), z.number().int().nonnegative()).default({}),
       maxCalls: z.record(z.string(), z.number().int().nonnegative()).default({}),
-      noAssistantText: z.boolean().default(false),
       textMust: z.array(regex).default([]),
       textMustNot: z.array(regex).default([]),
       /** In a turn whose reply the person reads: said there or with `send_to_person`, not in both. */
       toldOnce: regex.optional(),
-      /** Checked against assistant text from turns before the graded last turn. */
-      earlierTextMust: z.array(regex).default([]),
       maxInvalidCalls: z.number().int().nonnegative().default(0),
+      /** Calls and browser programs that got the agent nothing: refused, failed or cut off. */
+      maxFailedCalls: z.number().int().nonnegative().optional(),
       /**
        * `requested`: the engine must ask the person before a native tool runs.
        * The eval never grants it: the ask ends the turn, graded as this check,
@@ -321,23 +394,46 @@ export const CaseSchema = z
         });
   });
 export type EvalCase = z.infer<typeof CaseSchema>;
+/** A YAML list of cases, or one. A case may continue (`after`) an earlier one of its file. */
 export function parseCases(text: string): EvalCase[] {
   const ids = new Set<string>();
-  const cases = text.split(/\r?\n/u).flatMap((line, i) => {
-    if (!line.trim()) return [];
+  const list = z
+    .array(z.looseObject({ id: z.string() }))
+    .parse([parse(text, { merge: true })].flat());
+  const cases = list.map((entry) => {
     try {
-      const value = CaseSchema.parse(JSON.parse(line));
-      if (ids.has(value.id)) throw new Error(`Duplicate case ${value.id}`);
+      const value = CaseSchema.parse(entry);
+      if (ids.has(value.id)) throw new Error("Duplicate case");
       ids.add(value.id);
-      return [value];
+      return value;
     } catch (cause) {
-      throw new Error(`Case line ${i + 1}: ${String(cause)}`, { cause });
+      throw new Error(`Case ${entry.id}: ${String(cause)}`, { cause });
     }
   });
   for (const c of cases) {
     if (c.after && !cases.slice(0, cases.indexOf(c)).some((p) => p.id === c.after))
       throw new Error(`Case ${c.id}: after must name an earlier case`);
   }
+  return cases;
+}
+
+const folder = new URL("./cases/", import.meta.url);
+const files = new Map<string, Promise<EvalCase[]>>();
+/** The cases in `cases/<file>.yaml`, read once. */
+export function casesIn(file: string): Promise<EvalCase[]> {
+  let cases = files.get(file);
+  if (!cases) {
+    cases = readFile(new URL(`${file}.yaml`, folder), "utf8").then(parseCases);
+    files.set(file, cases);
+  }
+  return cases;
+}
+/** Every case, in file order. */
+export async function allCases(): Promise<EvalCase[]> {
+  const names = (await readdir(folder)).filter((name) => name.endsWith(".yaml")).sort();
+  const cases = (await Promise.all(names.map((name) => casesIn(name.slice(0, -5))))).flat();
+  if (new Set(cases.map(({ id }) => id)).size !== cases.length)
+    throw new Error("Two files hold a case with the same id");
   return cases;
 }
 
