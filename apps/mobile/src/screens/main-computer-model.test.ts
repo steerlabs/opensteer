@@ -106,7 +106,7 @@ describe("the phone's main computer rows", () => {
           onStop: vi.fn(),
         }),
       ),
-    ).toEqual(["Studio Mac", "Couldn’t switch. Try again."]);
+    ).toEqual(["Studio Mac", "Couldn’t switch. Everything is still on Studio Mac."]);
   });
 
   it("offers Resume for the restore the person sees", () => {
