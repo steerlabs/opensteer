@@ -786,7 +786,7 @@ integration.sequential("Run stop fencing", () => {
     };
   });
 
-  it("records engine-retired cause, leaves open tools stopped, and pauses queued work", async ({
+  it("records engine-retired cause, leaves open tools stopped, and runs the waiting follow-up", async ({
     storeFixture,
   }) => {
     const { fixture, running, database, store } = storeFixture;
@@ -811,8 +811,8 @@ integration.sequential("Run stop fencing", () => {
       runnerBootId: f.runnerBootId,
       runnerId: f.runnerId,
     });
-    await store.enqueueThreadInput({
-      content: [{ text: "Follow-up that must not run silently", type: "text" }],
+    const next = await store.enqueueThreadInput({
+      content: [{ text: "Prepare the next report", type: "text" }],
       idempotencyKey: "engine-retired-followup",
       policy: "queue",
       requestedBy: f.userId,
@@ -852,19 +852,20 @@ integration.sequential("Run stop fencing", () => {
       .where("callId", "=", "call-inflight")
       .executeTakeFirstOrThrow();
     expect(toolRow).toEqual({ status: "interrupted", isError: null });
-    // Follow-ups are paused rather than silently starting a new Run.
+    // Only the waiting message goes on. The interrupted work stays ended.
     const threadRow = await database
       .selectFrom("threads")
       .select(["inputQueuePaused", "status"])
       .where("id", "=", f.thread.id)
       .executeTakeFirstOrThrow();
-    expect(threadRow.inputQueuePaused).toBe(true);
-    const allRuns = await database
+    expect(threadRow.inputQueuePaused).toBe(false);
+    const queued = await database
       .selectFrom("runs")
-      .select(["id", "status"])
+      .select("seedInputId")
       .where("threadId", "=", f.thread.id)
+      .where("status", "=", "queued")
       .execute();
-    expect(allRuns).toHaveLength(1);
+    expect(queued).toEqual([{ seedInputId: next.message.id }]);
     const page = await readTranscriptPage(database, {
       viewerId: f.userId,
       scope: { kind: "thread", threadId: f.thread.id },

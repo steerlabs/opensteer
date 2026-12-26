@@ -28,6 +28,7 @@ import { markSteerUnknown } from "./command-store.js";
 import { withDatabaseTransaction } from "./connection.js";
 import { classifySelfDevice } from "./device-inventory-store.js";
 import { endAllOpenShellSessions, personalDeploymentOwner } from "./machine-store.js";
+import { queuesPausedByRetiredEngine } from "./waiting-inputs.js";
 import { markFollowingTasks } from "./following-work.js";
 import { ensureQueuedRun, enqueueThreadInputInTransaction, reportsForRun } from "./thread-inbox.js";
 import { commitPersonalMutation, repairPersonalStateInMigration } from "./personal-mutation.js";
@@ -597,6 +598,15 @@ export async function settleRestoredWork(
     step,
     { links: threadPathLinks, message, liveOperationIds: new Set(), restored },
     now,
+  );
+  // Repair the archive's old engine holds here, before choosing which
+  // waiting tasks need a warning. A normal startup would be too late.
+  await step((tx) =>
+    tx
+      .updateTable("threads")
+      .set({ inputQueuePaused: false })
+      .where("id", "in", queuesPausedByRetiredEngine(tx))
+      .execute(),
   );
   await warnWaitingTasks(database, step, restored);
   await step(async (tx) => {

@@ -1,0 +1,159 @@
+import { createDatabase } from "./connection.js";
+import { settleRestoredWork } from "./deployment-adoption.js";
+import { expect } from "vitest";
+import { startPersonalQueuedRunFixture } from "./personal-run-fixture.test-support.js";
+import {
+  describeStore,
+  pendingEvent,
+  type StoreFixture,
+} from "./store.integration.test-support.js";
+import { TriggerStore } from "./trigger-store.js";
+
+async function standingTask({ store, database, createRunFixture }: StoreFixture) {
+  const parent = await createRunFixture("briefing");
+  const triggers = new TriggerStore(database);
+  const { trigger } = await triggers.create({
+    actorThreadId: null,
+    anchorThreadId: parent.threadId,
+    createdBy: parent.userId,
+    idempotencyKey: "briefing",
+    name: "Daily brief",
+    ownTask: true,
+    script: { interpreter: null, text: "console.log('ok')" },
+    source: {
+      kind: "schedule",
+      schedule: { kind: "cron", expression: "0 9 * * *", timezone: "UTC" },
+    },
+  });
+  const threadId = trigger.anchorThreadId;
+  const runner = { runnerBootId: "fixture-boot", runnerId: parent.runnerId };
+  const wake = async () => {
+    const next = await triggers.nextScheduleAt();
+    const [occurrence] = (await triggers.claimDueSchedules(next!)).occurrences;
+    const { id, commandId } = occurrence!;
+    await store.claimCommand(commandId, id);
+    const { executionGeneration } = await triggers.startExecution({ commandId, ...runner });
+    const input = await store.enqueueThreadInput({
+      threadId,
+      requestedBy: parent.userId,
+      content: [{ type: "text", text: "Prepare the brief" }],
+      idempotencyKey: id,
+      policy: "queue",
+      source: { kind: "trigger", occurrenceId: id },
+    });
+    await triggers.completeExecution({
+      executionGeneration,
+      ...runner,
+      output: {
+        occurrenceId: id,
+        completedAt: new Date().toISOString(),
+        error: null,
+        exitCode: 0,
+        result: null,
+        status: "succeeded",
+        stderr: "",
+        stdout: "",
+      },
+    });
+    return input;
+  };
+  const first = await wake();
+  const { runId, bindingGeneration } = await startPersonalQueuedRunFixture(store, first.run!.id);
+  const finish = (event: Pick<Parameters<typeof pendingEvent>[0], "type" | "data">) =>
+    store.commitRunnerEvent({
+      ...runner,
+      environmentId: parent.environmentId,
+      event: pendingEvent({
+        threadId,
+        runId,
+        bindingGeneration,
+        environmentId: parent.environmentId,
+        ordinal: 1,
+        ...event,
+      } as Parameters<typeof pendingEvent>[0]),
+    });
+  const runs = () =>
+    database
+      .selectFrom("runs")
+      .select(["status", "seedInputId"])
+      .where("threadId", "=", threadId)
+      .orderBy("runOrdinal")
+      .execute();
+  return { first, finish, runs, wake, threadId, owner: parent.userId };
+}
+
+describeStore("an automation's own task", (it) => {
+  it.for(["empty", "waiting", "stopped"] as const)(
+    "repairs an old engine hold at startup with the queue %s",
+    async (state, { storeFixture: f }) => {
+      const task = await standingTask(f);
+      await task.finish({
+        type: "run.interrupted",
+        data: { status: "interrupted", cause: "engine-retired" },
+      });
+      // An earlier Home put the hold on the interrupted task before the next wake.
+      await f.database
+        .updateTable("threads")
+        .set({
+          inputQueuePaused: true,
+          inputQueuePausedBy: state === "stopped" ? task.owner : null,
+        })
+        .where("id", "=", task.threadId)
+        .execute();
+      const waiting = state === "empty" ? null : await task.wake();
+      await f.store.recoverThreadWorkQueues();
+      await f.store.recoverThreadWorkQueues();
+      const next = waiting ?? (await task.wake());
+      expect(await task.runs()).toEqual([
+        { status: "interrupted", seedInputId: task.first.message.id },
+        ...(state === "stopped" ? [] : [{ status: "queued", seedInputId: next.message.id }]),
+      ]);
+    },
+  );
+
+  it("warns the next Run before freeing an old engine hold from a backup", async ({
+    storeFixture: f,
+  }) => {
+    const task = await standingTask(f);
+    await task.finish({
+      type: "run.interrupted",
+      data: { status: "interrupted", cause: "engine-retired" },
+    });
+    await f.database
+      .updateTable("threads")
+      .set({ inputQueuePaused: true })
+      .where("id", "=", task.threadId)
+      .execute();
+    await task.wake();
+    const db = createDatabase({ connectionString: f.databaseUrl, maxConnections: 2 });
+    try {
+      await settleRestoredWork(db, new Date());
+    } finally {
+      await db.destroy();
+    }
+    await f.store.recoverThreadWorkQueues();
+    expect(
+      await f.database
+        .selectFrom("threadInputs")
+        .select("messageId")
+        .where("threadId", "=", task.threadId)
+        .where("idempotencyKey", "like", "restored-from-backup:%")
+        .execute(),
+    ).toHaveLength(1);
+  });
+
+  it("takes its next wake after a shared engine was retired without replaying the interrupted Run", async ({
+    storeFixture,
+  }) => {
+    const task = await standingTask(storeFixture);
+    await task.finish({
+      type: "run.interrupted",
+      data: { status: "interrupted", cause: "engine-retired" },
+    });
+    const next = await task.wake();
+    expect(await task.runs()).toEqual([
+      { status: "interrupted", seedInputId: task.first.message.id },
+      { status: "queued", seedInputId: next.message.id },
+    ]);
+  });
+});
