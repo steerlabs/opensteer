@@ -81,6 +81,7 @@ import {
 
 import type { PhoneScreenDriver } from "./computer-apps/phone-screen-driver.js";
 import { cgroupMemoryKills } from "./runtime/memory-kills.js";
+import { shutOffLeftExtraComputers } from "./workers/extra-computers.js";
 
 const RUNTIME_VERSION = "0.0.0";
 
@@ -262,7 +263,7 @@ export async function runRunnerDaemon(
   if (process.platform === "linux") {
     const candidateRoot = discoverDelegatedCgroupRoot({ env: environment });
     if (candidateRoot && verifyDelegatedCgroupRoot(candidateRoot)) {
-      // Only worker placement reads each run's memory. Elsewhere the Runner stays where it started.
+      // Only a Cloud Computer bounds what its Runs use together. Elsewhere the Runner stays where it started.
       const memoryAccounting =
         isLinuxWorkspace(config, applicationConfig) && enableExecutionMemory(candidateRoot);
       if (memoryAccounting) memory = serviceMemory(candidateRoot);
@@ -308,10 +309,12 @@ export async function runRunnerDaemon(
       ...(config.environmentId ? { environmentId: config.environmentId } : {}),
       ...(config.runnerId ? { runnerId: config.runnerId } : {}),
     });
+    const provesEarlierBoots =
+      proveShutdown || agentsStoppedSince !== undefined || config.modules.includes("agents");
     const [loadedCache, identity, earlierBoots] = await awaitAllSettledOrThrow([
       RunnerStartupCache.load(config.dataDirectory),
       identityStore.loadOrCreate(),
-      proveShutdown || agentsStoppedSince !== undefined || config.modules.includes("agents")
+      provesEarlierBoots
         ? containment.reapEarlierBoots().catch(() => "unknown" as const)
         : Promise.resolve("proven" as const),
       cleanupPriorRunJournals(resolve(config.dataDirectory, "private", "harness-state")).catch(
@@ -325,6 +328,15 @@ export async function runRunnerDaemon(
     startupCache = loadedCache;
     if (earlierBoots === "unknown")
       logger.error("An earlier Runner left processes that could not be ended");
+    const leftShutOff =
+      !provesEarlierBoots ||
+      !process.env.PCC_PRIVATE_DIR ||
+      (await shutOffLeftExtraComputers(process.env.PCC_PRIVATE_DIR, {
+        signal: shutdown.signal,
+      }).catch(() => false));
+    if (!leftShutOff)
+      logger.error("An earlier Runner left an extra computer that could not be shut off");
+    const earlierBootsContained = earlierBoots === "proven" && leftShutOff;
     const machineFacts = new MachineFactsSampler({
       platform: process.platform,
       memory,
@@ -338,7 +350,7 @@ export async function runRunnerDaemon(
             bootId,
             config,
             containment,
-            earlierBootsContained: earlierBoots === "proven",
+            earlierBootsContained,
             environment,
             hostTransport,
             identity,
@@ -436,7 +448,7 @@ export async function runRunnerDaemon(
       const workspace = isLinuxWorkspace(config, applicationConfig);
       desktopControl = await startDesktopRunnerControl(
         () =>
-          earlierBoots === "proven" &&
+          earlierBootsContained &&
           running.idleForUpdate() &&
           (!workspace ||
             (runtime?.activeWatchActivationIds().length === 0 &&
@@ -445,7 +457,7 @@ export async function runRunnerDaemon(
               // every 15 seconds. It never saw a shorter answer, and fell asleep between two.
               runtime.runsQuietMs() >= 30_000 &&
               !runtime.expectsLook())),
-        earlierBoots === "proven",
+        earlierBootsContained,
         workspace,
         workspace
           ? () =>
@@ -697,6 +709,7 @@ async function startAgentsRunner(input: {
       logger,
       machineFacts,
       ...(input.memoryKills ? { memoryKills: input.memoryKills } : {}),
+      cloudComputer: isLinuxWorkspace(config, applicationConfig),
       maxConcurrentTriggerPrograms: config.maxConcurrentTriggerPrograms,
       machineAccess: machineAccessRuntimeOptions(applicationConfig.nativeFsHelperBinary),
       mode: config.mode,

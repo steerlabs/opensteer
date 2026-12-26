@@ -6,7 +6,6 @@ import { TranscriptRunContext } from "@opensteer/client/react";
 import type { HostClient } from "@opensteer/client/host";
 import {
   ActiveUsageLimitContext,
-  useRunLabel,
   useTranscriptMessage,
   useTranscriptText,
   useUsageLimitSteps,
@@ -356,13 +355,6 @@ function WorkStatus(props: {
   readonly open?: boolean;
 }): ReactNode {
   const { summary, turn } = props;
-  const scope = useContext(TaskScopeContext);
-  const label = useRunLabel(
-    scope?.hostClient,
-    scope?.threadId,
-    props.live === false ? undefined : turn.run?.runId,
-    summary.label,
-  );
   const line = useComputerLine(turn, props.live !== false);
   const working = props.live !== false && summary.working === true;
   const restarting = summary.state === "live" && isRunRestarting(turn.run);
@@ -374,7 +366,7 @@ function WorkStatus(props: {
     return <KeptComputerStopLine key={line.stop.sessionId} stop={line.stop} toggle={toggle} />;
   const words = (
     <StatusWords
-      label={restarting ? "Restarting" : label}
+      label={restarting ? "Restarting" : summary.label}
       live={working}
       // A clock that cannot tick says nothing true: out of the Host's reach the line is just "Working".
       since={working && !restarting ? summary.since : undefined}

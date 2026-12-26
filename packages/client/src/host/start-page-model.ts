@@ -14,8 +14,8 @@ import {
   type ComputerNotReady,
 } from "../integrations/computer-reasons.js";
 import type { DeviceElsewhere } from "../computers/computers.js";
-import { hostedMissingWords } from "./browser-controller.js";
-import type { HostedMissing, HostSnapshot } from "./client.js";
+import { hostedMissingWords, type MissingBrowser } from "./browser-controller.js";
+import type { HostSnapshot } from "./client.js";
 import type { BrowserHistoryPage } from "./browser-history.js";
 import { placeList, placeSearchFields, type PlaceItem } from "./places.js";
 import type { TabLayout, TabTarget } from "@opensteer/core";
@@ -170,7 +170,7 @@ export interface StartPageProfileChoice {
    */
   readonly away: string | null;
   /** A cloud browser that cannot open now, and why. */
-  readonly missing?: HostedMissing;
+  readonly missing?: MissingBrowser;
   readonly available: boolean;
 }
 
@@ -267,9 +267,10 @@ export interface StartPageIndex {
 type StartPageIndexSnapshot = Pick<
   HostSnapshot,
   "connection" | "browserProfiles" | "browserPlacements" | "machines"
-> & {
-  readonly tabs: Pick<HostSnapshot["tabs"], "layout">;
-};
+> &
+  Partial<Pick<HostSnapshot, "identityConfig">> & {
+    readonly tabs: Pick<HostSnapshot["tabs"], "layout">;
+  };
 
 export function startPageIndex(
   input:

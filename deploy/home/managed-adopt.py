@@ -1015,16 +1015,8 @@ class AdoptionController:
             log(f"Claimed transfer {claim['transferId']} ({claim['sizeBytes']} bytes).")
             return ("claimed", metadata)
 
-    def _wait_for_host_completion(self, transfer_id: str | None) -> tuple[str, str | None]:
-        """Waits for an adopted Host to confirm completion or reconcile a terminal Account status.
-
-        Returns:
-          ("completed", None)        — Host is healthy and confirmed as main computer; secrets/archive removed.
-          ("not_holding", reason)    — Account explicitly answered claim-replaced, completed-elsewhere,
-                                       or cancelled; caller resets volumes, notifies Account, and exits 78.
-          ("superseded", None)       — Host reported superseded and Account gave no terminal status;
-                                       attempt volumes & files wiped and caller returns to wait/claim.
-        """
+    def _wait_for_host_completion(self, transfer_id: str | None) -> str | None:
+        """Return None on completion, or the Account's reason this computer lost the claim."""
         start_failures = 0
         status_failures = 0
         next_status_check = 0.0
@@ -1036,23 +1028,7 @@ class AdoptionController:
                 self._clear_attempt_secrets_and_archive()
                 shutil.rmtree(self.arrived_dir, ignore_errors=True)
                 self._save_state("completed", transfer_id)
-                return ("completed", None)
-            if status == "superseded":
-                log(
-                    "Adopted Host reported superseded before completion succeeded; "
-                    "reconciling transfer with Account."
-                )
-                if transfer_id:
-                    check_outcome, check_value = self._check_transfer_status(transfer_id)
-                    if check_outcome == "status" and check_value in (
-                        "claim-replaced",
-                        "completed-elsewhere",
-                        "cancelled",
-                    ):
-                        return ("not_holding", str(check_value))
-                self._ops_reset_attempt()
-                self._clear_attempt_dir()
-                return ("superseded", None)
+                return None
             if status == "down":
                 if self._ops_start_host():
                     start_failures = 0
@@ -1065,8 +1041,8 @@ class AdoptionController:
                 log(f"Host start did not succeed; retrying in {delay:.1f}s.")
                 sleep_interruptible(delay)
                 continue
-            # status == "waiting": reconcile with the Account so a replaced or cancelled claim
-            # never leaves this Cloud Computer waiting indefinitely.
+            # A waiting or superseded Host cannot tell us what happened to this claim. Keep
+            # its transfer ID and volumes through an outage until the Account can answer.
             if transfer_id and time.monotonic() >= next_status_check:
                 check_outcome, check_value = self._check_transfer_status(transfer_id)
                 if check_outcome == "status" and check_value in (
@@ -1078,7 +1054,7 @@ class AdoptionController:
                         f"Account confirmed transfer {transfer_id} ended for this Cloud Computer "
                         f"({check_value}); stopping wait."
                     )
-                    return ("not_holding", str(check_value))
+                    return str(check_value)
                 if check_outcome == "status":
                     status_failures = 0
                     next_status_check = time.monotonic() + self._poll_interval_with_jitter()
@@ -1137,16 +1113,10 @@ class AdoptionController:
                 return EXIT_CALLED_OFF
 
             if phase == "adopted":
-                outcome, reason = self._wait_for_host_completion(transfer_id)
-                if outcome == "completed":
+                reason = self._wait_for_host_completion(transfer_id)
+                if reason is None:
                     return EXIT_OK
-                if outcome == "not_holding":
-                    self._save_state("not_holding", transfer_id, reason)
-                    continue
-                # outcome == "superseded": state cleared, loop back to wait/claim.
-                download_failures = 0
-                claim_failures = 0
-                adopt_failures = 0
+                self._save_state("not_holding", transfer_id, reason)
                 continue
 
             if phase == "adopting":

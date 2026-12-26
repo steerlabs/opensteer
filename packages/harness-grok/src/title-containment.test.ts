@@ -113,14 +113,14 @@ else require("node:readline").createInterface({input:process.stdin}).on("line",l
     const driver = new GrokHarnessDriver({ executable });
     await expect(driver.inspect(inspection)).resolves.toMatchObject({
       status: "ready",
-      workerEligibility: { allowed: false, reason: expect.any(String) },
+      connections: [{ authKind: "subscription" }],
     });
     const start = await driver.authenticate(inspection, { methodId: "xai-api-key" });
     if (start.status !== "pending") throw new Error("Expected a key challenge");
     await start.submit?.("fake-grok-key");
     await expect(driver.inspect(inspection)).resolves.toMatchObject({
       status: "ready",
-      workerEligibility: { allowed: true },
+      connections: [{ authKind: "api-key" }],
     });
   });
   it("names a Thread in a tool-free ephemeral process", async () => {

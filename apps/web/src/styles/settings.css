@@ -1036,6 +1036,19 @@
   white-space: nowrap;
 }
 
+.browser-profile-settings__create {
+  align-items: flex-end;
+  justify-content: flex-end;
+}
+
+.browser-profile-settings__create .profile-name-field__home {
+  max-width: 55%;
+}
+
+.browser-profile-settings__create:has(.browser-profile-settings__copy-field) .profile-name-field {
+  flex-basis: 100%;
+}
+
 .browser-profile-settings__copy {
   display: flex;
   flex-wrap: wrap;

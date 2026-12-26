@@ -535,15 +535,13 @@ export class MuseHost {
       environment: options.environment,
       executable: options.executable,
     });
-    const process =
-      launch.start?.(options.signal) ??
-      spawnSupervised({
-        ...launch,
-        ...(options.maxOutputBytes === undefined
-          ? { output: "raw" }
-          : { maxOutputBytes: options.maxOutputBytes }),
-        ...(options.signal ? { signal: options.signal } : {}),
-      });
+    const process = spawnSupervised({
+      ...launch,
+      ...(options.maxOutputBytes === undefined
+        ? { output: "raw" }
+        : { maxOutputBytes: options.maxOutputBytes }),
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
     process.child.stdin.on("error", () => undefined);
     const stderrTail = createStderrTailCollector(process.stderr, {
       protocolLogger,

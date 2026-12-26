@@ -32,12 +32,13 @@ details to the agent. An agent working on that page can read the filled fields.
 
 Open **Passwords** in Opensteer on the Mac that drives the iPhone, and save its passcode.
 Agents that may control this iPhone can then unlock it, also when you're away, without
-asking you each time. Connected agents can't, and neither can the tasks they start.
+asking you each time. Connected agents can't, and neither can the tasks and
+automations they start.
 
 The Mac types the passcode on the iPhone. It never goes to an agent or to your Opensteer,
 also when that runs on a Cloud Computer. If the iPhone refuses the passcode, the Mac
 doesn't try it again until you save it again. If the iPhone doesn't answer clearly three
-times, the Mac waits until the iPhone was unlocked. To stop agents from unlocking the
+times, the Mac waits until the iPhone is unlocked. To stop agents from unlocking the
 iPhone, delete its passcode or turn off **Agents can use saved passwords and cards**.
 
 ## Saving for people

@@ -76,7 +76,12 @@ import {
   testContinuationIdentity,
   type StoreFixture,
 } from "@opensteer/database/test-support/store";
-import { CommandService, KeyedAdmissionQueue, RealtimeHub } from "@opensteer/orchestration";
+import {
+  CommandService,
+  KeyedAdmissionQueue,
+  RealtimeHub,
+  runAuthorityScope,
+} from "@opensteer/orchestration";
 import { createBrowserSessionId, type PendingAgentEvent } from "@opensteer/protocol";
 import { BrowserService } from "../browser/browser-service.js";
 import { ThreadService } from "../threads/thread-service.js";
@@ -1839,13 +1844,18 @@ describeStore("shaped agent task tools", (it) => {
     const pending = s.wait(60_000);
     const rejected = expect(pending).rejects.toThrow("Run tool authority has ended");
     await s.afterRead(pending);
+    // With hundreds of agents at work another Run ends all the time, and is no concern of this one.
+    for (let other = 0; other < 20; other++)
+      s.realtime.wake("0", new Set(["authority", runAuthorityScope(createId("run"))]));
+    await sql`select 1`.execute(storeFixture.database);
+    expect(s.checkLive).toHaveBeenCalledTimes(2);
     await storeFixture.database
       .updateTable("grants")
       .set({ status: "revoked", revokedAt: new Date(), revokedReason: "stopped" })
       .where("runId", "=", s.f.run.id)
       .execute();
     // Nothing about either task changed: the authority's own notice has to be enough.
-    s.realtime.wake("0", new Set(["authority"]));
+    s.realtime.wake("0", new Set(["authority", runAuthorityScope(s.f.run.id)]));
     await rejected;
     await s.settle();
     await storeFixture.store.drainAssignmentReturn(s.assignmentId);

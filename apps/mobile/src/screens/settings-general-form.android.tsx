@@ -41,6 +41,7 @@ export function GeneralSettingsForm(
     | "manager"
     | "interface"
     | "version"
+    | "cloudVersion"
   >,
 ): ReactNode {
   const notifications = props.notifications;
@@ -183,7 +184,14 @@ export function GeneralSettingsForm(
         </Section>
       )}
       <Section title="About">
-        <ValueRow title="Version" value={props.version} />
+        {props.cloudVersion ? (
+          <>
+            <LinkRow title={`This app · ${props.version}`} />
+            <LinkRow {...props.cloudVersion} />
+          </>
+        ) : (
+          <ValueRow title="Version" value={props.version} />
+        )}
         <LinkRow
           detail="How Opensteer handles your data"
           onPress={() => void Linking.openURL(privacyPolicyUrl)}

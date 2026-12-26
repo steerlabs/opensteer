@@ -15,6 +15,7 @@ import {
 import {
   useBrowserExit,
   useHostSelector,
+  useNewProfileSignIns,
   useOtherCloudBrowsers,
   useUnreadableResources,
 } from "@opensteer/client/react";
@@ -36,6 +37,7 @@ import { HomeMenu } from "./profile-home-menu.js";
 import { color, material, space, touchTarget } from "../theme.js";
 import { Symbol } from "../ui/symbol.js";
 import { computerSymbols } from "./settings-model.js";
+import { ChoiceMenu } from "../ui/choice-menu.js";
 import { ActionLine } from "../ui/action-line.js";
 import { notDone, useScreenAction } from "../ui/client-feedback.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
@@ -111,6 +113,13 @@ function BrowserProfilesSettings({
   const others = useOtherCloudBrowsers(hostClient);
   const insets = useListContentInsets(space[32]);
   const [draft, setDraft] = useState<string | null>(null);
+  const signIns = useNewProfileSignIns(
+    hostClient,
+    rows.filter((row) => !row.missing),
+    draft !== null && snapshot.browserSignInCopyAvailable === true,
+  );
+  const source =
+    signIns.choices.find((choice) => choice.id === signIns.from)?.label ?? "Unavailable";
   const scroll = useRef<ScrollViewInstance>(null);
   const [chosenHome, setHome] = useState<string | null>(null);
   // The person's pick stands while it is still on offer; the default follows the list.
@@ -124,12 +133,8 @@ function BrowserProfilesSettings({
   } as const;
   const creation = useScreenAction<string, void>(hostClient, "browser-profile-create", {
     ...createSpec,
-    execute: async (name) => {
-      await hostClient.dispatch({
-        type: "browser.profile.create",
-        idempotencyKey: mutationIdempotencyKey("browser-profile"),
-        input: { name, ...(home ? { homeRunnerId: home } : {}) },
-      });
+    execute: async (name, signal) => {
+      await signIns.create(name, home, signal);
       setDraft(null);
     },
     // Profiles are part of the Host's own state, reread on every reconnection.
@@ -142,7 +147,7 @@ function BrowserProfilesSettings({
   const busy = creation.running;
   const create = () => {
     const name = draft?.trim() ?? "";
-    if (busy || name === "" || noRoom !== null) return;
+    if (busy || name === "" || noRoom !== null || signIns.unavailable) return;
     void creation.run(name);
   };
   return (
@@ -228,6 +233,7 @@ function BrowserProfilesSettings({
                   row={row}
                   snapshot={snapshot}
                   hostClient={hostClient}
+                  copied={signIns.result?.to === row.profile.id ? signIns.result : null}
                   onHistory={() =>
                     navigation.navigate("BrowserHistory", {
                       deploymentId,
@@ -257,8 +263,10 @@ function BrowserProfilesSettings({
           ))}
           {draft === null ? (
             <SecondaryButton
-              label="New profile"
+              label={signIns.pending ? "Copying sign-ins…" : "New profile"}
+              disabled={signIns.pending}
               onPress={() => {
+                signIns.choose("");
                 setDraft("");
                 creation.dismiss();
               }}
@@ -269,6 +277,7 @@ function BrowserProfilesSettings({
                 label="Name"
                 input={{
                   autoFocus: true,
+                  editable: !busy,
                   maxLength: 120,
                   value: draft,
                   onChangeText: setDraft,
@@ -283,6 +292,23 @@ function BrowserProfilesSettings({
                     }
                   : {})}
               />
+              {signIns.choices.length > 1 || signIns.unavailable ? (
+                <View style={styles.source}>
+                  <AppText role="secondary">With sign-ins from</AppText>
+                  <ChoiceMenu
+                    accessibilityLabel={`With sign-ins from ${source}`}
+                    choices={signIns.choices.map(({ id, label }) => ({ id, title: label }))}
+                    disabled={busy}
+                    label={source}
+                    onChoose={signIns.choose}
+                  />
+                  {signIns.hint ? (
+                    <AppText role="caption" tone="muted">
+                      {signIns.hint}
+                    </AppText>
+                  ) : null}
+                </View>
+              ) : null}
               {noRoom === null ? null : (
                 <AppText role="caption" tone="muted">
                   {noRoom}
@@ -292,7 +318,7 @@ function BrowserProfilesSettings({
                 <SecondaryButton
                   label="Create profile"
                   busy={busy}
-                  disabled={draft.trim() === "" || noRoom !== null}
+                  disabled={draft.trim() === "" || noRoom !== null || signIns.unavailable}
                   onPress={create}
                 />
                 <SecondaryButton label="Cancel" disabled={busy} onPress={() => setDraft(null)} />
@@ -347,6 +373,7 @@ function ProfileHome({
 }
 
 function ProfileRow({
+  copied,
   engineSignIn = false,
   row,
   snapshot,
@@ -359,6 +386,7 @@ function ProfileRow({
   readonly snapshot: HostSnapshot;
   readonly hostClient: HostClient;
   readonly onHistory?: () => void;
+  readonly copied?: ReturnType<typeof useNewProfileSignIns>["result"];
 }): ReactNode {
   const [expanded, setExpanded] = useState(false);
   const stacked = useWindowDimensions().fontScale > accessibilityTextScale;
@@ -491,6 +519,19 @@ function ProfileRow({
         </View>
         {stacked ? null : <ProfileHome row={row} stacked={false} />}
       </Pressable>
+      {copied ? (
+        <>
+          <AppText role="secondary">{copied.error ?? copied.outcome?.summary}</AppText>
+          {copied.outcome?.note ? (
+            <AppText role="caption" tone="muted">
+              {copied.outcome.note}
+            </AppText>
+          ) : null}
+          {copied.retry && !row.missing && snapshot.browserSignInCopyAvailable ? (
+            <SecondaryButton compact label="Retry copy" onPress={copied.retry} />
+          ) : null}
+        </>
+      ) : null}
       {!expanded ? null : (
         <>
           <View style={styles.actions}>
@@ -573,6 +614,7 @@ const selectUserId = (snapshot: HostSnapshot) =>
   snapshot.session === "authenticated" ? (snapshot.user?.id ?? null) : null;
 const styles = StyleSheet.create({
   actions: { flexDirection: "row", flexWrap: "wrap", gap: space[8] },
+  source: { gap: space[6] },
   content: { gap: space[24], paddingTop: space[12] },
   fill: { flex: 1 },
   row: { gap: space[10], paddingHorizontal: space[16], paddingVertical: space[12] },

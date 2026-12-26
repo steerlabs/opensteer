@@ -43,20 +43,13 @@ import { selectEnvironment } from "@opensteer/shared/userEnvironment";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { randomUUID } from "node:crypto";
 import { prepareWorkspaceDisk } from "../workers/workspace-disk.js";
-import { RunMeasurements } from "../workers/run-measurements.js";
-import { LocalGroups } from "../workers/run-memory.js";
+import { ExtraComputers } from "../workers/extra-computers.js";
+import { RunMemory } from "../workers/run-memory.js";
 import {
   pccRunTakesFolder,
   sharedComputerEnvironment,
   sharedComputerNotice,
 } from "../workers/shared-computer-notice.js";
-import {
-  WorkerPlacement,
-  pccPrivateRoot,
-  type PlacedRun,
-  type WorkerEnd,
-} from "../workers/worker-placement.js";
-import { EngineChecks, engineCheckStopMs } from "../workers/engine-checks.js";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -126,8 +119,6 @@ import {
   type HarnessSession,
   type ResolvedAttachment,
   signInRenewalsUnderWay,
-  type WorkerEngine,
-  workerRunEnvironment,
 } from "@opensteer/harness";
 import {
   backgroundTextAttemptsPerRunner,
@@ -329,6 +320,8 @@ export interface RunnerRuntimeOptions {
    * and read again only when a Run failed.
    */
   readonly memoryKills?: MemoryKills;
+  /** This is a Cloud Computer: many Runs share it, and nobody sits in front of it. */
+  readonly cloudComputer?: boolean;
   /**
    * Whether a SIGKILL its supervisor did not send ended an engine process of
    * this containment scope. By default, the supervised processes' own record.
@@ -611,11 +604,10 @@ type ExecutionEndReport = Extract<
 >;
 
 interface UnverifiedRunEnd {
-  /** An engine stop or worker release that has not settled yet. */
+  /** An engine stop that has not settled yet. */
   readonly engineStopped?: { readonly done: boolean };
   readonly journalUndeliverable?: true;
-  /** An earlier boot has no live local execution scope. */
-  readonly scope?: string;
+  readonly scope: string;
   readonly report: Extract<ExecutionEndReport, { type: "runner.event" }>;
 }
 
@@ -690,7 +682,6 @@ export class RunnerRuntime {
   readonly #attachmentCache: AttachmentCache | undefined;
   readonly #agentSkills: AgentSkillBundle;
   readonly #browserHarnessExecutable: string;
-  readonly #nodeExecutable: string;
   readonly #dataDirectory: string;
   readonly #imageStore: ReturnType<typeof createToolImageStore>;
   #messagingWorkRoot: Promise<string> | undefined;
@@ -763,14 +754,10 @@ export class RunnerRuntime {
   readonly #unprovenLastResortMs: number;
   readonly #machineAccess: RunnerRuntimeOptions["machineAccess"];
   readonly #privateStateDirectory: string;
-  readonly #workers: WorkerPlacement | undefined;
-  readonly #engineChecks: EngineChecks | undefined;
-  readonly #localGroups = new LocalGroups();
-  readonly workerRecovery: Promise<void> | undefined;
+  /** Only on a Cloud Computer, where many Runs start at once. */
+  readonly #runMemory: RunMemory | undefined;
+  readonly #extraComputers: ExtraComputers | undefined;
 
-  get pendingEarlierStops() {
-    return [...this.#unverifiedRunEnds.values()].filter((end) => !end.scope);
-  }
   readonly #voice: VoiceCalls;
   readonly #modelServerHome: string | undefined;
   readonly #projectContinuationIdentity: ProviderContinuationIdentityProjector;
@@ -1020,7 +1007,6 @@ export class RunnerRuntime {
     this.#attachmentCache = options.attachmentCache;
     this.#agentSkills = options.agentSkills;
     this.#browserHarnessExecutable = resolve(options.browserHarnessExecutable);
-    this.#nodeExecutable = options.nodeExecutable ?? process.execPath;
     this.#dataDirectory = resolve(options.dataDirectory);
     this.#nativeFsHelperBinary = options.nativeFsHelperBinary;
     this.#imageStore = createToolImageStore(this.#dataDirectory);
@@ -1127,40 +1113,10 @@ export class RunnerRuntime {
         ? () => options.machineFacts!.availableMemoryBytes!()
         : undefined);
     const memoryBytes = () => options.machineFacts?.totalMemoryBytes?.() ?? runnerMemoryBytes();
-    this.#workers = WorkerPlacement.onComputer(
-      options.runnerId ?? options.environmentId,
-      availableMemory,
-      (message) => this.#logger?.error(message),
-      (event, fields) => this.#logger?.info(event, fields),
-      memoryBytes,
-    );
-    const privateRoot = this.#workers && pccPrivateRoot();
-    this.#engineChecks =
-      this.#workers && privateRoot
-        ? new EngineChecks({
-            directory: join(
-              privateRoot,
-              "engine-checks",
-              options.runnerId ?? options.environmentId,
-            ),
-            containment: this.#containment,
-            workers: this.#workers,
-            probingInstallations: () =>
-              this.#driverInstallationInspections.size > 0 ||
-              this.#foregroundInstallationProbes.size > 0,
-            engines: () => this.#workerEngines(),
-            log: (event, fields) => this.#logger?.info(event, fields),
-          })
-        : undefined;
-    this.workerRecovery = this.#workers
-      ?.sweep(({ runId, threadId, bindingGeneration }, proof) => {
-        this.#unverifiedRunEnds.set(`${runId}:${bindingGeneration}`, {
-          engineStopped: settledFlag(proof),
-          report: this.#stopReceipt({ runId, threadId, bindingGeneration }, 0),
-        });
-        this.#holdUncontainedThread(threadId, runId, undefined, proof);
-      })
-      .catch(() => this.#logger?.error("PCC worker recovery failed"));
+    this.#runMemory = options.cloudComputer ? new RunMemory(memoryBytes()) : undefined;
+    this.#extraComputers = options.cloudComputer ? new ExtraComputers() : undefined;
+    // So that the first Run is told right, too.
+    this.#extraComputers?.enabled();
     this.#warm = new WarmEnginePool({
       ...(availableMemory ? { availableMemory } : {}),
       maxIdle: warmEngineIdleCap(memoryBytes()),
@@ -1984,9 +1940,6 @@ export class RunnerRuntime {
               status: "preparing",
             });
           }
-          // A definitions-only reconnect can precede preparation. A matching Codex
-          // marker skips full preparation and its notification, but never the worker check.
-          if (result.status === "ready") void this.#engineChecks?.lookAhead();
           const connections = this.#sanitizeObservedConnections(definition, result.connections);
           if (result.status !== "ready") {
             const normalizedSubProviders = normalizeSubProviders(
@@ -2299,28 +2252,6 @@ export class RunnerRuntime {
       );
     });
     await this.#harnesses.reconcileInstances(definitions);
-    void this.#engineChecks?.lookAhead();
-  }
-
-  /** The engines of this computer's accounts whose subscription Runs a worker could take now. */
-  async #workerEngines(): Promise<readonly WorkerEngine[] | undefined> {
-    if (!this.#workers?.enabled()) return undefined;
-    const engines = await Promise.all(
-      this.#harnesses.listInstances().map(async ({ definition }) => {
-        // An installer replacing the engine has it looked at again once it is done.
-        if (this.#driverMaintenance.has(definition.driverKind)) return undefined;
-        try {
-          const options = await this.#providerStateOptions(definition.driverKind);
-          const { providerState } = await prepareHarnessProviderState(definition, options);
-          const adapter = await this.#harnesses.adapter(definition.id);
-          return await adapter.workerEngine?.({ environment: options.environment, providerState });
-        } catch {
-          // Its own inspection says what is wrong with the account.
-          return undefined;
-        }
-      }),
-    );
-    return engines.filter((engine) => engine !== undefined);
   }
 
   /** Whether this process has admitted work on one profile. */
@@ -2734,7 +2665,6 @@ export class RunnerRuntime {
     // With no session, registration will read the sign-in age. Replaying
     // an old notification would discard that fresh observation.
     if (accountReady) {
-      this.#engineChecks?.signedIn(harnessInstanceId);
       for (const notify of this.#signInListeners) notify(harnessInstanceId);
     }
   }
@@ -2947,16 +2877,8 @@ export class RunnerRuntime {
     >,
     sink: RunnerMessageSink,
   ): Promise<CommandDecision> {
-    if (command.stop?.bootId !== this.#bootId) {
-      if (command.type === "run.interrupt") {
-        const pending = this.#unverifiedRunEnds.get(
-          `${command.runId}:${command.bindingGeneration}`,
-        );
-        if (pending && !pending.scope && pending.report.event.threadId === command.threadId)
-          return { status: "accepted", stopState: "still-ending" };
-      }
+    if (command.stop?.bootId !== this.#bootId)
       return { status: "accepted", stopState: "never-seen" };
-    }
     if (command.type === "watch.reconcile") {
       const stop = command.stop!;
       return {
@@ -3269,7 +3191,6 @@ export class RunnerRuntime {
         this.#publishPendingHarnessCatalogInvalidations(sink),
       ]);
       this.#driverMaintenance.delete(driverKind);
-      void this.#engineChecks?.lookAhead();
     }
   }
 
@@ -3426,7 +3347,6 @@ export class RunnerRuntime {
         this.#publishPendingHarnessCatalogInvalidations(sink),
       ]);
       this.#driverMaintenance.delete(driverKind);
-      void this.#engineChecks?.lookAhead();
       if (notifyEnginesChanged) this.#notifyEnginesChanged();
     }
   }
@@ -3526,7 +3446,7 @@ export class RunnerRuntime {
   #holdUncontainedThread(
     threadId: ThreadId,
     runId: RunId | null,
-    executionId: string | undefined,
+    executionId: string,
     engineStopping?: Promise<void>,
     lastResort?: () => Promise<void>,
   ): void {
@@ -3541,7 +3461,7 @@ export class RunnerRuntime {
     );
     const existing = this.#uncontainedThreads.get(threadId);
     const scopes = existing ? new Set(existing.scopes) : new Set<string>();
-    if (executionId) scopes.add(executionId);
+    scopes.add(executionId);
     const engineStops = existing
       ? new Set(existing.engineStops)
       : new Set<{
@@ -3721,9 +3641,7 @@ export class RunnerRuntime {
         stillUnproven = true;
         continue;
       }
-      const proof = pending.scope
-        ? await this.#containment.terminate(pending.scope).catch(() => "unknown")
-        : "proven";
+      const proof = await this.#containment.terminate(pending.scope).catch(() => "unknown");
       if (proof !== "proven") {
         stillUnproven = true;
         continue;
@@ -3998,21 +3916,6 @@ export class RunnerRuntime {
         terminal: journal.terminal !== null,
         threadId: context.threadId,
       }));
-    // Recovered stops have no journal in this boot. Include their attempt
-    // identity so an interrupted update cannot redispatch a still-live Run.
-    for (const {
-      report: { event },
-    } of this.pendingEarlierStops) {
-      const { runId, threadId, bindingGeneration, environmentId } = event;
-      executions.push({
-        runId,
-        threadId,
-        bindingGeneration,
-        environmentId,
-        terminal: true,
-        nextOrdinal: 0,
-      });
-    }
     return executions;
   }
 
@@ -4757,8 +4660,6 @@ export class RunnerRuntime {
   #stopWorkForShutdown(): void {
     this.#draining = true;
     this.#renewalsEndBy ??= performance.now() + signInRenewalStopWaitMs;
-    void this.#workers?.shutdown();
-    void this.#engineChecks?.shutdown();
     for (const active of this.#runs.values()) {
       if (active.shutdown) continue;
       active.shutdown = true;
@@ -4799,8 +4700,6 @@ export class RunnerRuntime {
     this.#installationLifetime.abort(new Error("Runner is shutting down"));
     const runs = [...this.#runs.values(), ...this.#settledRuns.values()];
     await Promise.allSettled([
-      this.workerRecovery,
-      this.#workers?.shutdown(),
       voiceClosed,
       appsClosed,
       ...[...this.#runs.values(), ...this.#triggerPrograms.values()].flatMap((active) =>
@@ -4821,9 +4720,6 @@ export class RunnerRuntime {
         [...this.#driverInstallationInspections, ...this.#foregroundInstallationProbes],
         3_000,
       ),
-      ...(this.#engineChecks
-        ? [settlesWithin([this.#engineChecks.shutdown()], engineCheckStopMs + executionStopGraceMs)]
-        : []),
       settlesWithin([this.#warm.close()], 2_000),
     ]);
     await this.#renewalsFinished();
@@ -4836,8 +4732,6 @@ export class RunnerRuntime {
       await rm(await this.#messagingWorkRoot, { recursive: true, force: true });
     if (!proveTermination) return undefined;
     const proof = await this.#containment.shutdownProof();
-    if (this.#workers && this.#unverifiedRunEnds.size > 0)
-      return { ...proof, termination: "unknown" };
     if (proof.termination === "proven")
       await Promise.all(
         [...this.#pluginPackageLeases.keys()].map((scope) =>
@@ -4898,7 +4792,6 @@ export class RunnerRuntime {
     const replaced = this.#settledRuns.get(command.context.runId);
     const held =
       this.#runs.size +
-      this.pendingEarlierStops.length +
       this.#settledRuns.size -
       (replaced && replaced.command.context.bindingGeneration < command.context.bindingGeneration
         ? 1
@@ -5206,12 +5099,6 @@ export class RunnerRuntime {
     const memoryKillsSince = this.#memoryKills?.mark();
     let consumptionError: unknown;
     let internalBinding: ReturnType<LiveSessionDirectory["acquire"]> | undefined;
-    let worker: PlacedRun | undefined;
-    let groupSample: ReturnType<LocalGroups["acquire"]> | undefined;
-    const dispatched = Date.now();
-    this.#workers?.enabled();
-    let measurements: RunMeasurements | undefined;
-    let retiredBySibling = false;
     // An engine this Run took from the warm pool, or one it may leave there.
     let warmEngine: WarmEngine | undefined;
     let releaseRunPlugins: (() => Promise<void>) | undefined;
@@ -5286,7 +5173,7 @@ export class RunnerRuntime {
       if (!asked && !this.#warm.has(context.threadId))
         active.engineUp = await this.#engineStarts.turn(signal);
       const diskNotice =
-        this.#workers && process.env.PCC_PRIVATE_DIR
+        this.#extraComputers && process.env.PCC_PRIVATE_DIR
           ? await prepareWorkspaceDisk(process.env.PCC_PRIVATE_DIR, asked)
           : undefined;
       const baseEnvironment = await step("Preparing engine environment", () =>
@@ -5422,9 +5309,7 @@ export class RunnerRuntime {
       // Once taken, the idle engine remains this Run’s to reuse or retire.
       warmEngine = await this.#warm.take(context.threadId);
       // Low on memory, the other Threads' idle engines give it back before this Run uses it.
-      await this.#warm.relieveMemoryPressure(
-        this.#workers?.memory.required(context.harness.driverKind),
-      );
+      await this.#warm.relieveMemoryPressure(this.#runMemory?.required());
       // An engine that failed or was recycled while it waited serves no Run.
       if (
         warmEngine &&
@@ -5555,57 +5440,7 @@ export class RunnerRuntime {
           });
       // A Run stopped before it waits for these must not leave a failed start unhandled.
       void Promise.allSettled([browserStart, proxyStart]);
-      if (this.#workers && (context.maintenance?.reason === "idle" || !this.#workers.enabled())) {
-        this.#workers.memory.reserveLocal(context.runId, context.harness.driverKind);
-      } else if (this.#workers) {
-        measurements = new RunMeasurements(dispatched);
-        worker = await this.#workers.place({
-          engine: context.harness.driverKind,
-          mark: measurements?.mark,
-          progress: (state) => active.live.placement(state),
-          relieve: (required) => this.#warm.relieveMemoryPressure(required),
-          threadId: context.threadId,
-          runId: context.runId,
-          bindingGeneration: context.bindingGeneration,
-          onRetired: () => {
-            retiredBySibling = true;
-            active.abort.abort(new Error("Worker retired"));
-          },
-          checks: {
-            executables: [this.#browserHarnessExecutable, this.#nodeExecutable],
-            writable: [...writableRoots, threadStateDirectory],
-            directories: [
-              ...(attachmentDirectory ? [attachmentDirectory] : []),
-              ...(skills?.skills ?? []).map((skill) => skill.path),
-            ],
-            files: (skills?.skills ?? []).map((skill) => join(skill.path, "SKILL.md")),
-            instructions: join(this.#dataDirectory, runInstructionsDirectoryName),
-          },
-          adapter,
-          context: {
-            environment: baseEnvironment,
-            providerState,
-            skills,
-            threadStateDirectory,
-            personalContext: context.personalContext,
-            engineVerdicts: this.#engineChecks?.forAccount(context.harnessInstanceId),
-          },
-          cwd: workingDirectory,
-          signal,
-          warm: !!warmEngine,
-          voice: !!context.voiceCall,
-          urls: Promise.all([browserStart, proxyStart]).then(
-            ([browser, proxy]) => [browser, proxy.urls["agent-tools"]],
-            () => [],
-          ),
-          contain: (input) =>
-            this.#containment.wrap(active.containmentScope, (launch) => launch)(input),
-        });
-        if (worker) {
-          warmKey = undefined;
-          sharedEngineProcess = false;
-        }
-      }
+      this.#runMemory?.started(context.runId);
       signal.throwIfAborted();
       const warmLifetime = warmKey && !warmEngine ? new AbortController() : undefined;
       // The engine hears of a stop only from here, and only once its
@@ -5633,9 +5468,8 @@ export class RunnerRuntime {
       }
       const warmScope = warmEngine?.scope ?? (warmKey ? `warm-${randomUUID()}` : undefined);
       if (warmScope) active.containmentScope = warmScope;
-      let machineAccessUnavailable: MachineAccessUnavailableReason | undefined = worker
-        ? "worker"
-        : machineAccessPlan && !isMachineAccessRoutes(machineAccessPlan)
+      let machineAccessUnavailable: MachineAccessUnavailableReason | undefined =
+        machineAccessPlan && !isMachineAccessRoutes(machineAccessPlan)
           ? machineAccessPlan.reason
           : undefined;
       const [browserCdpResult, proxiedResult, machineAccessResult, sharedEngineResult] =
@@ -5644,7 +5478,7 @@ export class RunnerRuntime {
           proxyStart,
           // A warm engine keeps the launch directory it started with; its key
           // says this Run's routes are the same. A new engine gets its own.
-          !worker && !warmEngine && machineAccess && machineAccessRoutes
+          !warmEngine && machineAccess && machineAccessRoutes
             ? (async () => {
                 const wrapModelCommand = await step("Preparing machine access command", () =>
                   this.#harnesses.modelCommandLaunch(context.harness.driverKind, {
@@ -5680,11 +5514,9 @@ export class RunnerRuntime {
                 return outcome;
               })()
             : Promise.resolve(undefined),
-          worker
-            ? undefined
-            : step("Preparing shared engine", () =>
-                this.#sharedEngineLaunch(context.harnessInstanceId, baseEnvironment),
-              ),
+          step("Preparing shared engine", () =>
+            this.#sharedEngineLaunch(context.harnessInstanceId, baseEnvironment),
+          ),
         ]);
       if (browserCdpResult.status === "rejected") throw browserCdpResult.reason;
       if (proxiedResult.status === "rejected") throw proxiedResult.reason;
@@ -5703,35 +5535,20 @@ export class RunnerRuntime {
       if (launch) active.machineAccessRelay = launch.relay;
       // The harness starts through the exact seam the probe went through, and
       // every process it starts carries this Run's scope.
-      const wrapProcessLaunch =
-        worker?.wrap ??
-        this.#containment.wrap(
-          active.containmentScope,
-          launch?.wrapProcessLaunch ?? ((input) => input),
-          asked,
-        );
-      if (measurements && this.#workers && !worker) {
-        const group = this.#containment.groupDirectory(
-          sharedEngineProcess ? "engine-" + context.harnessInstanceId : active.containmentScope,
-        );
-        if (group) {
-          groupSample = this.#localGroups.acquire(group, sharedEngineProcess || !!warmEngine);
-          this.#workers.memory.track(context.runId, groupSample.memory);
-        }
-      }
+      const wrapProcessLaunch = this.#containment.wrap(
+        active.containmentScope,
+        launch?.wrapProcessLaunch ?? ((input) => input),
+        asked,
+      );
       const runVariables = {
         OPENSTEER_AGENT_WORKSPACE: workingDirectory,
         OPENSTEER_BROWSER_CDP_WS: browserCdpUrl,
         OPENSTEER_BROWSER_HARNESS: this.#browserHarnessExecutable,
       };
-      const runEnvironment = {
+      const environment = Object.freeze({
         ...(launch?.environment ?? baseEnvironment),
-        ...worker?.command.credentials,
         ...runVariables,
-      };
-      const environment = Object.freeze(
-        worker ? workerRunEnvironment(runEnvironment) : runEnvironment,
-      );
+      });
       // The containment wrapper adds the scope to `environment` at launch; an
       // engine that serves several Runs from one process sets it per command.
       const commandEnvironment = Object.freeze({
@@ -5780,7 +5597,6 @@ export class RunnerRuntime {
               ),
             }
           : {}),
-        ...(measurements ? { onStartupStep: measurements.mark } : {}),
         ...(active.voiceCall ? { voiceCall: active.voiceCall } : {}),
         ...attachmentContext,
         accessMode: context.accessMode,
@@ -5822,22 +5638,11 @@ export class RunnerRuntime {
                 },
                 machineAccessUnavailable,
               ),
-          worker &&
-            [
-              `If $PCC_PRIVATE_DIR is set, this run shares a temporary worker borrowed by ${machineAccessContext.callerMachineName}${worker.maxUntil ? " until at most " + worker.maxUntil : ""}, with live access to the computer’s home, read-only /usr and /opt, and private storage, /tmp and localhost.`,
-              "Files and local Git commits in the shared home stay on the computer after release without a push. Files in $PCC_PRIVATE_DIR and /tmp are lost on release.",
-              "Dependency installs are much slower in the shared home, so for a disposable build or test you can copy the source and lockfile to a new folder under $PCC_PRIVATE_DIR, install and run there, and copy needed output back before the run ends.",
-              "This run’s process group stops when the run ends. Other processes, including containers and system services, can keep running and writing to the shared home until the worker is released and may be gone next time.",
-              "Programs you start here yourself that use the computer’s own sign-in files directly (for example, running another agent CLI) share the person’s sign-in with the computer.",
-            ].join("\n"),
           diskNotice,
           // Codex reads only in this mode, and elsewhere each command waits for the person.
-          this.#workers &&
+          this.#extraComputers &&
             context.accessMode !== "approval-required" &&
-            sharedComputerNotice(
-              !worker && this.#workers.enabled(),
-              !worker && pccRunTakesFolder(),
-            ),
+            sharedComputerNotice(this.#extraComputers.enabled(), pccRunTakesFolder()),
           pluginNotice,
         ]
           .filter(Boolean)
@@ -5850,7 +5655,7 @@ export class RunnerRuntime {
         platformGuide: context.agentTools.instructions,
         providerState,
         runInstructionsDirectory: join(this.#dataDirectory, runInstructionsDirectoryName),
-        ...(sharedEngine ? { sharedEngine } : { worker: worker!.command }),
+        sharedEngine,
         signal: engineLifetime.signal,
         skills,
         threadId: context.threadId,
@@ -5950,7 +5755,7 @@ export class RunnerRuntime {
       };
       void this.#pumpJournal(active);
 
-      const consume = this.#consumeHarnessEvents(active, active.session, measurements)
+      const consume = this.#consumeHarnessEvents(active, active.session)
         .then((value) => {
           // A stream that ends while the Runner is already failing the Run
           // says nothing of how it ended, and must not erase why.
@@ -5995,7 +5800,6 @@ export class RunnerRuntime {
           signal: executionStop.signal,
           onWorking: () => {
             active.engineUp?.();
-            measurements?.mark("promptDispatched");
             this.#markRunWorking(active);
           },
         });
@@ -6055,8 +5859,6 @@ export class RunnerRuntime {
       let termination: TerminationProof = "proven";
       let engineStopping: Promise<void> | undefined;
       let engineLastResort: (() => Promise<void>) | undefined;
-      const peak = groupSample?.finish();
-      let workerEnd: WorkerEnd | undefined;
       try {
         active.abort.signal.removeEventListener("abort", abortPreparation);
         prepAbort.abort();
@@ -6113,9 +5915,6 @@ export class RunnerRuntime {
       } catch (error) {
         termination = "unknown";
         terminal = failureEvent(this.#safeRunError(active, error), "runner_internal_error");
-      } finally {
-        // Even a failed local teardown must return the slot and stop renewal.
-        workerEnd = await worker?.finish(terminal?.type === "run.failed");
       }
       // A slow inventory scan must not spend the stop grace of a shared session
       // that already confirmed the interrupt. Decide reuse and containment first.
@@ -6123,54 +5922,6 @@ export class RunnerRuntime {
         await this.#scanAgentHomeSkills(workspace.path, context.bindingGeneration).catch(
           () => undefined,
         );
-      }
-      if (workerEnd?.unproven) {
-        termination = "unknown";
-        engineStopping = Promise.allSettled([engineStopping, workerEnd.unproven]).then(
-          () => undefined,
-        );
-        // A successful local last resort cannot prove the worker lost access.
-        engineLastResort = undefined;
-        if (releaseRunPlugins) {
-          this.#pluginPackageLeases.set(active.containmentScope, releaseRunPlugins);
-          releaseRunPlugins = undefined;
-        }
-      }
-      if (retiredBySibling && terminal?.type === "run.interrupted") {
-        terminal = failureEvent(
-          "The worker was retired because another run’s processes could not be confirmed stopped.",
-          "runner_execution_error",
-        );
-      } else if (
-        workerEnd?.reason === "computer-stopped" &&
-        !workerEnd.oom &&
-        terminal?.type === "run.failed"
-      ) {
-        // SSH can close before the Runner sees shutdown. Home recovers a lost execution.
-        terminal = {
-          type: "run.interrupted",
-          data: { status: "interrupted", cause: "lease-lost" },
-        };
-      } else {
-        const reason = workerEnd?.reason;
-        if (reason && terminal?.type === "run.failed") {
-          const detail = "Worker ended (" + reason + "). ";
-          terminal = {
-            ...terminal,
-            data: {
-              ...terminal.data,
-              message: fittedText(detail + terminal.data.message, runFailureMessageMaxLength),
-              ...(terminal.data.ownerMessage
-                ? {
-                    ownerMessage: fittedText(
-                      detail + terminal.data.ownerMessage,
-                      runFailureMessageMaxLength,
-                    ),
-                  }
-                : {}),
-            },
-          };
-        }
       }
       if (releaseRunPlugins) await this.#releasePluginPackages(releaseRunPlugins);
       await this.#attachmentCache?.clear(context.threadId).catch(() => undefined);
@@ -6188,71 +5939,24 @@ export class RunnerRuntime {
         await this.#settleLiveStreams(active).catch(() => undefined);
         if (active.interrupted)
           terminal = { data: { status: "interrupted" }, type: "run.interrupted" };
-        // A group kill includes tools and builds. Without a private group
-        // attribute a failure only with evidence that this engine died.
-        const remote = worker && !workerEnd?.local;
         const engineScope = sharedEngineProcess
           ? "engine-" + context.harnessInstanceId
           : (warmEngine?.scope ?? active.containmentScope);
-        const groupKill = remote ? workerEnd?.oom : peak?.oom;
         const killedForMemory =
           terminal.type === "run.failed" &&
           terminal.data.code !== harnessUsageLimitFailureCode &&
           terminal.data.code !== harnessSessionBrokenFailureCode &&
           terminal.data.code !== "forbidden" &&
           terminal.data.code !== "unauthorized" &&
-          (remote
-            ? groupKill && workerEnd?.engineLost
-            : this.#engineKilled(this.#containment.scope(engineScope)) &&
-              (groupKill ?? this.#memoryKills?.claimKill(memoryKillsSince)));
-        if (!measurements)
-          this.#workers?.memory.finished(
-            context.runId,
-            context.harness.driverKind,
-            undefined,
-            false,
-            false,
-          );
-        if (measurements) {
-          const sample = remote ? workerEnd : peak;
-          const worked =
-            terminal.type === "run.completed" && measurements.worked && !active.interrupted;
-          this.#workers?.memory.finished(
-            context.runId,
-            context.harness.driverKind,
-            sample?.memory?.peak?.workingBytes,
-            !!(groupKill || killedForMemory),
-            worked,
-            remote ? workerEnd?.reservation : undefined,
-          );
-          this.#logger?.info("run.measurements", {
-            runId: context.runId,
-            driverKind: context.harness.driverKind,
-            location: remote ? "worker" : sharedEngineProcess ? "shared" : "computer",
-            oom: !!(groupKill || killedForMemory),
-            ...measurements.finish(remote ? workerEnd : peak),
-          });
-        }
+          this.#engineKilled(this.#containment.scope(engineScope)) &&
+          this.#memoryKills?.claimKill(memoryKillsSince);
+        this.#runMemory?.ended(context.runId);
         if (killedForMemory) {
           terminal = failureEvent(
-            workerEnd?.oom
-              ? "The worker kernel stopped a process in this Run for lack of memory"
-              : groupKill
-                ? "The computer kernel stopped a process in this Run for lack of memory"
-                : "The Run's engine was stopped by the kernel for lack of memory",
+            "The Run's engine was stopped by the kernel for lack of memory",
             runOutOfMemoryCode,
             "This Run ran out of memory and was stopped. What it did before then stays as it is.",
           );
-        } else if (groupKill && !sharedEngineProcess && terminal.type === "run.failed") {
-          terminal = {
-            ...terminal,
-            data: {
-              ...terminal.data,
-              message:
-                terminal.data.message +
-                " A process in this Run was also killed for lack of memory.",
-            },
-          };
         }
         if (
           terminal.type === "run.failed" &&
@@ -6274,10 +5978,7 @@ export class RunnerRuntime {
         }
         if (termination !== "proven") {
           terminal = failureEvent(
-            (retiredBySibling
-              ? "The worker was retired because another run’s processes could not be confirmed stopped. "
-              : "") +
-              "Stopping could not be confirmed. Something from this Run may still be running on that device. " +
+            "Stopping could not be confirmed. Something from this Run may still be running on that device. " +
               (terminal.type === "run.failed" ? terminal.data.message + " " : "") +
               "Check the task and try Stop again when the computer is connected.",
             runTerminationUnprovenCode,
@@ -6398,7 +6099,7 @@ export class RunnerRuntime {
     engine.browserCdpRelay.suspend();
     engine.authority.credentials = undefined;
     await this.#warm.put(engine, {
-      required: this.#workers?.memory.required(active.command.context.harness.driverKind),
+      required: this.#runMemory?.required(),
       othersRunning: [...this.#runs.keys()].some((runId) => runId !== active.command.context.runId),
     });
     return true;
@@ -6446,21 +6147,10 @@ export class RunnerRuntime {
   async #consumeHarnessEvents(
     active: ActiveRun,
     session: HarnessSession,
-    measurements?: RunMeasurements,
   ): Promise<HarnessDurableEvent | undefined> {
     for await (const event of withGeneratedImageReplies(
       withStoredImages(session.events, this.#imageStore),
     )) {
-      if (measurements) {
-        measurements.mark("firstEvent");
-        if (
-          event.type === "assistant.delta" ||
-          event.type === "assistant.message" ||
-          event.type === "tool.started" ||
-          event.type === "node.started"
-        )
-          measurements.mark("firstVisible");
-      }
       if (isHarnessLiveEvent(event)) {
         if (
           active.inBackground &&
@@ -6828,13 +6518,11 @@ export class RunnerRuntime {
         ) {
           return reject("conflict", "Run containment could not be verified", true);
         }
-        const proof = pending.scope
-          ? await this.#containment.terminate(pending.scope).catch(() => "unknown")
-          : "proven";
+        const proof = await this.#containment.terminate(pending.scope).catch(() => "unknown");
         if (proof !== "proven")
           return reject("conflict", "Run containment could not be verified", true);
         if (hold && this.#uncontainedThreads.get(threadId) === hold) {
-          if (pending.scope && hold.scopes.delete(pending.scope)) {
+          if (hold.scopes.delete(pending.scope)) {
             await this.#releaseScopedPluginPackages(pending.scope);
           }
           if (hold.scopes.size === 0 && [...hold.engineStops].every((stop) => stop.done)) {
@@ -7263,7 +6951,7 @@ export class RunnerRuntime {
       ...(catalogEntry?.secretEnvironmentVariables ?? []),
     ]);
     return {
-      ...(this.#workers ? sharedComputerEnvironment(driverKind) : {}),
+      ...(this.#runMemory ? sharedComputerEnvironment(driverKind) : {}),
       ...harnessProcessEnvironment(process.env, engineVariables, process.platform),
     };
   }

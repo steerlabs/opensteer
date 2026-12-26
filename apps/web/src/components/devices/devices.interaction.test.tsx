@@ -3,7 +3,12 @@ import { act, useEffect, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
-import { AuthSessionIdSchema, DeploymentIdSchema, DeviceIdSchema } from "@opensteer/core";
+import {
+  AuthSessionIdSchema,
+  DeploymentIdSchema,
+  DeviceIdSchema,
+  RunnerIdSchema,
+} from "@opensteer/core";
 import { accessRead } from "@opensteer/client/access";
 import { HttpHostClient } from "@opensteer/client/host";
 import { MockHostClient, MockPersonalHost } from "@opensteer/client/mock";
@@ -186,6 +191,51 @@ function button(name: string): HTMLButtonElement {
   return found as HTMLButtonElement;
 }
 
+it.each([false, true])(
+  "leaves setup when the handoff confirms this Mac joined, even after Add failed (%s)",
+  async (pressAdd) => {
+    const setup = await attach({ remote: "connect", runnerId: null });
+    const id = DeploymentIdSchema.parse(deploymentId);
+    const status = await setup.bridge.getLocalExecutionStatus({ deploymentId: id });
+    const runnerId = RunnerIdSchema.parse(laptopId);
+    let update!: (next: DesktopLocalExecutionStatus) => void;
+    setup.bridge.onLocalExecutionStatusChanged = (listener) => {
+      update = listener;
+      return () => undefined;
+    };
+    const prepare = vi
+      .spyOn(setup.bridge, "prepareDeviceSetup")
+      .mockRejectedValue(new Error("No answer"));
+    const save = vi.spyOn(setup.host, "setAccess");
+    await render(setup);
+    await waitForText("Add this computer to", "the setup step");
+    if (pressAdd) {
+      await act(async () => button("Add this computer").click());
+      await waitForText(/confirm this computer was added/u, "the missing response");
+    }
+    const joined: DesktopLocalExecutionStatus = {
+      ...status,
+      membership: {
+        state: "active",
+        enrolled: true,
+        generation: 1,
+        runnerId,
+        sessionState: "ready",
+      },
+      runner: { ...status.runner, state: "running", enrolled: true, runnerId },
+    };
+    // A prepared key alone isn't enrollment.
+    await act(async () => update({ ...joined, runner: { ...joined.runner, enrolled: false } }));
+    expect(button("Add this computer")).toBeDefined();
+    await act(async () => update(joined));
+    await waitForText("ready", "the workspace");
+    expect(container().textContent).not.toContain("Add this computer");
+    expect(localStorage.getItem(`opensteer.device-setup-deferred.v1:${deploymentId}`)).toBeNull();
+    expect(prepare).toHaveBeenCalledTimes(pressAdd ? 1 : 0);
+    expect(save).not.toHaveBeenCalled();
+  },
+);
+
 it("adds a new Mac in one screen, binds this session, then offers to turn on what macOS keeps off", async () => {
   const setup = await attach({ remote: "connect", runnerId: null });
   await render(setup);
@@ -292,6 +342,21 @@ it.each([true, false])("lets tasks run on an added computer as chosen: %s", asyn
   expect(
     (await setup.host.getAccess()).devices.find((device) => device.deviceId === joined),
   ).toMatchObject({ access: "allow", files: { rule: "allow", runTasks: on } });
+});
+
+it("keeps unsaved choices when Add joined a new computer but lost its reply before applying access", async () => {
+  const setup = await attach({ remote: "connect", runnerId: null });
+  const join = setup.bridge.setUpDevice.bind(setup.bridge);
+  vi.spyOn(setup.bridge, "setUpDevice").mockImplementationOnce(async (input) => {
+    await join(input);
+    throw new Error("No answer");
+  });
+  await render(setup);
+  await waitForText("What agents can use on this computer", "the access picker");
+  await act(async () => button("Add this computer").click());
+  await waitForText(/confirm this computer was added/u, "the lost reply");
+  expect(joinedComputer(setup).access?.policy.use).toBe(false);
+  expect(button("Add this computer").disabled).toBe(false);
 });
 
 it("keeps Add and Change off while a retry on a joined computer saves its choices", async () => {

@@ -382,8 +382,6 @@ console.log(JSON.stringify({modes:process.env.FX_HOME && ${full}?[{id:"full-acce
         instanceId: run.harnessInstanceId,
       });
       try {
-        expect(adapter).not.toHaveProperty("workerLaunch");
-        expect(adapter).not.toHaveProperty("workerEngine");
         const session = await adapter.startSession(sessionContext);
         const events: HarnessEvent[] = [];
         let steered = false;
@@ -540,10 +538,7 @@ describe("registered ACP agents", () => {
           expect(ready).toMatchObject({
             setupMethods: [{ kind: "device-code", methodId: "github-device" }],
           });
-        expect(ready).not.toHaveProperty("workerEligibility");
         const adapter = await registry.adapter(definition.id);
-        expect(adapter).not.toHaveProperty("workerLaunch");
-        expect(adapter).not.toHaveProperty("workerEngine");
         const session = await adapter.startSession(run);
         const events: HarnessEvent[] = [];
         const observe = (async () => {
@@ -681,7 +676,6 @@ describe("registered ACP agents", () => {
       const result = await driver.inspect(inspection);
       expect(result.status).toBe("ready");
       if (result.status !== "ready") return;
-      expect(result).not.toHaveProperty("workerEligibility");
       expect(result.commands).toEqual([
         { name: "compact", description: "Summarize", kind: "command" },
       ]);
@@ -698,8 +692,6 @@ describe("registered ACP agents", () => {
         instanceId: run.harnessInstanceId,
       });
       try {
-        expect(adapter).not.toHaveProperty("workerLaunch");
-        expect(adapter).not.toHaveProperty("workerEngine");
         const session = await adapter.startSession(run);
         const events: HarnessEvent[] = [];
         const observe = (async () => {

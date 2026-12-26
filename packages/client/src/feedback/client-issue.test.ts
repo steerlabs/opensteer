@@ -100,12 +100,12 @@ describe("safe client issues", () => {
     );
   });
   it.each([
-    ["chrome-update-required", "Update the Opensteer extension in Chrome, then copy again."],
     [
-      "cloud-browser-outdated",
-      "This cloud browser needs an update before it can copy sign-ins. Try again later.",
+      "chrome-update-required",
+      "Not copied. Update the Opensteer extension in Chrome, then copy again.",
     ],
-    ["runtime-outdated", "Update Opensteer on that computer, then copy again."],
+    ["cloud-browser-outdated", "This cloud browser needs an update before it can copy sign-ins."],
+    ["runtime-outdated", "Not copied. Update Opensteer on that computer, then copy again."],
   ])(
     "explains a browser sign-in copy refusal by its reason, never the Host's text (%s)",
     (reason, detail) => {
@@ -118,7 +118,7 @@ describe("safe client issues", () => {
       const issue = clientIssue(error, { operation: "action", label: "copy sign-ins" });
       expect(issue).toMatchObject({ code: "rejected", reason });
       const title = presentClientIssue({ ...issue!, done: "copied" }).title;
-      expect(title).toBe(`Not copied. ${detail}`);
+      expect(title).toBe(detail);
       expect(title).not.toContain("RAW_HOST_DETAIL");
     },
   );

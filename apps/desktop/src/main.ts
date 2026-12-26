@@ -850,17 +850,11 @@ async function runDesktop(
   const personalUserEnvironment = new NativePersonalUserEnvironment({
     cachePath: path.join(loaded.config.dataDirectory, "shell-environment-cache.json"),
     onUpdated: (env) => {
-      telemetry.applyEnvironment(env);
+      if (env) telemetry.applyEnvironment(env);
+      else telemetry.failEnvironmentProbe();
     },
   });
-  void personalUserEnvironment.resolve().then(
-    (env) => {
-      telemetry.applyEnvironment(env);
-    },
-    () => {
-      telemetry.failEnvironmentProbe();
-    },
-  );
+  void personalUserEnvironment.resolve().catch(() => undefined);
   const hostControl = new NativePersonalHostControl({
     fetch: (deploymentId, input, init) => hostNetwork.partitionFetch(deploymentId, input, init),
   });
@@ -1580,6 +1574,7 @@ async function runDesktop(
         },
       }),
     computerUse: computerUseForSlots,
+    assertStartAllowed: (deploymentId) => personal.assertLocalStartAllowed(deploymentId),
     fork: (module, args, options) =>
       electronUtilityProcessFork(utilityProcess.fork)(module, args, {
         ...options,
@@ -2126,6 +2121,7 @@ async function runDesktop(
    * Home's record went, so a quit anywhere in it is finished at the next launch.
    */
   const finishHandoff = async () => {
+    // Preserve this device's enrollment even while its Runner must wait for a restart.
     if (!personalShelf) return;
     await finishFormerMainHandoff({
       shelf: personalShelf,
@@ -2140,9 +2136,11 @@ async function runDesktop(
     readonly hostInstanceId: string;
   }) => {
     if (mainComputerMove.active) return;
-    await personal.retireMoved(home);
-    mainComputerMove.movedAway(home.hostInstanceId);
-    await finishHandoff();
+    await access.handoff(home.deploymentId, async () => {
+      await personal.retireMoved(home);
+      mainComputerMove.movedAway(home.hostInstanceId);
+      await finishHandoff();
+    });
     // Not throttled: the list read before the move still names this Mac.
     await accountDirectoryRefresh.refreshNow("app-focus").catch(() => undefined);
   };
@@ -2386,9 +2384,10 @@ async function runDesktop(
     if (state.account.status !== "signed-in") return;
     mainComputerMove.signedIn();
   });
-  void finishHandoff().catch((error: unknown) =>
-    reportNonFatal("desktop.main-computer.handoff-failed", error),
-  );
+  const handoffFailed = (error: unknown) =>
+    reportNonFatal("desktop.main-computer.handoff-failed", error);
+  const pending = await personalShelf?.pendingHandoff().catch(handoffFailed);
+  if (pending) void access.handoff(pending.deploymentId, finishHandoff).catch(handoffFailed);
   void mainComputerMove
     .resume()
     .catch((error: unknown) => reportNonFatal("desktop.main-computer-move.resume-failed", error))

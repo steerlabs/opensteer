@@ -1289,6 +1289,8 @@ export const DesktopMainComputerStandingSchema = z.strictObject({
    * until Opensteer moved away, or it was added before), so it is never asked to be added again.
    */
   joined: z.boolean().optional(),
+  /** The former main computer is carrying its own identity over to this device. */
+  handoff: z.enum(["pending", "failed"]).optional(),
   /** Whether the account's list was read for the account signed in now. */
   accountKnown: z.boolean(),
   /** Whether this Mac has a network. */

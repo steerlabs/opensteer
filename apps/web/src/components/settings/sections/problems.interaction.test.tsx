@@ -11,7 +11,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ShellContext } from "../../app-shell.js";
-import { ProblemsGroup } from "./problems.js";
+import { DiagnosticsAndAbout } from "./general.js";
 
 /*
  * How Settings → Problems could mislead:
@@ -89,7 +89,7 @@ async function mount(destination: ProblemReporting["destination"], full = false)
     root.render(
       <MemoryRouter>
         <ShellContext value={context}>
-          <ProblemsGroup />
+          <DiagnosticsAndAbout mainComputer={false} />
         </ShellContext>
       </MemoryRouter>,
     ),
@@ -103,6 +103,43 @@ const button = (label: string) =>
   [...document.querySelectorAll("button")].find((candidate) => candidate.textContent === label)!;
 
 describe("Settings → Problems", () => {
+  it("shows the live cloud release in About from the same read as Diagnostics", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const { container, hostClient } = await mount("operator", true);
+      const view = unwrapRpcResult(await hostClient.rpc["problems.get"]({}));
+      const body = JSON.stringify({
+        schema: 1,
+        home: "cloud-computer",
+        version: "0.2.236",
+        problems: [],
+        lastUpdate: {
+          result: "updated",
+          fromVersion: "0.2.235",
+          toVersion: "0.2.236",
+          at: "2026-12-24T10:00:00Z",
+        },
+      });
+      const read = vi
+        .spyOn(hostClient.rpc, "problems.get")
+        .mockResolvedValue(rpcSuccess({ ...view, body }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      const about = container.querySelector("#settings-general-about-body");
+      expect(about?.textContent).toContain("Cloud Computer · 0.2.236");
+      expect(about?.querySelector("button")).toBeNull();
+      expect(read).toHaveBeenCalledOnce();
+      read.mockResolvedValue(rpcSuccess({ ...view, body: null }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(about?.textContent).not.toContain("Cloud Computer");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("updates an open Diagnostics view after the next Ubuntu sample", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     try {

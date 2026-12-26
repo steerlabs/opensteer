@@ -8,7 +8,13 @@ import {
   type DeviceElsewhere,
 } from "../computers/computers.js";
 import { browserSiteLabel } from "./browser-sign-in.js";
-import { hostedMissingWords, hostedPlaces } from "./browser-controller.js";
+import { cloudBrowserMissingWords } from "../feedback/client-issue.js";
+import {
+  cloudWithoutBrowser,
+  missingBrowser,
+  hostedMissingWords,
+  hostedPlaces,
+} from "./browser-controller.js";
 import type { BrowserProfileSummary, HostSnapshot } from "./client.js";
 
 import { placeList, type PlaceListSource } from "./places.js";
@@ -29,6 +35,7 @@ export interface BrowserProfileSettingsRow {
 }
 
 export type BrowserProfileSettingsSource = PlaceListSource &
+  Partial<Pick<HostSnapshot, "identityConfig">> &
   Pick<
     HostSnapshot,
     "browserPlacements" | "browserProfileHomes" | "engineSignInProfiles" | "machines"
@@ -42,8 +49,7 @@ function buildSettingsRow(
   hereId: string | null,
   unopened: boolean,
 ): BrowserProfileSettingsRow {
-  const { missing } =
-    hostedPlaces(snapshot.browserPlacements).find((p) => p.profileId === profile.id) ?? {};
+  const missing = missingBrowser(snapshot, profile);
   return {
     profile,
     identity: browserIdentity(profile.id, catalog),
@@ -273,9 +279,12 @@ function fullComputers(placements: HostSnapshot["browserPlacements"] | undefined
  */
 export function profileRoomRefusal(
   snapshot: Pick<HostSnapshot, "browserProfileHomes"> &
-    Partial<Pick<HostSnapshot, "browserPlacements">>,
+    Partial<Pick<HostSnapshot, "browserPlacements" | "identityConfig" | "machines">>,
 ): string | null {
   const homes = snapshot.browserProfileHomes ?? [];
+  const absent = cloudWithoutBrowser(snapshot);
+  if (absent && snapshot.browserProfileHomes && homes.every((id) => id === absent))
+    return cloudBrowserMissingWords;
   const full = fullComputers(snapshot.browserPlacements);
   if (!homes.length || homes.some((id) => !full.some((p) => p.placement.runnerId === id)))
     return null;
@@ -295,13 +304,14 @@ export function profileRoomRefusal(
  */
 export function profileHomeChoice(
   snapshot: Pick<HostSnapshot, "browserProfileHomes" | "machines"> &
-    Partial<Pick<HostSnapshot, "browserPlacements">>,
+    Partial<Pick<HostSnapshot, "browserPlacements" | "identityConfig">>,
   hereId: string | null,
   asking?: { readonly runnerId: string | null },
 ): ProfileHomeChoice | null {
   const eligible = snapshot.browserProfileHomes ?? [];
   const full = fullComputers(snapshot.browserPlacements).map((p) => p.placement.runnerId);
-  const homes = eligible.filter((runnerId) => !full.includes(runnerId));
+  const absent = cloudWithoutBrowser(snapshot);
+  const homes = eligible.filter((runnerId) => runnerId !== absent && !full.includes(runnerId));
   const hereMachine = snapshot.machines.find(({ id }) => id === hereId);
   const hereRunnerId = hereMachine ? machineSelfRunnerId(hereMachine) : null;
   const options = orderDevices(
@@ -321,8 +331,8 @@ export function profileHomeChoice(
     }),
     hereRunnerId,
   );
-  // One device is no choice, unless the Host would take the full one by itself.
-  if (options.length < (homes.length < eligible.length ? 1 : 2)) return null;
+  // Show the remaining device when the Cloud Computer cannot keep this profile.
+  if (options.length < (absent || homes.length < eligible.length ? 1 : 2)) return null;
   const initial =
     (asking
       ? options.find(({ id }) => id === asking.runnerId)
