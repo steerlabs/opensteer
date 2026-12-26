@@ -522,6 +522,25 @@ describe("mobile browser profiles", () => {
     expect(text()).toContain("Copied sign-ins for 1 site.");
   });
 
+  it("keeps progress and the unknown result on a collapsed destination without offering a repeat", async () => {
+    const { dispatch, snapshot } = host();
+    Object.assign(snapshot, { browserSignInCopyAvailable: true });
+    const deferred = Promise.withResolvers<never>();
+    dispatch.mockReturnValueOnce(deferred.promise);
+    await render();
+    await press("Work");
+    await press("Copy sign-ins to Work");
+    await press("Choose Personal");
+    await press("Copy");
+    await press("Work");
+    expect(text()).toContain("Copying sign-ins…");
+    await act(async () => deferred.reject(new Error("lost reply")));
+    expect(text()).toContain("Check the profile before copying again.");
+    await press("Work");
+    expect(document.querySelector('[aria-label="Retry copy"]')).toBeNull();
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
   it("names the computer just once when all profiles live there", async () => {
     const { snapshot } = host();
     for (const profile of snapshot.browserProfiles)
@@ -559,7 +578,7 @@ describe("mobile browser profiles", () => {
     expect(document.querySelector('[aria-label="Create on Desk Mac"]')).not.toBeNull();
   });
 
-  it("copies to the new profile, keeps it after a lost copy reply and retries without creating again", async () => {
+  it("keeps the new profile after a lost reply and requires new consent", async () => {
     const { dispatch, snapshot } = host();
     Object.assign(snapshot, { browserSignInCopyAvailable: true });
     const profile = { id: "bpr_cloud", name: "Cloud", revision: 1 };
@@ -582,7 +601,13 @@ describe("mobile browser profiles", () => {
       copied: 2,
       skipped: [{ site: "https://shop.test", reason: "not-allowed" }],
     } as never);
-    await press("Retry copy");
+    expect(text()).toContain("Check the profile before copying again.");
+    expect(document.querySelector('[aria-label="Retry copy"]')).toBeNull();
+    await press("Cloud");
+    await press("Copy sign-ins to Cloud");
+    expect(button("Copy").disabled).toBe(true);
+    await press("Choose Personal");
+    await press("Copy");
     const copy = { type: "browser.sign-in.copy", from: "bpr_personal", to: profile.id };
     expect(dispatch.mock.calls.map(([c]) => c)).toMatchObject([
       { type: "browser.profile.create" },

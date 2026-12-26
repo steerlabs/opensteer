@@ -340,7 +340,7 @@ describe("Settings → Browser profiles", () => {
     expect(radioMenuItem("None").querySelector(".picker__check + svg.icon")).toBeNull();
   });
 
-  it("keeps the first profile when copying from Chrome fails and retries only the copy", async () => {
+  it("keeps the first profile and requires fresh choices after an update refusal", async () => {
     const id = createId("browserSource");
     const { page, dispatch, setProfiles } = await mount({
       profiles: [],
@@ -376,7 +376,13 @@ describe("Settings → Browser profiles", () => {
       copied: 1,
       skipped: [],
     } as never);
-    await click(button(row, "Retry copy"));
+    expect(row.textContent).not.toContain("Retry copy");
+    await click(button(row, "Manage Cloud"));
+    await click(menuItem("Copy sign-ins here…"));
+    expect(button(row, "Copy").disabled).toBe(true);
+    await click(button(row, "Copy sign-ins from"));
+    await click(radioMenuItem("Chrome, Desk"));
+    await click(button(row, "Copy"));
     const copy = { type: "browser.sign-in.copy", from: id, to: profile.id };
     expect(dispatch.mock.calls.map(([c]) => c)).toMatchObject([
       { type: "browser.profile.create" },
@@ -452,6 +458,8 @@ describe("Settings → Browser profiles", () => {
     );
     expect("sites" in (dispatch.mock.calls[0]![0] as Record<string, unknown>)).toBe(false);
     expect(page.textContent).toContain("Copied sign-ins for 4 sites (1 skipped).");
+    expect(page.querySelector('form[aria-label="Copy sign-ins"]')).toBeNull();
+    expect(button(page, "Done")).toBeDefined();
     expect(page.textContent).toContain("Skipped 127.0.0.1.");
     expect(page.textContent).toContain("Some sites may ask you to sign in again.");
   });
@@ -499,12 +507,17 @@ describe("Settings → Browser profiles", () => {
     // Select Mac → Cloud; pending state labels the secondary button "Close".
     const deferred = Promise.withResolvers<unknown>();
     dispatch.mockReturnValueOnce(deferred.promise as never);
-    await click(button(page, "Manage Cloud"));
-    await click(menuItem("Copy sign-ins here…"));
-    await click(button(page, "Copy sign-ins from"));
-    await click(radioMenuItem("Mac (Desk Mac)"));
-    await click(button(page, "Copy"));
-    expect(button(page, "Close")).not.toBeNull();
+    const start = async () => {
+      await click(button(page, "Manage Cloud"));
+      await click(menuItem("Copy sign-ins here…"));
+      await click(button(page, "Copy sign-ins from"));
+      await click(radioMenuItem("Mac (Desk Mac)"));
+      await click(button(page, "Copy"));
+    };
+    await start();
+    await click(button(page, "Close"));
+    expect(button(page, "Manage Cloud").disabled).toBe(true);
+    expect(page.querySelector('[role="status"]')?.textContent).toContain("Copying sign-ins…");
 
     // Resolve with rich storage issues (unknown, open singular, may-ask-again >3 sites).
     await act(async () => {
@@ -542,7 +555,7 @@ describe("Settings → Browser profiles", () => {
       skipped: [],
       storage: [{ site: "https://history-only.test", reason: "unknown" }],
     } as never);
-    await click(button(page, "Copy"));
+    await start();
     expect(page.textContent).toContain("Some site data may not have come over.");
     expect(page.textContent).not.toContain("No sign-ins to copy.");
     expect(page.textContent).not.toContain("No sign-ins were copied");
@@ -560,7 +573,7 @@ describe("Settings → Browser profiles", () => {
         { site: "https://two.test", reason: "open" },
       ],
     } as never);
-    await click(button(page, "Copy"));
+    await start();
     expect(page.textContent).toContain("Some site data may not have come over (1 skipped).");
     expect(page.textContent).toContain(
       "Already open in Cloud: one.test and two.test. If they ask you to sign in, close their tabs and copy again.",
@@ -569,9 +582,12 @@ describe("Settings → Browser profiles", () => {
 
     // Absent/mismatched command receipt surfaces an error instead of a fake success message.
     dispatch.mockResolvedValueOnce(undefined as never);
-    await click(button(page, "Copy"));
+    await start();
     expect(page.textContent).toContain("Couldn’t confirm the sign-ins were copied.");
     expect(page.textContent).not.toContain("Sign-ins copied.");
+
+    expect(page.textContent).toContain("Check the profile before copying again.");
+    expect(page.querySelector('form[aria-label="Copy sign-ins"]')).toBeNull();
 
     // Removing the destination closes its form. No other profile inherits it.
     await setProfiles(snapshot.browserProfiles.filter((p) => p.id !== "bpr_cloud"));
@@ -633,6 +649,14 @@ describe("Settings → Browser profiles", () => {
       "Chrome’s “On specific sites” access may have hidden some cookies for site27.test. Switch it to “On all sites” in Chrome and copy again if it asks you to sign in.",
     );
 
+    const start = async () => {
+      await click(button(page, "Manage Work"));
+      await click(menuItem("Copy sign-ins here…"));
+      await click(button(page, "Copy sign-ins from"));
+      await click(radioMenuItem(longChromeName));
+      await click(button(page, "Copy"));
+      expect(page.querySelector('form[aria-label="Copy sign-ins"]')).toBeNull();
+    };
     // Mapped refusals render plain sentences, never raw Host error text.
     dispatch.mockRejectedValueOnce(
       new HostClientRequestError({
@@ -642,7 +666,7 @@ describe("Settings → Browser profiles", () => {
         status: 409,
       }),
     );
-    await click(button(page, "Copy"));
+    await start();
     expect(page.textContent).toContain(
       "Not copied. Update the Opensteer extension in Chrome, then copy again.",
     );
@@ -656,7 +680,7 @@ describe("Settings → Browser profiles", () => {
         status: 409,
       }),
     );
-    await click(button(page, "Copy"));
+    await start();
     expect(page.textContent).toContain(
       "This cloud browser needs an update before it can copy sign-ins.",
     );

@@ -828,11 +828,6 @@ export const StartPage = memo(function StartPage({
             signIns.result.to === choice.profileId ? (
             <div className="start-page__sign-ins">
               <CopyResult result={signIns.result} />
-              {signIns.result.retry && (
-                <button type="button" className="start-page__link" onClick={signIns.result.retry}>
-                  Retry copy
-                </button>
-              )}
             </div>
           ) : typed ? null : offer ? (
             <button

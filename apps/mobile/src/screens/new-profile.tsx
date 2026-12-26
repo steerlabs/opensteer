@@ -182,10 +182,8 @@ export function SignInSource({
 
 export function CopyResult({
   result,
-  retry = true,
 }: {
   readonly result: NonNullable<ReturnType<typeof useBrowserSignInCopy>["result"]>;
-  readonly retry?: boolean;
 }) {
   return (
     <>
@@ -194,9 +192,6 @@ export function CopyResult({
         <AppText role="caption" tone="muted">
           {result.outcome.note}
         </AppText>
-      )}
-      {retry && result.retry && (
-        <SecondaryButton compact label="Retry copy" onPress={result.retry} />
       )}
     </>
   );

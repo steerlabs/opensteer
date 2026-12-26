@@ -70,12 +70,11 @@ export function useSignInSources(
 type Target = Pick<BrowserProfileSummary, "id" | "name">;
 
 export function useBrowserSignInCopy(client: HostClient) {
-  const [pending, setPending] = useState(false);
+  const [pendingTo, setPendingTo] = useState<string | null>(null);
   const [result, setResult] = useState<{
     to: string;
     outcome?: ReturnType<typeof browserSignInCopyResultWords>;
     error?: string;
-    retry?: () => void;
   } | null>(null);
   const clear = () => setResult(null);
   const copy = async (from: string, target: Target) => {
@@ -93,7 +92,7 @@ export function useBrowserSignInCopy(client: HostClient) {
           type: "browser.sign-in.copy",
         }),
     });
-    setPending(true);
+    setPendingTo(to);
     clear();
     try {
       const answer = await action.run(undefined);
@@ -108,15 +107,14 @@ export function useBrowserSignInCopy(client: HostClient) {
         setResult({
           to,
           error: uncertain ? error + " Check the profile before copying again." : error,
-          retry: () => void copy(from, target),
         });
       }
     } finally {
       action.dispose();
-      setPending(false);
+      setPendingTo(null);
     }
   };
-  return { clear, copy, pending, result };
+  return { clear, copy, pending: pendingTo !== null, pendingTo, result };
 }
 
 /** Only the row the person opened can be replaced. Never infer a source. */
@@ -137,7 +135,7 @@ export function useProfileSignIns(
   const { copy, clear, pending, result } = useBrowserSignInCopy(client);
   const [from, setFrom] = useState("");
   const selected = available.find((option) => option.id === from);
-  const ready = !pending && !!selected;
+  const ready = !pending && !result && !!selected;
   const hint =
     from && !selected
       ? "Choose another source."
@@ -169,7 +167,7 @@ export function useNewProfileSignIns(
   enabled: boolean,
 ) {
   const { available } = useSignInSources(client, rows, enabled);
-  const { copy, pending, result } = useBrowserSignInCopy(client);
+  const { copy, pending, pendingTo, result } = useBrowserSignInCopy(client);
   const [from, choose] = useState("");
   const sources = enabled ? available : [];
   const selected = sources.find((o) => o.id === from);
@@ -188,5 +186,5 @@ export function useNewProfileSignIns(
     choose("");
     return id;
   };
-  return { choices, choose, create, from, hint, unavailable, pending, result };
+  return { choices, choose, create, from, hint, unavailable, pending, pendingTo, result };
 }

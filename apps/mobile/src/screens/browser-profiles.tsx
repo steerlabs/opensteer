@@ -216,6 +216,7 @@ function BrowserProfilesSettings({
                   snapshot={snapshot}
                   hostClient={hostClient}
                   copyRows={copyRows}
+                  creatingWithSignIns={signIns.pendingTo === row.profile.id}
                   copied={signIns.result?.to === row.profile.id ? signIns.result : null}
                   onHistory={() =>
                     navigation.navigate("BrowserHistory", {
@@ -306,6 +307,7 @@ function ProfileHome({
 function ProfileRow({
   copyRows,
   copied,
+  creatingWithSignIns = false,
   engineSignIn = false,
   sharedDevice = false,
   row,
@@ -321,6 +323,7 @@ function ProfileRow({
   readonly hostClient: HostClient;
   readonly onHistory?: () => void;
   readonly copyRows?: readonly BrowserProfileSettingsRow[];
+  readonly creatingWithSignIns?: boolean;
   readonly copied?: ReturnType<typeof useNewProfileSignIns>["result"];
 }): ReactNode {
   const [copying, setCopying] = useState(false);
@@ -333,6 +336,7 @@ function ProfileRow({
     !!canCopy && expanded,
     !!canCopy && copying,
   );
+  const receipt = signIns.result ?? (copying ? null : copied);
   const stacked = useWindowDimensions().fontScale > accessibilityTextScale;
   const [draft, setDraft] = useState<string | null>(null);
   const profileId = row.profile.id;
@@ -462,10 +466,16 @@ function ProfileRow({
         </View>
         {stacked || sharedDevice ? null : <ProfileHome row={row} stacked={false} />}
       </Pressable>
-      {copied && !copying && <CopyResult result={copied} retry={!!canCopy} />}
+      {signIns.pending ? (
+        <AppText role="secondary">Copying sign-ins…</AppText>
+      ) : receipt ? (
+        <CopyResult result={receipt} />
+      ) : null}
       {!expanded ? null : (
         <>
-          {copying && canCopy ? (
+          {signIns.pending ? null : copying && signIns.result ? (
+            <SecondaryButton compact label="Done" onPress={() => setCopying(false)} />
+          ) : copying && canCopy ? (
             <CopyToProfile signIns={signIns} onClose={() => setCopying(false)} />
           ) : (
             draft === null && (
@@ -490,7 +500,7 @@ function ProfileRow({
                     }}
                   />
                 )}
-                {canCopy && signIns.offered ? (
+                {canCopy && !creatingWithSignIns && signIns.offered ? (
                   <SecondaryButton
                     label="Copy sign-ins here…"
                     accessibilityLabel={`Copy sign-ins to ${name}`}
@@ -566,36 +576,21 @@ function CopyToProfile({
   readonly signIns: ReturnType<typeof useProfileSignIns>;
   readonly onClose: () => void;
 }) {
-  const { pending, result } = signIns;
   return (
     <>
       <SignInSource
         label="Copy sign-ins from"
         choices={signIns.available}
-        disabled={pending}
+        disabled={!signIns.available.length}
         value={signIns.from}
         onChoose={signIns.choose}
       />
       <AppText role="caption" tone="muted">
         {signIns.hint}
       </AppText>
-      {result && <CopyResult result={result} retry={false} />}
       <View style={styles.actions}>
-        <SecondaryButton
-          compact
-          label={result?.outcome ? "Done" : "Cancel"}
-          disabled={pending}
-          onPress={onClose}
-        />
-        {!result?.outcome && (
-          <SecondaryButton
-            compact
-            label={result ? "Retry copy" : "Copy"}
-            disabled={!signIns.ready}
-            busy={pending}
-            onPress={signIns.submit}
-          />
-        )}
+        <SecondaryButton compact label="Cancel" onPress={onClose} />
+        <SecondaryButton compact label="Copy" disabled={!signIns.ready} onPress={signIns.submit} />
       </View>
     </>
   );

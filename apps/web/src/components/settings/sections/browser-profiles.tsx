@@ -86,6 +86,7 @@ export function BrowserProfilesSection() {
                   sharedDevice={!!common}
                   key={row.profile.id}
                   row={row}
+                  creatingWithSignIns={signIns.pendingTo === row.profile.id}
                   copied={signIns.result?.to === row.profile.id ? signIns.result : null}
                 />
               ))
@@ -145,11 +146,13 @@ export function BrowserProfilesSection() {
 function BrowserProfileRow({
   allRows,
   copied,
+  creatingWithSignIns = false,
   engineSignIn = false,
   sharedDevice = false,
   row,
 }: {
   readonly allRows: readonly BrowserProfileSettingsRow[];
+  readonly creatingWithSignIns?: boolean;
   readonly copied?: ReturnType<typeof useBrowserSignInCopy>["result"];
   /** What a device keeps from signing its AI engines in: erased here, never browsed with or named. */
   readonly engineSignIn?: boolean;
@@ -171,6 +174,7 @@ function BrowserProfileRow({
     menuOpen && canCopy,
     mode === "copy" && canCopy,
   );
+  const receipt = signIns.result ?? (mode === "copy" ? null : copied);
   const [draft, setDraft] = useState(profile.name);
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -311,6 +315,7 @@ function BrowserProfileRow({
                     })}
                 className="icon-btn icon-btn--small"
                 onClick={() => (engineSignIn ? choose("delete") : setMenuOpen((open) => !open))}
+                disabled={creatingWithSignIns || signIns.pending}
                 ref={menuRef}
                 type="button"
               >
@@ -374,17 +379,27 @@ function BrowserProfileRow({
           )}
         </Popover>
       ) : null}
-      {copied && mode === "view" ? (
+      {signIns.pending ? (
         <div className="browser-profile-settings__copy">
-          <CopyResult result={copied} />
-          {copied.retry && canCopy ? (
-            <button className="btn btn--small" type="button" onClick={copied.retry}>
-              Retry copy
+          <span role="status">Copying sign-ins…</span>
+          {mode === "copy" && (
+            <button className="btn btn--small" onClick={close} type="button">
+              Close
             </button>
-          ) : null}
+          )}
         </div>
+      ) : receipt && (mode === "copy" || mode === "view") ? (
+        <div className="browser-profile-settings__copy">
+          <CopyResult result={receipt} />
+          {mode === "copy" && (
+            <button className="btn btn--small" onClick={close} type="button">
+              Done
+            </button>
+          )}
+        </div>
+      ) : mode === "copy" && canCopy ? (
+        <CopySignInsForm signIns={signIns} onClose={close} />
       ) : null}
-      {mode === "copy" && canCopy ? <CopySignInsForm signIns={signIns} onClose={close} /> : null}
       {mode === "delete" && !row.main ? (
         <div
           aria-label={engineSignIn ? `Erase ${subject}` : `Delete ${profile.name}`}
@@ -420,7 +435,6 @@ function CopySignInsForm({
   readonly signIns: ReturnType<typeof useProfileSignIns>;
   readonly onClose: () => void;
 }) {
-  const { pending, result } = signIns;
   const fromRef = useRef<HTMLButtonElement>(null);
   useEffect(() => fromRef.current?.focus(), []);
   return (
@@ -443,7 +457,7 @@ function CopySignInsForm({
         <ProfileSelect
           ariaLabel="Copy sign-ins from"
           buttonRef={fromRef}
-          disabled={pending}
+          disabled={!signIns.options.length}
           onChoose={signIns.choose}
           options={signIns.options}
           value={signIns.from}
@@ -454,13 +468,12 @@ function CopySignInsForm({
       </div>
       <div className="settings-item__confirm-actions">
         <button className="btn btn--small" onClick={onClose} type="button">
-          {result?.outcome ? "Done" : pending ? "Close" : "Cancel"}
+          Cancel
         </button>
         <button className="btn btn--small btn--primary" disabled={!signIns.ready} type="submit">
-          {pending ? "Copying…" : "Copy"}
+          Copy
         </button>
       </div>
-      {result ? <CopyResult result={result} /> : null}
     </form>
   );
 }
