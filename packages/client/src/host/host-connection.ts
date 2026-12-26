@@ -78,13 +78,20 @@ export function canRespondToRequests(snapshot: ConnectionState | null): boolean 
   );
 }
 
+/** The connections whose Host said which computer the agents run on. Another one has its own. */
+const namedByHost = new WeakSet<object>();
+
 /**
- * The computer the agents run on, as its Host says; null until it did. For the words about its
- * connection this comes before what the account's list says. An Opensteer's own name is no
+ * The name for an open connection: the computer the agents run on, as its Host said, also once it
+ * says nothing any more; until then as the account's list says now. An Opensteer's own name is no
  * substitute: it keeps the one of its first computer after a move.
  */
-export function hostComputerName(snapshot: Pick<HostSnapshot, "machines">): string | null {
-  return snapshot.machines.find(hostsDeployment)?.name || null;
+export function connectionName(
+  connection: Pick<ConnectionController, "getSnapshot">,
+  listed: string | null,
+): string | null {
+  const { name } = connection.getSnapshot();
+  return namedByHost.has(connection) ? name : (listed ?? name);
 }
 
 /** Names the connection as its Host says, so the shell says "Can't reach Mac mini" like the sidebar. */
@@ -92,9 +99,11 @@ export function nameConnectionFromHost(
   connection: Pick<ConnectionController, "getSnapshot" | "setPresentation">,
   snapshot: Pick<HostSnapshot, "machines">,
 ): void {
-  const name = hostComputerName(snapshot);
+  const name = snapshot.machines.find(hostsDeployment)?.name;
   const state = connection.getSnapshot();
-  if (!name || state.name === name || state.target !== "computer") return;
+  if (!name || state.target !== "computer") return;
+  namedByHost.add(connection);
+  if (state.name === name) return;
   connection.setPresentation({
     name,
     target: state.target,

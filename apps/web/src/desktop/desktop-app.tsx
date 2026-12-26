@@ -73,7 +73,7 @@ import { Refusal, useAct } from "../components/use-action.js";
 import { createBrowserHostClient } from "../host/browser-host-client.js";
 import { HostToComeContext } from "./host-to-come.js";
 import { openDesktopHostMediaPort } from "../media/media-viewer-client.js";
-import { disposeMessageOutbox, hostComputerName } from "@opensteer/client/host";
+import { connectionName, disposeMessageOutbox } from "@opensteer/client/host";
 import { UnreachableHomeLine } from "../components/asleep-moment.js";
 import { AppUpdateGate, AppUpdateProvider } from "../components/app-update.js";
 import { DesktopUpdateFeedback } from "../components/desktop-update-button.js";
@@ -365,7 +365,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
   }
   const admitted = slot.identity === hostTransportIdentity;
   const opens = admitted || (slot.identity === null && Boolean(savedCopy));
-  // Until its Home says so itself (`hostComputerName`), by the account's word. One added by its
+  // Until its Home says so itself (`connectionName`), by the account's word. One added by its
   // address goes by the name it was added under.
   const runsOnComputer =
     (selectedConnection?.source === "manual"
@@ -486,7 +486,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       previous !== null && previous.client === hostClient && previous.asleep !== selectedAsleep;
     const asleep = asleepChanged ? selectedAsleep : current.asleep;
     appliedAsleepRef.current = { client: hostClient, asleep: selectedAsleep };
-    const name = hostComputerName(hostClient.getSnapshot()) ?? runsOnComputer ?? current.name;
+    const name = connectionName(hostClient.connection, runsOnComputer);
     if (
       current.signedOut === selectedSignedOut &&
       current.asleep === asleep &&
