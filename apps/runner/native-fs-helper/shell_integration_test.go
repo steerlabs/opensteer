@@ -1178,6 +1178,33 @@ func TestShellIdleTimeoutIgnoresTransportKeepalives(t *testing.T) {
 	}
 }
 
+func TestRunnerUpdateEndsCommandWithNoticeOnStderr(t *testing.T) {
+	fixture := newShellSSHFixture(t, shellPolicy{Reach: "deployment", Commands: true})
+	client, closeClient := fixture.goSSHClient(t)
+	defer closeClient()
+	session, err := client.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out, diagnostics bytes.Buffer
+	session.Stdout, session.Stderr = &out, &diagnostics
+	if err := session.Start("printf ready; exec sleep 60"); err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.helper.Signal(syscall.SIGUSR1); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.Wait(); err == nil {
+		t.Fatal("an interrupted command reported success")
+	}
+	if !strings.HasSuffix(diagnostics.String(), "Opensteer is updating. This shell closed. Check what ran before trying again.\n") {
+		t.Fatalf("missing update notice: %q", diagnostics.String())
+	}
+	if strings.Contains(out.String(), "Opensteer") {
+		t.Fatalf("changed command output: %q", out.String())
+	}
+}
+
 func TestShellDisconnectTerminatesProcessGroup(t *testing.T) {
 	requireOpenSSH(t, "ssh")
 	fixture := newShellSSHFixture(t, shellPolicy{Reach: "deployment", Commands: true})
@@ -1865,6 +1892,7 @@ func TestSSHSessionRequestRefusalsAndChannelLimit(t *testing.T) {
 }
 
 type shellSSHFixture struct {
+	helper      *os.Process
 	config      string
 	initEncoded string
 	recordPath  string
@@ -2242,6 +2270,7 @@ func (fixture *shellSSHFixture) goSSHClient(t *testing.T) (*ssh.Client, func()) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	fixture.helper = command.Process
 	sshClient := ssh.NewClient(sshConnection, channels, requests)
 	var once sync.Once
 	closeClient := func() {

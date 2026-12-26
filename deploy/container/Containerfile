@@ -399,7 +399,7 @@ ARG OPENSTEER_SOURCE_REVISION
 ENV OPENSTEER_RELEASE_VERSION=${OPENSTEER_RELEASE_VERSION} \
     OPENSTEER_SOURCE_REVISION=${OPENSTEER_SOURCE_REVISION}
 RUN node scripts/write-web-distribution-manifest.mjs \
-      /source/apps/web/dist "${OPENSTEER_RELEASE_VERSION}" && \
+      /source/apps/web/dist "${OPENSTEER_RELEASE_VERSION}" --brotli && \
     test -s /source/apps/web/dist/opensteer-web.json && \
     test -s /source/apps/web/dist/browser-extension.zip && \
     chmod -R a+rX,go-w /source/apps/web/dist

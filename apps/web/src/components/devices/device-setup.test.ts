@@ -1,4 +1,5 @@
 import { RunnerIdSchema } from "@opensteer/core";
+import type { MachineSummary } from "@opensteer/protocol";
 import { describe, expect, it } from "vitest";
 import { finishSetupLine, setUpThisDevice, type DeviceSetupPorts } from "./device-setup.js";
 import { deviceRemovalCopy } from "./device-page.js";
@@ -93,12 +94,32 @@ describe("setting up this computer", () => {
   });
 });
 
+it("says that a Mac's saved passwords go with it, and names none elsewhere", () => {
+  const copy = (platform: "macos" | "windows", thisDevice: boolean) =>
+    deviceRemovalCopy({
+      machine: {
+        id: "dev_11111111-1111-4111-8111-111111111111",
+        selfRunnerId: RunnerIdSchema.parse("rnr_11111111-1111-4111-8111-111111111111"),
+        name: "Studio",
+        status: "online",
+        device: { platform } as NonNullable<MachineSummary["device"]>,
+      },
+      thisDevice,
+      profiles: [],
+    }).body;
+  for (const thisDevice of [true, false]) {
+    expect(copy("macos", thisDevice)).toContain("passwords, cards and iPhone passcodes saved in");
+    expect(copy("windows", thisDevice)).not.toContain("passwords");
+  }
+});
+
 it("warns about browser profile deletion when removing an offline device", () => {
   const machine = {
     id: "dev_11111111-1111-4111-8111-111111111111",
     selfRunnerId: RunnerIdSchema.parse("rnr_11111111-1111-4111-8111-111111111111"),
     name: "Travel Mac",
     status: "offline" as const,
+    device: null,
   };
   const copy = deviceRemovalCopy({
     machine,

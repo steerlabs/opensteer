@@ -36,6 +36,7 @@ afterEach(() => rmSync(work, { recursive: true, force: true }));
 const standIn = () => `
 pod=${JSON.stringify(join(work, "pod"))} events=${JSON.stringify(join(work, "events"))}
 joiners=(gateway runner channel-runtime)
+if [[ -f $home_dir/personal-linux ]]; then joiners=(gateway channel-runtime); fi
 machine_size() { cat ${JSON.stringify(join(work, "size"))}; }
 prepare_runner_apparmor() { :; }
 await_pod() { :; }
@@ -145,6 +146,39 @@ it("starts a Home from nothing: each service joins the Host that runs, after the
     `creates runner on ${h}`,
     `creates channel-runtime on ${h}`,
   ]);
+});
+
+it("starts the cloud gateway behind the firewall while the new Host warms up", () => {
+  writeFileSync(join(home, "personal-linux"), "");
+  const result = run(`
+    eval "original_$(declare -f compose)"
+    compose() {
+      [[ $* != *--wait* ]] || return 1
+      original_compose "$@"
+    }
+    await_pod() { echo checked >> "$events"; }
+    OPENSTEER_HOME_SWITCHING=new start_pod && reachable
+  `);
+  expect(result.stdout, result.stderr).toBe("reachable\n");
+  const steps = events();
+  expect(steps.indexOf(`firewall on ${host()}`)).toBeGreaterThan(steps.indexOf("creates host"));
+  expect(steps.indexOf(`creates gateway on ${host()}`)).toBeGreaterThan(
+    steps.indexOf(`firewall on ${host()}`),
+  );
+  expect(steps.at(-1)).toBe("checked");
+});
+
+it("updates the gateway image on a Cloud Computer whose Host stays up", () => {
+  writeFileSync(join(home, "personal-linux"), "");
+  expect(start().stdout).toBe("reachable\n");
+  const h = host();
+  const result = run(`
+    sed 's/ [^ ]* / older /' "$pod/gateway" > "$pod/new"
+    mv "$pod/new" "$pod/gateway"
+    OPENSTEER_HOME_SWITCHING=new OPENSTEER_HOME_UPDATING=0 start_pod && reachable
+  `);
+  expect(result.stdout, result.stderr).toBe("reachable\n");
+  expect(events()).toEqual([`firewall on ${h}`, `creates gateway on ${h}`]);
 });
 
 it("starts a running Home with nothing changed: no container is created anew", () => {

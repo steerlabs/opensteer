@@ -19,7 +19,7 @@ async function built(command: "build" | "serve", variables: Record<string, strin
     command,
     mode: command === "build" ? "production" : "development",
   });
-  return JSON.parse(define!["import.meta.env.OPENSTEER_SOURCE_REVISION"] as string) as string;
+  return JSON.parse(define!["import.meta.env.OPENSTEER_STANDARD_INTERFACE"] as string) as string;
 }
 
 /** Whether a page of that build trusts its surfaces' promises, at `url` and as the Host marked it. */
@@ -27,7 +27,7 @@ function trusts(built: string, url: string, hostMark?: string): boolean {
   const page = document.documentElement;
   if (hostMark) page.setAttribute("data-custom-interface", hostMark);
   vi.stubGlobal("location", new URL(url));
-  vi.stubEnv("OPENSTEER_SOURCE_REVISION", built);
+  vi.stubEnv("OPENSTEER_STANDARD_INTERFACE", built);
   markStandardInterface();
   return page.hasAttribute("data-standard-interface");
 }
@@ -44,6 +44,12 @@ const withBase = { OPENSTEER_INTERFACE_BASE: base };
 const homeUi = "app://home-ui-0192f4a1-0000-4000-8000-000000000001/";
 
 describe("the interface that trusts its surfaces' promises", () => {
+  it("does not change the shared scripts just because the release id changed", async () => {
+    expect(await built("build", release)).toEqual(
+      await built("build", { OPENSTEER_SOURCE_REVISION: base }),
+    );
+  });
+
   it.each([
     ["shipped desktop", "build", release, desktop, undefined, true],
     ["shipped web", "build", release, web, undefined, true],

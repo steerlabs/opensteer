@@ -104,7 +104,20 @@ describe("safe client issues", () => {
       "chrome-update-required",
       "Not copied. Update the Opensteer extension in Chrome, then copy again.",
     ],
-    ["cloud-browser-outdated", "This cloud browser needs an update before it can copy sign-ins."],
+    [
+      "browser-profile-home-unavailable",
+      "Not copied. Check that the profile’s computer is online and Opensteer is open.",
+    ],
+    [
+      "browser-profile-unavailable",
+      "Not copied. This browser profile is unavailable. Check your profiles in Settings.",
+    ],
+    [
+      "browser-placement-unavailable",
+      "Not copied. No browser is available on this computer. Check your devices in Settings.",
+    ],
+    ["browser-placement-ambiguous", "Not copied. Choose a computer for this profile."],
+    ["cloud-browser-outdated", "This cloud browser needs an update. For now, sign in on the site."],
     ["runtime-outdated", "Not copied. Update Opensteer on that computer, then copy again."],
   ])(
     "explains a browser sign-in copy refusal by its reason, never the Host's text (%s)",

@@ -1,4 +1,5 @@
 import {
+  commonProfileDevice,
   profileAwayWords,
   sameIdentity,
   type BrowserIdentityChoice,
@@ -26,19 +27,22 @@ const optionalDetail = (detail: string | null) => (detail === null ? {} : { deta
 export function BrowseWith(props: {
   /** Offers this phone a profile of its own, under the ones it can already browse with. */
   readonly localProfile: LocalProfile;
+  readonly onNew: () => void;
+  readonly noRoom: string | null;
   readonly onPick: (identity: BrowserIdentityChoice) => void;
   readonly profiles: readonly StartPageProfileChoice[];
   readonly selected: StartPageProfileChoice;
 }): ReactNode {
   const { presentation } = props.selected;
   const { create, creating } = props.localProfile;
+  const common = commonProfileDevice(props.profiles);
   const profiles: readonly NativeMenuOption[] = props.profiles.map((profile) => ({
     ...optionalDetail(profileAwayWords(profile)),
     ...(profile.presentation.kind === "profile" ? { mark: profile.presentation } : {}),
     disabled: !profile.available,
     id: profile.identity.kind === "guest" ? "guest" : profile.identity.profileId,
     label:
-      profile.device === null
+      common || profile.device === null
         ? profile.presentation.name
         : `${profile.presentation.name} · ${profile.device.name}`,
     onPress: () => props.onPick(profile.identity),
@@ -48,15 +52,23 @@ export function BrowseWith(props: {
     <NativeMenu
       accessibilityHint="Chooses the profile new tabs browse with"
       accessibilityLabel={`Browse with ${presentation.name}`}
-      options={
-        create === null
-          ? profiles
-          : [
-              profiles,
-              [{ disabled: creating, id: "create-local", label: createLabel, onPress: create }],
-            ]
-      }
-      title="Browse with"
+      inOrder
+      options={[
+        profiles,
+        [
+          {
+            id: "new-profile",
+            label: "New profile",
+            onPress: props.onNew,
+            disabled: creating || !!props.noRoom,
+            ...optionalDetail(props.noRoom),
+          },
+          ...(create
+            ? [{ disabled: creating, id: "create-local", label: createLabel, onPress: create }]
+            : []),
+        ],
+      ]}
+      title={common ? `Browse with · ${common.name}` : "Browse with"}
     >
       <View style={styles.with} testID="search-browse-with">
         {presentation.kind === "profile" ? (

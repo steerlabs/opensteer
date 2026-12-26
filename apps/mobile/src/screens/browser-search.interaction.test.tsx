@@ -148,6 +148,32 @@ vi.mock(
   async () => (await import("../../test-support/action-line-mocks.js")).placeholder,
 );
 vi.mock("../ui/primitives.js", () => ({
+  Field: ({
+    input,
+    label,
+  }: {
+    label: string;
+    input: { value: string; onChangeText: (text: string) => void };
+  }) => (
+    <input
+      aria-label={label}
+      value={input.value}
+      onChange={(event) => input.onChangeText(event.target.value)}
+    />
+  ),
+  SecondaryButton: ({
+    label,
+    onPress,
+    disabled,
+  }: {
+    label: string;
+    onPress: () => void;
+    disabled?: boolean;
+  }) => (
+    <button onClick={onPress} disabled={disabled}>
+      {label}
+    </button>
+  ),
   AppText: ({ children }: { children: ReactNode }) => <span>{children}</span>,
 }));
 type MenuOption = {
@@ -1373,6 +1399,29 @@ it("says at the foot when an open fails, and opens nothing else meanwhile", asyn
   );
   expect(container.textContent).not.toContain("Port in use");
   expect(state.dispatch).not.toHaveBeenCalled();
+});
+
+it("creates a named profile in search and keeps what the person typed", async () => {
+  const w = await setup();
+  const id = createId("browserProfile");
+  const dispatch = vi
+    .spyOn(w.host, "dispatch")
+    .mockResolvedValueOnce({ type: "browser.profile.create", profile: { id } } as never);
+  await w.render();
+  await type("maps");
+  await press("New profile");
+  await act(async () => typeInto(container, "Name", "Studio"));
+  await press("Create");
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      type: "browser.profile.create",
+      input: expect.objectContaining({ name: "Studio" }),
+    }),
+  );
+  expect(w.host.browserPreferences.browserChoice).toEqual({ kind: "profile", profileId: id });
+  expect(container.querySelector<HTMLInputElement>(`input[aria-label="${field}"]`)?.value).toBe(
+    "maps",
+  );
 });
 
 it("shows the same profile mark in Browse with and beside the chosen name", async () => {

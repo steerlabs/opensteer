@@ -1,8 +1,10 @@
 import { createId, type ThreadId } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
 import { MockHostClient } from "../mock/mock-host-client.js";
+import { browserChoices } from "./browser-choice.js";
 import { browserAccessHomeChoice, browserAccessResponse } from "./browser-access.js";
 import {
+  browserProfileAccount,
   browserProfileDeleteConsequence,
   browserProfileDeletionRows,
   browserProfileSettingsRows,
@@ -97,7 +99,7 @@ describe("browser profile settings", () => {
       const runnerId = snapshot.machines[0]!.id;
       const place = { computerId: runnerId };
       const hosted = { ...place, browserId: "one", profileId: "bpr_main" };
-      const rows = browserProfileSettingsRows({
+      const cloud = {
         ...snapshot,
         browserProfiles: ["Main", "Gone", "Quiet", "Work"].map((name) => ({
           homeRunnerId: runnerId,
@@ -106,7 +108,7 @@ describe("browser profile settings", () => {
         })),
         browserPlacements: [
           {
-            kind: "runner",
+            kind: "runner" as const,
             runnerId,
             label: "Cloud",
             runtimeId: null,
@@ -114,13 +116,39 @@ describe("browser profile settings", () => {
             environmentIds: [],
             hosted,
             hostedOthers: [
-              { ...place, browserId: "two", profileId: "bpr_gone", missing: "erased" },
-              { ...place, browserId: "three", profileId: "bpr_quiet", missing: "unlisted" },
+              { ...place, browserId: "two", profileId: "bpr_gone", missing: "erased" as const },
+              {
+                ...place,
+                browserId: "three",
+                profileId: "bpr_quiet",
+                missing: "unlisted" as const,
+              },
               { ...place, browserId: "four", profileId: "bpr_work" },
             ],
           },
         ],
-      });
+      };
+      const ownerProfile = {
+        name: "Test",
+        version: null,
+        email: "owner@example.test",
+        accountBacked: true,
+      };
+      expect(browserProfileAccount({ ...cloud, ownerProfile })).toBe(ownerProfile.email);
+      expect(browserProfileAccount({ browserPlacements: [], ownerProfile })).toBeNull();
+      expect(
+        browserProfileAccount({
+          ...cloud,
+          ownerProfile: { ...ownerProfile, accountBacked: false },
+        }),
+      ).toBeNull();
+      const rows = browserProfileSettingsRows(cloud);
+      const order = ["Main", "Gone", "Quiet", "Work"];
+      expect(rows.map((row) => row.profile.name)).toEqual(order);
+      expect(
+        browserChoices(cloud, { local: false, runnerId: null }).map((row) => row.presentation.name),
+      ).toEqual(order);
+      expect(rows.filter((row) => row.main).map((row) => row.profile.name)).toEqual(["Main"]);
       expect(Object.fromEntries(rows.map((row) => [row.profile.name, row.missing]))).toEqual({
         Main: null,
         Gone: "This cloud browser was erased. Delete its profile to remove its tabs.",
@@ -280,7 +308,57 @@ describe("browser profile settings", () => {
     }
   });
 
-  it("explains Chrome On specific sites hidden cookies in browserSignInCopyResultWords", () => {
+  it("counts sites with copied data without claiming the sites accepted a sign-in", () => {
+    expect(browserSignInCopyResultWords({ copied: 300, skipped: [] })).toEqual({
+      summary: "Copied data for 300 sites. You may still need to sign in.",
+      note: null,
+    });
+    expect(browserSignInCopyResultWords({ copied: 0, skipped: [] })).toEqual({
+      summary: "No site data to copy.",
+      note: null,
+    });
+  });
+
+  it.each([
+    ["no-state", "no data to copy"],
+    ["stopped", "sharing stopped"],
+    ["chrome-blocked", "blocked by Chrome"],
+    ["limit", "sharing limit reached"],
+    ["unsupported", "unsupported site data"],
+    ["too-large", "too much site data"],
+    ["no-chrome", "Chrome unavailable"],
+    ["chrome-offline", "Chrome offline"],
+    ["choose-source", "source unclear"],
+    ["session-closed", "browser closed"],
+    ["runtime-outdated", "browser update needed"],
+    ["unsupported-operation", "unsupported site data"],
+    ["not-allowed", "not allowed"],
+    ["site-removed", "sharing removed"],
+    ["untrusted detail", "unavailable"],
+  ])("explains a skipped site without showing raw reasons (%s)", (reason, words) => {
+    expect(
+      browserSignInCopyResultWords({
+        copied: 0,
+        skipped: [{ site: "https://example.test", reason }],
+      }),
+    ).toEqual({
+      summary: "No site data was copied (1 skipped).",
+      note: `Skipped example.test (${words}). Sign in on skipped sites if needed.`,
+    });
+  });
+
+  it("groups sites by refusal and keeps each list short", () => {
+    const skipped = ["one", "two", "three", "four"].map((site) => ({
+      site: `https://${site}.test`,
+      reason: "stopped",
+    }));
+    skipped.push({ site: "https://other.test", reason: "too-large" });
+    expect(browserSignInCopyResultWords({ copied: 1, skipped }).note).toBe(
+      "Skipped one.test, two.test, three.test and 1 more (sharing stopped). Skipped other.test (too much site data).",
+    );
+  });
+
+  it("respects limited Chrome permissions without asking for access to all sites", () => {
     expect(
       browserSignInCopyResultWords({
         copied: 1,
@@ -288,8 +366,8 @@ describe("browser profile settings", () => {
         skipped: [],
       }),
     ).toEqual({
-      summary: "Copied sign-ins for 1 site.",
-      note: "Chrome’s “On specific sites” access may have hidden some cookies for site27.test. Switch it to “On all sites” in Chrome and copy again if it asks you to sign in.",
+      summary: "Copied data for 1 site. You may still need to sign in.",
+      note: "Chrome has limited access to site27.test. Sign in there if asked.",
     });
 
     expect(
@@ -299,8 +377,8 @@ describe("browser profile settings", () => {
         skipped: [],
       }),
     ).toEqual({
-      summary: "Copied sign-ins for 2 sites.",
-      note: "Chrome’s “On specific sites” access may have hidden some cookies for alpha.test and beta.test. Switch it to “On all sites” in Chrome and copy again if they ask you to sign in.",
+      summary: "Copied data for 2 sites. You may still need to sign in.",
+      note: "Chrome has limited access to alpha.test and beta.test. Sign in there if asked.",
     });
   });
 });

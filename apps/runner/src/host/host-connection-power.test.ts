@@ -272,13 +272,20 @@ describe("ReconnectingHostConnection planned stop notification", () => {
       says: ["runner.power.sleeping", "runner.stopping"],
     },
     {
+      name: "a Cloud Computer exchanging only its Runner",
+      cloud: true,
+      held: true,
+      updating: true,
+      says: ["runner.stopping"],
+    },
+    {
       name: "a Cloud Computer shut down or updated",
       cloud: true,
       held: false,
       says: ["runner.stopping"],
     },
     { name: "a Mac held for its update", cloud: false, held: true, says: ["runner.stopping"] },
-  ])("says what the stop of $name is", async ({ cloud, held, says }) => {
+  ])("says what the stop of $name is", async ({ cloud, held, updating, says }) => {
     const host = await startMockPowerHost(true, true);
     const { connection, connected } = await createPowerConnection({
       device: cloud
@@ -295,7 +302,9 @@ describe("ReconnectingHostConnection planned stop notification", () => {
     try {
       await ready;
       expect(host.descriptors[0]?.capabilities).toContain(runnerPowerStateCapability);
-      const stopping = connection.notifyStopping();
+      expect(connection.canPlanStop()).toBe(true);
+      const stopping = connection.notifyStopping(updating);
+      expect(connection.canPlanStop()).toBe(false);
       const said = () =>
         host.received
           .map((frame) => frame.type)
@@ -355,6 +364,7 @@ describe("ReconnectingHostConnection planned stop notification", () => {
     const running = connection.run(abort.signal);
     try {
       await ready;
+      expect(connection.canPlanStop()).toBe(false);
       await connection.notifyStopping();
       await host.flushSocket(host.sockets[0]);
       expect(host.received.filter((frame) => frame.type === "runner.stopping")).toHaveLength(0);

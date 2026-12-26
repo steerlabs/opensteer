@@ -24,6 +24,24 @@ export const RestoreReadSchema = z.strictObject({
 });
 export type RestoreRead = z.infer<typeof RestoreReadSchema>;
 
+/** Why our restore, as far as it was read, could not bring back a Home that needs this. */
+export function beyondRestore(needs: RestoreRead, read: RestoreRead): string | undefined {
+  // The same number with another name is another step.
+  const [step, readStep] = [needs.database.slice(0, 4), read.database.slice(0, 4)];
+  if (step > readStep || (step === readStep && needs.database !== read.database))
+    return `Its database stands at ${needs.database}, and the restore was read through ${read.database}.`;
+  if (needs.postgres !== read.postgres)
+    return "It brings a PostgreSQL the restore was not read with.";
+  return undefined;
+}
+
+/**
+ * A release taken from the public list, with what bringing a Home of it back needs. The settings
+ * can change after it was named, and differ between two copies of this Account while one replaces
+ * the other, so each copy compares it with its own whenever it chooses.
+ */
+export const FollowedReleaseSchema = HomeReleaseSchema.extend({ restore: RestoreReadSchema });
+
 /** Whether `left` is a later version than `right`. Both are plain `x.y.z`. */
 export function newerVersion(left: string, right: string): boolean {
   const [a, b] = [left, right].map((version) => version.split(".").map(Number));
@@ -50,11 +68,30 @@ export async function homeReleaseHeld(db: Db, version: string): Promise<boolean>
   return !!held;
 }
 
+/** The newest named release whose Homes we could bring back. One that no longer fits stays named. */
+async function newestFollowed(db: Db, read: RestoreRead): Promise<HomeRelease | undefined> {
+  const rows = await db
+    .selectFrom("homeReleases")
+    .select("release")
+    .where("state", "=", "named")
+    .orderBy(sql`string_to_array(version, '.')::integer[]`, "desc")
+    // One further back is older than what Homes run, and they refuse it by themselves.
+    .limit(50)
+    .execute();
+  for (const row of rows) {
+    const found = FollowedReleaseSchema.safeParse(row.release);
+    if (!found.success || beyondRestore(found.data.restore, read)) continue;
+    const { restore: _restore, ...release } = found.data;
+    return release;
+  }
+  return undefined;
+}
+
 /**
  * The release every Cloud Computer is given now: the newest one this Account took from the public
- * list, or the one in its settings while that is as new or the list is not followed. Never one that
- * somebody holds, wherever it is named: then the last good one, or none. This is the only place that
- * chooses it. A Home refuses an older one by itself, so holding a release keeps it from Homes that
+ * list and could bring a Home of back, or the one in its settings while that is as new or the list
+ * is not followed. Never one that somebody holds, wherever it is named: then the last good one, or
+ * none. This is the only place that chooses it. A Home refuses an older one by itself, so holding a release keeps it from Homes that
  * don't run it yet, and takes nothing back from the others.
  */
 export async function findHomeRelease(
@@ -62,16 +99,7 @@ export async function findHomeRelease(
   { release: configured, restoreRead }: HomeReleaseSettings,
 ): Promise<HomeRelease | undefined> {
   const held = await homeReleaseHeld(db, configured.version);
-  const row = restoreRead
-    ? await db
-        .selectFrom("homeReleases")
-        .select("release")
-        .where("state", "=", "named")
-        .orderBy(sql`string_to_array(version, '.')::integer[]`, "desc")
-        .limit(1)
-        .executeTakeFirst()
-    : undefined;
-  const followed = row?.release ? HomeReleaseSchema.parse(row.release) : undefined;
+  const followed = restoreRead && (await newestFollowed(db, restoreRead));
   if (followed && (held || newerVersion(followed.version, configured.version))) return followed;
   return held ? undefined : configured;
 }

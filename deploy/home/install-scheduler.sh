@@ -52,14 +52,6 @@ tasks=(update maintain)
 if [[ ! -f "$home_dir/managed" ]]; then tasks=(update backup maintain); fi
 for task in "${tasks[@]}"; do
   timers+=("$unit-$task.timer")
-  case $task in
-    update) calendar=hourly spread=15min ;;
-    backup) calendar=daily ;;
-    maintain) calendar='' ;;
-  esac
-  # A Cloud Computer asks only its account, whose answer is small, and takes a release minutes after
-  # the account names it.
-  if [[ $task == update && -f "$home_dir/managed" ]]; then calendar='*:0/5' spread=5min; fi
   subcommand=scheduled-$task
   if [[ $task == maintain ]]; then subcommand=maintain; fi
   # Backups and maintenance need the Home started; an update does not: a Home that is down can still
@@ -78,17 +70,34 @@ Environment=OPENSTEER_HOME_DIR=$home_dir
 $unit_env
 ExecStart=$command $subcommand
 UNIT
-  timer="OnCalendar=$calendar
-Persistent=true"
-  # The Homes on one feed spread over the time between two checks, not all at :00; each keeps its
-  # own fixed offset, so the rhythm stays.
-  if [[ $task == update ]]; then timer+=$'\nRandomizedDelaySec='$spread$'\nFixedRandomDelay=true'; fi
-  if [[ $task == maintain ]]; then
-    # Each pass rests by itself, and ends its rest when a container dies.
-    timer='OnBootSec=30s
+  case $task in
+    update)
+      # Spread checks across the minute, even with systemd's usual minute of coalescing.
+      # The fixed delay leaves each Home at the same offset across restarts.
+      if [[ -f "$home_dir/managed" ]]; then
+        timer='OnCalendar=minutely
+Persistent=true
+RandomizedDelaySec=59s
+FixedRandomDelay=true
+AccuracySec=100ms'
+      else
+        timer='OnCalendar=hourly
+Persistent=true
+RandomizedDelaySec=15min
+FixedRandomDelay=true'
+      fi
+      ;;
+    backup)
+      timer='OnCalendar=daily
+Persistent=true'
+      ;;
+    maintain)
+      # Each pass rests by itself, and ends its rest when a container dies.
+      timer='OnBootSec=30s
 OnUnitInactiveSec=1s
 AccuracySec=100ms'
-  fi
+      ;;
+  esac
   cat > "$staged/$unit-$task.timer" <<UNIT
 [Unit]
 Description=Schedule Opensteer Home $task

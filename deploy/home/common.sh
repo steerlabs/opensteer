@@ -504,40 +504,53 @@ configured_feed() {
   fail "config.env has an OPENSTEER_HOME_RELEASE_MANIFEST_URL line this Home cannot read. Write it as OPENSTEER_HOME_RELEASE_MANIFEST_URL='https://…'."
 }
 
-# ask_account <route> <answer file>: GET a managed Home's own route on its Opensteer account
+# ask_account ROUTE ANSWER [PREVIOUS_TAG NEW_TAG]: GET a managed Home's own route on its Opensteer account
 # (/v1/cloud-computers/<id>/<route>) with its OIDC client credentials, as the egress check does.
-# Succeeds only on HTTP 200, with the answer in the file.
+# A conditional GET returns 3 for an unchanged feed. For health, POST the update failure
+# in the third argument instead and expect HTTP 204.
 ask_account() {
-  local route=$1 answer=$2 origin id client_id status
+  local route=$1 answer=$2 origin id client_id status conditional=false options=() expected=200
   origin=$(sed -n "s/^OPENSTEER_HOME_ACCOUNT_ORIGIN='\([^']*\)'$/\1/p" "$home_dir/config.env")
   id=$(sed -n "s/^OPENSTEER_HOME_MANAGED_ID='\([^']*\)'$/\1/p" "$home_dir/config.env")
   client_id=$(sed -n "s/^OPENSTEER_HOME_OIDC_CLIENT_ID='\([^']*\)'$/\1/p" "$home_dir/config.env")
   [[ $origin =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?$ && $id =~ ^cc_[a-f0-9-]{36}$ &&
     $client_id =~ ^occ_[a-f0-9-]{36}$ && -s "$home_dir/secrets/oidc_client_secret" ]] || return
+  if [[ $route == health ]]; then
+    options=(--header 'Content-Type: application/json' --data "$3")
+    expected=204
+  elif [[ -n ${3:-} ]]; then
+    options=(--etag-save "$4")
+    if [[ -s $3 && -n $(find "$3" -mmin -60) ]]; then
+      conditional=true
+      options+=(--etag-compare "$3")
+    fi
+  fi
   status=$(printf 'user = "%s:%s"\n' "$client_id" "$(cat "$home_dir/secrets/oidc_client_secret")" |
     curl -q --config - --basic --silent --proto '=https' --tlsv1.2 \
       --connect-timeout 10 --max-time 20 --max-filesize 16384 \
       --output "$answer" --write-out '%{http_code}' \
-      -- "$origin/v1/cloud-computers/$id/$route") && [[ $status == 200 ]]
+      ${options[@]+"${options[@]}"} -- "$origin/v1/cloud-computers/$id/$route") || return 1
+  if $conditional && [[ $status == 304 ]]; then return 3; fi
+  [[ $status == "$expected" ]]
 }
 
-# managed_release RELEASE RECIPE: the release a managed Home's Opensteer account names now, and
+# managed_release RELEASE RECIPE [PREVIOUS_TAG]: the release a managed Home's Opensteer account names now, and
 # nothing else says what such a Home runs: its version and image digests into RELEASE, its
 # installer's address and SHA-256 into RECIPE. Fails, naming no release, unless the account answers
 # with all of it.
 managed_release() {
   local answer status=0
   answer=$(mktemp "$home_dir/feed.XXXXXX") || return
-  if ask_account release-feed "$answer"; then
+  ask_account release-feed "$answer" "${3:-}" "$1.etag" || status=$?
+  if ((status == 0)); then
     follow_account_portal "$answer" || echo "The account's portal could not be written to config.env." >&2
     follow_account_app_host_suffix "$answer" || echo "The account's app host suffix could not be written to config.env." >&2
     jq -ce '.release | select(type == "object") | {version, images}' "$answer" > "$1" 2>/dev/null &&
       jq -ce '.recipe | select(type == "object" and (.url | type) == "string" and
         (.sha256 | type) == "string" and (.sha256 | test("^[0-9a-f]{64}$")))' "$answer" > "$2" 2>/dev/null ||
       status=1
-  else
+  elif ((status != 3)); then
     echo 'The Opensteer account did not answer.' >&2
-    status=1
   fi
   rm -f -- "$answer"
   return "$status"
@@ -846,12 +859,22 @@ await_pod() {
 # start_pod: PostgreSQL and the Host, the Host's firewall, then every other service. When the Host
 # was created anew (its configuration, limits or image changed, or none ran), each service that
 # joins its network namespace and still joins the old one is created anew in the same start, after
-# the firewall; a Host that stayed leaves every other container as it is.
+# the firewall. A Cloud Computer switching releases also takes new gateway and messaging
+# images when its Host stays up.
 start_pod() {
   local pid namespace host stranded line joined=()
+  local wait=(--wait --wait-timeout 240) others=(--no-recreate --pull never)
+  # During a Cloud Computer switch only the gateway and messaging join the Host.
+  # They can start after the firewall while the Host loads. await_pod checks all
+  # three together. Keep the startup order for local Runners and first installs.
+  if [[ -n ${OPENSTEER_HOME_SWITCHING:-} && -f $home_dir/personal-linux ]]; then
+    wait=()
+    # The Host can stay up when only a service beside it changed.
+    others=(--no-deps --pull never gateway channel-runtime)
+  fi
   write_caddyfile || return
   prepare_runner_apparmor || return
-  if compose up -d --wait --wait-timeout 240 --pull never postgres host &&
+  if compose up -d "${wait[@]}" --pull never postgres host &&
     pid=$(host_pid) && namespace=$(readlink "/proc/$pid/ns/net") &&
     apply_firewall "$pid" && check_firewall "$pid" &&
     [[ $(host_pid) == "$pid" && $(readlink "/proc/$pid/ns/net") == "$namespace" ]] &&
@@ -859,7 +882,7 @@ start_pod() {
     { [[ -z $stranded ]] || {
       while IFS= read -r line; do joined+=("$line"); done <<< "$stranded" &&
       compose up -d --force-recreate --no-deps --pull never "${joined[@]}"; }; } &&
-    compose up -d --no-recreate --pull never && await_pod &&
+    compose up -d "${others[@]}" && await_pod &&
     [[ $(host_pid) == "$pid" && $(readlink "/proc/$pid/ns/net") == "$namespace" ]] &&
     check_firewall "$pid" && printf '%s\n' "$pid" > "$home_dir/host.pid"; then
     return 0
@@ -1319,7 +1342,9 @@ same_migrations() {
 }
 
 snapshot_for_update() {
-  postgres_tool pg_dump --format=custom > "$1/database.dump.new" &&
+  # The pinned PostgreSQL image reads and writes zstd archives. Default gzip keeps
+  # writers offline for most of an update with migrations.
+  postgres_tool pg_dump --format=custom --compress=zstd:1 > "$1/database.dump.new" &&
     [[ -s "$1/database.dump.new" ]] && publish_file "$1/database.dump.new" "$1/database.dump"
 }
 
@@ -1365,8 +1390,43 @@ prepare_rollback() {
     printf '%s\n' "$2" > "$failed.new" && publish_file "$failed.new" "$failed"
 }
 
+# If the pod is defined and started the same way on both releases, Compose can
+# create a changed service before it stops the one it replaces. Keep the full
+# handoff for other recipes, including ones that predate this startup order.
+same_pod_recipe() {
+  local file
+  for file in "$release_dir"/{common.sh,opensteer-home,firewall.sh,compose*.yaml}; do
+    cmp -s "$file" "$1/${file##*/}" || return 1
+  done
+}
+
+# A running Cloud Computer's PostgreSQL has no network. Stop every service that
+# can write to it, then check both sides of the socket: a backend can still be
+# finishing a request after its client has gone. A stopped Home, an older Compose
+# that stopped everything, or an outstanding query takes the full restart path.
+stop_for_switch() {
+  local snapshot clients
+  if [[ -n ${OPENSTEER_HOME_UPDATING:-} && -f $home_dir/personal-linux ]]; then
+    if [[ $OPENSTEER_HOME_UPDATING == 0 ]] && same_pod_recipe "$1"; then return 0; fi
+    compose down "${services[@]}" || return
+    snapshot=$(pod_snapshot) || return
+    case $snapshot in
+      *$'\n'*) return 1 ;;
+      'postgres running healthy '*)
+        if clients=$(postgres_tool psql -XAtc "select count(*) from pg_stat_activity
+          where backend_type = 'client backend' and pid <> pg_backend_pid()") && [[ $clients == 0 ]]; then
+          return 0
+        fi ;;
+      '' | 'postgres '*) ;;
+      *) return 1 ;;
+    esac
+  fi
+  compose down && { [[ ${OPENSTEER_HOME_UPDATING:-} != 1 ]] ||
+    compose up -d --wait --wait-timeout 240 --pull never postgres; }
+}
+
 # cutover FROM TO [ROLLBACK_RECORD]: the switch from the running release FROM to the prepared TO: update.pending is
-# written, FROM stops with its own files, TO starts with its own code and passes its gate, and
+# written, FROM stops what must stop, TO starts with its own code and passes its gate, and
 # `current` is renamed to TO: the commit. Returns 0 when TO is current; 1 when TO's own gate
 # rejected it and FROM is current, TO stopped (the caller starts FROM); 5 when the switch itself
 # failed otherwise (stopping FROM, a sync, the rename), FROM current and TO stopped; 2 when nothing
@@ -1382,10 +1442,8 @@ cutover() {
     return 2
   fi
   local rejected=false
-  if ! { release_dir=$from compose down &&
-    { [[ ${OPENSTEER_HOME_UPDATING:-} != 1 ]] ||
-      { release_dir=$from compose up -d --wait --wait-timeout 240 --pull never postgres &&
-        release_dir=$from snapshot_for_update "$to"; }; } &&
+  if ! { release_dir=$from stop_for_switch "$to" &&
+    { [[ ${OPENSTEER_HOME_UPDATING:-} != 1 ]] || release_dir=$from snapshot_for_update "$to"; } &&
     { run_release "$to" release-gate || { rejected=true && false; }; } &&
     sync -f -- "$to" && { [[ -z ${3:-} ]] || prepare_rollback "$from" "$3"; } &&
     switch_link "releases/${to##*/}" "$home_dir/current"; } && [[ $(current_release) != "$to" ]]; then
