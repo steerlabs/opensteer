@@ -419,21 +419,50 @@ it("stops before publication if this page closes during the last read", async ()
   expect(readdirSync(dir)).toEqual([]);
 });
 
-it("honours a download timeout even when the initial list stalls", async () => {
+it("lets the next page command through after a stalled download snapshot times out", async () => {
   vi.useFakeTimers();
   const { harness, tabId, client } = cloudPage([], async () => {
     throw new Error("unexpected");
   });
   onTestFinished(() => harness.close());
   const page = await harness.facade.openPage(tabId);
-  const slow = Promise.withResolvers<Record<string, unknown>>();
-  vi.mocked(client.command).mockReturnValueOnce(slow.promise);
-  const result = vi.fn();
-  const waiting = page.waitForEvent("download", { timeout: 25 }).catch(result);
-  await vi.advanceTimersByTimeAsync(26);
-  expect(result).toHaveBeenCalledWith(
-    expect.objectContaining({ message: expect.stringMatching(/timed out/i) }),
+  const stalled = Promise.withResolvers<Record<string, unknown>>();
+  vi.mocked(client.command).mockReturnValueOnce(stalled.promise);
+  const waiting = expect(page.waitForEvent("download", { timeout: 25 })).rejects.toThrow(
+    /timed out/i,
   );
+  const queued = expect(page.evaluate("1")).rejects.toThrow(/timed out/i);
+  await vi.advanceTimersByTimeAsync(26);
+  expect(client.calls.some((call) => call.method === "Runtime.evaluate")).toBe(false);
+  const next = page.evaluate("2");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(client.calls.some((call) => call.method === "Runtime.evaluate")).toBe(true);
+  expect(await next).toBe("target");
+  await Promise.all([waiting, queued]);
+});
+
+it("keeps the shared snapshot ahead of a click while another download waiter remains", async () => {
+  vi.useFakeTimers();
+  const files: Parameters<typeof cloudPage>[0] = [];
+  const { harness, tabId, client } = cloudPage(files, async () => {
+    throw new Error("unexpected");
+  });
+  onTestFinished(() => harness.close());
+  const page = await harness.facade.openPage(tabId);
+  const slow = Promise.withResolvers<Record<string, unknown>>();
+  const command = vi.mocked(client.command).mockReturnValueOnce(slow.promise);
+  const first = expect(page.waitForEvent("download", { timeout: 25 })).rejects.toThrow(
+    /timed out/i,
+  );
+  const second = page.waitForEvent("download", { timeout: 500 });
+  const click = page.evaluate("1");
+  await vi.advanceTimersByTimeAsync(26);
+  await first;
+  expect(command.mock.calls.filter(([method]) => method === "Opensteer.downloads")).toHaveLength(1);
+  expect(client.calls.some((call) => call.method === "Runtime.evaluate")).toBe(false);
   slow.resolve({ files: [] });
-  await waiting;
+  await click;
+  files.push({ id: "instant", name: "export", tabId: "page:42", size: 1, done: true });
+  await vi.advanceTimersByTimeAsync(250);
+  expect((await second).id).toBe("instant");
 });

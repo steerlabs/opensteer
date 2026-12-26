@@ -512,7 +512,7 @@ export function createBrowserHarness(client, initialTargetId) {
 
   let downloadSnapshot;
   const cdp = async (method, params = {}, requestedSessionId) => {
-    if (downloadSnapshot) await downloadSnapshot;
+    if (downloadSnapshot) await downloadSnapshot.promise;
     const browserLevel =
       [
         "Target.getTargets",
@@ -917,6 +917,18 @@ export function createBrowserHarness(client, initialTargetId) {
       },
     });
   const downloads = async () => (await shelf()).filter((file) => file.done).map(download);
+  // A click must wait for the initial list, even for an instant download.
+  const startDownloadSnapshot = () => {
+    const snapshot = { ...Promise.withResolvers(), waiters: 0 };
+    const clear = () => {
+      downloadSnapshot = undefined;
+    };
+    snapshot.promise.then(clear, clear);
+    shelf()
+      .then((files) => snapshot.resolve(new Set(files.map((file) => file.id))))
+      .catch((error) => snapshot.reject(error));
+    return snapshot;
+  };
   const waitForEvent = (event, options = {}) => {
     if (event !== "download") throw new TypeError('Only waitForEvent("download") is supported.');
     if (typeof options !== "object" || Object.keys(options).some((key) => key !== "timeout"))
@@ -924,12 +936,8 @@ export function createBrowserHarness(client, initialTargetId) {
     const { timeout = 30_000 } = options;
     if (!Number.isFinite(timeout) || timeout < 0)
       throw new TypeError("timeout must be a non-negative number");
-    // Finish the initial snapshot before a click can start even an instant download.
-    const before = (downloadSnapshot ??= shelf()
-      .then((files) => new Set(files.map((file) => file.id)))
-      .finally(() => {
-        downloadSnapshot = undefined;
-      }));
+    const snapshot = (downloadSnapshot ??= startDownloadSnapshot());
+    snapshot.waiters++;
     const { promise, resolve, reject } = Promise.withResolvers();
     let timer,
       poll,
@@ -942,15 +950,17 @@ export function createBrowserHarness(client, initialTargetId) {
     // A failed click may leave its waiter unobserved when the harness closes.
     promise.then(stop, stop);
     if (timeout)
-      timer = setTimeout(
-        () => reject(new Error("Timed out waiting for a download on this page.")),
-        timeout,
-      );
+      timer = setTimeout(() => {
+        const error = new Error("Timed out waiting for a download on this page.");
+        // Fail any queued click with the last waiter. Later commands can proceed.
+        if (downloadSnapshot === snapshot && --snapshot.waiters === 0) snapshot.reject(error);
+        reject(error);
+      }, timeout);
     const run = () => {
       check().catch((error) => reject(error));
     };
     const check = async () => {
-      const seen = await before;
+      const seen = await snapshot.promise;
       if (stopped) return;
       const next = (await shelf()).findLast((file) => !seen.has(file.id));
       if (next) resolve(download(next));
