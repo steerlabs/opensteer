@@ -104227,16 +104227,14 @@
         "required": [
          "name",
          "bytes"
-        ],
-        "additionalProperties": false
+        ]
        }
       }
      },
      "required": [
       "freeBytes",
       "folders"
-     ],
-     "additionalProperties": false
+     ]
     },
     "body": {
      "anyOf": [
