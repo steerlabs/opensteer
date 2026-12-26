@@ -7,6 +7,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -556,10 +557,6 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       hostClient ? followSwitchToAMac(hostClient, () => bridge.refreshDirectory()) : undefined,
     [bridge, hostClient],
   );
-  const signedIn = snapshot?.account.status === "signed-in";
-  useEffect(() => {
-    if (!signedIn) showWindow();
-  }, [signedIn]);
   // Every place this window has been in, so the chooser never reopens one by itself.
   const visited = useRef(new Set<string>());
   const selectedId = snapshot?.selectedDeploymentId ?? null;
@@ -672,6 +669,22 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     if (!canSignOut) setSigningOut(false);
   }, [canSignOut]);
 
+  // Only an automatic step may stay behind the old picture. Layout cleanup of the old app
+  // can take that picture in this very commit, even when the account hasn't changed.
+  const canWait =
+    snapshot?.account.status === "signed-in" &&
+    !signingOut &&
+    !snapshot.mainComputer?.move?.problem;
+  const waiting = (view: ReactNode) => ({ waiting: view });
+  const page =
+    snapshot && places && !accessUnreadable && !snapshot.signOutState
+      ? surface(snapshot, places)
+      : null;
+  const automatic = page && "waiting" in page;
+  useLayoutEffect(() => {
+    if (!automatic || !canWait) showWindow();
+  });
+
   if (accessUnreadable) {
     return (
       <StartupFailure
@@ -684,7 +697,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
   if (!snapshot || !places) return <DesktopLoadingScreen />;
   if (snapshot.signOutState)
     return <SignOutProgress bridge={bridge} state={snapshot.signOutState} />;
-  const shown = surface(snapshot, places);
+  const shown = automatic ? page.waiting : page;
   return (
     <CloudComputerSessionProvider value={session}>
       <DesktopPlacesProvider value={places}>
@@ -732,7 +745,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
         ? snapshot.personalSetup.issue.detail
         : null;
     const fresh = startFresh.state;
-    if (fresh.phase === "checking") return <DesktopLoadingScreen />;
+    if (fresh.phase === "checking") return waiting(<DesktopLoadingScreen />);
     if ((fresh.phase === "offer" && !startFreshDeclined) || fresh.phase === "starting") {
       return (
         <Step key="start-fresh">
@@ -766,17 +779,13 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     if (gate?.kind === "sign-in" && !staysOpen) return <SignInGate gate={gate} places={places} />;
     if (gate?.kind === "add-this-mac")
       return <AddThisMacScreen places={places} replacing={gate.replacing} />;
-    if (gate?.kind === "moving" && !staysOpen) return <MovingHereScreen places={places} />;
-    if (gate?.kind === "checking") return <CheckingAccount />;
+    if (gate?.kind === "moving" && !staysOpen) return waiting(<MovingHereScreen places={places} />);
+    if (gate?.kind === "checking") return waiting(<CheckingAccount />);
     if (gate?.kind === "handoff")
-      return (
-        <DesktopLoadingScreen
-          error={
-            gate.failed
-              ? "This computer couldn’t finish joining after the move. Quit and reopen Opensteer to try again."
-              : null
-          }
-        />
+      return gate.failed ? (
+        <DesktopLoadingScreen error="This computer couldn’t finish joining after the move. Quit and reopen Opensteer to try again." />
+      ) : (
+        waiting(<DesktopLoadingScreen />)
       );
 
     if (selected && removedHere && !choosing) {
@@ -1080,8 +1089,8 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       );
     }
 
-    if (!hostClient || (!everReady && selectedConnection?.status !== "connected"))
-      return (
+    if (!hostClient || (!everReady && selectedConnection?.status !== "connected")) {
+      const opening = (
         <Step key={`opening:${selected.id}`}>
           {({ error, operate }) => {
             const said = both(failed, error);
@@ -1104,15 +1113,20 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
         </Step>
       );
 
+      return !failed && (!hostClient || selectedConnection?.status === "connecting")
+        ? waiting(opening)
+        : opening;
+    }
+
     return signedInApp(selected);
   }
 
   /** One place in the tree, so the app that opened on its saved copy is the one that goes live. */
   function signedInApp(selected: DesktopDeploymentSummary) {
-    if (!opened) return <DesktopLoadingScreen />;
-    return (
+    if (!opened) return waiting(<DesktopLoadingScreen />);
+    return waiting(
       <Suspense fallback={settingUpHere ? <SetupOpening /> : <DesktopLoadingScreen />}>
-        <StillWindow client={opened.client} key={opened.key}>
+        <StillWindow client={canWait ? opened.client : null} key={opened.key}>
           <SignedInApp
             mcpAuthorizationRequestId={
               mcpAuthorization?.deploymentId === selected.id ? mcpAuthorization.requestId : null
@@ -1143,7 +1157,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
             }
           />
         </StillWindow>
-      </Suspense>
+      </Suspense>,
     );
   }
 }

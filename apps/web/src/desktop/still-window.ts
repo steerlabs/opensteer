@@ -16,10 +16,11 @@ export function StillWindow({
   client,
 }: {
   readonly children: ReactNode;
-  readonly client: HostClient;
+  /** Null while the app needs the person, even if its old Host goes away now. */
+  readonly client: HostClient | null;
 }) {
   // A layout effect ends while the app is still on the screen.
-  useLayoutEffect(() => keepWindowStill(client), [client]);
+  useLayoutEffect(() => (client ? keepWindowStill(client) : showWindow()), [client]);
   return children;
 }
 

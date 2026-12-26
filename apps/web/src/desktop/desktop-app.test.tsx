@@ -5,6 +5,7 @@ import { createId } from "@opensteer/core";
 import {
   MockCloudComputerAccount,
   mockCloudComputerAddress,
+  mockMainComputerStatus,
   mockCloudComputerDeploymentId,
   type MockCloudComputerScene,
 } from "@opensteer/client/mock";
@@ -23,6 +24,7 @@ import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 // Preload the lazy app bundle outside per-test timeouts so fake-timer gate checks run immediately.
 import "../app.js";
+import { keepWindowStill, showWindow } from "./still-window.js";
 import { entryGate } from "../components/places/main-computer-entry.js";
 import {
   DesktopApp,
@@ -2352,6 +2354,78 @@ describe("the main computer's entry screens", () => {
     expect(mac.text()).toContain("Can’t wake it?");
     expect(mac.text()).not.toContain("Start new on this computer");
     await mac.close();
+  });
+
+  it.each([
+    ["chooser", "Choose which Opensteer to open"],
+    ["device sign-in", "Sign in again to keep using this computer"],
+    ["move problem", "Sign in to Opensteer to finish switching"],
+    ["sign out", "Sign in so your phone and other computers can reach your agents."],
+    ["failed handoff", "This computer couldn’t finish joining after the move."],
+  ] as const)("uncovers %s at once during a switch", async (screen, expected) => {
+    const first = { ...accessDeployment("needs-sign-in"), name: "Studio" };
+    const second = { ...accessDeployment("idle"), id: createId("deployment"), name: "Other" };
+    const mac = await app(
+      snapshot({ account: ada as never, mainComputer: standing({ handoff: "pending" }) }),
+      {
+        getLocalExecutionStatus: async () =>
+          ({
+            deploymentId: first.id,
+            membership: {
+              generation: 3,
+              runnerId: createId("runner"),
+              state: "active",
+              sessionState: "sign-in-again",
+            },
+            runner: {
+              detail: null,
+              enrolled: true,
+              environmentId: null,
+              runnerId: null,
+              state: "ready",
+            },
+          }) as never,
+      },
+    );
+    const picture = () => document.querySelector(".still-window");
+    try {
+      // The window left its old Host while that Host still said it was moving.
+      keepWindowStill({
+        getSnapshot: () =>
+          ({
+            connection: "connected",
+            session: "authenticated",
+            machines: [],
+            loadedResources: ["machine", "environment", "harness", "harness-catalog"],
+            mainComputer: mockMainComputerStatus("moving-packing"),
+          }) as never,
+        subscribe: () => () => undefined,
+      })();
+      const moving = (problem: "sign-in" | null) =>
+        standing({ move: { kind: "change", step: "fetching", until: null, problem } });
+      await mac.emit(snapshot({ account: ada as never, mainComputer: moving(null), revision: 2 }));
+      expect(picture()).not.toBeNull();
+      await mac.emit(
+        snapshot({
+          account:
+            screen === "sign out" ? { available: true, status: "signed-out" } : (ada as never),
+          deployments: [first, second],
+          selectedDeploymentId: screen === "device sign-in" ? first.id : null,
+          mainComputer:
+            screen === "move problem"
+              ? moving("sign-in")
+              : screen === "failed handoff"
+                ? standing({ handoff: "failed" })
+                : standing(),
+          revision: 3,
+        }),
+      );
+      expect(picture()).toBeNull();
+      expect(mac.container.textContent).toContain(expected);
+    } finally {
+      showWindow();
+      await mac.close();
+    }
   });
 
   it("says only what a switch to this computer waits for when it is opened in the middle of it", async () => {

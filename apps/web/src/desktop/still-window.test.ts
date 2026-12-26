@@ -102,6 +102,12 @@ it("takes its picture before the app leaves the screen, whatever takes it away",
   showWindow();
   expect(still()).toBeNull();
   await shows(app);
+  // A problem asks for help inside the still-mounted app. The old Host can go away now too.
+  await shows(createElement(StillWindow, { client: null, children: "Sign in" }));
+  one.says(at.gone);
+  expect(still()).toBeNull();
+  one.says({ connection: "connected" });
+  await shows(app);
   one.says(at.works);
   await shows(null);
   expect(still()).toBeNull();
