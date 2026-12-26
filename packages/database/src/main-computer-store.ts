@@ -64,6 +64,7 @@ export function mainComputerStatus(
     step?: MainComputerChangeStep;
     fraction?: number;
     minutesLeft?: number;
+    waitsForTarget?: true;
     target?: { kind?: string; name?: string; computerId?: string };
     ahead?: "beginning" | "copying" | "copied";
     waitingFor?: "battery" | "network" | null;
@@ -110,6 +111,7 @@ export function mainComputerStatus(
                   ? {
                       whileWorking: true as const,
                       ...(change.minutesLeft ? { minutesLeft: change.minutesLeft } : {}),
+                      ...(change.waitsForTarget ? { waitsForTarget: true as const } : {}),
                     }
                   : {}),
               }

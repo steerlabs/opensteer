@@ -140,6 +140,19 @@ describe("the computer Opensteer can switch to", () => {
     ]);
   });
 
+  it("says that the other Mac waits for its person, for as long as it does", () => {
+    const at = (change: object): MainComputerStatus => ({
+      ...status("moving-copying"),
+      change: { step: "backing-up", fraction: 0, whileWorking: true, ...change },
+    });
+    expect(row(at({ waitsForTarget: true }))).toEqual([
+      "Alex's MacBook Pro",
+      "Sign in on Alex's MacBook Pro to go on",
+      "Stop",
+    ]);
+    expect(row(at({}))![1]).toBe("Switches when your files are there");
+  });
+
   it("says a time as people do", () => {
     const said = (minutesLeft: number) =>
       row({

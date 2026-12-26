@@ -491,6 +491,8 @@ export const MainComputerStatusSchema = z.object({
         whileWorking: z.literal(true).optional(),
         /** About how many minutes the files still take; only while that is measured. */
         minutesLeft: z.int().positive().optional(),
+        /** The other Mac has asked for no file yet: its person has to sign in on it first. */
+        waitsForTarget: z.literal(true).optional(),
       }),
       z.object({ step: z.literal("waiting-for-other-computer") }),
       /** Stopped by the person; it stays here once the Account confirms. */
