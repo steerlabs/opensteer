@@ -39,7 +39,7 @@ const heavyInTurn =
 export function sharedComputerNotice(workers: boolean, takesFolder: boolean): string {
   return [
     takesFolder ? (workers ? heavyAway : heavyElsewhere) : heavyInTurn,
-    "Jobs left with `nohup` or `tmux` can end minutes after your reply. To keep one running use `XDG_RUNTIME_DIR=/run/user/$(id -u) systemd-run --user --unit=<name> <command>`. If it fails, check `systemctl --user show <name> -p Result`. `oom-kill` means out of memory. Enabled services in ~/.config/systemd/user also start after reboot.",
+    'Jobs left with `nohup` or `tmux` can end minutes after your reply. To keep one running use `XDG_RUNTIME_DIR=/run/user/$(id -u) systemd-run --user --unit=<name> --setenv=PATH="$PATH" <command>`. If it fails, check `systemctl --user show <name> -p Result`. `oom-kill` means out of memory. Enabled services in ~/.config/systemd/user also start after reboot.',
     "The computer sleeps when none of your programs and no container runs on it. cron and timers do not wake it, an automation does (opensteer:automations).",
     "The person and Opensteer browser cannot reach localhost. Publish a dev server as a plugin page using a `start` server here with `page` and `sourceOnTarget` (opensteer:plugins). For a terminal use `ttyd -W -O -i 127.0.0.1 -p $PORT tmux new -A -s main`. Keep `-O` so websites open in a browser here cannot type into the terminal. For an editor use `code-server`.",
     "`docker` needs `sudo`. Check `df -h /` before large writes. If full, show `du -xh -d1 ~` and ask before deleting.",
