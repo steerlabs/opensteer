@@ -96,7 +96,7 @@ function testPort(options: {
    * answering a constant, so a sign-out is observed rather than simulated.
    */
   readonly realCredentials?: boolean;
-  readonly verification?: HostEpochAgreement;
+  readonly verification?: HostEpochAgreement | Promise<HostEpochAgreement>;
   readonly configureClient?: (
     client: MockHostClient,
     authorization: Parameters<MobileHostPort["attach"]>[0]["authorization"],
@@ -4498,7 +4498,7 @@ describe("MobileClient and this iPhone's apps", () => {
       });
       const phone = boundOwner(serverId);
       const start = () => {
-        const answers: { verification?: HostEpochAgreement } = {};
+        const answers: { verification?: HostEpochAgreement | Promise<HostEpochAgreement> } = {};
         const port = testPort(
           Object.assign(answers, { held: false, realCredentials: true } as const),
         );
@@ -4573,10 +4573,70 @@ describe("MobileClient and this iPhone's apps", () => {
         await vi.waitFor(() => expect(status()).toBe("connected"));
         await settle();
         expect(establish).toHaveBeenCalledOnce();
-        expect(files.text("/private/signed-out.json")).toBeNull();
+        expect(files.text("/private/signed-out.json")).not.toContain(serverId);
         client.dispose();
       },
     );
+
+    it("goes on there by itself when the account knew it before that computer had answered", async () => {
+      const { answers, client, establish, files, refuse, status } = await signedIn(true);
+      const answer = deferred<HostEpochAgreement>();
+      answers.verification = answer.promise;
+      refuse();
+      await settle();
+      // Until it is proven that another computer refused, this phone signs in nowhere by itself.
+      expect(files.text("/private/signed-out.json")).toContain(serverId);
+      delete answers.verification;
+      await client.catalog.upsert(switched());
+      await settle();
+      expect(establish).not.toHaveBeenCalled();
+      answer.resolve("identity-mismatch");
+      await vi.waitFor(() => expect(establish).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(status()).toBe("connected"));
+      expect(files.text("/private/signed-out.json")).not.toContain(serverId);
+      client.dispose();
+    });
+
+    it.each([true, false])(
+      "stays signed out when nobody could say who refused it (a device there: %s)",
+      async (device) => {
+        const { answers, client, establish, files, refuse, start, status } = await signedIn(device);
+        answers.verification = "unreachable";
+        refuse();
+        await settle();
+        delete answers.verification;
+        await client.catalog.upsert(switched());
+        await client.retrySelection();
+        await settle();
+        expect(establish).not.toHaveBeenCalled();
+        expect(status()).toBe("needs-sign-in");
+        expect(files.text("/private/signed-out.json")).toContain(serverId);
+        client.dispose();
+        const next = start();
+        await next.client.initialize();
+        await settle();
+        expect(next.establish).not.toHaveBeenCalled();
+        next.client.dispose();
+      },
+    );
+
+    it("stays signed out when the person signs out before that computer had answered", async () => {
+      const { answers, client, establish, refuse, status } = await signedIn(true);
+      const answer = deferred<HostEpochAgreement>();
+      answers.verification = answer.promise;
+      refuse();
+      await settle();
+      const leaving = client.signOut(serverId);
+      answer.resolve("identity-mismatch");
+      await leaving;
+      delete answers.verification;
+      await client.catalog.upsert(switched());
+      await client.retrySelection();
+      await settle();
+      expect(establish).not.toHaveBeenCalled();
+      expect(status()).toBe("needs-sign-in");
+      client.dispose();
+    });
 
     it.each([true, false])(
       "stays signed out when its own computer ended the session before (a device there: %s)",
