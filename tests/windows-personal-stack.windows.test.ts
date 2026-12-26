@@ -212,7 +212,8 @@ function alive({ pid, at }: Seen): boolean {
     ],
     { encoding: "utf8" },
   ).trim();
-  return started !== "" && Number(started) <= at;
+  // Node's clock and the one Windows stamps a start with are up to a millisecond apart.
+  return started !== "" && Number(started) <= at + 100;
 }
 
 async function startPostgres(root: string) {
@@ -396,7 +397,7 @@ describe.runIf(windows)("a process the stack test started", () => {
     const running = seen(later.pid!);
     try {
       expect(alive(running)).toBe(true);
-      expect(alive({ ...running, at: before - 1 })).toBe(false);
+      expect(alive({ ...running, at: before - 1_000 })).toBe(false);
     } finally {
       const exit = once(later, "exit");
       later.kill();
