@@ -32,6 +32,7 @@ import {
   browserTabTitle,
   browserViewState,
   webSearchUrl,
+  type BrowserIdentityChoice,
   type BrowserCommand,
   type BrowserSessionSummary,
   type HostedBrowserState,
@@ -56,7 +57,7 @@ import {
   type Ref,
 } from "react";
 import { HeaderHeightContext } from "@react-navigation/elements";
-import { useIsFocused, useNavigation } from "@react-navigation/native";
+import { StackActions, useIsFocused, useNavigation } from "@react-navigation/native";
 import {
   AccessibilityInfo,
   Alert,
@@ -120,6 +121,8 @@ import { useConnectionInBar } from "../ui/shell-gate.js";
 import { usePageStatusBar, useStatusBarVeil } from "../ui/status-bar-veil.js";
 import { Symbol } from "../ui/symbol.js";
 import { topBarExtent, topRowRegion } from "../ui/top-band.js";
+import { useBrowserHere } from "./browser-here.js";
+import { PageProfileMenu } from "./page-profile.js";
 import { AddressCapsule } from "./address-bar.js";
 import { collapseGeometry, miniPillHeight } from "./bar-collapse.js";
 import { BrowserStream, submitBrowserCommand, useBrowserFeedState } from "./browser-stream.js";
@@ -226,6 +229,7 @@ export interface PageDevice {
  * from either.
  */
 export function BrowserPage(props: {
+  readonly deploymentId: string;
   readonly nativeContent?: ReactNode;
   readonly hosted?: {
     menu: NativeMenuOption[];
@@ -254,8 +258,8 @@ export function BrowserPage(props: {
   readonly onWent: () => void;
   /** Opens search: on this page's address, or for a new tab. */
   readonly onSearch: (address: string | null) => void;
-  /** A new tab of this browser's profile, at this address, opened by the person. */
-  readonly onOpenTab: (url: string) => void;
+  /** A link stays in this browser unless the person explicitly chooses another. */
+  readonly onOpenTab: (url: string, identity?: BrowserIdentityChoice) => void;
   /** Another tab of this browser, swiped to from its address. */
   readonly onSwitchTab: (tabId: string) => void;
   /** The device the page runs on, where that is not this one. */
@@ -1117,6 +1121,7 @@ export function BrowserPage(props: {
   // The page's leading edge is its own history's, at its first page too, as Safari's is: the
   // screen's swipe never takes the person out of the browser.
   const stack = useNavigation();
+  const browserHere = useBrowserHere(hostClient, props.deploymentId);
   useLayoutEffect(() => {
     if (Platform.OS !== "ios") return;
     stack.setOptions({ gestureEnabled: false });
@@ -1459,13 +1464,42 @@ export function BrowserPage(props: {
       ) : null}
     </ToolbarGroup>
   );
+  const more = <ToolbarMenu label="More" sections={menu} symbol="ellipsis" title={title} />;
   const addressCapsule = (
     <AddressCapsule
       place={place}
       acting={acting}
       loading={loading}
       localManager={localManager}
-      menu={<ToolbarMenu label="More" sections={menu} symbol="ellipsis" title={title} />}
+      menu={
+        listed ? (
+          <PageProfileMenu
+            here={browserHere}
+            onManage={() =>
+              stack.dispatch(
+                StackActions.push("BrowserProfiles", { deploymentId: props.deploymentId }),
+              )
+            }
+            hostClient={hostClient}
+            tab={listed}
+            url={
+              ready
+                ? hostedTab?.committedUrl ||
+                  hostedTab?.url ||
+                  localPresentation?.url ||
+                  committed?.url ||
+                  listed.url ||
+                  null
+                : null
+            }
+            onOpenTab={props.onOpenTab}
+            pageActions={barRoom.more ? [] : menu}
+          />
+        ) : (
+          more
+        )
+      }
+      more={listed && barRoom.more ? more : null}
       progress={viewer?.progress ?? null}
       reload={
         barRoom.reload ? (
