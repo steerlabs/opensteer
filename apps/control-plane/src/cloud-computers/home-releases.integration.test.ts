@@ -521,4 +521,13 @@ integration("what a person has or pays for while every release is held", () => {
     expect((await f.getDesired(moving.id))!.bootstrapToken).toBeDefined();
     expect(await cloud.show(moving.id)).toMatchObject({ status: "preparing" });
   });
+
+  it("starts a computer's time to get ready with the release it waited for", async () => {
+    const { id } = await f.buy();
+    await hold();
+    expect(await f.getDesired(id)).toBeUndefined();
+    await minutes(12);
+    await operator("home-release-unhold", "1.2.3");
+    expect((await f.getDesired(id))!.readinessStartedAt).toBe(f.now.toISOString());
+  });
 });

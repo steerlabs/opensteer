@@ -2070,7 +2070,8 @@ export class CloudComputerStore {
       .set({
         ...(replace
           ? this.#nextGeneration(row, this.#now(), release)
-          : { release: JSON.stringify(release) }),
+          : // It may have waited for this one: its time to get ready begins now.
+            { release: JSON.stringify(release), readinessStartedAt: this.#now() }),
         bootstrapDigest: bootDigest({ id: row.id, generation }, token),
         sealedBootstrapToken: this.#options.cipher.seal(`boot:${row.id}`, generation, token),
         bootstrapExpiresAt: null,
