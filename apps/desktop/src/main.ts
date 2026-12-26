@@ -3270,13 +3270,7 @@ async function runDesktop(
     log: reportEvent,
   });
   const syncKeepAwakePolicy = () => {
-    if (shutdown.requested) return;
-    void Promise.all([hostedHome(), deviceHomes()])
-      .then(([hosted, devices]) => {
-        if (!hosted && devices.length === 0) return;
-        return menuBarService.refresh();
-      })
-      .catch(() => undefined);
+    if (!shutdown.requested) void menuBarService.refresh().catch(() => undefined);
   };
   const keepAwakeSyncTimer = setInterval(syncKeepAwakePolicy, 120_000);
   keepAwakeSyncTimer.unref();

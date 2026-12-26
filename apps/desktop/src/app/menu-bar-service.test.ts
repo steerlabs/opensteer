@@ -439,31 +439,43 @@ describe("menu bar service", () => {
   });
 
   it("stays awake while any Home wants it to, whichever one is shown or answers", async () => {
-    const wishes: Record<string, boolean | "silent"> = { dep_office: true, dep_lab: false };
+    const wishes: Record<string, boolean | "silent" | "without this Mac"> = {
+      dep_office: "silent",
+      dep_lab: false,
+    };
     const { host } = fakeHost();
+    const asked: string[] = [];
+    const wanting = (row: MachineSummary, wish: boolean) => ({
+      ...row,
+      access: {
+        ...row.access!,
+        policy: { ...row.access!.policy, keepAwakeWhilePluggedIn: wish },
+      },
+    });
+    // An iPhone whose screen this Mac drives has a wish of its own, and never this Mac's.
+    const driven = {
+      ...wanting(machine(createId("runner"), 1), true),
+      drivers: [{ role: "screen", runnerId }],
+    };
     const hostFor = (deploymentId: string): HomeHost => ({
       ...host,
       "machines.list": vi.fn(async () => {
+        asked.push(deploymentId);
         const wish = wishes[deploymentId];
         if (wish === "silent") throw new Error("Host unreachable");
-        const row = machine(runnerId, 1);
         return {
           ok: true as const,
           data: {
             machines: [
-              {
-                ...row,
-                access: {
-                  ...row.access!,
-                  policy: { ...row.access!.policy, keepAwakeWhilePluggedIn: wish },
-                },
-              },
+              driven,
+              ...(typeof wish === "boolean" ? [wanting(machine(runnerId, 1), wish)] : []),
             ],
           },
         };
       }) as unknown as HomeHost["machines.list"],
     });
-    const devices = [office(), { ...office(), deploymentId: "dep_lab", name: "Lab" }];
+    const lab = { ...office(), deploymentId: "dep_lab", name: "Lab" };
+    const devices: MenuBarDeviceHome[] = [office(), lab];
     const observed: boolean[] = [];
     const menu = service(hostFor, {
       hosted: null,
@@ -471,14 +483,32 @@ describe("menu bar service", () => {
       selected: "dep_lab",
       keepAwake: (on) => observed.push(on),
     });
-    await menu.refresh();
+    const says = async () => {
+      observed.length = 0;
+      await menu.refresh();
+      return observed;
+    };
+    // Until every Home has said something, only a wish to stay awake changes anything.
+    expect(await says()).toEqual([]);
+    wishes.dep_office = true;
+    expect(await says()).toEqual([true]);
     wishes.dep_office = "silent";
-    await menu.refresh();
-    expect(observed).toEqual([true, true]);
-    // A Home this Mac left no longer has a say.
-    devices.shift();
-    await menu.refresh();
-    expect(observed).toEqual([true, true, false]);
+    expect(await says()).toEqual([true]);
+    // One that answers without this Mac wants nothing of it any more.
+    wishes.dep_office = "without this Mac";
+    expect(await says()).toEqual([false]);
+    // Nor has one a say that was signed out, and it is not asked for this alone.
+    wishes.dep_office = true;
+    expect(await says()).toEqual([true]);
+    devices[0] = { ...office(), signedOut: true };
+    asked.length = 0;
+    expect(await says()).toEqual([false]);
+    expect(asked).toEqual(["dep_lab"]);
+    // After the last Home this Mac may sleep.
+    wishes.dep_lab = true;
+    expect(await says()).toEqual([true]);
+    devices.length = 0;
+    expect(await says()).toEqual([false]);
   });
 
   it("keeps shown Home switches populated when personal.shell.get fails while machines.list succeeds", async () => {
