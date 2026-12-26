@@ -1418,7 +1418,7 @@ stop_switch() {
   rm -f -- "$pending" && sync "$home_dir"
 }
 
-# finish_switch: after a commit the release before stays as `previous`, the way back, with its dump;
+# finish_switch: after a commit the release before stays as `previous`, the way back;
 # older ones go with their images. None of it undoes the commit; until it is done, no other switch
 # starts, and the next start tries it again.
 finish_switch() {

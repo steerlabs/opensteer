@@ -311,6 +311,7 @@ const newer = { version: "1.2.4", images: images("b") };
 
 it("prepares the release whole in its own directory, gates it with its own code, then switches to it", () => {
   const b = pinned(release("B"));
+  writeFileSync(join(home, "current", "database.dump"), "older copy");
   const before = data();
   const result = update(newer);
   expect(result.status, result.stderr).toBe(0);
@@ -320,7 +321,8 @@ it("prepares the release whole in its own directory, gates it with its own code,
   expect(inCurrent("compose.yaml")).toBe("# release B: compose.yaml\n");
   expect(inCurrent("images.env")).toBe(selection("1.2.4", "b"));
   expect(inCurrent("recipe.sha256").trim()).toBe(b.sha256);
-  expect(inCurrent("database.dump")).toBe("dump of the database\n");
+  expect(existsSync(join(home, "current", "database.dump"))).toBe(false);
+  expect(existsSync(join(home, "previous", "database.dump"))).toBe(false);
   // B readied itself and passed its gate before the switch; A stopped with A's own files.
   const steps = said();
   const order = [
@@ -1588,12 +1590,13 @@ it("takes the database copy only once the old Home has stopped writing", () => {
   expect(dump).toBeLessThan(steps.indexOf("release B release-gate"));
 });
 
-it("takes a database copy even when the Home was stopped", () => {
+it("takes a database copy even when the Home was stopped, then releases it", () => {
   writeFileSync(join(work, "down"), "");
   pinned(release("B"));
   const result = update(newer);
   expect(result.status, result.stderr).toBe(0);
-  expect(inCurrent("database.dump")).toBe("dump of the database\n");
+  expect(said()).toContain("pg_dump");
+  expect(existsSync(join(home, "current", "database.dump"))).toBe(false);
   expect(current()).toMatch(/^releases\/1\.2\.4-/u);
 });
 
@@ -1872,6 +1875,7 @@ it("keeps a migrated database once the new release might have taken work", () =>
   expect(result.status).not.toBe(0);
   expect(current()).not.toBe(`releases/${running}`);
   expect(result.stderr).toContain("may have taken work");
+  expect(inCurrent("database.dump")).toBe("dump of the database\n");
   expect(lastUpdate()).toMatchObject({ result: "failed" });
   expect(nextStart().status).toBe(0);
   expect(said()).not.toContain("pg_restore");
@@ -1933,5 +1937,5 @@ it.each([
   expect(steps.indexOf("read candidate migrations")).toBeLessThan(stop);
   expect(steps.indexOf("pg_dump") < stop).toBe(live);
   expect(steps.match(/pg_dump/gu)).toHaveLength(1);
-  expect(inCurrent("database.dump")).toBe("dump of the database\n");
+  expect(existsSync(join(home, "current", "database.dump"))).toBe(false);
 });
