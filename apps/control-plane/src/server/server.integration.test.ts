@@ -112,6 +112,24 @@ integration("Opensteer Account host", () => {
     await database.destroy();
   });
 
+  it("names only a known public source without changing the health body", async () => {
+    const sha = "a".repeat(40);
+    try {
+      for (const revision of [sha, undefined, "unknown", sha + "-private"]) {
+        vi.stubEnv("OPENSTEER_SOURCE_REVISION", revision);
+        const response = await server.inject({ method: "GET", url: "/healthz" });
+        expect(response.statusCode).toBe(200);
+        expect(response.body).toBe('{"ok":true}');
+        expect(response.headers["opensteer-source-revision"]).toBe(
+          revision === sha ? sha : undefined,
+        );
+        expect(response.headers["cache-control"]).toBe("no-store");
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   describe("Sign in with Apple", () => {
     const appleServer = async () => {
       const appleAuth = createControlPlaneAuth(database, {
