@@ -89,6 +89,49 @@ integration("the release a Cloud Computer is given", () => {
     expect((await feed()).statusCode).toBe(200);
   });
 
+  it("keeps a release held after payment out of the first boot", async () => {
+    await name("1.2.10");
+    const { id } = await f.buy();
+    expect(await operator("home-release-hold", "1.2.10", "tasks stop")).toMatchObject({
+      given: "1.2.3",
+    });
+    const made = (await f.getDesired(id))!;
+    const booted = await f.bootable(made);
+    expect([made.release.version, booted.release.version]).toEqual(["1.2.3", "1.2.3"]);
+  });
+
+  it("waits before giving out an installer if every release is held, then boots", async () => {
+    const { id } = await f.buy();
+    await operator("home-release-hold", "1.2.3", "tasks stop");
+    expect(await f.getDesired(id)).toBeUndefined();
+    await name("1.2.4");
+    const made = (await f.getDesired(id))!;
+    expect(made.release.version).toBe("1.2.4");
+    expect((await f.bootable(made)).release.version).toBe("1.2.4");
+  });
+
+  it("does not give a held release or different images to an installer already sent", async () => {
+    await name("1.2.10");
+    const { id } = await f.buy();
+    const sent = (await f.getDesired(id))!;
+    expect(
+      (await f.report(sent, { phase: "provisioning", observedIdentity: null })).json(),
+    ).toEqual({ recorded: true });
+    await operator("home-release-hold", "1.2.10", "tasks stop");
+    expect((await f.boot(sent)).statusCode).toBe(503);
+    await operator("reissue-bootstrap", id);
+    const next = (await f.getDesired(id))!;
+    expect((await f.bootable(next)).release.version).toBe("1.2.3");
+  });
+
+  it("repeats the boot answer if a hold comes after the images have already gone out", async () => {
+    const { id } = await f.buy();
+    const made = (await f.getDesired(id))!;
+    const booted = await f.bootable(made);
+    await operator("home-release-hold", "1.2.3", "tasks stop");
+    expect((await f.boot(made)).json()).toEqual(booted);
+  });
+
   it("reaches a new computer, and a running Home through its feed", async () => {
     await name("1.2.10");
     const { id } = await f.buy();
@@ -147,6 +190,10 @@ integration("what a person has or pays for while every release is held", () => {
 
   it("is theirs again when they pay again for a computer that needs no release", async () => {
     const { account, id, order } = await f.buy();
+    const made = (await f.getDesired(id))!;
+    await f.report(made, { phase: "provisioning", observedIdentity: null });
+    expect((await f.boot(made)).statusCode).toBe(200);
+    expect((await f.complete(made)).statusCode).toBe(200);
     f.subscriptions.set(order.subscription, { ...order.details, status: "canceled" });
     expect(await settle()).toEqual({ ran: true, errors: [] });
     expect(await cloud.show(id)).toMatchObject({ status: "suspended" });

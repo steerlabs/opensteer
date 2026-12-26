@@ -5,6 +5,7 @@ import {
   findHomeRelease,
   endHomeReleaseHold,
   holdHomeRelease,
+  homeReleaseHeld,
   listHomeReleases,
   type HomeRelease,
 } from "./home-releases.js";
@@ -1955,14 +1956,19 @@ export class CloudComputerStore {
       page.map(async (snapshot) => {
         let row = snapshot;
         if (needsVm(row) && !row.bootstrapDigest) {
-          row = await this.#db.transaction().execute(async (tx) => {
+          const issued = await this.#db.transaction().execute(async (tx) => {
             const current = await lockedComputer(tx, snapshot.id);
             if (!needsVm(current) || current.bootstrapDigest) return current;
+            // A hold may have come since payment. Pin the installer and images together when
+            // the provisioner first gets them. Without a release this one waits for the next poll.
+            const release = await findHomeRelease(tx, this.#options.config);
+            if (!release) return undefined;
             const token = newSecret();
             return tx
               .updateTable("cloudComputers")
               .where("id", "=", current.id)
               .set({
+                release: JSON.stringify(release),
                 bootstrapDigest: bootDigest(current, token),
                 sealedBootstrapToken: this.#options.cipher.seal(
                   `boot:${current.id}`,
@@ -1974,6 +1980,8 @@ export class CloudComputerStore {
               .returningAll()
               .executeTakeFirstOrThrow();
           });
+          if (!issued) return undefined;
+          row = issued;
         }
         const token =
           needsVm(row) &&
@@ -2029,7 +2037,10 @@ export class CloudComputerStore {
         });
       }),
     );
-    return { computers, ...(rows.length > limit ? { next: page.at(-1)!.id } : {}) };
+    return {
+      computers: computers.filter((computer) => computer !== undefined),
+      ...(rows.length > limit ? { next: page.at(-1)!.id } : {}),
+    };
   }
 
   async report(report: CloudComputerReport) {
@@ -2351,6 +2362,10 @@ export class CloudComputerStore {
       )
         throw invalidBoot();
       if (credentials) {
+        // The installer has left already. Never pair it with another release's images or
+        // change the answer on a retry once this generation has received its first boot.
+        if (await homeReleaseHeld(tx, row.release.version))
+          throw new ControlPlaneError("unavailable", "This Home release is held for now.");
         await tx
           .updateTable("cloudComputers")
           .where("id", "=", id)

@@ -40,6 +40,16 @@ export interface HomeReleaseSettings {
   readonly restoreRead?: RestoreRead | undefined;
 }
 
+export async function homeReleaseHeld(db: Db, version: string): Promise<boolean> {
+  const held = await db
+    .selectFrom("homeReleases")
+    .select("version")
+    .where("version", "=", version)
+    .where("state", "=", "held")
+    .executeTakeFirst();
+  return !!held;
+}
+
 /**
  * The release every Cloud Computer is given now: the newest one this Account took from the public
  * list, or the one in its settings while that is as new or the list is not followed. Never one that
@@ -51,12 +61,7 @@ export async function findHomeRelease(
   db: Db,
   { release: configured, restoreRead }: HomeReleaseSettings,
 ): Promise<HomeRelease | undefined> {
-  const held = await db
-    .selectFrom("homeReleases")
-    .select("version")
-    .where("version", "=", configured.version)
-    .where("state", "=", "held")
-    .executeTakeFirst();
+  const held = await homeReleaseHeld(db, configured.version);
   const row = restoreRead
     ? await db
         .selectFrom("homeReleases")
