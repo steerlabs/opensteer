@@ -116,6 +116,11 @@ describe("browser REPL", () => {
         text: expect.stringMatching(/newPage.*close\(\).*waitForNetworkIdle.*getAttribute/su),
       },
     ]);
+    expect(result.content[0]).toMatchObject({
+      text: expect.stringMatching(
+        /Opensteer\.stageFile.*Opensteer\.downloads.*Opensteer\.readDownload/su,
+      ),
+    });
     expect(port.openPage).not.toHaveBeenCalled();
     expect(port.command).not.toHaveBeenCalled();
     await run(`${bind} await page.close()`);
