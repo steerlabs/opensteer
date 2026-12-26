@@ -27,6 +27,7 @@ const state = vi.hoisted(() => ({
   },
   navigate: vi.fn(),
   exposure: "networked" as "networked" | "loopback",
+  homeKind: undefined as "cloud-computer" | undefined,
   sheet: null as ConnectAgentSheetProps | null,
 }));
 
@@ -36,7 +37,9 @@ vi.mock("@react-navigation/native", () => ({
 }));
 vi.mock("@opensteer/client/react", async (load) => ({
   ...(await load<typeof import("@opensteer/client/react")>()),
-  usePersonalRemoteAccess: () => state.remote,
+  // Without a Home to read it from, it says nothing.
+  usePersonalRemoteAccess: (client: unknown) =>
+    client ? state.remote : { status: null, error: null },
 }));
 vi.mock("../ui/mobile-client-context.js", () => ({
   useHostValue: (
@@ -51,6 +54,7 @@ vi.mock("./use-settings-host.js", () => ({
     machines: [],
     identityConfig: {
       exposure: state.exposure,
+      homeKind: state.homeKind,
       publicOrigin: "https://home.example",
       deployment: { name: "Cloud Computer" },
     },
@@ -93,6 +97,7 @@ afterEach(() => {
   state.sheet = null;
   state.form = null;
   state.exposure = "networked";
+  state.homeKind = undefined;
   state.remote = { status: null, error: "The computer did not answer." };
   vi.clearAllMocks();
   vi.useRealTimers();
@@ -384,6 +389,21 @@ describe("Connected agents on the phone", () => {
     );
     await act(async () => root!.render(<ExternalAgentsSettingsController />));
     expect(repairRow()).toMatchObject({ label: "Try again", disabled: false });
+  });
+
+  it("on a Cloud Computer gives the route its Home keeps, and nothing to press until it is up", async () => {
+    state.homeKind = "cloud-computer";
+    state.remote = healing({ state: "down", since: new Date(Date.now() - 600_000).toISOString() });
+    await open(new MockHostClient({ latencyMs: 0 }));
+    await vi.waitFor(() =>
+      expect(section("notice")?.rows.map((row) => row.label)).toEqual(["Connecting…"]),
+    );
+    await act(async () => connectRow().onPress());
+    expect(state.sheet?.address).toBeNull();
+    state.remote = healing({ state: "live", since: new Date().toISOString() });
+    await act(async () => root!.render(<ExternalAgentsSettingsController />));
+    expect(section("notice")).toBeUndefined();
+    expect(state.sheet?.address).toBe("https://mac.connect.example/mcp");
   });
 
   it("offers Try again the moment reconnecting has gone on too long, with no other redraw", async () => {
