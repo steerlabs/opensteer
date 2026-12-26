@@ -80,14 +80,16 @@ const switchWords = {
 
 /** Under the main computer: the one Opensteer can switch to, or is switching to. */
 export function MainComputerSwitchRow() {
-  const { hostClient, snapshot } = useShell();
+  const { deploymentAccess, desktopBridge, hostClient, snapshot } = useShell();
   const computer = useMainComputerName();
+  // On the computer it switches to: what that one waits for, with the button that helps.
+  const here = useSwitchHere(desktopBridge, deploymentAccess);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const view = mainComputerSwitch(snapshot.mainComputer, computer);
   if (!view) return null;
   const { cloud, name, now, stops, target } = view;
-  const line = view.line ?? (target && signInsAfterSwitch(snapshot, null));
+  const line = here?.line ?? view.line ?? (target && signInsAfterSwitch(snapshot, null));
   const press = (
     words: { readonly label: string; readonly done: string; readonly happened: string },
     command: Parameters<typeof hostClient.dispatch>[0],
@@ -112,7 +114,7 @@ export function MainComputerSwitchRow() {
               {line}
             </span>
           ) : null}
-          <InlineFailure>{error}</InlineFailure>
+          <InlineFailure>{error ?? here?.error}</InlineFailure>
         </span>
         <span className="card__row-actions">
           {stops ? (
@@ -121,7 +123,7 @@ export function MainComputerSwitchRow() {
                 computer,
                 stop: mainComputerStopLabel(stops),
               })}
-              className={target ? "btn btn--small btn--ghost" : "btn btn--small"}
+              className={target || here?.action ? "btn btn--small btn--ghost" : "btn btn--small"}
               disabled={pending}
               onClick={() =>
                 press(
@@ -132,6 +134,16 @@ export function MainComputerSwitchRow() {
               type="button"
             >
               {mainComputerStopLabel(stops)}
+            </button>
+          ) : null}
+          {here?.action ? (
+            <button
+              className="btn btn--small"
+              disabled={here.action.disabled}
+              onClick={here.action.run}
+              type="button"
+            >
+              {here.action.label}
             </button>
           ) : null}
           {target ? (
