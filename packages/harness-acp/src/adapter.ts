@@ -2516,6 +2516,7 @@ class AcpHarnessSession implements HarnessSession {
       this.#options.hooks.extractElicitationForm?.(request) ??
       parseElicitationForm(request.requestedSchema, request.message, {
         allowOther: request.meta?.["cognition.ai/allowOther"] === true,
+        foldOther: true,
       });
     if (!form || form.fields.length === 0) return { action: "decline" };
     const settlement = new Deferred<ElicitationResponse | null>();

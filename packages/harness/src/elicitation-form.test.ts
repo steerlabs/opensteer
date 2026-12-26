@@ -126,6 +126,7 @@ describe("parseElicitationForm", () => {
         type: "object",
       },
       "Answer 2 questions",
+      { foldOther: true },
     );
     expect(doubleUnderscore).toBeDefined();
     expect(
@@ -148,6 +149,7 @@ describe("parseElicitationForm", () => {
         type: "object",
       },
       "The agent has a question.",
+      { foldOther: true },
     );
     expect(singleUnderscore).toBeDefined();
     expect(singleUnderscore!.fields.map((field) => field.id)).toEqual(["q1"]);
@@ -389,6 +391,7 @@ describe("parseElicitationForm", () => {
         type: "object",
       },
       "Lengths",
+      { foldOther: true },
     )!;
     expect(form.respond({ code: ["abc"], env: ["qa"] })).toEqual({
       action: "accept",
@@ -404,5 +407,101 @@ describe("parseElicitationForm", () => {
         "Inverted length",
       ),
     ).toBeUndefined();
+  });
+
+  it("leaves a property named like another with _other alone unless its asker folds them", () => {
+    const form = parseElicitationForm(
+      {
+        properties: {
+          region: { enum: ["eu", "us"], type: "string" },
+          region_other: { title: "Second region", type: "string" },
+        },
+        type: "object",
+      },
+      "Where?",
+    )!;
+    expect(form.fields.map(({ custom, id }) => [id, custom])).toEqual([
+      ["region", false],
+      ["region_other", false],
+    ]);
+    expect(form.content({ region: ["eu"], region_other: ["ap"] })).toEqual({
+      region: "eu",
+      region_other: "ap",
+    });
+  });
+
+  it.each([
+    ["authToken", true],
+    ["authtoken", true],
+    ["api_key", true],
+    ["client-secret", true],
+    ["myAPIKey2", true],
+    ["db.passwords", true],
+    ["tokenizer", false],
+    ["secretary", false],
+    ["max_tokens", false],
+    ["keyboard", false],
+  ])("keeps %s secret: %s, however it is asked", (id, secret) => {
+    for (const property of [
+      { type: "string" },
+      { enum: ["a", "b"], type: "string" },
+      { items: { type: "string" }, type: "array" },
+      { type: "integer" },
+      { type: "boolean" },
+    ]) {
+      const form = parseElicitationForm({ properties: { [id]: property }, type: "object" }, "Set");
+      expect(form!.fields[0]!.secret, JSON.stringify(property)).toBe(secret);
+    }
+  });
+
+  it("offers the choices that are there, whichever way the schema writes them", () => {
+    const named = [
+      { const: "a", title: "First" },
+      { const: "b", title: "Second" },
+    ];
+    const choices = [
+      { label: "First", value: "a" },
+      { label: "Second", value: "b" },
+    ];
+    for (const items of [
+      { anyOf: named, type: "string" },
+      { oneOf: named, type: "string" },
+      { anyOf: named },
+    ]) {
+      for (const property of [{ items, type: "array" }, items]) {
+        const form = parseElicitationForm({ properties: { pick: property } }, "Pick");
+        expect(form?.fields[0], JSON.stringify(property)).toMatchObject({ choices, custom: false });
+        expect(form!.content({ pick: ["b"] })).toEqual({
+          pick: "items" in property ? ["b"] : "b",
+        });
+      }
+    }
+  });
+
+  it("takes typed text where the schema offers no choices, and nothing it cannot show truly", () => {
+    const form = parseElicitationForm(
+      {
+        properties: { note: { title: "Note" }, tags: { items: { type: "string" }, type: "array" } },
+      },
+      "Describe",
+    )!;
+    expect(form.fields.map(({ choices, id }) => [id, choices])).toEqual([
+      ["note", undefined],
+      ["tags", undefined],
+    ]);
+    expect(form.content({ note: ["hello"], tags: ["one"] })).toEqual({
+      note: "hello",
+      tags: ["one"],
+    });
+    for (const property of [
+      { items: { type: "integer" }, type: "array" },
+      { items: { type: "string" }, minItems: 2, type: "array" },
+      { $ref: "#/$defs/region" },
+      { anyOf: [{ type: "integer" }, { type: "null" }] },
+    ])
+      expect(
+        parseElicitationForm({ properties: { value: property } }, "Set"),
+        JSON.stringify(property),
+      ).toBeUndefined();
   });
 });

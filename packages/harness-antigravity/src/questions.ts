@@ -60,6 +60,7 @@ export function extractAntigravityElicitationForm(
   );
   // Allow >16 fields before folding multi-select `qN_other` pairs, then enforce the 16-field limit.
   const base = parseElicitationForm(request.requestedSchema, request.message, {
+    foldOther: true,
     maxFields: maxFormFields * 2,
   });
   if (!base) return undefined;

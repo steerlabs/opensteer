@@ -38,7 +38,6 @@ type ParsedFieldSpec =
       readonly kind: "text";
       readonly maxLength: number;
       readonly minLength: number;
-      readonly secret: boolean;
     }
   | {
       readonly exclusiveMaximum?: number;
@@ -52,7 +51,8 @@ type ParsedFieldSpec =
   | { readonly kind: "choice"; readonly wireToSchema: ReadonlyMap<string, string> }
   | {
       readonly kind: "multiChoice";
-      readonly wireToSchema: ReadonlyMap<string, string>;
+      /** Absent where the schema offers no choices: the one answer typed is the one item. */
+      readonly wireToSchema?: ReadonlyMap<string, string>;
       readonly minItems: number;
       readonly maxItems: number;
     };
@@ -274,14 +274,50 @@ function matchesNumberBounds(
   return true;
 }
 
+/**
+ * The choices a schema offers, in whichever way it writes them (null counts as omitted). Null when
+ * it offers none, undefined when what it asks cannot be shown truly.
+ */
+function offeredChoices(
+  schema: Readonly<Record<string, unknown>>,
+): ReturnType<typeof buildChoiceMapping> | null {
+  const named =
+    Array.isArray(schema.anyOf) &&
+    schema.anyOf.some((entry) => isRecord(entry) && "const" in entry);
+  const titled = schema.oneOf ?? (named ? schema.anyOf : undefined);
+  if (titled !== undefined && titled !== null) return titledOptions(titled);
+  if (schema.enum !== undefined && schema.enum !== null)
+    return enumOptions(schema.enum, schema.enumNames);
+  // Without a type any text will do, unless the schema says elsewhere what it wants.
+  return schema.type === undefined && (schema.anyOf ?? schema.$ref) != null ? undefined : null;
+}
+
+/**
+ * Whether a field asks for a credential, by its format or a whole word of its name (`authToken`,
+ * `api_key`, not `tokenizer`), however it is asked. `tokens` alone is a count more often than not.
+ */
+function asksForCredential(id: string, property: Readonly<Record<string, unknown>>): boolean {
+  const words = id
+    .replace(/([a-z\d])([A-Z])/gu, "$1 $2")
+    .replace(/([A-Z])([A-Z][a-z])/gu, "$1 $2")
+    .replace(/[^a-z\d]+/giu, " ");
+  return (
+    property.format === "password" ||
+    /(?:(?:password|passwd|passphrase|secret|credential)s?|token|(?:api|access|private|secret) ?keys?)\d*\b/iu.test(
+      words,
+    )
+  );
+}
+
 function parseField(
-  id: string,
   property: Readonly<Record<string, unknown>>,
 ): { readonly choices?: FormChoice[]; readonly spec: ParsedFieldSpec } | undefined {
   switch (property.type) {
+    case undefined:
     case "string": {
-      // A null `enum`/`oneOf` means the same as an omitted one.
-      if ((property.enum ?? property.oneOf ?? undefined) === undefined) {
+      const offered = offeredChoices(property);
+      if (offered === undefined) return undefined;
+      if (offered === null) {
         const minLength = parseOptionalNonNegativeInteger(property.minLength);
         const maxLength = parseOptionalNonNegativeInteger(property.maxLength);
         if (minLength === null || maxLength === null) return undefined;
@@ -294,27 +330,19 @@ function parseField(
             kind: "text",
             maxLength: resolvedMax,
             minLength: resolvedMin,
-            secret:
-              property.format === "password" || /(?:password|secret|token|api[_-]?key)/iu.test(id),
           },
         };
       }
-      const mapped = Array.isArray(property.oneOf)
-        ? titledOptions(property.oneOf)
-        : enumOptions(property.enum, property.enumNames);
-      return mapped
-        ? { choices: mapped.choices, spec: { kind: "choice", wireToSchema: mapped.wireToSchema } }
-        : undefined;
+      return {
+        choices: offered.choices,
+        spec: { kind: "choice", wireToSchema: offered.wireToSchema },
+      };
     }
     case "array": {
-      const items = isRecord(property.items) ? property.items : undefined;
-      const mapped =
-        items?.type === "string"
-          ? enumOptions(items.enum, items.enumNames)
-          : items !== undefined && items.type === undefined
-            ? titledOptions(items.anyOf)
-            : undefined;
-      if (!mapped) return undefined;
+      const items = isRecord(property.items) ? property.items : {};
+      if (items.type !== undefined && items.type !== "string") return undefined;
+      const offered = offeredChoices(items);
+      if (offered === undefined) return undefined;
       const minItems =
         typeof property.minItems === "number" &&
         Number.isInteger(property.minItems) &&
@@ -327,16 +355,15 @@ function parseField(
         property.maxItems >= 0
           ? property.maxItems
           : Infinity;
-      if (maxItems === 0 || minItems > maxItems || minItems > mapped.wireToSchema.size) {
-        return undefined;
-      }
+      const most = offered?.wireToSchema.size ?? 1;
+      if (maxItems === 0 || minItems > maxItems || minItems > most) return undefined;
       return {
-        choices: mapped.choices,
+        ...(offered ? { choices: offered.choices } : {}),
         spec: {
           kind: "multiChoice",
           maxItems,
           minItems,
-          wireToSchema: mapped.wireToSchema,
+          ...(offered ? { wireToSchema: offered.wireToSchema } : {}),
         },
       };
     }
@@ -428,14 +455,21 @@ export function parseElicitationForm(
   message: string,
   {
     allowOther = false,
+    foldOther = false,
     maxFields = maxFormFields,
-  }: { readonly allowOther?: boolean; readonly maxFields?: number } = {},
+  }: {
+    readonly allowOther?: boolean;
+    /** The asker adds a text property `<id>_other` or `<id>__other` for an answer of one's own. */
+    readonly foldOther?: boolean;
+    readonly maxFields?: number;
+  } = {},
 ): ParsedElicitationForm | undefined {
   const schema = isRecord(requestedSchema) ? requestedSchema : undefined;
   const rawProperties = isRecord(schema?.properties) ? schema.properties : undefined;
   if (!rawProperties) return undefined;
   const required = requiredIds(schema);
   const specs = new Map<string, ParsedFieldSpec>();
+  const secrets = new Set<string>();
   const parsed: Array<{
     readonly choices?: FormChoice[];
     readonly id: string;
@@ -444,21 +478,22 @@ export function parseElicitationForm(
 
   for (const [id, raw] of Object.entries(rawProperties)) {
     if (!isValidFieldId(id) || !isRecord(raw)) return undefined;
-    const field = parseField(id, raw);
+    const field = parseField(raw);
     if (!field) return undefined;
     specs.set(id, field.spec);
+    if (asksForCredential(id, raw)) secrets.add(id);
     parsed.push({ ...(field.choices ? { choices: field.choices } : {}), id, property: raw });
   }
 
-  // An optional `<id>__other` or `<id>_other` text property is the free-text companion
-  // to an optional single-select `<id>`: fold them into one `custom: true` question and
-  // route typed text to the companion on response.
+  // Such a property, optional and beside an optional single-select `<id>`, is folded with it into
+  // one `custom: true` question, and typed text is routed to it on response.
   const companions = new Map<string, string>();
   for (const [id, spec] of specs) {
-    if (spec.kind !== "choice" || required.has(id)) continue;
+    if (!foldOther || spec.kind !== "choice" || required.has(id)) continue;
     const companionId = [`${id}__other`, `${id}_other`].find((candidate) => {
-      const candidateSpec = specs.get(candidate);
-      return candidateSpec?.kind === "text" && !candidateSpec.secret && !required.has(candidate);
+      return (
+        specs.get(candidate)?.kind === "text" && !secrets.has(candidate) && !required.has(candidate)
+      );
     });
     if (companionId !== undefined) companions.set(id, companionId);
   }
@@ -477,7 +512,7 @@ export function parseElicitationForm(
       multiSelect: spec.kind === "multiChoice",
       prompt: fieldPrompt(id, property, message, visible.length),
       ...(isRequired ? {} : { required: false }),
-      secret: spec.kind === "text" && spec.secret,
+      secret: secrets.has(id),
     };
   });
 
@@ -577,7 +612,7 @@ export function parseElicitationForm(
           const selected: string[] = [];
           const seen = new Set<string>();
           for (const wireValue of values) {
-            const mapped = spec.wireToSchema.get(wireValue);
+            const mapped = spec.wireToSchema ? spec.wireToSchema.get(wireValue) : wireValue;
             if (mapped === undefined) return undefined;
             if (!seen.has(mapped)) {
               seen.add(mapped);
