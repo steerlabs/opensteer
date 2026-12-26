@@ -169,6 +169,7 @@ async function home(...chats: readonly (readonly [string, string])[]): Promise<M
 function Settings(props: {
   readonly host: HostClient | null;
   readonly os: "android" | "ios";
+  readonly cloudVersion: SettingsFormProps["cloudVersion"];
 }): ReactNode {
   const Form = forms[props.os];
   const form: Parameters<typeof Form>[0] = {
@@ -181,16 +182,21 @@ function Settings(props: {
     onPreferenceChange: vi.fn(),
     storageError: null,
     version: "1.0.0",
+    cloudVersion: props.cloudVersion ?? null,
   } satisfies Partial<SettingsFormProps> as never;
   return <Form {...form} />;
 }
 
-async function open(host: HostClient | null, os: "android" | "ios"): Promise<void> {
+async function open(
+  host: HostClient | null,
+  os: "android" | "ios",
+  cloudVersion?: SettingsFormProps["cloudVersion"],
+): Promise<void> {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
   roots.push(root);
-  await act(async () => root.render(<Settings host={host} os={os} />));
+  await act(async () => root.render(<Settings host={host} os={os} cloudVersion={cloudVersion} />));
 }
 
 const page = () => document.body.textContent ?? "";
@@ -206,6 +212,12 @@ const asked = () => {
 };
 
 describe.each(["ios", "android"] as const)("a personal manager in Settings on %s", (os) => {
+  it("keeps the phone version and the cloud update separate in About", async () => {
+    await open(null, os, { title: "Cloud Computer · 0.2.236", detail: "Updated today" });
+    expect(page()).toContain("This app · 1.0.0");
+    expect(page()).toContain("Cloud Computer · 0.2.236");
+    expect(page()).toContain("Updated today");
+  });
   it("is suggested, or not, on this phone while the person texts nobody", async () => {
     const host = await home();
     await open(host, os);

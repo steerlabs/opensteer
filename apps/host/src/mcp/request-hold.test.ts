@@ -1,6 +1,6 @@
 import { delay } from "@opensteer/shared/delay";
 import { commandRequestAnswers, createId, requestHoldLimitMs, type Request } from "@opensteer/core";
-import { RealtimeHub } from "@opensteer/orchestration";
+import { RealtimeHub, runAuthorityScope } from "@opensteer/orchestration";
 import { commandContinuation } from "../agents/continuation-service.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RunCaller } from "./agent-caller.js";
@@ -176,8 +176,9 @@ describe("Request hold", () => {
     void call.catch(() => undefined);
     for (let minute = 0; minute < 10; minute++) {
       await vi.advanceTimersByTimeAsync(59_999);
-      // Another task's work, a browser tab and the sidebar are no concern of this call.
+      // Another task's work or Run's end, a browser tab and the sidebar are no concern of this call.
       f.committed(`thread:${createId("thread")}`, "shell", "tab:one");
+      f.committed("authority", runAuthorityScope(createId("run")));
     }
     // Then ten times a second for the last two, while an answer can still be handed over.
     expect(f.holdSnapshot).toHaveBeenCalledTimes(40 + 20);

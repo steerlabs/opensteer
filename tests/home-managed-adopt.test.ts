@@ -749,6 +749,8 @@ describe("managed Cloud Computer adopting boot (managed-adopt.py)", () => {
           },
         };
       },
+      onTransferStatus: () => ({ status: 200, body: { status: "cancelled" } }),
+      onNotHolding: () => ({ status: 200, body: { recorded: true, waiting: true } }),
       onDownload: (pathname) => ({
         status: 200,
         body: pathname === "/archives/1" ? archive1 : archive2,
@@ -1080,6 +1082,34 @@ describe("managed Cloud Computer adopting boot (managed-adopt.py)", () => {
       expect(existsSync(join(adoptDir, "archive.sealed"))).toBe(false);
       expect(res.stderr).not.toContain(token);
     }
+  });
+
+  it("keeps the adopted transfer across a failed status check until the Account confirms cancellation", async () => {
+    const work = makeTempDir("adopt-status-retry-");
+    const home = join(work, "home");
+    const adoptDir = join(home, "boot/adopt");
+    mkdirSync(adoptDir, { recursive: true, mode: 0o700 });
+    const transferId = "dtr_retry";
+    const state = join(adoptDir, "state.json");
+    writeFileSync(state, JSON.stringify({ phase: "adopted", transferId }), { mode: 0o600 });
+    const ops = createFakeOpsScript(work, { hostStatuses: ["superseded"] });
+    const account = await startFakeAccount(work, {
+      // End an incorrect return to polling promptly.
+      onClaim: () => ({ status: 401, body: { error: { code: "unauthorized", message: "Gone" } } }),
+      onTransferStatus: (_body, n) => {
+        expect(JSON.parse(readFileSync(state, "utf8"))).toEqual({ phase: "adopted", transferId });
+        expect(readFileSync(ops.logPath, "utf8")).not.toContain("reset-attempt");
+        return n === 1 ? { status: 503, body: {} } : { status: 200, body: { status: "cancelled" } };
+      },
+      onNotHolding: () => ({ status: 200, body: { recorded: true } }),
+    });
+    const result = await runAdopt(home, account.origin, account.cert, ops.opsPath);
+    expect(result.code, result.stderr).toBe(78);
+    expect(account.getStatusBodies()).toEqual([{ transferId }, { transferId }]);
+    expect(account.getClaimRequests()).toBe(0);
+    expect(account.getNotHoldingBodies()).toEqual([{ transferId, reason: "cancelled" }]);
+    expect(readFileSync(ops.logPath, "utf8")).toContain("reset-attempt");
+    expect(existsSync(state)).toBe(false);
   });
 
   it("keeps an unacknowledged not-holding report and exits for a restart, then sends it again and stops once acknowledged", async () => {

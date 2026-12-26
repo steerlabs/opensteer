@@ -851,17 +851,11 @@ async function runDesktop(
   const personalUserEnvironment = new NativePersonalUserEnvironment({
     cachePath: path.join(loaded.config.dataDirectory, "shell-environment-cache.json"),
     onUpdated: (env) => {
-      telemetry.applyEnvironment(env);
+      if (env) telemetry.applyEnvironment(env);
+      else telemetry.failEnvironmentProbe();
     },
   });
-  void personalUserEnvironment.resolve().then(
-    (env) => {
-      telemetry.applyEnvironment(env);
-    },
-    () => {
-      telemetry.failEnvironmentProbe();
-    },
-  );
+  void personalUserEnvironment.resolve().catch(() => undefined);
   const hostControl = new NativePersonalHostControl({
     fetch: (deploymentId, input, init) => hostNetwork.partitionFetch(deploymentId, input, init),
   });

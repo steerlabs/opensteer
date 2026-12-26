@@ -164,6 +164,161 @@ describe("Settings → Browser profiles", () => {
     expect(page.querySelector('input[aria-label="New profile name"]')).not.toBeNull();
   });
 
+  it("keeps an unassigned cloud profile deletable, out of Create and both sides of Copy", async () => {
+    const mac = RunnerIdSchema.parse("rnr_88888888-8888-4888-8888-888888888888");
+    const cloud = RunnerIdSchema.parse("rnr_99999999-9999-4999-8999-999999999999");
+    const { page } = await mount({
+      cloud: true,
+      homes: [cloud, mac],
+      placements: [],
+      profiles: [
+        { homeRunnerId: cloud, id: "bpr_old", name: "Earlier" },
+        { homeRunnerId: mac, id: "bpr_mac", name: "Work" },
+        { homeRunnerId: mac, id: "bpr_other", name: "Shop" },
+      ],
+    });
+    const old = button(page, "Manage Earlier");
+    expect(old.closest(".settings-item")?.textContent).toContain(
+      "This Cloud Computer has no browser yet.",
+    );
+    await click(old);
+    expect(menuItems()).toEqual(["Rename", "Delete profile"]);
+    await click(old);
+    await click(button(page, "Manage Work"));
+    await click(menuItem("Copy sign-ins…"));
+    for (const side of ["from", "to"]) {
+      await click(button(page, "Copy sign-ins " + side));
+      expect(document.querySelector('[role="menu"]')?.textContent).not.toContain("Earlier");
+      await click(button(page, "Copy sign-ins " + side));
+    }
+    await click(button(page, "New profile"));
+    expect(page.querySelector(".profile-name-field")?.textContent).toBe("Studio Mac");
+    await click(button(page, "With sign-ins from"));
+    expect(document.querySelector('[role="menu"]')?.textContent).not.toContain("Earlier");
+    const { page: alone } = await mount({ cloud: true, homes: [], placements: [] });
+    await click(button(alone, "New profile"));
+    await type(alone.querySelector("input")!, "Cloud");
+    expect(button(alone, "Create profile").disabled).toBe(true);
+    expect(alone.textContent).toContain("This Cloud Computer has no browser yet.");
+  });
+
+  it("creates an empty profile by default, including on older Homes", async () => {
+    for (const canCopy of [true, false]) {
+      const { page, dispatch } = await mount({ canCopy });
+      dispatch.mockResolvedValueOnce({
+        type: "browser.profile.create",
+        profile: { id: "bpr_new", name: "Cloud" },
+      } as never);
+      await click(button(page, "New profile"));
+      expect(page.querySelector('[aria-label="With sign-ins from"]')?.textContent).toBe(
+        canCopy ? "None" : undefined,
+      );
+      await type(page.querySelector("input")!, "Cloud");
+      await click(button(page, "Create profile"));
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ type: "browser.profile.create", input: { name: "Cloud" } }),
+      );
+      expect(page.querySelector('input[aria-label="New profile name"]')).toBeNull();
+    }
+  });
+
+  it("copies only to the returned profile and names incomplete sites on its row", async () => {
+    const home = RunnerIdSchema.parse("rnr_99999999-9999-4999-8999-999999999999");
+    const other = RunnerIdSchema.parse("rnr_88888888-8888-4888-8888-888888888888");
+    const { page, dispatch, setProfiles, snapshot } = await mount({ homes: [other, home] });
+    const profile = { id: "bpr_new", name: "Cloud", homeRunnerId: home };
+    await click(button(page, "New profile"));
+    await type(page.querySelector("input")!, profile.name);
+    await click(page.querySelector<HTMLButtonElement>(".profile-name-field__home")!);
+    await click(radioMenuItem("Desk Mac"));
+    await click(button(page, "With sign-ins from"));
+    await click(radioMenuItem("Work"));
+    expect(
+      page.querySelector('.browser-profile-settings__create [role="status"]')?.textContent,
+    ).toBe("Some sites may ask you to sign in again.");
+    dispatch
+      .mockResolvedValueOnce({ type: "browser.profile.create", profile } as never)
+      .mockResolvedValueOnce({
+        type: "browser.sign-in.copy",
+        copied: 2,
+        skipped: [],
+        storage: [{ site: "https://shop.test", reason: "may-ask-again" }],
+      } as never);
+    await click(button(page, "Create profile"));
+    expect(dispatch.mock.calls.map(([c]) => c)).toMatchObject([
+      { type: "browser.profile.create", input: { name: "Cloud", homeRunnerId: home } },
+      { type: "browser.sign-in.copy", from: "bpr_work", to: profile.id },
+    ]);
+    await setProfiles([...snapshot.browserProfiles, profile]);
+    expect(button(page, "Manage Cloud").closest(".settings-item")?.textContent).toContain(
+      "shop.test may ask you to sign in again.",
+    );
+    await click(button(page, "New profile"));
+    expect(button(page, "With sign-ins from").textContent).toBe("None");
+  });
+
+  it("never substitutes a different source or guesses a destination after a lost create", async () => {
+    const { page, dispatch, setProfiles, snapshot } = await mount();
+    await click(button(page, "New profile"));
+    await type(page.querySelector("input")!, "Cloud");
+    await click(button(page, "With sign-ins from"));
+    await click(radioMenuItem("Work"));
+    await setProfiles(snapshot.browserProfiles.filter((p) => p.name !== "Work"));
+    expect(button(page, "Create profile").disabled).toBe(true);
+    await click(button(page, "With sign-ins from"));
+    await click(radioMenuItem("Shopping"));
+    dispatch.mockResolvedValueOnce({ type: "browser.profile.delete" } as never);
+    await click(button(page, "Create profile"));
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(button(page, "With sign-ins from").textContent).toBe("Shopping");
+  });
+
+  it("keeps the first profile when copying from Chrome fails and retries only the copy", async () => {
+    const id = createId("browserSource");
+    const { page, dispatch, setProfiles } = await mount({
+      profiles: [],
+      chromeSources: [{ id, name: "Desk", connected: true }],
+    });
+    const profile = { id: "bpr_new", name: "Cloud", homeRunnerId: null };
+    await click(button(page, "New profile"));
+    await type(page.querySelector("input")!, profile.name);
+    await click(button(page, "With sign-ins from"));
+    await click(radioMenuItem("Chrome — Desk"));
+    expect(
+      page.querySelector('.browser-profile-settings__create [role="status"]')?.textContent,
+    ).toBe("Some sites may ask you to sign in again.");
+    dispatch
+      .mockResolvedValueOnce({ type: "browser.profile.create", profile } as never)
+      .mockRejectedValueOnce(
+        new HostClientRequestError({
+          code: "conflict",
+          reason: "cloud-browser-outdated",
+          message: "private",
+          status: 409,
+        }),
+      );
+    await click(button(page, "Create profile"));
+    await setProfiles([profile]);
+    const row = button(page, "Manage Cloud").closest<HTMLElement>(".settings-item")!;
+    expect(row.querySelector('[role="alert"]')?.textContent).toBe(
+      "This cloud browser needs an update before it can copy sign-ins.",
+    );
+    expect(row.textContent).not.toContain("private");
+    dispatch.mockResolvedValueOnce({
+      type: "browser.sign-in.copy",
+      copied: 1,
+      skipped: [],
+    } as never);
+    await click(button(row, "Retry copy"));
+    const copy = { type: "browser.sign-in.copy", from: id, to: profile.id };
+    expect(dispatch.mock.calls.map(([c]) => c)).toMatchObject([
+      { type: "browser.profile.create" },
+      copy,
+      copy,
+    ]);
+    expect(row.textContent).toContain("Copied sign-ins for 1 site.");
+  });
+
   it("pre-fills Mac → Cloud when there is one local and one cloud profile, copies with one button, and shows the honest note", async () => {
     const cloudRunnerId = RunnerIdSchema.parse("rnr_77777777-7777-4777-8777-777777777777");
     const macRunnerId = RunnerIdSchema.parse("rnr_99999999-9999-4999-8999-999999999999");
@@ -428,7 +583,7 @@ describe("Settings → Browser profiles", () => {
     );
     await click(button(page, "Copy"));
     expect(page.textContent).toContain(
-      "Not copied. This cloud browser needs an update before it can copy sign-ins. Try again later.",
+      "This cloud browser needs an update before it can copy sign-ins.",
     );
     expect(page.textContent).not.toContain("RAW_CLOUD_TEXT_SHOULD_NOT_APPEAR");
 
@@ -644,6 +799,7 @@ it("distinguishes the next selection from the current route during hand-back", a
 
 async function mount(
   input: {
+    readonly cloud?: boolean;
     readonly manageable?: boolean;
     readonly canCopy?: boolean;
     readonly path?: string;
@@ -706,6 +862,9 @@ async function mount(
   const base = hostClient.getSnapshot();
   const snapshot = {
     ...base,
+    identityConfig: input.cloud
+      ? { ...base.identityConfig!, homeKind: "cloud-computer" as const }
+      : base.identityConfig,
     browserProfileManageAvailable: input.manageable ?? true,
     browserSignInCopyAvailable: input.canCopy ?? input.manageable ?? true,
     browserProfileDeletions: input.deletions,
@@ -719,13 +878,15 @@ async function mount(
         id: "computer-delete",
         selfRunnerId: RunnerIdSchema.parse("rnr_88888888-8888-4888-8888-888888888888"),
         name: "Studio Mac",
+        kind: "computer",
         status: "offline",
       },
       {
         ...base.machines[0]!,
         id: "restart-device",
         selfRunnerId: RunnerIdSchema.parse("rnr_99999999-9999-4999-8999-999999999999"),
-        name: "Desk Mac",
+        name: input.cloud ? "Cloud Computer" : "Desk Mac",
+        kind: input.cloud ? "home" : "computer",
         status: "online",
       },
     ],

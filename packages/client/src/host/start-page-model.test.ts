@@ -84,6 +84,42 @@ describe("start page projection", () => {
       client.dispose();
     }
   });
+  it("explains a cloud profile with no browser even when another computer can browse", () => {
+    const client = new MockHostClient({ latencyMs: 0, now });
+    try {
+      const snapshot = client.getSnapshot();
+      const homeRunnerId = snapshot.browserProfiles.find((p) => p.id === work)!.homeRunnerId!;
+      const cloud = {
+        ...snapshot,
+        connection: "connected" as const,
+        identityConfig: { ...snapshot.identityConfig!, homeKind: "cloud-computer" as const },
+        browserPlacements: snapshot.browserPlacements.filter((p) => p.runnerId !== homeRunnerId),
+      };
+      const choice = startPageIndex({ snapshot: cloud }).profiles.find(
+        (p) => p.presentation.name === "Work",
+      )!;
+      expect(choice.available).toBe(false);
+      expect(profileAwayWords(choice)).toBe("This Cloud Computer has no browser yet.");
+      // When the Account adds its browser only the assigned profile can use it.
+      cloud.browserPlacements.push({
+        kind: "runner",
+        runnerId: homeRunnerId,
+        label: "Cloud",
+        available: true,
+        environmentIds: [],
+        runtimeId: null,
+        hosted: { browserId: "one", computerId: homeRunnerId, profileId: personal },
+      });
+      const profiles = startPageIndex({ snapshot: cloud }).profiles;
+      const earlier = profiles.find((p) => p.presentation.name === "Work")!;
+      expect(earlier.available).toBe(false);
+      expect(profileAwayWords(earlier)).toContain("Delete it and create a new profile.");
+      expect(profiles.find((p) => p.presentation.name === "Personal")?.available).toBe(true);
+    } finally {
+      client.dispose();
+    }
+  });
+
   it("says where each profile lives from its home, and refuses one whose home is away by name", () => {
     const client = new MockHostClient({ latencyMs: 0, now });
     try {

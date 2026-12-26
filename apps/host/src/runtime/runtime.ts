@@ -288,6 +288,7 @@ import {
   ExecutionCoordinator,
   KeyedAdmissionQueue,
   RealtimeHub,
+  runAuthorityScope,
   RunnerRegistry,
   type RunnerIdentity,
   type RunnerStreamLossReason,
@@ -2800,7 +2801,10 @@ export async function createHostRuntime(
           break;
         case "grantsRevoked":
           endGrants(reaction.grants);
-          realtime.wake(syncHead, new Set(["authority"]));
+          realtime.wake(
+            syncHead,
+            new Set(["authority", ...reaction.grants.map(({ runId }) => runAuthorityScope(runId))]),
+          );
           break;
         case "requestChanged":
           taskQuestions?.requestChanged(reaction);
@@ -2860,7 +2864,7 @@ export async function createHostRuntime(
           wakeExecutionCoordinator();
           executionLeaseLoop?.wake();
           liveText.finish(reaction, syncHead);
-          realtime.wake(syncHead, new Set(["authority"]));
+          realtime.wake(syncHead, new Set(["authority", runAuthorityScope(reaction.runId)]));
           if (reaction.attemptOnly) break;
           if (personalTelemetry?.hasListeners()) {
             void emitRunFinishedTelemetry(
@@ -3235,7 +3239,7 @@ export async function createHostRuntime(
       enableBrowserExits();
       const changed = JSON.stringify(home.placement) !== before;
       if (runnersRegistry && changed)
-        announceResources("browser-placement", "browser-availability", "tab");
+        announceResources("browser-home", "browser-placement", "browser-availability", "tab");
       if (coloursChanged) announceResources("browser-profile");
       return changed || coloursChanged;
     };
