@@ -34,6 +34,7 @@ import {
   DesktopCloseHostWebSocketInputSchema,
   DesktopDeploymentSelectionSchema,
   desktopHostRequestIdHeader,
+  desktopBrowserParentHeader,
   isDesktopUiOrigin,
   DesktopHostRequestIdSchema,
   DesktopHostTransportErrorCodeSchema,
@@ -492,6 +493,7 @@ export class DesktopHostTransport extends HostTransport {
       : body
         ? bufferedHostResponseTimeoutMs(body.byteLength)
         : undefined;
+    const initiator = "initiatorOrigin" in request ? request.initiatorOrigin : undefined;
     const forwarded = {
       expectedDeploymentId: deploymentId,
       ...(attachment ? { expectedAttachmentKey: attachment.resolved.key } : {}),
@@ -504,7 +506,9 @@ export class DesktopHostTransport extends HostTransport {
                 ...(expectedSession ? { [expectedMutationSessionHeader]: expectedSession } : {}),
                 ...(presence ? { [presenceHeader]: presence } : {}),
               }
-            : {},
+            : pathname === "/v1/rpc/browser.hosted.open" && isDesktopUiOrigin(initiator)
+              ? { [desktopBrowserParentHeader]: initiator }
+              : {},
       },
       method: request.method,
       path,
@@ -512,7 +516,6 @@ export class DesktopHostTransport extends HostTransport {
       ...(body ? { body } : {}),
       ...(timeoutMs ? { timeoutMs } : {}),
     };
-    const initiator = "initiatorOrigin" in request ? request.initiatorOrigin : undefined;
     const command = pathname === "/v1/rpc/commands.dispatch" && body ? observedCommand(body) : null;
     // Enrolling this computer is desktop-local setup main completes, whichever of the
     // window's UIs asked: the route admitted only Opensteer's own UI or the Home's own.

@@ -506,7 +506,13 @@ export class HostedHome {
       throw new OpensteerError({ code: "not_found", message: "Browser unavailable." });
     return browser;
   }
-  async open(ownerId: UserId, sessionId: AuthSessionId, input: HostedOpen, signal?: AbortSignal) {
+  async open(
+    ownerId: UserId,
+    sessionId: AuthSessionId,
+    input: HostedOpen,
+    signal?: AbortSignal,
+    parent?: string,
+  ) {
     const browser = this.check(ownerId, input.browserId);
     const { catalog } = browser;
     const watch = input.watch
@@ -558,7 +564,7 @@ export class HostedHome {
     const reply = await this.#ask(
       browser,
       "open",
-      { ...session, ...watch },
+      { ...session, ...watch, ...(parent !== undefined && { parent }) },
       signal,
       !input.watch,
     ).catch((error: unknown) => {
