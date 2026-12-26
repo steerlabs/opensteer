@@ -163,6 +163,8 @@ interface WakeAttempt {
 interface WakeNotice {
   /** The task can be sent now: it is queued there, and that wakes the computer. */
   readonly sends: boolean;
+  readonly onWrite?: () => void;
+  readonly waking?: true;
   /** It sleeps and nobody has asked for it yet. */
   readonly resting?: true;
   readonly message: string;
@@ -184,7 +186,7 @@ export function useWorkspaceWake(
   chosenEnvironmentId: string | null,
   scope: string | null,
   draft?: {
-    readonly waking: boolean;
+    readonly opens?: string;
     readonly target: WorkspaceDraftTarget | undefined;
     readonly home: ExecutionComputer | undefined;
     readonly select: (id: string) => void;
@@ -203,11 +205,21 @@ export function useWorkspaceWake(
   // Only the personal main has both flags. Keep the legacy secondary
   // workspace distinct from Home when both are present.
   const personal = computer?.home && available;
+  const unavailable =
+    draft?.target &&
+    (draft.target.scope !== scope ||
+      !computer ||
+      computer.environmentId !== draft.target.environmentId ||
+      (!available && (!computer.online || !computer.canExecuteTasks || computer.agentsStopped)));
+  // The picker can show a fallback while the draft still belongs elsewhere.
+  // Opening or editing that draft must respect the same choice as Send.
+  const { wakeComputer, waking } = useWakeForPerson(
+    client,
+    draft && scope && !replaced && !unavailable && current?.phase !== "stopped" ? computer : null,
+    draft?.opens,
+  );
   // A newly accepted wake supersedes a failed manual attempt for the same draft.
-  const active =
-    current !== null &&
-    (available || replaced) &&
-    !(draft?.waking && !replaced && current.phase !== "stopped");
+  const active = current !== null && (available || replaced) && !waking;
 
   useEffect(() => {
     if (!active) {
@@ -227,12 +239,6 @@ export function useWorkspaceWake(
 
   if (!client) return null;
 
-  const unavailable =
-    draft?.target &&
-    (draft.target.scope !== scope ||
-      !computer ||
-      computer.environmentId !== draft.target.environmentId ||
-      (!available && (!computer.online || !computer.canExecuteTasks || computer.agentsStopped)));
   if (replaced || unavailable) {
     // The picker can fall back to Home after a removal. Never silently send
     // the waiting draft to a different computer.
@@ -270,9 +276,11 @@ export function useWorkspaceWake(
         ? `Your Cloud Computer was shut down. ${workspaceSettings} Choose Start computer.`
         : `Linux was stopped manually. ${workspaceSettings} Choose Start Linux.`,
     };
-  if (current?.phase === "waiting" || (!current && sends && draft?.waking))
+  if (current?.phase === "waiting" || (!current && sends && waking))
     return {
       sends,
+      waking: true,
+      ...(waking ? { onWrite: wakeComputer } : {}),
       message:
         (personal ? "Waking your computer…" : "Waking Linux…") +
         (sends ? "" : " You can send your draft once it connects."),
@@ -313,6 +321,7 @@ export function useWorkspaceWake(
   const name = personal ? "Your Cloud Computer" : "Linux";
   return {
     sends,
+    ...(sends ? { onWrite: wakeComputer } : {}),
     ...(sends && !current ? { resting: true as const } : {}),
     message:
       failure +

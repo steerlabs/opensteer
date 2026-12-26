@@ -17,7 +17,6 @@ import {
   useHomeSuggestions,
   useManagerSetUp,
   useTaskStarts,
-  useWakeForPerson,
   useWorkspaceWake,
 } from "@opensteer/client/react";
 import { clientScopeKey } from "@opensteer/client/connections";
@@ -290,9 +289,8 @@ function NewTaskComposer({
     selection,
   } = execution;
   const activeComputer = execution.computers.selected;
-  const { wakeComputer, waking } = useWakeForPerson(hostClient, activeComputer, "new");
   const wake = useWorkspaceWake(hostClient, activeComputer, chosenEnvironmentId, scopeKey, {
-    waking,
+    opens: "new",
     target,
     home: execution.computers.options.find((item) => item.home),
     select: pickComputer,
@@ -482,7 +480,7 @@ function NewTaskComposer({
             setLeaving(true);
             return startThread(...sent).finally(() => setLeaving(false));
           }}
-          onWrite={wakeComputer}
+          onWrite={wake?.onWrite}
           placeContext={placeContext}
           placeholder={
             wake

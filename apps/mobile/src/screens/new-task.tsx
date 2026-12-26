@@ -10,7 +10,6 @@ import {
   useModelName,
   useNewTaskChoice,
   useTaskStarts,
-  useWakeForPerson,
   useWorkspaceWake,
 } from "@opensteer/client/react";
 import { type ActionLineValue } from "../ui/action-line.js";
@@ -285,14 +284,12 @@ function NewTask(
   const hold = mainComputerHold(snapshot.mainComputer);
   const cloudReady = waitingCloudComputer(snapshot.mainComputer);
   // Until the socket confirms a scope, we cannot judge the saved workspace owner.
-  const { wakeComputer, waking } = useWakeForPerson(hostClient, selectedComputer);
   const wake = useWorkspaceWake(
     scopeKey === null ? null : hostClient,
     selectedComputer,
     chosenEnvironmentId,
     scopeKey,
     {
-      waking,
       target,
       home: computers.options.find((item) => item.home),
       select: selectComputer,
@@ -311,7 +308,7 @@ function NewTask(
 
   const changeText = (next: string): void => {
     setLine(null);
-    if (next !== text) wakeComputer();
+    if (next !== text) wake?.onWrite?.();
     // A refused save keeps the words on screen; the store says it is unsaved.
     void drafts.writeDraft(deploymentId, userId, draftKey, next, { debounce: true }).catch(noop);
   };
@@ -517,7 +514,9 @@ function NewTask(
     onFolder?.(command.folder ?? null);
     onGroup(command.groupId ?? null);
   };
-  const status = homeComputerStatus(selectedComputer, phase === "ready" ? "ready" : "offline");
+  const status = wake?.waking
+    ? null
+    : homeComputerStatus(selectedComputer, phase === "ready" ? "ready" : "offline");
   const place = newTaskPlace({ computers, folder: activeFolder, group, groups });
   const written = text.trim() !== "" || staged.items.length > 0 || places.chosen > 0;
   const startManager = async (): Promise<void> => {
@@ -625,7 +624,7 @@ function NewTask(
       hostClient={hostClient}
       inputRef={input}
       onChangeText={changeText}
-      onWrite={wakeComputer}
+      onWrite={wake?.onWrite}
       onEditorFocus={props.onEditorFocus}
       onChooseAI={(pickerAttemptId, conversation) =>
         navigation.navigate("NewThread", {

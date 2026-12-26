@@ -1549,6 +1549,40 @@ it("offers wake on the main Cloud Computer without a pick and respects a subsequ
   expect(create).not.toHaveBeenCalled();
 });
 
+it("leaves a sleeping main alone until a draft from another sign-in is aimed at it", async () => {
+  const { host, container, render, snapshot, drafts, deploymentId } = await loadHome();
+  const main = snapshot.environments.find((e) => e.kind === "main")!;
+  snapshot.environments.splice(0, snapshot.environments.length, main);
+  main.managedWorkspace = true;
+  main.can = { executeTasks: true, wakeWorkspace: true };
+  host.setEnvironmentConnected(main.id, false);
+  const wake = vi.fn(async () => ({ ok: true, data: {} }));
+  Object.defineProperty(host.rpc, "machines.wakeWorkspace", { configurable: true, value: wake });
+  const key = newTaskDraftKey(homeDraftId);
+  await drafts.writeDraft(deploymentId, snapshot.user!.id, key, "Read the project");
+  await drafts.writeWorkspaceTarget(deploymentId, snapshot.user!.id, key, {
+    environmentId: main.id,
+    scope: "earlier session",
+  });
+  await render();
+  expect(container.textContent).toContain("different sign-in");
+  const touch = () =>
+    act(async () => {
+      container
+        .querySelector("textarea")!
+        .dispatchEvent(new Event("touchstart", { bubbles: true }));
+    });
+  await touch();
+  await act(async () => harness.composerProps!.onChangeText("Read the project again"));
+  expect(wake).not.toHaveBeenCalled();
+  const choose = [...container.querySelectorAll<HTMLElement>('[role="button"]')].find(
+    (button) => button.textContent === "Use Mac mini",
+  );
+  await act(async () => choose!.click());
+  await touch();
+  expect(wake.mock.calls).toEqual([[{ environmentId: main.id }]]);
+});
+
 it("starts a sleeping Cloud Computer with the first words, and sends the task at once", async () => {
   const { host, container, render, snapshot, drafts, deploymentId } = await loadHome();
   const main = snapshot.environments.find((e) => e.kind === "main")!;
@@ -1589,6 +1623,7 @@ it("starts a sleeping Cloud Computer with the first words, and sends the task at
   await act(async () => harness.composerProps!.onChangeText("Run the tests"));
   await vi.waitFor(async () => expect((await saved())?.text).toBe("Run the tests"));
   expect(container.textContent).toContain("Waking your computer…");
+  expect(container.textContent).not.toContain("Asleep");
   expect(wake.mock.calls).toEqual([[{ environmentId: main.id }]]);
   await act(async () => harness.composerProps!.onChangeText("Run the tests"));
   expect(harness.composerProps?.blocker).toBeNull();

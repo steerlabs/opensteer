@@ -466,6 +466,38 @@ it.each(["sleep", "removal"])(
   },
 );
 
+it("leaves a sleeping fallback alone on open and input after a draft’s computer is removed", async () => {
+  const { target, wake } = await selectSleepingComputer();
+  closeWindow();
+  const environments = client.getSnapshot().environments;
+  environments.splice(
+    environments.findIndex((e) => e.id === target),
+    1,
+  );
+  const main = environments.find((e) => e.kind === "main")!;
+  main.managedWorkspace = true;
+  main.can = { executeTasks: true, wakeWorkspace: true };
+  client.setEnvironmentConnected(main.id, false);
+  Object.defineProperty(navigator, "userActivation", {
+    configurable: true,
+    value: { isActive: true },
+  });
+  onTestFinished(() => void Reflect.deleteProperty(navigator, "userActivation"));
+  await mount("/", { sameHost: true });
+  expect(document.body.textContent).toContain("Use Mac mini");
+  expect(wake).not.toHaveBeenCalled();
+  const field = composerField(document.body);
+  await click(field);
+  await write(field, "Check this branch again");
+  expect(wake).not.toHaveBeenCalled();
+  const choose = [...document.querySelectorAll("button")].find(
+    (item) => item.textContent === "Use Mac mini",
+  );
+  await click(choose!);
+  await click(field);
+  expect(wake.mock.calls).toEqual([[{ environmentId: main.id }]]);
+});
+
 it.each(["removed", "unlinked", "another login"])(
   "requires a deliberate switch before using Home for a Linux draft after %s",
   async (change) => {
