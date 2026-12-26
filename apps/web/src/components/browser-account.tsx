@@ -3,10 +3,12 @@ import { unwrapRpcResult, type HostClient, type HostSnapshot } from "@opensteer/
 import { useHostSelector } from "@opensteer/client/react";
 import type { DeploymentAccessSnapshot } from "@opensteer/protocol/desktop";
 import { shellPerson } from "../account/shell-person.js";
+import { forgetSignedInAt, leaveToSignIn, signedOutBySwitch } from "../account/signed-in-at.js";
 import { rememberSignedOutHere } from "../account/signed-out-here.js";
 import {
   accountPortalAccountUrl,
   accountPortalSignInUrl,
+  accountPortalSilentSignInUrl,
   leaveThroughAccountPortal,
   websiteSignInOrigin,
 } from "../portal/account-portal.js";
@@ -199,6 +201,7 @@ async function endThisBrowsersSession(hostClient: HostClient): Promise<void> {
   unwrapRpcResult(await hostClient.rpc["auth.signOut"]({}));
   forget(accountEmailKey);
   forget(agentsHomeKey);
+  forgetSignedInAt();
   rememberSignedOutHere();
   await clearLocalDraftsAndSetup();
 }
@@ -206,11 +209,33 @@ async function endThisBrowsersSession(hostClient: HostClient): Promise<void> {
 /**
  * This browser's session with an Opensteer the website opens has ended (it expired, or was signed
  * out elsewhere). Signing in again goes through the website with the person's provider, and the
- * website opens this Opensteer again.
+ * website opens this Opensteer again. Where it ended because Opensteer switched to another
+ * computer, the website does that at once, with nothing to press.
  */
-export function SignInAgain({ portalOrigin }: { readonly portalOrigin: string }) {
+export function SignInAgain({
+  opening,
+  portalOrigin,
+}: {
+  /** What shows while the website is asked. */
+  readonly opening: ReactNode;
+  readonly portalOrigin: string;
+}) {
   const [email] = useState(rememberedAccountEmail);
   const [going, setGoing] = useState(false);
+  const [switched] = useState(signedOutBySwitch);
+  const [asks, setAsks] = useState(switched === null);
+  useEffect(() => {
+    let shown = true;
+    void switched?.then((is) => {
+      if (!shown) return;
+      if (is) leaveToSignIn(accountPortalSilentSignInUrl(portalOrigin));
+      else setAsks(true);
+    });
+    return () => {
+      shown = false;
+    };
+  }, [portalOrigin, switched]);
+  if (!asks) return opening;
   return (
     <SetupFrame
       account={false}

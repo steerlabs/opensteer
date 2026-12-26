@@ -473,7 +473,12 @@ function AppScreens({
       snapshot.identityConfig.setupState === "complete" &&
       !snapshot.identityConfig.localPasswordEnabled
     )
-      return <SignInAgain portalOrigin={portalOrigin} />;
+      return (
+        <SignInAgain
+          opening={<Splash detail="Signing you in…" quiet />}
+          portalOrigin={portalOrigin}
+        />
+      );
     return (
       <HostAccessOnboarding
         admitted={setupAdmission === "admitted"}

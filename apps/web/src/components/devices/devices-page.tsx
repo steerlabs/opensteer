@@ -34,6 +34,7 @@ import {
 } from "./main-computer-card.js";
 import { useHomeKind } from "./home-facts.js";
 import { deviceRoute } from "./device-routes.js";
+import { forgetSignedInAt } from "../../account/signed-in-at.js";
 import { rememberSignedOutHere } from "../../account/signed-out-here.js";
 import { useSignOutRequest } from "../places/place-account.js";
 
@@ -104,6 +105,7 @@ export function DevicesSection() {
         // Only an app window's own session gets here: a browser window signs out through the
         // app's sign-out, which also ends its website sign-in.
         if (row.session.current) {
+          forgetSignedInAt();
           rememberSignedOutHere();
           window.location.assign("/");
           return;
