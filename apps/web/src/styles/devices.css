@@ -76,13 +76,6 @@ a.devices-main__open:focus-visible {
   font-size: var(--text-lg);
 }
 
-.main-hold__actions {
-  display: flex;
-  flex-direction: column;
-  align-self: center;
-  gap: var(--space-4);
-}
-
 .main-hold__stop {
   flex: none;
   align-self: center;
@@ -211,7 +204,7 @@ a.devices-row:focus-visible {
 }
 
 /* A status that wraps keeps its dot on the first line, not halfway down. */
-.devices-row__status > .status-dot {
+.devices-row__status > :is(.status-dot, .spinner) {
   margin-top: calc((1lh - 7px) / 2);
 }
 

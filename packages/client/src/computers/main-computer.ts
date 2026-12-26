@@ -55,21 +55,18 @@ export const mainComputerCopy = {
   "change.work.any": "Your tasks and automations move along and go on with their messages so far.",
   "change.stays": "Staying on {old}: {work}, for the files in {folders} there.",
   "change.stays.any": "Those that work in a folder of their own on {old} stay there.",
-  "ready.title": "Your Cloud Computer is ready",
-  "ready.detail":
-    "Recent changes copy first, then running tasks stop. Allow a minute or two for Opensteer to switch. Sign in to your AI accounts there once.",
-  "ready.switch": "Switch",
-  "ready.prepare": "Get it ready",
-  "ready.move": "Move Opensteer",
-  "ready.stop": "Stop",
-  "ready.offer": "Get your Cloud Computer ready?",
-  "ready.explain":
-    "Copy Opensteer’s files to your Cloud Computer while you work. This can slow your connection. You have 7 days to switch. Stop in Devices keeps files already copied and doesn’t cancel your subscription.",
-  "ready.later": "Not now",
-  "ready.copyingTitle": "Getting your Cloud Computer ready",
-  "ready.copying": "Copying your files there while you work · {percent}%",
-  "starting.title": "Your Cloud Computer is starting",
-  "starting.detail": "You can start tasks when it’s ready. This goes away by itself.",
+  "switch.action": "Switch",
+  "switch.stop": "Stop",
+  "switch.stopHere": "Stop. Your agents stay on {computer}.",
+  "switch.copying": "Copying your files",
+  "switch.unmeasured": "Switches when your files are there",
+  "switch.measured": "Switches in about {time}",
+  "switch.now": "Switching now",
+  "switch.stopping": "Stopping…",
+  "switch.full": "Couldn’t switch. {computer} is out of space.",
+  "switch.failed": "Couldn’t switch. Try again.",
+  "switch.resting": "Switching to {target}.",
+  "starting.title": "Starting your Cloud Computer.",
   "continue.action": "Continue on {main}",
   "continue.detail": "It goes on there with its messages so far.",
   "continue.detailFolder":
@@ -82,24 +79,8 @@ export const mainComputerCopy = {
   "change.moving": "Moving…",
   "change.phone": "Change it from a computer",
   "move.title": "Moving to {target}…",
-  "move.preparing": "Getting ready",
-  "move.copying": "Copying your files while you work · {percent}%",
-  "move.packing": "Packing up · {percent}%",
-  "move.waiting": "Waiting for {target} · keep both on",
-  "move.stopping": "Stopping…",
-  "move.stop": "Stop",
-  "move.stopTitle": "Stop moving Opensteer?",
-  "move.stopDetail": "Opensteer stays on {name}.",
-  "move.held": "You may need to send again after the move.",
   "moved.title": "Opensteer now runs on {target}. This computer is one of your devices.",
-  "stayed.disk-full":
-    "Opensteer didn’t move: the disk of the computer it runs on is full. Free up space there, then move it again.",
-  "stayed.write-failed":
-    "Opensteer didn’t move: something kept it from finishing. Check that both computers are on, connected and up to date, then move it again.",
-  "stayed.archive-refused":
-    "Opensteer didn’t move: your Opensteer account didn’t accept the copy. Move it again.",
   "paused.title": "Opensteer is paused",
-  "paused.held": "Sends when Opensteer continues",
   "paused.detail":
     "It can’t reach your account right now, so it isn’t starting tasks or automations. It continues by itself when it can.",
   "paused.detailElsewhere":
@@ -129,6 +110,7 @@ export const mainComputerCopy = {
   "target.cloud": "your Cloud Computer",
   "target.thisComputer": "this computer",
   "target.unknown": "another computer",
+  "target.other": "Another computer",
 } as const;
 
 export type MainComputerCopyId = keyof typeof mainComputerCopy;
@@ -170,32 +152,12 @@ export function mainComputerTargetName(target: MainComputerStatus["target"]): st
   return target.kind === "mac" ? target.name : mainComputerWords("target.cloud");
 }
 
-/** A move in progress, as every app shows it in place of the main computer and the composer. */
-export interface MainComputerMoveView {
-  readonly kind: "moving";
-  /** "Moving to Studio Mac…": with the step and Stop, one line each at phone width. */
-  readonly title: string;
-  /**
-   * The honest step: "Getting ready", "Copying your files while you work · 40%", "Packing up · 40%",
-   * "Waiting for Studio Mac · keep both on".
-   */
-  readonly step: string;
-  /** Stop stays offered while the move can still be stopped. */
-  readonly canStop: boolean;
-  /** What a message, task or approval sent meanwhile says; null while everything goes on as usual. */
-  readonly held: string | null;
-}
-
+/** Opensteer paused, or restored from a backup and waiting for its owner's word. */
 export interface MainComputerPausedView {
   readonly restoreId?: string;
-  readonly kind: "paused";
   readonly title: string;
   readonly detail: string;
-  readonly held: string;
 }
-
-/** Opensteer is moving or paused: what replaces the card and sits where tasks start. */
-export type MainComputerHoldView = MainComputerMoveView | MainComputerPausedView;
 
 const backupTime = (at: string) =>
   new Date(at).toLocaleString(undefined, {
@@ -205,54 +167,125 @@ const backupTime = (at: string) =>
     minute: "2-digit",
   });
 
-export function mainComputerHold(
+export function mainComputerPaused(
   status: MainComputerStatus | null | undefined,
-): MainComputerHoldView | null {
-  if (!status) return null;
-  if (status.restoreId && status.state === "waiting-to-confirm")
+): MainComputerPausedView | null {
+  if (status?.state !== "waiting-to-confirm") return null;
+  if (status.restoreId)
     return {
-      kind: "paused",
       restoreId: status.restoreId,
       title: "Restored from a backup",
       detail: `${status.restoredFrom ? `This backup is from about ${backupTime(status.restoredFrom)}. Anything newer is missing. ` : ""}Resume starts queued tasks, future schedules and new messages. Review queued tasks first. Agents and devices must reconnect separately.`,
-      held: "Opensteer is paused after a restore. Resume in Devices when you’re ready.",
     };
-  if (status.state === "waiting-to-confirm")
-    return {
-      kind: "paused",
-      title: mainComputerWords("paused.title"),
-      detail: mainComputerWords(
-        status.startedElsewhere
-          ? "paused.detailElsewhere"
-          : status.clockWrong
-            ? "paused.detailClock"
-            : "paused.detail",
-      ),
-      held: mainComputerWords("paused.held"),
-    };
-  if (status.state === "moved") return null;
-  if (status.state !== "moving" && status.change === null) return null;
-  const target = mainComputerTargetName(status.target);
-  const change = status.change;
-  const step =
-    change === null || change.step === "preparing"
-      ? mainComputerWords("move.preparing")
-      : // `backing-up` is the archive being written on this computer, ready to be copied.
-        change.step === "backing-up"
-        ? mainComputerWords(change.whileWorking ? "move.copying" : "move.packing", {
-            percent: Math.round(change.fraction * 100),
-          })
-        : change.step === "waiting-for-other-computer"
-          ? mainComputerWords("move.waiting", { target })
-          : mainComputerWords("move.stopping");
-  const working = change?.step === "backing-up" && change.whileWorking === true;
   return {
-    kind: "moving",
-    title: mainComputerWords("move.title", { target }),
-    step,
-    canStop: change !== null && change.step !== "stopping",
-    held: working ? null : mainComputerWords("move.held"),
+    title: mainComputerWords("paused.title"),
+    detail: mainComputerWords(
+      status.startedElsewhere
+        ? "paused.detailElsewhere"
+        : status.clockWrong
+          ? "paused.detailClock"
+          : "paused.detail",
+    ),
   };
+}
+
+/** The computer Opensteer can switch to, or is switching to: its row in Devices on every app. */
+export interface MainComputerSwitchView {
+  /** "Cloud Computer", "Studio Mac" */
+  readonly name: string;
+  readonly cloud: boolean;
+  readonly line: string | null;
+  /** Agents rest: it happens now. */
+  readonly now: boolean;
+  /** What Switch switches to; null once it was pressed. */
+  readonly target: { readonly kind: "cloud-computer"; readonly computerId: string } | null;
+  /** What Stop ends; null while nothing goes on, or it is stopping. */
+  readonly stops: { readonly copyTo?: string } | null;
+}
+
+/** "a minute", "20 minutes", "an hour", "2 hours" */
+function spokenTime(minutes: number): string {
+  if (minutes < 60) return minutes === 1 ? "a minute" : `${minutes} minutes`;
+  const hours = Math.round(minutes / 60);
+  return hours === 1 ? "an hour" : `${hours} hours`;
+}
+
+/** `computer` is the name of the one the agents run on now. */
+export function mainComputerSwitch(
+  status: MainComputerStatus | null | undefined,
+  computer: string,
+): MainComputerSwitchView | null {
+  if (!status || (status.state !== "ok" && status.state !== "moving")) return null;
+  const { change, target, waitingCloudComputer: waiting } = status;
+  // `moving` is the Home's own word that agents rest, whatever step it is at.
+  const now = status.state === "moving";
+  if (change || now) {
+    const stopping = change?.step === "stopping";
+    const minutes = change?.step === "backing-up" ? change.minutesLeft : undefined;
+    return {
+      name:
+        target?.kind === "mac"
+          ? target.name
+          : mainComputerWords(target ? "change.cloud" : "target.other"),
+      cloud: target?.kind === "cloud-computer",
+      line: stopping
+        ? mainComputerWords("switch.stopping")
+        : now
+          ? mainComputerWords("switch.now")
+          : minutes
+            ? mainComputerWords("switch.measured", { time: spokenTime(minutes) })
+            : mainComputerWords("switch.unmeasured"),
+      now: now && !stopping,
+      target: null,
+      stops: change && !stopping ? {} : null,
+    };
+  }
+  if (!waiting) return null;
+  const { computerId } = waiting;
+  // Said only while files really leave: not while they wait for power or another network.
+  const copying = waiting.copied !== undefined && waiting.copied < 1 && !waiting.waitingFor;
+  return {
+    name: mainComputerWords("change.cloud"),
+    cloud: true,
+    line:
+      mainComputerStayedLine(status, computer) ??
+      (copying ? mainComputerWords("switch.copying") : null),
+    now: false,
+    target: { kind: "cloud-computer", computerId },
+    stops: copying ? { copyTo: computerId } : null,
+  };
+}
+
+/** Stop, of a switch that was pressed or of files that only go ahead. */
+export function mainComputerStopCommand(stops: NonNullable<MainComputerSwitchView["stops"]>) {
+  return {
+    ...stops,
+    type: "mainComputer.change.cancel" as const,
+    idempotencyKey: mutationIdempotencyKey("main-computer-change-cancel"),
+  };
+}
+
+/** The one line above every message box while agents can't work, and for no other time. */
+export function mainComputerNotice(
+  snapshot: Pick<
+    HostSnapshot,
+    "environments" | "identityConfig" | "loadedResources" | "machines" | "mainComputer"
+  >,
+): (Omit<MainComputerPausedView, "detail"> & { readonly detail: string | null }) | null {
+  const status = snapshot.mainComputer;
+  if (status?.state === "moving")
+    return {
+      title: mainComputerWords("switch.resting", { target: mainComputerTargetName(status.target) }),
+      detail: null,
+    };
+  const paused = mainComputerPaused(status);
+  if (paused) return paused;
+  const arriving = snapshot.environments.some(
+    ({ filesArriving, managedWorkspace }) => filesArriving && managedWorkspace,
+  );
+  return cloudComputerStarting(snapshot) || arriving
+    ? { title: mainComputerWords("starting.title"), detail: null }
+    : null;
 }
 
 /**
@@ -266,107 +299,20 @@ export function cloudComputerStarting(
     resolveHostHomeKind(snapshot.identityConfig) === "cloud-computer" &&
     snapshot.loadedResources.includes("machine") &&
     !snapshot.machines.some(hostsDeployment) &&
-    snapshot.mainComputer?.state !== "moved" &&
-    mainComputerHold(snapshot.mainComputer) === null
+    (!snapshot.mainComputer ||
+      (snapshot.mainComputer.state === "ok" && snapshot.mainComputer.change === null))
   );
 }
 
-/** The Cloud Computer that waits for this Opensteer; null while none does, or it is moving. */
-export function waitingCloudComputer(
-  status: MainComputerStatus | null | undefined,
-): NonNullable<MainComputerStatus["waitingCloudComputer"]> | null {
-  return status?.waitingCloudComputer ?? null;
-}
-
-export type WaitingCloudAction = "prepare" | "switch" | "move" | "stop";
-
-export function waitingCloudComputerCommand(action: WaitingCloudAction, computerId: string) {
-  if (action === "stop")
-    return {
-      type: "mainComputer.change.cancel" as const,
-      copyTo: computerId,
-      idempotencyKey: mutationIdempotencyKey("stop-copy"),
-    };
-  if (action === "prepare")
-    return {
-      type: "mainComputer.change.prepare" as const,
-      computerId,
-      idempotencyKey: mutationIdempotencyKey("prepare-cloud-computer"),
-    };
-  const move = mainComputerChangeCommand({ kind: "cloud-computer", computerId });
-  return action === "switch" ? { ...move, ifReady: true as const } : move;
-}
-
-/** Only a Home that offers preparation can receive Get it ready. */
-export function waitingCloudComputerView({
-  copied,
-  preparation,
-  waitingFor,
-}: NonNullable<MainComputerStatus["waitingCloudComputer"]>): {
-  readonly action: Exclude<WaitingCloudAction, "stop"> | null;
-  readonly canStop: boolean;
-  readonly title: string;
-  readonly detail: string;
-} {
-  if (preparation === "available")
-    return {
-      action: "prepare",
-      canStop: false,
-      title: mainComputerWords("ready.offer"),
-      detail: mainComputerWords("ready.explain"),
-    };
-  if (waitingFor)
-    return {
-      action: null,
-      canStop: true,
-      title: "Copy paused",
-      detail:
-        waitingFor === "battery"
-          ? "Copying continues when you plug your Mac into power."
-          : "Copying continues when your Mac has a network without a data limit.",
-    };
-  if (preparation === "stopping")
-    return {
-      action: null,
-      canStop: false,
-      title: mainComputerWords("move.stopping"),
-      detail: "Opensteer stays here. Files already copied stay on your Cloud Computer.",
-    };
-  if (copied === undefined)
-    return {
-      action: "move",
-      canStop: false,
-      title: mainComputerWords("ready.title"),
-      detail: mainComputerWords("change.pause"),
-    };
-  if (copied >= 1)
-    return {
-      action: "switch",
-      canStop: true,
-      title: mainComputerWords("ready.title"),
-      detail: mainComputerWords("ready.detail"),
-    };
-  return {
-    action: null,
-    canStop: true,
-    title: mainComputerWords("ready.copyingTitle"),
-    detail: mainComputerWords("ready.copying", { percent: Math.floor(copied * 100) }),
-  };
-}
-
-/** Why the last move ended by itself; null after any other, and once a new one starts. */
+/** Why the last switch ended by itself; null after any other, and once a new one starts. */
 export function mainComputerStayedLine(
   status: MainComputerStatus | null | undefined,
+  computer: string,
 ): string | null {
-  return status?.stayed ? mainComputerWords(`stayed.${status.stayed.reason}`) : null;
-}
-
-/** Said once on the computer Opensteer moved away from; null anywhere else. */
-export function mainComputerMovedLine(
-  status: MainComputerStatus | null | undefined,
-): string | null {
-  if (status?.state !== "moved") return null;
-  return mainComputerWords("moved.title", { target: mainComputerTargetName(status.target) });
+  if (!status?.stayed) return null;
+  return status.stayed.reason === "disk-full"
+    ? mainComputerWords("switch.full", { computer })
+    : mainComputerWords("switch.failed");
 }
 
 /**

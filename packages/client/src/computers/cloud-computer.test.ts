@@ -180,7 +180,7 @@ describe("Cloud Computer screen", () => {
       computer: {
         transferFrom: mockCloudComputerDeploymentId,
         deploymentId: null,
-        status: { reason: expect.stringContaining("Change… next to Your agents run on") },
+        status: { reason: expect.stringContaining("until you switch, in Devices") },
       },
     });
     expect(schedule.pending).toMatchObject([{ ms: 30_000 }]);

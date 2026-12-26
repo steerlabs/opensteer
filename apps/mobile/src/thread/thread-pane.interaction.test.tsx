@@ -2003,16 +2003,16 @@ describe("a conversation with a page", () => {
     );
   });
 
-  it("warns in an open task only while a move holds messages", async () => {
+  it("says in an open task that Opensteer switches only while agents rest", async () => {
     const task = snapshotFor({ entries: [], run: null, threadId: workId });
     const host = fakeHost({ ...task, mainComputer: mockMainComputerStatus("moving-copying") });
     const { container } = await mount(host, workId);
-    const warning = "You may need to send again after the move.";
-    expect(text(container)).not.toContain(warning);
+    const line = "Switching to Alex's MacBook Pro.";
+    expect(text(container)).not.toContain(line);
     host.move({ ...task, mainComputer: mockMainComputerStatus("moving-packing") });
-    expect(text(container)).toContain(warning);
+    expect(text(container)).toContain(line);
     host.move({ ...task, mainComputer: mockMainComputerStatus("ok") });
-    expect(text(container)).not.toContain(warning);
+    expect(text(container)).not.toContain(line);
   });
 
   it("answers a question, live or durable, in the bar, and leaves a draft its bar until asked", async () => {

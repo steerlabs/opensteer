@@ -263,7 +263,7 @@ describe("Opensteer Cloud Computer on the phone", () => {
       "Only those that work with files on your computer need it awake.",
     );
     expect(section("changes")?.rows[0]?.label).toBe(
-      "If Opensteer runs on one of your computers, choose Get it ready in Devices to copy Opensteer’s files to the cloud. You decide when to switch. Your computer stays one of your devices. Sign in to your sites and AI accounts again on the Cloud Computer.",
+      "If Opensteer runs on one of your computers, everything in it is copied to your Cloud Computer while you work: tasks, messages, automations, connected apps and your agents’ files. You switch when you like, in Devices. Sign in to your sites and AI accounts once on your Cloud Computer.",
     );
     expect(row("website-checkout", "address")).toMatchObject({
       kind: "status",
@@ -632,7 +632,7 @@ describe("Opensteer Cloud Computer on the phone", () => {
 
   it("explains the move and links only to the source Home’s Devices", async () => {
     const { refreshDirectory, openDeployment, read } = await open("waiting");
-    expect(section("status")?.footer?.text).toContain("Change… next to Your agents run on");
+    expect(section("status")?.footer?.text).toContain("until you switch, in Devices");
     expect(section("status")?.rows.map((item) => item.key)).not.toContain("devices");
     await press(row("status", "check-status"));
     expect(read).toHaveBeenCalledTimes(2);

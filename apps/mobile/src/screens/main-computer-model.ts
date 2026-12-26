@@ -1,36 +1,36 @@
 import {
-  mainComputerHold,
+  mainComputerPaused,
+  mainComputerStayedLine,
+  mainComputerSwitch,
   mainComputerWords,
-  waitingCloudComputer,
-  waitingCloudComputerView,
-  type WaitingCloudAction,
+  type MainComputerSwitchView,
 } from "@opensteer/client/computers";
 import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
 
 /**
- * The phone's Main computer rows on Devices: the computer and Change…, or, while Opensteer moves
- * or is paused, that status in their place (with Stop while the move can still be stopped).
+ * The phone's Main computer rows on Devices: the computer, the one Opensteer can switch to or is
+ * switching to with its Switch and Stop, and Change…; or, while Opensteer is paused, that.
  */
 export function mainComputerRows(input: {
   readonly status: MainComputerStatus | undefined;
   readonly computer: NativeSettingsRow;
   /** Null while the Home can't be reached, which would have to answer it. */
   readonly onChange: (() => void) | null;
-  readonly onStop: () => void;
-  readonly onCloud?: (action: WaitingCloudAction, computerId: string) => void;
+  readonly onSwitch: (target: NonNullable<MainComputerSwitchView["target"]>) => void;
+  readonly onStop: (stops: NonNullable<MainComputerSwitchView["stops"]>) => void;
   readonly onResume?: (id: string) => void;
 }): readonly NativeSettingsRow[] {
-  const hold = mainComputerHold(input.status);
-  const restoreId = hold?.kind === "paused" ? hold.restoreId : undefined;
-  if (hold?.kind === "paused")
+  const paused = mainComputerPaused(input.status);
+  const restoreId = paused?.restoreId;
+  if (paused)
     return [
       {
         key: "main-paused",
         kind: "status",
         tone: "attention",
-        label: hold.title,
-        detail: hold.detail,
+        label: paused.title,
+        detail: paused.detail,
       },
       ...(restoreId && input.onResume
         ? [
@@ -43,53 +43,50 @@ export function mainComputerRows(input: {
           ]
         : []),
     ];
-  if (hold?.kind === "moving")
-    return [
-      {
-        key: "main-moving",
-        kind: "status",
-        tone: "attention",
-        label: hold.title,
-        detail: hold.step,
-      },
-      ...(hold.canStop
-        ? [
-            {
-              key: "main-stop",
-              kind: "button" as const,
-              label: mainComputerWords("move.stop"),
-              destructive: true,
-              onPress: input.onStop,
-            },
-          ]
-        : []),
-    ];
-  const waiting = waitingCloudComputer(input.status);
-  const cloud = waiting && waitingCloudComputerView(waiting);
-  const choice = (action: WaitingCloudAction): NativeSettingsRow => ({
-    key: `main-cloud-${action}`,
-    kind: "button",
-    label: mainComputerWords(`ready.${action}`),
-    onPress: () => input.onCloud?.(action, waiting!.computerId),
-  });
+  const view = mainComputerSwitch(input.status, input.computer.label);
+  // A Cloud Computer that waits says it on its own row.
+  const stayed = view ? null : mainComputerStayedLine(input.status, input.computer.label);
+  const { stops, target } = view ?? {};
+  const live = input.onChange !== null;
   return [
     input.computer,
-    ...(cloud
+    ...(stayed
+      ? [{ key: "main-stayed", kind: "text" as const, role: "note" as const, label: stayed }]
+      : []),
+    ...(view
       ? [
           {
-            key: "main-cloud-ready",
+            key: "main-switch",
             kind: "status" as const,
-            tone: "neutral" as const,
-            label: cloud.title,
-            detail: cloud.detail,
+            tone: view.now ? ("attention" as const) : ("neutral" as const),
+            label: view.name,
+            ...(view.line ? { detail: view.line } : {}),
           },
         ]
       : []),
-    ...(input.onCloud && input.onChange && cloud?.action ? [choice(cloud.action)] : []),
-    ...(input.onCloud && input.onChange && cloud?.canStop ? [choice("stop")] : []),
+    ...(live && target
+      ? [
+          {
+            key: "main-switch-now",
+            kind: "button" as const,
+            label: mainComputerWords("switch.action"),
+            onPress: () => input.onSwitch(target),
+          },
+        ]
+      : []),
+    ...(live && stops
+      ? [
+          {
+            key: "main-switch-stop",
+            kind: "button" as const,
+            label: mainComputerWords("switch.stop"),
+            onPress: () => input.onStop(stops),
+          },
+        ]
+      : []),
     // Only a main computer the Opensteer account manages can change: the Home says so by
     // publishing its status.
-    ...(input.status && input.onChange
+    ...(input.status?.state === "ok" && !input.status.change && input.onChange
       ? [
           {
             key: "main-change",

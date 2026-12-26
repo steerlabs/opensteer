@@ -334,141 +334,80 @@ describe("Devices: the main computer card", () => {
     );
   });
 
-  it("offers to copy, never moves or copies just because a computer was offered", async () => {
-    const { container } = await render(
-      <>
-        <MainComputerHeldNotice />
-        <DevicesSection />
-      </>,
-      { main: "cloud-offered", onThisComputer: true },
-    );
-    await vi.waitFor(() => expect(container.textContent).toContain("Get it ready"));
-    const notice = container.querySelector(".composer-notice")!;
-    expect(notice.textContent).toContain("Copy Opensteer’s files to your Cloud Computer");
-    expect(button("Switch")).toBeFalsy();
-    const dispatch = vi.spyOn(host!, "dispatch");
-    await act(async () => button("Get it ready")!.click());
-    expect(dispatch).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ type: "mainComputer.change.prepare", computerId: "cc_mock_ready" }),
-    );
-    expect(host!.getSnapshot().mainComputer?.waitingCloudComputer?.copied).toBe(0);
-    expect(button("Switch")).toBeFalsy();
-  });
+  /** The other computer's row, under the main one: its words and its buttons. */
+  const switchRow = (container: HTMLElement) =>
+    card(container)?.closest("ul")?.querySelector(":scope > li + li") ?? null;
+  const both = (
+    <>
+      <MainComputerHeldNotice />
+      <DevicesSection />
+    </>
+  );
 
-  it("lets the person stop even after the last file arrived", async () => {
-    await render(<DevicesSection />, { main: "cloud-ready", onThisComputer: true });
-    await vi.waitFor(() => expect(button("Stop")).toBeTruthy());
-    const dispatch = vi.spyOn(host!, "dispatch");
-    await act(async () => button("Stop")!.click());
-    expect(dispatch).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ type: "mainComputer.change.cancel", copyTo: "cc_mock_ready" }),
-    );
-  });
-
-  it("says a Cloud Computer is ready with what happens, and switches on one press", async () => {
-    const { container } = await render(
-      <>
-        <MainComputerHeldNotice />
-        <DevicesSection />
-      </>,
-      { main: "cloud-ready", onThisComputer: true },
-    );
-    await vi.waitFor(() =>
-      expect(container.querySelector(".composer-notice")?.textContent).toContain(
-        "Your Cloud Computer is ready",
-      ),
-    );
-    expect(container.querySelectorAll(".devices-main .main-hold")).toHaveLength(1);
-    const notice = container.querySelector(".composer-notice")!;
-    expect(notice.textContent).toContain("running tasks stop");
-    expect(notice.textContent).toContain("Sign in to your AI accounts there once");
-    const dispatch = vi.spyOn(host!, "dispatch");
-    const press = [...notice.querySelectorAll("button")].find(
-      (candidate) => candidate.textContent === "Switch",
-    )!;
-    await act(async () => press.click());
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
-    expect(dispatch).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        type: "mainComputer.change.start",
-        ifReady: true,
-        target: { kind: "cloud-computer", computerId: "cc_mock_ready" },
-      }),
-    );
-  });
-
-  it("asks nothing while the files are on their way, and can be stopped on Devices", async () => {
-    const { container } = await render(
-      <>
-        <MainComputerHeldNotice />
-        <DevicesSection />
-      </>,
-      { main: "cloud-copying", onThisComputer: true },
-    );
-    await vi.waitFor(() =>
-      expect(container.querySelector(".devices-main .main-hold")?.textContent).toContain(
-        "Copying your files there while you work · 46%",
-      ),
-    );
+  it.each([
+    ["cloud-copying", "Cloud ComputerCopying your filesStopSwitch"],
+    ["cloud-ready", "Cloud ComputerSwitch"],
+    ["cloud-stayed", /^Cloud ComputerCouldn’t switch\. .+ is out of space\.Switch$/u],
+  ] as const)("%s: one row, and nothing above the message box", async (main, words) => {
+    const { container } = await render(both, { main, onThisComputer: true });
+    await vi.waitFor(() => expect(switchRow(container)?.textContent).toMatch(words));
     expect(container.querySelector(".composer-notice")).toBeNull();
-    const dispatch = vi.spyOn(host!, "dispatch");
-    await act(async () => button("Stop")!.click());
-    expect(dispatch).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ type: "mainComputer.change.cancel", copyTo: "cc_mock_ready" }),
-    );
+    // The computer agents run on keeps its own row.
+    expect(card(container)?.textContent).toContain("Your agents run on");
   });
 
-  it("goes on saying on Devices what a Cloud Computer put off waits for, and moves to it on a press", async () => {
-    const { container } = await render(
-      <>
-        <MainComputerHeldNotice />
-        <DevicesSection />
-      </>,
-      { main: "cloud-put-off", onThisComputer: true },
-    );
-    await vi.waitFor(() =>
-      expect(container.querySelector(".devices-main .main-hold")).not.toBeNull(),
-    );
-    expect(container.querySelector(".composer-notice")).toBeNull();
+  it("switches on one press, with no question first", async () => {
+    await render(both, { main: "cloud-copying", onThisComputer: true });
+    await vi.waitFor(() => expect(button("Switch")).toBeDefined());
     const dispatch = vi.spyOn(host!, "dispatch");
     await act(async () => button("Switch")!.click());
-    expect(dispatch).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        type: "mainComputer.change.start",
-        ifReady: true,
-        target: { kind: "cloud-computer", computerId: "cc_mock_ready" },
-      }),
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+      idempotencyKey: expect.any(String),
+      type: "mainComputer.change.start",
+      target: { kind: "cloud-computer", computerId: "cc_mock_ready" },
+    });
+    expect(host!.getSnapshot().mainComputer?.change).toEqual({ step: "preparing" });
+  });
+
+  it("stops files that go ahead without a question", async () => {
+    await render(both, { main: "cloud-copying", onThisComputer: true });
+    await vi.waitFor(() => expect(button("Stop")).toBeDefined());
+    expect(button("Stop")!.getAttribute("aria-label")).toMatch(/^Stop\. Your agents stay on /u);
+    const dispatch = vi.spyOn(host!, "dispatch");
+    await act(async () => button("Stop")!.click());
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ type: "mainComputer.change.cancel", copyTo: "cc_mock_ready" }),
     );
   });
 
   it.each([
-    ["moving", "Getting ready"],
-    ["moving-copying", "Copying your files while you work · 40%"],
-    ["moving-packing", "Packing up · 40%"],
-    ["moving-waiting", "Waiting for Alex's MacBook Pro · keep both on"],
+    ["moving", "Switches when your files are there", false],
+    ["moving-copying", "Switches in about 20 minutes", false],
+    ["moving-packing", "Switching now", true],
+    ["moving-waiting", "Switching now", true],
   ] as const)(
-    "says where Opensteer moves in the %s step, and Stop asks once",
-    async (scene, step) => {
-      const { container } = await render(<DevicesSection />, { main: scene, onThisComputer: true });
+    "%s: the row says when, the message box only that agents rest, and Stop stops at once",
+    async (main, words, rests) => {
+      const { container } = await render(both, { main, onThisComputer: true });
       await vi.waitFor(() =>
-        expect(container.textContent).toContain("Moving to Alex's MacBook Pro…"),
+        expect(switchRow(container)?.textContent).toBe(`Alex's MacBook Pro${words}Stop`),
       );
-      expect(container.textContent).toContain(step);
       expect(button("Change…")).toBeUndefined();
+      expect(container.querySelector(".composer-notice")?.textContent).toBe(
+        rests ? "Switching to Alex's MacBook Pro." : undefined,
+      );
       const dispatch = vi.spyOn(host!, "dispatch");
       await act(async () => button("Stop")!.click());
-      expect(document.body.textContent).toContain("Stop moving Opensteer?");
-      const confirm = [...document.querySelectorAll('[role="dialog"] button')].find(
-        (item) => item.textContent === "Stop",
-      ) as HTMLButtonElement;
-      await act(async () => confirm.click());
-      expect(dispatch).toHaveBeenCalledWith(
-        expect.objectContaining({ type: "mainComputer.change.cancel" }),
-      );
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+        idempotencyKey: expect.any(String),
+        type: "mainComputer.change.cancel",
+      });
     },
   );
 
-  it("offers no Stop once the move is stopping", async () => {
+  it("offers no Stop once it is stopping", async () => {
     const { container } = await render(<DevicesSection />, {
       main: "stopping",
       onThisComputer: true,
@@ -483,20 +422,11 @@ describe("Devices: the main computer card", () => {
       onThisComputer: true,
     });
     await vi.waitFor(() => expect(container.textContent).toContain("Opensteer is paused"));
-    const status = container.querySelector('[data-hold="paused"]')!;
+    const status = container.querySelector(".main-hold")!;
     expect(status.textContent).toContain(
       "It can’t reach your account right now, so it isn’t starting tasks or automations. It continues by itself when it can.",
     );
     expect(status.querySelector("button")).toBeNull();
-  });
-
-  it("says once, on the Mac Opensteer left, where it runs now", async () => {
-    const { container } = await render(<DevicesSection />, { main: "moved", onThisComputer: true });
-    await vi.waitFor(() =>
-      expect(container.textContent).toContain(
-        "Opensteer now runs on Alex's MacBook Pro. This computer is one of your devices.",
-      ),
-    );
   });
 });
 

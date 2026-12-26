@@ -275,7 +275,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
       "$20.00 a month",
     );
     expect(page.textContent).toContain(
-      "If Opensteer runs on one of your computers, choose Get it ready in Devices to copy Opensteer’s files to the cloud. You decide when to switch. Your computer stays one of your devices. Sign in to your sites and AI accounts again on the Cloud Computer.",
+      "If Opensteer runs on one of your computers, everything in it is copied to your Cloud Computer while you work: tasks, messages, automations, connected apps and your agents’ files. You switch when you like, in Devices. Sign in to your sites and AI accounts once on your Cloud Computer.",
     );
   });
 
@@ -703,7 +703,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
   it("offers to move on the current Mac Home, and starts nothing by itself", async () => {
     const bridge = bridgeFor(scene("waiting"));
     const page = await mount(bridge, { deploymentId: cloudDeployment });
-    expect(page.textContent).toContain("Change… next to Your agents run on");
+    expect(page.textContent).toContain("until you switch, in Devices");
     expect(page.textContent).toContain("Your subscription has started");
     expect(page.textContent).not.toContain("Switch");
     expect(page.querySelector('a[href*="devices"]')?.textContent).toBe("Devices");
@@ -716,7 +716,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
     const bridge = bridgeFor(account);
     const page = await mount(bridge, { deploymentId: "other" });
     expect(page.textContent).not.toContain("Switch");
-    expect(page.textContent).toContain("nothing runs on it until you move Opensteer there");
+    expect(page.textContent).toContain("goes on running where it is until you switch");
     vi.spyOn(account, "read").mockResolvedValue(await scene("preparing").read());
     await act(async () => button(page, "Check status").click());
     expect(page.textContent).toContain("Setting up your computer");

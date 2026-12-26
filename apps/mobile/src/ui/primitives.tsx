@@ -654,7 +654,7 @@ export function Notice(props: {
   readonly action?: { readonly label: string; readonly onPress: () => void };
   readonly secondaryAction?: { readonly label: string; readonly onPress: () => void };
   /** Its sentence; one that holds an address comes as parts (`sentence-parts.ts`). */
-  readonly detail: string | readonly SentencePart[];
+  readonly detail: string | readonly SentencePart[] | null;
   readonly title: string;
   readonly tone?: "danger" | "neutral";
 }): ReactNode {
@@ -668,7 +668,7 @@ export function Notice(props: {
         <AppText role="secondary" tone="soft">
           {props.detail}
         </AppText>
-      ) : (
+      ) : props.detail === null ? null : (
         <AddressSentence parts={props.detail} role="secondary" tone="soft" />
       )}
       {props.action === undefined &&
