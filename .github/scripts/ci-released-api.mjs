@@ -11,6 +11,7 @@ import {
 } from "../../scripts/mobile-android-release.ts";
 
 const releaseSurfaces = [
+  "cloud-home",
   "desktop-stable",
   "desktop-beta",
   "ios-app-store",
@@ -29,7 +30,7 @@ function git(root, ...args) {
   return execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: "pipe" }).trim();
 }
 
-function apiAt(root, ref) {
+function apiAt(root, ref, surface) {
   const source = git(root, "show", `${ref}:${authority}`);
   const read = (name) => {
     const match = new RegExp(`^export const ${name} = ([1-9][0-9]*);$`, "m").exec(source);
@@ -42,6 +43,11 @@ function apiAt(root, ref) {
     ? read("minimumHostApiVersion")
     : current;
   if (minimum > current) throw Error(`Invalid API window at ${ref}`);
+  if (surface === "cloud-home") {
+    // The Home ships a web app and a server. The latter can still serve retired apps.
+    assertSupportsOldestApi(`cloud-home web at ${ref}`, { minimum, current });
+    return { minimum: read("minimumServedApiVersion"), current };
+  }
   return { minimum, current };
 }
 
@@ -83,13 +89,14 @@ export async function checkReleasedApis({
     root,
     "tag",
     "--list",
+    "home-v*",
     "desktop-v*",
     "v*-insider",
     "mobile-android-build/*",
   ).split("\n");
   const check = (surface, tag) => {
     if (!tag) throw Error(`No published ${surface} tag. Fetch tags before checking released APIs.`);
-    const window = apiAt(root, `refs/tags/${tag}`);
+    const window = apiAt(root, `refs/tags/${tag}`, surface);
     // Published before the version was retired. No new candidate may stop there (`checkCandidate`).
     if (retiredHostApiVersions.includes(window.current)) {
       report(`${surface} ${tag} stops at API ${window.current}, which is retired: it must update`);
@@ -99,6 +106,8 @@ export async function checkReleasedApis({
     report(`${surface} ${tag} serves API ${window.minimum}–${window.current}`);
   };
   check("desktop-stable", desktopTags(tags, stable)[0]?.tag);
+  const home = desktopTags(tags, /^home-v(\d+\.\d+\.\d+)$/u)[0];
+  if (home) check("cloud-home", home.tag);
   const insiders = desktopTags(tags, beta);
   let insider = insiders[0];
   if (request) {
@@ -192,7 +201,7 @@ export async function checkReleasedApis({
 export function checkCandidate(surface, sha, root = process.cwd()) {
   if (!releaseSurfaces.includes(surface)) throw Error("Unknown release surface");
   if (!/^[0-9a-f]{40}$/u.test(sha)) throw Error("Expected an exact release SHA");
-  const window = apiAt(root, sha);
+  const window = apiAt(root, sha, surface);
   assertSupportsOldestApi(`${surface} at ${sha}`, window);
   if (surface !== "ios-testflight" && surface !== "android-beta") return;
   const home = desktopTags(git(root, "tag", "--list", "v*-insider").split("\n"), beta)[0]?.tag;
