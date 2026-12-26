@@ -272,6 +272,28 @@ integration("following the public list of releases", () => {
     },
   );
 
+  it("holds a failed trial even when the release is also beyond restore", async () => {
+    const list = listOf("1.2.9");
+    list.home.guard = "migration";
+    list.home.restore.database = "0271_unread";
+    publish(list.version, list);
+    expect(await look()).toMatchObject({
+      state: "held",
+      why: expect.stringContaining("migration"),
+    });
+    expect(await given()).toBe("1.2.3");
+    expect(await look()).toBeUndefined();
+    expect(requireProof).toHaveBeenCalledOnce();
+  });
+
+  it("checks the signed restore facts again when a different Account offers the Home", async () => {
+    publish("1.2.9");
+    expect(await look()).toMatchObject({ state: "named" });
+    const older = { ...following, restoreRead: { ...restoreRead, database: "0269_older" } };
+    expect(await currentHomeRelease(database, older)).toEqual(config.release);
+    expect(await given()).toBe("1.2.9");
+  });
+
   it("does not turn an unproven failure into a hold", async () => {
     const list = listOf("1.2.9");
     publish(list.version, { ...list, home: { ...list.home, guard: "migration" } });
