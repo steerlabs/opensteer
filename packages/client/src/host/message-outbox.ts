@@ -34,8 +34,10 @@ import type { UserId } from "@opensteer/core";
 import type { HostClient, MessageEntry, TranscriptEntry } from "./client.js";
 import { hostApi } from "@opensteer/protocol";
 import {
+  clientLoginId,
   clientScopeKey,
   type ClientConnectionState,
+  type ClientLoginId,
   type ClientScope,
   type ClientSession,
 } from "../connections/connection-controller.js";
@@ -45,12 +47,15 @@ import {
   unrefTimer,
 } from "../connections/operation-error.js";
 import type { ClientIssue } from "../feedback/client-issue.js";
+import { unwrapRpcResult } from "./rpc-result.js";
 import { threadStartsRunForMessage } from "./thread-activity.js";
 
 export interface StoredMessage {
   readonly localId: string;
   readonly command: StoredCommand;
   readonly createdAt: string;
+  /** The Opensteer's own name for the sign-in it was written under; a phone's place has another. */
+  readonly signIn?: ClientLoginId | undefined;
   readonly order: number;
   readonly attempted: boolean;
   readonly phase: "waiting" | "sending" | "rejected" | "restoring";
@@ -207,6 +212,10 @@ export interface MessageOutboxOptions {
   readonly startsRun?: (threadId: string) => boolean;
   readonly session: ClientSession;
   readonly storage: MessageOutboxStorage;
+  /** The Opensteer's name for the sign-in this device has there now; null until it is known. */
+  readonly signIn?: () => ClientLoginId | null;
+  /** This person's sign-ins that the connected Opensteer still knows, whichever device has them. */
+  readonly signInsKept?: () => Promise<ReadonlySet<ClientLoginId>>;
   readonly drafts: MessageDraftRecovery;
   readonly dispatch: (command: OutboxCommand, login: ClientScope) => Promise<OutboxAcknowledgement>;
 }
@@ -262,16 +271,23 @@ function storageFailure(): ClientOperationError {
  * A message waits under the exact Opensteer key and sign-in it was written with, and is only ever
  * sent there. A move gives the Opensteer a new key, so what was waiting then would never be sent
  * and never be seen. Once the moved Opensteer has confirmed who is signed in, it comes back into
- * its task as unconfirmed: it may have arrived, so only the person sends it again.
+ * its task. A move takes the sign-ins along with everything accepted under them, and every restore
+ * ends them all (`holdAfterRestore`). So where its sign-in is still known the message goes on
+ * waiting under its own key, which counts once there. Anywhere else it is unconfirmed: it may have
+ * arrived in what is lost, so only the person sends it again.
  */
 function withMessagesBeforeMove({
   legacy,
   session,
+  signInsKept,
   storage,
-}: Pick<MessageOutboxOptions, "legacy" | "session" | "storage">): MessageOutboxOptions["legacy"] {
+}: Pick<
+  MessageOutboxOptions,
+  "legacy" | "session" | "signInsKept" | "storage"
+>): MessageOutboxOptions["legacy"] {
   if (!storage.beforeMove) return legacy;
   const own = new Set<string>();
-  const left = new Map<string, KeptElsewhere>();
+  const left = new Map<string, Omit<KeptElsewhere, "waits">>();
   let place: string | null = null;
   /** Nothing is left under another key. Until then every load reads it anew: another window may have taken it. */
   let looked = false;
@@ -294,14 +310,20 @@ function withMessagesBeforeMove({
           ? // What waits here still goes out when this fails; the next load looks again.
             await storage.beforeMove!(scope).catch(() => null)
           : null;
-      for (const one of found ?? [])
-        if (!own.has(one.entry.localId)) left.set(one.entry.localId, one);
+      const kept = found?.length ? await signInsKept?.().catch(() => null) : null;
+      for (const { place, entry, waits } of found ?? [])
+        if (!own.has(entry.localId))
+          left.set(entry.localId, {
+            place,
+            entry: waits
+              ? entry
+              : kept?.has(entry.signIn ?? place.loginId)
+                ? stillWaiting(entry)
+                : unconfirmed(entry),
+          });
       looked ||= found?.length === 0;
       known = looked || found !== null;
-      return [
-        ...held,
-        ...[...left.values()].map(({ entry, waits }) => (waits ? entry : unconfirmed(entry))),
-      ];
+      return [...held, ...[...left.values()].map(({ entry }) => entry)];
     },
     has: (scope, id) =>
       !known || left.has(id) || (legacy?.has ? legacy.has(scope, id) : own.has(id)),
@@ -322,6 +344,10 @@ function unconfirmed({ lease: _lease, ...entry }: StoredMessage): StoredMessage 
   return entry.phase === "waiting" || entry.phase === "sending"
     ? { ...entry, phase: "rejected", rejection: { code: "unconfirmed" } }
     : entry;
+}
+/** Whoever held it was sending it to the computer the Opensteer has left. */
+function stillWaiting({ lease: _lease, ...entry }: StoredMessage): StoredMessage {
+  return entry.phase === "sending" ? { ...entry, phase: "waiting", uncertain: true } : entry;
 }
 const dispatchLeaseMs = 90_000;
 type ActiveDelivery = {
@@ -566,11 +592,13 @@ class SessionMessageOutbox implements MessageOutbox {
       await this.#reload();
       if (this.#state.issue?.code === "storage-unavailable") throw storageFailure();
     }
+    const signIn = this.#options.signIn?.();
     return this.#writes.run(async () => {
       const entry: StoredMessage = {
         localId: parsed.idempotencyKey,
         command: parsed,
         createdAt: new Date().toISOString(),
+        ...(signIn ? { signIn } : {}),
         order: 0,
         attempted: false,
         phase: "waiting",
@@ -1054,6 +1082,14 @@ export function initializeMessageOutbox(
   const outbox = createMessageOutbox({
     ...ports,
     session: ports.session ?? client,
+    signIn: () => {
+      const { sessionId } = client.getSnapshot();
+      return sessionId ? clientLoginId(sessionId) : null;
+    },
+    signInsKept: async () => {
+      const { sessions } = unwrapRpcResult(await client.rpc["sessions.list"]({}));
+      return new Set(sessions.map(({ id }) => clientLoginId(id)));
+    },
     startsRun: (threadId) => {
       const snapshot = client.getSnapshot();
       const detail = client.getThreadTranscript(threadId)?.getSnapshot();

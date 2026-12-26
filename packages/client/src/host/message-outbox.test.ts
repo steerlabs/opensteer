@@ -20,6 +20,7 @@ import { startedTaskId, type OutboxCommand } from "./pending-send.js";
 import {
   clientLoginId,
   clientScopeKey,
+  type ClientLoginId,
   type ClientScope,
 } from "../connections/connection-controller.js";
 
@@ -160,17 +161,27 @@ describe("app lifetime message delivery", () => {
       loginId: clientLoginId("sign-in after the move"),
     });
     /** One message that was tried once and never answered, as the pause of a move leaves it. */
-    async function waiting() {
+    async function waiting(own: ClientLoginId | null = null) {
       vi.useFakeTimers();
       const session = controlledClientSession(),
         store = storage();
       const home = session.connection.getSnapshot().scope!;
       const sent: string[] = [];
+      /** The sign-ins the moved Opensteer lists; null while it can't be asked. */
+      const signIns: { kept: ReadonlySet<ClientLoginId> | null; own: ClientLoginId | null } = {
+        kept: new Set(),
+        own: null,
+      };
       let answers = false;
       const open = () =>
         createMessageOutbox({
           session,
           storage: store.port,
+          signIn: () => signIns.own,
+          signInsKept: async () => {
+            if (!signIns.kept) throw new HostTransportError("timed-out");
+            return signIns.kept;
+          },
           drafts: { restore: async () => "restored" as const },
           dispatch: async (cmd) => {
             if (!answers) throw new HostTransportError("timed-out");
@@ -179,6 +190,7 @@ describe("app lifetime message delivery", () => {
           },
         });
       const outbox = open();
+      signIns.own = own;
       await outbox.enqueue(command("in the pause"));
       await vi.advanceTimersByTimeAsync(0);
       expect(outbox.getSnapshot().messages[0]).toMatchObject({ phase: "waiting", attempted: true });
@@ -197,11 +209,75 @@ describe("app lifetime message delivery", () => {
           attempted: false,
           phase: "waiting",
         });
-      return { go, home, open, outbox, put, sent, session, store };
+      return { go, home, open, outbox, put, sent, session, signIns, store };
     }
     const rows = (outbox: MessageOutbox) =>
       outbox.getSnapshot().messages.map((row) => [row.localId, row.phase, row.rejection?.code]);
 
+    it("goes out by itself, once and in its order, where its sign-in is still known", async () => {
+      const { go, home, outbox, put, sent, signIns, store } = await waiting();
+      await put(home, "after it", threadId, 2);
+      signIns.kept = new Set([home.loginId]);
+      await go(moved(home));
+      expect(sent).toEqual(["in the pause", "after it"]);
+      expect(rows(outbox)).toEqual([]);
+      expect(store.records.size).toBe(0);
+      await go(home);
+      await go(moved(home));
+      expect(sent).toHaveLength(2);
+      outbox.dispose();
+    });
+    it("knows its sign-in by the name the Opensteer has for it, as on a phone", async () => {
+      const session = clientLoginId("the session at the Home");
+      const { go, home, outbox, sent, signIns } = await waiting(session);
+      signIns.kept = new Set([session]);
+      await go(moved(home));
+      expect(sent).toEqual(["in the pause"]);
+      outbox.dispose();
+      const other = await waiting(session);
+      // The device's own name for it proves nothing there.
+      other.signIns.kept = new Set([other.home.loginId]);
+      await other.go(moved(other.home));
+      expect(rows(other.outbox)).toEqual([["in the pause", "rejected", "unconfirmed"]]);
+      expect(other.sent).toEqual([]);
+      other.outbox.dispose();
+    });
+    it("goes out though another window was sending it when the pause began", async () => {
+      const { go, home, outbox, sent, signIns, store } = await waiting();
+      const [[name, raw]] = [...store.records] as [[string, string]];
+      const record = JSON.parse(raw);
+      const lease = { id: globalThis.crypto.randomUUID(), expiresAt: Date.now() + 86_400_000 };
+      Object.assign(record.entries[0], { phase: "sending", lease });
+      store.records.set(name, JSON.stringify(record));
+      signIns.kept = new Set([home.loginId]);
+      await go(moved(home));
+      expect(sent).toEqual(["in the pause"]);
+      expect(rows(outbox)).toEqual([]);
+      outbox.dispose();
+    });
+    it.each([
+      ["a restore ended every sign-in", new Set<ClientLoginId>()],
+      ["only other sign-ins are known", new Set([clientLoginId("another browser")])],
+      ["the sign-ins can't be read", null],
+    ])("waits for the person where %s", async (_why, kept) => {
+      const { go, home, outbox, sent, signIns } = await waiting();
+      signIns.kept = kept;
+      await go(moved(home));
+      expect(rows(outbox)).toEqual([["in the pause", "rejected", "unconfirmed"]]);
+      expect(sent).toEqual([]);
+      outbox.dispose();
+    });
+    it("never goes out for someone else, whatever sign-ins are known", async () => {
+      const { go, home, outbox, sent, signIns } = await waiting();
+      signIns.kept = new Set([home.loginId]);
+      await go({ ...moved(home), viewerId: "someone else" });
+      await go({ ...moved(home), deploymentId: "another Opensteer" });
+      // The same key is the same computer: only the sign-in is another one.
+      await go({ ...home, loginId: clientLoginId("next sign-in") });
+      expect(rows(outbox)).toEqual([]);
+      expect(sent).toEqual([]);
+      outbox.dispose();
+    });
     it("is shown unconfirmed and goes out once, when the person says so", async () => {
       const { go, home, outbox, sent, store } = await waiting();
       await go(moved(home));
