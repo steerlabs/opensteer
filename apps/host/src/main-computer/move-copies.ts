@@ -118,6 +118,8 @@ export interface MoveCopiesOptions {
   readonly spareNetwork?: () => Promise<boolean>;
 }
 
+const moveIsOver = () => new Error("This move is over");
+
 /** What one move's copies are served from. Whoever still asks for an earlier move has only that one's. */
 class ServedMove {
   readonly transferId: string;
@@ -140,6 +142,8 @@ class ServedMove {
 export class MoveCopies {
   readonly #options: MoveCopiesOptions;
   #move: ServedMove | undefined;
+  /** Moves that are over. None comes back, though someone may still ask who read it before. */
+  readonly #over = new Set<string>();
   /** What was served before is no longer read, or written to. */
   #closing: Promise<void> = Promise.resolve();
   /** The move whose target said that it cannot read this Home's database. */
@@ -257,6 +261,7 @@ export class MoveCopies {
     name: TransferCopyName,
     position: CopyPosition,
   ): Promise<CopyAnswerPart> {
+    if (this.#over.has(offer.transferId)) throw moveIsOver();
     let move = this.#move;
     if (move?.transferId !== offer.transferId) {
       void this.close();
@@ -269,8 +274,12 @@ export class MoveCopies {
     return (await this.#source(move, offer, name)).next(position, offer);
   }
 
-  /** Ends what is being read, also for whoever asked first; the copies stay on disk for the next start. */
-  close(): Promise<void> {
+  /**
+   * Ends what is being read, also for whoever asked first; the copies stay on disk for the next
+   * start. With `over`, that move has ended: nothing of it is served again.
+   */
+  close(over?: string): Promise<void> {
+    if (over !== undefined) this.#over.add(over);
     const sources = [...(this.#move?.sources.values() ?? [])];
     this.#move = undefined;
     this.#closing = this.#closing.then(async () => {
@@ -285,10 +294,13 @@ export class MoveCopies {
     offer: MoveCopyOffer,
     name: TransferCopyName,
   ): Promise<CopySource> {
-    if (this.#move !== move) throw new Error("This move is over");
+    if (this.#move !== move) throw moveIsOver();
     const known = move.sources.get(name);
     if (known) return known;
-    const opening = this.#closing.then(() => this.#options.open(offer, name));
+    const opening = this.#closing.then(() => {
+      if (this.#move !== move) throw moveIsOver();
+      return this.#options.open(offer, name);
+    });
     move.sources.set(name, opening);
     try {
       const source = await opening;

@@ -202,6 +202,43 @@ it("opens nothing any more for a move that ended while the network was looked at
   expect((await asking()).headers.get("etag")).toBe(digest);
 });
 
+it("serves nothing more of a move that ended, however late somebody asks", async () => {
+  const late = offer!;
+  await copies.close(late.transferId);
+  offer = { ...late, transferId: "dtr_2", archiveId: late.archiveId.replace(/1$/u, "2") };
+  const asking = () => ask("host", secrets("host").downloadToken, {}, address("host", "dtr_2"));
+  const digest = (await asking()).headers.get("etag");
+  // It was still offered when they asked.
+  await expect(copies.next(late, "host", first)).rejects.toThrow("over");
+  expect(await readdir(dirname(transferFolder(join(root, "data"), "dtr_2")))).toEqual(["dtr_2"]);
+  expect((await asking()).headers.get("etag")).toBe(digest);
+});
+
+it("opens nothing for a move that ended while the one before it was still being closed", async () => {
+  const reading = Promise.withResolvers<void>();
+  const opened: string[] = [];
+  const slow = new MoveCopies({
+    open: async ({ transferId }) => {
+      opened.push(transferId);
+      return {
+        progress: { caughtUp: false, completed: null, sentBytes: 0, totalBytes: null, looks: 0 },
+        next: async () => ({ kind: "unchanged" }),
+        close: () => reading.promise,
+      };
+    },
+    reach: async () => true,
+    agentHome: async () => root,
+    migrations: [],
+  });
+  await slow.next(offer!, "host", first);
+  const next = slow.next({ ...offer!, transferId: "dtr_2" }, "host", first);
+  const closed = slow.close("dtr_2");
+  reading.resolve();
+  await expect(next).rejects.toThrow("over");
+  await closed;
+  expect(opened).toEqual(["dtr_1"]);
+});
+
 it("is closed only once every file it reads is, whoever else closes it", async () => {
   const reading = Promise.withResolvers<void>();
   const slow = new MoveCopies({

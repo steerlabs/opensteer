@@ -6261,7 +6261,7 @@ export async function createHostRuntime(
                   }),
               }),
             remove: async (transferId) => {
-              await moveCopies.close();
+              await moveCopies.close(transferId);
               await removeTransferArchive(dataDirectory, transferId);
             },
           },
