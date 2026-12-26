@@ -57,6 +57,8 @@ export default defineConfig(({ mode }) => {
   };
   return {
     build: {
+      // Integration pictures have their own content names. Home needs none of the gallery.
+      assetsInlineLimit: (file) => (file.includes("/assets/integrations/") ? false : undefined),
       rollupOptions: {
         input: {
           main: resolve(import.meta.dirname, "index.html"),
