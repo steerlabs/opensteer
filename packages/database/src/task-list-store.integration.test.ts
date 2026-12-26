@@ -1,10 +1,23 @@
 import { createId } from "@opensteer/core";
+import { sql } from "kysely";
 import { expect } from "vitest";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { detailThreadValue } from "./personal-snapshot-store.js";
+import { jsonValue } from "./store-primitives.js";
 import { describeStore, pendingEvent } from "./store.integration.test-support.js";
 
 describeStore("a task's to-do list and context", (it) => {
+  it("stores text a cut left half an emoji in, and keeps written-out escapes as they are", async ({
+    storeFixture: { database },
+  }) => {
+    const text = 'cut \ud83d, whole 😀, nul \u0000, written \\ud83d \\\\u0000 \u001f "\n';
+    const stored = await sql<{
+      value: unknown;
+    }>`select ${jsonValue({ [text]: [text] })} as value`.execute(database);
+    const shown = 'cut �, whole 😀, nul �, written \\ud83d \\\\u0000 \u001f "\n';
+    expect(stored.rows).toEqual([{ value: { [shown]: [shown] } }]);
+  });
+
   it("keeps one list as the agent plans, and how full its conversation is", async ({
     storeFixture,
   }) => {

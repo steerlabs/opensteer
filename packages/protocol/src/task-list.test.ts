@@ -113,5 +113,10 @@ describe("the agent's to-do list", () => {
     expect(steps).toHaveLength(taskListMaxSteps);
     expect(steps[0]!.text).toHaveLength(240);
     expect(steps[0]!.text).toMatch(/^a b+…$/u);
+    // Half an emoji can't be stored, and would fail the whole call it came with.
+    const emoji = { plan: [{ step: `${"b".repeat(238)}😀x` }] };
+    expect(nextTaskList([], call("codex", "update_plan", emoji))![0]!.text).toBe(
+      `${"b".repeat(238)}…`,
+    );
   });
 });

@@ -17,6 +17,7 @@ import { executionEnvironmentIsAvailableToUser } from "./resource-access.js";
 import { databaseOperationOptions } from "./operation-budget.js";
 import type { DatabaseSchema } from "./schema.js";
 import { type CommandRow, type RunRow } from "./schema.js";
+import { storableJsonText } from "./storable-json.js";
 import { projectThreadState, publishRunQueue } from "./thread-status.js";
 
 /**
@@ -39,7 +40,7 @@ export const systemPrincipalId = PrincipalIdSchema.parse(
   "pri_00000000-0000-4000-8000-000000000001",
 );
 export function jsonValue<T>(value: T) {
-  return sql<T>`${JSON.stringify(value)}::jsonb`;
+  return sql<T>`${storableJsonText(value)}::jsonb`;
 }
 
 /**
