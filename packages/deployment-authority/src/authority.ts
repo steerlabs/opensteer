@@ -272,6 +272,7 @@ export const HostCapabilitySchema = z.enum([
   ...inEveryHome,
   "notification-preview-v1",
   "browser-passkeys-v1",
+  "browser-sign-in-copy-status-v1",
   "browser-sign-in-copy-v1",
   "hosted-browser-v1",
   "hosted-browser-exit-v1",

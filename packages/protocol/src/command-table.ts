@@ -1656,6 +1656,14 @@ export const commandTable: CommandTable = {
         : { ...resource("browser-profile", c.to), ids: sorted([c.from, c.to]) },
     after: () => "Some sites will ask you to sign in again.",
   },
+  "browser.sign-in.copy.dismiss": {
+    family: "browser",
+    scope: "home",
+    faces: [personView],
+    governsKinds: ["browser-profile"],
+    governs: () => resource("browser-profile"),
+    effect: "database",
+  },
   "browser.sign-in.respond": {
     family: "browser",
     scope: "task",

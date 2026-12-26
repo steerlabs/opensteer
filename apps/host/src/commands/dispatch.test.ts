@@ -270,6 +270,61 @@ describe("dispatchCommand", () => {
     }
   });
 
+  it("joins another window’s copy while it runs, keeping a different request separate", async () => {
+    const { registry } = spyRegistry();
+    const type = "browser.sign-in.copy";
+    const command = {
+      type,
+      from: createId("browserProfile"),
+      to: createId("browserProfile"),
+      idempotencyKey: "first",
+    } as const;
+    const begun = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const runCopy = vi.fn(async () => {
+      begun.resolve();
+      await finish.promise;
+      return { type: "browser.sign-in.copy" as const, copied: 2, skipped: [] };
+    });
+    const begin = vi.fn(async () => ({ kind: "begun", id: "cat_1" }) as const);
+    const settle = vi.fn(async () => {});
+    const door = {
+      registry: { ...registry, [type]: { accepts: "person", run: runCopy } } as CommandRegistry,
+      attempts: { begin, settle },
+    };
+    const send = (idempotencyKey: string, sites?: string[]) =>
+      dispatchCommand(
+        personActor(context),
+        { ...command, idempotencyKey, ...(sites ? { sites } : {}) },
+        door,
+        context,
+      );
+    const first = send("first");
+    await begun.promise;
+    const same = send("first");
+    const second = send("second");
+    const different = send("other", ["example.test"]);
+    finish.resolve();
+    const results = await Promise.all([first, same, second, different]);
+    expect(runCopy).toHaveBeenCalledTimes(2);
+    expect(begin).toHaveBeenCalledTimes(3);
+    expect(begin).toHaveBeenCalledWith(
+      expect.objectContaining({ idempotencyKey: "second" }),
+      undefined,
+    );
+    expect(begin).not.toHaveBeenCalledWith(
+      expect.objectContaining({ idempotencyKey: "second", copy: expect.anything() }),
+      undefined,
+    );
+    expect(results.map((r) => r.type)).toEqual([type, type, type, type]);
+    expect(begin).toHaveBeenCalledWith(
+      expect.objectContaining({ copy: { from: command.from, to: command.to } }),
+      undefined,
+    );
+    await send("next");
+    expect(runCopy).toHaveBeenCalledTimes(3);
+  });
+
   it("runs the person's command in the handler registered for its type, once", async () => {
     for (const type of types) {
       const { registry, calls } = spyRegistry();

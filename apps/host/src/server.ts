@@ -4,6 +4,7 @@ import {
   accessDeviceId,
   assertCommandAdmitted,
   assertHomeMayStartWork,
+  dismissSignInCopy,
   setAccessRule,
   type DeviceAccessEffects,
 } from "@opensteer/database";
@@ -3487,6 +3488,9 @@ export async function createHostServer(
           }),
         );
         return { type: command.type };
+      case "browser.sign-in.copy.dismiss":
+        await dismissSignInCopy(dependencies.store.database, userId, command.attemptId);
+        return { type: command.type };
       case "machine.notice.dismiss":
         await dependencies.store.dismissDeviceConnectedNotice({
           deviceId: command.machineId,
@@ -4429,6 +4433,7 @@ export function advertisedCapabilities(
     "file-pieces-v1",
     "chat-tasks-v1",
     ...(dependencies.passkeys === true ? ["browser-passkeys-v1" as const] : []),
+    "browser-sign-in-copy-status-v1",
     "browser-sign-in-copy-v1",
     ...(offersBrowserExits(dependencies.browser?.hosted) ? [browserExitCapability] : []),
     ...(dependencies.browser?.hosted ? ["hosted-browser-v1" as const] : []),

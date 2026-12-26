@@ -1,8 +1,11 @@
 import { randomBytes } from "node:crypto";
+import { createId } from "@opensteer/core";
 import { expect } from "vitest";
 import { AgentConnectionStore } from "./agent-connection-store.js";
 import {
   beginCommandAttempt,
+  dismissSignInCopy,
+  personalSignInCopies,
   recoverCommandAttempts,
   settleCommandAttempt,
 } from "./command-attempts.js";
@@ -150,5 +153,72 @@ describeStore("one key, one attempt (K1)", (test) => {
         .where("idempotencyKey", "=", "k-both")
         .execute(),
     ).toEqual([{ state: "running" }]);
+  });
+});
+
+describeStore("copies in the person's profile inventory", (test) => {
+  test("shows only their latest attempt, survives restart, and dismisses only the matching receipt", async ({
+    storeFixture: f,
+  }) => {
+    const owner = (await f.createRunFixture("copy-notice")).userId;
+    const other = createId("user");
+    const copy = { from: createId("browserProfile"), to: createId("browserProfile") };
+    const type = "browser.sign-in.copy";
+    const input = { requestedBy: owner, callerKey: "person", connectionId: null, type, copy };
+    const start = async (idempotencyKey: string, callerKey = "person") => {
+      const begun = await beginCommandAttempt(f.database, { ...input, callerKey, idempotencyKey });
+      if (begun.kind !== "begun") throw new Error("expected a new attempt");
+      return begun.id;
+    };
+    const read = () => personalSignInCopies(f.database, owner, [copy.to]);
+    const revision = async () =>
+      (
+        await f.database
+          .selectFrom("clientSyncState")
+          .select("resourceRevisions")
+          .executeTakeFirstOrThrow()
+      ).resourceRevisions["browser-profile"];
+    const first = await revision();
+    const id = await start("opaque");
+    expect(await revision()).not.toBe(first);
+    await dismissSignInCopy(f.database, owner, id);
+    expect(await read()).toMatchObject([{ id, ...copy, state: "running" }]);
+    expect(await personalSignInCopies(f.database, other, [copy.to])).toEqual([]);
+    expect(await personalSignInCopies(f.database, owner, [copy.from])).toEqual([]);
+    const result = { type, copied: 4, skipped: [] };
+    const running = await revision();
+    await settleCommandAttempt(f.database, id, "done", { status: "done", result, copy });
+    expect(await revision()).not.toBe(running);
+    await start("agent", "run:other");
+    await dismissSignInCopy(f.database, other, id);
+    expect(await read()).toMatchObject([{ id, state: "done", result }]);
+    const next = await start("second");
+    const interrupted = await revision();
+    await recoverCommandAttempts(f.database);
+    expect(await revision()).not.toBe(interrupted);
+    await dismissSignInCopy(f.database, owner, id);
+    expect(await read()).toMatchObject([{ id: next, state: "unknown" }]);
+    const done = await revision();
+    await dismissSignInCopy(f.database, owner, next);
+    expect(await revision()).not.toBe(done);
+    expect(await read()).toEqual([]);
+    expect(
+      await beginCommandAttempt(f.database, { ...input, idempotencyKey: "opaque" }),
+    ).toMatchObject({
+      kind: "prior",
+      state: "done",
+      outcome: { result },
+    });
+    const last = await start("last");
+    await settleCommandAttempt(f.database, last, "failed", {
+      status: "failed",
+      message: "not projected",
+      code: "conflict",
+      copy: { ...copy, reason: "runtime-outdated" },
+    });
+    expect(JSON.stringify(await read())).not.toContain("not projected");
+    expect(await read()).toMatchObject([{ id: last, state: "failed", reason: "runtime-outdated" }]);
+    await dismissSignInCopy(f.database, owner, last);
+    expect(await read()).toEqual([]);
   });
 });

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  BrowserProfileIdSchema,
   BrowserSiteSchema,
   BrowserSourceIdSchema,
   IsoDateTimeSchema,
@@ -132,6 +133,18 @@ export const BrowserSignInCopyResultSchema = z.object({
   type: z.literal("browser.sign-in.copy"),
 });
 export type BrowserSignInCopyResult = z.infer<typeof BrowserSignInCopyResultSchema>;
+
+/** Only in the person's profile inventory. No command keys or raw errors. */
+export const SignInCopyStatusSchema = z.object({
+  id: z.string().min(1).max(100),
+  from: z.union([BrowserProfileIdSchema, BrowserSourceIdSchema]),
+  to: BrowserProfileIdSchema,
+  state: z.enum(["running", "done", "unknown", "failed"]),
+  settledAt: IsoDateTimeSchema.optional(),
+  reason: z.string().max(100).optional(),
+  result: BrowserSignInCopyResultSchema.optional(),
+});
+export type SignInCopyStatus = z.infer<typeof SignInCopyStatusSchema>;
 
 export const BrowserSignInOutcomeSchema = z.discriminatedUnion("status", [
   z.object({

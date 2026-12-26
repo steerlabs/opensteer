@@ -4,6 +4,7 @@
  "capabilities": {
   "rpc automaticModels.get": "automatic-models-v1",
   "rpc browser.searchSuggestions.get": "browser-search-suggestions-v1",
+  "command browser.sign-in.copy.dismiss": "browser-sign-in-copy-status-v1",
   "command browser.sign-in.copy": "browser-sign-in-copy-v1",
   "command device.exit.enable": "hosted-browser-exit-v1",
   "command device.exit.disable": "hosted-browser-exit-v1",
@@ -16082,6 +16083,31 @@
     "idempotencyKey",
     "to",
     "type"
+   ],
+   "additionalProperties": false
+  },
+  "command browser.sign-in.copy.dismiss": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "browser.sign-in.copy.dismiss"
+    },
+    "idempotencyKey": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 255
+    },
+    "attemptId": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 100
+    }
+   },
+   "required": [
+    "type",
+    "idempotencyKey",
+    "attemptId"
    ],
    "additionalProperties": false
   },
@@ -103577,6 +103603,156 @@
          "maxItems": 128,
          "type": "array",
          "items": {}
+        },
+        "signInCopies": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+           },
+           "from": {
+            "anyOf": [
+             {
+              "type": "string",
+              "pattern": "^bpr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+             },
+             {
+              "type": "string",
+              "pattern": "^bsr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+             }
+            ]
+           },
+           "to": {
+            "type": "string",
+            "pattern": "^bpr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+           },
+           "state": {
+            "type": "string",
+            "enum": [
+             "running",
+             "done",
+             "unknown",
+             "failed"
+            ]
+           },
+           "settledAt": {
+            "type": "string",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$",
+            "format": "date-time"
+           },
+           "reason": {
+            "type": "string",
+            "maxLength": 100
+           },
+           "result": {
+            "type": "object",
+            "properties": {
+             "copied": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+             },
+             "limitedAccess": {
+              "type": "array",
+              "items": {
+               "type": "string",
+               "maxLength": 300,
+               "pattern": "^https?:\\/\\/(?:[a-z0-9_-]+(?:\\.[a-z0-9_-]+)*|\\[[0-9a-f:.]+\\])$"
+              }
+             },
+             "skipped": {
+              "type": "array",
+              "items": {
+               "type": "object",
+               "properties": {
+                "reason": {
+                 "anyOf": [
+                  {
+                   "type": "string",
+                   "enum": [
+                    "no-state",
+                    "stopped",
+                    "chrome-blocked",
+                    "limit",
+                    "unsupported",
+                    "too-large"
+                   ]
+                  },
+                  {
+                   "type": "string",
+                   "enum": [
+                    "no-chrome",
+                    "chrome-offline",
+                    "choose-source",
+                    "session-closed",
+                    "runtime-outdated",
+                    "unsupported-operation",
+                    "not-allowed",
+                    "site-removed"
+                   ]
+                  }
+                 ]
+                },
+                "site": {
+                 "type": "string",
+                 "maxLength": 300,
+                 "pattern": "^https?:\\/\\/(?:[a-z0-9_-]+(?:\\.[a-z0-9_-]+)*|\\[[0-9a-f:.]+\\])$"
+                }
+               },
+               "required": [
+                "reason",
+                "site"
+               ]
+              }
+             },
+             "storage": {
+              "type": "array",
+              "items": {
+               "type": "object",
+               "properties": {
+                "reason": {
+                 "type": "string",
+                 "enum": [
+                  "open",
+                  "may-ask-again",
+                  "unknown"
+                 ]
+                },
+                "site": {
+                 "type": "string",
+                 "maxLength": 300,
+                 "pattern": "^https?:\\/\\/(?:[a-z0-9_-]+(?:\\.[a-z0-9_-]+)*|\\[[0-9a-f:.]+\\])$"
+                }
+               },
+               "required": [
+                "reason",
+                "site"
+               ]
+              }
+             },
+             "type": {
+              "type": "string",
+              "const": "browser.sign-in.copy"
+             }
+            },
+            "required": [
+             "copied",
+             "skipped",
+             "type"
+            ]
+           }
+          },
+          "required": [
+           "id",
+           "from",
+           "to",
+           "state"
+          ]
+         }
         }
        },
        "required": [
@@ -137358,6 +137534,18 @@
     "type": {
      "type": "string",
      "const": "browser.source.revoke"
+    }
+   },
+   "required": [
+    "type"
+   ]
+  },
+  "command browser.sign-in.copy.dismiss": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "browser.sign-in.copy.dismiss"
     }
    },
    "required": [

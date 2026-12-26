@@ -173,6 +173,7 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "browser.source.rename": "Rename a paired Chrome",
   "browser.source.revoke": "Unpair a Chrome",
   "browser.session.sign-in": "Copy a Chrome sign-in into a browser",
+  "browser.sign-in.copy.dismiss": "Dismiss a sign-in copy result",
   "browser.sign-in.copy": "Copy sign-ins between browsers",
   "browser.sign-in.respond": "Answer a Chrome sign-in Request",
   "browser.password-sign-in.respond": "Answer a saved login or card Request",
