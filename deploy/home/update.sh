@@ -84,7 +84,7 @@ update_home() (
   # with no switch (e.g. a 304) need not write another result.
   trap 'if (($? == 0)) && ! $prepared; then : > "$home_dir/update.recorded"; fi
         rm -f -- "$manifest"*; if ! $prepared && [[ -n $to ]]; then prune_releases "$to"; fi' EXIT
-  printf '%s %s\n' "${from##*/}" "$old_version" > "$home_dir/update.recorded" ||
+  printf '%s %s %s\n' "${from##*/}" "$old_version" "$(update_result_id)" > "$home_dir/update.recorded" ||
     fail 'The update could not be noted. Nothing was changed.'
   if [[ $# == 2 ]]; then
     cp -- "$2" "$manifest" || fail 'The release manifest could not be read. Nothing was changed.'

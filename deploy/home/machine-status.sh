@@ -66,14 +66,15 @@ record_update_result() {
 # say which release made it. A failed check alone says nothing about the
 # candidate, so it goes only in the machine status.
 report_interrupted_update() {
-  local before version current
+  local before version previous current
   [[ -s "$home_dir/update.recorded" && ! -e "$home_dir/update.pending" ]] || return 0
+  read -r before version previous < "$home_dir/update.recorded" || return 0
   # The result may have been renamed into place just before the interruption.
-  if [[ "$home_dir/last-update.json" -nt "$home_dir/update.recorded" ]]; then
+  if [[ $(update_result_id) != "$previous" ]]; then
     : > "$home_dir/update.recorded" || :
     return 0
   fi
-  read -r before version < "$home_dir/update.recorded" && current=$(current_release) || return 0
+  current=$(current_release) || return 0
   if [[ ${current##*/} == "$before" ]]; then
     record_update_result failed "$version"
   else

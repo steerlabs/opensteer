@@ -2406,3 +2406,22 @@ it("preserves a rollback reported just before the updater stopped", () => {
   expect(lastUpdate()?.result).toBe("rolled-back");
   expect(resumeMaintenance().lastUpdate.result).toBe("rolled-back");
 });
+
+it("reports an interruption even if the Home corrected a fast clock since the last check", () => {
+  pinned(release("B"));
+  const last = join(home, "last-update.json");
+  const future = new Date(Date.now() + 3_600_000);
+  writeFileSync(
+    last,
+    JSON.stringify({ result: "updated", toVersion: "1.2.3", at: future.toISOString() }),
+  );
+  utimesSync(last, future, future);
+  const result = update(
+    newer,
+    "scheduled-update",
+    undefined,
+    'images_present() { kill -KILL "$BASHPID"; }',
+  );
+  expect(result.status).not.toBe(0);
+  expect(resumeMaintenance().lastUpdate).toMatchObject({ result: "failed", fromVersion: "1.2.3" });
+});

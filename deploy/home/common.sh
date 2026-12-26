@@ -225,6 +225,14 @@ publish_file() {
   sync "$1" && mv -f -- "$1" "$2" && sync "${2%/*}"
 }
 
+# A new result replaces the old file by rename. Its inode changes even when
+# the clock moves backwards or the two reports have the same contents.
+update_result_id() {
+  local file="$home_dir/last-update.json"
+  [[ -f $file ]] || return 0
+  if [[ $OSTYPE == darwin* ]]; then stat -f '%i' "$file"; else stat -c '%i' "$file"; fi
+}
+
 durable_marker() {
   touch "$1" && sync "$1" && sync "${1%/*}"
 }
