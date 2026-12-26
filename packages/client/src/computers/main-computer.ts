@@ -141,11 +141,17 @@ export interface MainComputerPausedView {
 
 const backupTime = (at: string) =>
   new Date(at).toLocaleString(undefined, {
+    year: "numeric",
     month: "short",
     day: "numeric",
     hour: "numeric",
     minute: "2-digit",
+    second: "2-digit",
   });
+
+export function restoredBackupLine(at: string): string {
+  return `Restored from a backup taken ${backupTime(at)}`;
+}
 
 export function mainComputerPaused(
   status: MainComputerStatus | null | undefined,
