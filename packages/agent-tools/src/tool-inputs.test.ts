@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { createId, DeviceIdSchema } from "@opensteer/core";
 import { z } from "zod";
-import { connectionTaskCreateInput } from "./connection-tools.js";
+import { connectionTaskCreateInput, connectionToolDescription } from "./connection-tools.js";
 import { agentTools, type AgentToolName } from "./tools/index.js";
 function tool(name: AgentToolName) {
   const spec = agentTools.find((t) => t.name === name);
@@ -115,6 +115,22 @@ describe("Opensteer tool inputs", () => {
       }).success,
     ).toBe(false);
     expect(connectionTaskCreateInput.shape.computerId.description).toContain("Home");
+  });
+
+  it("tells a connected agent where a command can use an extra computer", () => {
+    const description = connectionToolDescription(tool("opensteer_task_create"), {
+      scope: "everything",
+    });
+    expect(description).toContain("pcc run -- <command>");
+    expect(description).toContain("extra computer");
+    expect(description).toContain("opensteer_state");
+    expect(
+      connectionToolDescription(tool("opensteer_task_create"), {
+        scope: "selected",
+        tasks: true,
+        resources: [],
+      }),
+    ).not.toContain("opensteer_state");
   });
 
   it("accepts optional live facts in computer_list output", () => {
