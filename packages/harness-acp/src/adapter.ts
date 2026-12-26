@@ -57,6 +57,9 @@ import {
   type HarnessSteerInput,
   type GuidanceTicket,
   type SupervisedProcess,
+  parseElicitationForm,
+  untitledQuestionTitle,
+  type ElicitationResponse,
 } from "@opensteer/harness";
 import { sessionToolMetadata } from "./session-tool-metadata.js";
 import { isRecord } from "@opensteer/shared/isRecord";
@@ -80,7 +83,6 @@ import {
 } from "./mcp-bridge.js";
 import { createAcpClientTerminals, type AcpClientTerminals } from "./terminals.js";
 import type {
-  AcpElicitationResponse,
   AcpErrorContext,
   AcpHeldAssistantDecision,
   AcpHarnessOptions,
@@ -95,7 +97,6 @@ import type {
   AcpSessionSnapshot,
   AcpToolCall,
 } from "./types.js";
-import { parseElicitationForm, untitledAcpQuestionTitle } from "./elicitation-form.js";
 import {
   acpFileChanges,
   acpMcpTool,
@@ -211,8 +212,8 @@ type PendingInteraction = { readonly root: boolean } & (
   | {
       readonly fields: readonly RequestFormField[];
       readonly kind: "elicitation";
-      readonly respond: (answers: RequestFormAnswers) => AcpElicitationResponse;
-      readonly settlement: Deferred<AcpElicitationResponse | null>;
+      readonly respond: (answers: RequestFormAnswers) => ElicitationResponse;
+      readonly settlement: Deferred<ElicitationResponse | null>;
     }
 );
 
@@ -2438,7 +2439,7 @@ class AcpHarnessSession implements HarnessSession {
             ...pendingRequest(requestId, active, this.#context, request.toolCall.id, {
               fields,
               kind: "form",
-              title: question.title ?? untitledAcpQuestionTitle,
+              title: question.title ?? untitledQuestionTitle,
             }),
             ...(nodeId ? { originatingNodeId: nodeId } : {}),
           },
@@ -2497,7 +2498,7 @@ class AcpHarnessSession implements HarnessSession {
   async #elicitation(
     request: AcpElicitationRequest,
     signal: AbortSignal,
-  ): Promise<AcpElicitationResponse> {
+  ): Promise<ElicitationResponse> {
     const active = this.#active;
     if (!active || active.terminal || active.interruptRequested) {
       return { action: "cancel" };
@@ -2515,12 +2516,13 @@ class AcpHarnessSession implements HarnessSession {
       this.#options.hooks.extractElicitationForm?.(request) ??
       parseElicitationForm(request.requestedSchema, request.message, {
         allowOther: request.meta?.["cognition.ai/allowOther"] === true,
+        foldOther: true,
       });
     if (!form || form.fields.length === 0) return { action: "decline" };
-    const settlement = new Deferred<AcpElicitationResponse | null>();
+    const settlement = new Deferred<ElicitationResponse | null>();
     const requestId = createId("request");
     const rawTitle = form.title ?? request.message.trim();
-    const title = rawTitle ? rawTitle.slice(0, requestTitleMaxLength) : untitledAcpQuestionTitle;
+    const title = rawTitle ? rawTitle.slice(0, requestTitleMaxLength) : untitledQuestionTitle;
     this.#pending.set(requestId, {
       fields: form.fields,
       kind: "elicitation",

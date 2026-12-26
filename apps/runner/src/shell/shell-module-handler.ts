@@ -764,8 +764,9 @@ export function pumpWebSocketToWritable(
     }
     queue.push(chunk);
     queuedBytes += chunk.byteLength;
-    if (queuedBytes >= shellDataQueueMaxBytes || destination.writableNeedDrain) source.pause();
     drain();
+    // The sender waits as soon as one message does. What it had already sent still fits.
+    if (queue.length > 0) source.pause();
   };
   source.on("message", onMessage);
   return {

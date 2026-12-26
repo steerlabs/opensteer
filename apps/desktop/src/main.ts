@@ -335,6 +335,7 @@ import {
 } from "./app/background-mode.js";
 import { DesktopBackgroundUpdate, takeHiddenRelaunch } from "./app/background-update.js";
 import { DesktopMenuBarService } from "./app/menu-bar-service.js";
+import { watchNetworkReturn } from "./app/network-return.js";
 import { BrowserVideoPower } from "./app/browser-video-power.js";
 import { desktopBrowserExit } from "./browser-exit/macos.js";
 import { PowerKeepAwakeService, keepAwakePreferenceFileStore } from "./app/power-keep-awake.js";
@@ -3257,20 +3258,13 @@ async function runDesktop(
     }),
     openAtLogin: async () => openAtLogin.effective(await openAtLoginEligibility()),
     onPowerStateObserved: ({ keepAwakeWhilePluggedIn }) => {
-      if (keepAwakeWhilePluggedIn !== null && keepAwakeWhilePluggedIn !== powerKeepAwake.enabled) {
+      if (keepAwakeWhilePluggedIn !== powerKeepAwake.enabled)
         void powerKeepAwake.setEnabled(keepAwakeWhilePluggedIn);
-      }
     },
     log: reportEvent,
   });
   const syncKeepAwakePolicy = () => {
-    if (shutdown.requested) return;
-    void Promise.all([hostedHome(), deviceHomes()])
-      .then(([hosted, devices]) => {
-        if (!hosted && devices.length === 0) return;
-        return menuBarService.refresh();
-      })
-      .catch(() => undefined);
+    if (!shutdown.requested) void menuBarService.refresh().catch(() => undefined);
   };
   const keepAwakeSyncTimer = setInterval(syncKeepAwakePolicy, 120_000);
   keepAwakeSyncTimer.unref();
@@ -3737,40 +3731,14 @@ async function runDesktop(
     if (shutdown.requested) return;
     localRunner.notifySleeping();
   };
-  let wasOnline = net.isOnline();
-  let networkRecoveryPoll: ReturnType<typeof setInterval> | null = null;
-  const stopNetworkRecoveryPoll = () => {
-    if (!networkRecoveryPoll) return;
-    clearInterval(networkRecoveryPoll);
-    networkRecoveryPoll = null;
-  };
-  const syncNetworkRecoveryPoll = () => {
-    if (shutdown.requested) {
-      stopNetworkRecoveryPoll();
-      return;
-    }
-    const status = personalRemote.status;
-    const degraded = status.phase === "offline" || (status.phase === "error" && status.retryable);
-    const needsPoll = !net.isOnline() || degraded;
-    if (!needsPoll) {
-      wasOnline = true;
-      stopNetworkRecoveryPoll();
-      return;
-    }
-    if (networkRecoveryPoll) return;
-    wasOnline = net.isOnline();
-    networkRecoveryPoll = setInterval(() => {
+  const stopWatchingNetwork = watchNetworkReturn(
+    () => net.isOnline(),
+    () => {
       if (shutdown.requested) return;
-      const online = net.isOnline();
-      const cameOnline = online && !wasOnline;
-      wasOnline = online;
-      if (cameOnline) resumePersonalRemoteAccess();
-      syncNetworkRecoveryPoll();
-    }, 30_000);
-    networkRecoveryPoll.unref?.();
-  };
-  const detachNetworkRecoveryPoll = personalRemote.subscribe(syncNetworkRecoveryPoll);
-  syncNetworkRecoveryPoll();
+      access.networkChanged();
+      resumePersonalRemoteAccess();
+    },
+  );
   powerMonitor.on("suspend", notifyRunnersSleeping);
   powerMonitor.on("resume", refreshOnSystemResume);
   powerMonitor.on("unlock-screen", resumePersonalRemoteAccess);
@@ -3780,8 +3748,7 @@ async function runDesktop(
     order: 18,
     timeoutMs: 500,
     stop: async () => {
-      detachNetworkRecoveryPoll();
-      stopNetworkRecoveryPoll();
+      stopWatchingNetwork();
       powerMonitor.off("unlock-screen", resumePersonalRemoteAccess);
     },
   });

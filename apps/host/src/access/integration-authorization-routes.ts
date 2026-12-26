@@ -92,7 +92,7 @@ export function registerOAuthCallbackRoute<Id, Prepared>(
   options: {
     readonly attemptIdSchema: z.ZodType<Id, unknown>;
     readonly authenticator: HostAuthenticator;
-    readonly deploymentId?: DeploymentId;
+    readonly deploymentId: DeploymentId;
     readonly handle: (input: {
       readonly attemptId: Id;
       readonly browserBinding: string;
@@ -144,7 +144,7 @@ export function registerOAuthCallbackRoute<Id, Prepared>(
         }
         return finishIntegrationAuthorizationBrowser(reply, {
           attemptId: String(attemptId),
-          ...(options.deploymentId ? { deploymentId: options.deploymentId } : {}),
+          deploymentId: options.deploymentId,
           publicOrigin: options.authenticator.publicOrigin,
           ...(result.failureReason ? { failureReason: result.failureReason } : {}),
           returnPath: result.returnPath,
@@ -199,7 +199,7 @@ export function finishIntegrationAuthorizationBrowser(
   input: {
     readonly attemptId: string;
     readonly failureReason?: IntegrationAuthAttemptFailureReason;
-    readonly deploymentId?: DeploymentId;
+    readonly deploymentId: DeploymentId;
     readonly publicOrigin: string;
     readonly returnPath: string;
     readonly status: "completed" | "denied" | "failed";
@@ -210,7 +210,7 @@ export function finishIntegrationAuthorizationBrowser(
   const destination = integrationAuthorizationBrowserReturn({
     attemptId: input.attemptId,
     canonicalOrigin: input.publicOrigin,
-    ...(input.deploymentId ? { deploymentId: input.deploymentId } : {}),
+    deploymentId: input.deploymentId,
     returnPath: input.returnPath,
     surface: input.surface,
   });

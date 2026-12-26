@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { crc32, deflateSync } from "node:zlib";
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +8,8 @@ import {
   ModelIdSchema,
   ModelProviderIdSchema,
   ModelSelectionSchema,
+  attachmentImageMaxPixels,
+  attachmentMaxBytes,
   createId,
   harnessUsageLimitFailureCode,
   type ModelSelection,
@@ -250,6 +254,27 @@ async function collectSessionEvents(
     await reader;
   }
   return events;
+}
+
+function blankPng(width: number, height: number): Buffer {
+  const chunk = (type: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(data.byteLength);
+    const check = Buffer.alloc(4);
+    check.writeUInt32BE(crc32(body));
+    return Buffer.concat([length, body, check]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header.writeUInt8(8, 8); // Bits per sample; the color type after it is 0, gray.
+  return Buffer.concat([
+    Buffer.from("89504e470d0a1a0a", "hex"),
+    chunk("IHDR", header),
+    chunk("IDAT", deflateSync(Buffer.alloc((width + 1) * height))),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
 }
 
 describe("cursorRuntimeAgentPolicy", () => {
@@ -1118,6 +1143,69 @@ rl.on("line", (line) => {
     });
     expect(textResult).toEqual({ ok: true, text: "Generated title" });
 
+    await adapter.close();
+  });
+
+  it("takes any picture the Home takes and fits it to what Cursor accepts", async () => {
+    const root = await makeRoot();
+    const sent = Promise.withResolvers<unknown>();
+    const adapter = await new CursorHarnessDriver({
+      nodeExecutable: process.execPath,
+      sdkRunner: {
+        open: async () => ({
+          agentId: "agent-picture",
+          exited: new Promise(() => undefined),
+          close: async () => undefined,
+          isAlive: () => true,
+          readContextUsage: async () => undefined,
+          rewindAfterRun: async () => undefined,
+          send: async ({ message }: { message: unknown }) => {
+            sent.resolve(message);
+            throw new CursorAgentSdkRunnerError("run.start", new Error("Seen enough"));
+          },
+        }),
+      } as unknown as CursorSdkRunner,
+    }).create({ config: {}, instanceId: createId("harnessInstance"), sourceId: "cursor" });
+    expect(adapter.capabilities.messageAttachments?.nativeImages).toMatchObject({
+      maxBytes: attachmentMaxBytes,
+      maxPixels: attachmentImageMaxPixels,
+    });
+    const bytes = blankPng(9_000, 500);
+    const path = join(root, "wide.png");
+    await writeFile(path, bytes);
+    const picture = {
+      id: createId("attachment"),
+      kind: "image" as const,
+      mediaType: "image/png",
+      name: "wide.png",
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+      sizeBytes: bytes.byteLength,
+    };
+    const session = await adapter.startSession(makeSessionContext(root));
+    await collectSessionEvents(session, () =>
+      session.execute(
+        makeRunInput("Look", {
+          attachments: new Map([[picture.id, { attachment: picture, path }]]),
+          inputs: [
+            {
+              ...makeTextInput("Look"),
+              content: [
+                {
+                  type: "artifact",
+                  artifactId: picture.id,
+                  mediaType: picture.mediaType,
+                  name: picture.name,
+                  sizeBytes: picture.sizeBytes,
+                },
+              ],
+            },
+          ],
+        } as Partial<HarnessRunInput>),
+      ),
+    );
+    const { images } = (await sent.promise) as { images: { data: string }[] };
+    // A PNG's width is the first field of its header.
+    expect(Buffer.from(images[0]!.data, "base64").readUInt32BE(16)).toBe(8_000);
     await adapter.close();
   });
 

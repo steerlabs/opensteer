@@ -2079,7 +2079,7 @@ describe("Muse Code MSP lifecycle, approvals, and userInput parity", () => {
     }
   });
 
-  it("refreshes pending approval choices on same-stage approval/updated while ignoring untracked updates", async () => {
+  it("asks again when same-stage approval/updated changes the choices, ignoring untracked updates", async () => {
     const fixture = await setup("approval-updated-same-stage");
     const adapter = await fixture.driver.create({
       config: {},
@@ -2093,10 +2093,20 @@ describe("Muse Code MSP lifecycle, approvals, and userInput parity", () => {
     const observer = observe(session.events);
     const running = session.execute(fixture.turn("update approval"));
     try {
-      const opened = await observer.waitFor("request.opened");
       await observer.waitFor("reasoning.completed");
-      expect(observer.events.filter((event) => event.type === "request.opened")).toHaveLength(1);
-      await session.resolveRequest(opened.data.request.id, {
+      const [first, second, ...more] = observer.events.flatMap((event) =>
+        event.type === "request.opened" ? [event.data.request] : [],
+      );
+      expect(more).toEqual([]);
+      expect(observer.events).toContainEqual(
+        expect.objectContaining({
+          type: "request.cancelled",
+          data: { reason: "source-closed", requestId: first!.id },
+        }),
+      );
+      // The choice Muse takes now is one the person can see.
+      expect(second!.presentation).toMatchObject({ options: [{ id: "refreshed-choice" }] });
+      await session.resolveRequest(second!.id, {
         kind: "choice",
         optionId: "refreshed-choice",
       });
@@ -2105,6 +2115,111 @@ describe("Muse Code MSP lifecycle, approvals, and userInput parity", () => {
       });
       expect(await observer.waitFor("run.completed")).toBeTruthy();
       expect(await session.releaseForReuse?.()).toBe(true);
+    } finally {
+      await session.stop();
+      await observer.done;
+      await adapter.close();
+    }
+  });
+
+  it("shows all of what an approval grants, and asks again when its rule or duration changes", async () => {
+    const fixture = await setup("approval-rule-changed");
+    const adapter = await fixture.driver.create({
+      config: {},
+      instanceId: fixture.context.harnessInstanceId,
+      sourceId: "meta",
+    });
+    const session = await adapter.startSession({
+      ...fixture.context,
+      accessMode: "approval-required",
+    });
+    const observer = observe(session.events);
+    const running = session.execute(fixture.turn("change the rule"));
+    try {
+      const first = await observer.waitFor("request.opened");
+      const second = await observer.waitForMatching(
+        (event): event is typeof first =>
+          event.type === "request.opened" && event.data.request.id !== first.data.request.id,
+      );
+      const third = await observer.waitForMatching(
+        (event): event is typeof first =>
+          event.type === "request.opened" &&
+          ![first, second].some((one) => one.data.request.id === event.data.request.id),
+      );
+      for (const [event, rule] of [
+        [first, "Allow: git status:*"],
+        [second, "Allow: git:*"],
+        [third, "Allow (from now on): git:*"],
+      ] as const)
+        expect(
+          (event.data.request.presentation as { detail: string }).detail.split("\n").slice(1, 4),
+        ).toEqual(["https://api.example.test:8443", "Access: write", rule]);
+    } finally {
+      await session.stop();
+      await running.catch(() => undefined);
+      await observer.done;
+      await adapter.close();
+    }
+  });
+
+  it.each([
+    ["approval-changed-in-flight", "git:*"],
+    // Changed twice, it offers what it did at first; the first Request is used up all the same.
+    ["approval-changed-back", "git status:*"],
+  ])("asks again when an approval changed under its answer (%s)", async (scenario, offered) => {
+    const fixture = await setup(scenario);
+    const adapter = await fixture.driver.create({
+      config: {},
+      instanceId: fixture.context.harnessInstanceId,
+      sourceId: "meta",
+    });
+    const session = await adapter.startSession({
+      ...fixture.context,
+      accessMode: "approval-required",
+    });
+    const observer = observe(session.events);
+    const running = session.execute(fixture.turn("change in flight"));
+    try {
+      const first = await observer.waitFor("request.opened");
+      await expect(
+        session.resolveRequest(first.data.request.id, {
+          kind: "choice",
+          optionId: "git status:*",
+        }),
+      ).rejects.toThrow();
+      const second = await observer.waitForMatching(
+        (event): event is typeof first =>
+          event.type === "request.opened" && event.data.request.id !== first.data.request.id,
+      );
+      expect(observer.events).toContainEqual({
+        data: { reason: "source-closed", requestId: first.data.request.id },
+        type: "request.cancelled",
+      });
+      await session.resolveRequest(second.data.request.id, { kind: "choice", optionId: offered });
+      await running;
+      expect(await observer.waitFor("run.completed")).toBeTruthy();
+    } finally {
+      await session.stop();
+      await observer.done;
+      await adapter.close();
+    }
+  });
+
+  it("approves its own tool anew when the approval changed under the decision", async () => {
+    const fixture = await setup("approval-changed-in-flight", {
+      FAKE_MUSE_TOOL: "mcp__opensteer__plugin_call",
+    });
+    const adapter = await fixture.driver.create({
+      config: {},
+      instanceId: fixture.context.harnessInstanceId,
+      sourceId: "meta",
+    });
+    const session = await adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    try {
+      await session.execute(fixture.turn("use a Home tool"));
+      expect(await observer.waitFor("run.completed")).toBeTruthy();
+      expect(observer.events.some(({ type }) => type === "request.opened")).toBe(false);
     } finally {
       await session.stop();
       await observer.done;

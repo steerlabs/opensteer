@@ -12,17 +12,8 @@ import type {
   ToolIdentity,
 } from "@opensteer/core";
 
+import type { ElicitationForm } from "@opensteer/harness";
 import type { AcpMcpServer, AcpPromptResult, AcpProtocolClient } from "./protocol.js";
-
-export type AcpElicitationContentValue = string | number | boolean | string[];
-
-export type AcpElicitationResponse =
-  | {
-      readonly action: "accept";
-      readonly content: Readonly<Record<string, AcpElicitationContentValue>>;
-    }
-  | { readonly action: "decline" }
-  | { readonly action: "cancel" };
 
 export interface AcpElicitationRequest {
   readonly message: string;
@@ -32,12 +23,6 @@ export interface AcpElicitationRequest {
   readonly requestedSchema?: unknown;
   readonly sessionId?: string;
   readonly toolCallId?: string;
-}
-
-export interface AcpElicitationForm {
-  readonly fields: readonly RequestFormField[];
-  readonly respond: (answers: RequestFormAnswers) => AcpElicitationResponse;
-  readonly title?: string;
 }
 
 export interface AcpPermissionQuestion {
@@ -285,7 +270,7 @@ export interface AcpNativeHooks {
   /** Engine-specific permission requests that represent user questions rather than tool approvals. */
   extractPermissionQuestion?(request: AcpPermissionRequest): AcpPermissionQuestion | undefined;
   /** Engine-specific ACP form elicitation mapping; falls back to generic ACP schema parsing. */
-  extractElicitationForm?(request: AcpElicitationRequest): AcpElicitationForm | undefined;
+  extractElicitationForm?(request: AcpElicitationRequest): ElicitationForm | undefined;
   /**
    * Snapshots engine-owned session state before a prompt and inspects it once the
    * prompt settles to surface hidden failures that the ACP protocol reports as a normal stop.

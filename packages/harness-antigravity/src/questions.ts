@@ -6,8 +6,10 @@ import {
 } from "@opensteer/core";
 import {
   parseElicitationForm,
-  untitledAcpQuestionTitle,
-  type AcpElicitationForm,
+  untitledQuestionTitle,
+  type ElicitationForm,
+} from "@opensteer/harness";
+import {
   type AcpElicitationRequest,
   type AcpPermissionQuestion,
   type AcpPermissionRequest,
@@ -42,7 +44,7 @@ function isOtherField(value: unknown, required: ReadonlySet<string>, id: string)
  */
 export function extractAntigravityElicitationForm(
   request: AcpElicitationRequest,
-): AcpElicitationForm | undefined {
+): ElicitationForm | undefined {
   if (
     request.mode !== "form" ||
     !isRecord(request.requestedSchema) ||
@@ -58,6 +60,7 @@ export function extractAntigravityElicitationForm(
   );
   // Allow >16 fields before folding multi-select `qN_other` pairs, then enforce the 16-field limit.
   const base = parseElicitationForm(request.requestedSchema, request.message, {
+    foldOther: true,
     maxFields: maxFormFields * 2,
   });
   if (!base) return undefined;
@@ -84,7 +87,7 @@ export function extractAntigravityElicitationForm(
   );
 
   const title = genericAntigravityMessage.test(request.message.trim())
-    ? untitledAcpQuestionTitle
+    ? untitledQuestionTitle
     : undefined;
 
   return {
@@ -156,6 +159,6 @@ export function extractAntigravityPermissionQuestion(
       const byLabel = choices.filter((choice) => choice.label === chosen);
       return byLabel.length === 1 ? byLabel[0]!.value : null;
     },
-    title: untitledAcpQuestionTitle,
+    title: untitledQuestionTitle,
   };
 }

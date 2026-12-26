@@ -651,13 +651,17 @@ describe("Codex granular approvalPolicy & MCP elicitations (T3 parity)", () => {
         "tag",
         "weight",
       ]);
+      expect(
+        opened.data.request.presentation.fields
+          .filter((field) => field.required === false)
+          .map((field) => field.id),
+      ).toEqual(["dryRun", "retries", "weight"]);
       await session.resolveRequest(opened.data.request.id, {
         answers: {
           dryRun: ["true"],
           environment: ["production"],
           retries: ["3"],
           tag: ["v1.2.3"],
-          weight: ["1.5"],
         },
         kind: "form",
       });
@@ -676,7 +680,6 @@ describe("Codex granular approvalPolicy & MCP elicitations (T3 parity)", () => {
           environment: "production",
           retries: 3,
           tag: "v1.2.3",
-          weight: 1.5,
         },
       });
     } finally {

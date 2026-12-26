@@ -473,9 +473,14 @@ export class BrowserToolHandlers {
               authority: { ownerId: caller.userId, agentBindingId: caller.key },
               owner: { kind: "task" as const, threadId: callerThread(caller).id },
             };
-      const visible = await this.#ports.tabs.list(actor, {});
-      const tab = visible.tabs.find((entry) => entry.tabId === tabId);
-      if (!tab) throw tabNotFound();
+      // Asked for by itself: a list shows only its first page.
+      const visible = await this.#ports.tabs.list(
+        actor,
+        {},
+        undefined,
+        (entry) => entry.tabId === tabId,
+      );
+      if (!visible.tabs.some((entry) => entry.tabId === tabId)) throw tabNotFound();
       const row = await this.#ports.tabs.connectionTab(actor, tabId);
       generation = row.generation;
       const owned = row.kind === "page" ? row.profileId : undefined;

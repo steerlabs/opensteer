@@ -65,8 +65,6 @@ export type AdministrationDependencies = Pick<
   | "ownerProfile"
   | "deviceDrivers"
 > & {
-  readonly reconcileIdleCompaction?: () => Promise<void>;
-  readonly reconcileUsageLimitRecovery?: () => Promise<void>;
   readonly integrations: Pick<HostServerDependencies["integrations"], "devices" | "continuations">;
 };
 const coreTypes = [
@@ -143,15 +141,12 @@ export class AdministrationService {
   readonly #mutations = new KeyedMutationQueue();
   readonly dependencies: AdministrationDependencies;
   readonly scheduleHarnesses: (id: EnvironmentId) => void;
-  readonly warn: (fields: Record<string, unknown>, message: string) => void;
   constructor(
     dependencies: AdministrationDependencies,
     scheduleHarnesses: (id: EnvironmentId) => void,
-    warn: (fields: Record<string, unknown>, message: string) => void = () => {},
   ) {
     this.dependencies = dependencies;
     this.scheduleHarnesses = scheduleHarnesses;
-    this.warn = warn;
   }
   async actor(caller: AdministrationCaller): Promise<AdministrationActor> {
     await requirePersonalOwner(this.dependencies.store.database, caller.userId);
@@ -274,7 +269,7 @@ export class AdministrationService {
           fields = {
             quietTaskDays: result,
           };
-        if (command.type.startsWith("task.group."))
+        if (command.type.startsWith("task.group.") || command.type.endsWith(".screen.detach"))
           fields = z.record(z.string(), z.unknown()).parse(result);
         if (command.type === "browser.profile.delete")
           fields = z
@@ -343,7 +338,6 @@ export class AdministrationService {
           policy: command.policy,
           userId,
         });
-        await dependencies.reconcileIdleCompaction?.();
         return { type: command.type, policy };
       }
       case "settings.usageLimitRecovery.set": {
@@ -352,7 +346,6 @@ export class AdministrationService {
           policy: command.policy,
           userId,
         });
-        await dependencies.reconcileUsageLimitRecovery?.();
         return { type: command.type, policy };
       }
       case "viewer.quietTasks.update":
@@ -631,7 +624,11 @@ export class AdministrationService {
           dependencies.store,
           dependencies.deviceDrivers,
         ).execute(
-          { userId, sessionId: caller.kind === "person" ? (caller.sessionId ?? null) : null },
+          {
+            userId,
+            sessionId: caller.kind === "person" ? (caller.sessionId ?? null) : null,
+            administration,
+          },
           command,
         );
         const merged =

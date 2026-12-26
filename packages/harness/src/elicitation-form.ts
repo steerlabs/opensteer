@@ -1,14 +1,30 @@
 import {
+  OpensteerError,
   requestChoiceTextMaxLength,
   requestTextMaxLength,
   type RequestFormAnswers,
   type RequestFormField,
 } from "@opensteer/core";
 import { isRecord } from "@opensteer/shared/isRecord";
-import type { AcpElicitationContentValue, AcpElicitationForm } from "./types.js";
+
+export type ElicitationContentValue = string | number | boolean | string[];
+
+export type ElicitationResponse =
+  | {
+      readonly action: "accept";
+      readonly content: Readonly<Record<string, ElicitationContentValue>>;
+    }
+  | { readonly action: "decline" }
+  | { readonly action: "cancel" };
+
+export interface ElicitationForm {
+  readonly fields: readonly RequestFormField[];
+  readonly respond: (answers: RequestFormAnswers) => ElicitationResponse;
+  readonly title?: string;
+}
 
 /** Stock title shared by native question cards so a lone question becomes its own heading. */
-export const untitledAcpQuestionTitle = "More information needed";
+export const untitledQuestionTitle = "More information needed";
 
 const maxFormFields = 16;
 const maxFormChoices = 100;
@@ -22,7 +38,6 @@ type ParsedFieldSpec =
       readonly kind: "text";
       readonly maxLength: number;
       readonly minLength: number;
-      readonly secret: boolean;
     }
   | {
       readonly exclusiveMaximum?: number;
@@ -36,20 +51,22 @@ type ParsedFieldSpec =
   | { readonly kind: "choice"; readonly wireToSchema: ReadonlyMap<string, string> }
   | {
       readonly kind: "multiChoice";
-      readonly wireToSchema: ReadonlyMap<string, string>;
+      readonly wireToSchema?: ReadonlyMap<string, string>;
+      /** Where the schema offers no choices: what the one item, typed as text, has to fit. */
+      readonly item?: Extract<ParsedFieldSpec, { kind: "text" }>;
       readonly minItems: number;
       readonly maxItems: number;
     };
 
-export interface ParsedElicitationForm extends AcpElicitationForm {
+export interface ParsedElicitationForm extends ElicitationForm {
   /**
-   * Maps Opensteer form answers into typed ACP elicitation content. Unknown keys
+   * Maps Opensteer form answers into typed elicitation content. Unknown keys
    * and invalid values fail closed; returns undefined when a required field has no
    * valid answer.
    */
   readonly content: (
     answers: RequestFormAnswers,
-  ) => Record<string, AcpElicitationContentValue> | undefined;
+  ) => Record<string, ElicitationContentValue> | undefined;
 }
 
 function trimmedText(value: unknown): string | undefined {
@@ -258,13 +275,51 @@ function matchesNumberBounds(
   return true;
 }
 
+/**
+ * The choices a schema offers, in whichever way it writes them (null counts as omitted). Null when
+ * it offers none, undefined when what it asks cannot be shown truly.
+ */
+function offeredChoices(
+  schema: Readonly<Record<string, unknown>>,
+): ReturnType<typeof buildChoiceMapping> | null {
+  const named =
+    Array.isArray(schema.anyOf) &&
+    schema.anyOf.some((entry) => isRecord(entry) && "const" in entry);
+  const titled = schema.oneOf ?? (named ? schema.anyOf : undefined);
+  if (titled !== undefined && titled !== null) return titledOptions(titled);
+  if (schema.enum !== undefined && schema.enum !== null)
+    return enumOptions(schema.enum, schema.enumNames);
+  // Without a type any text will do, unless the schema says elsewhere what it wants.
+  return schema.type === undefined && (schema.anyOf ?? schema.$ref) != null ? undefined : null;
+}
+
+/**
+ * Whether a field asks for a credential, by its format or a whole word of its name (`authToken`,
+ * `api_key`, not `tokenizer`), however it is asked. `tokens` alone is a count more often than not.
+ */
+function asksForCredential(id: string, property: Readonly<Record<string, unknown>>): boolean {
+  const words = id
+    .replace(/([a-z\d])([A-Z])/gu, "$1 $2")
+    .replace(/([A-Z])([A-Z][a-z])/gu, "$1 $2")
+    .replace(/[^a-z\d]+/giu, " ");
+  return (
+    property.format === "password" ||
+    (isRecord(property.items) && property.items.format === "password") ||
+    /password|passwd|passphrase|(?:secrets?|credentials?|token|(?:api|access|private|secret) ?keys?)\d*\b/iu.test(
+      words,
+    )
+  );
+}
+
 function parseField(
   property: Readonly<Record<string, unknown>>,
 ): { readonly choices?: FormChoice[]; readonly spec: ParsedFieldSpec } | undefined {
   switch (property.type) {
+    case undefined:
     case "string": {
-      // ACP treats null `enum`/`oneOf` the same as omitted.
-      if ((property.enum ?? property.oneOf ?? undefined) === undefined) {
+      const offered = offeredChoices(property);
+      if (offered === undefined) return undefined;
+      if (offered === null) {
         const minLength = parseOptionalNonNegativeInteger(property.minLength);
         const maxLength = parseOptionalNonNegativeInteger(property.maxLength);
         if (minLength === null || maxLength === null) return undefined;
@@ -277,26 +332,22 @@ function parseField(
             kind: "text",
             maxLength: resolvedMax,
             minLength: resolvedMin,
-            secret: property.format === "password",
           },
         };
       }
-      const mapped = Array.isArray(property.oneOf)
-        ? titledOptions(property.oneOf)
-        : enumOptions(property.enum, property.enumNames);
-      return mapped
-        ? { choices: mapped.choices, spec: { kind: "choice", wireToSchema: mapped.wireToSchema } }
-        : undefined;
+      return {
+        choices: offered.choices,
+        spec: { kind: "choice", wireToSchema: offered.wireToSchema },
+      };
     }
     case "array": {
-      const items = isRecord(property.items) ? property.items : undefined;
-      const mapped =
-        items?.type === "string"
-          ? enumOptions(items.enum, items.enumNames)
-          : items !== undefined && items.type === undefined
-            ? titledOptions(items.anyOf)
-            : undefined;
-      if (!mapped) return undefined;
+      const items = property.items ?? {};
+      if (!isRecord(items) || (items.type !== undefined && items.type !== "string"))
+        return undefined;
+      const offered = offeredChoices(items);
+      if (offered === undefined) return undefined;
+      const item = offered ? undefined : parseField(items)?.spec;
+      if (!offered && item?.kind !== "text") return undefined;
       const minItems =
         typeof property.minItems === "number" &&
         Number.isInteger(property.minItems) &&
@@ -309,16 +360,16 @@ function parseField(
         property.maxItems >= 0
           ? property.maxItems
           : Infinity;
-      if (maxItems === 0 || minItems > maxItems || minItems > mapped.wireToSchema.size) {
-        return undefined;
-      }
+      const most = offered?.wireToSchema.size ?? 1;
+      if (maxItems === 0 || minItems > maxItems || minItems > most) return undefined;
       return {
-        choices: mapped.choices,
+        ...(offered ? { choices: offered.choices } : {}),
         spec: {
           kind: "multiChoice",
           maxItems,
           minItems,
-          wireToSchema: mapped.wireToSchema,
+          ...(offered ? { wireToSchema: offered.wireToSchema } : {}),
+          ...(item?.kind === "text" ? { item } : {}),
         },
       };
     }
@@ -377,40 +428,31 @@ function fieldPrompt(
   return boundText(combined, requestTextMaxLength);
 }
 
-/**
- * Applies a schema's `required` list to a form extracted by a flavor hook:
- * properties the schema leaves optional become skippable, and required properties
- * missing from answers cancel instead of sending an invalid accept.
- */
-export function withOptionalChoices(
-  form: AcpElicitationForm,
-  requestedSchema: unknown,
-): AcpElicitationForm {
-  const schema = isRecord(requestedSchema) ? requestedSchema : undefined;
-  const properties = isRecord(schema?.properties) ? schema.properties : {};
-  const required = requiredIds(schema);
-  return {
-    ...(form.title !== undefined ? { title: form.title } : {}),
-    fields: form.fields.map((field) =>
-      field.required === undefined && Object.hasOwn(properties, field.id) && !required.has(field.id)
-        ? { ...field, required: false }
-        : field,
-    ),
-    respond: (answers) => {
-      for (const field of form.fields) {
-        if (!required.has(field.id)) continue;
-        // Required multi-select with minItems === 0 explicitly allows empty/omitted.
-        if (field.multiSelect && field.required === false) continue;
-        const values = Object.hasOwn(answers, field.id) ? answers[field.id] : undefined;
-        if (!values || values.length === 0) return { action: "cancel" };
-      }
-      return form.respond(answers);
-    },
-  };
+/** Whether a form asks for anything. One with no field only wants a yes or a no. */
+export function elicitationHasFields(requestedSchema: unknown): boolean {
+  return (
+    isRecord(requestedSchema) &&
+    isRecord(requestedSchema.properties) &&
+    Object.keys(requestedSchema.properties).length > 0
+  );
+}
+
+/** The person's answers as the server asked for them; refused while they do not fit the form. */
+export function elicitationContent(
+  form: ParsedElicitationForm,
+  answers: RequestFormAnswers,
+): Record<string, ElicitationContentValue> {
+  const content = form.content(answers);
+  if (!content)
+    throw new OpensteerError({
+      code: "bad_request",
+      message: "An answer does not fit what this form asks for.",
+    });
+  return content;
 }
 
 /**
- * Compiles an ACP form elicitation JSON Schema into Opensteer `RequestFormField`s
+ * Compiles a form elicitation's JSON Schema (MCP's, which ACP shares) into Opensteer `RequestFormField`s
  * paired with a typed `content`/`respond` builder. Returns undefined when the form
  * cannot be faithfully asked (caller should reply `{ action: "decline" }`).
  */
@@ -419,14 +461,21 @@ export function parseElicitationForm(
   message: string,
   {
     allowOther = false,
+    foldOther = false,
     maxFields = maxFormFields,
-  }: { readonly allowOther?: boolean; readonly maxFields?: number } = {},
+  }: {
+    readonly allowOther?: boolean;
+    /** The asker adds a text property `<id>_other` or `<id>__other` for an answer of one's own. */
+    readonly foldOther?: boolean;
+    readonly maxFields?: number;
+  } = {},
 ): ParsedElicitationForm | undefined {
   const schema = isRecord(requestedSchema) ? requestedSchema : undefined;
   const rawProperties = isRecord(schema?.properties) ? schema.properties : undefined;
   if (!rawProperties) return undefined;
   const required = requiredIds(schema);
   const specs = new Map<string, ParsedFieldSpec>();
+  const secrets = new Set<string>();
   const parsed: Array<{
     readonly choices?: FormChoice[];
     readonly id: string;
@@ -438,18 +487,19 @@ export function parseElicitationForm(
     const field = parseField(raw);
     if (!field) return undefined;
     specs.set(id, field.spec);
+    if (asksForCredential(id, raw)) secrets.add(id);
     parsed.push({ ...(field.choices ? { choices: field.choices } : {}), id, property: raw });
   }
 
-  // An optional `<id>__other` or `<id>_other` text property is the free-text companion
-  // to an optional single-select `<id>`: fold them into one `custom: true` question and
-  // route typed text to the companion on response.
+  // Such a property, optional and beside an optional single-select `<id>`, is folded with it into
+  // one `custom: true` question, and typed text is routed to it on response.
   const companions = new Map<string, string>();
   for (const [id, spec] of specs) {
-    if (spec.kind !== "choice" || required.has(id)) continue;
+    if (!foldOther || spec.kind !== "choice" || required.has(id)) continue;
     const companionId = [`${id}__other`, `${id}_other`].find((candidate) => {
-      const candidateSpec = specs.get(candidate);
-      return candidateSpec?.kind === "text" && !candidateSpec.secret && !required.has(candidate);
+      return (
+        specs.get(candidate)?.kind === "text" && !secrets.has(candidate) && !required.has(candidate)
+      );
     });
     if (companionId !== undefined) companions.set(id, companionId);
   }
@@ -468,14 +518,14 @@ export function parseElicitationForm(
       multiSelect: spec.kind === "multiChoice",
       prompt: fieldPrompt(id, property, message, visible.length),
       ...(isRequired ? {} : { required: false }),
-      secret: spec.kind === "text" && spec.secret,
+      secret: secrets.has(id),
     };
   });
 
   const content = (
     answers: RequestFormAnswers,
-  ): Record<string, AcpElicitationContentValue> | undefined => {
-    const entries: Array<[string, AcpElicitationContentValue]> = [];
+  ): Record<string, ElicitationContentValue> | undefined => {
+    const entries: Array<[string, ElicitationContentValue]> = [];
     for (const [id, spec] of specs) {
       if (folded.has(id)) continue;
       const hasEntry = Object.hasOwn(answers, id);
@@ -568,7 +618,10 @@ export function parseElicitationForm(
           const selected: string[] = [];
           const seen = new Set<string>();
           for (const wireValue of values) {
-            const mapped = spec.wireToSchema.get(wireValue);
+            const { item } = spec;
+            const typed =
+              item && wireValue.length >= item.minLength && wireValue.length <= item.maxLength;
+            const mapped = typed ? wireValue : spec.wireToSchema?.get(wireValue);
             if (mapped === undefined) return undefined;
             if (!seen.has(mapped)) {
               seen.add(mapped);

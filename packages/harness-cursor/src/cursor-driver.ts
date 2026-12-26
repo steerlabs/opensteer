@@ -11,6 +11,9 @@ import type {
   ToolCall,
 } from "@cursor/sdk";
 import {
+  attachmentImageMaxPixels,
+  attachmentMaxBytes,
+  attachmentNativeImageMediaTypes,
   HarnessIdSchema,
   OpensteerError,
   ToolOutputSchema,
@@ -129,11 +132,10 @@ const cursorSources: readonly HarnessSourceDescriptor[] = [
   },
 ] as const satisfies readonly HarnessSourceDescriptor[];
 
-const cursorNativeImageLimits = {
-  maxBytes: 15 * 1_024 * 1_024,
-  maxPixels: 8_000,
-  mediaTypes: ["image/png", "image/jpeg", "image/gif", "image/webp"] as const,
-};
+const cursorImageMediaTypes = [...attachmentNativeImageMediaTypes, "image/gif"] as const;
+/** What the Cursor SDK takes as given, as base64; anything larger is fitted before delivery. */
+const cursorImageBase64MaxBytes = 15 * 1_024 * 1_024;
+const cursorImageMaxEdge = 8_000;
 
 const cursorHarnessCapabilities: HarnessCapabilities = Object.freeze({
   approvals: false,
@@ -142,7 +144,9 @@ const cursorHarnessCapabilities: HarnessCapabilities = Object.freeze({
   mcpImageContent: true,
   messageAttachments: {
     nativeImages: {
-      ...cursorNativeImageLimits,
+      maxBytes: attachmentMaxBytes,
+      maxPixels: attachmentImageMaxPixels,
+      mediaTypes: cursorImageMediaTypes,
       steering: false,
     },
   },
@@ -1466,8 +1470,8 @@ class CursorHarnessSession implements HarnessSession {
     );
     const maxBytes = nativeImageBase64Budget({
       count: Math.max(1, imageCount),
-      perImage: cursorNativeImageLimits.maxBytes,
-      total: cursorNativeImageLimits.maxBytes * 2,
+      perImage: cursorImageBase64MaxBytes,
+      total: cursorImageBase64MaxBytes * 2,
     });
 
     for (const input of run.inputs) {
@@ -1478,8 +1482,9 @@ class CursorHarnessSession implements HarnessSession {
           continue;
         }
         const prepared = await prepareNativeImage(part.attachment, {
-          ...cursorNativeImageLimits,
+          mediaTypes: cursorImageMediaTypes,
           maxBytes,
+          maxEdge: cursorImageMaxEdge,
         });
         const mimeType = sniffImageMimeType(prepared.bytes) ?? prepared.mediaType;
         images.push({

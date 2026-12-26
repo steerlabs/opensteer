@@ -953,6 +953,25 @@ it("adds a second Mac to a merged iPhone via existing target and rejects a diffe
   expect(drivers.filter((d) => d.role === "self")).toHaveLength(1);
 });
 
+it("keeps one device for an iPhone without the app that two Macs each set up as new", async () => {
+  const [macA, macB] = [await mac(), await mac()];
+  const first = await screenAttach(macA, { kind: "new", name: "My iPhone" }, udidHash(3));
+  await approveScreen(first.deviceId);
+  const approval = await readScreen(first.deviceId);
+  const second = await screenAttach(macB, { kind: "new", name: "iPhone" }, udidHash(3));
+  expect(second).toEqual({ deviceId: first.deviceId, generation: 2 });
+  expect(await store.getDevice(first.deviceId)).toMatchObject({ name: "My iPhone" });
+  expect(await readScreen(first.deviceId)).toEqual(approval);
+  expect(
+    (await store.listDeviceDrivers({ deviceId: first.deviceId, includeDetached: false }))
+      .map(({ runnerId }) => runnerId)
+      .sort(),
+  ).toEqual([macA.runnerId, macB.runnerId].sort());
+  // Another iPhone on that Mac is still a device of its own.
+  const other = await screenAttach(macB, { kind: "new", name: "iPhone" }, udidHash(4));
+  expect(other.deviceId).not.toBe(first.deviceId);
+});
+
 it("closes a folded row's phone tab when the iPhone's own row already has one", async () => {
   const driver = await mac();
   const screenOnly = await screenAttach(driver, { kind: "new", name: "Screen-only" }, udidHash(9));

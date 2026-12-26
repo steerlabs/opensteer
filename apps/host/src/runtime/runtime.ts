@@ -199,7 +199,10 @@ import { hostExposurePolicy, localMachineOwnerEmail } from "@opensteer/core";
 import { RequestHold } from "../mcp/request-hold.js";
 import { ThreadNaming } from "../agents/thread-naming.js";
 import { QuietTasks } from "../threads/quiet-tasks.js";
-import { AdministrationService } from "../administration/administration-service.js";
+import {
+  AdministrationService,
+  type AdministrationDependencies,
+} from "../administration/administration-service.js";
 import { AdministrationToolHandlers } from "../mcp/handlers/administration.js";
 import { HarnessCatalogReconciliationOwner } from "../agents/harness-catalogs.js";
 import { ThreadService, assertAccessModeEnforceable } from "../threads/thread-service.js";
@@ -2732,6 +2735,9 @@ export async function createHostRuntime(
         case "usageLimitRecoveryChanged":
           void usageLimitRecoveryService?.reconcile();
           break;
+        case "idleCompactionChanged":
+          void idleCompactionService?.reconcile().catch(reportMutationFailure);
+          break;
         case "backgroundWorkStopped":
           if (runnerRegistry)
             void sendBackgroundWorkStops(database, runnerRegistry).catch(reportMutationFailure);
@@ -5180,25 +5186,29 @@ export async function createHostRuntime(
         config.managedHome ? options.accountControlFetch : undefined,
       ),
     });
+    // The person's commands and the agents' run on these same services. All are required here, so
+    // neither side can miss one.
+    const administrationServices: Required<AdministrationDependencies> = {
+      authenticator,
+      store,
+      commands,
+      browser,
+      browserSources,
+      shellControl: requiredService(shellHub, "Shell session hub"),
+      computerApps,
+      runners,
+      channels: { service: channels, relay: messagingRelay },
+      realtime,
+      ownerProfile,
+      deviceDrivers: {
+        screenDriver: (id) => computerApps.screenDriverConnection(id),
+        change: (input, commit) => changeDeviceDrivers({ store, computerApps }, input, commit),
+      },
+      integrations: { continuations, devices },
+    };
     const administration = new AdministrationToolHandlers(
-      new AdministrationService(
-        {
-          authenticator,
-          store,
-          commands,
-          browser,
-          browserSources,
-          shellControl: requiredService(shellHub, "Shell session hub"),
-          computerApps,
-          runners,
-          channels: { service: channels, relay: messagingRelay },
-          realtime,
-          reconcileIdleCompaction: () => idleCompactionService?.reconcile() ?? Promise.resolve(),
-          reconcileUsageLimitRecovery: () =>
-            usageLimitRecoveryService?.reconcile() ?? Promise.resolve(),
-          integrations: { continuations, devices },
-        },
-        (id) => administrationCatalogs?.schedule(id),
+      new AdministrationService(administrationServices, (id) =>
+        administrationCatalogs?.schedule(id),
       ),
     );
     // Only taking authority away, so the Home's own removal needs no command (AGENTS.md rule 2).
@@ -5768,6 +5778,7 @@ export async function createHostRuntime(
     });
     const app = await createHostServer(
       {
+        ...administrationServices,
         superseded: () => leaseKeeper?.superseded === true,
         sealedHome,
         exportArchive: (output) =>
@@ -5872,25 +5883,15 @@ export async function createHostRuntime(
         },
         toolActivity,
         secretDigestKey: commandSecretDigestKey,
-        authenticator,
-        browser,
         tabs,
         tabPreviews,
-        browserSources,
         passwordSignIns,
         signBrowserSourceInvitation: (bytes) =>
           sign(null, bytes, keys.privateKey).toString("base64url"),
         browserAttachPublicKeys,
         browserRelay,
-        channels: { relay: messagingRelay, service: channels },
-        commands,
-        computerApps,
         wakeDispatch: () => wakeExecutionCoordinator(),
         deviceAsks: deviceAskReconciler,
-        deviceDrivers: {
-          screenDriver: (id) => computerApps.screenDriverConnection(id),
-          change: (input, commit) => changeDeviceDrivers({ store, computerApps }, input, commit),
-        },
         computerUse,
         computerViews,
         displayStreams,
@@ -5954,16 +5955,11 @@ export async function createHostRuntime(
             }
           : {}),
         ...(config.managedHome ? { refuseLocalMainBrowserRelay: true } : {}),
-        ownerProfile,
         websiteSignIns,
-        realtime,
         runnerAuthenticator,
-        runners,
-        shellControl: requiredService(shellHub, "Shell session hub"),
         ui,
         ...(staticDistribution ? { staticDistribution: { service: staticDistribution } } : {}),
         ...(options.phoneUpdateRelease ? { phoneUpdateRelease: options.phoneUpdateRelease } : {}),
-        store,
         triggers: {
           controlTokens: triggerControlTokens,
           service: triggers,

@@ -143,6 +143,7 @@ export type PersonalCommitReaction =
   /** A chat has something new to be sent. */
   | { readonly type: "channelDeliveriesChanged" }
   | { readonly type: "usageLimitRecoveryChanged" }
+  | { readonly type: "idleCompactionChanged" }
   /** Something a task left running was ordered to end. */
   | { readonly type: "backgroundWorkStopped" }
   | { readonly type: "grantsRevoked"; readonly grants: readonly RevokedRunGrant[] }

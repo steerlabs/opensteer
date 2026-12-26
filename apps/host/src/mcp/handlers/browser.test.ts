@@ -353,6 +353,25 @@ describe("browser_connect", () => {
     });
   });
 
+  it("reaches a tab that is not on the first page of the list", async () => {
+    const { handlers, ports } = fixture();
+    const { tabs, ...rest } = await ports.tabs.list({} as never, {});
+    vi.mocked(ports.tabs.connectionTab).mockResolvedValue({
+      generation: 4,
+      kind: "page",
+      profileId: mine,
+      openedBy: { connectionId: agent },
+    });
+    const before = Array.from({ length: 50 }, () => ({ ...tabs[1]!, tabId: createId("tab") }));
+    vi.mocked(ports.tabs.list).mockImplementation(async (_actor, _input, _named, select) => ({
+      ...rest,
+      tabs: [...before, ...tabs].filter((tab) => select?.(tab) ?? true).slice(0, 50),
+    }));
+    expect(
+      await handlers.browser_connect(call(connection(selected(mine)), { tabId: myTab }) as never),
+    ).toMatchObject({ status: "completed", tabId: myTab });
+  });
+
   it("refuses a person's page before binding it as the seed", async () => {
     const { handlers, ports } = fixture();
     vi.mocked(ports.tabs.connectionTab).mockResolvedValue({
