@@ -364,7 +364,9 @@ describe("App setup continuation", () => {
       hooks.beginRender();
       return renderToStaticMarkup(
         <App
-          desktopDeployment={{ name: "Studio Mac" } as never}
+          desktopDeployment={
+            { id: "dep_studio", name: "Studio Mac", onThisComputer: true } as never
+          }
           hostClient={client}
           onSetupOpened={onSetupOpened}
           openSetup
@@ -372,7 +374,8 @@ describe("App setup continuation", () => {
       );
     };
     snapshot = { ...snapshot, session: "checking" };
-    expect(render()).toContain("Which AI should your agents use?");
+    // The question setup opens on, on the computer the agents run on.
+    expect(render()).toContain("What can agents use on this computer?");
     expect(vi.mocked(window.history.replaceState)).toHaveBeenCalledWith(
       undefined,
       "",
@@ -382,7 +385,8 @@ describe("App setup continuation", () => {
     // Still loading: setup must not hand back, or the window flips to a spinner.
     expect(onSetupOpened).not.toHaveBeenCalled();
     snapshot = { ...snapshot, session: "authenticated", personalSettings: null };
-    expect(render()).toContain("Which AI should your agents use?");
+    // The question setup opens on, on the computer the agents run on.
+    expect(render()).toContain("What can agents use on this computer?");
     await runEffectsTwice();
     expect(onSetupOpened).not.toHaveBeenCalled();
     snapshot = { ...snapshot, personalSettings: client.getSnapshot().personalSettings };

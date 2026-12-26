@@ -254,6 +254,11 @@
         "type": "string",
         "minLength": 1,
         "maxLength": 256
+       },
+       "previousDocumentId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256
        }
       },
       "required": [
@@ -261,6 +266,63 @@
        "title",
        "id",
        "openerId"
+      ],
+      "additionalProperties": false
+     }
+    },
+    "icons": {
+     "maxItems": 500,
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "favicon": {
+        "anyOf": [
+         {
+          "type": "string",
+          "maxLength": 21912,
+          "pattern": "^data:image\\/(?:png|x-icon|gif|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "tabs": {
+        "minItems": 1,
+        "maxItems": 500,
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "id": {
+           "type": "string",
+           "minLength": 1,
+           "maxLength": 256
+          },
+          "previous": {
+           "anyOf": [
+            {
+             "type": "string",
+             "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          }
+         },
+         "required": [
+          "id",
+          "previous"
+         ],
+         "additionalProperties": false
+        }
+       }
+      },
+      "required": [
+       "favicon",
+       "tabs"
       ],
       "additionalProperties": false
      }
@@ -103827,6 +103889,10 @@
               "profileId"
              ]
             }
+           },
+           "hostedIcons": {
+            "type": "boolean",
+            "const": true
            },
            "hostedRoom": {
             "type": "integer",

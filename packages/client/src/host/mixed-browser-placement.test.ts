@@ -57,7 +57,7 @@ function setup(viaRpc = false) {
     ],
     browserPlacements: [
       { ...placement, runnerId: macId, label: "Mac" },
-      { ...placement, runnerId: computerId, label: "Cloud", hosted },
+      { ...placement, runnerId: computerId, label: "Cloud", hosted, hostedIcons: true },
     ],
   });
   const open = vi.fn<HostedBrowserHome["open"]>().mockResolvedValue({ url: door });
@@ -2337,4 +2337,91 @@ it("starts a browser afresh that had closed for good and is there again", async 
   forWork();
   others(work);
   expect(forWork()).toBe(after);
+});
+
+it("sends an icon event once, shares the image across tabs and forgets it on a site change", async () => {
+  const { mount, hint, browser } = setup();
+  const frame = mount();
+  await frame.connect();
+  hint.mockClear();
+  const icon = fixtures[4]!;
+  if (icon.t !== "tab-icon" || one?.t !== "tabs") throw new Error("missing fixtures");
+  frame.receive(icon);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(hint.mock.calls.at(-1)?.[0].icons).toEqual([
+    { favicon: icon.icon, tabs: [{ id: "one", previous: null }] },
+  ]);
+  hint.mockClear();
+  const first = { ...one.tabs[0]!, title: "Retitled", icon: icon.icon };
+  frame.receive({ ...one, tabs: [first] });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(hint.mock.calls.at(-1)?.[0].icons).toBeUndefined();
+  const moved = {
+    ...first,
+    url: "https://next.test/",
+    committedUrl: "https://next.test/",
+    documentId: "next",
+  };
+  frame.receive({ ...one, tabs: [moved] });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(hint.mock.calls.at(-1)?.[0].tabs[0]?.previousDocumentId).toBe(first.documentId);
+  expect(browser.getSnapshot().tabs[0]?.icon).toBe("");
+  frame.receive({ ...one, tabs: [moved] });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(browser.getSnapshot().tabs[0]?.icon).toBe("");
+  hint.mockClear();
+  frame.receive({
+    ...one,
+    tabs: [
+      { ...moved, icon: "" },
+      { ...first, id: "two" },
+      { ...first, id: "three" },
+    ],
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(hint.mock.calls.at(-1)?.[0].icons?.filter((group) => group.favicon)).toEqual([
+    {
+      favicon: icon.icon,
+      tabs: [
+        { id: "two", previous: null },
+        { id: "three", previous: null },
+      ],
+    },
+  ]);
+  frame.receive({ t: "tab-icon", id: "two", icon: "https://images.test/favicon.ico" });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(hint.mock.calls.at(-1)?.[0].icons).toEqual([
+    { favicon: null, tabs: [{ id: "two", previous: null }] },
+  ]);
+});
+
+it("batches a large strip of different icons, and never sends the extension to an older Home", async () => {
+  const { mount, hint, client } = setup();
+  const frame = mount();
+  await frame.connect();
+  hint.mockClear();
+  if (one?.t !== "tabs") throw new Error("missing fixture");
+  const tabs = Array.from({ length: 60 }, (_, index) => ({
+    ...one.tabs[0]!,
+    id: String(index),
+    icon: "data:image/png;base64," + btoa("\x89PNG\r\n\x1a\n" + String(index) + "x".repeat(16000)),
+  }));
+  frame.receive({ ...one, active: "0", tabs });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(hint.mock.calls.flatMap(([h]) => h.icons ?? [])).toHaveLength(tabs.length);
+  for (const [h] of hint.mock.calls) expect(JSON.stringify(h).length).toBeLessThan(1024 * 1024);
+  hint.mockClear();
+  const snapshot = client.getSnapshot();
+  vi.mocked(client.getSnapshot).mockReturnValue({
+    ...snapshot,
+    browserPlacements: snapshot.browserPlacements.map((p) => ({ ...p, hostedIcons: undefined })),
+  });
+  frame.receive({
+    ...one,
+    active: "0",
+    tabs: tabs.map((t) => ({ ...t, title: "changed", icon: "" })),
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(hint).toHaveBeenCalled();
+  expect(hint.mock.calls.at(-1)?.[0]).not.toHaveProperty("icons");
 });

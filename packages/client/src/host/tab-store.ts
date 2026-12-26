@@ -12,6 +12,7 @@ import {
   type TabLayout,
 } from "@opensteer/core";
 import type { TabBootstrap, TabStream } from "@opensteer/protocol";
+import { browserPageSite } from "@opensteer/protocol";
 import { KeyedStreamReceiver, type KeyedStreamMessage } from "@opensteer/protocol/keyed-stream";
 import { DeviceTabs, type SavedTabs } from "./device-tabs.js";
 import type { TabsReadModel } from "./tabs-contract.js";
@@ -53,6 +54,19 @@ export type LocalTabPatch = Partial<
     | "preview"
   >
 >;
+
+// A local navigation may lead the Home. Hide the previous origin's mark
+// without pinning a null override on top of the incoming new reference.
+function patchedTab(tab: Tab, patch: LocalTabPatch): Tab {
+  if (
+    tab.iconRef &&
+    patch.iconRef === undefined &&
+    patch.url !== undefined &&
+    browserPageSite(tab.url ?? "") !== browserPageSite(patch.url ?? "")
+  )
+    return { ...tab, ...patch, iconRef: null };
+  return { ...tab, ...patch };
+}
 
 interface LocalTabEntry extends LocalTabInsertOptions {
   readonly restoreRevision?: number;
@@ -338,17 +352,12 @@ export class TabStore implements TabsReadModel {
     if (!current) return;
 
     let changed = false;
-    let nextTab: Tab | null = null;
     let nextPatch = this.#localPatches.get(tabId);
     let patchMutated = false;
 
     for (const key of Object.keys(patch) as (keyof LocalTabPatch)[]) {
       const value = patch[key];
-      if (!sameValue(current[key], value)) {
-        changed = true;
-        nextTab ??= { ...current };
-        (nextTab as Record<string, unknown>)[key] = value;
-      }
+      if (!sameValue(current[key], value)) changed = true;
       // Keep the patch alongside provisional tabs too so when Host confirms an earlier snapshot,
       // newer local navigation fields never flicker back to stale Host values.
       if (authRow && sameValue(authRow[key], value)) {
@@ -373,15 +382,15 @@ export class TabStore implements TabsReadModel {
       else this.#localPatches.delete(tabId);
     }
 
-    if (!changed || !nextTab) return;
+    if (!changed) return;
 
     if (provisional) {
       this.#localTabs.set(tabId, {
         ...provisional,
-        tab: { ...provisional.tab, ...patch },
+        tab: patchedTab(provisional.tab, patch),
       });
     }
-    this.#rows.set(tabId, nextTab);
+    this.#rows.set(tabId, patchedTab(current, patch));
     this.#rowsSnapshot = undefined;
     this.#revision++;
     for (const listener of this.#tabs.get(tabId) ?? []) listener();
@@ -726,7 +735,7 @@ export class TabStore implements TabsReadModel {
       for (const [tabId, patch] of this.#localPatches) {
         const current = projectedRows.get(tabId);
         if (!current) continue;
-        const candidate: Tab = { ...current, ...patch };
+        const candidate = patchedTab(current, patch);
         const prev = previous.get(tabId);
         projectedRows.set(tabId, prev && sameTabFields(prev, candidate) ? prev : candidate);
       }

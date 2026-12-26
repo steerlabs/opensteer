@@ -10,14 +10,16 @@ import { SettingsRow, SettingsSwitch } from "../primitives.js";
 export function Workers({
   workspace,
   pending,
+  summary,
   change,
 }: {
   readonly workspace: LinuxWorkspace;
   readonly pending: boolean;
+  readonly summary: "given" | "personal" | "linux";
   readonly change: (change: LinuxWorkspaceChangeRequest["change"]) => void;
 }) {
   const [confirming, setConfirming] = useState(false);
-  const view = workersView(workspace);
+  const view = workersView(workspace, summary);
   const warning = view?.warning;
   useEffect(() => {
     if (!warning) setConfirming(false);
@@ -32,12 +34,12 @@ export function Workers({
       <SettingsRow
         id="linux-workers"
         title={workersTitle}
-        detail={<span id="linux-workers-detail">{view.detail}</span>}
+        detail={view.detail && <span id="linux-workers-detail">{view.detail}</span>}
         action={
           <SettingsSwitch
             label={workersTitle}
             checked={view.on}
-            describedBy="linux-workers-detail"
+            {...(view.detail && { describedBy: "linux-workers-detail" })}
             disabled={pending || !view.change}
             onChange={() => (warning ? setConfirming(true) : flip())}
           />

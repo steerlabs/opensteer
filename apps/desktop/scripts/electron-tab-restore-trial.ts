@@ -226,7 +226,7 @@ export async function runTabRestoreTrial(input: {
       async () =>
         Boolean(
           await window.webContents.executeJavaScript(
-            'document.querySelector("section[aria-label=\\"New tab\\"]")',
+            'Boolean(document.querySelector("section[aria-label=\\"New tab\\"]"))',
           ),
         ),
       "New tab selection",
@@ -718,7 +718,7 @@ export async function runTabRestoreTrial(input: {
     async () =>
       Boolean(
         await window.webContents.executeJavaScript(
-          'document.querySelector("[aria-labelledby=sidebar-tabs]")',
+          'Boolean(document.querySelector("[aria-labelledby=sidebar-tabs]"))',
         ),
       ),
     "workspace sidebar",
@@ -769,6 +769,8 @@ export async function runTabRestoreTrial(input: {
     assert.equal(p1.profile?.profileId ?? null, created.profile.id);
     assert.equal(f1.profile?.profileId ?? null, null);
     await wait(() => Boolean(page("/p1") && page("/f1")), "fixture pages");
+    // A native click reaches a page only while its tab is the one on screen.
+    await select(p1.tabId);
     await click("#popup", page("/p1")!);
     await wait(
       async () => rows(await bootstrap()).some((row) => row.title === "Restore /pop"),

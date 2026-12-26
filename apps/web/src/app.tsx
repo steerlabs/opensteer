@@ -495,7 +495,7 @@ function AppScreens({
   }
 
   if (snapshot.session === "checking") {
-    return gate ?? <SetupOpening />;
+    return gate ?? <SetupOpening deployment={desktopDeployment} />;
   }
 
   if (nativeOAuthQuery)
@@ -536,7 +536,8 @@ function AppScreens({
 
   // Setup goes on into an app whose agent's home is written. Anybody else keeps the app they see:
   // on a new Cloud Computer the settings are found absent after it is on screen.
-  if (settingsAbsent && continuingSetup) return interrupted ? gate : <SetupOpening />;
+  if (settingsAbsent && continuingSetup)
+    return interrupted ? gate : <SetupOpening deployment={desktopDeployment} />;
 
   return (
     <ScreenVisibility value={screenVisibility}>
