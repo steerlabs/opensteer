@@ -767,14 +767,37 @@ test("builds can start with main CI but neither Account nor Home can proceed wit
       run.status = "completed";
       run.conclusion = "success";
     });
-  await gate();
-  run.conclusion = "cancelled";
-  await assert.rejects(gate(), /must succeed/);
-  run.conclusion = "failure";
-  await assert.rejects(gate(), /must succeed/);
+  assert.equal(await gate(), true);
+  for (const conclusion of ["cancelled", "failure"]) {
+    run.conclusion = conclusion;
+    assert.equal(await gate(), false);
+  }
   run.conclusion = "success";
   f.state.jobs[0].conclusion = "failure";
   await assert.rejects(gate(), /Check must succeed/);
+});
+
+test("eight Homes reserve first-page space for an Insider until a newer Beta arrives", (t) => {
+  const f = fixture();
+  t.after(f.close);
+  for (let i = 5; i <= 13; i++) {
+    writeFileSync(path.join(f.root, "change"), String(i));
+    f.git("commit", "-am", String(i));
+    if (i <= 11) f.git("tag", "--no-sign", "home-v1.2." + i);
+  }
+  const sha = f.git("rev-parse", "HEAD");
+  f.git("update-ref", "refs/remotes/origin/main", sha);
+  const prepare = () =>
+    preflight({ ...f.automatic(), sourceSha: sha, home: true, live: sha, prepare: true }, f.run);
+  assert.equal(prepare().superseded, undefined);
+  f.git("tag", "--no-sign", "home-v1.2.4", f.source.sha);
+  assert.equal(prepare().supersededBy, "waiting for the next Beta");
+  f.git("tag", "-d", "home-v1.2.4");
+  f.git("tag", "--no-sign", "home-v1.2.12", "HEAD^");
+  assert.equal(prepare().superseded, true);
+  assert.equal(prepare().supersededBy, "waiting for the next Beta");
+  f.git("tag", "--no-sign", "v1.2.12-insider", "HEAD^");
+  assert.equal(prepare().superseded, undefined);
 });
 
 test("an Account wire change waits for an immutable desktop release of that exact source", (t) => {
@@ -1342,7 +1365,12 @@ test("the Home signer only signs this build and publication rechecks the serving
   );
   assert.match(build.steps.find(({ id }) => id === "list").run, /home\/release.json/);
   assert.deepEqual(publish.needs, ["preflight", "home-images", "sign"]);
-  assert.equal(sign.if, undefined);
+  for (const list of ["", "a".repeat(64)]) {
+    assert.equal(
+      runInNewContext(unwrap(sign.if), { needs: { "home-images": { outputs: { list } } } }),
+      Boolean(list),
+    );
+  }
   for (const job of [sign, publish, workflow.jobs.account])
     assert.equal(job["continue-on-error"], undefined);
   const release = (change = {}, cancelled = false) =>
@@ -2258,6 +2286,42 @@ test("the draft holds both platforms, or the Mac alone for a Mac-only Stable", (
     rmSync(dir, { recursive: true, force: true });
   }
 });
+test("a push caller can neither start release jobs nor demand extra permissions", () => {
+  const caller = parseDocument(
+    readFileSync(new URL("../workflows/home-release.yml", import.meta.url), "utf8"),
+  ).toJS().jobs.home;
+  const context = {
+    github: {
+      event_name: "push",
+      repository: "steerlabs/opensteer",
+      run_id: 42,
+      ref: "refs/heads/rehearsal",
+      event: {},
+    },
+    inputs: caller.with,
+    cancelled: () => false,
+    needs: Object.fromEntries(
+      Object.keys(workflow.jobs).map((name) => [name, { result: "skipped", outputs: {} }]),
+    ),
+  };
+  assert.equal(
+    render(workflow.concurrency.group, { ...context, format }),
+    "release-desktop-ignored-42",
+  );
+  for (const [name, job] of Object.entries(workflow.jobs)) {
+    for (const [scope, level] of Object.entries(job.permissions ?? workflow.permissions))
+      assert.ok(
+        caller.permissions[scope] === "write" || caller.permissions[scope] === level,
+        name + " " + scope,
+      );
+    const parents = [job.needs ?? []].flat();
+    for (const parent of parents) assert.equal(context.needs[parent]?.result, "skipped", name);
+    // Unless the condition overrides the implicit success(), a skipped dependency skips this job.
+    if (!parents.length || /(?:success|failure|always|cancelled)\(/u.test(job.if ?? ""))
+      assert.equal(runInNewContext(unwrap(job.if ?? "true"), context), false, name);
+  }
+});
+
 test("one Home builds while CI runs, only the newest waits and neither can move Account", () => {
   const wrapper = parseDocument(
     readFileSync(new URL("../workflows/home-release.yml", import.meta.url), "utf8"),
@@ -2297,6 +2361,14 @@ test("one Home builds while CI runs, only the newest waits and neither can move 
   assert.equal(build.steps[trial].env, undefined);
   assert.ok(ci > build.steps.findIndex((step) => step.run?.includes("home-images.sh build")));
   assert.ok(ci < build.steps.findIndex((step) => step.run?.includes("home-images.sh stage")));
+  assert.equal(build.steps[ci].id, "checks");
+  for (const step of build.steps.slice(ci + 1)) {
+    for (const ready of ["false", "true"])
+      assert.equal(
+        runInNewContext(unwrap(step.if), { steps: { checks: { outputs: { ready } } } }),
+        ready === "true",
+      );
+  }
   assert.equal(gate(workflow.jobs.discover), -1);
   assert.equal(build.permissions.actions, "read");
   assert.equal(build.steps[ci].env.SOURCE_SHA, "${{ needs.preflight.outputs.sha }}");

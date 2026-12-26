@@ -170,9 +170,7 @@ export function preflight(
       if (!live || !sameAccountWire(root, live, sha)) {
         // Only a published, immutable Insider proves the ordinary rollout has finished.
         // It may be older than the latest green push when desktop batched several merges.
-        const tag = git("tag", "--list", "v*-insider", "--sort=-version:refname")
-          .split("\n")
-          .find((t) => insiderPattern.test(t));
+        const tag = newestInsiderTag(git);
         const version = tag && insiderPattern.exec(tag)[1];
         if (!tag || homeCovered(version, github))
           return { superseded: true, supersededBy: "waiting for desktop Account" };
@@ -289,28 +287,40 @@ function qualify(source, github, event) {
   if (skipped) return skipped;
   return (event === "workflow_run" ? coveredElsewhere(source, github) : undefined) ?? source;
 }
-function homeCovered(version, { git }) {
+function newestInsiderTag(git) {
+  return git("tag", "--list", "v*-insider", "--sort=-version:refname")
+    .split("\n")
+    .find((tag) => insiderPattern.test(tag));
+}
+function homeVersions(git) {
   return git("tag", "--list", "home-v*")
     .split("\n")
-    .some((tag) => {
-      const published = /^home-v(\d+\.\d+\.\d+)$/u.exec(tag)?.[1];
-      return published && !isNewer(version, published);
-    });
+    .flatMap((tag) => /^home-v(\d+\.\d+\.\d+)$/u.exec(tag)?.[1] ?? []);
+}
+function homeCovered(version, { git }) {
+  return homeVersions(git).some((published) => !isNewer(version, published));
 }
 function homePlan(source, github) {
   // A draft has no tag. A retry rebuilds it, but never replaces a published Home.
-  return homeCovered(source.version, github)
-    ? { ...source, superseded: true, supersededBy: source.tag }
-    : source;
+  if (homeCovered(source.version, github))
+    return { ...source, superseded: true, supersededBy: source.tag };
+  // Older apps see just ten Atom entries. Reserve a slot for the Beta and one
+  // for another release. A same-number Home may have appeared after its Beta.
+  const beta = insiderPattern.exec(newestInsiderTag(github.git))?.[1];
+  if (
+    beta &&
+    isNewer(source.version, beta) &&
+    homeVersions(github.git).filter((version) => !isNewer(beta, version)).length >= 8
+  )
+    return { ...source, superseded: true, supersededBy: "waiting for the next Beta" };
+  return source;
 }
 export async function waitForHomeChecks(sha, run = execute, root = process.cwd(), sleep = delay) {
   if (!exactSha.test(sha)) throw Error("Expected an exact Home SHA");
   const github = client(root, run);
   for (let attempt = 0; attempt < 120; attempt++) {
     try {
-      if (requireSourceChecks({ sha, channel: "beta" }, github))
-        throw Error("A superseded CI run cannot qualify a Home");
-      return;
+      return !requireSourceChecks({ sha, channel: "beta", home: "true" }, github);
     } catch (error) {
       if (!(error instanceof SourceChecksPending)) throw error;
       await sleep(30_000);
@@ -387,6 +397,8 @@ function requireSourceChecks(source, { git, pages, newest }) {
     .sort((a, b) => b.run_number - a.run_number);
   const latest = runs[0];
   if (!latest || latest.status !== "completed") throw new SourceChecksPending(source);
+  if (source.home === "true" && ["failure", "cancelled"].includes(latest.conclusion))
+    return { ...source, superseded: true, supersededBy: latest.conclusion };
   if (latest.conclusion === "cancelled" && Number.isSafeInteger(latest.id)) {
     // Only a later main push can retire a cancelled source (including legacy coalesced runs);
     // cancellation alone must never qualify or silently discard a release.
@@ -536,7 +548,9 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
   }
   try {
     if (process.argv[2] === "wait-home") {
-      await waitForHomeChecks(process.env.SOURCE_SHA);
+      const ready = await waitForHomeChecks(process.env.SOURCE_SHA);
+      if (!ready) console.log("::notice::Skipping Home because main CI failed or was cancelled.");
+      appendFileSync(process.env.GITHUB_OUTPUT, `ready=${ready}\n`);
       process.exit(0);
     }
     const result =

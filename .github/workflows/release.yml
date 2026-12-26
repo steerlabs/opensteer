@@ -36,7 +36,7 @@ permissions:
 # so it never replaces a waiting release; preflight's condition below skips it.
 concurrency:
   group: >-
-    release-desktop-${{ inputs.home && 'home' ||
+    release-desktop-${{ inputs.home && github.event_name == 'workflow_run' && 'home' ||
     github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.channel ||
     github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' &&
     github.event.workflow_run.head_branch == 'main' &&
@@ -919,17 +919,21 @@ jobs:
       - run: node .github/scripts/release-plugins.mjs
       - run: bash .github/scripts/home-images.sh build "$RUNNER_TEMP/home-images"
       - run: bash .github/scripts/home-guard.sh "$RUNNER_TEMP/home-images"
-      - name: Wait for the exact main checks before pushing any image
+      - id: checks
+        name: Wait for the exact main checks before pushing any image
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_SHA: ${{ needs.preflight.outputs.sha }}
         run: node .github/scripts/release-plan.mjs wait-home
-      - env:
+      - if: steps.checks.outputs.ready == 'true'
+        env:
           GH_TOKEN: ${{ github.token }}
         run: bash .github/scripts/home-images.sh stage "$RUNNER_TEMP/home-images"
       - id: list
+        if: steps.checks.outputs.ready == 'true'
         run: echo "sha256=$(shasum -a 256 "$RUNNER_TEMP/home-images/home/release.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - if: steps.checks.outputs.ready == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: home-part
           path: ${{ runner.temp }}/home-images/home/
@@ -1011,6 +1015,7 @@ jobs:
   # Account trusts release.yml on main with the branch subject. No checkout, installation or
   # environment here. Only sign the digest this run built, never bytes from an editable draft.
   sign:
+    if: needs['home-images'].outputs.list != ''
     needs: [preflight, home-images]
     runs-on: ubuntu-latest
     timeout-minutes: 5

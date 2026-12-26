@@ -12,7 +12,10 @@ guides cover local builds and App Store preparation.
 Only one runs at a time. GitHub keeps one waiting run. On completion of CI the workflow
 selects the newest green first-parent commit, so a late result cannot move the Home list
 backwards. The build checks the exact commit's push CI and its `Check` job before it pushes
-any images. A completion can recover a cancelled build.
+any images. A failed or cancelled push check stops the build before upload and signing.
+A new green completion can recover a cancelled build. Older Mac apps read only ten releases.
+After eight Homes at or above the latest Beta version, further Homes wait for another Beta.
+That leaves space for the app and one other release on the first page.
 
 Only Desktop release deploys Account. For an early Home, ten uncached `/healthz` responses
 must agree on the public Account commit in `Opensteer-Source-Revision`. The workflow compares

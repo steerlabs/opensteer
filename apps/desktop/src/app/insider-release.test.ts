@@ -60,6 +60,32 @@ describe("insider-release", () => {
     expect(parsed.lastTag).toBe("desktop-v0.1.960");
   });
 
+  it("finds the Mac Beta on page one behind eight Homes and a phone update", async () => {
+    const tags = [
+      ...Array.from({ length: 8 }, (_, i) => `home-v0.1.${978 - i}`),
+      "mobile-3",
+      "v0.1.970-insider",
+    ];
+    const fetchImpl = vi.fn<InsiderFetch>(async (url) => {
+      if (url.endsWith("/releases.atom"))
+        return { ok: true, status: 200, text: async () => atomFeed(tags) };
+      if (url.endsWith("/v0.1.970-insider/insider-mac.yml"))
+        return { ok: true, status: 200, text: async () => "version: 0.1.970-insider\n" };
+      throw Error("Unexpected request " + url);
+    });
+    const resolved = await resolvePlatformInsiderVersion({
+      updates,
+      currentVersion: "0.1.969-insider",
+      compareSemver,
+      fetchImpl,
+      platform: "darwin",
+      arch: "arm64",
+      maxPages: 1,
+    });
+    expect(resolved.version).toBe("0.1.970-insider");
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
   it("paginates releases.atom up to 3 pages via ?after= when newer Homes crowd page 1 on a Mac", async () => {
     const urls: string[] = [];
     const fetchImpl = vi.fn<InsiderFetch>(async (url) => {
