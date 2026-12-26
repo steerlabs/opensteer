@@ -156,10 +156,19 @@ const rejectionReasons: Readonly<Record<string, string>> = {
   "browser-capture-limit": "Too many pages are being watched.",
   "browser-input-owner-conflict": "Someone else is using this page.",
   "chrome-update-required": "Update the Opensteer extension in Chrome, then copy again.",
-  "cloud-browser-outdated": "This cloud browser needs an update before it can copy sign-ins.",
+  "cloud-browser-outdated": "This cloud browser needs an update. For now, sign in on the site.",
+  "browser-profile-home-unavailable":
+    "Check that the profile’s computer is online and Opensteer is open.",
+  "browser-profile-unavailable":
+    "This browser profile is unavailable. Check your profiles in Settings.",
+  "browser-placement-unavailable":
+    "No browser is available on this computer. Check your devices in Settings.",
+  "browser-placement-ambiguous": "Choose a computer for this profile.",
   "runtime-outdated": "Update Opensteer on that computer, then copy again.",
   "personal-remote-access-off":
     "Sign in on the computer your agents run on first, then add this one.",
+  "device-stopped": "Agents are stopped on this device.",
+  "device-access-off": "Access is off on this device.",
   "device-offline": "Open Opensteer on the device and keep it open, then try again.",
   "device-needs-update": "Update Opensteer on this computer and try again.",
   "device-asleep": "This device is asleep. Wait until it wakes, then try again.",

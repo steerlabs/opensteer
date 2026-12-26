@@ -16,7 +16,7 @@ import { MockHostClient } from "../mock/mock-host-client.js";
 import { BrowserSurfaceIdSchema, createBrowserSessionId } from "@opensteer/protocol";
 import { readPageCandidate } from "../composer-shelf/read-place.js";
 import { createWorkspaceBrowsers, workspaceBrowsers } from "./browser-controller.js";
-import type { BrowserPlacementSummary } from "./client.js";
+import { HostClientRequestError, type BrowserPlacementSummary } from "./client.js";
 import { tabSuccessor } from "./tab-strip.js";
 import type { HostedBrowserHome, HostedOpenAnswer } from "./hosted-browser-home.js";
 import type { HostedFrameHost } from "./hosted-browser-frame.js";
@@ -107,8 +107,8 @@ function setup(viaRpc = false) {
     });
     cleanup.unshift(detach);
     const receive = (message: unknown) => loads.at(-1)!.receive(message);
-    async function show() {
-      which.visibility(true, true, browser.id("one"));
+    async function show(tab: string | null = "one") {
+      which.visibility(true, true, tab ? browser.id(tab) : undefined);
       await vi.advanceTimersByTimeAsync(0);
     }
     async function connect(caps?: Record<string, boolean>) {
@@ -766,6 +766,105 @@ it("discards a late one-use address, waits only while shown, and signs out termi
   expect(browser.getSnapshot()).toMatchObject({ phase: "signedOut", tabs: [] });
 });
 
+it("keeps asking while a selected tab waits for a host exchange past 90 seconds", async () => {
+  const { browser, mount, open } = setup();
+  const frame = mount();
+  await frame.connect();
+  open.mockResolvedValue({ waiting: "opening" });
+  frame.receive({ t: "open", reason: "ended", tabId: "one" });
+  expect(open).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(168_000);
+  const asks = open.mock.calls.length;
+  expect(asks).toBe(37); // One original open, then 0, 1, 3, 7, 12, …, 167 seconds.
+  expect(browser.getSnapshot().phase).toBe("waiting");
+  open.mockResolvedValue({ url: "https://next.example/browser.html?ticket=new" });
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(open.mock.calls.length).toBeGreaterThan(asks);
+  expect(frame.loads).toHaveLength(2);
+  expect(new URL(frame.loads[1]!.url).searchParams.get("tab")).toBe("one");
+  frame.receive(ready);
+  frame.receive(connected);
+  frame.receive(one);
+  expect(browser.getSnapshot().phase).toBe("live");
+});
+
+it.each(["ended", "session", "unreachable"])(
+  "reopens after Home restarts during a host exchange (%s)",
+  async (reason) => {
+    const { browser, open, mount } = setup();
+    const frame = mount();
+    await frame.connect();
+    open
+      .mockRejectedValueOnce(
+        new HostClientRequestError({
+          code: "runner_offline",
+          message: "Cloud browser unavailable.",
+          status: 503,
+        }),
+      )
+      .mockResolvedValue({ url: "https://next.example/browser.html?ticket=new" });
+    frame.receive({ t: "open", reason, tabId: "one" });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(frame.loads).toHaveLength(2);
+    frame.receive(ready);
+    frame.receive(connected);
+    frame.receive(one);
+    expect(browser.getSnapshot().phase).toBe("live");
+  },
+);
+
+it.each([60_000, 12 * 60 * 60_000])(
+  "waits for the lid to open after %i ms offline and resumes without a press",
+  async (sleep) => {
+    const { browser, mount, open } = setup();
+    const frame = mount();
+    await frame.connect();
+    open.mockRejectedValue(
+      new HostClientRequestError({
+        code: "internal",
+        reason: "transport-unreachable",
+        message: "Offline",
+        status: 500,
+        retryable: true,
+      }),
+    );
+    frame.receive({ t: "open", reason: "session", tabId: "one" });
+    await vi.advanceTimersByTimeAsync(95_000);
+    const attempts = open.mock.calls.length;
+    expect(attempts).toBeGreaterThan(2);
+    expect(attempts).toBeLessThan(25);
+    browser.visibility(false, false);
+    // The lid is shut. Timers are suspended along with the process.
+    vi.setSystemTime(Date.now() + sleep);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(open).toHaveBeenCalledTimes(attempts);
+    open.mockResolvedValue({ url: door });
+    await frame.connect();
+    expect(open).toHaveBeenCalledTimes(attempts + 1);
+    expect(browser.inputTab()).toBe("one");
+  },
+);
+
+it("keeps waiting on the first selection of an existing page while the host is replaced", async () => {
+  const { open, mount, browser } = setup();
+  const frame = mount();
+  open.mockResolvedValue({ waiting: "opening" });
+  await frame.show();
+  await vi.advanceTimersByTimeAsync(168_000);
+  expect(browser.getSnapshot().phase).toBe("waiting");
+  open
+    .mockRejectedValueOnce(
+      new HostClientRequestError({
+        code: "runner_offline",
+        message: "Cloud browser unavailable.",
+        status: 503,
+      }),
+    )
+    .mockResolvedValue({ url: door });
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(frame.loads).toHaveLength(1);
+});
+
 it("reuses a recovering origin, then replaces an ended session and rejects old messages", async () => {
   const { browser, open, mount } = setup();
   const frame = mount();
@@ -825,6 +924,21 @@ it("correlates history and zoom and follows site zoom changes in authoritative r
   expect(browser.getSnapshot().tabs[0]?.zoom).toBe(1.25);
   frame.receive(one);
   expect(browser.getSnapshot().tabs[0]?.zoom).toBe(1);
+});
+
+it("keeps a visible desktop's presence on a minute cadence through clock changes", async () => {
+  const { mount, browser } = setup();
+  const frame = mount(browser, { presence: async () => true });
+  await frame.connect();
+  const count = () => frame.sent.filter((m) => m.t === "here").length;
+  expect(count()).toBe(1);
+  vi.setSystemTime(Date.now() - 3_600_000);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(count()).toBe(2);
+  vi.setSystemTime(Date.now() + 7_200_000);
+  browser.visibility(true, false);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(count()).toBe(2);
 });
 
 it("sends desktop presence at most once per minute and never while hidden or absent", async () => {
@@ -1884,7 +1998,7 @@ it("bounds repeated waits in one visible admission and keeps the unsent page for
   const opening = controller.openTab(target);
   void opening.catch(() => undefined);
   const frame = mount();
-  await frame.show();
+  await frame.show(null);
   await vi.advanceTimersByTimeAsync(89_999);
   expect(browser.getSnapshot().phase).toBe("waiting");
   await vi.advanceTimersByTimeAsync(1);
@@ -1893,7 +2007,7 @@ it("bounds repeated waits in one visible admission and keeps the unsent page for
   const attempts = open.mock.calls.length;
   await vi.advanceTimersByTimeAsync(120_000);
   browser.visibility(false, false);
-  await frame.show();
+  await frame.show(null);
   expect(open).toHaveBeenCalledTimes(attempts);
   expect(frame.loads).toHaveLength(0);
   open.mockResolvedValue({ url: door });
@@ -1910,7 +2024,7 @@ it("does not give a stalled final wait another minute or accept its late address
   const pending = Promise.withResolvers<HostedOpenAnswer>();
   open.mockResolvedValue({ waiting: "waking" });
   const frame = mount();
-  await frame.show();
+  await frame.show(null);
   await vi.advanceTimersByTimeAsync(88_000);
   open.mockReturnValueOnce(pending.promise);
   await vi.advanceTimersByTimeAsync(2_000);
@@ -2111,10 +2225,10 @@ it("asks for room as long as somebody looks, every five seconds, and opens by it
   expect(browser.getSnapshot().phase).toBe("live");
 });
 
-it("gives a browser that cannot be reached its ninety seconds, also after there was no room", async () => {
+it("keeps the ninety second launch budget after there was no room", async () => {
   const { browser, open, mount } = setup();
   open.mockResolvedValue({ waiting: "full" });
-  await mount().show();
+  await mount().show(null);
   await vi.advanceTimersByTimeAsync(10 * 60_000);
   open.mockResolvedValue({ waiting: "opening" });
   await vi.advanceTimersByTimeAsync(5_000);

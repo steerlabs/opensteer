@@ -5,6 +5,7 @@ import { BrowserPreferences } from "@opensteer/client/host";
 import { tabStoreFixture } from "@opensteer/client/test-support";
 
 import type { ReactNode } from "react";
+import { CopyResult } from "./new-profile.js";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -79,6 +80,31 @@ vi.mock("../ui/screen.js", () => ({
   Screen: ({ children }: { children?: ReactNode }) => <main>{children}</main>,
   useListContentInsets: () => ({}),
   useReadingColumn: () => ({}),
+}));
+vi.mock("../thread/composer-menu.js", () => ({
+  NativeMenu: ({
+    accessibilityLabel,
+    children,
+    options,
+  }: {
+    accessibilityLabel: string;
+    children: ReactNode;
+    options: { id: string; label: string; onPress: () => void; disabled: boolean }[];
+  }) => (
+    <div aria-label={accessibilityLabel}>
+      {children}
+      {options.map((o) => (
+        <button
+          key={o.id}
+          aria-label={`Choose ${o.label}`}
+          disabled={o.disabled}
+          onClick={o.onPress}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  ),
 }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 vi.mock("../computers/here-device.js", () => ({ useHereDeviceId: () => null }));
@@ -274,6 +300,7 @@ function host(empty = false) {
   Object.assign(client, { connection: testHostConnection(client as never) });
   state.hostClient = client;
   return {
+    client,
     browserPreferences,
     dispatch,
     snapshot,
@@ -294,7 +321,7 @@ describe("mobile browser profiles", () => {
     const { browserPreferences, dispatch } = host();
     browserPreferences.pickBrowser({ kind: "profile", profileId: "bpr_work" });
     await render();
-    expect(text()).toContain("Opensteer can use every profile.");
+    expect(text()).not.toContain("Opensteer can use every profile.");
     expect(text().indexOf("Personal")).toBeLessThan(text().indexOf("Work"));
     await press("Work");
     await press("Browsing history for Work");
@@ -322,7 +349,7 @@ describe("mobile browser profiles", () => {
       "Its sign-ins and site data are erased from this Opensteer. This can’t be undone.",
     );
     await act(async () =>
-      state.alert?.buttons.find((entry) => entry.text === "Delete profile")?.onPress?.(),
+      state.alert?.buttons.find((entry) => entry.text === "Delete")?.onPress?.(),
     );
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -360,6 +387,9 @@ describe("mobile browser profiles", () => {
     });
     const repaint = await render();
     expect(text()).toContain("Your other cloud browsers use the managed connection.");
+    await press("Work");
+    expect(document.querySelector('[aria-label="Rename Work"]')).not.toBeNull();
+    expect(document.querySelector('[aria-label="Delete Work"]')).toBeNull();
     expect(text().split("This cloud browser was erased.")).toHaveLength(2);
     Object.assign(snapshot, { browserPlacements: [placement()] });
     await repaint();
@@ -424,17 +454,133 @@ describe("mobile browser profiles", () => {
       browserPlacements: [{ ...placement, hostedRoom: 0 }],
     });
     const repaint = await render();
-    await press("New profile");
-    await typeName("Shop");
+    expect(document.querySelector('[aria-label="New profile"]')).toBeNull();
     const words = "This Cloud Computer has room for one browser profile.";
     expect(text()).toContain(words);
-    await press("Create profile");
     expect(dispatch).not.toHaveBeenCalled();
     Object.assign(snapshot, { browserPlacements: [{ ...placement, hostedRoom: 1 }] });
     await repaint();
     expect(text()).not.toContain(words);
-    await press("Create profile");
+    await press("New profile");
+    await typeName("Shop");
+    Object.assign(snapshot, { browserPlacements: [{ ...placement, hostedRoom: 0 }] });
+    await repaint();
+    expect(button("Create").disabled).toBe(true);
+    Object.assign(snapshot, { browserPlacements: [{ ...placement, hostedRoom: 1 }] });
+    await repaint();
+    await press("Create");
     expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps Chrome’s given name once beside the other sources", async () => {
+    const { client, snapshot } = host();
+    Object.assign(snapshot, { browserSignInCopyAvailable: true });
+    Object.assign(client.rpc, {
+      "browser.sources.get": async () => ({
+        ok: true,
+        data: { sources: [{ name: "Chrome on Mac", id: "chrome", connected: true }] },
+      }),
+    });
+    await render();
+    await press("New profile");
+    expect(button("Choose Chrome (Mac)")).toBeDefined();
+  });
+
+  it("only reopens the named browser after confirming unsaved work and disables a second update", async () => {
+    const page = document.createElement("div");
+    document.body.append(page);
+    const root = createRoot(page);
+    roots.push(root);
+    const reopen = vi.fn();
+    const paint = async (pending: boolean) => {
+      await act(async () =>
+        root.render(
+          <CopyResult
+            result={{ to: "profile", error: "Outdated", update: { name: "Work", pending, reopen } }}
+          />,
+        ),
+      );
+    };
+    await paint(false);
+    await press("Update…");
+    expect(page.textContent).toContain("Reopening Work may discard unsaved form entries.");
+    await press("Cancel");
+    expect(reopen).not.toHaveBeenCalled();
+    await press("Update…");
+    await press("Update and reopen");
+    expect(reopen).toHaveBeenCalledTimes(1);
+    await paint(true);
+    expect(button("Updating…").disabled).toBe(true);
+    await press("Updating…");
+    expect(reopen).toHaveBeenCalledTimes(1);
+    expect(page.textContent).not.toContain("Retry copy");
+  });
+
+  it("offers no copy when only the destination exists", async () => {
+    const { snapshot } = host();
+    snapshot.browserProfiles.pop();
+    Object.assign(snapshot, { browserSignInCopyAvailable: true });
+    await render();
+    await press("Work");
+    expect(document.querySelector('[aria-label="Copy sign-ins to Work"]')).toBeNull();
+  });
+
+  it("copies into the chosen profile only after warning about replacement and choosing a source", async () => {
+    const { dispatch, snapshot } = host();
+    Object.assign(snapshot, { browserSignInCopyAvailable: true });
+    await render();
+    await press("Work");
+    await press("Copy sign-ins to Work");
+    expect(text()).toContain("Replaces matching sign-ins in Work.");
+    expect(button("Copy").disabled).toBe(true);
+    expect(document.querySelector('[aria-label="Choose Work"]')).toBeNull();
+    await press("Choose Personal");
+    expect(text()).toContain(
+      "Copies cookies and other data for all available sites. Some sites require a new sign-in on each computer.",
+    );
+    expect(dispatch).not.toHaveBeenCalled();
+    dispatch.mockResolvedValueOnce({
+      type: "browser.sign-in.copy",
+      copied: 1,
+      skipped: [],
+    } as never);
+    await press("Copy");
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        type: "browser.sign-in.copy",
+        from: "bpr_personal",
+        to: "bpr_work",
+      }),
+    );
+    expect(text()).toContain("Copied data for 1 site. You may still need to sign in.");
+  });
+
+  it("keeps progress and the unknown result on a collapsed destination without offering a repeat", async () => {
+    const { dispatch, snapshot } = host();
+    Object.assign(snapshot, { browserSignInCopyAvailable: true });
+    const deferred = Promise.withResolvers<never>();
+    dispatch.mockReturnValueOnce(deferred.promise);
+    await render();
+    await press("Work");
+    await press("Copy sign-ins to Work");
+    await press("Choose Personal");
+    await press("Copy");
+    await press("Work");
+    expect(text()).toContain("Copying sign-ins…");
+    await act(async () => deferred.reject(new Error("lost reply")));
+    expect(text()).toContain("Check the profile before copying again.");
+    await press("Work");
+    expect(document.querySelector('[aria-label="Retry copy"]')).toBeNull();
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("names the computer just once when all profiles live there", async () => {
+    const { snapshot } = host();
+    for (const profile of snapshot.browserProfiles)
+      Object.assign(profile, { homeRunnerId: snapshot.machines[1]!.selfRunnerId });
+    await render();
+    expect(text().match(/Desk Mac/g)).toHaveLength(1);
+    expect(button("Work, on Desk Mac")).toBeDefined();
   });
 
   it("shows the computer beside the sign-in choice and respects a different selection", async () => {
@@ -457,7 +603,7 @@ describe("mobile browser profiles", () => {
       type: "browser.profile.create",
       profile: { id: "bpr_new" },
     } as never);
-    await press("Create profile");
+    await press("Create");
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ input: { name: "Travel", homeRunnerId: mac!.selfRunnerId } }),
     );
@@ -465,7 +611,29 @@ describe("mobile browser profiles", () => {
     expect(document.querySelector('[aria-label="Create on Desk Mac"]')).not.toBeNull();
   });
 
-  it("copies to the new profile, keeps it after a lost copy reply and retries without creating again", async () => {
+  it("requires a fresh choice when the default computer moves during creation", async () => {
+    const { dispatch, snapshot } = host();
+    const [mac, main] = snapshot.machines;
+    Object.assign(main!, { kind: "home" });
+    Object.assign(snapshot, {
+      browserSignInCopyAvailable: true,
+      browserProfileHomes: [main!.selfRunnerId, mac!.selfRunnerId],
+    });
+    const repaint = await render();
+    await press("New profile");
+    await typeName("Studio");
+    await press("Choose Personal");
+    expect(button("Create").disabled).toBe(false);
+    Object.assign(snapshot, { browserProfileHomes: [mac!.selfRunnerId] });
+    await repaint();
+    expect(text()).toContain("The computer changed. Choose a source again or select None.");
+    expect(button("Create").disabled).toBe(true);
+    expect(dispatch).not.toHaveBeenCalled();
+    await press("Choose None");
+    expect(button("Create").disabled).toBe(false);
+  });
+
+  it("keeps the new profile after a lost reply and requires new consent", async () => {
     const { dispatch, snapshot } = host();
     Object.assign(snapshot, { browserSignInCopyAvailable: true });
     const profile = { id: "bpr_cloud", name: "Cloud", revision: 1 };
@@ -477,7 +645,7 @@ describe("mobile browser profiles", () => {
     dispatch
       .mockResolvedValueOnce({ type: "browser.profile.create", profile } as never)
       .mockRejectedValueOnce(new Error("lost reply"));
-    await press("Create profile");
+    await press("Create");
     snapshot.browserProfiles.push(profile);
     await repaint();
     expect(text()).toContain("confirm the sign-ins were copied");
@@ -488,14 +656,23 @@ describe("mobile browser profiles", () => {
       copied: 2,
       skipped: [{ site: "https://shop.test", reason: "not-allowed" }],
     } as never);
-    await press("Retry copy");
+    expect(text()).toContain("Check the profile before copying again.");
+    expect(document.querySelector('[aria-label="Retry copy"]')).toBeNull();
+    await press("Cloud");
+    await press("Copy sign-ins to Cloud");
+    expect(button("Copy").disabled).toBe(true);
+    await press("Choose Personal");
+    await press("Copy");
     const copy = { type: "browser.sign-in.copy", from: "bpr_personal", to: profile.id };
     expect(dispatch.mock.calls.map(([c]) => c)).toMatchObject([
       { type: "browser.profile.create" },
       copy,
       copy,
     ]);
-    expect(text()).toContain("Skipped shop.test.");
+    expect(text()).toContain("Skipped shop.test (not allowed).");
+    await press("Done");
+    expect(text()).not.toContain("Skipped shop.test");
+    expect(text()).not.toContain("confirm the sign-ins were copied");
     await press("New profile");
     expect(document.querySelector('[aria-label="With sign-ins from None"]')).not.toBeNull();
   });
@@ -508,7 +685,7 @@ describe("mobile browser profiles", () => {
     expect(text()).not.toContain("With sign-ins from");
     await typeName("Travel");
     dispatch.mockRejectedValueOnce(new Error("Try again later"));
-    await press("Create profile");
+    await press("Create");
     expect(text()).toContain("Couldn't confirm the profile was created.");
     expect(text()).not.toContain("Try again later");
     expect(dispatch).toHaveBeenCalledWith(

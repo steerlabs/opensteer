@@ -58,10 +58,8 @@ import { LastPictureChip } from "../last-picture-chip.js";
 import { SurfaceMenu, type SurfaceMenuItem } from "../surface-menu.js";
 import { usePopUps } from "../pop-up.js";
 import { AgentCursors } from "../workspace/agent-cursors.js";
-import type { BrowserPresentation } from "../workspace/identity.js";
 import { PlaceMark } from "../workspace/place-mark.js";
 import { ViewerPoint } from "../point/viewer-point.js";
-import { ProfileChip } from "../workspace/profile-chip.js";
 import { useTabCloser, useTabCloseGuard, useTabKeyCloser } from "../workspace/tab-closer.js";
 import { useOptionalWorkspace } from "../workspace/workspace-context.js";
 import { BrowserToolbar } from "./browser-chrome.js";
@@ -148,7 +146,6 @@ export function PlaceBrowserView({
   onLeavePage,
   reportFailure,
   place,
-  presentation,
   sessionId,
   tabId,
   trailing,
@@ -172,8 +169,6 @@ export function PlaceBrowserView({
   readonly reportFailure: ReportFailure;
   /** What the catalog last said about this tab, so the chrome outlives it. */
   readonly place: PlaceItem | null;
-  /** Who the page browses as, in words: its profile and computer. */
-  readonly presentation: BrowserPresentation | null;
   readonly sessionId: string;
   readonly tabId: BrowserSurfaceId;
   /** Last in the row: the conversation's button while it is put away. */
@@ -1027,17 +1022,7 @@ export function PlaceBrowserView({
           zoom={zoom}
           syncing={local && !connected}
           omnibox={omnibox}
-          chip={
-            presentation ? (
-              <ProfileChip
-                disabled={!live}
-                hostClient={hostClient}
-                onManageProfiles={manageProfiles}
-                place={place}
-                presentation={presentation}
-              />
-            ) : null
-          }
+          place={place}
           compact={compact}
           disabled={!pageReachable}
           focusAddress={live && blankPage}

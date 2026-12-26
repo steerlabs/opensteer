@@ -1,3 +1,5 @@
+import type { BrowserSignInProblem } from "@opensteer/protocol";
+import { orderedBrowserProfiles } from "./browser-choice.js";
 import { machineSelfRunnerId } from "./device-projection.js";
 import {
   computerGlyph,
@@ -20,9 +22,28 @@ import type { BrowserProfileSummary, HostSnapshot } from "./client.js";
 import { placeList, type PlaceListSource } from "./places.js";
 import { browserIdentity, type PlaceBrowserIdentity } from "./start-page-model.js";
 
+/** The account that owns the cloud browsers, never a local placeholder or a site sign-in. */
+export function browserProfileAccount(
+  snapshot: Pick<HostSnapshot, "browserPlacements" | "ownerProfile">,
+) {
+  return snapshot.ownerProfile?.accountBacked && snapshot.browserPlacements.some((p) => p.hosted)
+    ? (snapshot.ownerProfile.email ?? null)
+    : null;
+}
+
+/** Name a shared computer once. Keep offline warnings and mixed destinations on their rows. */
+export function commonProfileDevice(rows: readonly { readonly device: DeviceElsewhere | null }[]) {
+  const first = rows[0]?.device;
+  return rows.length > 1 && first?.online && rows.every((row) => row.device?.id === first.id)
+    ? first
+    : null;
+}
+
 /** One profile as Settings lists it: who may browse as it, and what deleting it closes. */
 export interface BrowserProfileSettingsRow {
   readonly profile: BrowserProfileSummary;
+  /** The main cloud browser can be renamed but never deleted. */
+  readonly main: boolean;
   readonly identity: PlaceBrowserIdentity;
   /** Its tabs, waiting ones included: deleting the profile closes them. */
   readonly tabs: number;
@@ -52,6 +73,7 @@ function buildSettingsRow(
   const missing = missingBrowser(snapshot, profile);
   return {
     profile,
+    main: snapshot.browserPlacements.some((p) => p.hosted?.profileId === profile.id),
     identity: browserIdentity(profile.id, catalog),
     device: deviceElsewhere(snapshot.machines, profile.homeRunnerId, hereId),
     missing: missing ? hostedMissingWords(missing) : null,
@@ -64,20 +86,19 @@ function buildSettingsRow(
 
 export function browserProfileSettingsRows(
   snapshot: BrowserProfileSettingsSource,
+  hereId: string | null = null,
 ): BrowserProfileSettingsRow[] {
   const places = placeList(snapshot);
-  return [...snapshot.browserProfiles]
-    .sort((left, right) => left.name.localeCompare(right.name))
-    .map((profile) =>
-      buildSettingsRow(
-        profile,
-        snapshot.browserProfiles,
-        snapshot,
-        places,
-        null,
-        profile.homeRunnerId === null,
-      ),
-    );
+  return orderedBrowserProfiles(snapshot, hereId).map((profile) =>
+    buildSettingsRow(
+      profile,
+      snapshot.browserProfiles,
+      snapshot,
+      places,
+      null,
+      profile.homeRunnerId === null,
+    ),
+  );
 }
 
 export interface BrowserSignInCopyStorageIssue {
@@ -108,7 +129,24 @@ function formatSiteList(sites: readonly string[]): {
   };
 }
 
-/** Plain summary for a completed `browser.sign-in.copy` command. */
+const skipWords: Readonly<Record<BrowserSignInProblem, string>> = {
+  "no-state": "no data to copy",
+  stopped: "sharing stopped",
+  "chrome-blocked": "blocked by Chrome",
+  limit: "sharing limit reached",
+  unsupported: "unsupported site data",
+  "too-large": "too much site data",
+  "no-chrome": "Chrome unavailable",
+  "chrome-offline": "Chrome offline",
+  "choose-source": "source unclear",
+  "session-closed": "browser closed",
+  "runtime-outdated": "browser update needed",
+  "unsupported-operation": "unsupported site data",
+  "not-allowed": "not allowed",
+  "site-removed": "sharing removed",
+};
+
+/** A receipt counts sites with copied data. Only the sites can confirm a sign-in. */
 export function browserSignInCopyResultWords(
   result: {
     readonly copied: number;
@@ -125,9 +163,9 @@ export function browserSignInCopyResultWords(
       ? storage.length > 0
         ? `Some site data may not have come over${skippedPart}.`
         : skipped.length > 0
-          ? `No sign-ins were copied${skippedPart}.`
-          : "No sign-ins to copy."
-      : `Copied sign-ins for ${copied} ${copied === 1 ? "site" : "sites"}${skippedPart}.`;
+          ? `No site data was copied${skippedPart}.`
+          : "No site data to copy."
+      : `Copied data for ${copied} ${copied === 1 ? "site" : "sites"}${skippedPart}. You may still need to sign in.`;
 
   const unknown = formatSiteList(
     storage.filter((item) => item.reason === "unknown").map((item) => item.site),
@@ -139,7 +177,6 @@ export function browserSignInCopyResultWords(
     storage.filter((item) => item.reason === "may-ask-again").map((item) => item.site),
   );
   const limited = formatSiteList(limitedAccess);
-  const skippedNames = formatSiteList(skipped.map((item) => item.site));
 
   const notes: string[] = [];
   if (unknown.count > 0) {
@@ -150,28 +187,30 @@ export function browserSignInCopyResultWords(
   }
   if (open.count > 0) {
     const target = targetProfileName?.trim();
-    const prefix = target
-      ? `Already open in ${target}: ${open.text}.`
-      : `Already open: ${open.text}.`;
     notes.push(
-      open.count === 1
-        ? `${prefix} If it asks you to sign in, close its tab and copy again.`
-        : `${prefix} If they ask you to sign in, close their tabs and copy again.`,
+      `${open.text} ${open.count === 1 ? "is" : "are"} already open${target ? " in " + target : ""}. Save your work before reloading.`,
     );
   }
   if (mayAskAgain.count > 0) {
     notes.push(`${mayAskAgain.text} may ask you to sign in again.`);
   }
   if (limited.count > 0) {
-    notes.push(
-      `Chrome’s “On specific sites” access may have hidden some cookies for ${limited.text}. Switch it to “On all sites” in Chrome and copy again if ${limited.count === 1 ? "it asks" : "they ask"} you to sign in.`,
-    );
+    notes.push(`Chrome has limited access to ${limited.text}. Sign in there if asked.`);
   }
-  if (skippedNames.count > 0) {
-    notes.push(`Skipped ${skippedNames.text}.`);
-  }
-  if (copied > 0 && mayAskAgain.count === 0 && limited.count === 0) {
-    notes.push("Some sites may ask you to sign in again.");
+  if (skipped.length > 0) {
+    const groups = new Map<string, string[]>();
+    for (const { site, reason } of skipped) {
+      const words = Object.hasOwn(skipWords, reason)
+        ? skipWords[reason as BrowserSignInProblem]
+        : "unavailable";
+      const sites = groups.get(words);
+      if (sites) sites.push(site);
+      else groups.set(words, [site]);
+    }
+    for (const [words, sites] of groups) {
+      notes.push(`Skipped ${formatSiteList(sites).text} (${words}).`);
+    }
+    if (copied === 0) notes.push("Sign in on skipped sites if needed.");
   }
   return { summary, note: notes.length > 0 ? notes.join(" ") : null };
 }

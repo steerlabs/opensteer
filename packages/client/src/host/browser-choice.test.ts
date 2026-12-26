@@ -429,8 +429,8 @@ describe("resolveBrowserChoice (3-rule model)", () => {
         identity.kind === "profile" ? [[identity.profileId, available, missing]] : [],
       );
     expect(offered(snapshot())).toEqual([
-      [mail, true, undefined],
       [desk, true, undefined],
+      [mail, true, undefined],
     ]);
     // "Work" is the main one, though "Mail" comes first by name.
     const opened = (from: BrowserChoiceSnapshot, preference: string | null) =>
@@ -443,8 +443,8 @@ describe("resolveBrowserChoice (3-rule model)", () => {
     expect(opened(snapshot(), mail)).toEqual({ identity: { kind: "profile", profileId: mail } });
     for (const missing of ["unlisted", "erased"] as const) {
       expect(offered(snapshot(missing))).toEqual([
-        [mail, false, missing],
         [desk, true, undefined],
+        [mail, false, missing],
       ]);
       expect(opened(snapshot(missing), null)).toEqual({
         identity: { kind: "profile", profileId: desk },

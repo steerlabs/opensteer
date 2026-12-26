@@ -1001,7 +1001,7 @@
     box-shadow: var(--edge-attention);
   }
 
-  .card__row:has(.settings-item__rename) .card__row-glyph {
+  .card__row:has(.settings-item__rename) .card__row-glyph:not(.browser-profile-settings__avatar) {
     display: none;
   }
 }
@@ -1041,7 +1041,28 @@
   justify-content: flex-end;
 }
 
-.browser-profile-settings__create:has(.browser-profile-settings__copy-field) .text-input,
+.browser-profile-settings__avatar + .settings-item__rename .text-input {
+  flex-basis: 7rem;
+}
+
+.browser-profile-settings__name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-10);
+  width: 100%;
+}
+
+.browser-profile-account {
+  overflow-wrap: anywhere;
+  text-transform: none;
+}
+
+.popover--profiles .browser-profile-settings__create {
+  padding: var(--space-10);
+}
+
+.browser-profile-settings__create > .card__row-detail,
+.browser-profile-settings__create > [role="alert"],
 .browser-profile-settings__create .browser-profile-settings__copy-field {
   flex-basis: 100%;
 }
@@ -1065,16 +1086,7 @@ form.browser-profile-settings__copy {
 }
 
 .browser-profile-settings__replace {
-  flex: 1 1 12rem;
   overflow-wrap: anywhere;
-}
-
-.browser-profile-settings__copy-fields {
-  display: flex;
-  flex: 1 1 100%;
-  flex-wrap: wrap;
-  gap: var(--space-10);
-  min-width: 0;
 }
 
 .browser-profile-settings__copy-field {
@@ -1117,6 +1129,11 @@ form.browser-profile-settings__copy {
 .popover--copy-select {
   min-width: min(240px, calc(100vw - 20px));
   max-width: min(360px, calc(100vw - 20px));
+}
+
+.popover--copy-select .browser-profile-settings__chrome {
+  width: 18px;
+  height: 18px;
 }
 
 .browser-profile-settings__copy-status {

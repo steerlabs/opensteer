@@ -1,12 +1,20 @@
 import { useRef, useState } from "react";
 import { deviceElsewhere } from "@opensteer/client/computers";
-import type { HostClient, HostSnapshot, PlaceItem } from "@opensteer/client/host";
+import { useNavigate } from "react-router";
+import {
+  browserIdentity,
+  hostedPlaces,
+  type HostClient,
+  type HostedBrowser,
+  type HostSnapshot,
+  type PlaceItem,
+} from "@opensteer/client/host";
 import { useHostSelector } from "@opensteer/client/react";
 import { DeviceLabel } from "../computers/device-label.js";
 import { useHereId } from "../computers/here.js";
 import { Icon } from "../icon.js";
 import { Popover } from "../popover.js";
-import { ProfileAvatar, browserWords, type BrowserPresentation } from "./identity.js";
+import { ProfileAvatar, browserPresentation, browserWords } from "./identity.js";
 import { OpenInRow } from "./open-in.js";
 
 /**
@@ -16,20 +24,34 @@ import { OpenInRow } from "./open-in.js";
 export function ProfileChip({
   disabled,
   hostClient,
-  onManageProfiles,
+  hosted,
   place,
-  presentation,
 }: {
   readonly disabled: boolean;
   readonly hostClient: HostClient;
-  readonly onManageProfiles: () => void;
+  readonly hosted?: HostedBrowser["placement"] | undefined;
   readonly place: PlaceItem | null;
-  readonly presentation: BrowserPresentation;
 }) {
+  const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const chipRef = useRef<HTMLButtonElement | null>(null);
   const hereId = useHereId();
   const machines = useHostSelector(hostClient, selectMachines);
+  const profiles = useHostSelector(hostClient, selectProfiles);
+  const placements = useHostSelector(hostClient, selectPlacements);
+  // A launch may have no catalog row. Never borrow the previous tab's identity.
+  const presentation = place
+    ? browserPresentation(place)
+    : hosted
+      ? {
+          identity: browserIdentity(hosted.profileId, profiles),
+          computerId: hosted.computerId,
+          computer:
+            hostedPlaces(placements).find((row) => row.browserId === hosted.browserId)?.placement
+              .label ?? "Cloud Computer",
+        }
+      : null;
+  if (!presentation) return null;
   const device = deviceElsewhere(machines, presentation.computerId, hereId);
   const whole = browserWords(presentation, hereId);
   const guest = presentation.identity.kind === "guest";
@@ -64,7 +86,11 @@ export function ProfileChip({
               <span className="chip-menu__using" title={presentation.identity.name}>
                 Using {presentation.identity.name}
               </span>
-              {device ? <DeviceLabel className="chip-menu__where" device={device} /> : null}
+              {device ? (
+                <DeviceLabel className="chip-menu__where" device={device} />
+              ) : hosted && presentation.computerId !== hereId ? (
+                <span className="chip-menu__where">{presentation.computer}</span>
+              ) : null}
             </span>
           </div>
           {guest ? (
@@ -86,7 +112,7 @@ export function ProfileChip({
               className="picker__row"
               onClick={() => {
                 setOpen(false);
-                onManageProfiles();
+                void navigate("/settings/sign-ins/browsers");
               }}
               role="menuitem"
               type="button"
@@ -103,4 +129,6 @@ export function ProfileChip({
   );
 }
 
+const selectProfiles = (snapshot: HostSnapshot) => snapshot.browserProfiles;
+const selectPlacements = (snapshot: HostSnapshot) => snapshot.browserPlacements;
 const selectMachines = (snapshot: HostSnapshot) => snapshot.machines;
