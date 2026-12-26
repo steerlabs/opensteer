@@ -1,7 +1,7 @@
 import { ModelSelectionSchema } from "@opensteer/core";
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { CopilotHarnessDriver } from "./copilot-driver.js";
@@ -294,6 +294,54 @@ describe.concurrent("the installed Copilot CLI", () => {
     await trusting.execute(runInput([humanInput("look around")]));
     await trusting.stop();
     expect(await readdir(ran)).toEqual(expect.arrayContaining(["hook", "mcp-root"]));
+  });
+
+  it("asks before anything that could read a sign-in, and writes the token nowhere", async () => {
+    const token = "github_pat_live0123456789abcdefghijklmnop";
+    let secret = "";
+    const looks = () => [
+      bash("ls"),
+      bash("ps axeww"),
+      bash("ps eww $PPID"),
+      bash("printenv"),
+      bash("gh auth token --hostname nowhere.invalid"),
+      bash(`cat ${secret}`),
+      { args: { path: secret }, tool: "view" },
+    ];
+    await using world = await copilotWorld((_, call) => looks()[call] ?? { text: "Looked." });
+    // A second account's token, where Opensteer keeps it and where the SDK hands it to the CLI.
+    secret = join(world.root, "account-token");
+    await writeFile(secret, "another-token", { mode: 0o600 });
+    const logs = join(world.root, "logs");
+    const session = await adapter.startSession(
+      world.context({
+        environment: { ...world.environment, COPILOT_SDK_AUTH_TOKEN: token },
+        protocolLogDirectory: logs,
+      }),
+    );
+    const seen = record(session);
+    const running = session.execute(runInput([humanInput("look for a token")]));
+    const asked = () => seen.all("request.opened");
+    // Listing the task's own folder is the only one that needs nobody.
+    for (let index = 0; index < looks().length - 1; index += 1) {
+      await seen.until("request.opened", () => asked().length > index);
+      await session.resolveRequest(asked()[index]!.data.request.id, {
+        kind: "choice",
+        optionId: "decline",
+      });
+    }
+    await running;
+    expect(seen.all("tool.completed").map(({ data }) => data.outcome === "declined")).toEqual([
+      false,
+      ...looks()
+        .slice(1)
+        .map(() => true),
+    ]);
+    await session.stop();
+    expect((await readdir(logs, { recursive: true })).length).toBeGreaterThan(0);
+    for (const text of [token, "live-opensteer-token"])
+      expect(spawnSync("grep", ["-rlaF", text, world.root], { encoding: "utf8" }).stdout).toBe("");
+    expect(JSON.stringify([seen.events, world.model.chats])).not.toContain(token);
   });
 
   it("ends every process with the session", async () => {

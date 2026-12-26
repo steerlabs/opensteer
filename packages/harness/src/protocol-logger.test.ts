@@ -64,6 +64,7 @@ describe("ProviderProtocolLogger", () => {
       authorization: "Bearer sk-ant-secret1234567890",
       prompt: "Using token my-custom-secret-value and sk-proj-abcdef1234567890",
     });
+    logger.logIncoming("tool", { output: "github_pat_11SECRET0123456789secretgithubtoken" });
     logger.logIncoming("turn/delta", { text: "hello" });
     logger.logStderr("warning: slow mcp");
     await logger.close();
@@ -80,6 +81,7 @@ describe("ProviderProtocolLogger", () => {
     expect(allText).not.toContain("my-custom-secret-value");
     expect(allText).not.toContain("sk-proj-abcdef1234567890");
     expect(allText).not.toContain("sk-ant-secret1234567890");
+    expect(allText).not.toContain("secretgithubtoken");
     expect(allText).toContain("[redacted]");
     expect(allText).toContain("warning: slow mcp");
   });
