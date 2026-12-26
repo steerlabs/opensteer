@@ -107,6 +107,7 @@ async function menu(
   automations: readonly ThreadAutomation[] | undefined,
   earlierCalls = false,
   chat?: Parameters<typeof ThreadMenu>[0]["chat"],
+  purpose?: "task" | "voice",
 ): Promise<HTMLElement> {
   const loaded = new MockHostClient({ latencyMs: 0 });
   clients.push(loaded);
@@ -132,9 +133,14 @@ async function menu(
   const threadAutomations = { ...snapshot.threadAutomations };
   if (automations === undefined) delete threadAutomations[threadId];
   else threadAutomations[threadId] = automations;
+  const held = purpose && {
+    voiceThreadId: null,
+    threads: [{ ...snapshot.threads[0]!, id: threadId, purpose }],
+  };
   const client = new Proxy(loaded, {
     get: (target, key) => {
-      if (key === "getSnapshot") return () => ({ ...snapshot, threadAutomations, ...history });
+      if (key === "getSnapshot")
+        return () => ({ ...snapshot, threadAutomations, ...held, ...history });
       const value: unknown = Reflect.get(target, key);
       return typeof value === "function" ? value.bind(target) : value;
     },
@@ -176,11 +182,19 @@ const automation = (values: Partial<ThreadAutomation>): ThreadAutomation => ({
 
 describe("the conversation's menu", () => {
   it("keeps search and omits task controls from earlier Voice conversations", async () => {
-    const container = await menu([automation({})], true);
+    const container = await menu([automation({})], true, undefined, "voice");
     expect(container.querySelector('button[data-id="find"]')).not.toBeNull();
     for (const id of ["rename", "done", "compact", "fullness", "automations", "stop"]) {
       expect(container.querySelector(`button[data-id="${id}"]`)).toBeNull();
     }
+  });
+  it("offers no task's rows for a Voice conversation before the settings that name it are read", async () => {
+    const voice = await menu([], false, undefined, "voice");
+    expect(voice.querySelector('button[data-id="find"]')).not.toBeNull();
+    for (const id of ["rename", "done", "compact", "fullness"])
+      expect(voice.querySelector(`button[data-id="${id}"]`)).toBeNull();
+    const task = await menu([], false, undefined, "task");
+    expect(task.querySelector('button[data-id="rename"]')).not.toBeNull();
   });
   it("opens this conversation's automations as a page while it has any", async () => {
     const container = await menu([automation({}), automation({ id: "trg_paused", paused: true })]);

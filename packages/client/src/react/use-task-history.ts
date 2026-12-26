@@ -1,6 +1,6 @@
 import type { ContentPart } from "@opensteer/core";
 import { createContext, useLayoutEffect, useMemo, useContext, useRef } from "react";
-import type { HostClient, MessageEntry } from "../host/client.js";
+import type { HostClient, MessageEntry, ThreadSummary } from "../host/client.js";
 import { clientIssue, presentClientIssue, type FailureWords } from "../feedback/index.js";
 import { mutationIdempotencyKey } from "../host/rpc-result.js";
 
@@ -36,14 +36,17 @@ export const rewindAction = "Edit";
 export function useTaskHistory(
   client: HostClient,
   threadId: string,
-  forkable: boolean,
+  /** What a Voice conversation said is neither edited nor copied: only a task's is. */
+  thread: Pick<ThreadSummary, "originConnectionId" | "purpose" | "revision"> | null | undefined,
   open: (id: string) => void,
   /** Forking or editing did not happen, in the words that say why. */
   failed: (failure: FailureWords) => void,
-  revision: string | undefined,
   confirmEdit: (accept: () => void) => void,
   restore: (words: { text: string; parts: readonly ContentPart[] }) => Promise<boolean>,
 ) {
+  const revision = thread?.revision;
+  const task = thread?.purpose === "task";
+  const forkable = !thread?.originConnectionId;
   const pending = useRef(false);
   // Menus stay mounted through live revisions. Read the last committed callbacks when
   // clicked, then hold that revision through confirmation so a stale edit is refused.
@@ -52,6 +55,7 @@ export function useTaskHistory(
     current.current = { threadId, open, failed, revision, confirmEdit, restore };
   });
   return useMemo(() => {
+    if (!task) return null;
     const fork = async (messageId: string) => {
       const { open, failed } = current.current;
       if (pending.current || current.current.threadId !== threadId) return;
@@ -108,5 +112,5 @@ export function useTaskHistory(
       confirmEdit(() => void rewind());
     }
     return { fork: forkable ? fork : null, edit };
-  }, [client, threadId, forkable]);
+  }, [client, threadId, task, forkable]);
 }

@@ -6733,6 +6733,25 @@ describe("the Voice Thread", () => {
   });
 });
 
+it.each(["voice", "task"] as const)(
+  "edits and forks what was said in a task, never in a Voice conversation: %s",
+  async (purpose) => {
+    // Opened from a saved start, before the settings that name it as Voice are read.
+    const snapshot = snapshotFor({ entries: [said("Hello", null)], run: null, threadId: workId });
+    const host = fakeHost({
+      ...snapshot,
+      voiceThreadId: null,
+      threads: snapshot.threads.map((thread) =>
+        thread.id === workId ? { ...thread, purpose } : thread,
+      ),
+    });
+    const { container } = await mount(host, workId);
+    expect(text(container)).toContain("Hello");
+    for (const action of ["Edit from here", "Fork from here"])
+      expect(text(container).includes(action)).toBe(purpose === "task");
+  },
+);
+
 it("offers voice on Home's composer but not on a new task's", async () => {
   const { FirstMessageComposer } = await import("./first-message.js");
   const host = fakeHost({

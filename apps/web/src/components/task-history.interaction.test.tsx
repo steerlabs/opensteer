@@ -27,10 +27,9 @@ it("keeps mounted history menus still while revisions stream and edits at the la
     const history = useTaskHistory(
       client,
       "thread",
-      true,
+      { purpose: "task", revision },
       () => {},
       () => {},
-      revision,
       (accept) => accept(),
       async () => true,
     );

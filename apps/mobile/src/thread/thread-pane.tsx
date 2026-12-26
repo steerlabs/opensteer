@@ -1688,10 +1688,9 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   const historyActions = useTaskHistory(
     hostClient,
     threadId,
-    !thread?.originConnectionId,
+    thread,
     onOpenThread,
     popUps.failed,
-    thread?.revision,
     (accept) =>
       Alert.alert(rewindQuestion, rewindDescription, [
         { text: "Cancel", style: "cancel" },

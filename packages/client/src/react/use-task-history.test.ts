@@ -47,10 +47,9 @@ async function open(initial: { readonly threadId: string; readonly revision: str
     const value = useTaskHistory(
       host,
       threadId,
-      true,
+      { purpose: "task", revision },
       (id) => log.push(`${threadId} opened ${id}`),
       ({ title }) => log.push(`${threadId} failed: ${title}`),
-      revision,
       (go) => {
         accept = go;
       },
