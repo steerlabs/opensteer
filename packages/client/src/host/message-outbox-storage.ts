@@ -4,6 +4,7 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import { z } from "zod";
 import { hostApi } from "@opensteer/protocol";
 import {
+  clientLoginId,
   clientScopeKey,
   type ClientLoginId,
   type ClientScope,
@@ -24,6 +25,7 @@ const entrySchema = z
     localId: z.string().min(1).max(255),
     command: hostApi["commands.dispatch"].payload.refine(isOutboxCommand),
     createdAt: z.string().min(1).max(40),
+    signIn: z.string().min(1).max(255).transform(clientLoginId).optional(),
     order: z.number().int().safe(),
     attempted: z.boolean(),
     attemptId: z.uuid().optional(),
