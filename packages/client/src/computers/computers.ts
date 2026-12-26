@@ -124,9 +124,13 @@ export function deviceRemovalProfiles(
     : `${deleted} ${machine.name} erases ${held.length === 1 ? "it" : "them"} the next time it connects.`;
 }
 
+/** Only a Mac has Opensteer Passwords, and removing the Mac erases all that is saved there. */
+export const macRemovalErases =
+  "The passwords, cards and iPhone passcodes saved in Opensteer on it are deleted too.";
+
 /** The managed computer can keep running after its device connection is removed. */
 export function deviceRemovalImpact(
-  machine: Parameters<typeof deviceRemovalProfiles>[0],
+  machine: Parameters<typeof deviceRemovalProfiles>[0] & Pick<MachineSummary, "device">,
   profiles: Parameters<typeof deviceRemovalProfiles>[1],
   environments: readonly Pick<EnvironmentSummary, "kind" | "runnerId" | "managedWorkspace">[] = [],
 ): string {
@@ -138,7 +142,10 @@ export function deviceRemovalImpact(
     environments.some(
       (env) => env.kind === "local" && env.runnerId === runnerId && env.managedWorkspace,
     );
-  if (!managed) return profileLoss ?? "Browser profiles kept on it are deleted.";
+  if (!managed) {
+    const lost = profileLoss ?? "Browser profiles kept on it are deleted.";
+    return machine.device?.platform === "macos" ? `${lost} ${macRemovalErases}` : lost;
+  }
   const warning =
     "Removing this device doesn’t stop Linux. It can keep running and incur charges. " +
     "To stop Linux, go to Settings → Account → Opensteer Cloud Computer.";

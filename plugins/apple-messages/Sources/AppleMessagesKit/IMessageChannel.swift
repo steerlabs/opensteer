@@ -291,9 +291,8 @@ actor IMessageChannel {
     let current = now()
     let first = unfinishedSince[rowId] ?? current
     unfinishedSince[rowId] = first
-    guard current.timeIntervalSince(first) >= Self.textWaitSeconds else { return false }
-    unfinishedSince[rowId] = nil
-    return true
+    // Kept until the cursor is past the row: read again before that, it has waited already.
+    return current.timeIntervalSince(first) >= Self.textWaitSeconds
   }
 
   private func bounded(_ text: String) -> String {

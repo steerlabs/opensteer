@@ -327,6 +327,9 @@ final class IMessageChannelTests: XCTestCase {
     XCTAssertEqual(later.rows.map(\.guid), ["orphan", "after"])
     XCTAssertNil(later.rows[0].message)
     XCTAssertEqual(later.rows[1].message?.text, "hello")
+    // Read again before the cursor is past it, it is not waited for a second time.
+    let again = try await poll(harness, after: start)
+    XCTAssertEqual(again.rows.map(\.guid), ["orphan", "after"])
   }
 
   private func send(

@@ -144,7 +144,7 @@ export function DeviceSignInScreen({
     <SetupFrame
       description={
         confirming
-          ? `Waiting for ${name} to confirm this computer is still a device.`
+          ? `Waiting for ${name} to confirm this computer is still a device. Leaving deletes Opensteer’s browser profiles here, and any passwords, cards and iPhone passcodes saved in it.`
           : "Sign in again to keep using this computer with Opensteer."
       }
       footer={
