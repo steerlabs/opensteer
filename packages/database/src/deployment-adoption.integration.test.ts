@@ -50,13 +50,12 @@ import {
 } from "./store.integration.test-support.js";
 
 /**
- * Adopts the fixture's own database as if it had just been restored from an archive made at
- * `archiveCreatedAt`: the marker an adoption begins with, then the adoption itself.
+ * Adopts the fixture's own database as if it had just been restored from an archive: the
+ * marker an adoption begins with, then the adoption itself.
  */
 async function adopt(
   f: StoreFixture,
   options: {
-    readonly archiveCreatedAt?: Date;
     readonly now?: Date;
     /** The Change is aimed at a device of this Opensteer, whose environment the target keeps. */
     readonly promote?: { readonly runnerId: RunnerId; readonly environmentId: EnvironmentId };
@@ -81,7 +80,6 @@ async function adopt(
       database,
       {
         deploymentId: deployment.id,
-        archiveCreatedAt: options.archiveCreatedAt ?? new Date(),
         source: {
           hostInstanceId: deployment.activeHostInstanceId,
           epoch: deployment.epoch,
@@ -525,7 +523,7 @@ describeStore("adopting a Deployment", (test) => {
     expect(rows.get(ids.started)).toMatchObject({ status: "unknown", ...unclaimed });
   });
 
-  test("a change does not fire on the new computer what was due before the archive", async ({
+  test("a change fires on the new computer, once, what came due while the source rested", async ({
     storeFixture: f,
   }) => {
     const task = await f.createRunFixture("adopt-due");
@@ -541,30 +539,23 @@ describeStore("adopting a Deployment", (test) => {
         schedule: { expression: "0 9 * * *", kind: "cron", timezone: "UTC" },
       },
     });
-    const archiveCreatedAt = new Date(Date.now() - 60_000);
     await f.database
       .updateTable("triggers")
-      .set({ nextFireAt: new Date(archiveCreatedAt.getTime() - 60_000) })
+      .set({ nextFireAt: new Date(Date.now() - 60_000) })
       .where("id", "=", created.trigger.id)
       .execute();
     const now = new Date();
 
-    const report = await adopt(f, { archiveCreatedAt, now });
+    await adopt(f, { now });
 
-    expect(report.automationsSkipped).toEqual([created.trigger.id]);
-    const trigger = await f.database
-      .selectFrom("triggers")
-      .select("nextFireAt")
-      .where("id", "=", created.trigger.id)
-      .executeTakeFirstOrThrow();
-    expect(trigger.nextFireAt!.getTime()).toBeGreaterThan(now.getTime());
+    // It fires here, once, and nobody is told that it was skipped.
+    expect((await f.triggers.claimDueSchedules()).occurrences).toMatchObject([
+      { triggerId: created.trigger.id },
+    ]);
+    expect((await f.triggers.claimDueSchedules()).occurrences).toHaveLength(0);
     expect(
-      await f.database
-        .selectFrom("automationFailureNotices")
-        .select("reason")
-        .where("triggerId", "=", created.trigger.id)
-        .execute(),
-    ).toEqual([{ reason: "skipped-after-move" }]);
+      await f.database.selectFrom("automationFailureNotices").select("reason").execute(),
+    ).toEqual([]);
   });
 
   test("after a change, what signs in from outside keeps working", async ({ storeFixture: f }) => {
@@ -1105,10 +1096,9 @@ describeStore("restoring a backup", (test) => {
         schedule: { expression: "0 9 * * *", kind: "cron", timezone: "UTC" },
       },
     });
-    const archiveCreatedAt = new Date(Date.now() - 60_000);
     await f.database
       .updateTable("triggers")
-      .set({ nextFireAt: new Date(archiveCreatedAt.getTime() - 60_000) })
+      .set({ nextFireAt: new Date(Date.now() - 60_000) })
       .where("id", "=", created.trigger.id)
       .execute();
     const now = new Date();

@@ -250,7 +250,6 @@ it(
         promotedRunnerId: null,
         runsSettledUnknown: 1,
         occurrencesSettledUnknown: 1,
-        automationsSkipped: [],
       });
       const movedHome = destination.config.personal!.agentHome;
       expect(await readlink(join(movedHome, "skills", "notes"))).toBe("../MEMORY.md");
@@ -407,7 +406,7 @@ it(
 );
 
 it(
-  "moves a Home onto a computer already one of its devices: schedules due before do not catch up",
+  "moves a Home onto a computer already one of its devices: a schedule due before is still due there",
   async () => {
     const scratch = await realpath(await mkdtemp(join(tmpdir(), "opensteer-onto-device-")));
     try {
@@ -477,13 +476,13 @@ it(
         formerMainRunnerIds: [run.runnerId],
         promotedRunnerId: deviceRunnerId,
         occurrencesSettledUnknown: 1,
-        automationsSkipped: [idle.id],
       });
       expect(await readdir(join(destination.config.dataDirectory, "ui-builds"))).toEqual([]);
       const triggers = new TriggerStore(target.database);
       const active = await triggers.getForOwner(idle.id, run.userId, 1);
       expect(active?.trigger.status).toBe("active");
-      expect(Date.parse(active!.trigger.nextFireAt!)).toBeGreaterThan(now.getTime());
+      // It was only due, and nothing of it had begun: it runs here, once.
+      expect(active!.trigger.nextFireAt).toBe(overdue.toISOString());
       const paused = await triggers.getForOwner(occurrence.triggerId, run.userId, 1);
       expect(paused?.trigger).toMatchObject({
         status: "paused",
@@ -491,12 +490,13 @@ it(
         pauseReason: expect.stringContaining("still be running on the old computer"),
       });
       const notices = await new AutomationFailureStore(target.database).listDue();
-      expect(notices).toHaveLength(2);
-      expect(notices.find((n) => n.triggerId === idle.id)?.reason).toBe("skipped-after-move");
-      expect(notices.find((n) => n.triggerId === occurrence.triggerId)).toMatchObject({
-        reason: "started-unknown",
-        destinationThreadId: run.threadId,
-      });
+      expect(notices).toMatchObject([
+        {
+          destinationThreadId: run.threadId,
+          reason: "started-unknown",
+          triggerId: occurrence.triggerId,
+        },
+      ]);
 
       const beforeResume = Date.now();
       const resumed = await triggers.setStatus({

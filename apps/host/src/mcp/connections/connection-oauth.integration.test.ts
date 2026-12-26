@@ -853,7 +853,6 @@ integration("external MCP OAuth over HTTP", () => {
     try {
       await completeDeploymentAdoption(adopting, {
         deploymentId: deployment.id,
-        archiveCreatedAt: new Date(),
         source: {
           hostInstanceId: deployment.activeHostInstanceId,
           epoch: deployment.epoch,

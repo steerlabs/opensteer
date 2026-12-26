@@ -9,7 +9,6 @@ import {
   type HostInstanceId,
   type RunnerId,
   type ThreadId,
-  type TriggerId,
   type UserId,
 } from "@opensteer/core";
 import {
@@ -195,7 +194,6 @@ async function discardAdoptedObjects(transaction: Transaction<DatabaseSchema>): 
 
 export interface DeploymentAdoptionInput {
   readonly deploymentId: DeploymentId;
-  readonly archiveCreatedAt: Date;
   readonly source: {
     readonly hostInstanceId: HostInstanceId;
     readonly epoch: number;
@@ -241,7 +239,6 @@ export interface DeploymentAdoptionReport {
   readonly operationsSettledUnknown: number;
   readonly commandAttemptsSettledUnknown: number;
   readonly shellSessionsEnded: number;
-  readonly automationsSkipped: readonly TriggerId[];
 }
 
 const movedMessage =
@@ -1011,7 +1008,7 @@ export async function resumeAfterRestore(
         message: "This restore is no longer waiting for confirmation.",
       });
     const now = new Date();
-    await skipMissedSchedules((work) => work(tx), undefined, now);
+    await skipMissedSchedules(tx, now);
     await skipPluginSchedules?.(tx, now);
     if (row.restoreStandalone)
       await tx.deleteFrom("mainComputer").where("restoreId", "=", restoreId).execute();
@@ -1253,8 +1250,6 @@ async function settleInFlightWork(
     settleOrphanedAgentOperations(transaction, input.liveOperationIds),
   );
 
-  // A schedule does not fire here what was due before the archive was written.
-  const automationsSkipped = adoption ? await skipMissedSchedules(step, adoption, now) : [];
   const commandAttemptsSettledUnknown = (await step(recoverCommandAttempts)).recovered;
   const shellSessionsEnded = await step((transaction) =>
     endAllOpenShellSessions(transaction, "host-shutdown"),
@@ -1267,7 +1262,6 @@ async function settleInFlightWork(
     operationsSettledUnknown,
     commandAttemptsSettledUnknown,
     shellSessionsEnded,
-    automationsSkipped,
   };
 }
 
@@ -1343,49 +1337,39 @@ async function retireDeploymentServices(
 }
 
 /**
- * A moved schedule does not catch up: each one due before the archive was written continues from
- * its next occurrence, and says once that it skipped what it missed.
+ * A restored schedule does not catch up: each one that is due continues from its next occurrence,
+ * and says once that it skipped what it missed. A moved one does, once, as after this computer
+ * slept: what came due while the Home was sealed had not begun anywhere.
  */
 async function skipMissedSchedules(
-  step: ReturnType<typeof settlementStep>,
-  input: Pick<DeploymentAdoptionInput, "archiveCreatedAt"> | undefined,
+  transaction: Transaction<DatabaseSchema>,
   now: Date,
-): Promise<TriggerId[]> {
-  const skipped: TriggerId[] = [];
-  const since = input?.archiveCreatedAt ?? now;
-  const due = await step((transaction) =>
-    transaction
-      .selectFrom("triggers")
-      .innerJoin("triggerRevisions", "triggerRevisions.id", "triggers.currentRevisionId")
-      .select(["triggers.id", "triggers.nextFireAt", "triggerRevisions.source"])
-      .where("triggers.kind", "=", "schedule")
-      .where("triggers.status", "=", "active")
-      .where("triggers.nextFireAt", input ? "<" : "<=", since)
-      .orderBy("triggers.id")
-      .execute(),
-  );
+): Promise<void> {
+  const due = await transaction
+    .selectFrom("triggers")
+    .innerJoin("triggerRevisions", "triggerRevisions.id", "triggers.currentRevisionId")
+    .select(["triggers.id", "triggers.nextFireAt", "triggerRevisions.source"])
+    .where("triggers.kind", "=", "schedule")
+    .where("triggers.status", "=", "active")
+    .where("triggers.nextFireAt", "<=", now)
+    .orderBy("triggers.id")
+    .execute();
   for (const trigger of due) {
     const source = TriggerSourceSchema.parse(trigger.source);
     if (source.kind !== "schedule") continue;
     const next = resumedScheduleFireAt(source.schedule, now);
-    await step(async (transaction) => {
-      await transaction
-        .updateTable("triggers")
-        .set({ nextFireAt: next, updatedAt: now })
-        .where("id", "=", trigger.id)
-        .execute();
-      const then = next ? `it runs next at ${next.toISOString()}` : "it has no later run";
-      await recordAutomationFailure(transaction, {
-        detail: !input
-          ? `Opensteer was restored from a backup. The run due at ${trigger.nextFireAt!.toISOString()} was skipped. ${then}.`
-          : `Opensteer moved to another computer from a copy made ${since.toISOString()}. The run due at ${trigger.nextFireAt!.toISOString()}, before the move, was skipped, not caught up; ${then}.`,
-        reason: input ? "skipped-after-move" : "skipped-after-restore",
-        triggerId: trigger.id,
-      });
+    await transaction
+      .updateTable("triggers")
+      .set({ nextFireAt: next, updatedAt: now })
+      .where("id", "=", trigger.id)
+      .execute();
+    const then = next ? `it runs next at ${next.toISOString()}` : "it has no later run";
+    await recordAutomationFailure(transaction, {
+      detail: `Opensteer was restored from a backup. The run due at ${trigger.nextFireAt!.toISOString()} was skipped. ${then}.`,
+      reason: "skipped-after-restore",
+      triggerId: trigger.id,
     });
-    skipped.push(trigger.id);
   }
-  return skipped;
 }
 
 /**
