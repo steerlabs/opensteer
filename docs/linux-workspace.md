@@ -400,13 +400,27 @@ there and are erased. The command can read the rest of your home, but cannot
 reach servers or databases running on your computer. You can use the same
 command yourself.
 
-One temporary computer stays for up to five minutes, so that your next command
-starts at once. The others are erased as soon as their command has ended.
+If you or an agent know a command needs at least 32 GiB of memory, use
+`pcc run --memory-gib 32 -- <command>`. Check `pcc run --help` for this option
+on older computers. Only the command waits. Your computer stays up and other
+work continues. The number is the minimum installed memory, including what
+the operating system uses. The command reports the size it gets.
+
+`pcc status` shows the sizes available for a new command. Where offered,
+a 64 GiB computer counts as two 32 GiB computers against the same limit.
+If the request cannot be met or the project cannot be copied, the command
+doesn't start here. A refusal shows the current choices when available.
+If a connection drops during the command, check what happened before trying
+again. The command may already have changed something elsewhere.
+
+After an ordinary run, one temporary computer stays for up to five minutes
+so your next command can start at once. A command with a memory request
+releases its computer when done.
 
 On a new Cloud Computer this is on. Turn it off or on in **Settings → Account →
 Cloud Computer** with **Extra computers for heavy work**. While it is off,
-heavy commands take turns on your computer. You pay for the time each temporary
-computer runs, and the same line shows what today's have cost.
+heavy commands without a memory request take turns on your computer. You pay
+for the time each temporary computer runs. The same line shows today's cost.
 
 Turning it off, or shutting down your computer, ends the commands still running
 there. Your files stay as they are, and the results of those commands are lost.
