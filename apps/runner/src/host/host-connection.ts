@@ -2565,7 +2565,14 @@ export class AgentsWorkSession implements RunnerWorkSession {
       case "host.home-files.copy":
       case "host.home-files.cancel":
         if (!this.#options.signFileTransfer) return;
-        if (message.type !== "host.home-files.interface") this.#options.agents?.runtime.asked();
+        // An automatic interface update includes collecting the built files. Pending
+        // requests still prevent sleep, but the update and cleanup need no idle grace.
+        if (
+          message.type !== "host.home-files.interface" &&
+          message.type !== "host.home-files.cancel" &&
+          !("root" in message && message.root === "interface-update")
+        )
+          this.#options.agents?.runtime.asked();
         void this.#answerHomeFileRequest(message).catch(() =>
           this.#options.fail("Home file response failed"),
         );
