@@ -122,6 +122,15 @@ integration("following the public list of releases", () => {
         }),
     ],
     [
+      "whose last step only shares its number",
+      "0270_another_step",
+      (v: string) =>
+        publish(v, {
+          ...listOf(v),
+          home: { ...listOf(v).home, restore: { database: "0270_another_step", postgres } },
+        }),
+    ],
+    [
       "with another PostgreSQL",
       "PostgreSQL",
       (v: string) =>
@@ -171,6 +180,23 @@ integration("following the public list of releases", () => {
     expect(await given()).toBe("1.2.9");
   });
 
+  it("reads the feed's own links, not what release notes say", async () => {
+    publish("1.2.9");
+    answers[`${releases}.atom`] +=
+      `<content type="html"><link href="${releases}/tag/v8.0.0-insider"/>\n</content>` +
+      `<content type="html">&lt;a href=&quot;${releases}/tag/v8.0.1-insider&quot;&gt;</content>` +
+      `<title>${releases}/tag/v8.0.2-insider"</title>`;
+    expect(await look()).toMatchObject({ version: "1.2.9", state: "named" });
+  });
+
+  it("goes on to the one before when the newest is held", async () => {
+    publish("1.2.9");
+    publish("1.2.10");
+    await holdHomeRelease(database, "1.2.10", "tasks stop", f.now);
+    expect(await look()).toMatchObject({ version: "1.2.9", state: "named" });
+    expect(await look()).toBeUndefined();
+  });
+
   it("never names one that is held, also when the hold comes during the look", async () => {
     publish("1.2.9");
     await holdHomeRelease(database, "1.2.9", "tasks stop", f.now);
@@ -178,13 +204,11 @@ integration("following the public list of releases", () => {
     expect(requireProof).not.toHaveBeenCalled();
 
     publish("1.2.10");
-    const files = `${releases}/download/v1.2.10-insider`;
     const held = holdHomeRelease.bind(undefined, database, "1.2.10", "seen just now", f.now);
     let holding: Promise<void> | undefined;
     requireProof.mockImplementation(() => {
       holding = held();
     });
-    expect(answers[`${files}/release.json`]).toBeDefined();
     await look();
     await holding;
     expect(await given()).toBe("1.2.3");

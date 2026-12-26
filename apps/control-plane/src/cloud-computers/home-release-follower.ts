@@ -49,15 +49,17 @@ export interface FollowerOptions {
 export async function followHomeReleases(options: FollowerOptions) {
   const { database, configured } = options;
   const now = options.now?.() ?? new Date();
-  const version = newest(await read(options, `${releases}.atom`, 1_000_000));
   const current = await currentHomeRelease(database, configured);
-  if (!version || !newerVersion(version, current.version)) return undefined;
-  const known = await database
-    .selectFrom("homeReleases")
-    .select(["state", "why"])
-    .where("version", "=", version)
-    .executeTakeFirst();
-  if (known?.state === "held") return undefined;
+  const known = new Map(
+    (await database.selectFrom("homeReleases").select(["version", "state", "why"]).execute()).map(
+      (row) => [row.version, row],
+    ),
+  );
+  const [version] = published(await read(options, `${releases}.atom`, 1_000_000))
+    .filter((found) => newerVersion(found, current.version) && known.get(found)?.state !== "held")
+    .sort((left, right) => (newerVersion(left, right) ? -1 : 1));
+  if (!version) return undefined;
+  const before = known.get(version);
 
   const outcome = await check(options, version).then(
     ({ release, sourceSha }) => ({
@@ -89,20 +91,16 @@ export async function followHomeReleases(options: FollowerOptions) {
         .where("homeReleases.state", "!=", "held"),
     )
     .execute();
-  if (known?.state === "refused" && known.why === outcome.why) return undefined;
+  if (before?.state === "refused" && before.why === outcome.why) return undefined;
   return { version, state: outcome.state, why: outcome.why };
 }
 
-function newest(atom: Uint8Array): string | undefined {
-  const tags = new TextDecoder()
-    .decode(atom)
-    .matchAll(/\/releases\/tag\/v(\d+\.\d+\.\d+)-insider"/gu);
-  return [...tags]
-    .map(([, version]) => version!)
-    .reduce<string | undefined>(
-      (best, version) => (best === undefined || newerVersion(version, best) ? version : best),
-      undefined,
-    );
+/** The Betas GitHub's feed links to. Release notes in it can name others. */
+function published(atom: Uint8Array): string[] {
+  const link =
+    /<link\b[^>]*\bhref="https:\/\/github\.com\/steerlabs\/opensteer\/releases\/tag\/v(\d+\.\d+\.\d+)-insider"/gu;
+  const feed = new TextDecoder().decode(atom).replaceAll(/<content\b.*?<\/content>/gsu, "");
+  return [...feed.matchAll(link)].map(([, version]) => version!);
 }
 
 async function check(options: FollowerOptions, version: string) {
@@ -125,7 +123,9 @@ async function check(options: FollowerOptions, version: string) {
   );
   if (named.version !== version) throw new Refusal("Its list names another version.");
   const { database, postgres } = options.restoreRead;
-  if (home.restore.database.slice(0, 4) > database.slice(0, 4))
+  // The same number with another name is another step.
+  const [step, readStep] = [home.restore.database.slice(0, 4), database.slice(0, 4)];
+  if (step > readStep || (step === readStep && home.restore.database !== database))
     throw new Refusal(
       `Its database stands at ${home.restore.database}, and the restore was read through ${database}.`,
     );
