@@ -420,6 +420,8 @@ function computeGroupTranscriptEntries(
 
   const seeds = new Map<string, MessageEntry>();
   const humanInputs = new Set<string>();
+  /** The Runs one of the task's own automations began. */
+  const ownRuns = new Set<string>();
   const returnsByRun = new Map<
     string | null,
     Extract<TranscriptEntry, { kind: "assignment-return" }>
@@ -433,7 +435,14 @@ function computeGroupTranscriptEntries(
       entry.runId !== null
     ) {
       if (entry.author.kind === "human") humanInputs.add(entry.runId);
-      else if (!seeds.has(entry.runId)) seeds.set(entry.runId, entry);
+      else if (!seeds.has(entry.runId)) {
+        seeds.set(entry.runId, entry);
+        if (
+          !humanInputs.has(entry.runId) &&
+          (entry.author.kind === "trigger" || entry.author.kind === "watch")
+        )
+          ownRuns.add(entry.runId);
+      }
     } else if (entry.kind === "assignment-return" && !returnsByRun.has(entry.runId)) {
       returnsByRun.set(entry.runId, entry);
     } else if (entry.kind === "assignment") {
@@ -494,9 +503,9 @@ function computeGroupTranscriptEntries(
     const personWaiting =
       (runEntry?.personWaiting ?? startedBy === undefined) ||
       (runId !== null && humanInputs.has(runId));
-    // In a Run its own automation started, the person waits from where they joined it.
-    const own = startedBy?.kind === "trigger" || startedBy?.kind === "watch";
-    const texts = chat && personWaiting && (!own || (runId !== null && joined.has(runId)));
+    // In a Run of its own, the person waits from where they joined it.
+    const texts =
+      chat && personWaiting && (runId === null || !ownRuns.has(runId) || joined.has(runId));
     const segment = turnFrom(slot.entries, runId, run, replyId, texts);
     // The host's reply ID wins even when that message is on another page.
     // Without one, only the final stretch can supply a fallback, never a

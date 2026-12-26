@@ -1,4 +1,5 @@
 import { DeviceIdSchema, idleTaskWork } from "@opensteer/core";
+import { TranscriptItemSchema } from "@opensteer/protocol/transcript";
 import { describe, expect, it } from "vitest";
 import {
   BrowserPageContentPartSchema,
@@ -64,6 +65,7 @@ import { sameTranscriptGroup, turnReplyIds } from "./task-responses.js";
 import { threadActivityIndicator, threadWatch } from "./thread-activity.js";
 import { drawnTranscriptRowKeys } from "./transcript-projection.js";
 import { visibleTranscript } from "./transcript.js";
+import { transcriptCard } from "./transcript-item-view.js";
 import {
   mockComputerUseSlack,
   mockComputerUseSubject,
@@ -4062,25 +4064,61 @@ describe("what a chat says while the person waits", () => {
     expect(chatLeavesOut(entries, onIt.id)).toBe(false);
   });
 
+  // Built from the cards a Home sends, which name who wrote each message and not who began the Run.
   it("is quiet in a Run of its own, until the person joins it", () => {
-    const own = (more: Partial<RunEntry>) =>
-      run({
-        startedBy: {
-          kind: "trigger",
-          displayName: "Check in",
-          occurrenceId: "toc_1",
-          source: "schedule",
-          triggerId: "trg_1",
-        } as NonNullable<RunEntry["startedBy"]>,
-        ...more,
+    const runId = createId("run");
+    const attemptId = createId("runAttempt");
+    let position = 0;
+    const item = (more: object) => {
+      position += 1;
+      const card = transcriptCard(
+        TranscriptItemSchema.parse({
+          attemptId,
+          createdAt: at(position),
+          isTurnStart: false,
+          nodeId: null,
+          position: String(position),
+          revision: "1",
+          runId,
+          ...more,
+        }),
+      );
+      if (!card) throw new Error("Missing card");
+      return card;
+    };
+    const words = (text: string, author?: object) => {
+      const messageId = createId("message");
+      return item({
+        ...(author && { author }),
+        id: messageId,
+        kind: "message",
+        messageId,
+        messageKind: author ? "input" : "assistant",
+        view: { preview: text },
       });
-    const looking = message({ body: "Nothing new in mail.", position: "1" });
-    expect(rows(own({ personWaiting: false, status: "running" }), looking)).toEqual([]);
+    };
+    const wake = words("Look around.", {
+      displayName: "Check in",
+      kind: "trigger",
+      occurrenceId: createId("triggerOccurrence"),
+      source: "schedule",
+      triggerId: createId("trigger"),
+    });
+    const ran = (personWaited: boolean) =>
+      item({ id: `run:${runId}`, kind: "run", personWaited, view: { status: "running" } });
+    const looking = words("Nothing new in mail.");
+    expect(rows(wake, ran(false), looking)).toEqual([]);
     const joined = [
-      own({ personWaiting: true, status: "running" }),
+      wake,
+      ran(true),
       looking,
-      input({ id: "joined", position: "2" }),
-      found,
+      words("When do I fly?", {
+        displayName: "Sam",
+        kind: "human",
+        principalId: "user:sam",
+        userId: createId("user"),
+      }),
+      words("Found your flight."),
     ];
     expect(rows(...joined).map(said)).toEqual([["Found your flight."]]);
     expect(chatRows(joined)).toHaveLength(2);
