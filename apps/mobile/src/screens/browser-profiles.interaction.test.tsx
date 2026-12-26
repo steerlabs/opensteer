@@ -360,6 +360,9 @@ describe("mobile browser profiles", () => {
     });
     const repaint = await render();
     expect(text()).toContain("Your other cloud browsers use the managed connection.");
+    await press("Work");
+    expect(document.querySelector('[aria-label="Rename Work"]')).not.toBeNull();
+    expect(document.querySelector('[aria-label="Delete Work"]')).toBeNull();
     expect(text().split("This cloud browser was erased.")).toHaveLength(2);
     Object.assign(snapshot, { browserPlacements: [placement()] });
     await repaint();

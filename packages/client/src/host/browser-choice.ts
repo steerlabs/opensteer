@@ -65,38 +65,23 @@ function isOnlineBrowserRunner(
   );
 }
 
-function orderProfilesForChoice(
-  snapshot: Pick<HostSnapshot, "browserProfiles" | "machines">,
-  choices: readonly StartPageProfileChoice[],
+/** Shared by New tab, Settings and sign-in sources. A rename never moves a cloud browser. */
+export function orderedBrowserProfiles(
+  snapshot: Pick<HostSnapshot, "browserProfiles" | "machines" | "browserPlacements">,
   hereMachineId: string | null,
-): readonly StartPageProfileChoice[] {
-  const homeOf = ({ identity }: StartPageProfileChoice): string | null =>
-    identity.kind === "profile"
-      ? (snapshot.browserProfiles.find(({ id }) => id === identity.profileId)?.homeRunnerId ?? null)
-      : null;
-  const devices = orderDevices(
-    snapshot.machines.filter(
-      (machine) =>
-        machineSelfRunnerId(machine) !== null &&
-        choices.some((choice) => homeOf(choice) === machineSelfRunnerId(machine)),
-    ),
-    hereMachineId,
-  ).map<string>((machine) => machineSelfRunnerId(machine)!);
-  const rank = (choice: StartPageProfileChoice): number => {
-    if (choice.identity.kind === "guest") return devices.length + 1;
-    const index = devices.indexOf(homeOf(choice) ?? "");
-    return index < 0 ? devices.length : index;
-  };
-  return [...choices].sort(
+): BrowserProfileSummary[] {
+  const devices = orderDevices(snapshot.machines, hereMachineId);
+  const rank = new Map<string | null, number>(devices.map((machine, i) => [machineSelfRunnerId(machine), i]));
+  const hosted = hostedPlaces(snapshot.browserPlacements);
+  const position = new Map(hosted.map((place, i) => [place.profileId, i]));
+  const device = (profile: BrowserProfileSummary) =>
+    profile.homeRunnerId ? (rank.get(profile.homeRunnerId) ?? devices.length) : devices.length;
+  return [...snapshot.browserProfiles].sort(
     (left, right) =>
-      rank(left) - rank(right) ||
-      left.presentation.name.localeCompare(right.presentation.name, undefined, {
-        numeric: true,
-        sensitivity: "base",
-      }) ||
-      (left.identity.kind === "profile" && right.identity.kind === "profile"
-        ? left.identity.profileId.localeCompare(right.identity.profileId)
-        : 0),
+      device(left) - device(right) ||
+      (position.get(left.id) ?? hosted.length) - (position.get(right.id) ?? hosted.length) ||
+      left.name.localeCompare(right.name, undefined, { numeric: true, sensitivity: "base" }) ||
+      left.id.localeCompare(right.id),
   );
 }
 
@@ -115,7 +100,7 @@ export function browserChoices(
     snapshot.browserPlacements.length === 0 ||
     snapshot.browserPlacements.some((placement) => browserCapabilities(placement).guest);
   const identities: BrowserIdentityChoice[] = [
-    ...snapshot.browserProfiles.map((profile) => ({
+    ...orderedBrowserProfiles(snapshot, hereMachineId).map((profile) => ({
       kind: "profile" as const,
       profileId: profile.id,
     })),
@@ -123,7 +108,7 @@ export function browserChoices(
   ];
   const anyBrowser = snapshot.browserPlacements.some((placement) => placement.available);
 
-  const mapped = identities.map((identity): StartPageProfileChoice => {
+  return identities.map((identity): StartPageProfileChoice => {
     const presentation = browserIdentity(
       identity.kind === "profile" ? identity.profileId : null,
       snapshot.browserProfiles,
@@ -174,8 +159,6 @@ export function browserChoices(
       available,
     };
   });
-
-  return orderProfilesForChoice(snapshot, mapped, hereMachineId);
 }
 
 /**

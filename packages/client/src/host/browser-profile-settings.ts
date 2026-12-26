@@ -1,3 +1,4 @@
+import { orderedBrowserProfiles } from "./browser-choice.js";
 import { machineSelfRunnerId } from "./device-projection.js";
 import {
   computerGlyph,
@@ -23,6 +24,8 @@ import { browserIdentity, type PlaceBrowserIdentity } from "./start-page-model.j
 /** One profile as Settings lists it: who may browse as it, and what deleting it closes. */
 export interface BrowserProfileSettingsRow {
   readonly profile: BrowserProfileSummary;
+  /** The main cloud browser can be renamed but never deleted. */
+  readonly main: boolean;
   readonly identity: PlaceBrowserIdentity;
   /** Its tabs, waiting ones included: deleting the profile closes them. */
   readonly tabs: number;
@@ -52,6 +55,7 @@ function buildSettingsRow(
   const missing = missingBrowser(snapshot, profile);
   return {
     profile,
+    main: snapshot.browserPlacements.some((p) => p.hosted?.profileId === profile.id),
     identity: browserIdentity(profile.id, catalog),
     device: deviceElsewhere(snapshot.machines, profile.homeRunnerId, hereId),
     missing: missing ? hostedMissingWords(missing) : null,
@@ -64,20 +68,19 @@ function buildSettingsRow(
 
 export function browserProfileSettingsRows(
   snapshot: BrowserProfileSettingsSource,
+  hereId: string | null = null,
 ): BrowserProfileSettingsRow[] {
   const places = placeList(snapshot);
-  return [...snapshot.browserProfiles]
-    .sort((left, right) => left.name.localeCompare(right.name))
-    .map((profile) =>
-      buildSettingsRow(
-        profile,
-        snapshot.browserProfiles,
-        snapshot,
-        places,
-        null,
-        profile.homeRunnerId === null,
-      ),
-    );
+  return orderedBrowserProfiles(snapshot, hereId).map((profile) =>
+    buildSettingsRow(
+      profile,
+      snapshot.browserProfiles,
+      snapshot,
+      places,
+      null,
+      profile.homeRunnerId === null,
+    ),
+  );
 }
 
 export interface BrowserSignInCopyStorageIssue {

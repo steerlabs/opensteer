@@ -1,6 +1,7 @@
 import { createId, type ThreadId } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
 import { MockHostClient } from "../mock/mock-host-client.js";
+import { browserChoices } from "./browser-choice.js";
 import { browserAccessHomeChoice, browserAccessResponse } from "./browser-access.js";
 import {
   browserProfileDeleteConsequence,
@@ -97,7 +98,7 @@ describe("browser profile settings", () => {
       const runnerId = snapshot.machines[0]!.id;
       const place = { computerId: runnerId };
       const hosted = { ...place, browserId: "one", profileId: "bpr_main" };
-      const rows = browserProfileSettingsRows({
+      const cloud = {
         ...snapshot,
         browserProfiles: ["Main", "Gone", "Quiet", "Work"].map((name) => ({
           homeRunnerId: runnerId,
@@ -106,7 +107,7 @@ describe("browser profile settings", () => {
         })),
         browserPlacements: [
           {
-            kind: "runner",
+            kind: "runner" as const,
             runnerId,
             label: "Cloud",
             runtimeId: null,
@@ -114,13 +115,25 @@ describe("browser profile settings", () => {
             environmentIds: [],
             hosted,
             hostedOthers: [
-              { ...place, browserId: "two", profileId: "bpr_gone", missing: "erased" },
-              { ...place, browserId: "three", profileId: "bpr_quiet", missing: "unlisted" },
+              { ...place, browserId: "two", profileId: "bpr_gone", missing: "erased" as const },
+              {
+                ...place,
+                browserId: "three",
+                profileId: "bpr_quiet",
+                missing: "unlisted" as const,
+              },
               { ...place, browserId: "four", profileId: "bpr_work" },
             ],
           },
         ],
-      });
+      };
+      const rows = browserProfileSettingsRows(cloud);
+      const order = ["Main", "Gone", "Quiet", "Work"];
+      expect(rows.map((row) => row.profile.name)).toEqual(order);
+      expect(
+        browserChoices(cloud, { local: false, runnerId: null }).map((row) => row.presentation.name),
+      ).toEqual(order);
+      expect(rows.filter((row) => row.main).map((row) => row.profile.name)).toEqual(["Main"]);
       expect(Object.fromEntries(rows.map((row) => [row.profile.name, row.missing]))).toEqual({
         Main: null,
         Gone: "This cloud browser was erased. Delete its profile to remove its tabs.",

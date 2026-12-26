@@ -102,7 +102,7 @@ function BrowserProfilesSettings({
   const snapshot = useHostSelector(hostClient, selectSnapshot);
   const profilesRead = useUnreadableResources(hostClient, profileKinds);
   const hereId = useHereDeviceId(deploymentId);
-  const rows = browserProfileSettingsRows(snapshot);
+  const rows = browserProfileSettingsRows(snapshot, hereId);
   const engineRows = engineSignInSettingsRows(snapshot, hereId);
   const homes = profileHomeChoice(snapshot, hereId);
   const noRoom = profileRoomRefusal(snapshot);
@@ -552,14 +552,16 @@ function ProfileRow({
                 }}
               />
             )}
-            <SecondaryButton
-              label={engineSignIn ? "Erase sign-in" : "Delete"}
-              accessibilityLabel={engineSignIn ? `Erase ${subject}` : `Delete ${name}`}
-              compact
-              disabled={busy}
-              tone="danger"
-              onPress={remove}
-            />
+            {!row.main && (
+              <SecondaryButton
+                label={engineSignIn ? "Erase sign-in" : "Delete"}
+                accessibilityLabel={engineSignIn ? `Erase ${subject}` : `Delete ${name}`}
+                compact
+                disabled={busy}
+                tone="danger"
+                onPress={remove}
+              />
+            )}
           </View>
           {draft === null ? null : (
             <>

@@ -746,6 +746,8 @@ it("says what the other cloud browsers use, and why one of them cannot open", as
     [...page.querySelectorAll("li, .card__row")].find((entry) => entry.textContent?.includes(name));
   expect(row("Shopping")?.textContent).toContain("This cloud browser isn’t available right now.");
   expect(row("Work")?.textContent).not.toContain("available right now");
+  await click(button(page, "Manage Work"));
+  expect(menuItems()).toEqual(["Rename", "Copy sign-ins…"]);
   // With the managed connection for all of them there is nothing to say.
   const { page: managed } = await mount({
     browserExit: browserExit({ kind: "proxy", source: "managed" }),

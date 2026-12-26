@@ -39,7 +39,7 @@ export function BrowserProfilesSection() {
   // A profile list that could not be read says so, rather than showing none or an old list.
   const profilesRead = useUnreadableResources(hostClient, profileKinds);
   const hereId = useHereId();
-  const rows = browserProfileSettingsRows(snapshot);
+  const rows = browserProfileSettingsRows(snapshot, hereId);
   const copyRows = rows.filter((row) => !row.missing);
   const engineRows = engineSignInSettingsRows(snapshot, hereId);
   const deletions = browserProfileDeletionRows({
@@ -427,19 +427,21 @@ function BrowserProfileRow({
               </button>
             ) : null}
           </div>
-          <div className="picker__section">
-            <button
-              className="picker__row picker__row--danger"
-              onClick={() => choose("delete")}
-              role="menuitem"
-              type="button"
-            >
-              <span className="picker__check picker__check--icon">
-                <Icon name="trash" />
-              </span>
-              <span className="picker__label">Delete profile</span>
-            </button>
-          </div>
+          {!row.main && (
+            <div className="picker__section">
+              <button
+                className="picker__row picker__row--danger"
+                onClick={() => choose("delete")}
+                role="menuitem"
+                type="button"
+              >
+                <span className="picker__check picker__check--icon">
+                  <Icon name="trash" />
+                </span>
+                <span className="picker__label">Delete profile</span>
+              </button>
+            </div>
+          )}
         </Popover>
       ) : null}
       {copied && mode === "view" ? (
@@ -453,7 +455,7 @@ function BrowserProfileRow({
         </div>
       ) : null}
       {mode === "copy" && canCopy ? <CopySignInsForm allRows={allRows} onClose={close} /> : null}
-      {mode === "delete" ? (
+      {mode === "delete" && !row.main ? (
         <div
           aria-label={engineSignIn ? `Erase ${subject}` : `Delete ${profile.name}`}
           className="settings-item__confirm"
