@@ -14047,7 +14047,7 @@ function placementOf(record: BrowserSessionRecord): BrowserPlacementSelector {
 
 export function publicPlacement(placement: BrowserRuntimePlacement): BrowserPlacement {
   return {
-    ...(placement.hosted ? { hosted: placement.hosted } : {}),
+    ...(placement.hosted ? { hosted: placement.hosted, hostedIcons: true as const } : {}),
     ...(placement.hostedOthers ? { hostedOthers: placement.hostedOthers } : {}),
     ...(placement.hostedRoom === undefined ? {} : { hostedRoom: placement.hostedRoom }),
     available: placement.available,

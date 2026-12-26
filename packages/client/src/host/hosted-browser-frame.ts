@@ -68,6 +68,8 @@ export interface HostedFrameHost {
   readonly parent?: string;
   readonly permit?: (origin: string) => Promise<FramePermit>;
   readonly keys: HostedBrowserShortcut[];
+  /** Confirm only after this piece is on disk. Never send the bytes to subscribers. */
+  readonly downloadChunk?: (piece: Extract<HostedBrowserEvent, { t: "download-chunk" }>) => boolean;
   /** Only an app with a strip that follows browser-initiated selection. */
   readonly frontTab?: boolean;
   readonly presence?: () => Promise<boolean>;
@@ -115,6 +117,7 @@ export class HostedBrowserFrame {
   #permit: FramePermit | undefined;
   #screenAwake = false;
   #frontTab = false;
+  #downloadChunks = false;
   #passkeysAvailable = false;
   #passkeysNegotiated = false;
   #active: string | undefined;
@@ -209,6 +212,7 @@ export class HostedBrowserFrame {
     this.stopVideo();
     this.#active = undefined;
     this.#screenAwake = false;
+    this.#downloadChunks = false;
     this.#passkeysAvailable = false;
     this.#passkeysNegotiated = false;
     this.#generation++;
@@ -640,6 +644,7 @@ export class HostedBrowserFrame {
           presence: !!host.presence,
           ...(!this.watch && host.frontTab ? { frontTab: true as const } : {}),
           ...(!this.watch && this.screenHold ? { screenAwake: true } : {}),
+          ...(!this.watch && host.downloadChunk ? { downloadChunks: true as const } : {}),
           ...(!this.watch && this.#passkeysAvailable ? { passkeys: true as const } : {}),
         },
         keys: this.watch ? [] : host.keys,
@@ -668,6 +673,11 @@ export class HostedBrowserFrame {
         this.#visibilityChanged = false;
         host.post({ t: "visibility", visible: this.#visible, focused: this.#focused });
       }
+      this.#downloadChunks =
+        !this.watch &&
+        !!host.downloadChunk &&
+        !!message.caps.files &&
+        !!message.caps.downloadChunks;
       this.#frontTab = !this.watch && !!host.frontTab && !!message.caps.frontTab;
       this.#screenAwake = !this.watch && !!this.screenHold && !!message.caps.screenAwake;
       this.#passkeysNegotiated = !this.watch && this.#passkeysAvailable && !!message.caps.passkeys;
@@ -687,6 +697,31 @@ export class HostedBrowserFrame {
       this.presence();
     }
     if (!this.#connected || (message.t === "front-tab" && !this.#frontTab)) return;
+    if (message.t === "download-chunk") {
+      const { tabId, id, i } = message;
+      if (
+        !this.#downloadChunks ||
+        !this.#visible ||
+        this.#reason ||
+        this.#active !== tabId ||
+        !host.downloadChunk
+      )
+        return;
+      if (host.downloadChunk(message)) {
+        if (message.receipt) host.post({ t: "download-receipt", tabId, id, i });
+        if (message.last)
+          this.#event({
+            t: "download",
+            tabId,
+            id,
+            name: message.name,
+            state: "done",
+            received: message.size,
+            total: message.size,
+          });
+      }
+      return;
+    }
     if (message.t === "tabs") {
       this.stopDeadline();
       this.#refreshed = false;

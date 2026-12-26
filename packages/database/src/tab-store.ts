@@ -1,4 +1,10 @@
-import { type HostedHint, BrowserHistoryUrlSchema, hostedTabId } from "@opensteer/protocol";
+import {
+  type HostedHint,
+  BrowserHistoryUrlSchema,
+  hostedTabId,
+  hostedFavicon,
+  browserPageSite,
+} from "@opensteer/protocol";
 import { BrowserHistoryStore } from "./browser-history-store.js";
 import { outsideName } from "@opensteer/shared/outsideName";
 import {
@@ -1312,11 +1318,20 @@ export class TabStore {
     lineageId: BrowserSessionId;
     hint: HostedHint;
     openedBy?: ReadonlyMap<string, TabOpenedBy>;
-    staleFrame: (id: TabId, documentId: string) => boolean;
+    staleFrame: (id: TabId, documentId: string, fromCurrent: boolean) => boolean;
   }) {
     const { ownerId, computerId, profileId, sessionId, lineageId, hint } = input;
     const { browserId } = hint;
     const home = (id: string) => hostedTabId(browserId, id);
+    const pictures = new Map<
+      string,
+      { favicon: string | null; ref: string | null; previous: string | null }
+    >();
+    for (const { favicon, tabs } of hint.icons ?? []) {
+      if (favicon !== null && !hostedFavicon(favicon)) continue;
+      const ref = favicon ? tabIconRef(lineageId, favicon) : null;
+      for (const { id, previous } of tabs) pictures.set(id, { favicon, ref, previous });
+    }
     return commitPersonalMutation(this.database, async (tx, mutation) => {
       const session = await this.#session(
         tx,
@@ -1396,6 +1411,7 @@ export class TabStore {
       }
       const tabIds: TabId[] = [];
       const replaced = new Map<TabId, string>();
+      const historyIcons = new Map<string, string>();
       for (const tab of hint.tabs) {
         const id = home(tab.id),
           binding = known.get(id),
@@ -1415,13 +1431,31 @@ export class TabStore {
         // Opaque document ids carry no ordering. Never accept metadata from
         // an older frame for a page that has already changed underneath it.
         if (binding?.documentId && binding.documentId !== tab.documentId) {
-          if (!input.openedBy && (!tab.documentId || input.staleFrame(id, tab.documentId)))
+          if (
+            !input.openedBy &&
+            (!tab.documentId ||
+              input.staleFrame(id, tab.documentId, tab.previousDocumentId === binding.documentId))
+          )
             continue;
-          if (input.openedBy && tab.documentId) replaced.set(id, binding.documentId);
+          if ((input.openedBy || tab.previousDocumentId) && tab.documentId)
+            replaced.set(id, binding.documentId);
         }
         const restored = hint.reopened?.id === tab.id ? prior : undefined;
         const title = outsideName(tab.title, 1024) || "New tab";
         const url = storablePageUrl(tab.url) && !isDoorAddress(tab.url) ? tab.url : "about:blank";
+        // Both feeds pass the document check above. Window writes additionally name
+        // the icon they replace, so a delayed answer cannot undo a later picture.
+        const picture = pictures.get(tab.id);
+        const sameSite = !!row && browserPageSite(row.url ?? "") === browserPageSite(url);
+        const accept =
+          picture &&
+          url !== "about:blank" &&
+          (input.openedBy || !sameSite || picture.previous === row?.iconRef);
+        const iconRef = accept ? picture.ref : sameSite ? row.iconRef : null;
+        const favicon = accept ? picture.favicon : null;
+        const iconChanged = iconRef !== (row?.iconRef ?? null);
+        if (iconChanged && favicon && BrowserHistoryUrlSchema.safeParse(url).success)
+          historyIcons.set(new URL(url).origin, favicon);
         const pageBinding = sql<PageBinding>`${JSON.stringify({ lineageId, sessionId, surfaceId: id })}::jsonb`;
         const openerTabId =
           tab.openerId &&
@@ -1452,8 +1486,8 @@ export class TabStore {
               pluginId: null,
               windowId: null,
               windowApp: null,
-              favicon: null,
-              iconRef: null,
+              favicon,
+              iconRef,
               previewRef: null,
               previewWidth: null,
               previewHeight: null,
@@ -1468,6 +1502,7 @@ export class TabStore {
               : withTab(layout.items, id);
           changed.add(id);
         } else if (
+          iconChanged ||
           row.url !== url ||
           row.title !== title ||
           row.pageBinding?.sessionId !== sessionId ||
@@ -1484,6 +1519,7 @@ export class TabStore {
               title,
               url,
               pageBinding,
+              ...(iconChanged ? { favicon, iconRef } : {}),
               updatedAt: new Date(),
               ...(restored ? { generation: restored.generation + 1 } : {}),
               ...(openedBy && row.openedBy === "person"
@@ -1550,7 +1586,21 @@ export class TabStore {
           .executeTakeFirst();
         if (receipt) visits.push(visit);
       }
-      for (const visit of visits)
+      // A visit and its image may arrive in either order. Only read bytes
+      // for visits to a matching origin, never in the ordinary tab inventory.
+      for (const visit of visits) {
+        const origin = new URL(visit.url).origin;
+        if (!historyIcons.has(origin)) {
+          const page = await tx
+            .selectFrom("personalTabs")
+            .select(["url", "favicon"])
+            .where("id", "=", home(visit.tabId))
+            .where("profileId", "=", profileId)
+            .where("ownerId", "=", ownerId)
+            .executeTakeFirst();
+          if (page?.favicon && browserPageSite(page.url ?? "") === origin)
+            historyIcons.set(origin, page.favicon);
+        }
         await history.recordVisit({
           ownerId,
           profileId,
@@ -1558,6 +1608,9 @@ export class TabStore {
           title: visit.title,
           typed: visit.typed,
         });
+      }
+      for (const [origin, favicon] of historyIcons)
+        await history.retainIcon({ profileId, origin, favicon });
       return {
         tabIds,
         layout,

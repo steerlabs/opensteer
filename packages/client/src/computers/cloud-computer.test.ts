@@ -821,3 +821,25 @@ describe("what the Account reports about a Cloud Computer", () => {
     );
   });
 });
+
+describe("checkout connection loss", () => {
+  it("keeps watching checkout through a lost connection and stops on turning back", async () => {
+    const account = new MockCloudComputerAccount("none");
+    const { store, stop, schedule } = await started(account);
+    const read = vi.spyOn(account, "read");
+    read.mockRejectedValueOnce(new TypeError("offline"));
+    store.checkoutOpened();
+    await vi.waitFor(() => expect(store.getSnapshot().screen.kind).toBe("failed"));
+    expect(schedule.pending).toHaveLength(1);
+    await schedule.fire();
+    await vi.waitFor(() =>
+      expect(store.getSnapshot().screen).toMatchObject({ kind: "offer", waiting: true }),
+    );
+    read.mockRejectedValueOnce(new TypeError("offline"));
+    await schedule.fire();
+    await vi.waitFor(() => expect(store.getSnapshot().screen.kind).toBe("failed"));
+    store.stopFollowingCheckout();
+    expect(schedule.pending).toHaveLength(0);
+    stop();
+  });
+});

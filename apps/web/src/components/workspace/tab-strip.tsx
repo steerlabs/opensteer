@@ -475,11 +475,7 @@ const StripTab = memo(function StripTab({
         type="button"
       >
         <span aria-hidden className="place-mark-badged">
-          {hosted?.icon ? (
-            <img width={16} height={16} src={hosted.icon} alt="" />
-          ) : (
-            <PlaceMark hostClient={hostClient} icon={place.icon} />
-          )}
+          <PlaceMark hostClient={hostClient} icon={place.icon} />
           {showBadge && place.identity ? (
             <span className="pbadge">
               <ProfileAvatar identity={place.identity} size={14} />
