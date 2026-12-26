@@ -923,7 +923,7 @@ describe("taskWaitingReason", () => {
     expect(taskRowLabel(unprovenRow).toLowerCase()).not.toContain("couldn’t finish");
   });
 
-  it("dismisses a genuine failure badge once visited and does not resurrect it on direct messages", () => {
+  it("keeps a read failure distinct from success without announcing it again on a direct message", () => {
     const failedEntry: TaskEntry = {
       ...entry(101, "Broken task", "failed", 1, 1, {
         failure: "Provider error",
@@ -942,13 +942,14 @@ describe("taskWaitingReason", () => {
 
     const seen = taskList(snapshot([failedEntry])).open[0]!;
     expect(seen).toMatchObject({
-      tone: "finished",
-      line: "Checked the logs.",
+      tone: "failed",
+      failureSeen: true,
+      line: "Provider error",
       unread: false,
       stopped: true,
       quiet: true,
     });
-    expect(seen.failureCode).toBeUndefined();
+    expect(taskRowLabel(seen)).toContain("couldn’t finish");
 
     const withDirectMessage = snapshot([failedEntry]);
     const dmEntry = withDirectMessage.tasks!.entries[0]!;
@@ -968,12 +969,13 @@ describe("taskWaitingReason", () => {
       },
     }).open[0]!;
     expect(afterDirectMessage).toMatchObject({
-      tone: "finished",
+      tone: "failed",
+      failureSeen: true,
       unread: true,
       stopped: true,
       quiet: false,
     });
-    expect(afterDirectMessage.failureCode).toBeUndefined();
+    expect(taskRowLabel(afterDirectMessage)).toContain("unread");
   });
 
   it("settles a stopped parent with only stalled children quietly", () => {

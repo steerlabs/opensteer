@@ -81,10 +81,12 @@ function sameTaskMarkProps(
 export function TaskState({
   state,
   sidebar = false,
+  failureSeen = false,
   unread = false,
 }: {
   readonly state: TaskTone;
   readonly sidebar?: boolean;
+  readonly failureSeen?: boolean | undefined;
   readonly unread?: boolean;
 }) {
   // The list stays still while the ring in the open conversation turns.
@@ -102,8 +104,8 @@ export function TaskState({
         ) : (
           <span className="task-state__dot" />
         )
-      ) : state === "failed" ? (
-        <span className="task-state__disc">
+      ) : state === "failed" && !(failureSeen && unread) ? (
+        <span className="task-state__disc" data-seen={failureSeen || undefined}>
           <svg viewBox="0 0 12 12">
             <path
               d="m4 4 4 4M8 4 4 8"

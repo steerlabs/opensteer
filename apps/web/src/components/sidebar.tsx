@@ -1838,7 +1838,12 @@ const TaskRowItem = memo(function TaskRowItem({
           {unsent ? <UnsentMark /> : null}
           {settled && !row.unread && !row.done ? <ChatSign chat={chat} /> : null}
           {/* A limit passes by itself: the work waits, it did not break. */}
-          <TaskState sidebar state={limit ? "waiting" : tone} unread={row.unread} />
+          <TaskState
+            sidebar
+            state={limit ? "waiting" : tone}
+            unread={row.unread}
+            failureSeen={row.failureSeen}
+          />
         </Link>
       )}
       {changingIcon && mainRef.current && canChangeIcon ? (

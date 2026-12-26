@@ -988,6 +988,10 @@
   background: var(--red);
   color: var(--ink-on-ember);
 }
+.task-state__disc[data-seen] {
+  background: transparent;
+  color: var(--muted);
+}
 .task-state__disc svg {
   width: 12px;
   height: 12px;

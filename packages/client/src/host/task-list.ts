@@ -54,6 +54,8 @@ export interface TaskRow {
   readonly icon: IconName | null;
   readonly color: MarkColor | null;
   readonly tone: TaskTone;
+  /** A later direct message can be unread even after the failure was read. */
+  readonly failureSeen?: boolean;
   /** Machine failure code while surfaced as a failure or unconfirmed stop hold. */
   readonly failureCode?: string | null;
   /** Stopped on a usage limit: `taskUsageLimitLabel` says it as the row draws, for it passes. */
@@ -677,6 +679,7 @@ function rowOf(
     color: held.color,
     tone,
     ...(failureCode ? { failureCode } : {}),
+    ...(tone === "failed" && !usageLimit && !unseenFailure ? { failureSeen: true } : {}),
     ...(tone === "failed" && usageLimit
       ? {
           usageLimit: {
@@ -766,7 +769,7 @@ function taskTone(
   if (thread.status === "waiting") return "waiting";
   if (thread.status === "failed") {
     if (options.unprovenStop) return "waiting";
-    if (options.usageLimit || options.unseenFailure) return "failed";
+    if (!thread.chat || options.usageLimit || options.unseenFailure) return "failed";
     return "finished";
   }
   // Unawaited commands can leave the Run active while the task is idle.
@@ -876,6 +879,7 @@ export function sameTaskRow(left: TaskRow, right: TaskRow): boolean {
     left.icon === right.icon &&
     left.color === right.color &&
     left.tone === right.tone &&
+    left.failureSeen === right.failureSeen &&
     (left.failureCode ?? null) === (right.failureCode ?? null) &&
     (left.usageLimit?.resetAt ?? null) === (right.usageLimit?.resetAt ?? null) &&
     left.usageLimit?.scheduled === right.usageLimit?.scheduled &&
