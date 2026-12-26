@@ -168,12 +168,27 @@ export function useNewProfileSignIns(
 ) {
   const { available } = useSignInSources(client, rows, enabled);
   const { copy, pending, pendingTo, result } = useBrowserSignInCopy(client);
-  const [from, choose] = useState("");
+  // A refresh can move the default computer even while this form is open.
+  const [{ from, destination }, setSource] = useState<{ from: string; destination: string | null }>(
+    { from: "", destination: null },
+  );
+  const choose = (from: string, home: string | null = null) =>
+    setSource({ from, destination: home });
   const sources = enabled ? available : [];
   const selected = sources.find((o) => o.id === from);
-  const unavailable = enabled && !!from && !selected;
   const choices = [{ id: "", label: "None" }, ...sources];
-  const hint = unavailable ? "Choose another source." : selected ? copyScope(selected) : null;
+  const forHome = (home: string | null) => {
+    const changed = !!from && home !== destination;
+    const unavailable = changed || (!!from && !selected);
+    const hint = changed
+      ? "The computer changed. Choose a source again or select None."
+      : unavailable
+        ? "Choose another source."
+        : selected
+          ? copyScope(selected)
+          : null;
+    return { unavailable, hint, onChoose: (id: string) => choose(id, home) };
+  };
 
   const create = async (name: string, home: string | null, signal: AbortSignal) => {
     const id = await createDedicatedProfile(client, {
@@ -186,5 +201,5 @@ export function useNewProfileSignIns(
     choose("");
     return id;
   };
-  return { choices, choose, create, from, hint, unavailable, pending, pendingTo, result };
+  return { choices, choose, create, from, forHome, pending, pendingTo, result };
 }

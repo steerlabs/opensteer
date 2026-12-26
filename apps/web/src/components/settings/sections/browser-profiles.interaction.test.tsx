@@ -273,6 +273,30 @@ describe("Settings → Browser profiles", () => {
     }
   });
 
+  it("does not redirect a new profile’s sign-ins when the selected computer disappears", async () => {
+    const first = RunnerIdSchema.parse("rnr_99999999-9999-4999-8999-999999999999");
+    const second = RunnerIdSchema.parse("rnr_88888888-8888-4888-8888-888888888888");
+    const { page, dispatch, setProfiles, snapshot } = await mount({ homes: [first, second] });
+    await click(button(page, "New profile"));
+    await type(page.querySelector("input")!, "Studio");
+    await click(button(page, "Create on"));
+    await click(radioMenuItem("Desk Mac"));
+    await click(button(page, "With sign-ins from"));
+    await click(radioMenuItem("Work"));
+    expect(button(page, "Create").disabled).toBe(false);
+    Object.assign(snapshot, { browserProfileHomes: [second] });
+    await setProfiles([...snapshot.browserProfiles]);
+    expect(page.textContent).toContain(
+      "The computer changed. Choose a source again or select None.",
+    );
+    expect(button(page, "Create").disabled).toBe(true);
+    await act(async () => button(page, "Create").form!.requestSubmit());
+    expect(dispatch).not.toHaveBeenCalled();
+    await click(button(page, "With sign-ins from"));
+    await click(radioMenuItem("None"));
+    expect(button(page, "Create").disabled).toBe(false);
+  });
+
   it("copies only to the returned profile and names incomplete sites on its row", async () => {
     const home = RunnerIdSchema.parse("rnr_99999999-9999-4999-8999-999999999999");
     const other = RunnerIdSchema.parse("rnr_88888888-8888-4888-8888-888888888888");

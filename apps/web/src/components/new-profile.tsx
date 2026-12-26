@@ -35,6 +35,7 @@ export function NewProfileForm({
   const home = homes
     ? (homes.options.find(({ id }) => id === chosenHome)?.id ?? homes.initial)
     : null;
+  const source = signIns.forHome(home);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -42,7 +43,7 @@ export function NewProfileForm({
   const create = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const trimmed = name.trim();
-    if (!trimmed || pending || noRoom || signIns.unavailable) return;
+    if (!trimmed || pending || noRoom || source.unavailable) return;
     setPending(true);
     setError(null);
     void act(
@@ -99,23 +100,26 @@ export function NewProfileForm({
           <ProfileSelect
             ariaLabel="Create on"
             disabled={pending}
-            onChoose={setHome}
+            onChoose={(id) => {
+              setHome(id);
+              signIns.choose(signIns.from, id);
+            }}
             options={homes.options.map(({ id, name }) => ({ id, label: name }))}
             value={home}
           />
         </div>
       ) : null}
-      {signIns.choices.length > 1 || signIns.unavailable ? (
+      {signIns.choices.length > 1 || source.unavailable ? (
         <div className="browser-profile-settings__copy-field">
           <span>With sign-ins from</span>
           <ProfileSelect
             ariaLabel="With sign-ins from"
             disabled={pending}
-            onChoose={signIns.choose}
+            onChoose={source.onChoose}
             options={signIns.choices}
             value={signIns.from}
           />
-          {signIns.hint ? <span role="status">{signIns.hint}</span> : null}
+          {source.hint ? <span role="status">{source.hint}</span> : null}
         </div>
       ) : null}
       <div className="settings-item__confirm-actions">
@@ -129,7 +133,7 @@ export function NewProfileForm({
         </button>
         <button
           className="btn btn--small btn--primary"
-          disabled={pending || !name.trim() || !!noRoom || signIns.unavailable}
+          disabled={pending || !name.trim() || !!noRoom || source.unavailable}
           type="submit"
         >
           {pending ? "Creating…" : "Create"}

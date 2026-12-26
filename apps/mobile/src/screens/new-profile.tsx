@@ -35,6 +35,7 @@ export function NewProfileForm({
   const home =
     homes?.options.find(({ id }) => id === chosenHome) ??
     homes?.options.find(({ id }) => id === homes.initial);
+  const source = signIns.forHome(home?.id ?? null);
   const createSpec = {
     label: "create the profile",
     done: "created",
@@ -56,7 +57,7 @@ export function NewProfileForm({
   const busy = creation.running;
   const create = () => {
     const name = draft.trim();
-    if (busy || name === "" || noRoom !== null || signIns.unavailable) return;
+    if (busy || name === "" || noRoom !== null || source.unavailable) return;
     void creation.run(name);
   };
   return (
@@ -88,22 +89,25 @@ export function NewProfileForm({
             choices={homes.options.map(({ id, name }) => ({ id, title: name }))}
             disabled={busy}
             label={home.name}
-            onChoose={setHome}
+            onChoose={(id) => {
+              setHome(id);
+              signIns.choose(signIns.from, id);
+            }}
           />
         </View>
       ) : null}
-      {signIns.choices.length > 1 || signIns.unavailable ? (
+      {signIns.choices.length > 1 || source.unavailable ? (
         <View style={styles.source}>
           <SignInSource
             label="With sign-ins from"
             choices={signIns.choices}
             value={signIns.from}
             disabled={busy}
-            onChoose={signIns.choose}
+            onChoose={source.onChoose}
           />
-          {signIns.hint ? (
+          {source.hint ? (
             <AppText role="caption" tone="muted">
-              {signIns.hint}
+              {source.hint}
             </AppText>
           ) : null}
         </View>
@@ -118,7 +122,7 @@ export function NewProfileForm({
         <SecondaryButton
           label="Create"
           busy={busy}
-          disabled={draft.trim() === "" || noRoom !== null || signIns.unavailable}
+          disabled={draft.trim() === "" || noRoom !== null || source.unavailable}
           onPress={create}
         />
       </View>

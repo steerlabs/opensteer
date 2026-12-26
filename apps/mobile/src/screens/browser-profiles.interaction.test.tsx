@@ -578,6 +578,28 @@ describe("mobile browser profiles", () => {
     expect(document.querySelector('[aria-label="Create on Desk Mac"]')).not.toBeNull();
   });
 
+  it("requires a fresh choice when the default computer moves during creation", async () => {
+    const { dispatch, snapshot } = host();
+    const [mac, main] = snapshot.machines;
+    Object.assign(main!, { kind: "home" });
+    Object.assign(snapshot, {
+      browserSignInCopyAvailable: true,
+      browserProfileHomes: [main!.selfRunnerId, mac!.selfRunnerId],
+    });
+    const repaint = await render();
+    await press("New profile");
+    await typeName("Studio");
+    await press("Choose Personal");
+    expect(button("Create").disabled).toBe(false);
+    Object.assign(snapshot, { browserProfileHomes: [mac!.selfRunnerId] });
+    await repaint();
+    expect(text()).toContain("The computer changed. Choose a source again or select None.");
+    expect(button("Create").disabled).toBe(true);
+    expect(dispatch).not.toHaveBeenCalled();
+    await press("Choose None");
+    expect(button("Create").disabled).toBe(false);
+  });
+
   it("keeps the new profile after a lost reply and requires new consent", async () => {
     const { dispatch, snapshot } = host();
     Object.assign(snapshot, { browserSignInCopyAvailable: true });
