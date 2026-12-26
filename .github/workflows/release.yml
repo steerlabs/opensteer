@@ -84,6 +84,7 @@ jobs:
     if: needs.preflight.outputs.superseded != 'true'
     needs: preflight
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     outputs:
@@ -935,6 +936,7 @@ jobs:
     # Every release preflight says ships Windows needs its Windows part; a Mac-only one never has one.
     if: ${{ !cancelled() && needs.build.result == 'success' && ((needs.preflight.outputs.windows == 'true' && needs['build-windows'].result == 'success') || (needs.preflight.outputs.windows != 'true' && needs['build-windows'].result == 'skipped')) }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: write
     outputs:
@@ -1031,6 +1033,7 @@ jobs:
     needs: [preflight, discover, draft, sign, account]
     if: ${{ !cancelled() && needs.discover.result == 'success' && needs.account.result == 'success' && needs.preflight.outputs.channel == 'beta' && needs.preflight.outputs.preview != 'true' && (github.event_name == 'workflow_run' || inputs.publish) && needs.discover.outputs.skip == 'false' && (needs.draft.result == 'success' || needs.discover.outputs.reuse == 'true') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: write
     steps:
@@ -1086,6 +1089,7 @@ jobs:
     if: ${{ !cancelled() && needs.preflight.outputs.channel == 'stable' && (needs.draft.result == 'success' || needs.discover.outputs.reuse == 'true') && inputs.publish }}
     runs-on: ubuntu-latest
     environment: publish
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
