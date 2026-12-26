@@ -4467,11 +4467,13 @@ export function advertisedCapabilities(
     | "personalRemoteAccess"
     | "passkeys"
     | "notificationPreviews"
+    | "plugins"
     | "deviceDrivers"
   > & { browser?: Pick<BrowserService, "hosted"> },
 ): readonly HostCapability[] {
   return [
     ...everyHomeHas,
+    ...(dependencies.plugins?.pages?.previews ? ["task-preview-v1" as const] : []),
     ...(dependencies.notificationPreviews ? ["notification-preview-v1" as const] : []),
     "screens-v1",
     "mcp-servers-v1",
