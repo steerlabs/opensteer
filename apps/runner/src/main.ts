@@ -81,6 +81,7 @@ import {
 
 import type { PhoneScreenDriver } from "./computer-apps/phone-screen-driver.js";
 import { cgroupMemoryKills } from "./runtime/memory-kills.js";
+import { shutOffLeftExtraComputers } from "./workers/extra-computers.js";
 
 const RUNTIME_VERSION = "0.0.0";
 
@@ -325,6 +326,12 @@ export async function runRunnerDaemon(
     startupCache = loadedCache;
     if (earlierBoots === "unknown")
       logger.error("An earlier Runner left processes that could not be ended");
+    const leftShutOff =
+      !config.modules.includes("agents") ||
+      !process.env.PCC_PRIVATE_DIR ||
+      (await shutOffLeftExtraComputers(process.env.PCC_PRIVATE_DIR).catch(() => false));
+    if (!leftShutOff)
+      logger.error("An earlier Runner left an extra computer that could not be shut off");
     const machineFacts = new MachineFactsSampler({
       platform: process.platform,
       memory,
@@ -338,7 +345,7 @@ export async function runRunnerDaemon(
             bootId,
             config,
             containment,
-            earlierBootsContained: earlierBoots === "proven",
+            earlierBootsContained: earlierBoots === "proven" && leftShutOff,
             environment,
             hostTransport,
             identity,
