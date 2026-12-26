@@ -235,7 +235,7 @@ vi.mock("./external-agent-mark.js", () => ({ ExternalAgentMark: () => null }));
 vi.mock("expo-haptics", () => ({
   ImpactFeedbackStyle: { Heavy: "heavy" },
   impactAsync: vi.fn(async () => undefined),
-  NotificationFeedbackType: { Success: "success", Warning: "warning" },
+  NotificationFeedbackType: { Success: "success", Warning: "warning", Error: "error" },
   notificationAsync: vi.fn(async () => undefined),
 }));
 vi.mock("../client/mobile-client.js", () => ({
@@ -749,10 +749,6 @@ vi.mock("../ui/screen.js", () => ({
 vi.mock("../voice/controls.js", () => ({ VoiceDock: () => null }));
 vi.mock("../voice/use-voice-value.js", () => ({ useVoiceValue: () => false }));
 vi.mock("../computers/here-device.js", () => ({ useHereDeviceId: () => null }));
-vi.mock(
-  "../ui/action-line.js",
-  async () => (await import("../../test-support/tab-screen-mocks.js")).actionLine,
-);
 vi.mock(
   "../ui/connection-gate.js",
   async () => (await import("../../test-support/tab-screen-mocks.js")).connectionGate,
@@ -2723,6 +2719,8 @@ describe("mobile pages", () => {
     // The Host's own sentence is never shown; the refusal is said in the app's words.
     expect(container.textContent).toContain("Couldn't close this tab.");
     expect(container.textContent).not.toContain("Try again.");
+    await pressAsync(container, "Couldn't close this tab.");
+    expect(container.textContent).not.toContain("Couldn't close this tab.");
     expect(state.setParams).not.toHaveBeenCalled();
     expect(state.goBack).not.toHaveBeenCalled();
   });
@@ -5227,6 +5225,25 @@ it("fences a menu clipboard read when another page contact changes its destinati
         y: 0.5,
       }),
     );
+  vi.mocked(Clipboard.getStringAsync).mockRejectedValueOnce(new Error("blocked"));
+  menu();
+  await pressAsync(container, "Paste");
+  expect(container.textContent).toContain("Clipboard unavailable.");
+  expect(container.textContent).not.toContain("Page unavailable");
+  await pressAsync(container, "Clipboard unavailable.");
+  expect(container.textContent).not.toContain("Clipboard unavailable.");
+
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  vi.mocked(Clipboard.getStringAsync).mockRejectedValueOnce(new Error("blocked"));
+  menu();
+  await pressAsync(container, "Paste");
+  expect(container.textContent).toContain("Clipboard unavailable.");
+  act(() => {
+    vi.advanceTimersByTime(5000);
+  });
+  expect(container.textContent).not.toContain("Clipboard unavailable.");
+  vi.useRealTimers();
+
   const read = Promise.withResolvers<string>();
   vi.mocked(Clipboard.getStringAsync).mockReturnValueOnce(read.promise);
   menu();
