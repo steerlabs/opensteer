@@ -1417,6 +1417,53 @@
         posted on their own website and confirmed by phone today at 11:20. The day after it is
         back to 09:00 to 18:00.
   mocks:
+    opensteer_delegation_status:
+      delegationId: dlg_00000000-0000-4000-8000-000000000001
+      taskId: thr_00000000-0000-4000-8000-000000000001
+      runId: run_00000000-0000-4000-8000-000000000001
+      runStatus: running
+      status: open
+      title: Clay shop hours
+      objective: When the clay shop in Alcântara is open tomorrow
+      result: null
+      pendingRequests: 0
+      parentTaskId: thr_00000000-0000-4000-8000-000000000099
+      createdAt: 2026-11-06T12:00:00.000Z
+      finishedAt: null
+    opensteer_delegation_wait:
+      status: timed_out
+      task:
+        delegationId: dlg_00000000-0000-4000-8000-000000000001
+        taskId: thr_00000000-0000-4000-8000-000000000001
+        runId: run_00000000-0000-4000-8000-000000000001
+        runStatus: running
+        status: open
+        title: Clay shop hours
+        objective: When the clay shop in Alcântara is open tomorrow
+        result: null
+        pendingRequests: 0
+        parentTaskId: thr_00000000-0000-4000-8000-000000000099
+        createdAt: 2026-11-06T12:00:00.000Z
+        finishedAt: null
+      items: []
+      hasMore: false
+    opensteer_task_wait:
+      status: timed_out
+      task:
+        delegationId: dlg_00000000-0000-4000-8000-000000000001
+        taskId: thr_00000000-0000-4000-8000-000000000001
+        runId: run_00000000-0000-4000-8000-000000000001
+        runStatus: running
+        status: open
+        title: Clay shop hours
+        objective: When the clay shop in Alcântara is open tomorrow
+        result: null
+        pendingRequests: 0
+        parentTaskId: thr_00000000-0000-4000-8000-000000000099
+        createdAt: 2026-11-06T12:00:00.000Z
+        finishedAt: null
+      items: []
+      hasMore: false
     opensteer_task_delegate:
       delegationId: dlg_00000000-0000-4000-8000-000000000001
       taskId: thr_00000000-0000-4000-8000-000000000001
