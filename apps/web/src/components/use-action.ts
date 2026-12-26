@@ -19,7 +19,7 @@ import {
 } from "@opensteer/client/feedback";
 import { useClientAction } from "@opensteer/client/react";
 import { desktopRefusalWords } from "@opensteer/protocol/desktop";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 /**
  * Work that never leaves this device or the Desktop app beside it (a local
@@ -321,9 +321,63 @@ export async function act<O>(
 }
 
 /**
+ * What a screen starts one after the other: whether the last start still runs, and the one line
+ * that says it did not happen. Only the last start, or the screen itself since (`say`), owns that
+ * line; one that answers after it changes nothing, so controls used side by side have one each.
+ * Another session ends it all, and so does signing out, whatever the work still does.
+ */
+export function useAct(session: ClientSession | null) {
+  const nothing = { session, last: null, pending: false, error: null };
+  const [held, setHeld] = useState<{
+    readonly session: ClientSession | null;
+    readonly last: object | null;
+    readonly pending: boolean;
+    readonly error: string | null;
+  }>(nothing);
+  if (held.session !== session) setHeld(nothing);
+  return {
+    /** Never rejects: true once `work` was confirmed, false also for someone signed out since. */
+    run: async (
+      words: Parameters<typeof act>[1],
+      work: (signal: AbortSignal) => Promise<unknown>,
+    ): Promise<boolean> => {
+      const start = {};
+      let ended = false;
+      const end = (error: string | null) => {
+        ended = true;
+        setHeld((held) =>
+          held.last === start ? { ...held, last: null, pending: false, error } : held,
+        );
+      };
+      setHeld((held) => ({ ...held, last: start, pending: true, error: null }));
+      const outcome = await runAction(session, {
+        ...words,
+        execute: async (signal) => {
+          const signedOut = () => end(null);
+          signal.addEventListener("abort", signedOut);
+          try {
+            return await work(signal);
+          } finally {
+            signal.removeEventListener("abort", signedOut);
+          }
+        },
+      });
+      if (ended) return false;
+      end(outcomeWords(outcome));
+      return outcome.kind === "confirmed";
+    },
+    /** The screen's own words in that line, or none. What still runs is no longer waited for. */
+    say: (error: string | null) => setHeld({ ...nothing, error }),
+    error: held.error,
+    pending: held.pending,
+  };
+}
+
+/**
  * What to say for a rejection from `act`. Anything else, such as a refresh
  * failing after the action was confirmed, says nothing: it never turns a
- * confirmed action into a failure, and never shows an exception's text.
+ * confirmed action into a failure, and never shows an exception's text. So a call that forgets
+ * `act` fails without a word: a new screen starts with `useAct` instead.
  */
 export function failureWords(reason: unknown): string | null {
   const failure = actFailure(reason);
