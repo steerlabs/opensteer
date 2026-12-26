@@ -376,6 +376,26 @@ describe("DesktopPersonalRemoteAccessService", () => {
     expect(fixture.events).toEqual([]);
   });
 
+  it("brings it up when asked again, where the Account had not yet confirmed the move", async () => {
+    const fixture = remoteAccessFixture();
+    fixture.host.commitConnect();
+    const answer = fixture.host.status.bind(fixture.host);
+    fixture.host.status = async () => {
+      throw new Error("Personal Host answered HTTP 400.");
+    };
+    const service = initializationService(fixture, {
+      management: {
+        enable: async () => ({ generation: 1, state: "enabled" }),
+        isHealthy: true,
+        reconcile: async () => ({ generation: null, state: "disabled" }),
+      } as never,
+      teardown: teardownSpy([]),
+    });
+    await expect(service.initialize()).rejects.toThrow("HTTP 400");
+    fixture.host.status = answer;
+    await expect(service.initialize()).resolves.toMatchObject({ mode: "connect", phase: "ready" });
+  });
+
   it("leaves Remote access off when the Home has it off", async () => {
     const fixture = remoteAccessFixture();
     const calls: string[] = [];
@@ -501,6 +521,26 @@ describe("the connector of this Mac's Home", () => {
     await mac.homeAway(8_000);
     await mac.homeReady({ ...mac.home, observedAt: new Date().toISOString() });
     expect(mac.connectors.running()).toEqual([before, mac.connectors.processes[1]]);
+    expect(mac.service.status).toMatchObject({ mode: "connect", phase: "ready" });
+  });
+
+  it("stays the one it is, and up, when it is asked for again", async () => {
+    const mac = await connectedMac();
+    const [running] = mac.connectors.processes;
+    const reach: string[] = [];
+    mac.service.subscribe(({ mode, phase }) => reach.push(`${mode} ${phase}`));
+    // As the Home is ready, and again as the Account confirms the move: once the first has worked,
+    // and while it still runs.
+    await mac.service.initialize();
+    const seen = mac.holdHomeStatus();
+    const twice = [mac.service.initialize(), mac.service.initialize()];
+    seen();
+    await Promise.all(twice);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(mac.connectors.processes).toEqual([running]);
+    expect(mac.connectors.running()).toEqual([running]);
+    expect(mac.accountAsked()).toBe(1);
+    expect(new Set(reach)).toEqual(new Set(["connect provisioning", "connect ready"]));
     expect(mac.service.status).toMatchObject({ mode: "connect", phase: "ready" });
   });
 
