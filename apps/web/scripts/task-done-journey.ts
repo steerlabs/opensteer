@@ -5,7 +5,7 @@
  * reopens the task; Reopen restarting work or leaving it in Done; unnecessary
  * stopped confirmation, or staying on the task Done moved away; a missing
  * Done view; many working tasks leaving at once laying the page out for each;
- * a ring that stands still in view, or turns on out of it.
+ * a working row that moves or loses its mark while scrolling.
  * Runs the production web app against MockHostClient in headless Chromium.
  */
 import { execFileSync } from "node:child_process";
@@ -138,26 +138,30 @@ async function layoutCounter(page: Page): Promise<() => Promise<number>> {
     return metrics.find(({ name }) => name === "LayoutCount")!.value;
   };
 }
-/**
- * Waits until the list holds rings in view, all turning, and out of it, all resting; says how
- * many there are of each.
- */
-async function ringsAtRest(page: Page): Promise<{ shown: number; away: number }> {
-  const counted = await page.waitForFunction(() => {
-    const list = document.querySelector(".side-section--tasks .side-list")!.getBoundingClientRect();
-    const counts = { shown: 0, away: 0 };
-    for (const ring of document.querySelectorAll(".side-section--tasks .side-list .working-ring")) {
-      const { top, bottom } = ring.getBoundingClientRect();
-      const inView = bottom > list.top && top < list.bottom;
-      const turning = ring
-        .getAnimations({ subtree: true })
-        .some(({ playState }) => playState === "running");
-      if (turning !== inView) return false;
-      counts[inView ? "shown" : "away"]++;
+/** The list keeps its working marks still, both in view and beyond it. */
+async function workingMarksAtRest(page: Page) {
+  const counts = await page.locator(".side-section--tasks .side-list").evaluate((list) => {
+    const bounds = list.getBoundingClientRect();
+    const rows = list.querySelectorAll(".task-state--working");
+    let shown = 0;
+    let still = 0;
+    for (const row of rows) {
+      const { top, bottom } = row.getBoundingClientRect();
+      if (bottom > bounds.top && top < bounds.bottom) shown++;
+      if (
+        row.querySelector(".task-state__activity") &&
+        !row.getAnimations({ subtree: true }).some(({ playState }) => playState === "running")
+      )
+        still++;
     }
-    return counts.shown > 0 && counts.away > 0 ? counts : false;
+    return { shown, away: rows.length - shown, still, total: rows.length };
   });
-  return counted.jsonValue() as Promise<{ shown: number; away: number }>;
+  expectThat(
+    counts,
+    counts.shown > 0 && counts.away > 0 && counts.still === counts.total && counts.total > 30,
+    "a crowded list lost a working mark or started animating it",
+  );
+  return counts;
 }
 
 let web: Awaited<ReturnType<typeof openMockWeb>> | undefined;
@@ -427,37 +431,35 @@ try {
   await crowd.addInitScript(crowdTasks, { copies: 30, of: running });
   const many = await crowd.newPage();
   await many.goto(`${web.origin}/tasks`);
-  const rings = many.locator(".side-section--tasks .side-list .working-ring");
-  await many.waitForFunction(
-    () => document.querySelectorAll(".side-section--tasks .side-list .working-ring").length > 30,
-  );
-  await step(many, "13-working-rings-turn-only-in-view", async () => {
+  const marks = many.locator(".side-section--tasks .side-list .task-state--working");
+  await step(many, "13-working-marks-stay-still", async () => {
+    await marks.nth(30).waitFor({ state: "attached" });
     const list = many.locator(".side-section--tasks .side-list");
-    const top = await ringsAtRest(many);
+    const top = await workingMarksAtRest(many);
     await list.evaluate((el) => (el.scrollTop = el.scrollHeight));
-    const foot = await ringsAtRest(many);
+    const foot = await workingMarksAtRest(many);
     await list.evaluate((el) => (el.scrollTop = 0));
-    const again = await ringsAtRest(many);
+    const again = await workingMarksAtRest(many);
     return { top, foot, again };
   });
   await step(many, "14-thirty-leave-in-one-pass", async () => {
     await many.getByRole("button", { name: /^Show tasks:/u }).click();
-    const before = await rings.count();
+    const before = await marks.count();
     const layouts = await layoutCounter(many);
     const start = await layouts();
     // Not Playwright's own click, which lays the page out to find the choice.
     await viewChoice(many, "Done").evaluate((choice: HTMLElement) => choice.click());
     await doneList(many).waitFor();
     const laidOut = (await layouts()) - start;
-    const after = await rings.count();
+    const after = await marks.count();
     expectThat(
       { before, after, laidOut },
       before > 30 && after === 0 && laidOut < before / 2,
-      "the page was laid out again for the rings that left",
+      "the page was laid out again for the working marks that left",
     );
     await showView(many, "Active");
     await tasksList(many).waitFor();
-    return { before, laidOut, back: await ringsAtRest(many) };
+    return { before, laidOut, back: await workingMarksAtRest(many) };
   });
   await crowd.close();
 } catch (error) {
