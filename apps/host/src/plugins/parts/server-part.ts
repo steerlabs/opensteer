@@ -57,6 +57,7 @@ import {
 import type { Command } from "@opensteer/protocol/command-table";
 import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
 import { DeadlineDrain, retryWithBackoff } from "@opensteer/shared/deadlineDrain";
+import { safeMessage } from "@opensteer/shared/safeMessage";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import type { Kysely, Transaction } from "kysely";
 import { OperationOutcomeUnknown } from "../../agent-work/agent-work-service.js";
