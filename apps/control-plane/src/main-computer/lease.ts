@@ -34,23 +34,6 @@ export const hostLeaseSeconds = hostLeaseLifetimeMilliseconds / 1_000;
 const endedLeaseStartsKept = 16;
 
 /**
- * The one answer to "may this Deployment be taken over without its current main computer?":
- * only once the lease the Account recorded for it is over. `leaseEndsAt` is that moment.
- */
-export async function deploymentTakeover(
-  database: Executor,
-  deploymentId: DeploymentId,
-  now: Date,
-): Promise<{ readonly allowed: boolean; readonly leaseEndsAt: Date } | undefined> {
-  const row = await database
-    .selectFrom("deployments")
-    .select("leaseExpiresAt")
-    .where("id", "=", deploymentId)
-    .executeTakeFirst();
-  return row && { allowed: leaseRunOut(row.leaseExpiresAt, now), leaseEndsAt: row.leaseExpiresAt };
-}
-
-/**
  * Whether this Deployment keeps a lease with the Account at all, by the kind of main computer
  * recorded for it: a Cloud Computer's from its claim or a move onto it, a Mac's from its Host's
  * first lease renewal. A Home on the owner's own server never records one, and neither did a Mac
