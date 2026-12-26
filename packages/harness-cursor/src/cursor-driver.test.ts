@@ -916,7 +916,6 @@ rl.on("line", (line) => {
     return;
   }
   if (req.type === "send") {
-    write({ type: "startupPhase", sendId: req.id, phase: "connecting" });
     write({ type: "response", id: req.id, ok: true, result: { runId: "run-ipc-" + req.id, agentId: "agent-ipc-1" } });
     if (req.summarize) {
       write({ type: "delta", sendId: req.id, update: { type: "summary-started" } });

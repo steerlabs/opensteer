@@ -34,6 +34,11 @@ import {
   type MuseHost,
 } from "./protocol.js";
 
+vi.mock("@opensteer/harness", async (original) => {
+  const harness = await original<typeof import("@opensteer/harness")>();
+  return { ...harness, spawnSupervised: vi.fn(harness.spawnSupervised) };
+});
+
 const fakeMuse = fileURLToPath(new URL("./test-fixtures/fake-muse.mjs", import.meta.url));
 const temporaryDirectories: string[] = [];
 
@@ -106,7 +111,7 @@ describe("Muse Code model catalog", () => {
 });
 
 describe("Muse Code inspection", () => {
-  it("allows a private API key on a worker", async () => {
+  it("says that a private API key is one", async () => {
     const fixture = await setup("happy");
     const context = {
       ...fixture.inspection,
@@ -121,7 +126,7 @@ describe("Muse Code inspection", () => {
     await flow.submit?.("fake-muse-key");
     await expect(fixture.driver.inspect(context)).resolves.toMatchObject({
       status: "ready",
-      workerEligibility: { allowed: true },
+      connections: [{ authKind: "api-key" }],
     });
   });
   it("reports the real wire model and display-safe usage", async () => {
@@ -129,7 +134,7 @@ describe("Muse Code inspection", () => {
     const result = await fixture.driver.inspect?.(fixture.inspection);
     expect(result).toMatchObject({
       status: "ready",
-      workerEligibility: { allowed: false, reason: expect.any(String) },
+      connections: [{ authKind: "subscription" }],
     });
     if (result?.status !== "ready") throw new Error("Expected ready inspection");
     expect(result.models[0]).toMatchObject({ modelId: "muse-test", providerId: "meta" });
@@ -1864,37 +1869,26 @@ describe("Muse Code bounded RPC and interrupt timeouts", () => {
 describe("Muse Code connection close, malformed notifications, and diagnostics", () => {
   it("fails an active turn cleanly on connection.closed even if the child process stays alive", async () => {
     const fixture = await setup("stdout-eof-hang");
+    const { context } = fixture;
+    const spawn = vi.mocked(spawnSupervised).getMockImplementation()!;
     let terminated = false;
-    const context: HarnessSessionContext = {
-      ...fixture.context,
-      wrapProcessLaunch: (launch) => ({
-        ...launch,
-        start: (signal) => {
-          const real = spawnSupervised({
-            ...launch,
-            output: "raw",
-            ...(signal ? { signal } : {}),
-          });
-          // Simulate a sudden stdout EOF while the child process remains running (exited never resolves until terminated).
-          const severedStdout = (async function* () {
-            for await (const chunk of real.stdout) {
-              yield chunk;
-              if (chunk.toString("utf8").includes('"method":"turn/started"')) {
-                return;
-              }
-            }
-          })();
-          return {
-            ...real,
-            stdout: severedStdout,
-            terminate: async (graceMs) => {
-              terminated = true;
-              await real.terminate(graceMs);
-            },
-          };
+    vi.mocked(spawnSupervised).mockImplementation((launch) => {
+      const real = spawn(launch);
+      return {
+        ...real,
+        // Its output ends while the process goes on, until it is ended.
+        stdout: (async function* () {
+          for await (const chunk of real.stdout) {
+            yield chunk;
+            if (chunk.toString("utf8").includes('"method":"turn/started"')) return;
+          }
+        })(),
+        terminate: async (graceMs) => {
+          terminated = true;
+          await real.terminate(graceMs);
         },
-      }),
-    };
+      };
+    });
     const adapter = await fixture.driver.create({
       config: {},
       instanceId: context.harnessInstanceId,
@@ -1913,6 +1907,7 @@ describe("Muse Code connection close, malformed notifications, and diagnostics",
       expect(await session.releaseForReuse?.()).toBe(false);
       expect(() => session.rebind?.(context)).toThrow(/connection closed unexpectedly/iu);
     } finally {
+      vi.mocked(spawnSupervised).mockImplementation(spawn);
       await session.stop();
       await observer.done;
       await adapter.close();
