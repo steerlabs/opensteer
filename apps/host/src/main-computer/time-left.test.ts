@@ -92,10 +92,26 @@ describe("how long a move's files still take", () => {
     expect(move.look(90)).toBeDefined();
   });
 
-  it("says nothing once everything known is there: nobody knows how much changed meanwhile", () => {
+  it("keeps its last word while the last changes are looked for, but not for long", () => {
     const move = run(8_000_000, { total: 1_600_000_000 });
-    expect(move.look(190)).toBeDefined();
-    expect(move.look(30)).toBeUndefined();
+    expect(move.look(190)).toBe(1);
+    expect(move.look(40)).toBe(1);
+    expect(move.look(40)).toBeUndefined();
+  });
+
+  it("says a last minute once: small changes that still arrive bring none back", () => {
+    const time = new TimeLeft();
+    const total = 1_600_000_000;
+    const said: (number | undefined)[] = [];
+    let held = 0;
+    for (let i = 1; i <= 500; i += 1) {
+      // From the 201st second on only a few files that changed meanwhile, now and then.
+      if (i <= 200) held = i * 8_000_000;
+      else if (i % 45 === 0) held += i % 2 ? -30_000 : 20_000;
+      const minutes = time.minutes(i * 1_000, { held, total });
+      if (said.at(-1) !== minutes || said.length === 0) said.push(minutes);
+    }
+    expect(said).toEqual([undefined, 2, 1, undefined]);
   });
 
   it("says nothing where the other side can't say, or it started over", () => {
