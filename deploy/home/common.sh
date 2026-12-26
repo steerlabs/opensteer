@@ -884,6 +884,12 @@ start_pod() {
     return 0
   fi
   compose logs --no-color --tail 20 >&2 || true
+  # A migrated release has already committed. Inspect it before Compose removes
+  # the evidence. Its caller must never restore a dump over a possible write.
+  if [[ ${1:-} == own && -f "$home_dir/managed" ]] && candidate_host_failed && update_machine_healthy; then
+    compose down || return 1
+    return 6
+  fi
   # A failed gate inspects the candidate first. stop_switch then stops the
   # whole project under the same lock, also on recovery after a power cut.
   [[ ${1:-} == gate ]] || compose down
@@ -1271,7 +1277,7 @@ own_release() {
   case $1 in
     inactive) compose down ;;
     failed) systemctl start --no-block "$(installed_unit_prefix).service" ;;
-    *) start_pod ;;
+    *) start_pod own ;;
   esac
 }
 

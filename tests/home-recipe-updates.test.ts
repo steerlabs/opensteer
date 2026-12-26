@@ -2166,6 +2166,53 @@ it.each(["failed", "interrupted", "interrupted online"])(
 
 const compactReport = () => JSON.parse(readFileSync(join(work, "reported.json"), "utf8"));
 
+it.each([
+  ["exited", 6, "unconfirmed"],
+  ["could not be created", 1, "local"],
+] as const)("keeps a committed update failed while its Host %s", (_case, status, cause) => {
+  pinned(sourceFiles());
+  const result = update(
+    newer,
+    "scheduled-update",
+    undefined,
+    `
+    ${ownedByB}
+    start_pod() { return ${status}; }
+  `,
+  );
+  expect(result.status).not.toBe(0);
+  expect(inCurrent("database.dump")).toBe("dump of the database\n");
+  expect(current()).toMatch(/^releases\/1\.2\.4-/u);
+  expect(compactReport()).toMatchObject({
+    lastUpdate: { result: "failed", fromVersion: "1.2.3", toVersion: "1.2.4" },
+    updateFailure: cause,
+  });
+  const first = compactReport();
+  rmSync(join(work, "reported.json"));
+  writeFileSync(join(work, "down"), "");
+  const again = update(newer);
+  expect(again.status).not.toBe(0);
+  expect(compactReport()).toEqual(first);
+  expect(inCurrent("database.dump")).toBe("dump of the database\n");
+  const healthy = update(newer, "scheduled-update", undefined, "pod_healthy() { :; }");
+  expect(healthy.status, healthy.stderr).toBe(0);
+  expect(lastUpdate()).toMatchObject({ result: "updated", toVersion: "1.2.4" });
+});
+
+it("does not turn an old updater's failed start into success on a 304", () => {
+  writeFileSync(join(home, "current", "database.dump"), "before the migration");
+  const failed = {
+    result: "failed",
+    fromVersion: "1.2.2",
+    toVersion: "1.2.3",
+    at: "2026-01-01T00:00:00Z",
+  };
+  writeFileSync(join(home, "last-update.json"), JSON.stringify(failed));
+  const check = update(newer, "scheduled-update", undefined, "managed_release() { return 3; }");
+  expect(check.status).not.toBe(0);
+  expect(lastUpdate()).toEqual(failed);
+});
+
 it("reports a local failure when the stopped copy runs out of room before the gate", () => {
   pinned(release("B"));
   const result = update(

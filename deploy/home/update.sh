@@ -54,9 +54,25 @@ main_state() {
   case $state in inactive | failed) echo "$state" ;; *) echo active ;; esac
 }
 
-# settled VERSION: the Home runs the release its feed names; a result left from before (waiting, a
-# failed check, an update whose result was never written) says so now.
+# A matching feed (including a 304) says nothing about the first live start
+# after a migration. Keep its result until the whole Home is healthy. Older
+# updaters left only the dump and the failed result, without the cause.
 settled() {
+  local failure="$from/start.failed" previous='' at='' cause=local
+  if [[ -s $failure ]]; then
+    read -r previous at cause < "$failure" || return 1
+  elif [[ -s $from/database.dump ]]; then
+    read -r previous at < <(jq -r --arg version "$1" '
+      select(.result == "failed" and .toVersion == $version and .fromVersion) |
+      "\(.fromVersion) \(.at)"' "$home_dir/last-update.json" 2>/dev/null) || previous=''
+  fi
+  if [[ -n $previous ]]; then
+    if ! pod_healthy "$(pod_snapshot)"; then
+      record_update_result failed "$previous" "$1" "$at" "$cause"
+      fail "Home $1 is current but has not started cleanly. Its database has been kept."
+    fi
+    rm -f -- "$failure" || return 1
+  fi
   [[ $(jq -r '"\(.result) \(.toVersion)"' "$home_dir/last-update.json" 2>/dev/null) == "updated $1" ]] ||
     record_update_result updated '' "$1"
 }
@@ -96,7 +112,7 @@ update_home() (
     managed_release "$manifest" "$manifest.recipe" "$tag" || feed_status=$?
     if ((feed_status == 3)); then
       settled "$old_version"
-      return 0
+      return
     fi
     ((feed_status == 0)) ||
       fail 'The Opensteer account named no release for this Home: not updating now; the next check tries again.'
@@ -126,7 +142,7 @@ update_home() (
           start_pod || fail 'The Home could not restart with its updated app host suffix.'
         fi
         echo "Already on this release ($old_version)."
-        settled "$old_version"
+        settled "$old_version" || return 1
         # Only this installed release, once fully checked, can skip the same answer for an hour.
         if [[ -s "$manifest.etag" ]]; then mv -f -- "$manifest.etag" "$from/feed.etag" || :; fi
         return 0
@@ -224,8 +240,18 @@ update_home() (
   case $status in
     0 | 4)
       # A rename can succeed but fail to sync. Make the decision durable before serving.
-      if ! sync "$home_dir" || ! own_home "$unit"; then
-        record_update_result failed "$old_version" "$new_version"
+      local start_status=0
+      if sync "$home_dir"; then own_home "$unit" || start_status=$?; else start_status=1; fi
+      if ((start_status)); then
+        why=local
+        if [[ $unit == active ]]; then
+          if ((start_status == 6)) && $pinned; then why=unconfirmed; fi
+          since=${offered_at:-$(date -u +'%Y-%m-%dT%H:%M:00Z')}
+          printf '%s %s %s\n' "$old_version" "$since" "$why" > "$to/start.failed.new" &&
+            publish_file "$to/start.failed.new" "$to/start.failed" ||
+            echo 'The failed start could not be noted for the next check.' >&2
+        fi
+        record_update_result failed "$old_version" "$new_version" "${since:-}" "$why"
         fail "Home $new_version is current but did not start cleanly. It may have taken work. Keep its database and fix this release or install a newer one."
       fi
       echo "Updated Home to $new_version."
