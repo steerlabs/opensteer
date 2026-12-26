@@ -637,8 +637,8 @@ const ThreadView = memo(function ThreadView({
     [chat, conversation, conversational, userId],
   );
   const observed = useMemo(
-    () => observedPosition(conversation, conversational),
-    [conversation, conversational],
+    () => observedPosition(conversation, conversational, chat),
+    [chat, conversation, conversational],
   );
 
   const threadRunQueue = useMemo(
@@ -1144,13 +1144,14 @@ const ThreadView = memo(function ThreadView({
   const revealedActivity = useMemo(() => {
     if (!conversational || revealMessage === null) return null;
     const groups = groupTranscriptEntries(conversation, {
+      chat,
       inputQueuePaused: thread.inputQueuePaused,
     });
     const key = conversationTurnRevealing(groups, revealMessage.id);
     if (key === null) return null;
     const reply = conversationActivityTurn(groups, { key, kind: "turn" })?.reply ?? null;
     return { key, replyId: reply?.id ?? null };
-  }, [conversation, conversational, revealMessage, thread.inputQueuePaused]);
+  }, [chat, conversation, conversational, revealMessage, thread.inputQueuePaused]);
   const revealedRef = useRef<{ readonly id: string } | null>(null);
   useEffect(() => {
     if (revealMessage === null || revealedActivity === null) return;
@@ -1963,6 +1964,7 @@ const ThreadView = memo(function ThreadView({
                   }
                   browserSessions={tabSource}
                   browserUses={scope.browserUses}
+                  chat={chat}
                   entries={conversation}
                   hostClient={hostClient}
                   id={activityPanelId}
@@ -2078,6 +2080,7 @@ const ThreadView = memo(function ThreadView({
                             startedByOther: thread.startedByOther,
                           }}
                           disabled={thread.status === "archived" || updatingExecution}
+                          markOnly={thread.chat === true}
                           {...pickerActions}
                           onAuthenticate={openHarnessAuthentication ?? undefined}
                           onRefresh={refreshHarnessCatalog}

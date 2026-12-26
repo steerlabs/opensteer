@@ -391,12 +391,6 @@ export const material = {
           borderWidth: controlBorderWidth,
         }),
   },
-  destructive: surface(
-    color.red,
-    mix(color.red, color.inkOnEmber, 0.24),
-    alpha(light, 0.5),
-    alpha(light, 0.16),
-  ),
   attention: surface(plateFill, alpha(color.ember, 0.26), alpha(color.ember, 0.3)),
   attentionPressed: {
     backgroundColor: plateHover,
