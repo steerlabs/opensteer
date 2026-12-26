@@ -1140,6 +1140,11 @@ form.browser-profile-settings__copy {
   max-width: min(360px, calc(100vw - 20px));
 }
 
+.popover--copy-select .browser-profile-settings__chrome {
+  width: 18px;
+  height: 18px;
+}
+
 .browser-profile-settings__copy-status {
   flex: 1 0 100%;
   display: flex;

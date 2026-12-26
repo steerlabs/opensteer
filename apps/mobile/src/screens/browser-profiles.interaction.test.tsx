@@ -299,6 +299,7 @@ function host(empty = false) {
   Object.assign(client, { connection: testHostConnection(client as never) });
   state.hostClient = client;
   return {
+    client,
     browserPreferences,
     dispatch,
     snapshot,
@@ -468,6 +469,20 @@ describe("mobile browser profiles", () => {
     await repaint();
     await press("Create");
     expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps Chrome’s given name once beside the other sources", async () => {
+    const { client, snapshot } = host();
+    Object.assign(snapshot, { browserSignInCopyAvailable: true });
+    Object.assign(client.rpc, {
+      "browser.sources.get": async () => ({
+        ok: true,
+        data: { sources: [{ name: "Chrome on Mac", id: "chrome", connected: true }] },
+      }),
+    });
+    await render();
+    await press("New profile");
+    expect(button("Choose Chrome (Mac)")).toBeDefined();
   });
 
   it("copies into the chosen profile only after warning about replacement and choosing a source", async () => {

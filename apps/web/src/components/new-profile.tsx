@@ -140,6 +140,7 @@ export function NewProfileForm({
 }
 
 interface ProfileOption {
+  readonly chrome?: boolean;
   readonly identity?: PlaceBrowserIdentity;
   readonly disabled?: boolean;
   readonly id: string;
@@ -211,6 +212,9 @@ export function ProfileSelect({
                 <span className="picker__check">
                   {option.id === value ? <Icon name="check" /> : null}
                 </span>
+                {option.chrome && (
+                  <Icon name="globe" className="browser-profile-settings__chrome" />
+                )}
                 {option.identity && <ProfileAvatar identity={option.identity} size={18} />}
                 <span className="picker__label" dir="auto">
                   {option.label}

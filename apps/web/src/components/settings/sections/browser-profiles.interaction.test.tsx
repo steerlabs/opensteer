@@ -325,6 +325,22 @@ describe("Settings → Browser profiles", () => {
     expect(button(page, "With sign-ins from").textContent).toBe("Shopping");
   });
 
+  it("shows each Chrome name once and aligns its icon with profile marks", async () => {
+    const { page } = await mount({
+      chromeSources: ["Chrome on Mac", "Chrome · Work profile", "Home", "Chrome"].map((name) => ({
+        id: createId("browserSource"),
+        name,
+        connected: true,
+      })),
+    });
+    await click(button(page, "New profile"));
+    await click(button(page, "With sign-ins from"));
+    for (const label of ["Chrome (Mac)", "Chrome, Work profile", "Chrome, Home", "Chrome"]) {
+      expect(radioMenuItem(label).querySelector(".picker__check + svg.icon")).not.toBeNull();
+    }
+    expect(radioMenuItem("None").querySelector(".picker__check + svg.icon")).toBeNull();
+  });
+
   it("keeps the first profile when copying from Chrome fails and retries only the copy", async () => {
     const id = createId("browserSource");
     const { page, dispatch, setProfiles } = await mount({
@@ -335,7 +351,7 @@ describe("Settings → Browser profiles", () => {
     await click(button(page, "New profile"));
     await type(page.querySelector("input")!, profile.name);
     await click(button(page, "With sign-ins from"));
-    await click(radioMenuItem("Chrome — Desk"));
+    await click(radioMenuItem("Chrome, Desk"));
     expect(
       page.querySelector('.browser-profile-settings__create [role="status"]')?.textContent,
     ).toBe("Some sites may ask you to sign in again.");
@@ -588,7 +604,7 @@ describe("Settings → Browser profiles", () => {
     await click(button(page, "Copy sign-ins from"));
     expect(button(page, "Copy sign-ins to").textContent).toBe("Choose…");
     expect(button(page, "Copy").disabled).toBe(true);
-    const offlineOption = radioMenuItem("Chrome — Laptop Chrome (offline)");
+    const offlineOption = radioMenuItem("Laptop Chrome (offline)");
     expect(offlineOption.disabled).toBe(true);
     // Escape closes only the open picker menu, keeping the Copy sign-ins form open.
     await act(async () => {
@@ -598,8 +614,8 @@ describe("Settings → Browser profiles", () => {
     expect(page.querySelector('form[aria-label="Copy sign-ins"]')).not.toBeNull();
 
     await click(button(page, "Copy sign-ins from"));
-    await click(radioMenuItem(`Chrome — ${longChromeName}`));
-    expect(button(page, "Copy sign-ins from").title).toBe(`Chrome — ${longChromeName}`);
+    await click(radioMenuItem(longChromeName));
+    expect(button(page, "Copy sign-ins from").title).toBe(longChromeName);
     await click(button(page, "Copy sign-ins to"));
     await click(radioMenuItem("Work"));
     await click(button(page, "Copy"));

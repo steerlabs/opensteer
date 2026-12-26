@@ -11,6 +11,12 @@ import type { BrowserProfileSummary, HostClient } from "../host/client.js";
 import { mutationIdempotencyKey, unwrapRpcResult } from "../host/rpc-result.js";
 import { useHostRead } from "./use-host-read.js";
 
+function chromeLabel(name: string) {
+  if (name.startsWith("Chrome on ")) return `Chrome (${name.slice("Chrome on ".length)})`;
+  if (name.startsWith("Chrome · ")) return `Chrome, ${name.slice("Chrome · ".length)}`;
+  return /\bChrome\b/i.test(name) ? name : `Chrome, ${name}`;
+}
+
 export function useSignInSources(
   client: HostClient,
   rows: readonly BrowserProfileSettingsRow[],
@@ -32,9 +38,10 @@ export function useSignInSources(
   const options = [
     ...profiles,
     ...chrome.map(({ connected, id, name }) => ({
+      chrome: true,
       disabled: !connected,
       id,
-      label: `Chrome — ${name}${connected ? "" : " (offline)"}`,
+      label: `${chromeLabel(name)}${connected ? "" : " (offline)"}`,
     })),
   ];
   const available = options.filter((option) => !("disabled" in option && option.disabled));

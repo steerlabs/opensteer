@@ -139,6 +139,7 @@ export function SignInSource({
     readonly id: string;
     readonly label: string;
     readonly identity?: PlaceBrowserIdentity;
+    readonly chrome?: boolean;
   }[];
   readonly disabled: boolean;
   readonly label: string;
@@ -157,6 +158,7 @@ export function SignInSource({
         label: choice.label,
         selected: value === choice.id,
         disabled,
+        ...(choice.chrome ? { icon: "globe" as const } : {}),
         ...(choice.identity?.kind === "profile" ? { mark: choice.identity } : {}),
         onPress: () => onChoose(choice.id),
       }))}
@@ -165,6 +167,7 @@ export function SignInSource({
         <AppText role="secondary" tone="muted">
           {label}
         </AppText>
+        {selected?.chrome && <Symbol name="globe" size={18} tint={color.muted} />}
         {selected?.identity?.kind === "profile" && (
           <ProfileDisc mark={selected.identity} size={18} />
         )}
