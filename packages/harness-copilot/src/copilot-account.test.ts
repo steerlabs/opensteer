@@ -88,6 +88,39 @@ describe("a GitHub Copilot account", () => {
     expect(copilot.opened[0]!.environment).not.toHaveProperty("GH_TOKEN");
   });
 
+  it("runs Copilot Free on the model Copilot picks", async () => {
+    // As GitHub reports such an account: under Pro's name, and with no models of its own.
+    const copilot = new FakeCopilot();
+    copilot.account = {
+      access_type_sku: "free_limited_copilot",
+      chat_enabled: true,
+      copilot_plan: "individual",
+    };
+    copilot.models = [];
+    const tier = (id: string, enabled: boolean) => ({ id, status: { enabled }, type: "auto" });
+    copilot.auto = { tiers: [tier("balance", true), tier("hydrafusion", false)] };
+    copilot.quota = {
+      chat: { entitlementRequests: 200, isUnlimitedEntitlement: false, remainingPercentage: 75 },
+      premium_interactions: {
+        entitlementRequests: 0,
+        isUnlimitedEntitlement: false,
+        remainingPercentage: 0,
+      },
+    };
+    expect(await driverFor(copilot).inspect(context())).toMatchObject({
+      connections: [
+        {
+          billingLabel: "Copilot Free",
+          usage: { limitReached: false, windows: [{ label: "monthly chat", usedPercent: 25 }] },
+        },
+      ],
+      models: [{ displayName: "Auto", isDefault: true, modelId: "auto" }],
+      status: "ready",
+    });
+    copilot.auto = { tiers: [tier("balance", false)] };
+    expect(await driverFor(copilot).inspect(context())).toMatchObject({ status: "unavailable" });
+  });
+
   it("is spent only when its plan allows nothing more", async () => {
     const copilot = new FakeCopilot();
     const spent = {

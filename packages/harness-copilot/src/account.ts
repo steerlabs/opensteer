@@ -33,7 +33,13 @@ export interface CopilotAccount {
 export async function readCopilotAccount({ client }: CopilotRuntime): Promise<CopilotAccount> {
   const { authInfo } = await client.rpc.account.getCurrentAuth();
   const user = authInfo && "copilotUser" in authInfo ? authInfo.copilotUser : undefined;
-  const plan = user?.copilot_plan ? planLabels[user.copilot_plan] : undefined;
+  const plan =
+    // Copilot Free goes by the name of the individual plan, which is Pro.
+    user?.access_type_sku === "free_limited_copilot"
+      ? planLabels.free
+      : user?.copilot_plan
+        ? planLabels[user.copilot_plan]
+        : undefined;
   const quotaReset = user?.quota_reset_date_utc ?? user?.quota_reset_date;
   return {
     ...(user?.chat_enabled === undefined ? {} : { allowed: user.chat_enabled }),

@@ -21,6 +21,19 @@ export const copilotEffortOptionId = "effort";
 export const copilotContextOptionId = "contextWindow";
 const autoModel = "auto";
 
+/**
+ * What an account can use. Copilot Free has no models to choose from: Copilot
+ * picks one itself, which it reports apart from an empty list.
+ */
+export async function listCopilotModels(client: CopilotClient): Promise<readonly CopilotModel[]> {
+  const models = await client.listModels();
+  if (models.length > 0) return models;
+  const { auto } = await client.rpc.models.list({});
+  return auto?.tiers.some(({ status }) => status?.enabled !== false)
+    ? [{ capabilities: { limits: {}, supports: {} }, id: autoModel, name: "Auto" }]
+    : [];
+}
+
 export const nativeCopilotModel = (selection: ModelSelection): string =>
   selection.nativeModelId ?? selection.modelId;
 

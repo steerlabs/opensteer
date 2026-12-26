@@ -28,6 +28,8 @@ export class FakeCopilot {
   readonly opened: CopilotRuntimeOptions[] = [];
   account: Data = {};
   agents: Data[] = [];
+  /** How Copilot reports that it picks the model itself. */
+  auto: Data | undefined;
   auth: Data = { authType: "user", isAuthenticated: true, login: "ada" };
   inUse = false;
   /** Holds the task list back, and with it the end of a Run. */
@@ -151,6 +153,9 @@ export class FakeCopilot {
         },
         agents: { discover: this.#call("agents.discover", () => ({ agents: this.agents })) },
         mcp: { discover: this.#call("mcp.discover", () => ({ servers: [{ name: "theirs" }] })) },
+        models: {
+          list: this.#call("models.list", () => ({ auto: this.auto, models: this.models })),
+        },
         providers: { config: { read: this.#call("providers", () => this.ownModels) } },
         sessions: {
           checkInUse: this.#call("inUse", ({ sessionIds }) => ({

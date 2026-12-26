@@ -54,6 +54,7 @@ import {
   copilotInference,
   copilotLightModel,
   copilotModelDescriptors,
+  listCopilotModels,
   CopilotOwnModels,
   nativeCopilotModel,
   selectCopilotModel,
@@ -243,7 +244,7 @@ export class CopilotHarnessDriver implements HarnessDriver {
         ? await readCopilotAccount(runtime).catch(() => undefined)
         : undefined;
       const listed = auth.isAuthenticated
-        ? await client.listModels().catch((error: unknown) => {
+        ? await listCopilotModels(client).catch((error: unknown) => {
             if (account?.allowed === false) return [];
             throw error;
           })
@@ -361,7 +362,7 @@ export class CopilotHarnessDriver implements HarnessDriver {
       return async (runtime) => {
         if (known) return known;
         // A Run can start before anything has read the catalog. It only decides a default.
-        const listed = await withTimeout(runtime.client.listModels(), catalogTimeoutMs, {
+        const listed = await withTimeout(listCopilotModels(runtime.client), catalogTimeoutMs, {
           timeoutError: () => new Error("GitHub Copilot did not list its models in time"),
         }).catch(() => []);
         if (listed.length > 0) this.#catalogs.set(state.continuationKey, listed);
