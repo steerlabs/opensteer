@@ -910,3 +910,11 @@ html.native-browser-live *::after {
 html.native-browser-live {
   --fill-glass: var(--fill-float);
 }
+
+/* The last picture of the window, while Opensteer switches computers (`still-window.ts`). */
+.still-window {
+  position: fixed;
+  z-index: 2000;
+  inset: 0;
+  background-color: var(--bg);
+}
