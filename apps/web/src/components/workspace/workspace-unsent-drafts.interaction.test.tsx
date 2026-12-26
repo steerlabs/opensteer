@@ -191,6 +191,12 @@ describe("what a person has written and not sent", () => {
     vi.spyOn(client, "getSnapshot").mockImplementation(() =>
       Object.assign(snapshot(), { taskIdAvailable: false }),
     );
+    const emptied = deferred<void>();
+    const { consume } = composerDrafts;
+    vi.spyOn(composerDrafts, "consume").mockImplementation(async (...args) => {
+      await emptied.promise;
+      return consume(...args);
+    });
     const made = deferred<void>();
     const dispatch = client.dispatch.bind(client);
     vi.spyOn(client, "dispatch").mockImplementation(async (...args) => {
@@ -206,7 +212,12 @@ describe("what a person has written and not sent", () => {
       expect(element(".tasks-home__starts").textContent).toContain("Start this one"),
     );
     expect(place().path).toBe("/");
+    // Its answer can come before the words have left the draft.
     await act(async () => made.resolve());
+    await until("The task was never made", () =>
+      expect(hostMessageOutbox(client)!.getSnapshot().started.size).toBe(1),
+    );
+    await act(async () => emptied.resolve());
     await until("The task never opened", () => expect(place().path).toMatch(/^\/tasks\//u));
   });
 

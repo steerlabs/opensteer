@@ -356,10 +356,10 @@ function NewTaskComposer({
     };
   }, [draftKey, suggestion]);
 
-  // A Home without `task-id-v1` names the task itself: it opens once the Home has made it, unless
-  // the person is writing another by then.
+  // A Home without `task-id-v1` names the task itself: it opens once the Home has made it and the
+  // words have left the draft, unless the person is writing another by then.
   const [sentKey, setSentKey] = useState<string | null>(null);
-  const startedId = sentKey === null ? undefined : starts.started.get(sentKey)?.threadId;
+  const startedId = sentKey === null || leaving ? undefined : starts.started.get(sentKey)?.threadId;
   // A manager is set up once: Back goes past where it was, not to another.
   const openTask = (threadId: string) =>
     nav.openConversation(nav.threadPath(threadId), manager ? { replace: true } : undefined);
