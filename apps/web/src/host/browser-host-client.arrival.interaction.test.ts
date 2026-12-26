@@ -140,3 +140,26 @@ it("asks for a linked task with the first shell, before the workspace mounts", a
     host.dispose();
   }
 });
+
+it("opens the browser socket during discovery but attaches only under the resolved Home", async () => {
+  const host = new MockPersonalHost(new MockHostClient({ latencyMs: 0 }));
+  const discovery = Promise.withResolvers<string>();
+  const open = vi.fn(host.connect);
+  const client = createBrowserHostClient({
+    capabilities: [],
+    discovery: discovery.promise,
+    fetch: host.fetch,
+    webSocketFactory: open,
+  });
+  try {
+    await vi.waitFor(() => expect(open).toHaveBeenCalledOnce());
+    expect(open.mock.results[0]!.value.sent).toEqual([]);
+    expect(client.connection.getSnapshot().scope).toBeNull();
+    discovery.resolve("verified-home");
+    await client.load();
+    expect(client.connection.getSnapshot().scope?.authorityKey).toBe("verified-home");
+  } finally {
+    client.dispose();
+    host.dispose();
+  }
+});
