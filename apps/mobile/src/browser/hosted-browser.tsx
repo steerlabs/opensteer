@@ -10,6 +10,7 @@ import {
   useHostedLaunch,
   useHostedMissing,
   useHostedState,
+  useHostedDownloadNotice,
   useHostedRestore,
   useHostedWatch,
 } from "@opensteer/client/react";
@@ -251,6 +252,7 @@ export function HostedMobilePage({
   const exit = useHostedExit(props.hostClient, browser);
   const missing = useHostedMissing(props.hostClient, browser);
   const waiting = exit?.notice ? exit.description : undefined;
+  const download = useHostedDownloadNotice(state, tab?.id);
   const notice = state.error ?? tab?.loadError?.name ?? waiting;
   const notices =
     query !== null && caps.find ? (
@@ -282,6 +284,8 @@ export function HostedMobilePage({
       </View>
     ) : notice ? (
       <AppText>{notice}</AppText>
+    ) : download && !props.notices ? (
+      <AppText numberOfLines={1}>{download}</AppText>
     ) : (
       props.notices
     );

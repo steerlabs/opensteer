@@ -1291,6 +1291,9 @@ a.place-row:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.browser-download-status {
+  color: var(--text-soft);
+}
 .browser-notice button {
   flex: none;
 }

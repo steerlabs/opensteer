@@ -63,7 +63,6 @@ import { useTabCloseGuard, useTabKeyCloser } from "../workspace/tab-closer.js";
 import { useOptionalWorkspace } from "../workspace/workspace-context.js";
 import { BrowserToolbar } from "./browser-chrome.js";
 import { useBrowserCommandKeys } from "./browser-command-keys.js";
-import { BrowserDownloads } from "./browser-downloads.js";
 import { BrowserExtensions } from "./browser-extensions.js";
 import { BrowserPageDialog } from "./browser-page-dialog.js";
 import { BrowserPasskeyBar } from "./browser-passkey-bar.js";
@@ -1070,7 +1069,6 @@ export function PlaceBrowserView({
                   target={nativeExtensionsTarget}
                 />
               ) : null}
-              <BrowserDownloads />
             </>
           }
         />

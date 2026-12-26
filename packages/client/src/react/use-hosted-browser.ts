@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { hostedMissingWords, hostedPlaces, workspaceBrowsers } from "../host/browser-controller.js";
 import { exitOptions } from "../host/browser-exit.js";
 import type { HostClient } from "../host/client.js";
-import type { HostedBrowser } from "../host/hosted-browser.js";
+import type { HostedBrowser, HostedBrowserState } from "../host/hosted-browser.js";
 import { hostedIdentity } from "../host/hosted-browser-home.js";
 import { reportRunPlacePicture } from "../host/run-place-picture.js";
 import { useBrowserExit } from "./use-browser-exit.js";
@@ -54,6 +54,26 @@ export function useOtherCloudBrowsers(client: HostClient) {
 
 export function useHostedState(browser: HostedBrowser) {
   return useSyncExternalStore(browser.subscribe, browser.getSnapshot, browser.getSnapshot);
+}
+
+/** The frame reports status for the whole browser. It does not give the shell a local file. */
+export function useHostedDownloadNotice(state: HostedBrowserState, tabId: string | undefined) {
+  const { download } = state;
+  const [expired, setExpired] = useState<HostedBrowserState["download"]>();
+  useEffect(() => {
+    if (!download || (download.state !== "done" && download.state !== "failed")) return;
+    const timer = setTimeout(() => setExpired(download), 5000);
+    return () => clearTimeout(timer);
+  }, [download]);
+  if (!download || download === expired || state.phase !== "live" || download.tabId !== tabId)
+    return null;
+  const words =
+    download.state === "failed"
+      ? "Cloud download failed"
+      : download.state === "done"
+        ? "Cloud download finished"
+        : "Downloading";
+  return download.name ? words + " · " + download.name : words;
 }
 
 /** A pin outlives its guest. Selecting it opens the saved address once. If
