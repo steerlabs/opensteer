@@ -28,7 +28,7 @@ import {
   type HarnessSessionContext,
   type SupervisedProcess,
 } from "@opensteer/harness";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   PiHarnessDriver,
   connectPiMcpServer,
@@ -56,6 +56,7 @@ import {
   type PiToolAnswer,
 } from "./index.js";
 import { PiHarnessConfigSchema, TESTED_PI_VERSION } from "./config.js";
+import { runPiCommand } from "./process.js";
 
 // A Run outside any task with nothing earlier to state, for a person whose
 // time zone is unknown: its thread context is one fixed line, so these turns
@@ -2048,6 +2049,29 @@ async function fakePiPackage(directory: string): Promise<string> {
   );
   return join(root, "dist", "bundle", "cli.js");
 }
+
+it.each([
+  ["trusts what its computer trusts where the Runner does", "1", ["--use-system-ca"]],
+  ["keeps to Node's own list where the Runner does", "", []],
+])("%s, and an agent's commands hear nothing of it", async (_what, runner, told) => {
+  vi.stubEnv("NODE_USE_SYSTEM_CA", runner);
+  onTestFinished(() => void vi.unstubAllEnvs());
+  const directory = await temporaryDirectory();
+  const script = join(directory, "told.mjs");
+  await writeFile(
+    script,
+    "process.stdout.write(JSON.stringify([process.execArgv, 'NODE_USE_SYSTEM_CA' in process.env]));",
+  );
+  const { stdout } = await runPiCommand({
+    args: [],
+    cwd: directory,
+    environment: stringEnvironment({ PATH: process.env.PATH }),
+    launch: { executable: script, nodeExecutable: process.execPath },
+    signal: new AbortController().signal,
+    timeoutMs: 20_000,
+  });
+  expect(JSON.parse(stdout)).toEqual([told, false]);
+});
 
 async function temporaryDirectory(): Promise<string> {
   const directory = await mkdtemp(join(tmpdir(), "opensteer-pi-test-"));

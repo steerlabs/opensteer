@@ -7,6 +7,7 @@ import { EventEmitter, once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import Fastify from "fastify";
 import { z } from "zod";
 import { sql } from "kysely";
@@ -629,7 +630,7 @@ beforeAll(async () => {
     npmRegistry: registry.origin,
     selfOrigin: { origin: fixtureApiOrigin, address: registry.address },
     processEntry: new URL("../apps/host/dist/plugin-engine.js", import.meta.url),
-    bridge: new URL("../apps/host/dist/plugin-engine-bridge.json", import.meta.url).pathname,
+    bridge: fileURLToPath(new URL("../apps/host/dist/plugin-engine-bridge.json", import.meta.url)),
     onDiagnostic: (phase) => console.log("OAuth engine phase", phase),
     authorize: (input, signal) => authority.authorize(input, signal),
     oauthConfiguration: (linked) => oauth.configuration(linked),
