@@ -464,6 +464,9 @@ export class ComputerUseBridgeClient {
       maxPayload: computerUseBridgeMaxFrameBytes,
       perMessageDeflate: false,
     });
+    // Ending a CONNECTING socket emits an error asynchronously, after the wait for "open" has
+    // stopped listening: unheard, it would end the Runner. Keep an owner for that event.
+    socket.on("error", () => undefined);
     this.#openingSocket = socket;
     try {
       await waitForOpen(socket);

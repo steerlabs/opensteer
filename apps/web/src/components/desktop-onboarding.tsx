@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import type {
   DesktopDeploymentSummary,
   DesktopPersonalDeploymentStatus,
@@ -25,6 +25,23 @@ const personalSteps: ReadonlyArray<{
   { label: "Preparing your agent’s home folder", step: "preparing-agent-home" },
   { label: "Opening Opensteer", step: "ready" },
 ];
+
+/** Longer than a start takes on a computer that has time for it, the first setup included. */
+const overdueStartMs = 30_000;
+
+/** Whether a start has gone on for long enough to say so. It changes only words. */
+function useOverdue(starting: boolean): boolean {
+  const [overdue, setOverdue] = useState(false);
+  useEffect(() => {
+    if (!starting) return;
+    const timer = setTimeout(() => setOverdue(true), overdueStartMs);
+    return () => {
+      clearTimeout(timer);
+      setOverdue(false);
+    };
+  }, [starting]);
+  return starting && overdue;
+}
 
 export function DesktopPersonalLoadFailure({
   accountAvailable,
@@ -161,6 +178,10 @@ export function DesktopPersonalSetup({
   const canRetry = status.canStart;
   const needsUpdate = status.state === "update-required";
   const appUpdate = useAppUpdate({ active: needsUpdate, desktopOnly: true });
+  // An upgrade of the database says so itself, and takes as long as there is data.
+  const overdue = useOverdue(
+    !failed && !stopped && status.state !== "stopping" && status.step !== "upgrading-database",
+  );
   const title =
     status.state === "update-required"
       ? "Opensteer needs an update"
@@ -222,6 +243,11 @@ export function DesktopPersonalSetup({
           trailing={failed || stopped ? null : <SetupStatus label="Starting" state="working" />}
         />
       </SetupList>
+      {overdue ? (
+        <p className="setup-frame__note" role="status">
+          This is taking longer than usual. This computer may be busy.
+        </p>
+      ) : null}
       {failed && !canRetry ? (
         <p className="setup-frame__note">
           {needsUpdate && appUpdate.detail
