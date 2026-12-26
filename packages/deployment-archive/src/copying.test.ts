@@ -19,7 +19,7 @@ import { join } from "node:path";
 import { buffer } from "node:stream/consumers";
 import { gzipSync } from "node:zlib";
 import { Header } from "tar";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { restAfterLook } from "./copying.js";
 import {
   ArchiveFormatError,
@@ -209,6 +209,37 @@ describe("a tree copied while it is in use", () => {
     expect(await pass(from, to, true)).toBe(1);
     expect(await listing(there)).toEqual(await listing(home));
   });
+
+  it.each([true, false])(
+    "waits at most five seconds after Switch, even when copying ahead was %s",
+    async (ahead) => {
+      const from = await TreeCopySender.open({
+        ...ids,
+        dataKey: key,
+        trees: [{ root: "agent-home", directory: home }],
+        stateDirectory: join(root, "sender"),
+        restMs: () => 60_000,
+      });
+      const to = await receiver();
+      const now = Date.now();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+      try {
+        const preparing = { seal: null, ...(ahead ? { ahead: true as const } : {}) };
+        const first = await from.next(to.position, preparing);
+        if (first.kind !== "part") throw new Error("Expected the first part");
+        await take(to, await readFile(first.file));
+        await writeFile(join(home, "new.md"), "changed while copying\n");
+        clock.mockReturnValue(now + 4_999);
+        expect(await from.next(to.position, preparing)).toEqual({ kind: "unchanged" });
+        clock.mockReturnValue(now + 5_000);
+        if (ahead) expect(await from.next(to.position, preparing)).toEqual({ kind: "unchanged" });
+        expect(await pass(from, to)).toBe(1);
+        expect(await listing(there)).toEqual(await listing(home));
+      } finally {
+        clock.mockRestore();
+      }
+    },
+  );
 
   it("looks again soon, however long the first look took", () => {
     expect([100, 10_000, 15 * 60_000].map(restAfterLook)).toEqual([5_000, 40_000, 60_000]);

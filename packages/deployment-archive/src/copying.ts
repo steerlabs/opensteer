@@ -209,6 +209,12 @@ export interface TreeCopySenderOptions extends CopyIdentity {
  */
 export const restAfterLook = (lookMs: number) => Math.min(60_000, Math.max(5_000, 4 * lookMs));
 
+interface CopyState {
+  readonly seal: string | null;
+  /** Only a background copy can take the full rest between scans. */
+  readonly ahead?: true;
+}
+
 /** The source's side of a copy. */
 export class TreeCopySender {
   readonly #options: TreeCopySenderOptions;
@@ -225,7 +231,7 @@ export class TreeCopySender {
   /** The last look that reached the end: how long it took and how much it sent. */
   lastLook: { readonly milliseconds: number; readonly bytes: number } | undefined;
   #looks = 0;
-  #restUntil = 0;
+  #restUntil = { ahead: 0, waiting: 0 };
   #sentBytes = 0;
   #heldBytes = 0;
 
@@ -281,8 +287,8 @@ export class TreeCopySender {
    * it is whole and on the target's disk. `seal` names the seal under which nothing here changes any
    * more; null while the trees are in use.
    */
-  next(position: CopyPosition, state: { readonly seal: string | null }): Promise<NextPart> {
-    return this.#exclusive(() => this.#next(position, state.seal));
+  next(position: CopyPosition, state: CopyState): Promise<NextPart> {
+    return this.#exclusive(() => this.#next(position, state));
   }
 
   /** Ends what is being read. The copy goes on from its folder when it is opened again. */
@@ -309,7 +315,7 @@ export class TreeCopySender {
     return run;
   }
 
-  async #next(position: CopyPosition, seal: string | null): Promise<NextPart> {
+  async #next(position: CopyPosition, { seal, ahead: preparing }: CopyState): Promise<NextPart> {
     try {
       if (this.#pending && same(position, this.#pending.position)) await this.#hold(this.#pending);
       else if (!same(position, this.#held)) {
@@ -321,7 +327,9 @@ export class TreeCopySender {
         const ahead = this.#ahead;
         this.#ahead = undefined;
         let part = await ahead;
-        if (!part && (seal !== null || this.#look || Date.now() >= this.#restUntil))
+        // Switch can arrive during a long rest. Use the current request, even on an open copy.
+        const restUntil = preparing ? this.#restUntil.ahead : this.#restUntil.waiting;
+        if (!part && (seal !== null || this.#look || Date.now() >= restUntil))
           part = await this.#make(this.#held, seal);
         if (!part) return { kind: "unchanged" };
         await writeDurable(`${this.#file(part.position.part)}.json`, JSON.stringify(part));
@@ -498,7 +506,9 @@ export class TreeCopySender {
       const milliseconds = Date.now() - look.startedAt;
       this.lastLook = { milliseconds, bytes: look.bytes };
       this.#looks += 1;
-      this.#restUntil = Date.now() + (this.#options.restMs ?? restAfterLook)(milliseconds);
+      const rest = (this.#options.restMs ?? restAfterLook)(milliseconds);
+      const now = Date.now();
+      this.#restUntil = { ahead: now + rest, waiting: now + Math.min(rest, 5_000) };
       if (look.seal !== null && look.missed) {
         // Something still changes what should stand still: its name goes with the refusal.
         if ((this.#sealedLooks += 1) >= sealedLooks) throw look.missed;
@@ -1103,11 +1113,8 @@ export class ServedCopy {
     return { caughtUp, completed, heldBytes, looks, sentBytes, totalBytes: this.#totalBytes };
   }
 
-  async next(
-    position: CopyPosition,
-    state: { readonly seal: string | null },
-  ): Promise<NextPart | "making"> {
-    const asked = `${position.part} ${position.chain} ${state.seal}`;
+  async next(position: CopyPosition, state: CopyState): Promise<NextPart | "making"> {
+    const asked = `${position.part} ${position.chain} ${state.seal} ${state.ahead === true}`;
     let answer = this.#answers.get(asked);
     if (!answer) {
       answer = this.#sender.next(position, state);
