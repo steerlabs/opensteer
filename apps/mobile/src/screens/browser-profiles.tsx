@@ -242,7 +242,11 @@ function BrowserProfilesSettings({
               tone="neutral"
             />
           ))}
-          {!creating ? (
+          {!creating && noRoom && !signIns.pending ? (
+            <AppText role="caption" tone="muted">
+              {noRoom}
+            </AppText>
+          ) : !creating ? (
             <SecondaryButton
               label={signIns.pending ? "Copying sign-ins…" : "New profile"}
               disabled={signIns.pending}

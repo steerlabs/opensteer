@@ -25,7 +25,7 @@ import {
 import Animated, { useAnimatedStyle } from "react-native-reanimated";
 import { useOpeningViewport } from "../browser/opening-viewport.js";
 import { paramsTabId, tabRoute } from "../browser/surface-route.js";
-import { useNewProfileSignIns } from "@opensteer/client/react";
+import { useHostSelector, useNewProfileSignIns } from "@opensteer/client/react";
 import { useHereDeviceId } from "../computers/here-device.js";
 import { NewProfileForm, CopyResult } from "./new-profile.js";
 import { AppText } from "../ui/primitives.js";
@@ -201,7 +201,7 @@ function BrowserSearch(props: BrowserSearchRoute & { readonly hostClient: HostCl
   const [creating, setCreating] = useState(false);
   const hereId = useHereDeviceId(deploymentId);
   const snapshot = hostClient.getSnapshot();
-  const noRoom = profileRoomRefusal(snapshot);
+  const noRoom = useHostSelector(hostClient, profileRoomRefusal);
   const signIns = useNewProfileSignIns(
     hostClient,
     creating ? browserProfileSettingsRows(snapshot, hereId).filter((row) => !row.missing) : [],

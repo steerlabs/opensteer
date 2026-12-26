@@ -49,6 +49,7 @@ export function BrowserProfilesSection() {
     machines: snapshot.machines,
   });
   const account = browserProfileAccount(snapshot);
+  const noRoom = profileRoomRefusal(snapshot);
   const [params] = useSearchParams();
   const [creating, setCreating] = useState(() => params.has("new"));
   const signIns = useNewProfileSignIns(
@@ -74,9 +75,7 @@ export function BrowserProfilesSection() {
           <div className="card">
             {rows.length === 0 && deletions.length === 0 ? (
               <div className="card__form">
-                <p className="browser-profile-settings__empty">
-                  No profiles yet. Create one, then open it to sign in to your sites.
-                </p>
+                <p className="browser-profile-settings__empty">No profiles yet.</p>
               </div>
             ) : (
               rows.map((row) => (
@@ -108,13 +107,17 @@ export function BrowserProfilesSection() {
                 <NewProfileForm
                   hostClient={hostClient}
                   homes={profileHomeChoice(snapshot, hereId)}
-                  noRoom={profileRoomRefusal(snapshot)}
+                  noRoom={noRoom}
                   signIns={signIns}
                   onDone={() => {
                     signIns.choose("");
                     setCreating(false);
                   }}
                 />
+              ) : noRoom && !signIns.pending ? (
+                <span className="card__row-detail" role="status">
+                  {noRoom}
+                </span>
               ) : (
                 <button
                   className="btn btn--small browser-profile-settings__new"

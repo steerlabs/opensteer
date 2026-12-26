@@ -188,9 +188,7 @@ describe("Settings → Browser profiles", () => {
     await click(button(page, "With sign-ins from"));
     expect(document.querySelector('[role="menu"]')?.textContent).not.toContain("Earlier");
     const { page: alone } = await mount({ cloud: true, homes: [], placements: [] });
-    await click(button(alone, "New profile"));
-    await type(alone.querySelector("input")!, "Cloud");
-    expect(button(alone, "Create").disabled).toBe(true);
+    expect(alone.querySelector(".browser-profile-settings__new")).toBeNull();
     expect(alone.textContent).toContain("This Cloud Computer has no browser yet.");
   });
 
@@ -685,10 +683,10 @@ it("says that there is no room, and offers to create only while there is", async
   const words = "This Cloud Computer has room for one browser profile.";
   const form = async (hostedRoom?: number) => {
     const { page, dispatch } = await mount({
+      path: "/settings/browser-profiles?new",
       placements: [{ ...full[0]!, hostedRoom }],
       homes: [computerId],
     });
-    await act(async () => button(page, "New profile").click());
     const field = page.querySelector<HTMLInputElement>('input[aria-label="New profile name"]')!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
@@ -699,6 +697,9 @@ it("says that there is no room, and offers to create only while there is", async
     });
     return { page, dispatch, create: button(page, "Create") as HTMLButtonElement };
   };
+  const fullList = await mount({ placements: full, homes: [computerId] });
+  expect(fullList.page.textContent).toContain(words);
+  expect(fullList.page.querySelector(".browser-profile-settings__new")).toBeNull();
   const none = await form(0);
   expect(none.page.textContent).toContain(words);
   expect(none.create.disabled).toBe(true);

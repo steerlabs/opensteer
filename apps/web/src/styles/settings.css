@@ -1001,7 +1001,7 @@
     box-shadow: var(--edge-attention);
   }
 
-  .card__row:has(.settings-item__rename) .card__row-glyph {
+  .card__row:has(.settings-item__rename) .card__row-glyph:not(.browser-profile-settings__avatar) {
     display: none;
   }
 }
@@ -1039,6 +1039,10 @@
 .browser-profile-settings__create {
   align-items: flex-end;
   justify-content: flex-end;
+}
+
+.browser-profile-settings__avatar + .settings-item__rename .text-input {
+  flex-basis: 7rem;
 }
 
 .browser-profile-settings__name {

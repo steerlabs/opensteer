@@ -1535,20 +1535,6 @@ function BrowseWithMenu({
         })}
       </div>
       <div className="picker__section">
-        {onCreateLocal ? (
-          <button
-            className="picker__row"
-            disabled={creating}
-            onClick={onCreateLocal}
-            role="menuitem"
-            type="button"
-          >
-            <span className="picker__check picker__check--icon">
-              <Icon name={hereIcon} />
-            </span>
-            <span className="picker__label">{createLocalProfileLabel}</span>
-          </button>
-        ) : null}
         <button
           className="picker__row"
           disabled={creating || !!noRoom}
@@ -1564,6 +1550,20 @@ function BrowseWithMenu({
             {noRoom && <span className="picker__detail">{noRoom}</span>}
           </span>
         </button>
+        {onCreateLocal ? (
+          <button
+            className="picker__row"
+            disabled={creating}
+            onClick={onCreateLocal}
+            role="menuitem"
+            type="button"
+          >
+            <span className="picker__check picker__check--icon">
+              <Icon name={hereIcon} />
+            </span>
+            <span className="picker__label">{createLocalProfileLabel}</span>
+          </button>
+        ) : null}
         {firstRun ? null : (
           <button className="picker__row" onClick={onManage} role="menuitem" type="button">
             <span className="picker__check picker__check--icon">

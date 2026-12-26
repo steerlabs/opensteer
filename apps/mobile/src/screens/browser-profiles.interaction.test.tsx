@@ -452,15 +452,20 @@ describe("mobile browser profiles", () => {
       browserPlacements: [{ ...placement, hostedRoom: 0 }],
     });
     const repaint = await render();
-    await press("New profile");
-    await typeName("Shop");
+    expect(document.querySelector('[aria-label="New profile"]')).toBeNull();
     const words = "This Cloud Computer has room for one browser profile.";
     expect(text()).toContain(words);
-    await press("Create");
     expect(dispatch).not.toHaveBeenCalled();
     Object.assign(snapshot, { browserPlacements: [{ ...placement, hostedRoom: 1 }] });
     await repaint();
     expect(text()).not.toContain(words);
+    await press("New profile");
+    await typeName("Shop");
+    Object.assign(snapshot, { browserPlacements: [{ ...placement, hostedRoom: 0 }] });
+    await repaint();
+    expect(button("Create").disabled).toBe(true);
+    Object.assign(snapshot, { browserPlacements: [{ ...placement, hostedRoom: 1 }] });
+    await repaint();
     await press("Create");
     expect(dispatch).toHaveBeenCalledTimes(1);
   });

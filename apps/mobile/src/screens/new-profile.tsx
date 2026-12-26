@@ -70,7 +70,10 @@ export function NewProfileForm({
           editable: !busy,
           maxLength: 120,
           value: draft,
-          onChangeText: setDraft,
+          onChangeText: (name) => {
+            creation.dismiss();
+            setDraft(name);
+          },
           onSubmitEditing: create,
           returnKeyType: "done",
         }}
