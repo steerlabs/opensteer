@@ -1144,6 +1144,10 @@ integration("Company sign-in", () => {
       expect(late.body).toContain(refusedTitle);
       const again = await browse().post("/sign-in/company", { email: "ada@acme.example" });
       expect(again.body).toContain(setUpNowhere);
+      for (const change of [{ domains: ["acme.example"] }, { name: "Acme Corp" }])
+        await expect(companies.change("acme", change)).rejects.toThrow(
+          "Company acme is being removed. Run remove again to finish that.",
+        );
     } finally {
       await sql`drop function public.refuse_sign_out cascade`.execute(database);
     }
@@ -1156,6 +1160,40 @@ integration("Company sign-in", () => {
     await register("acme", new ScriptedProvider("entra", ""));
     for (const { email } of [ada, grace])
       expect(await companies.allow("acme", email)).toMatchObject({ usedAt: null });
+  });
+
+  it("leaves a company alone that was added again while an earlier removal had not ended", async () => {
+    const okta = await acme();
+    const before = await companyTokens(browse(), okta, ada);
+    let after = before;
+    const begin = database.transaction.bind(database);
+    const transactions = vi.spyOn(database, "transaction");
+    // Before the slow run signs out its first person, a second one does all of it.
+    transactions.mockImplementationOnce(begin).mockImplementationOnce(() => {
+      const next = begin();
+      const execute = next.execute.bind(next);
+      return Object.assign(next, {
+        execute: async (work: Parameters<typeof execute>[0]) => {
+          expect(await companies.remove("acme")).toEqual({ removed: "acme", signedOut: 1 });
+          await register("acme", okta);
+          await companies.allow("acme", ada.email);
+          after = await companyTokens(browse(), okta, ada);
+          return execute(work);
+        },
+      });
+    });
+    try {
+      expect(await companies.remove("acme")).toEqual({ removed: "acme", signedOut: 0 });
+    } finally {
+      transactions.mockRestore();
+    }
+    expect(subject(after.access_token)).toBe(subject(before.access_token));
+    expect((await ask(accountProfilePath, before.access_token)).statusCode).toBe(401);
+    expect((await ask(accountProfilePath, after.access_token)).statusCode).toBe(200);
+    expect(await companies.list()).toMatchObject([
+      { id: "acme", people: 1, domains: [{ provenAt: expect.any(Date) }] },
+    ]);
+    await companyTokens(browse(), okta, ada);
   });
 
   it("asks the database nothing more for someone without a company, from sign-in to token", async () => {

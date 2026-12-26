@@ -70,7 +70,7 @@ follow each other closely, the next app has to wait a minute.
 
 `remove <id>` signs the company's people out everywhere and takes its sign-in off their
 accounts. Nobody of the company gets in from its first moment on. If it breaks off, run it
-again: it goes on with whoever is left.
+again: it goes on with whoever is left. Until it is done, `change` refuses the company.
 
 The accounts stay, as ordinary accounts, and Google and Apple open an ordinary account for
 whoever has its email. That is how its people get back in. It also means that somebody who
@@ -101,6 +101,8 @@ was removed and added again.
 - `otherSignIns` in the answer names the Apple or Google sign-ins that still open the
   account.
 - `list` shows it, and the service logs `account.company.allowance_used` when it is used.
+- If the answer got lost, look at `list` before you run it again. Each run starts over: it
+  signs the person out once more, also when they have just signed in with the first one.
 
 ## What the provider must send
 
