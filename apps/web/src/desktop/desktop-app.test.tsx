@@ -2561,6 +2561,30 @@ describe("which entry screen stands in front", () => {
       ).toBeNull();
   });
 
+  it("keeps both Add screens away during a former main computer's handoff", () => {
+    const target = accessDeployment("connected");
+    const standing = main({
+      here: "none",
+      hereName: null,
+      elsewhere: { deploymentId: target.id, name: "Office Mac" },
+      handoff: "pending",
+    });
+    for (const selectedDeploymentId of [null, target.id])
+      expect(
+        entryGate(
+          snapshot({
+            account: signedIn,
+            mainComputer: standing,
+            deployments: [target],
+            selectedDeploymentId,
+          }),
+        ),
+      ).toEqual({ kind: "handoff", failed: false });
+    expect(
+      entryGate(snapshot({ account: signedIn, mainComputer: main({ handoff: "failed" }) })),
+    ).toEqual({ kind: "handoff", failed: true });
+  });
+
   it("never asks a Mac that was the main computer until Opensteer moved away to be added again", () => {
     const elsewhere = { deploymentId: createId("deployment"), name: "Office Mac" };
     const moved = { elsewhere, here: "none", hereName: null };
