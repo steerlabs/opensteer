@@ -99986,6 +99986,10 @@
             "type": "boolean",
             "const": true
            },
+           "unconfirmed": {
+            "type": "boolean",
+            "const": true
+           },
            "leftBehind": {
             "type": "boolean",
             "const": true
@@ -106794,6 +106798,10 @@
         "const": "temporary"
        },
        "signInRequired": {
+        "type": "boolean",
+        "const": true
+       },
+       "unconfirmed": {
         "type": "boolean",
         "const": true
        },

@@ -353,6 +353,8 @@ export function computerStatus(
   // The person's Stop on the computer itself says more than online or offline.
   const stopped = deviceStoppedLabel(machine, now);
   if (stopped) return { label: stopped, tone: "waiting" };
+  if (machine.unconfirmed)
+    return { label: deviceWords("devices.status.connecting"), tone: "waiting" };
   const alwaysOn = options.alwaysOn === true || isServerMachine(machine);
   if (machine.status === "online")
     return { label: computerPresence({ awake: true, alwaysOn }), tone: "online" };

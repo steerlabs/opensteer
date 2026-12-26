@@ -58,9 +58,12 @@ export const deviceAsleepExplanation = deviceWords("devices.asleep.explain");
  * Whether the Home currently reports this Device as asleep (disconnected after
  * its Runner reported going to sleep, within the Home's sleep window).
  */
-export function isDeviceAsleep(machine: Pick<MachineSummary, "status" | "asleepSince">): boolean {
+export function isDeviceAsleep(
+  machine: Pick<MachineSummary, "status" | "asleepSince" | "unconfirmed">,
+): boolean {
   return (
     machine.status === "offline" &&
+    !machine.unconfirmed &&
     typeof machine.asleepSince === "string" &&
     machine.asleepSince.length > 0
   );

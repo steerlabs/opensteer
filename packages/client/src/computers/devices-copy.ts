@@ -51,6 +51,7 @@ export const devicesCopy = {
   "devices.main.cloud": "On",
   "devices.status.asleep": "Asleep · seen {time}",
   "devices.status.asleepNow": "Asleep",
+  "devices.status.connecting": "Connecting…",
   "devices.status.needsUpdate": "Update Opensteer on {device}",
   "devices.status.awake": "Awake",
   "devices.status.on": "On",
