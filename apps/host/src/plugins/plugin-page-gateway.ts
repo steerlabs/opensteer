@@ -71,6 +71,7 @@ import {
   appRequestPath,
   requestAppHttp,
   PluginTunnelError,
+  PreviewRedirectRefused,
   type AppHttpResponse,
   type AppOriginMode,
   type PluginTunnel,
@@ -452,6 +453,8 @@ export class PluginPageGateway {
           return;
         }
         const headers = { ...result.headers, ...appOriginHeaders(mode) };
+        if (admitted.page.previewSession)
+          headers["permissions-policy"] += ", clipboard-read=(), clipboard-write=()";
         if (cookie) {
           Object.assign(
             headers,
@@ -537,7 +540,7 @@ export class PluginPageGateway {
         stream.destroy();
         return;
       }
-      const headers = appOriginRequestHeaders(request.headers);
+      const headers = appOriginRequestHeaders(request.headers, !!admitted.page.previewSession);
       appOriginLoopbackHeaders(headers, mode, port);
       headers.connection = "Upgrade";
       headers.upgrade = request.headers.upgrade ?? "websocket";
@@ -562,6 +565,10 @@ export class PluginPageGateway {
       );
       const writeHeaders = (response: IncomingMessage, upgrade: boolean) => {
         const outgoing = appOriginResponseHeaders(response.headers, mode);
+        if (admitted.page.previewSession) {
+          delete outgoing.location;
+          delete outgoing.refresh;
+        }
         outgoing.connection = upgrade ? "Upgrade" : "close";
         if (upgrade) outgoing.upgrade = response.headers.upgrade ?? "websocket";
         if (cookie) {
@@ -1385,6 +1392,14 @@ export class PluginPages {
           input.originMode,
         );
       if (page.previewSession) {
+        if (error instanceof PreviewRedirectRefused)
+          return pages.errorResponse(
+            403,
+            "The dev server tried to open a page outside this preview. Use a path on the same server.",
+            input.theme,
+            wantsHtml,
+            input.originMode,
+          );
         if (!(error instanceof PluginTunnelError && error.reason === "preview_offline"))
           return pages.errorResponse(
             503,

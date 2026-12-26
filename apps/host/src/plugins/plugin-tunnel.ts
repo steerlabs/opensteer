@@ -385,11 +385,17 @@ export function appOriginSetCookie(value: string): string | undefined {
 }
 export function appOriginRequestHeaders(
   headers: IncomingHttpHeaders,
+  preview = false,
 ): Record<string, string | string[]> {
   const forwarded = appProxyHeaders(headers);
   if (headers.authorization !== undefined) forwarded.authorization = headers.authorization;
   const cookie = appOriginCookies(headers.cookie);
   if (cookie) forwarded.cookie = cookie;
+  if (preview) {
+    for (const name of Object.keys(forwarded))
+      if (name.startsWith("cf-") || name.startsWith("x-opensteer-") || name === "true-client-ip")
+        delete forwarded[name];
+  }
   delete forwarded["x-opensteer-app-origin"];
   delete forwarded["x-opensteer-app-token"];
   return forwarded;
@@ -487,6 +493,26 @@ export function appRequestPath(value: string): string {
     throw refused("bad_request", "Use a normalized app-relative HTTP path");
   return value;
 }
+export class PreviewRedirectRefused extends Error {}
+
+/** Always emit an absolute path on the isolated origin. Never hand a browser a
+ * second authority, including one introduced by normalizing a relative path. */
+function previewLocation(location: string, origin: string | undefined, path: string, port: number) {
+  if (!origin) return null;
+  try {
+    const url = new URL(location, new URL(path, origin));
+    if (url.username || url.password || url.pathname.startsWith("//")) return null;
+    const local =
+      url.protocol === "http:" &&
+      Number(url.port) === port &&
+      ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+    if (!local && (url.origin !== origin || !["http:", "https:"].includes(url.protocol)))
+      return null;
+    return url.pathname + url.search + url.hash;
+  } catch {
+    return null;
+  }
+}
 export async function requestAppHttp(input: {
   readonly preview?: true;
   readonly connect: (signal: AbortSignal) => Promise<{ stream: Duplex; port: number }>;
@@ -502,7 +528,7 @@ export async function requestAppHttp(input: {
 }): Promise<AppHttpResponse> {
   appRequestPath(input.path);
   const headers = input.originMode
-    ? appOriginRequestHeaders(input.headers)
+    ? appOriginRequestHeaders(input.headers, input.preview)
     : appProxyHeaders(input.headers);
   const length = headers["content-length"];
   if (
@@ -562,7 +588,17 @@ export async function requestAppHttp(input: {
   delete outgoing["x-frame-options"];
   outgoing["content-type"] = response.headers["content-type"] ?? "application/octet-stream";
   const location = response.headers.location;
-  if (location) {
+  if (input.preview) {
+    delete outgoing.refresh;
+    if (location !== undefined) {
+      const next = previewLocation(location, input.originMode?.origin, input.path, port);
+      if (!next) {
+        response.destroy();
+        throw new PreviewRedirectRefused();
+      }
+      outgoing.location = next;
+    }
+  } else if (location) {
     if (location.startsWith("/") && !location.startsWith("//"))
       outgoing.location = input.prefix + location;
     else {

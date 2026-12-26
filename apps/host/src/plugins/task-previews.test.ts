@@ -60,7 +60,15 @@ it("isolates HTML, returns on restart, carries hot reload and closes a live sock
   const owner = testHostApiContext(createId("user")).session!;
   const task = createId("thread"),
     runner = createId("runner");
+  let location: string | undefined;
+  let received: import("node:http").IncomingHttpHeaders | undefined;
   const local = createServer((req, res) => {
+    received = req.headers;
+    if (location) {
+      res.writeHead(302, { location, refresh: "0; url=" + location });
+      res.end();
+      return;
+    }
     res.setHeader("content-type", "text/html");
     res.setHeader("cache-control", "public, max-age=300");
     res.end("<h1>" + req.url + "</h1>");
@@ -138,6 +146,66 @@ it("isolates HTML, returns on restart, carries hot reload and closes a live sock
     expect((await get("/work?q=1", cookie)).body).toBe("<h1>/work?q=1</h1>");
     expect((await get("/asset.js", cookie)).headers["cache-control"]).toBe("private, no-store");
     expect((await get("/__opensteer/api/info", cookie)).statusCode).toBe(404);
+    const guarded = await app.inject({
+      url: "/",
+      headers: {
+        host: entry.host,
+        cookie,
+        "cf-connecting-ip": "test",
+        "cf-ipcountry": "test",
+        "cf-ray": "test",
+        "true-client-ip": "test",
+        "x-opensteer-test": "test",
+      },
+    });
+    for (const name of [
+      "cf-connecting-ip",
+      "cf-ipcountry",
+      "cf-ray",
+      "true-client-ip",
+      "x-opensteer-test",
+    ])
+      expect.soft(received?.[name], name).toBeUndefined();
+    for (const capability of ["clipboard-read", "clipboard-write"])
+      expect.soft(guarded.headers["permissions-policy"]).toContain(capability + "=()");
+    for (const host of [
+      "0.0.0.0",
+      "127.0.0.2",
+      "[::]",
+      "[::ffff:127.0.0.1]",
+      "foo.localhost",
+      "external.example.test",
+    ]) {
+      location = "http://" + host + ":" + dest.port + "/private";
+      const result = await get("/", cookie);
+      expect.soft(result.statusCode, host).toBe(403);
+      expect.soft(result.headers.location, host).toBeUndefined();
+      expect.soft(result.headers.refresh, host).toBeUndefined();
+      expect.soft(result.body.includes("outside this preview"), host).toBe(true);
+    }
+    for (const value of [
+      "http://localhost:80/different-port",
+      "//other.invalid/path",
+      "/a/..//host/path",
+      "http://127.0.0.1:" + dest.port + "//host/",
+    ]) {
+      location = value;
+      expect.soft((await get("/", cookie)).statusCode, value).toBe(403);
+    }
+    for (const prefix of [
+      "",
+      "http://localhost:" + dest.port,
+      "http://127.0.0.1:" + dest.port,
+      "http://[::1]:" + dest.port,
+      entry.origin,
+    ]) {
+      location = prefix + "/page?a=1#test";
+      const result = await get("/", cookie);
+      expect.soft(result.statusCode).toBe(302);
+      expect.soft(result.headers.location).toBe("/page?a=1#test");
+      expect.soft(result.headers.refresh).toBeUndefined();
+    }
+    location = undefined;
     const ws = new WebSocket(`ws://127.0.0.1:${address.port}/hot`, {
       headers: { host: entry.host, origin: entry.origin, cookie },
     });
