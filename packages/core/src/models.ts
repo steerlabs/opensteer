@@ -228,6 +228,7 @@ export const RunnerCapabilitySchema = z.enum([
   "run-placement-v1",
   // Reads the task's title on a Run's context.
   "task-title-v1",
+  "code-skill-v1",
   // Has `opensteer:manager`, and passes over a bundled skill it doesn't have. An older Runner fails
   // the whole Run that names one.
   "manager-skill-v1",
@@ -1539,6 +1540,8 @@ function cancellationReason(input: {
   readonly policy: ThreadInputPolicy;
 }): string {
   if (input.cancelReason === "stopped") return "Not sent: you stopped the reply.";
+  if (input.cancelReason === "run-ended-before-start")
+    return "The run ended before Opensteer could confirm delivery.";
   if (input.cancelReason === teamWorkEndedCancelReason) return teamWorkEndedSentence;
   if (input.cancelReason === computerRemovedCancelReason)
     return `Not sent: ${taskComputerRemovedSentence.charAt(0).toLowerCase()}${taskComputerRemovedSentence.slice(1)}`;

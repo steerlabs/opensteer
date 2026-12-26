@@ -2,12 +2,14 @@ import { readFleetRegistration } from "./fleet-egress.js";
 import { readFileSync } from "node:fs";
 import { CloudComputerIdSchema } from "@opensteer/control-plane-protocol";
 import { homeKeepsBrowsersHeader } from "@opensteer/control-plane-protocol/browser-exit";
+import { DeploymentIdSchema } from "@opensteer/core";
 import { z } from "zod";
 import { ControlPlaneError } from "../server/errors.js";
 import { billingErrorDetails } from "./billing-error.js";
 import type { CloudComputerStore } from "./store.js";
 
 const forTheirs = "--for-their-opensteer";
+const beside = "--beside=";
 
 export const cloudComputerOperatorUsage = `Usage: cloud-computer-operator-main.js <command>
 
@@ -30,6 +32,10 @@ export const cloudComputerOperatorUsage = `Usage: cloud-computer-operator-main.j
     opens for whoever proves at their first sign-in, with Google or Apple, that it is theirs.
     Refused for somebody who already has an Opensteer, unless --for-their-opensteer is added: then
     the computer is offered to them to move it there.
+    An Account may still hold entries from before one Opensteer for each person. They count, since
+    nothing tells them from a Home on the person's own server. When the person has said that one is
+    old, name it with --beside=<deployment-id>, once for each: it stays where it is and is not
+    counted this time. Refused for one that ever kept a lease or has an address.
   take-back <computer-id>
     Ends a given one. It is turned off, kept 30 days, then deleted. Until then, give brings it back.
   lease-show | lease-release <holder>
@@ -67,12 +73,18 @@ export async function runCloudComputerOperator(
     result = await store.invitations.invite(subject);
   else if (action === "uninvite" && subject && !args.length)
     result = await store.invitations.uninvite(subject);
-  else if (action === "give" && subject && args.filter((arg) => arg !== forTheirs).length <= 1)
+  else if (action === "give" && subject) {
+    const old = args.filter((arg) => arg.startsWith(beside));
+    const [again, ...more] = args.filter((arg) => arg !== forTheirs && !arg.startsWith(beside));
+    // An old entry is named only to move a living Opensteer past it. A mistyped option is no address.
+    if (more.length || again?.startsWith("--") || (old.length && !args.includes(forTheirs)))
+      throw new ControlPlaneError("bad_request", cloudComputerOperatorUsage);
     result = await store.give(subject, {
-      again: args.find((arg) => arg !== forTheirs),
+      again,
       forTheirOpensteer: args.includes(forTheirs),
+      beside: old.map((arg) => DeploymentIdSchema.parse(arg.slice(beside.length))),
     });
-  else if (action === "backup-list" && !subject) result = await store.listBackupTargets();
+  } else if (action === "backup-list" && !subject) result = await store.listBackupTargets();
   else if (action === "lease-show" && !subject) result = await store.provisionerLease();
   else if (action === "lease-release" && subject && args.length === 0) {
     await store.releaseProvisionerLease(z.uuid().parse(subject));

@@ -65,3 +65,39 @@ describe("activity when a Home refuses this version", () => {
     expect(host).toHaveBeenCalledExactlyOnceWith(blockedDeploymentId);
   });
 });
+
+describe("activity while Opensteer moves", () => {
+  const home = (change: unknown) => ({
+    hostedHome: async () => office,
+    deviceHomes: async () => [],
+    host: () =>
+      ({
+        "machines.list": async () => ({ ok: true, data: { machines: [{ id: office.runnerId }] } }),
+        "personal.shell.get": async () => ({
+          ok: true,
+          data: { tasks: [], mainComputer: { change } },
+        }),
+      }) as never,
+  });
+
+  it("counts a move away from this Mac, so no update breaks into it", async () => {
+    const still = await fixture(home(null)).activity.snapshot();
+    expect(activityIdle(still)).toBe(true);
+    const moving = await fixture(
+      home({ step: "backing-up", fraction: 0.4, whileWorking: true }),
+    ).activity.snapshot();
+    expect(moving.known).toBe(true);
+    expect(moving.lines).toEqual(["Opensteer is moving to another computer"]);
+    expect(activityIdle(moving)).toBe(false);
+  });
+
+  it("counts a move to this Mac", async () => {
+    const { activity } = fixture({
+      deviceHomes: async () => [],
+      local: () => ({ appSessions: 0, browserTabs: 0, runs: 0, movingHere: true }),
+    });
+    const snapshot = await activity.snapshot();
+    expect(snapshot.lines).toEqual(["Opensteer is moving to this Mac"]);
+    expect(activityIdle(snapshot)).toBe(false);
+  });
+});

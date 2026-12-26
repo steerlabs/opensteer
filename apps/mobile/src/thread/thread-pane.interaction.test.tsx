@@ -6899,6 +6899,7 @@ it("says nothing of the main computer while it is there, and its offline status 
   await type(container, "Message", "And");
   expect(wake.mock.calls).toEqual([[{ environmentId: id }]]);
   // Sent, it says what the task waits for, not "Starting" on a computer that is asleep.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const asleep = host.client.getSnapshot() as typeof initial;
   const run = { createdAt: at, id: "run_1", runOrdinal: 1, threadId: workId };
   host.move({
@@ -6908,11 +6909,16 @@ it("says nothing of the main computer while it is there, and its offline status 
       thread.id === workId ? { ...thread, status: "running" } : thread,
     ),
   });
-  await settle();
+  await act(async () => vi.advanceTimersByTimeAsync(0));
   expect(container.textContent).toContain(
     `Waking ${environment.name}. This starts once it connects.`,
   );
   expect(container.querySelector("header")?.textContent).toContain(`${name} waking`);
+  // After 20 seconds it says that this is long.
+  expect(container.textContent).not.toContain("longer than usual");
+  await act(async () => vi.advanceTimersByTimeAsync(20_000));
+  expect(container.textContent).toContain("once it connects. This is taking longer than usual.");
+  vi.useRealTimers();
   // Opened while it sleeps, the task starts it at once.
   await mount(host, workId, {});
   expect(wake).toHaveBeenCalledTimes(2);

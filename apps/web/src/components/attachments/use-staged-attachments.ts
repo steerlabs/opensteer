@@ -325,7 +325,12 @@ class StagedFiles {
     void composerDrafts
       .transaction((drafts) => {
         if (this.#asideFromDraft || sessions.get(this.#scope) !== this) return;
-        if (drafts.update(this.#scope, { files }, this.#draftEditId))
+        // Send consumes the draft before releasing its files. An already
+        // empty tray now belongs to the next edit, even when that has no ID yet.
+        if (
+          (!files.length && !drafts.read(this.#scope)?.files.length) ||
+          drafts.update(this.#scope, { files }, this.#draftEditId)
+        )
           this.#draftEditId = drafts.read(this.#scope)?.editId;
       })
       .catch(() => {});

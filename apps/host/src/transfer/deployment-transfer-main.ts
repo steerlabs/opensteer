@@ -17,6 +17,7 @@ import {
   exportDeployment,
   prepareRestoredDeployment,
 } from "./deployment-transfer.js";
+import { homeMigrationNames } from "../runtime/home-migrations.js";
 import { receiveCopies, receiveHostCopy } from "./arrived-copies.js";
 
 const usage = `Usage, with the Host's own configuration in the environment:
@@ -207,7 +208,7 @@ export async function deploymentTransferMain(
     process.once("SIGTERM", () => stop.abort(new Error("Stopped")));
     return agentHome
       ? receiveCopies(into, agentHome, offer, stop.signal)
-      : receiveHostCopy(into, offer, stop.signal);
+      : receiveHostCopy(into, offer, stop.signal, (await homeMigrationNames()).at(-1));
   }
   const { values } = parseArgs({
     args: rest,
