@@ -180,9 +180,7 @@ describe("threadStartWait", () => {
     expect(wait(reason, state)?.kind ?? null).toBe(kind);
   });
   it("says that a computer Opensteer just moved to still takes over the files", () => {
-    expect(wait(null, { filesArriving: true })?.label).toBe(
-      "Waiting: Cloud Computer is still taking over your agents’ files. This starts by itself. If it takes more than a few minutes, shut the computer down and start it again in Settings.",
-    );
+    expect(wait(null, { filesArriving: true })?.label).toBe("Waiting: Cloud Computer is starting.");
   });
   it("says which sign-in queued work waits for, and that it needs nothing after that", () => {
     expect(wait(null, { account: "authentication-required" })?.label).toBe(

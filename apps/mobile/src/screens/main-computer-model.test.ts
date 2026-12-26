@@ -11,8 +11,8 @@ const rows = (scene?: Parameters<typeof mockMainComputerStatus>[0]) =>
     status: scene ? status(scene) : undefined,
     computer,
     onChange: vi.fn(),
+    onSwitch: vi.fn(),
     onStop: vi.fn(),
-    onCloud: vi.fn(),
   });
 const words = (list: readonly NativeSettingsRow[]) =>
   list.map((row) => ("detail" in row && row.detail ? `${row.label} · ${row.detail}` : row.label));
@@ -23,52 +23,78 @@ describe("the phone's main computer rows", () => {
     expect(words(rows())).toEqual(["Studio Mac"]);
     // The Home would have to answer it, so it waits until it can be reached.
     expect(
-      words(mainComputerRows({ status: status("ok"), computer, onChange: null, onStop: vi.fn() })),
-    ).toEqual(["Studio Mac"]);
+      words(
+        mainComputerRows({
+          status: status("cloud-copying"),
+          computer,
+          onChange: null,
+          onSwitch: vi.fn(),
+          onStop: vi.fn(),
+        }),
+      ),
+    ).toEqual(["Studio Mac", "Cloud Computer · Copying your files"]);
   });
 
-  it("says what a Cloud Computer that is ready waits for, put off or not, above Change…", () => {
-    for (const scene of ["cloud-ready", "cloud-put-off"] as const)
-      expect(words(rows(scene))).toEqual([
-        "Studio Mac",
-        "Your Cloud Computer is ready · Recent changes copy first, then running tasks stop. Allow a minute or two for Opensteer to switch. Sign in to your AI accounts there once.",
-        "Switch",
-        "Stop",
-        "Change…",
-      ]);
-    expect(words(rows("cloud-copying"))[1]).toBe(
-      "Getting your Cloud Computer ready · Copying your files there while you work · 46%",
+  it("has one row for the other computer, with Switch from the first moment", () => {
+    expect(words(rows("cloud-copying"))).toEqual([
+      "Studio Mac",
+      "Cloud Computer · Copying your files",
+      "Switch",
+      "Stop",
+      "Change…",
+    ]);
+    expect(words(rows("cloud-ready"))).toEqual([
+      "Studio Mac",
+      "Cloud Computer",
+      "Switch",
+      "Change…",
+    ]);
+    expect(words(rows("cloud-stayed"))[1]).toBe(
+      "Cloud Computer · Couldn’t switch. Studio Mac is out of space.",
     );
   });
 
-  it("offers preparation and a separate Stop on Devices", () => {
-    const onCloud = vi.fn();
-    for (const [scene, label, action] of [
-      ["cloud-offered", "Get it ready", "prepare"],
-      ["cloud-copying", "Stop", "stop"],
-      ["cloud-ready", "Switch", "switch"],
-      ["cloud-ready", "Stop", "stop"],
-    ] as const) {
-      const list = mainComputerRows({
-        status: status(scene),
-        computer,
-        onChange: vi.fn(),
-        onStop: vi.fn(),
-        onCloud,
-      });
-      const button = list.find((row) => row.label === label);
-      expect(button?.kind).toBe("button");
-      if (button?.kind === "button") button.onPress();
-      expect(onCloud).toHaveBeenLastCalledWith(action, "cc_mock_ready");
-    }
-  });
-
-  it("says where Opensteer moves and the step, with Stop until it is stopping", () => {
-    expect(words(rows("moving-packing"))).toEqual([
-      "Moving to Alex's MacBook Pro… · Packing up · 40%",
+  it("keeps the computer's own row while it switches, with Stop until it is stopping", () => {
+    const to = "Alex's MacBook Pro";
+    expect(words(rows("moving-copying"))).toEqual([
+      "Studio Mac",
+      `${to} · Switches in about 20 minutes`,
       "Stop",
     ]);
-    expect(words(rows("stopping"))).toEqual(["Moving to Alex's MacBook Pro… · Stopping…"]);
+    expect(words(rows("moving-packing"))).toEqual(["Studio Mac", `${to} · Switching now`, "Stop"]);
+    expect(words(rows("stopping"))).toEqual(["Studio Mac", `${to} · Stopping…`]);
+  });
+
+  it("hands on what Switch and Stop are for", () => {
+    const [onSwitch, onStop] = [vi.fn(), vi.fn()];
+    for (const row of mainComputerRows({
+      status: status("cloud-copying"),
+      computer,
+      onChange: vi.fn(),
+      onSwitch,
+      onStop,
+    }))
+      if (row.kind === "button" && row.key !== "main-change") row.onPress();
+    expect(onSwitch).toHaveBeenCalledExactlyOnceWith({
+      kind: "cloud-computer",
+      computerId: "cc_mock_ready",
+    });
+    expect(onStop).toHaveBeenCalledExactlyOnceWith({ copyTo: "cc_mock_ready" });
+  });
+
+  it("says why it stayed also where no Cloud Computer waits", () => {
+    const stayed = { reason: "write-failed" as const, at: "2026-12-26T01:00:00.000Z" };
+    expect(
+      words(
+        mainComputerRows({
+          status: { ...status("ok"), stayed },
+          computer,
+          onChange: vi.fn(),
+          onSwitch: vi.fn(),
+          onStop: vi.fn(),
+        }),
+      ),
+    ).toEqual(["Studio Mac", "Couldn’t switch. Try again.", "Change…"]);
   });
 
   it("offers Resume for the restore the person sees", () => {
@@ -78,8 +104,8 @@ describe("the phone's main computer rows", () => {
       status: { ...status("paused"), restoreId },
       computer,
       onChange: vi.fn(),
+      onSwitch: vi.fn(),
       onStop: vi.fn(),
-      onCloud: vi.fn(),
       onResume,
     });
     expect(words(list)[0]).toContain("Restored from a backup");

@@ -196,7 +196,7 @@ export function threadStartWait(
   if (environment?.filesArriving)
     return {
       kind: "files-arriving",
-      label: `Waiting: ${environment.name} is still taking over your agents’ files. This starts by itself. If it takes more than a few minutes, shut the computer down and start it again in Settings.`,
+      label: `Waiting: ${environment.name} is starting.`,
     };
   const tasksOff = tasksOffLabel(environment);
   if (tasksOff) return { kind: "tasks-off", label: tasksOff };

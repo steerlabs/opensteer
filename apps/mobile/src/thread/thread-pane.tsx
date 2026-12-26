@@ -1,4 +1,3 @@
-import { mainComputerHold } from "@opensteer/client/computers";
 import { usePopUps } from "../ui/pop-up.js";
 import { Alert } from "react-native";
 import {
@@ -205,7 +204,7 @@ import { bubble } from "./bubble.js";
 import type { ThreadMutationOwner } from "./thread-mutation-gate.js";
 import { useThreadMutation } from "./thread-mutation-registry.js";
 import { UsageNotice } from "./usage-notice.js";
-import { ComposerNotice, ComposerOutcome, MainComputerHoldNotice } from "./composer-notice.js";
+import { ComposerNotice, ComposerOutcome, useMainComputerNotice } from "./composer-notice.js";
 
 /**
  * One Thread: its transcript, and the surface that answers it.
@@ -381,7 +380,6 @@ function selectThreadPane(snapshot: HostSnapshot, threadId: string) {
     assignments: snapshot.assignments,
     browserSessions: snapshot.browserSessions,
     browserProfiles: snapshot.browserProfiles,
-    mainComputer: snapshot.mainComputer,
     connection: snapshot.connection,
     connectionInterrupted: snapshot.connectionInterrupted,
     network: snapshot.network,
@@ -766,7 +764,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
           ? `${taskComputer?.name ?? environment.name} ${taskComputer && wakesForTask(taskComputer) ? (startHold || waking ? "waking" : "asleep") : "offline"}`
           : null;
 
-  const hold = mainComputerHold(snapshot.mainComputer);
+  const mainComputerLine = useMainComputerNotice(hostClient);
   const continueOffer =
     thread && canRespond && snapshot.voiceHistory === null
       ? continueOnMainOffer({
@@ -2148,7 +2146,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
             </ComposerDockRow>
           ) : (
             <>
-              {hold?.held ? <MainComputerHoldNotice hold={hold} /> : null}
+              {mainComputerLine}
               {continueOffer ? (
                 <ComposerNotice
                   action={{

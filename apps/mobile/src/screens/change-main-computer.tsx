@@ -3,9 +3,7 @@ import {
   mainComputerChangeConsequences,
   mainComputerChoiceName,
   mainComputerChoices,
-  mainComputerStayedLine,
   mainComputerWords,
-  waitingCloudComputer,
   type MainComputerChoice,
 } from "@opensteer/client/computers";
 import type { HostClient } from "@opensteer/client/host";
@@ -33,7 +31,7 @@ export function ChangeMainComputer(props: {
   const snapshot = props.host.getSnapshot();
   const views = useCloudComputer(useMobileClient().cloudComputers ?? null).views;
   const work = useFollowingWork(props.host);
-  const waiting = waitingCloudComputer(snapshot.mainComputer)?.computerId ?? null;
+  const waiting = snapshot.mainComputer?.waitingCloudComputer?.computerId ?? null;
   // The one that is ready is what this was opened for, unless they put it off before.
   const [chosen, setChosen] = useState<string | null>(waiting);
   const move = useScreenAction(props.host, "main-computer-change", {
@@ -59,14 +57,8 @@ export function ChangeMainComputer(props: {
       if (outcome.kind === "confirmed") props.onStarted();
     });
   };
-  const stayed = mainComputerStayedLine(snapshot.mainComputer);
   return (
     <View style={styles.sheet}>
-      {stayed ? (
-        <AppText role="secondary" tone="soft">
-          {stayed}
-        </AppText>
-      ) : null}
       <SectionLabel>{mainComputerWords("change.lead")}</SectionLabel>
       <RowGroup>
         {choices.map((candidate) => (

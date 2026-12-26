@@ -4300,9 +4300,8 @@ type MockHistoryWindow = {
 export const mockMainComputerScenes = [
   "ok",
   "cloud-copying",
-  "cloud-offered",
   "cloud-ready",
-  "cloud-put-off",
+  "cloud-stayed",
   "moving",
   "moving-copying",
   "moving-packing",
@@ -4328,25 +4327,26 @@ export function mockMainComputerStatus(
     case "ok":
       return ok;
     case "cloud-copying":
-    case "cloud-offered":
     case "cloud-ready":
-    case "cloud-put-off":
+    case "cloud-stayed":
       return {
         ...ok,
         waitingCloudComputer: {
           computerId: "cc_mock_ready",
-          notNow: scene === "cloud-put-off",
-          ...(scene === "cloud-offered"
-            ? { preparation: "available" as const }
-            : { copied: scene === "cloud-copying" ? 0.46 : 1 }),
+          notNow: false,
+          copied: scene === "cloud-copying" ? 0.46 : 1,
         },
+        ...(scene === "cloud-stayed"
+          ? { stayed: { reason: "disk-full" as const, at: "2026-12-26T01:00:00.000Z" } }
+          : {}),
       };
+    // Agents work on until the Home says `moving`.
     case "moving":
-      return { ...ok, state: "moving", change: { step: "preparing" }, target: to };
+      return { ...ok, change: { step: "preparing" }, target: to };
     case "moving-copying":
       return {
         ...ok,
-        change: { step: "backing-up", fraction: 0.4, whileWorking: true },
+        change: { step: "backing-up", fraction: 0.4, whileWorking: true, minutesLeft: 20 },
         target: to,
       };
     case "moving-packing":
@@ -4364,7 +4364,7 @@ export function mockMainComputerStatus(
         target: to,
       };
     case "stopping":
-      return { ...ok, state: "moving", change: { step: "stopping" }, target: to };
+      return { ...ok, change: { step: "stopping" }, target: to };
     case "paused":
       return { ...ok, state: "waiting-to-confirm" };
     case "moved":
@@ -9298,7 +9298,6 @@ class MockHostState {
         : null;
     const next = {
       ...status,
-      state: "moving" as const,
       change: { step: "preparing" as const },
       target: name === null ? { kind: "cloud-computer" as const } : { kind: "mac" as const, name },
     };

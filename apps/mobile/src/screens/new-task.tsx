@@ -40,14 +40,6 @@ import {
   type ExecutionSelection,
   type StoredMessage,
 } from "@opensteer/client/host";
-import {
-  cloudComputerStarting,
-  waitingCloudComputerCommand,
-  mainComputerHold,
-  mainComputerWords,
-  waitingCloudComputer,
-  waitingCloudComputerView,
-} from "@opensteer/client/computers";
 import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import type { MobileClientState } from "../client/mobile-client.js";
@@ -101,9 +93,9 @@ import { AnswerPill } from "../thread/answer-pill.js";
 import {
   ComposerOutcome,
   ComposerNotice,
-  MainComputerHoldNotice,
+  useMainComputerNotice,
 } from "../thread/composer-notice.js";
-import { AppText, Notice } from "../ui/primitives.js";
+import { AppText } from "../ui/primitives.js";
 
 const homeQuestion = "What do you want to get done?";
 
@@ -281,11 +273,8 @@ function NewTask(
     chosenModel?.modelSelection.modelId ?? null,
     chosenModel ? listedModelName(placements, chosenModel) : undefined,
   );
-  // While Opensteer moves or is paused a new task waits and says so above the field.
-  const hold = mainComputerHold(snapshot.mainComputer);
-  const cloudReady = waitingCloudComputer(snapshot.mainComputer);
-  const cloudWaits = cloudReady && !cloudReady.notNow ? waitingCloudComputerView(cloudReady) : null;
-  const cloudAction = cloudWaits?.action;
+  // While agents can't work a new task waits, and the line above the field says why.
+  const mainComputerLine = useMainComputerNotice(hostClient);
   // Until the socket confirms a scope, we cannot judge the saved workspace owner.
   const wake = useWorkspaceWake(
     scopeKey === null ? null : hostClient,
@@ -654,45 +643,7 @@ function NewTask(
       reconnecting={phase === "connecting" || phase === "recovering"}
       resourcesLoaded={snapshot.executionResourcesLoaded}
       resourcesUnreadable={snapshot.executionResourcesUnreadable}
-      pinned={
-        sent === null && hold?.held ? (
-          <MainComputerHoldNotice hold={hold} />
-        ) : sent === null && snapshot.cloudStarting ? (
-          <Notice
-            tone="neutral"
-            detail={mainComputerWords("starting.detail")}
-            title={mainComputerWords("starting.title")}
-          />
-        ) : sent === null && cloudReady && cloudWaits && cloudAction && deploymentId ? (
-          <ComposerNotice
-            action={{
-              label: mainComputerWords(`ready.${cloudAction}`),
-              onPress: () =>
-                void hostClient
-                  .dispatch(waitingCloudComputerCommand(cloudAction, cloudReady.computerId))
-                  .catch((error: unknown) => {
-                    const issue = clientIssue(error, {
-                      operation: "action",
-                      label: cloudAction === "prepare" ? "start copying files" : "move Opensteer",
-                    });
-                    if (issue !== null) setLine(issueLine(issue, `switch:${Date.now()}`));
-                  }),
-            }}
-            closeLabel={mainComputerWords("ready.later")}
-            onClose={() =>
-              void hostClient
-                .dispatch({
-                  idempotencyKey: mutationIdempotencyKey("main-computer-not-now"),
-                  computerId: cloudReady.computerId,
-                  type: "mainComputer.change.notNow",
-                })
-                .catch(noop)
-            }
-          >
-            {`${cloudWaits.title}. ${cloudWaits.detail}`}
-          </ComposerNotice>
-        ) : null
-      }
+      pinned={sent === null ? mainComputerLine : null}
       scrollRef={root?.scrollRef}
       tabDock={root !== null}
       places={places}
@@ -798,7 +749,6 @@ function selectNewTaskHost(snapshot: HostSnapshot) {
   return {
     accountsKnown: snapshot.loadedResources.includes("harness"),
     canCreate: snapshot.can?.createTasks === true,
-    cloudStarting: cloudComputerStarting(snapshot),
     environments: snapshot.environments,
     executionPreferences: snapshot.executionPreferences,
     executionResourcesLoaded:
@@ -811,7 +761,6 @@ function selectNewTaskHost(snapshot: HostSnapshot) {
       ) === true,
     harnesses: snapshot.harnesses,
     machines: snapshot.machines,
-    mainComputer: snapshot.mainComputer,
   };
 }
 
@@ -822,14 +771,12 @@ function sameNewTaskHost(
   return (
     left.accountsKnown === right.accountsKnown &&
     left.canCreate === right.canCreate &&
-    left.cloudStarting === right.cloudStarting &&
     left.environments === right.environments &&
     left.executionPreferences === right.executionPreferences &&
     left.executionResourcesLoaded === right.executionResourcesLoaded &&
     left.executionResourcesUnreadable === right.executionResourcesUnreadable &&
     left.harnesses === right.harnesses &&
-    left.machines === right.machines &&
-    left.mainComputer === right.mainComputer
+    left.machines === right.machines
   );
 }
 

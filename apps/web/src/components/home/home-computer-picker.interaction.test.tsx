@@ -134,7 +134,7 @@ it("says that a Cloud Computer is starting, not that an account is missing", asy
       return source;
     },
   });
-  expect(document.body.textContent).toContain("Your Cloud Computer is starting");
+  expect(document.body.textContent).toContain("Starting your Cloud Computer.");
   expect(document.querySelector(".tasks-home__hero .hero__subtitle")).toBeNull();
 });
 

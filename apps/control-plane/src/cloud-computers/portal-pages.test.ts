@@ -192,10 +192,9 @@ describe("Cloud Computer website pages", () => {
       refusal: null,
     });
     for (const fact of [
-      "Your computer stays one of your devices",
-      "You decide when to switch",
-      "choose Get it ready in Devices to copy Opensteer’s files to the cloud",
-      "Sign in to your sites and AI accounts again on the Cloud Computer.",
+      "You switch when you like, in Devices",
+      "everything in it is copied to your Cloud Computer while you work: tasks, messages, automations, connected apps and your agents’ files",
+      "Sign in to your sites and AI accounts once on your Cloud Computer.",
     ])
       expect(body).toContain(words(fact));
     expect(body).not.toContain(words("stays connected"));
