@@ -398,6 +398,13 @@ export function registerCloudComputerRoutes(
   // A Cloud Computer's health report, with the credentials of its backup report: the latest one
   // is kept, and a problem that needs someone is logged for the operator's digest.
   const healthLimit = new BootRateLimit();
+  const health = HomeHealthReportSchema.or(
+    z.strictObject({
+      lastUpdate: HomeHealthReportSchema.shape.lastUpdate.unwrap().extend({
+        result: z.enum(["rolled-back", "failed", "not-retried"]),
+      }),
+    }),
+  );
   app.post(`${provisionerPath}/health`, { bodyLimit: 16_384 }, async (request, reply) => {
     privateResponse(reply);
     const { id } = params.parse(request.params);
@@ -408,15 +415,17 @@ export function registerCloudComputerRoutes(
         .send({
           error: { code: "rate_limited", message: "Too many Cloud Computer health reports" },
         });
-    const report = HomeHealthReportSchema.safeParse(request.body);
-    if (!report.success || report.data.home !== "cloud-computer")
+    const report = health.safeParse(request.body);
+    if (!report.success || ("home" in report.data && report.data.home !== "cloud-computer"))
       throw new ControlPlaneError("bad_request", "Invalid Cloud Computer health report");
-    const codes = await store.reportHealthForHome(
+    const { codes, held } = await store.reportHealthForHome(
       id,
       request.headers.authorization,
       report.data,
       request.headers[managedWorkspaceHeader] === "1",
     );
+    if (held) logAccountEvent(request.log, "account.home_release.refused", held, held.message);
+    if (!("schema" in report.data)) return reply.code(204).send();
     const unhealthy = Object.values(report.data.services ?? {}).some(
       (health) => health === "unhealthy" || health === "stopped",
     );

@@ -506,15 +506,19 @@ configured_feed() {
 
 # ask_account ROUTE ANSWER [PREVIOUS_TAG NEW_TAG]: GET a managed Home's own route on its Opensteer account
 # (/v1/cloud-computers/<id>/<route>) with its OIDC client credentials, as the egress check does.
-# Succeeds only on HTTP 200. A conditional check returns 3 for an unchanged feed.
+# A conditional GET returns 3 for an unchanged feed. For health, POST the update failure
+# in the third argument instead and expect HTTP 204.
 ask_account() {
-  local route=$1 answer=$2 origin id client_id status conditional=false options=()
+  local route=$1 answer=$2 origin id client_id status conditional=false options=() expected=200
   origin=$(sed -n "s/^OPENSTEER_HOME_ACCOUNT_ORIGIN='\([^']*\)'$/\1/p" "$home_dir/config.env")
   id=$(sed -n "s/^OPENSTEER_HOME_MANAGED_ID='\([^']*\)'$/\1/p" "$home_dir/config.env")
   client_id=$(sed -n "s/^OPENSTEER_HOME_OIDC_CLIENT_ID='\([^']*\)'$/\1/p" "$home_dir/config.env")
   [[ $origin =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?$ && $id =~ ^cc_[a-f0-9-]{36}$ &&
     $client_id =~ ^occ_[a-f0-9-]{36}$ && -s "$home_dir/secrets/oidc_client_secret" ]] || return
-  if [[ -n ${3:-} ]]; then
+  if [[ $route == health ]]; then
+    options=(--header 'Content-Type: application/json' --data "$3")
+    expected=204
+  elif [[ -n ${3:-} ]]; then
     options=(--etag-save "$4")
     if [[ -s $3 && -n $(find "$3" -mmin -60) ]]; then
       conditional=true
@@ -527,7 +531,7 @@ ask_account() {
       --output "$answer" --write-out '%{http_code}' \
       "${options[@]}" -- "$origin/v1/cloud-computers/$id/$route") || return 1
   if $conditional && [[ $status == 304 ]]; then return 3; fi
-  [[ $status == 200 ]]
+  [[ $status == "$expected" ]]
 }
 
 # managed_release RELEASE RECIPE [PREVIOUS_TAG]: the release a managed Home's Opensteer account names now, and

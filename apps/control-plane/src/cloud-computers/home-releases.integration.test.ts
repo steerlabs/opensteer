@@ -4,6 +4,7 @@ import {
   CloudComputerReleaseFeedResponseSchema,
   cloudComputerReleaseFeedPath,
 } from "@opensteer/control-plane-protocol";
+import { cloudComputerHealthPath, reportTime } from "@opensteer/protocol/problems";
 import { expect, it } from "vitest";
 import { cloudComputerFixture, integration } from "./cloud-computers.test-support.js";
 import { newerVersion } from "./home-releases.js";
@@ -69,6 +70,88 @@ integration("the release a Cloud Computer is given", () => {
     expect(await given()).toBe("1.2.9");
     await expect(operator("home-release-unhold", "1.2.9")).rejects.toThrow("Nobody holds");
     await expect(operator("home-release-hold", "latest", "why")).rejects.toThrow("x.y.z");
+  });
+
+  it.each(["rolled-back", "failed", "not-retried"])(
+    "holds the offered release once on an authenticated update failure (%s)",
+    async (result) => {
+      f.app.log.level = "warn";
+      const { id } = await f.buy();
+      const made = (await f.getDesired(id))!;
+      const booted = await f.bootable(made);
+      expect((await f.complete(made)).statusCode).toBe(200);
+      const { clientId, clientSecret } = booted.managedHome!.oidc;
+      const authorization = `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString("base64")}`;
+      const report = (toVersion: string, at = reportTime(f.now), auth = authorization) =>
+        f.http({
+          method: "POST",
+          url: cloudComputerHealthPath(id),
+          headers: { authorization: auth },
+          payload: {
+            schema: 1,
+            home: "cloud-computer",
+            version: "1.2.3",
+            problems: [],
+            lastUpdate: { result, at, fromVersion: "1.2.3", toVersion },
+          },
+        });
+      await name("1.2.8");
+      await name("1.2.9");
+      expect((await report("1.2.9", reportTime(f.now), "Basic wrong")).statusCode).not.toBe(204);
+      expect((await report("1.2.8")).statusCode).toBe(204);
+      expect((await report("1.2.9", reportTime(f.now.getTime() - 120000))).statusCode).toBe(204);
+      expect(await given()).toBe("1.2.9");
+      await Promise.all([report("1.2.9"), report("1.2.9")]);
+      expect(await given()).toBe("1.2.8");
+      expect(f.logs.filter((line) => line.includes("account.home_release.refused"))).toHaveLength(
+        1,
+      );
+      expect(await operator("home-releases")).toMatchObject({
+        releases: [{ state: "held", why: expect.stringContaining(result) }, { state: "named" }],
+      });
+    },
+  );
+
+  it("can hold immediately without a working Host or replacing its last report", async () => {
+    const { id } = await f.buy();
+    const made = (await f.getDesired(id))!;
+    const { clientId, clientSecret } = (await f.bootable(made)).managedHome!.oidc;
+    expect((await f.complete(made)).statusCode).toBe(200);
+    const authorization = `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString("base64")}`;
+    const post = (payload: object) =>
+      f.http({
+        method: "POST",
+        url: cloudComputerHealthPath(id),
+        headers: { authorization },
+        payload,
+      });
+    const health = {
+      schema: 1,
+      home: "cloud-computer",
+      version: "1.2.3",
+      disk: "70-85",
+      problems: [],
+    };
+    expect((await post(health)).statusCode).toBe(204);
+    await name("1.2.10");
+    const update = { fromVersion: "1.2.3", toVersion: "1.2.10", at: reportTime(f.now) };
+    expect((await post({ lastUpdate: { ...update, result: "updated" } })).statusCode).toBe(400);
+    expect(
+      (await post({ lastUpdate: { ...update, result: "failed", note: "private" } })).statusCode,
+    ).toBe(400);
+    expect(await given()).toBe("1.2.10");
+    const failed = { lastUpdate: { ...update, result: "failed" } };
+    expect((await post(failed)).statusCode).toBe(204);
+    expect(await given()).toBe("1.2.3");
+    expect(await database.selectFrom("cloudComputerHealth").select("report").execute()).toEqual([
+      { report: health },
+    ]);
+    // A later operator decision wins over replay of an earlier attempt.
+    f.now = new Date(f.now.getTime() + 120_000);
+    await operator("home-release-unhold", "1.2.10");
+    await name("1.2.10");
+    expect((await post(failed)).statusCode).toBe(204);
+    expect(await given()).toBe("1.2.10");
   });
 
   it("is none, and a Home is told nothing, while the only one there is is held", async () => {

@@ -149,9 +149,10 @@ function network(answer: object | null, bundle?: string) {
     join(work, "curl"),
     `#!/usr/bin/env bash
 cat > /dev/null
-out='' url=''
-while (($#)); do case $1 in --output) out=$2; shift 2 ;; --) url=$2; shift 2 ;; *) shift ;; esac; done
+out='' url='' body=''
+while (($#)); do case $1 in --data) body=$2; shift 2 ;; --output) out=$2; shift 2 ;; --) url=$2; shift 2 ;; *) shift ;; esac; done
 case $url in
+  */health) echo "$body" > "${work}/reported.json"; printf 204 ;;
   */release-feed) ${
     answer === null
       ? "exit 7"
@@ -386,6 +387,9 @@ it.each([
   );
   expect(result.stderr).toContain(`releases/${b}/database.dump`);
   expect(lastUpdate()).toMatchObject({ result: "rolled-back" });
+  expect(JSON.parse(readFileSync(join(work, "reported.json"), "utf8"))).toEqual({
+    lastUpdate: lastUpdate(),
+  });
   // It is remembered, by the directory of its first failure, before A starts again.
   expect(readFileSync(join(home, "update.failed"), "utf8")).toMatch(
     new RegExp(`^${b} [0-9a-f]{64} \\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:00Z\\n$`, "u"),

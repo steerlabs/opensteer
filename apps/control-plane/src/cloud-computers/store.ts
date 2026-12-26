@@ -7,6 +7,7 @@ import {
   holdHomeRelease,
   homeReleaseHeld,
   listHomeReleases,
+  newerVersion,
   type HomeRelease,
 } from "./home-releases.js";
 import { givenBilling, givenSubscription, isGiven } from "./given.js";
@@ -2801,16 +2802,20 @@ export class CloudComputerStore {
   async reportHealthForHome(
     id: CloudComputerId,
     authorization: string | undefined,
-    report: HomeHealthReport,
+    report: HomeHealthReport | { lastUpdate: NonNullable<HomeHealthReport["lastUpdate"]> },
     supportsWorkspace = false,
-  ): Promise<ProblemCode[]> {
+  ) {
     // Reject bad credentials without a transaction. Recheck under the row
     // lock so rotation or deletion between the read and write wins.
     await this.#requireBootedHome(this.#db, id, authorization, "read");
-    const setup = await this.#db.transaction().execute(async (tx) => {
+    const { setup, held } = await this.#db.transaction().execute(async (tx) => {
       const home = await this.#requireBootedHome(tx, id, authorization, "share");
       const workspaceGeneration = supportsWorkspace ? home.generation : null;
       const receivedAt = this.#now();
+      const held = await this.#holdFailedUpdate(tx, report.lastUpdate, receivedAt);
+      // Root can report a failed switch even when the Host cannot run. Keep the Host's
+      // own time, problems and workspace negotiation intact in that case.
+      if (!("schema" in report)) return { setup: false, held };
       await tx
         .insertInto("cloudComputerHealth")
         .values({ computerId: id, receivedAt, workspaceGeneration, report: JSON.stringify(report) })
@@ -2820,21 +2825,54 @@ export class CloudComputerStore {
             .doUpdateSet({ receivedAt, workspaceGeneration, report: JSON.stringify(report) }),
         )
         .execute();
-      return (
-        supportsWorkspace &&
-        home.personalLinux &&
-        !home.workspaceAllocated &&
-        home.bootstrapReceiptAt
-      );
+      return {
+        held,
+        setup:
+          supportsWorkspace &&
+          home.personalLinux &&
+          !home.workspaceAllocated &&
+          home.bootstrapReceiptAt,
+      };
     });
     if (setup) await this.#ensurePrimaryComputer(id);
-    return [
-      ...new Set(
-        report.problems
-          .filter(({ code }) => problemTable[code].severity === "needs-you")
-          .map(({ code }) => code),
-      ),
-    ];
+    const problems = "schema" in report ? report.problems : [];
+    const codes = new Set<ProblemCode>(
+      problems
+        .filter(({ code }) => problemTable[code].severity === "needs-you")
+        .map(({ code }) => code),
+    );
+    return { codes: [...codes], held };
+  }
+
+  // One authenticated Home can stop the release it was offered. It cannot name a release,
+  // change a manual hold, block a future version or make an old failure follow a new offer.
+  async #holdFailedUpdate(tx: TransactionDb, update: HomeHealthReport["lastUpdate"], now: Date) {
+    if (
+      !this.#options.config.restoreRead ||
+      !update?.fromVersion ||
+      !update.toVersion ||
+      !["rolled-back", "failed", "not-retried"].includes(update.result)
+    )
+      return;
+    const version = update.toVersion;
+    const at = Date.parse(update.at);
+    if (
+      !Number.isFinite(at) ||
+      at > now.getTime() ||
+      !newerVersion(version, update.fromVersion) ||
+      (await findHomeRelease(tx, this.#options.config))?.version !== version
+    )
+      return;
+    const why = `A Home reported ${update.result} updating from ${update.fromVersion} to ${version}. This release is held.`;
+    const changed = await tx
+      .updateTable("homeReleases")
+      .set({ state: "held", why, lookedAt: now })
+      .where("version", "=", version)
+      .where("state", "=", "named")
+      // The reporter truncates to a minute.
+      .where("namedAt", "<", new Date(at + 60_000))
+      .executeTakeFirstOrThrow();
+    return changed.numUpdatedRows ? { version, message: why } : undefined;
   }
 
   /**
