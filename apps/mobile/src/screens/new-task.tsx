@@ -29,6 +29,7 @@ import {
   taskMark,
   mutationIdempotencyKey,
   newTaskExecution,
+  quietReturn,
   newTaskPlace,
   placementForSelection,
   rememberFreePick,
@@ -615,7 +616,9 @@ function NewTask(
       draft={{ drafts, key: draftKey }}
       voice={props.voice === true}
       onVoiceLine={setLine}
-      execution={execution}
+      execution={
+        mainComputerLine ? { ...execution, placements: placements.map(quietReturn) } : execution
+      }
       folder={manager ? managerStart.folder : activeFolder}
       hostClient={hostClient}
       inputRef={input}

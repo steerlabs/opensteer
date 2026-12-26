@@ -1,3 +1,4 @@
+import { mainComputerNotice } from "@opensteer/client/computers";
 import {
   TaskHistoryContext,
   useTaskHistory,
@@ -66,6 +67,7 @@ import {
   applyTaskExecution,
   lastOwnMessage,
   placementForSelection,
+  quietReturn,
   readsAsConversation,
   taskWorkView,
   threadActivity,
@@ -252,6 +254,7 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
   const environmentStatus =
     environments.find((item) => item.id === environmentId)?.status ?? "disconnected";
   const computerRemoved = taskComputerRemoved({ environmentId, environments });
+  const computerHeld = mainComputerNotice(snapshot) !== null;
   const taskComputer = useMemo(() => {
     const computer = executionComputerForEnvironment({
       environmentId,
@@ -259,21 +262,21 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
       localRunner,
       machines,
     });
+    if (computerHeld && computer?.returning) return quietReturn(computer);
     // A disconnected or stopped computer needs a name even on a single-computer setup.
     if (!computer?.online || computer.agentsStopped) return computer;
     return showTaskComputerLabel({ environmentId, environments }) ? computer : null;
-  }, [environmentId, environments, localRunner, machines]);
+  }, [computerHeld, environmentId, environments, localRunner, machines]);
   // Offer the same accounts that can actually carry a call here.
-  const executionPlacements = useMemo(
-    () =>
-      placements.filter(
-        (placement) =>
-          placement.environmentId === environmentId &&
-          (!voiceHistory ||
-            voiceAccountEligible({ environments, harnesses }, placement.harnessInstanceId)),
-      ),
-    [environmentId, environments, harnesses, placements, voiceHistory],
-  );
+  const executionPlacements = useMemo(() => {
+    const offered = placements.filter(
+      (placement) =>
+        placement.environmentId === environmentId &&
+        (!voiceHistory ||
+          voiceAccountEligible({ environments, harnesses }, placement.harnessInstanceId)),
+    );
+    return computerHeld ? offered.map(quietReturn) : offered;
+  }, [computerHeld, environmentId, environments, harnesses, placements, voiceHistory]);
   const shell = useMemo<ThreadShell>(
     () => ({
       executionPreferences,

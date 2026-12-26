@@ -6882,6 +6882,37 @@ it("says nothing of the main computer while it is there, and its offline status 
   });
   await settle();
   expect(container.querySelector("header")?.textContent).toContain(`${name} offline`);
+  host.move({
+    ...initial,
+    loadedResources: ["environment", "harness", "harness-catalog"],
+    environments: initial.environments.map((env) =>
+      env.id === id
+        ? {
+            ...env,
+            connected: false,
+            managedWorkspace: true,
+            status: "disconnected",
+            workspaceReturn: {
+              reason: "restarting",
+              expectedAt: "2026-12-26T12:02:00.000Z",
+              expiresAt: "2026-12-26T12:04:00.000Z",
+            },
+          }
+        : env,
+    ),
+  });
+  await settle();
+  expect(container.querySelector("header")?.textContent).toContain("Restarting, about 2 min");
+  expect(container.querySelector("header")?.textContent).not.toContain("offline");
+  const returning = host.client.getSnapshot();
+  host.move({ ...returning, mainComputer: mockMainComputerStatus("moving-packing") });
+  await settle();
+  expect(text(container)).toContain("Switching to Alex's MacBook Pro.");
+  expect(container.querySelector("header")?.textContent).not.toContain("Restarting");
+  expect(container.querySelector("header")?.textContent).not.toContain("offline");
+  host.move({ ...returning, mainComputer: mockMainComputerStatus("ok") });
+  await settle();
+  expect(container.querySelector("header")?.textContent).toContain("Restarting, about 2 min");
   // A Cloud Computer that a task wakes is asleep, not gone.
   host.move({
     ...initial,

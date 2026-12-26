@@ -50,6 +50,7 @@ import {
   taskWorkView,
   threadActivity,
   threadActivityIndicator,
+  quietReturn,
   threadPlacementOptions,
   threadComposerPlaceholder,
   threadStartWait,
@@ -752,6 +753,8 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
         })
       : null,
   );
+  const mainComputerLine = useMainComputerNotice(hostClient);
+  const computerHeld = mainComputerLine !== null;
   const connectionLabel =
     canRespond && computerRemoved && thread
       ? removedDevice
@@ -761,12 +764,14 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
           : `${thread.runnerLabel} was removed`
       : canRespond && taskComputer?.agentsStopped
         ? taskComputer.detail
-        : canRespond && environment?.status === "disconnected" && !computerPending
+        : canRespond &&
+            environment?.status === "disconnected" &&
+            !computerPending &&
+            !(computerHeld && taskComputer?.returning)
           ? (taskComputer?.returning ??
             `${taskComputer?.name ?? environment.name} ${taskComputer && wakesForTask(taskComputer) ? (startHold || waking ? "waking" : "asleep") : "offline"}`)
           : null;
 
-  const mainComputerLine = useMainComputerNotice(hostClient);
   const continueOffer =
     thread && canRespond && snapshot.voiceHistory === null
       ? continueOnMainOffer({
@@ -1281,10 +1286,10 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     [onOpenThread, threadId],
   );
   // Access capabilities follow the engine that will enforce them.
-  const placements = useMemo(
-    () => threadPlacementOptions(snapshot.environments, snapshot.harnesses),
-    [snapshot.environments, snapshot.harnesses],
-  );
+  const placements = useMemo(() => {
+    const offered = threadPlacementOptions(snapshot.environments, snapshot.harnesses);
+    return computerHeld ? offered.map(quietReturn) : offered;
+  }, [computerHeld, snapshot.environments, snapshot.harnesses]);
   const placement =
     placements.find((option) => option.harnessInstanceId === thread?.harnessInstanceId) ?? null;
   const limitRecovery = useUsageLimitRecovery({

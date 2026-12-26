@@ -821,6 +821,38 @@ describe("Expo engine/account/model journeys", () => {
     expect(capsule?.querySelectorAll('[data-lines="1"][data-ellipsis="tail"]')).toHaveLength(1);
   });
 
+  it("keeps a managed return in the capsule and its accessible name", async () => {
+    const { ComposerPills } = await import("../thread/composer-pills.js");
+    const container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    for (const returning of ["", "Restarting, about 2 min"]) {
+      await act(async () =>
+        root!.render(
+          <ComposerPills
+            accessMode="auto"
+            accessModes={null}
+            blockedReason="Offline"
+            disabledReason={null}
+            engineName="OpenAI"
+            modelLabel="Astra"
+            model={null}
+            modelOptions={{}}
+            onOpenModel={() => undefined}
+            onPresent={() => undefined}
+            returning={returning}
+          />,
+        ),
+      );
+      const button = container.querySelector("button");
+      expect(button?.textContent).toBe(returning ? `Astra ${returning}` : "Astra");
+      expect(button?.getAttribute("aria-label")).toBe(
+        returning ? `AI: OpenAI · Astra · ${returning}` : "AI: OpenAI · Astra",
+      );
+      expect(button?.getAttribute("aria-description")).not.toContain("Offline");
+    }
+  });
+
   it("edits the current choice's options and access from the root sheet", async () => {
     await mount();
     await act(async () =>

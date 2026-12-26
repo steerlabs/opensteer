@@ -5,6 +5,7 @@ import { accountNote } from "./execution-menu.js";
 import type { EnvironmentSummary, HarnessSummary } from "./client.js";
 import {
   compatibleThreadPlacements,
+  quietReturn,
   defaultThreadPlacement,
   resolveThreadPlacement,
   threadPlacementOptions,
@@ -204,6 +205,10 @@ describe("Thread placement", () => {
       harnesses,
     );
     expect(account?.available).toBe(false);
+    expect(accountNote(account!)).toBe(label);
+    const held = quietReturn(account!);
+    expect(accountNote(held)).toBe(workspaceReturn ? "" : "Offline");
+    expect(held.available).toBe(false);
     expect(accountNote(account!)).toBe(label);
   });
 

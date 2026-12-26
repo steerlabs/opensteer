@@ -37,6 +37,12 @@ type ThreadPlacementAvailability =
   | "authentication-required"
   | "unavailable";
 
+/** The Switch already explains the pause above the message box. Keep the
+ * computer's availability and silence its estimate without falling back to Offline. */
+export function quietReturn<T extends { readonly returning?: string }>(item: T): T {
+  return item.returning ? { ...item, returning: "" } : item;
+}
+
 /**
  * One account of one AI engine on one work location, and whether a Thread can
  * run there right now. Three names travel with it: `engineName` is the engine
