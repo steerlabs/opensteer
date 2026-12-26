@@ -1,9 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { BrowserSourceId, DeploymentId } from "@opensteer/core";
-import type {
-  ChromeNativeRequest,
-  ChromeNativeResponse,
-} from "@opensteer/protocol/browser-sources";
+import type { DeploymentId } from "@opensteer/core";
+import type { ChromeNativeResponse } from "@opensteer/protocol/browser-sources";
 import { DesktopHostApiError } from "../connections/desktop-host-api.js";
 
 /**
@@ -26,7 +23,6 @@ export interface ChromeNativeConnectPorts {
   readonly pair: (input: {
     readonly deploymentId: DeploymentId;
     readonly idempotencyKey: string;
-    readonly replaceSourceId?: BrowserSourceId;
   }) => Promise<{ readonly invitation: string }>;
   readonly resolveLocalTarget: () => Promise<ChromeNativeLocalTarget | null>;
 }
@@ -46,8 +42,8 @@ function defaultChromeName(machineName: string): string {
  */
 export function createChromeNativeConnectHandler(
   ports: ChromeNativeConnectPorts,
-): (request?: ChromeNativeRequest) => Promise<ChromeNativeResponse> {
-  return async (request) => {
+): () => Promise<ChromeNativeResponse> {
+  return async () => {
     if (!(await ports.isSignedIn())) {
       return { ok: false, reason: "not-signed-in" };
     }
@@ -55,21 +51,16 @@ export function createChromeNativeConnectHandler(
     if (!target) {
       return { ok: false, reason: "not-connected" };
     }
-    const replaces = request?.profiles?.find(
-      (profile) => profile.deploymentId === target.deploymentId,
-    )?.sourceId;
     try {
       if (target.place === "device") await ports.bindDeviceSession(target.deploymentId);
       const [{ invitation }, name] = await Promise.all([
         ports.pair({
           deploymentId: target.deploymentId,
-          ...(replaces ? { replaceSourceId: replaces } : {}),
           idempotencyKey: `chrome-native:${randomUUID()}`,
         }),
         ports.computerName().catch(() => ""),
       ]);
       return {
-        ...(replaces ? { replaces } : {}),
         defaultName: defaultChromeName(name),
         invitation,
         ok: true,
@@ -78,9 +69,7 @@ export function createChromeNativeConnectHandler(
       if (error instanceof DesktopHostApiError && error.code === "unauthorized") {
         return { ok: false, reason: "not-signed-in" };
       }
-      // "unavailable" also means an older desktop didn't understand the request.
-      // Never retry a refused replacement as an untargeted pairing.
-      return { ok: false, reason: replaces ? "not-connected" : "unavailable" };
+      return { ok: false, reason: "unavailable" };
     }
   };
 }

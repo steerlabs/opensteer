@@ -3,6 +3,7 @@ import { isLoopbackHostname } from "@opensteer/browser-source-wire/frozen";
 import {
   verifyBrowserSourceChallenge,
   verifyBrowserSourceRouteChanged,
+  type BrowserSourceInvitation,
 } from "@opensteer/browser-source-wire/frozen";
 import {
   BrowserExtensionInstallTypeSchema,
@@ -1067,6 +1068,20 @@ async function waitForState(
   }
 }
 
+/** The connection a new pairing replaces: one Deployment keeps one signing key. */
+function existingFor(
+  connections: readonly Connection[],
+  invitation: BrowserSourceInvitation,
+): Connection | null {
+  return (
+    connections.find(
+      (item) =>
+        item.deploymentId === invitation.authority.document.deploymentId &&
+        item.publicKey === invitation.authority.publicKey.spki,
+    ) ?? null
+  );
+}
+
 /**
  * Asks the Opensteer desktop app on this computer for a fresh invitation over
  * Chrome Native Messaging and completes the challenge/registration flow.
@@ -1087,49 +1102,24 @@ async function connectViaNativeHost(options?: { readonly force?: boolean }): Pro
     endPairing = resolve;
   });
   try {
-    const connections = await loadConnections();
     if (!options?.force) {
       // The person's Disconnect, and an end the Home made, hold until the person chooses Connect.
       if (!(await mayConnectByItself())) return;
+      const connections = await loadConnections();
       if (!connections.some(needsReplacement) && hasWorkingConnection(connections)) {
         nativeState = "idle";
         return;
       }
     }
     nativeState = "connecting";
-    const profiles = connections
-      .filter(
-        (item) =>
-          item.held?.state !== "ended" &&
-          !connections.some((other) => other !== item && other.deploymentId === item.deploymentId),
-      )
-      .map(({ deploymentId, sourceId }) => ({ deploymentId, sourceId }));
-    const reply = await requestNativeInvitation(profiles);
+    const reply = await requestNativeInvitation();
     if (!reply.ok) {
       nativeState = "needs-desktop";
       return;
     }
     const invitation = readInvitation(reply.invitation);
     const saved = await loadConnections();
-    // A move gives the Home a new signing key. Only the signed-in desktop can
-    // confirm that this Home still holds the exact profile we want to replace.
-    const sameHome = saved.filter(
-      (item) => item.deploymentId === invitation.authority.document.deploymentId,
-    );
-    const pinned = sameHome.find((item) => item.publicKey === invitation.authority.publicKey.spki);
-    // An ended profile is gone from the Home. On an explicit reconnect, keep
-    // its local site choices even if the Home moved. Only a pinned key gets the old token.
-    const ended =
-      options?.force && sameHome.length === 1 && sameHome[0]?.held?.state === "ended"
-        ? sameHome[0]
-        : undefined;
-    const existing = reply.replaces
-      ? sameHome.find((item) => item.sourceId === reply.replaces && item.held?.state !== "ended")
-      : (pinned ?? ended);
-    if (!existing && (reply.replaces || sameHome.length)) {
-      nativeState = "needs-desktop";
-      return;
-    }
+    const existing = existingFor(saved, invitation);
     // An upgrade may replace only its own profile on the same, pinned Opensteer.
     if (
       !options?.force &&
@@ -1150,8 +1140,7 @@ async function connectViaNativeHost(options?: { readonly force?: boolean }): Pro
       deploymentName: invitation.deploymentName,
       destination,
       name,
-      replaces:
-        pinned && !reply.replaces ? { sourceId: pinned.sourceId, token: pinned.token } : null,
+      replaces: existing ? { sourceId: existing.sourceId, token: existing.token } : null,
     });
     if (existing) {
       const old = links.get(existing.sourceId);

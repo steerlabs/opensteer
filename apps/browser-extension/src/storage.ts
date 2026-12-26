@@ -184,8 +184,7 @@ export async function addConnection(
   return await serialize(async () => {
     const { connections: existing, quarantined } = await readState();
     const sameIdentity = (item: Connection): boolean =>
-      item.deploymentId === connection.deploymentId &&
-      (item.publicKey === connection.publicKey || item.sourceId === replacedSourceId);
+      item.deploymentId === connection.deploymentId && item.publicKey === connection.publicKey;
     if (existing.some((item) => item.sourceId === connection.sourceId && !sameIdentity(item)))
       throw new Error("This connection conflicts with a saved connection.");
     const previous = existing.filter(sameIdentity);

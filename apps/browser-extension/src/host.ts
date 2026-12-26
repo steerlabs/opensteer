@@ -17,7 +17,6 @@ import {
 import {
   ChromeNativeResponseSchema,
   opensteerChromeNativeHostName,
-  type ChromeNativeRequest,
   type ChromeNativeResponse,
 } from "@opensteer/browser-source-wire/native";
 import { readHostJson } from "./json.js";
@@ -44,24 +43,13 @@ export class ConnectProblem extends Error {
 
 const hostJson = { maximumBytes: 16_384 } as const;
 
-export async function requestNativeInvitation(
-  profiles?: ChromeNativeRequest["profiles"],
-): Promise<ChromeNativeResponse> {
+export async function requestNativeInvitation(): Promise<ChromeNativeResponse> {
   try {
     const raw = await chrome.runtime.sendNativeMessage(opensteerChromeNativeHostName, {
       type: "connect",
       version: 1,
-      ...(profiles?.length ? { profiles } : {}),
     });
     const parsed = ChromeNativeResponseSchema.safeParse(raw);
-    // Older desktop apps reject additional request fields before issuing any invitation.
-    if (
-      profiles?.length &&
-      parsed.success &&
-      !parsed.data.ok &&
-      parsed.data.reason === "unavailable"
-    )
-      return requestNativeInvitation();
     return parsed.success ? parsed.data : { ok: false, reason: "unavailable" };
   } catch {
     return { ok: false, reason: "not-running" };

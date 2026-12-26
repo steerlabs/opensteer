@@ -6,7 +6,6 @@ import {
   ChromeNativeResponseSchema,
   chromeNativeMaxRequestBytes,
   chromeNativeMaxResponseBytes,
-  type ChromeNativeRequest,
   type ChromeNativeResponse,
 } from "@opensteer/protocol/browser-sources";
 import {
@@ -27,7 +26,7 @@ export interface ChromeNativeHostServerOptions {
   readonly connectionTimeoutMs?: number;
   readonly helperPath: string;
   readonly log?: (event: string, fields?: Readonly<Record<string, string>>) => void;
-  readonly onConnect: (request: ChromeNativeRequest) => Promise<ChromeNativeResponse>;
+  readonly onConnect: () => Promise<ChromeNativeResponse>;
   readonly peerVerifyTimeoutMs?: number;
   readonly socketPath: string;
   readonly verifyPeer?: ChromeNativePeerVerifier;
@@ -208,7 +207,7 @@ export class ChromeNativeHostServer {
         return;
       }
       void this.#queue
-        .run(() => this.#options.onConnect(parsed.data))
+        .run(() => this.#options.onConnect())
         .then(
           (response) => ChromeNativeResponseSchema.parse(response),
           (): ChromeNativeResponse => ({ ok: false, reason: "unavailable" }),
