@@ -8,6 +8,7 @@ import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import { describe, expect, it } from "vitest";
 import { mockMainComputerStatus } from "../mock/mock-host-client.js";
 import {
+  besideSwitch,
   cantOpenWords,
   cloudComputerStarting,
   mainComputerChangeConsequences,
@@ -81,6 +82,18 @@ describe("the computer Opensteer can switch to", () => {
     // All there, put off once, never begun or stopped: the same to a person.
     for (const cloud of [{ copied: 1 }, { copied: 1, notNow: true }, {}])
       expect(row(waiting(cloud))).toEqual(["Cloud Computer", null, "Switch"]);
+  });
+
+  it("has one row while it is switched to, unless its name says nothing", () => {
+    const names = (scene: Parameters<typeof status>[0], rows: readonly string[]) =>
+      besideSwitch(status(scene), rows, (name) => name);
+    const to = "Alex's MacBook Pro";
+    for (const scene of ["moving", "moving-copying", "moving-packing"] as const) {
+      expect(names(scene, [to, "Studio"])).toEqual(["Studio"]);
+      expect(names(scene, [to, to, "Studio"])).toEqual([to, to, "Studio"]);
+    }
+    for (const scene of ["ok", "cloud-copying", "moved"] as const)
+      expect(names(scene, [to, "Cloud Computer"])).toEqual([to, "Cloud Computer"]);
   });
 
   it("can be stopped while the copy waits too, and says what for", () => {

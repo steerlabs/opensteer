@@ -258,6 +258,20 @@ export function mainComputerSwitch(
   };
 }
 
+/**
+ * The other computers a page lists: the one Opensteer switches to has its row beside the main one
+ * meanwhile. The status only names it, so where two have that name both stay.
+ */
+export function besideSwitch<Row>(
+  status: MainComputerStatus | null | undefined,
+  rows: readonly Row[],
+  nameOf: (row: Row) => string,
+): readonly Row[] {
+  const view = mainComputerSwitch(status, "");
+  const named = view && !view.cloud ? rows.filter((row) => nameOf(row) === view.name) : [];
+  return named.length === 1 ? rows.filter((row) => row !== named[0]) : rows;
+}
+
 /** Stop, of a switch that was pressed or of files that only go ahead. */
 export function mainComputerStopCommand(stops: NonNullable<MainComputerSwitchView["stops"]>) {
   return {
