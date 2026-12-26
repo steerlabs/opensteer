@@ -5,9 +5,9 @@ const windowMs = 5 * 60_000;
 /** Looked at every second. After a longer gap this computer slept, and nothing before it counts. */
 const asleepMs = 10_000;
 
-/** The minutes people speak in: 1 to 5, then in fives, then whole hours. */
+/** The minutes people speak in: 1 to 10, then in fives, then whole hours. */
 function spoken(minutes: number): number {
-  if (minutes <= 5) return Math.max(1, Math.round(minutes));
+  if (minutes <= 10) return Math.max(1, Math.round(minutes));
   return minutes < 57.5 ? Math.round(minutes / 5) * 5 : Math.max(1, Math.round(minutes / 60)) * 60;
 }
 
@@ -30,7 +30,8 @@ export class TimeLeft {
   ): number | undefined {
     const gap = now - this.#lookedAt;
     this.#lookedAt = now;
-    if (!progress || gap < 0 || gap > asleepMs || progress.held < (this.#held ?? 0))
+    // Less than where the measuring began: it started over. A file that went away takes only its own.
+    if (!progress || gap < 0 || gap > asleepMs || progress.held < (this.#confirmed[0]?.held ?? 0))
       this.#confirmed = [];
     if (progress && this.#held !== null && progress.held > this.#held)
       this.#confirmed.push({ at: now, held: progress.held });
