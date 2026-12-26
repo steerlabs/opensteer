@@ -66,6 +66,7 @@ export const mainComputerCopy = {
   "switch.full": "Couldn’t switch. {computer} is out of space.",
   "switch.failed": "Couldn’t switch. Try again.",
   "switch.resting": "Switching to {target}.",
+  "switch.goesOn": "Your agents go on in a moment.",
   "starting.title": "Starting your Cloud Computer.",
   "continue.action": "Continue on {main}",
   "continue.detail": "It goes on there with its messages so far.",
@@ -271,12 +272,12 @@ export function mainComputerNotice(
     HostSnapshot,
     "environments" | "identityConfig" | "loadedResources" | "machines" | "mainComputer"
   >,
-): (Omit<MainComputerPausedView, "detail"> & { readonly detail: string | null }) | null {
+): MainComputerPausedView | null {
   const status = snapshot.mainComputer;
   if (status?.state === "moving")
     return {
       title: mainComputerWords("switch.resting", { target: mainComputerTargetName(status.target) }),
-      detail: null,
+      detail: mainComputerWords("switch.goesOn"),
     };
   const paused = mainComputerPaused(status);
   if (paused) return paused;
@@ -284,7 +285,7 @@ export function mainComputerNotice(
     ({ filesArriving, managedWorkspace }) => filesArriving && managedWorkspace,
   );
   return cloudComputerStarting(snapshot) || arriving
-    ? { title: mainComputerWords("starting.title"), detail: null }
+    ? { title: mainComputerWords("starting.title"), detail: mainComputerWords("switch.goesOn") }
     : null;
 }
 

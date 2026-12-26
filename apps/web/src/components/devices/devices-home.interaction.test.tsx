@@ -395,7 +395,7 @@ describe("Devices: the main computer card", () => {
       );
       expect(button("Change…")).toBeUndefined();
       expect(container.querySelector(".composer-notice")?.textContent).toBe(
-        rests ? "Switching to Alex's MacBook Pro." : undefined,
+        rests ? "Switching to Alex's MacBook Pro.Your agents go on in a moment." : undefined,
       );
       const dispatch = vi.spyOn(host!, "dispatch");
       await act(async () => button("Stop")!.click());
