@@ -635,7 +635,7 @@ it("reports an update that switched as updated, whether or not its units or its 
 });
 
 /** The next start's recovery, by the code of the release `current` names (this checkout's). */
-function nextStart() {
+function nextStart(recovery?: string) {
   return spawnSync(
     "bash",
     [
@@ -644,9 +644,11 @@ function nextStart() {
        compose() { printf 'compose %s (%s)\\n' "$*" "\${release_dir##*/}" >> "${log}"; }
        docker() { printf 'docker %s\\n' "$*" >> "${log}"; }
        start_pod() { printf 'start_pod (%s)\\n' "\${release_dir##*/}" >> "${log}"; }
+       if [[ -n $2 ]]; then source "$2"; fi
        recover_switch && start_pod`,
       "start",
       join(source, "common.sh"),
+      recovery ?? "",
     ],
     { encoding: "utf8", env: { ...process.env, OPENSTEER_HOME_DIR: home } },
   );
@@ -994,6 +996,37 @@ function oldSplitIn(release: string) {
 
 const sourceFiles = () =>
   Object.fromEntries(releaseFiles.map((file) => [file, readFileSync(join(source, file), "utf8")]));
+
+it("keeps a rollback when the older release finishes it with its own recovery code", () => {
+  const { back, b } = rollBackToA("finish_switch() { kill -KILL $BASHPID; }");
+  expect(back.status).not.toBe(0);
+  expect(current(), back.stderr).toBe(`releases/${running}`);
+  const next = nextStart(join(import.meta.dirname, "home-recovery-legacy.sh"));
+  expect(next.status, next.stderr).toBe(0);
+  expect(readlinkSync(join(home, "previous"))).toBe(`releases/${b}`);
+  expect(existsSync(join(home, "update.pending"))).toBe(false);
+  const again = update(newer);
+  expect(again.stdout, again.stderr).toContain("You went back from 1.2.4");
+  expect(said()).not.toContain("release B release-gate");
+});
+
+it("restores both the way back and prior failures when rollback stops before the rename", () => {
+  const failed = "1.2.5-cccccc other 2024-01-01T01:00:00Z\n";
+  writeFileSync(join(home, "update.failed"), failed);
+  const { back, b } = rollBackToA(`
+    eval "$(declare -f switch_link | sed '1s/switch_link/original_switch_link/')"
+    switch_link() {
+      [[ $2 != "$home_dir/current" ]] || kill -KILL $BASHPID
+      original_switch_link "$@"
+    }`);
+  expect(back.status).not.toBe(0);
+  expect(current(), back.stderr).toBe(`releases/${b}`);
+  const next = nextStart();
+  expect(next.status, next.stderr).toBe(0);
+  expect(readlinkSync(join(home, "previous"))).toBe(`releases/${running}`);
+  expect(readFileSync(join(home, "update.failed"), "utf8")).toBe(failed);
+  expect(existsSync(join(home, "update.pending"))).toBe(false);
+});
 
 it("hands the Home to the release it switched to: after an update only the new release's own code starts it", () => {
   // A Cloud Computer that runs A, with A's split, updates to B, this checkout's code.

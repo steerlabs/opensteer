@@ -1301,6 +1301,26 @@ gate_release() {
   pod_healthy "$(pod_snapshot)" || fail "The new release's services are not all healthy."
 }
 
+# Older releases read only the first line. Always name the original update in that
+# order, even when undoing it. After a rollback the older release then sees its own
+# uncommitted update: it stops the pod and clears the journal, keeping update.failed.
+write_switch() {
+  if [[ -z ${3:-} ]]; then
+    printf '%s %s\n' "${1##*/}" "${2##*/}"
+  else
+    printf '%s %s\nrollback\n' "${2##*/}" "${1##*/}" &&
+      { [[ ! -f "$home_dir/update.failed" ]] || cat "$home_dir/update.failed"; }
+  fi
+}
+
+# The release we are returning to cannot be relied on to write either of these.
+# Until current changes, the journal holds both old values for stop_switch.
+prepare_rollback() {
+  local failed="$home_dir/update.failed"
+  switch_link "releases/${1##*/}" "$home_dir/previous" &&
+    printf '%s\n' "$2" > "$failed.new" && publish_file "$failed.new" "$failed"
+}
+
 # cutover FROM TO [ROLLBACK_RECORD]: the switch from the running release FROM to the prepared TO: update.pending is
 # written, FROM stops with its own files, TO starts with its own code and passes its gate, and
 # `current` is renamed to TO: the commit. Returns 0 when TO is current; 1 when TO's own gate
@@ -1311,8 +1331,7 @@ gate_release() {
 cutover() {
   local from=$1 to=$2 pending="$home_dir/update.pending"
   # What a record or the link names is on disk before it is named.
-  if ! { sync -f -- "$to" && printf '%s %s\n' "${from##*/}" "${to##*/}" > "$pending.new" &&
-    { [[ -z ${3:-} ]] || printf '%s\n' "$3" >> "$pending.new"; } &&
+  if ! { sync -f -- "$to" && write_switch "$@" > "$pending.new" &&
     publish_file "$pending.new" "$pending"; }; then
     rm -f -- "$pending.new" "$pending"
     [[ -e $pending ]] && return 3
@@ -1320,7 +1339,8 @@ cutover() {
   fi
   local rejected=false
   if ! { release_dir=$from compose down && { run_release "$to" release-gate || { rejected=true && false; }; } &&
-    sync -f -- "$to" && switch_link "releases/${to##*/}" "$home_dir/current"; } && [[ $(current_release) != "$to" ]]; then
+    sync -f -- "$to" && { [[ -z ${3:-} ]] || prepare_rollback "$from" "$3"; } &&
+    switch_link "releases/${to##*/}" "$home_dir/current"; } && [[ $(current_release) != "$to" ]]; then
     release_dir=$from stop_switch || return 3
     $rejected && return 1
     return 5
@@ -1332,24 +1352,35 @@ cutover() {
 
 # stop_switch: a switch that did not commit is undone: the Home's whole Compose project stops with
 # the current release's files (--remove-orphans; volumes kept); the caller starts that release.
-stop_switch() { compose down --remove-orphans && rm -f -- "$home_dir/update.pending" && sync "$home_dir"; }
+stop_switch() {
+  local pending="$home_dir/update.pending" failed="$home_dir/update.failed" previous direction
+  compose down --remove-orphans || return
+  direction=$(sed -n '2p' "$pending") || return
+  if [[ $direction == rollback ]]; then
+    read -r previous _ < "$pending" && switch_link "releases/$previous" "$home_dir/previous" &&
+      sed '1,2d' "$pending" > "$failed.new" || return
+    if [[ -s $failed.new ]]; then
+      publish_file "$failed.new" "$failed" || return
+    else
+      rm -f -- "$failed" "$failed.new" && sync "$home_dir" || return
+    fi
+  fi
+  rm -f -- "$pending" && sync "$home_dir"
+}
 
 # finish_switch: after a commit the release before stays as `previous`, the way back, with its dump;
 # older ones go with their images. None of it undoes the commit; until it is done, no other switch
 # starts, and the next start tries it again.
 finish_switch() {
-  local pending="$home_dir/update.pending" from to
+  local pending="$home_dir/update.pending" from to direction
   [[ -f $pending ]] || return 0
-  read -r from to < "$pending" && [[ -d "$home_dir/releases/$from" ]] &&
-    switch_link "releases/$from" "$home_dir/previous" || return
-  # A rollback carries the release to leave alone on the second line. Publish it before
-  # clearing the journal, even if the switch finished on a later start.
-  local failed="$home_dir/update.failed" rollback
-  rollback=$(sed -n '2p' "$pending") || return
-  if [[ -n $rollback ]]; then
-    printf '%s\n' "$rollback" > "$failed.new" && publish_file "$failed.new" "$failed" || return
+  direction=$(sed -n '2p' "$pending") || return
+  if [[ $direction == rollback ]]; then
+    sync "$home_dir" || return
   else
-    rm -f -- "$failed" || return
+    read -r from to < "$pending" && [[ -d "$home_dir/releases/$from" ]] &&
+      switch_link "releases/$from" "$home_dir/previous" || return
+    rm -f -- "$home_dir/update.failed" || return
   fi
   prune_releases
   rm -f -- "$pending" && sync "$home_dir"
@@ -1357,10 +1388,15 @@ finish_switch() {
 
 # recover_switch: a switch a stop left halfway, decided by `current` alone: FROM goes back, TO finishes.
 recover_switch() {
-  local pending="$home_dir/update.pending" from to current
+  local pending="$home_dir/update.pending" from to current direction
   [[ -e $pending || -L $pending ]] || return 0
   current=$(current_release) || return
-  read -r from to < "$pending" || from=''
+  direction=$(sed -n '2p' "$pending") || return
+  if [[ $direction == rollback ]]; then
+    read -r to from < "$pending" || from=''
+  else
+    read -r from to < "$pending" || from=''
+  fi
   case ${current##*/} in
     "$to") finish_switch || echo 'The last update is made; what follows it is finished at the next start.' >&2 ;;
     "$from")
