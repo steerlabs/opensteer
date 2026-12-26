@@ -2,6 +2,7 @@ import type { BrowserTabHistory, BrowserSecurityState } from "@opensteer/core";
 import { useNavigate } from "react-router";
 import { SurfaceMenu, type SurfaceMenuItem } from "../surface-menu.js";
 import { useTabCloser } from "../workspace/tab-closer.js";
+import { BrowserDownloads } from "./browser-downloads.js";
 import { ProfileChip } from "../workspace/profile-chip.js";
 import { Popover } from "../popover.js";
 import { browserAddressParts } from "@opensteer/client/host";
@@ -223,6 +224,7 @@ export const BrowserToolbar = memo(function BrowserToolbar({
         </div>
       ) : null}
       {actions}
+      {place ? <BrowserDownloads /> : null}
       {options ? (
         <BrowserOptions
           place={place}
