@@ -477,7 +477,15 @@ export function Composer({
     // Words, a quote or files handed in are the draft changing: the page it
     // follows freezes as it is.
     else if (restore.text || restore.quote || restore.attachments?.length) freezeContext();
-    if (restore.attachments) restoreAttachments(restore.attachments);
+    if (restore.attachments)
+      restoreAttachments(
+        restore.attachments.map((part) => ({
+          mediaType: part.mediaType,
+          name: part.name,
+          part,
+          sizeBytes: part.sizeBytes ?? 0,
+        })),
+      );
     // A restore that carries no quote is not a reason to drop the one already
     // standing above the field; only an explicit null takes it away.
     if (restore.quote !== undefined) setQuote(restore.quote);
@@ -516,7 +524,7 @@ export function Composer({
 
   const receiveReturned = useRef((_returned: ReturnedToDraft) => {});
   receiveReturned.current = ({ edit, places, quote: returnedQuote, reason, files }) => {
-    if (files) restoreAttachments(files.flatMap((file) => (file.part ? [file.part] : [])));
+    if (files) restoreAttachments(files);
     setDraft(edit);
     if (places?.length) context?.prepend(places);
     if (returnedQuote) setQuote(returnedQuote);

@@ -1,7 +1,8 @@
 import type { ThreadViewSource } from "./scoped-thread-reader.js";
 /*
  * One durable FIFO per task and login. A new task is one entry too: the whole start, its AI
- * choice included, under the key the Home knows it by. Enqueue appends waiting. Browser drafts
+ * choice included, under the key the Home knows it by. It names the task it makes, so the task
+ * can be open before the Home has it. Enqueue appends waiting. Browser drafts
  * record the consumed revision in the same commit, so discard and send have
  * one winner.
  * A dispatcher claims the head with an expiring lease before sending the frozen
@@ -25,6 +26,7 @@ import {
   isOutboxCommand,
   messageDraftParts,
   outboxLane,
+  startedTaskId,
   type OutboxCommand,
   type StoredCommand,
 } from "./pending-send.js";
@@ -33,6 +35,7 @@ import type { HostClient, MessageEntry, TranscriptEntry } from "./client.js";
 import { hostApi } from "@opensteer/protocol";
 import {
   clientScopeKey,
+  type ClientConnectionState,
   type ClientScope,
   type ClientSession,
 } from "../connections/connection-controller.js";
@@ -965,9 +968,7 @@ class SessionMessageOutbox implements MessageOutbox {
   }
 
   #startsRun(command: OutboxCommand): boolean {
-    return (
-      command.type === "thread.sendMessage" && this.#options.startsRun?.(command.threadId) === true
-    );
+    return command.type === "thread.start" || this.#options.startsRun?.(command.threadId) === true;
   }
 
   #storageFailed(): void {
@@ -1057,8 +1058,14 @@ export function initializeMessageOutbox(
       );
     },
     prepare: (command) => {
-      const origin = client.messageOrigin?.();
-      return command.origin || !origin ? command : { ...command, origin };
+      const origin = command.origin ?? client.messageOrigin?.();
+      return {
+        ...command,
+        ...(origin ? { origin } : {}),
+        ...(command.type === "thread.start" && client.getSnapshot().taskIdAvailable
+          ? { threadId: startedTaskId(command.idempotencyKey) }
+          : {}),
+      };
     },
     dispatch: async (command, expectedLogin) => {
       const result = await client.dispatch(command, { preserveOrigin: true, expectedLogin });
@@ -1137,6 +1144,35 @@ export function hostMessageOutbox(client: HostClient): MessageOutbox | null {
   return hostOutboxes.get(client) ?? null;
 }
 
+/** The start this device holds for a task it named, which the Home may not have made yet. */
+export function taskStart(
+  { messages }: MessageOutboxSnapshot,
+  threadId: string,
+): StoredMessage | null {
+  return (
+    messages.find(
+      ({ command }) => command.type === "thread.start" && command.threadId === threadId,
+    ) ?? null
+  );
+}
+
+type Phase = ClientConnectionState["phase"];
+
+/** Whether a start is on its way to the Home now, rather than waiting for it or refused. */
+export function startUnderWay(row: StoredMessage, phase: Phase): boolean {
+  return (
+    phase === "ready" && (row.phase === "sending" || (row.phase === "waiting" && !row.uncertain))
+  );
+}
+
+/**
+ * Whether a start stands on New task for the person: refused, or never sent. One that may have
+ * reached the Home stays in its task, whatever the connection does.
+ */
+export function startHeldBack(row: StoredMessage, phase: Phase): boolean {
+  return row.phase === "rejected" || (takeable(row) && !startUnderWay(row, phase));
+}
+
 /**
  * The task a start this device sent became, once the Home has it. Null once it has to wait or
  * was refused; the outbox still holds it then, for the person to see on Home.
@@ -1151,10 +1187,7 @@ export function startedTask(
       const { messages, started } = outbox.getSnapshot();
       const row = messages.find(({ localId }) => localId === key);
       const threadId = started.get(key)?.threadId ?? null;
-      const underWay =
-        connection.getSnapshot().phase === "ready" &&
-        (row?.phase === "sending" || (row?.phase === "waiting" && !row.uncertain));
-      if (threadId === null && underWay) return;
+      if (threadId === null && row && startUnderWay(row, connection.getSnapshot().phase)) return;
       release.forEach((stop) => stop());
       resolve(threadId);
     };

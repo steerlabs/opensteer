@@ -18,12 +18,14 @@ import {
 } from "@opensteer/client/react";
 import { ContinueOnMainNotice } from "./continue-on-main-notice.js";
 import { MainComputerHeldNotice } from "./devices/main-computer-card.js";
-import { useOutboxTranscript } from "@opensteer/client/react";
+import { useClientConnection, useOutboxTranscript, useTaskStart } from "@opensteer/client/react";
 import {
   chatRecipient,
   hostMessageOutbox,
   managerWords,
   splitLocalMessages,
+  startHeldBack,
+  startingThread,
 } from "@opensteer/client/host";
 import { useThreadStartHold, useThreadVisits, useWakeForPerson } from "@opensteer/client/react";
 import type { PasswordsSetupOffer } from "@opensteer/client/host";
@@ -36,6 +38,7 @@ import {
   useId,
   useLayoutEffect,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
@@ -114,7 +117,12 @@ import { PasswordsSuggestion } from "./passwords-suggestion.js";
 import { EarlierMessages } from "./earlier-button.js";
 import { Icon } from "./icon.js";
 import type { ComposerQuote } from "./composer.js";
-import { composerDraftKeyFor, composerDrafts, useDraftPick } from "./composer-drafts.js";
+import {
+  composerDraftKeyFor,
+  composerDrafts,
+  managerDraftId,
+  useDraftPick,
+} from "./composer-drafts.js";
 import { InputSurface, RequestStack, focusOpenRequest, useRequestDock } from "./input-surface.js";
 import { useVoiceOn } from "@opensteer/client/react";
 import { voiceAccountEligible, voiceHistoryMode } from "@opensteer/client/voice";
@@ -178,9 +186,17 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
     startingEnvironmentIds,
   } = useShell();
   const { nav } = useWorkspace();
+  const { environments, harnesses, machines } = snapshot;
   const navigate = useNavigate();
   const transcript = useThreadTranscript(hostClient, threadId);
-  const thread = useThreadRow(hostClient, threadId);
+  const row = useThreadRow(hostClient, threadId);
+  // A task sent from here is open before the Home has made it, drawn from what this device holds.
+  const start = useTaskStart(hostMessageOutbox(hostClient), row ? null : threadId);
+  const { phase } = useClientConnection(hostClient.connection);
+  const thread = useMemo(
+    () => row ?? (start && startingThread(start, { environments, harnesses })),
+    [environments, harnesses, row, start],
+  );
   const selectLookup = useCallback(
     (snapshot: HostSnapshot) => (threadId === null ? undefined : snapshot.threadLookups[threadId]),
     [threadId],
@@ -193,6 +209,19 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
       [threadId],
     ),
   );
+  // Refused, or never sent, it stands on New task, set to where it was to start.
+  const heldBack = start !== null && startHeldBack(start, phase);
+  const backToNewTask = useEffectEvent(() => {
+    const place = new URLSearchParams({
+      ...(thread?.chat ? { draft: managerDraftId } : {}),
+      ...(thread?.folder && !thread.chat ? { folder: thread.folder } : {}),
+      ...(thread?.groupId ? { group: thread.groupId } : {}),
+    });
+    nav.openConversation(`/?${place}`, { replace: true });
+  });
+  useEffect(() => {
+    if (heldBack) backToNewTask();
+  }, [heldBack]);
   const missing = thread === null && threadId !== null && lookup === "missing";
   useEffect(() => {
     if (!threadId) return;
@@ -218,7 +247,6 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
         ? { resource: "this task", onRetry: () => hostClient.activateThread(threadId) }
         : null,
   });
-  const { environments, harnesses, machines } = snapshot;
   const environmentId = thread?.environmentId ?? null;
   const environmentStatus =
     environments.find((item) => item.id === environmentId)?.status ?? "disconnected";
@@ -277,6 +305,7 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
   const gateView = thread ? null : (
     <div className="thread">{missing ? <Unavailable onBack={back} /> : gate}</div>
   );
+  if (heldBack) return null;
   return (
     <Gated gate={gateView}>
       {thread ? (

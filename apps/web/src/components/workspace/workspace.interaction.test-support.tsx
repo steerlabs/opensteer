@@ -495,6 +495,11 @@ export function storedMessageRecords(): readonly string[] {
   return [...messageRecords.values()];
 }
 
+/** Another window settled everything this page had saved to send. */
+export function forgetMessageRecords(): void {
+  messageRecords.clear();
+}
+
 export function setRoot(value: Root | null) {
   root = value;
 }

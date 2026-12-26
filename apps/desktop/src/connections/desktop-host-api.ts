@@ -50,11 +50,14 @@ export function hostApiData<Success>(
 export function createDesktopHostApi(options: {
   readonly origin: string;
   readonly fetch: DesktopHostFetch;
+  /** As in `createHttpHostApiClient`: for a call that must not be given up and put again. */
+  readonly callerDeadline?: boolean;
 }): HostApiClient {
   const origin = new URL(options.origin).origin;
   return createHttpHostApiClient({
     baseUrl: new URL(origin),
     personalVersion: hostApiVersions,
+    ...(options.callerDeadline ? { callerDeadline: true } : {}),
     fetch: (input, init) =>
       options.fetch(input, {
         ...init,

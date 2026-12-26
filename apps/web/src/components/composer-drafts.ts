@@ -596,22 +596,44 @@ export function transactionalComposerDrafts(
       ]),
     /** Puts what one draft holds into another and clears it in one step, so asked twice it moves once. */
     move: (from: string, to: string, join: (held: string, written: string) => string) =>
-      handoff(to, (receipt) => {
-        const written = drafts.read(from);
-        const moved =
-          written !== null &&
-          holdsContent(written) &&
-          drafts.read(to)?.revision !== receipt &&
-          drafts.handBack(to, {
-            edit: (held) => join(held, written.text),
-            files: written.files,
-            ...(written.places ? { places: written.places } : {}),
-            quote: written.quote,
-          }) &&
-          drafts.clear(from);
-        return [moved, false];
+      handoff(to, (receipt) => [
+        drafts.read(to)?.revision !== receipt && moveDraft(drafts, from, to, join),
+        false,
+      ]),
+    /**
+     * Moves a draft to where nothing is written yet, or else to one of its own: words and files of
+     * one task never go out with another's.
+     */
+    moveApart: (from: string, to: string, own: string) =>
+      handoff(to, () => {
+        const held = drafts.read(to);
+        const taken = held !== null && holdsContent(held);
+        // A key pressed in an open composer this moment is kept, though it is not saved yet.
+        const join = (typed: string, written: string) =>
+          [typed, written].filter((words) => words.trim()).join("\n\n");
+        return [moveDraft(drafts, from, taken ? own : to, join), false];
       }),
   };
+}
+
+function moveDraft(
+  drafts: ReturnType<typeof createComposerDraftStore>,
+  from: string,
+  to: string,
+  join: (held: string, written: string) => string,
+): boolean {
+  const written = drafts.read(from);
+  return (
+    written !== null &&
+    holdsContent(written) &&
+    drafts.handBack(to, {
+      edit: (held) => join(held, written.text),
+      files: written.files,
+      ...(written.places ? { places: written.places } : {}),
+      quote: written.quote,
+    }) &&
+    drafts.clear(from)
+  );
 }
 
 export const composerDrafts = transactionalComposerDrafts(createComposerDraftStore(browserStorage));

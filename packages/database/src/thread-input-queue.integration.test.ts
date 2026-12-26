@@ -850,6 +850,15 @@ integration.sequential("thread input queue promotion", () => {
       const again = await store.startThread(request);
       expect(again.message.id).toBe(a.message.id);
       expect(again.wasDuplicate).toBe(true);
+      // An app names the task it starts: a name in use is refused, and starts nothing.
+      const named = { ...request, idempotencyKey: "named" };
+      const taken = { ...creation, id: a.thread.id, idempotencyKey: "named" };
+      await expect(store.startThread({ ...named, creation: taken })).rejects.toMatchObject({
+        code: "conflict",
+      });
+      const id = createId("thread");
+      const own = await store.startThread({ ...named, creation: { ...taken, id } });
+      expect(own.thread.id).toBe(id);
     });
     it("a person resumes a paused queue offline and replay after removal never interrupts twice", async ({
       storeFixture,
