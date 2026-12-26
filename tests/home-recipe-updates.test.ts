@@ -1580,6 +1580,43 @@ it("keeps the dump a rollback names when the next check changes nothing (the run
   expect(readFileSync(named!, "utf8")).toBe("dump of the database\n");
 });
 
+it("asks the managed disk for room for the next dump before stopping the Home", () => {
+  pinned(release("B"));
+  const expected = join(work, "disk-expected-mib");
+  const check = () =>
+    update(
+      newer,
+      "scheduled-update",
+      undefined,
+      `
+      df() {
+        if [[ \${!#} == "$home_dir" ]]; then
+          printf 'Filesystem 1M-blocks Used Available Capacity Mounted\\n/data 12000 6400 5000 56%% /data\\n'
+        else printf 'Filesystem 1M-blocks Used Available Capacity Mounted\\n/ 30000 5000 25000 17%% /\\n'; fi
+      }
+      compose() {
+        if [[ $* == *psql* ]]; then echo $((5500 * 1048576))
+        elif [[ $1 == exec && $3 == host ]]; then
+          shift 3
+          OPENSTEER_HOST_DATA_DIR="${work}" "$@"
+        else echo "$*" >> "${log}"; fi
+      }
+      `,
+    );
+  const result = check();
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("5000 MiB free");
+  expect(readFileSync(expected, "utf8").trim()).toBe("12156");
+  writeFileSync(expected, "16000");
+  expect(check().status).not.toBe(0);
+  expect(readFileSync(expected, "utf8")).toBe("16000");
+  rmSync(expected);
+  rmSync(join(home, "managed"));
+  expect(check().status).not.toBe(0);
+  expect(existsSync(expected)).toBe(false);
+  untouched();
+});
+
 it("takes the database copy only once the old Home has stopped writing", () => {
   pinned(release("B"));
   const result = update(newer);
