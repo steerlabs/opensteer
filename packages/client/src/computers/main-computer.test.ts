@@ -78,15 +78,22 @@ describe("the computer Opensteer can switch to", () => {
       "Stop",
       "Switch",
     ]);
-    // All there, put off once, never begun, stopped, or waiting for power: the same to a person.
-    for (const cloud of [
-      { copied: 1 },
-      { copied: 1, notNow: true },
-      {},
-      { copied: 0.46, waitingFor: "battery" },
-      { copied: 0.46, waitingFor: "network" },
-    ])
+    // All there, put off once, never begun or stopped: the same to a person.
+    for (const cloud of [{ copied: 1 }, { copied: 1, notNow: true }, {}])
       expect(row(waiting(cloud))).toEqual(["Cloud Computer", null, "Switch"]);
+  });
+
+  it("can be stopped while the copy waits too, and says what for", () => {
+    for (const [waitingFor, line] of [
+      ["battery", "Paused on battery"],
+      ["network", "Paused on this network"],
+    ] as const)
+      expect(row(waiting({ copied: 0.46, waitingFor }))).toEqual([
+        "Cloud Computer",
+        line,
+        "Stop",
+        "Switch",
+      ]);
   });
 
   it("sends Switch for that computer, and a Stop that ends only the copy going ahead", () => {

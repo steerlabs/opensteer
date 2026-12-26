@@ -59,6 +59,8 @@ export const mainComputerCopy = {
   "switch.stop": "Stop",
   "switch.stopHere": "Stop. Your agents stay on {computer}.",
   "switch.copying": "Copying your files",
+  "switch.battery": "Paused on battery",
+  "switch.network": "Paused on this network",
   "switch.unmeasured": "Switches when your files are there",
   "switch.measured": "Switches in about {time}",
   "switch.now": "Switching now",
@@ -243,14 +245,13 @@ export function mainComputerSwitch(
   }
   if (!waiting) return null;
   const { computerId } = waiting;
-  // Said only while files really leave: not while they wait for power or another network.
-  const copying = waiting.copied !== undefined && waiting.copied < 1 && !waiting.waitingFor;
+  const copying = waiting.copied !== undefined && waiting.copied < 1;
   return {
     name: mainComputerWords("change.cloud"),
     cloud: true,
     line:
       mainComputerStayedLine(status, computer) ??
-      (copying ? mainComputerWords("switch.copying") : null),
+      (copying ? mainComputerWords(`switch.${waiting.waitingFor ?? "copying"}`) : null),
     now: false,
     target: { kind: "cloud-computer", computerId },
     stops: copying ? { copyTo: computerId } : null,
