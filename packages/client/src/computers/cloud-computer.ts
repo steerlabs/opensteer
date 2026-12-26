@@ -70,6 +70,8 @@ export interface CloudComputerBrowserIpView {
 
 /** One Cloud Computer as its status page shows it. */
 export interface CloudComputerDetail {
+  readonly given?: true;
+  readonly silent?: true;
   readonly personalLinux?: true;
   readonly canResubscribe?: true;
   readonly workspace?: LinuxWorkspace;
@@ -186,6 +188,8 @@ export function cloudComputerDetail(view: CloudComputerView, locale?: string): C
   const address = view.status === "ready" ? view.address : null;
   return {
     id: view.id,
+    ...(view.given ? { given: true as const } : {}),
+    ...(view.status === "ready" && view.silent ? { silent: true as const } : {}),
     ...(view.personalLinux ? { personalLinux: true } : {}),
     ...(view.canResubscribe ? { canResubscribe: true } : {}),
     ...(view.status === "ready" && view.workspace ? { workspace: view.workspace } : {}),
