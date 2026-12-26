@@ -65,6 +65,16 @@ export interface ClientConnection {
 export interface ClientSession {
   readonly connection: ClientConnection;
 }
+/** Calls `listener` each time the Home is reached, the first time too. */
+export function onReached(connection: ClientConnection, listener: () => void): () => void {
+  let reached = connection.getSnapshot().readyRevision;
+  return connection.subscribe(() => {
+    const now = connection.getSnapshot().readyRevision;
+    if (now === reached) return;
+    reached = now;
+    listener();
+  });
+}
 export interface ConnectionAttempt {
   readonly signal: AbortSignal;
   readonly epoch: number;
@@ -115,7 +125,7 @@ export interface ConnectionControllerOptions {
 }
 
 const defaultOfflineBackoffBaseMs = 1_500;
-const defaultOfflineBackoffMaximumMs = 15_000;
+export const defaultOfflineBackoffMaximumMs = 15_000;
 
 /** Abort reasons that end a probe without failing the lease. */
 const probeAnsweredByProgress = new Error("A frame arrived while the probe was outstanding");
