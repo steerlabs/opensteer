@@ -15,7 +15,7 @@ afterEach(async () => {
 /** `script` is what stands in for cloudflared runs, by default until it is stopped. */
 async function connector(
   credential: { tunnelToken: string } | null,
-  script = "setInterval(() => {}, 1000)",
+  script = () => "setInterval(() => {}, 1000)",
 ) {
   const directory = await mkdtemp(join(tmpdir(), "opensteer-connector-"));
   directories.push(directory);
@@ -39,7 +39,7 @@ async function connector(
     fetch: vi.fn(async () => new Response(null, { status: 200 })),
     spawn: ((_binary: string, args: readonly string[]) => {
       launches.push([...args]);
-      const child = spawn(process.execPath, ["-e", script], {
+      const child = spawn(process.execPath, ["-e", script()], {
         stdio: "ignore",
       });
       children.push(child);
@@ -107,20 +107,29 @@ describe("ManagedConnector", () => {
 
   // Failure mode: a tunnel is set up again every minute and nobody can learn why, or the log fills
   // with one line a minute, or with the token.
-  it("says how a connector ended by itself, the same only once, and never what it was given", async () => {
-    const { children, endings, launches, subject } = await connector(
+  it("says how a connector ended by itself, the same once in six hours, and never what it was given", async () => {
+    let code = 7;
+    const { children, endings, subject } = await connector(
       { tunnelToken: "tunnel-token-value" },
-      "process.exit(7)",
+      () => `process.exit(${code})`,
     );
-    for (let start = 0; start < 2; start += 1) {
+    const ends = async () => {
       await subject.tick();
-      const child = children[start]!;
+      const child = children.at(-1)!;
       if (child.exitCode === null) await new Promise((resolve) => child.once("exit", resolve));
-    }
-    expect(launches).toHaveLength(2);
-    expect(endings).toEqual([
-      { code: 7, signal: null, livedMs: expect.any(Number), wasReady: true },
-    ]);
+      return endings.splice(0);
+    };
+    const seven = { code: 7, signal: null, livedMs: expect.any(Number), wasReady: true };
+    expect(await ends()).toEqual([seven]);
+    expect(await ends()).toEqual([]);
+    code = 8;
+    expect(await ends()).toEqual([{ ...seven, code: 8 }]);
+    code = 7;
+    expect(await ends()).toEqual([]);
+    const now = performance.now.bind(performance);
+    vi.spyOn(performance, "now").mockImplementation(() => now() + 6 * 60 * 60_000);
+    expect(await ends()).toEqual([seven]);
+    expect(children).toHaveLength(5);
     await subject.close();
   });
 
