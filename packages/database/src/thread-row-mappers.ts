@@ -39,7 +39,6 @@ import type {
   ExecutionNodeTable,
   MessageTable,
   RunAttemptTable,
-  ThreadRow,
   ThreadInputTable,
 } from "./schema.js";
 import { isSidebarTask } from "./sidebar-task.js";
@@ -435,22 +434,5 @@ function threadRunQueueValueFromRow(row: ThreadRunQueueReadRow) {
     status: row.status,
     threadId: row.threadId,
     runOrdinal: row.runOrdinal,
-  };
-}
-
-// Save identities and the original Run's anchor stay on the Home.
-export function publicFork({
-  threadId,
-  title,
-  messageId,
-  copyMessageId,
-  chatOnly,
-}: NonNullable<ThreadRow["forkedFrom"]>) {
-  return {
-    threadId,
-    title,
-    ...(messageId ? { messageId } : {}),
-    ...(copyMessageId ? { copyMessageId } : {}),
-    ...(chatOnly ? { chatOnly } : {}),
   };
 }

@@ -1,4 +1,3 @@
-import { publicFork } from "./thread-row-mappers.js";
 import { nextExecution, queuedExecutions } from "./thread-inbox.js";
 import {
   SequenceSchema,
@@ -137,7 +136,6 @@ export async function publishThreadSummaryValues(
           ...view,
           thread,
           ...(next ? { nextExecution: next } : {}),
-          ...(row.forkedFrom ? { forkedFrom: publicFork(row.forkedFrom) } : {}),
           ...openTaskView(row),
           endedOrigin: origin === null ? null : (origins.get(origin) ?? null),
         }),

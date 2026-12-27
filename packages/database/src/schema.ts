@@ -867,7 +867,6 @@ export interface ThreadTable {
     messageId?: MessageId;
     copyMessageId?: MessageId;
     original?: { threadId: ThreadId; messageId: MessageId };
-    savedId?: string;
     chatOnly?: string;
   } | null>;
   askedAt: Timestamp;

@@ -890,6 +890,7 @@ export async function enrollTestRunner(
   input: {
     /** What this computer may ever advertise; agents unless a caller says otherwise. */
     readonly allowedModules?: readonly RunnerModuleName[];
+    readonly initialAccess?: import("@opensteer/protocol").DeviceInitialAccess;
     /** Null when the Deployment authored this enrollment for its own Main Runner. */
     readonly createdBy: ReturnType<typeof createId<"user">> | null;
     readonly environmentId: ReturnType<typeof createId<"environment">>;
@@ -925,6 +926,7 @@ export async function enrollTestRunner(
     .digest("base64url")}`;
   await store.createRunnerEnrollment({
     allowedModules: input.allowedModules ?? ["agents"],
+    ...(input.initialAccess ? { initialAccess: input.initialAccess } : {}),
     createdBy: input.createdBy,
     expiresAt: new Date(Date.now() + 60_000),
     id: `ren_${randomUUID()}`,

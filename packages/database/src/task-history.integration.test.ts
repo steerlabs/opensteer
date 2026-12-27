@@ -1,4 +1,5 @@
-import { createId, SequenceSchema } from "@opensteer/core";
+import { personalComputerGrant } from "./runner-store.js";
+import { createId, HarnessIdSchema, SequenceSchema } from "@opensteer/core";
 import { AttachmentStore } from "./attachment-store.js";
 import { recordBackgroundWork } from "./background-work-store.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
@@ -8,10 +9,11 @@ import { expect, vi } from "vitest";
 import { jsonValue } from "./store-primitives.js";
 import {
   describeStore,
+  enrollTestRunner,
   pendingEvent,
   testContinuationIdentity,
 } from "./store.integration.test-support.js";
-import { changeTaskHistory, wakeTaskReminders, unusedReplyFolders } from "./task-history.js";
+import { changeTaskHistory, wakeTaskReminders } from "./task-history.js";
 import { searchTaskMessages } from "./thread-history.js";
 
 describeStore("task history", (it) => {
@@ -50,9 +52,8 @@ describeStore("task history", (it) => {
       withFiles: true,
       idempotencyKey: "another",
     } as const;
-    const savedId = crypto.randomUUID();
-    const open = vi.fn(async (): Promise<{ savedId: string } | { reason: "missing" }> => ({
-      savedId,
+    const open = vi.fn(async (): Promise<{ copied: true } | { reason: "missing" }> => ({
+      copied: true,
     }));
     const fork = (who = userId) => changeTaskHistory(f.database, who, command, open);
     await expect(fork(createId("user"))).rejects.toMatchObject({ code: "not_found" });
@@ -92,11 +93,10 @@ describeStore("task history", (it) => {
         .where("id", "=", threadId)
         .executeTakeFirst(),
     ).toEqual({ folder: "scores" });
-    expect(copy.title).toBe(task.thread.title + " · 2");
+    expect(copy.title).toBe(task.thread.title + " fork");
     expect(copy.forkedFrom).toMatchObject({
       threadId,
       messageId,
-      savedId,
       original: { threadId, messageId },
     });
     const detail = await commitPersonalMutation(f.database, (tx) =>
@@ -125,12 +125,12 @@ describeStore("task history", (it) => {
         .where("id", "=", expired.threadId)
         .executeTakeFirst(),
     ).toMatchObject({
-      title: task.thread.title + " · 3",
+      title: task.thread.title + " fork",
       folder: null,
       forkAfterMessageId: null,
       forkedFrom: { chatOnly: expect.stringContaining("no saved folder") },
     });
-    open.mockClear().mockResolvedValue({ savedId });
+    open.mockClear().mockResolvedValue({ copied: true });
     const fromCopy = await changeTaskHistory(
       f.database,
       userId,
@@ -151,7 +151,7 @@ describeStore("task history", (it) => {
         .where("id", "=", fromCopy.threadId)
         .executeTakeFirst(),
     ).toEqual({
-      title: task.thread.title + " · 4",
+      title: copy.title + " fork",
       folder: expect.stringMatching(/^Forks\/try-/u),
     });
 
@@ -175,31 +175,51 @@ describeStore("task history", (it) => {
     expect(info?.forkedFrom?.chatOnly).toContain("outside Agent home");
     await f.database
       .updateTable("threads")
-      .set({ folder: "scores" })
+      .set({ folder: "C:\\Users\\person\\scores" })
       .where("id", "=", threadId)
       .execute();
     const unsupported = await changeTaskHistory(
       f.database,
       userId,
       { ...command, idempotencyKey: "unsupported" },
-      async () => ({ reason: "unsupported" }),
+      async () => ({ reason: "unavailable" }),
     );
     if (unsupported.type !== "thread.fork") throw new Error("Expected fork");
     const windows = await commitPersonalMutation(f.database, (tx) =>
       detailThreadValue(tx, userId, unsupported.threadId),
     );
     expect(windows?.forkedFrom?.chatOnly).toContain("can’t");
-    const savedKey = "save-" + runId + "-" + bindingGeneration;
-    const orphan = "Forks/try-" + "c".repeat(32);
-    const keys = [savedKey, copy.folder!, orphan];
-    const collect = () => unusedReplyFolders(f.database, "/home", keys);
-    expect(await collect()).toEqual([orphan]);
+    const { agentHomePath } = await f.database
+      .selectFrom("personalSettings")
+      .select("agentHomePath")
+      .where("ownerId", "=", userId)
+      .executeTakeFirstOrThrow();
+    await f.database
+      .updateTable("threads")
+      .set({ folder: agentHomePath + "/." })
+      .where("id", "=", threadId)
+      .execute();
+    const root = await changeTaskHistory(
+      f.database,
+      userId,
+      { ...command, idempotencyKey: "root" },
+      open,
+    );
+    if (root.type !== "thread.fork") throw new Error("Expected fork");
+    const noFolder = await commitPersonalMutation(f.database, (tx) =>
+      detailThreadValue(tx, userId, root.threadId),
+    );
+    expect(noFolder?.forkedFrom?.chatOnly).toContain("subfolder");
+    await f.database
+      .updateTable("threads")
+      .set({ folder: "scores" })
+      .where("id", "=", threadId)
+      .execute();
     await f.database
       .updateTable("threads")
       .set({ removedAt: new Date() })
       .where("id", "=", copy.id)
       .execute();
-    expect(await collect()).toEqual([copy.folder, orphan]);
     const third = await f.database
       .selectFrom("threads")
       .selectAll()
@@ -218,32 +238,60 @@ describeStore("task history", (it) => {
     );
     if (fourth.type !== "thread.fork") throw new Error("Expected fork");
     expect(open).toHaveBeenCalledWith({ runnerId, runId, bindingGeneration }, expect.any(String));
-    const discard = vi.fn(async () => {});
+    await f.enablePersonalRemoteAccess();
+    const elsewhere = createId("environment");
+    await enrollTestRunner(f.store, {
+      allowedModules: personalComputerGrant,
+      initialAccess: { use: true, agents: true, files: true, apps: true, browser: true },
+      createdBy: userId,
+      environmentId: elsewhere,
+      runnerId: createId("runner"),
+      runnerKind: "local",
+      name: "Other computer",
+      tokenSuffix: "other-computer",
+    });
+    const account = await f.store.createHarnessInstance({
+      environmentId: elsewhere,
+      config: {},
+      name: "Same engine there",
+      driverKind: HarnessIdSchema.parse(task.harnessInstance.driverKind),
+      stateKind: "isolated",
+    });
+    await f.database
+      .updateTable("threads")
+      .set({ environmentId: elsewhere, harnessInstanceId: account.id })
+      .where("id", "=", third.id)
+      .execute();
+    open.mockClear();
+    const moved = await changeTaskHistory(
+      f.database,
+      userId,
+      {
+        ...command,
+        idempotencyKey: "elsewhere",
+        threadId: third.id,
+        messageId: third.forkedFrom!.copyMessageId!,
+      },
+      open,
+    );
+    if (moved.type !== "thread.fork") throw new Error("Expected fork");
+    expect(open).not.toHaveBeenCalled();
+    const chat = await commitPersonalMutation(f.database, (tx) =>
+      detailThreadValue(tx, userId, moved.threadId),
+    );
+    expect(chat?.forkedFrom?.chatOnly).toContain("another computer");
     // Authority changes while the Runner is opening the files. The transaction must
     // read the source again instead of attaching the copy to a different task.
     await expect(
-      changeTaskHistory(
-        f.database,
-        userId,
-        { ...command, idempotencyKey: "moved" },
-        async () => {
-          await f.database
-            .updateTable("threads")
-            .set({ folder: "moved" })
-            .where("id", "=", threadId)
-            .execute();
-          return { savedId };
-        },
-        discard,
-      ),
+      changeTaskHistory(f.database, userId, { ...command, idempotencyKey: "moved" }, async () => {
+        await f.database
+          .updateTable("threads")
+          .set({ folder: "moved" })
+          .where("id", "=", threadId)
+          .execute();
+        return { copied: true };
+      }),
     ).rejects.toMatchObject({ code: "not_found" });
-    expect(discard).toHaveBeenCalledWith(runnerId, expect.stringMatching(/^Forks\/try-/u));
-    await f.database
-      .updateTable("threads")
-      .set({ removedAt: new Date() })
-      .where("id", "=", threadId)
-      .execute();
-    expect(await collect()).toEqual(keys);
   });
   it("forks only through the chosen message, once, without the original work", async ({
     storeFixture: f,

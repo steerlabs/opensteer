@@ -7,7 +7,6 @@ import {
   MessageContentSchema,
   nonTerminalRunStatuses,
   createId,
-  isAbsoluteThreadFolder,
   OpensteerError,
   type MessageId,
   type RunnerId,
@@ -50,17 +49,14 @@ type ReplySource = { runnerId: RunnerId; runId: RunId; bindingGeneration: number
 type OpenReply = (
   source: ReplySource,
   folder: string,
-) => Promise<ReplyFolderResult | { reason: "offline" | "unsupported" }>;
+) => Promise<ReplyFolderResult | { reason: "asleep" }>;
 const chatOnly = {
-  missing: "there’s no saved folder for this reply on this computer.",
+  asleep: "the computer didn’t wake up.",
+  missing: "there’s no saved folder available for this reply.",
   outside: "the task folder is outside Agent home.",
   root: "the task didn’t use a subfolder of Agent home.",
   away: "the task ran on another computer.",
-  size: "the folder exceeded the copy limit.",
-  full: "the disk is full.",
-  unavailable: "the computer couldn’t copy the files.",
-  offline: "the computer is offline.",
-  unsupported: "this computer can’t copy reply folders.",
+  unavailable: "this computer can’t copy the files for this reply.",
 } as const;
 
 // Only the personal command door reaches this read. Derive the attempt and computer
@@ -81,7 +77,6 @@ async function readReply(
       join
         .onRef("runs.id", "=", "messages.runId")
         .onRef("runs.threadId", "=", "threads.id")
-        .onRef("runs.environmentId", "=", "env.id")
         .onRef("runs.terminalReplyMessageId", "=", "messages.id")
         .on("runs.status", "=", "completed")
         .on("runs.requestedBy", "=", userId)
@@ -100,7 +95,7 @@ async function readReply(
     .select([
       "threads.folder",
       "threads.forkedFrom",
-      "runs.id as terminalRunId",
+      "runs.environmentId as ranOn",
       "home.agentHomePath",
       "home.agentHomeComputerId",
       "env.runnerId as computer",
@@ -142,23 +137,27 @@ async function replySource(db: Kysely<DatabaseSchema>, userId: UserId, command: 
   const source = selected.messageRunId
     ? selected
     : await readReply(db, userId, original.threadId, original.messageId);
-  if (source && (!source.terminalRunId || source.environmentId !== selected.environmentId))
-    missing();
+  if (source && !source.ranOn) missing();
   return { selected, original, source };
 }
 
-function withoutFolder(
-  source: Awaited<ReturnType<typeof readReply>>,
-): keyof typeof chatOnly | null {
+function withoutFolder({
+  source,
+  selected,
+}: Awaited<ReturnType<typeof replySource>>): keyof typeof chatOnly | null {
   if (!source) return "missing";
-  if (source.computer !== source.agentHomeComputerId) return "away";
-  if (!source.folder || source.folder === source.agentHomePath) return "root";
   if (
-    isAbsoluteThreadFolder(source.folder) &&
-    !posix.normalize(source.folder).startsWith((source.agentHomePath ?? "") + "/")
+    source.computer !== source.agentHomeComputerId ||
+    source.ranOn !== source.environmentId ||
+    source.ranOn !== selected.environmentId
   )
-    return "outside";
-  return null;
+    return "away";
+  const { folder, agentHomePath: home } = source;
+  if (!folder) return "root";
+  if (!home?.startsWith("/") || !folder.startsWith("/") || folder.startsWith("//")) return null;
+  const path = posix.relative(home, folder);
+  if (!path) return "root";
+  return path === ".." || path.startsWith("../") ? "outside" : null;
 }
 
 async function prepareFork(
@@ -170,85 +169,22 @@ async function prepareFork(
   if (await findCommandByIdempotency(db, userId, command.idempotencyKey)) return null;
   const anchor = await replySource(db, userId, command);
   const { runId, runnerId, bindingGeneration } = anchor.source ?? {};
-  // Parallel deliveries have separate destinations. Only the transaction that
-  // wins the idempotency key keeps its own, never a sibling's, directory.
   const id = createId("thread");
-  const name = forkFolder(id);
-  const reason = withoutFolder(anchor.source);
+  const name = "Forks/try-" + id.slice(4).replaceAll("-", "");
+  const reason = withoutFolder(anchor);
   const result = reason
     ? ({ reason } as const)
     : !runId || !runnerId || !bindingGeneration
       ? { reason: "missing" as const }
       : open
         ? await open({ runId, runnerId, bindingGeneration }, name)
-        : { reason: "unsupported" as const };
+        : { reason: "unavailable" as const };
   return {
     id,
     anchor,
-    folder: "savedId" in result ? name : null,
-    details: "savedId" in result ? result : { chatOnly: "Chat only: " + chatOnly[result.reason] },
+    folder: "copied" in result ? name : null,
+    details: "reason" in result ? { chatOnly: "Chat only: " + chatOnly[result.reason] } : {},
   };
-}
-
-const forkFolder = (id: ThreadId) => "Forks/try-" + id.slice(4).replaceAll("-", "");
-
-// Only the Home sees task rows. Only the Runner sees directories. Match
-// opaque names, preserving Done tasks and anyone still using a nested folder.
-export async function unusedReplyFolders(
-  db: Kysely<DatabaseSchema>,
-  home: string,
-  keys: readonly string[],
-) {
-  if (!keys.length) return [];
-  const live = new Set<string>();
-  const tasks = await db
-    .selectFrom("threads")
-    .select(["id", "folder"])
-    .where("removedAt", "is", null)
-    .execute();
-  for (const { id, folder } of tasks) {
-    live.add(forkFolder(id));
-    if (folder) {
-      const path = posix.relative(home, posix.resolve(home, folder));
-      live.add(path.split("/").slice(0, 2).join("/"));
-    }
-  }
-  const ids = keys
-    .filter((k) => k.startsWith("save-"))
-    .map((k) => k.slice(5, k.lastIndexOf("-")) as RunId);
-  if (ids.length) {
-    const kept = await db
-      .selectFrom("runs")
-      .innerJoin("threads", "threads.id", "runs.threadId")
-      .select(["runs.id", "runs.bindingGeneration"])
-      .where("runs.id", "in", ids)
-      .where("threads.removedAt", "is", null)
-      .execute();
-    for (const { id, bindingGeneration } of kept) live.add("save-" + id + "-" + bindingGeneration);
-  }
-  return keys.filter((key) => !live.has(key));
-}
-
-async function forkDetails(
-  tx: PersonalMutationTransaction,
-  thread: ThreadRow,
-  messageId: MessageId,
-) {
-  const base =
-    (thread.forkedFrom?.copyMessageId
-      ? thread.title.replace(/ · [0-9]+$/u, "")
-      : thread.title
-    ).slice(0, 225) + " · ";
-  const titles = await tx
-    .selectFrom("threads")
-    .select("title")
-    .where("createdBy", "=", thread.createdBy)
-    .where(sql<boolean>`starts_with(title,${base})`)
-    .execute();
-  const taken = new Set(titles.map((t) => t.title));
-  let n = 2;
-  while (taken.has(base + n)) n++;
-  return { title: base + n, from: { messageId, copyMessageId: createId("message") } };
 }
 
 export async function changeTaskHistory(
@@ -256,14 +192,13 @@ export async function changeTaskHistory(
   userId: UserId,
   command: HistoryCommand,
   open?: OpenReply,
-  discard?: (runnerId: RunnerId, folder: string) => Promise<void>,
 ) {
   // Never hold a database lock across a request to the Runner.
   const fork =
     command.type === "thread.fork" && command.withFiles
       ? await prepareFork(database, userId, command, open)
       : null;
-  const commit = commitPersonalMutation(database, async (tx, mutation) => {
+  return commitPersonalMutation(database, async (tx, mutation) => {
     await requirePersonalOwner(tx, userId);
     const { type, idempotencyKey, ...payload } = command;
     await lockCommandIdempotency(tx, userId, idempotencyKey);
@@ -413,7 +348,9 @@ export async function changeTaskHistory(
           (!fork || !isDeepStrictEqual(fork.anchor, await replySource(tx, userId, command)))
         )
           missing();
-        const details = fork ? await forkDetails(tx, thread, target.id) : null;
+        const from = fork
+          ? { messageId: target.id, copyMessageId: createId("message") }
+          : undefined;
         await insert({
           id: threadId,
           createdByPrincipalId: actorPrincipalId,
@@ -424,7 +361,7 @@ export async function changeTaskHistory(
           accessMode: thread.accessMode,
           folder: fork ? fork.folder : thread.folder,
           modelSelection: jsonValue(thread.modelSelection),
-          title: details?.title ?? thread.title.slice(0, 235) + " fork",
+          title: thread.title.slice(0, 235) + " fork",
           titleSource: "chosen",
           icon: thread.icon,
           iconSource: thread.iconSource,
@@ -432,19 +369,12 @@ export async function changeTaskHistory(
           forkedFrom: jsonValue({
             threadId: thread.id,
             title: thread.title,
-            ...details?.from,
+            ...from,
             ...fork?.details,
             ...(fork ? { original: fork.anchor.original } : {}),
           }),
         });
-        await copyConversation(
-          tx,
-          thread,
-          threadId,
-          target.position,
-          mutation.sequence,
-          details?.from,
-        );
+        await copyConversation(tx, thread, threadId, target.position, mutation.sequence, from);
       }
     }
     await tx
@@ -469,22 +399,6 @@ export async function changeTaskHistory(
     if (command.type === "thread.rewind") return { type: command.type, content: content! };
     return { type: command.type, threadId };
   });
-  let kept = false;
-  try {
-    const result = await commit;
-    kept = "threadId" in result && result.threadId === fork?.id;
-    return result;
-  } finally {
-    if (!kept && discard && fork?.folder && fork.anchor.source?.runnerId) {
-      // A failed acknowledgement can mask a committed transaction. Leave it
-      // for collection if the database or the Runner cannot confirm.
-      const { runnerId, agentHomePath } = fork.anchor.source;
-      const unused = await unusedReplyFolders(database, agentHomePath!, [fork.folder]).catch(
-        () => [],
-      );
-      if (unused.length) await discard(runnerId, fork.folder).catch(() => {});
-    }
-  }
 }
 
 // Copy the conversation, never the work graph. The new task has no provider, input or Run bindings.
