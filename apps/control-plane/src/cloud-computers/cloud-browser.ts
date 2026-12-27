@@ -538,7 +538,10 @@ export class CloudBrowsers {
     if (!row) throw new ControlPlaneError("not_found", "Cloud Computer not found");
     return row;
   }
-  /** Makes a further browser, once for each key. Its disk is made when it is opened first. */
+  /**
+   * Makes a further browser, once for each key, and says so (`made`) only to the request that made
+   * it. Its disk is made when it is opened first.
+   */
   async make(deploymentId: string, input: z.infer<typeof makeBrowserInput>) {
     const { key, name } = input;
     return this.db.transaction().execute(async (tx) => {
@@ -572,7 +575,7 @@ export class CloudBrowsers {
         })
         .returning(["browser", "main", "name", "state"])
         .executeTakeFirstOrThrow();
-      return { browser: listed(made) };
+      return { browser: listed(made), made: true as const };
     });
   }
   /** Gives one of the Home's browsers the person's name for it. */
