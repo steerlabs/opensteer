@@ -1,0 +1,693 @@
+/**
+ * TRIAL ONLY, never merged. One made-up person has Opensteer on computer A and adds computer B; both
+ * are copies of the app on one Mac that is thrown away afterwards. While an agent works on A,
+ * Opensteer switches to B, and then back. The questions:
+ *
+ *   1. Do tasks run again on the computer that was left, without starting its app again?
+ *   2. Does a task written during the switch, in the window of the computer that is left, arrive and run?
+ *   3. Does the agent that was at work go on at the other computer?
+ *
+ * Real: the app, its Home and Runner, the account service, PostgreSQL, the engine. Stand-ins: the
+ * tunnel provider (`tunnel/`), the AI (`model.mjs`), and the person's browser (`signInAtAccount`).
+ */
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { _electron as electron, type ElectronApplication, type Page } from "playwright-core";
+import { loadControlPlaneConfig } from "../../apps/control-plane/src/config.js";
+import { startControlPlane } from "../../apps/control-plane/src/server/runtime.js";
+import {
+  accountServiceEnvironment,
+  journeyAccount,
+  startJourneyPostgres,
+} from "../first-run/account-service.js";
+import { journeyAppEnvironment } from "../first-run/app-environment.js";
+import { signInAtAccount } from "../first-run/browser.js";
+import { emitOpenUrl, quitApp } from "../first-run/remote.js";
+import { openedByPress, type ElectronAppCalls } from "../first-run/system-browser.js";
+
+const required = (name: string): string => {
+  const value = process.env[name];
+  if (!value) throw new Error(`${name} is required: play-switch.yml sets it.`);
+  return value;
+};
+const root = required("SWITCH_ROOT");
+const out = required("SWITCH_OUT");
+const domain = required("SWITCH_DOMAIN");
+const address = required("SWITCH_ADDRESS");
+const resources = required("OPENSTEER_PERSONAL_E2E_RESOURCES");
+const authority = required("NODE_EXTRA_CA_CERTS");
+const runtime = path.join(resources, "personal-runtime");
+const desktop = path.resolve(import.meta.dirname, "../../apps/desktop");
+const accountOrigin = `https://account.${domain}`;
+const modelKey = randomBytes(24).toString("base64url");
+const edgeToken = randomBytes(24).toString("base64url");
+mkdirSync(out, { recursive: true });
+
+/** Nothing that could be a key or a sign-in goes into a log, made up or not. */
+function masked(text: string): string {
+  return text
+    .replaceAll(modelKey, "[masked]")
+    .replaceAll(edgeToken, "[masked]")
+    .replace(
+      /\b(code|state|nonce|token|secret|password|code_challenge|session)=[^&\s"']+/giu,
+      "$1=[masked]",
+    )
+    .replace(/[A-Za-z0-9_+=-]{32,}/gu, (value) =>
+      /^[a-z]+_[0-9a-f]{8}-|^[0-9a-f]{8}-|^connect-/u.test(value)
+        ? `${value.slice(0, 16)}…`
+        : "[masked]",
+    );
+}
+const clock = () => new Date().toISOString().slice(11, 21);
+function say(...words: unknown[]): void {
+  const line = masked(`${clock()} ${words.map(String).join(" ")}`);
+  console.log(line);
+  appendFileSync(path.join(out, "play.log"), `${line}\n`);
+}
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+async function until<T>(
+  what: string,
+  ms: number,
+  look: () => Promise<T | null | undefined | false>,
+): Promise<T> {
+  let last: unknown;
+  for (const end = Date.now() + ms; Date.now() < end; await pause(500)) {
+    const found = await look().catch((error: unknown) => {
+      last = error;
+      return null;
+    });
+    if (found) return found;
+  }
+  throw new Error(
+    `${what}: not within ${ms / 1000} s${last ? ` (${String(last).slice(0, 300)})` : ""}`,
+  );
+}
+
+const children: ChildProcess[] = [];
+function background(
+  name: string,
+  file: string,
+  args: readonly string[],
+  env: Record<string, string>,
+): void {
+  const log = openSync(path.join(root, `${name}.log`), "a");
+  children.push(
+    spawn(file, [...args], { env: { ...process.env, ...env }, stdio: ["ignore", log, log] }),
+  );
+}
+
+interface Standing {
+  readonly here: string;
+  readonly move?: { readonly problem: string | null; readonly step: string } | null;
+}
+interface Snapshot {
+  readonly deployments: readonly { readonly deploymentId: string }[];
+  readonly mainComputer?: Standing;
+}
+interface Shell {
+  readonly environments: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly connected?: boolean;
+  }[];
+  readonly mainComputer?: {
+    readonly state?: string;
+    readonly change?: { readonly step?: string } | null;
+  };
+}
+interface Item {
+  readonly kind: string;
+  readonly messageKind?: string;
+  readonly text?: string;
+}
+
+/** One computer of the person: a copy of the app with a home folder and data of its own. */
+class Computer {
+  app!: ElectronApplication;
+  environmentId = "";
+  harnessId = "";
+  readonly name: string;
+  readonly folder: string;
+  readonly log: string[] = [];
+  constructor(readonly letter: "A" | "B") {
+    this.name = `Computer ${letter}`;
+    this.folder = path.join(root, letter);
+  }
+
+  async start(): Promise<void> {
+    const user = execFileSync("/usr/bin/id", ["-un"], { encoding: "utf8" }).trim();
+    this.app = await electron.launch({
+      args: [path.join(desktop, "dist", "switch-start.mjs")],
+      cwd: desktop,
+      env: {
+        HOME: path.join(this.folder, "home"),
+        LANG: "en_US.UTF-8",
+        LOGNAME: user,
+        PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
+        SHELL: "/bin/bash",
+        TMPDIR: `${path.join(this.folder, "tmp")}/`,
+        USER: user,
+        ...journeyAppEnvironment({
+          accountOrigin,
+          dataDirectory: path.join(this.folder, "data"),
+          extraCertificateAuthorities: authority,
+          portalOrigin: `https://portal.${domain}`,
+          runtime,
+        }),
+      },
+      executablePath: createRequire(path.join(desktop, "package.json"))("electron") as string,
+      timeout: 60_000,
+    });
+    const keep = (chunk: Buffer) => this.log.push(chunk.toString("utf8"));
+    this.app.process().stdout?.on("data", keep);
+    this.app.process().stderr?.on("data", keep);
+    await this.app.firstWindow({ timeout: 60_000 });
+    say(this.name, "started, process", this.app.process().pid);
+  }
+
+  /** The window a person looks at: the app's own page with the most on it. */
+  async page(): Promise<Page> {
+    let best: Page | null = null;
+    let most = -1;
+    for (const page of this.app.windows()) {
+      if (!page.url().startsWith("app://")) continue;
+      const length = await page.evaluate(() => document.body.innerText.length).catch(() => -1);
+      if (length > most) [best, most] = [page, length];
+    }
+    if (!best) throw new Error(`${this.name} shows no window`);
+    return best;
+  }
+  async text(): Promise<string> {
+    const page = await this.page();
+    return (await page.evaluate(() => document.body.innerText)).replace(/\s+/gu, " ");
+  }
+  async snapshot(): Promise<Snapshot> {
+    const page = await this.page();
+    return page.evaluate(async () => {
+      const answer = await (
+        window as unknown as { opensteerDesktop: { getDeploymentAccessSnapshot(): Promise<never> } }
+      ).opensteerDesktop.getDeploymentAccessSnapshot();
+      const wrapped = answer as { value?: never; data?: never };
+      return wrapped.value ?? wrapped.data ?? answer;
+    });
+  }
+  async picture(name: string): Promise<void> {
+    const page = await this.page().catch(() => null);
+    await page
+      ?.screenshot({ path: path.join(out, `${name}-${this.letter}.png`), timeout: 10_000 })
+      .catch(() => undefined);
+  }
+
+  /** A question or a command to Opensteer, as this window itself asks it, with the person's own sign-in. */
+  async #ask(name: string, body: object, read: boolean): Promise<never> {
+    const page = await this.page();
+    const answer = await page.evaluate(
+      async ({ body, deployment, name, read }) => {
+        const query = read ? `?input=${encodeURIComponent(JSON.stringify(body))}` : "";
+        const response = await fetch(
+          `${location.origin}/host/${deployment}/v1/rpc/${name}${query}`,
+          {
+            headers: {
+              "x-opensteer-api-current": "81",
+              "x-opensteer-api-version": "81",
+              "x-opensteer-desktop-request": crypto.randomUUID(),
+              ...(read ? {} : { "content-type": "application/json" }),
+            },
+            method: read ? "GET" : "POST",
+            ...(read ? {} : { body: JSON.stringify(body) }),
+          },
+        );
+        return { status: response.status, text: await response.text() };
+      },
+      { body, deployment, name, read },
+    );
+    if (answer.status !== 200)
+      throw new Error(`${name}: ${answer.status} ${answer.text.slice(0, 300)}`);
+    return (JSON.parse(answer.text) as { data: never }).data;
+  }
+  ask<T>(name: string, body: object = {}): Promise<T> {
+    return this.#ask(name, body, true);
+  }
+  act<T>(type: string, body: object = {}): Promise<T> {
+    return this.#ask("commands.dispatch", { idempotencyKey: randomUUID(), type, ...body }, false);
+  }
+
+  /** The person signs in: the app opens their browser, which hands the app its callback. */
+  async signIn(button: string): Promise<void> {
+    const page = await this.page();
+    const opened = await openedByPress(
+      this.app as unknown as ElectronAppCalls,
+      `${accountOrigin}/api/auth/oauth2/authorize`,
+      () => page.getByRole("button", { exact: true, name: button }).last().click(),
+      60_000,
+    );
+    const own = new URL(opened);
+    for (const name of ["provider", "login_hint"]) own.searchParams.delete(name);
+    const { callback } = await signInAtAccount({
+      authorizeUrl: own.toString(),
+      email: journeyAccount.email,
+      password: journeyAccount.password,
+      tls: { ca: readFileSync(authority, "utf8") },
+    });
+    await this.app.evaluate(emitOpenUrl, callback);
+    say(this.name, "signed in");
+  }
+
+  /** From the first screen to the New task page, by the button each step offers. */
+  async setUp(first: string): Promise<void> {
+    await until("the first screen", 120_000, async () =>
+      (await this.text()).includes("Continue with Google"),
+    );
+    await this.signIn("Continue with Google");
+    const offered = [first, "Continue", "Skip for now", "Open Opensteer"];
+    await until("the New task page", 300_000, async () => {
+      if ((await this.text()).includes("What do you want to get done")) return true;
+      const page = await this.page();
+      for (const name of offered) {
+        const button = page
+          .getByRole("button", { exact: true, name })
+          .or(page.getByRole("link", { exact: true, name }))
+          .first();
+        if ((await button.isVisible()) && (await button.isEnabled())) {
+          await button.click({ timeout: 3_000 });
+          say(this.name, "pressed", name);
+          await pause(1_500);
+          return false;
+        }
+      }
+      return false;
+    });
+    say(this.name, "is set up");
+  }
+
+  async goTo(place: string): Promise<Page> {
+    const page = await this.page();
+    await page.evaluate((to) => {
+      history.pushState(null, "", to);
+      dispatchEvent(new PopStateEvent("popstate"));
+    }, place);
+    return page;
+  }
+}
+
+let deployment = "";
+const a = new Computer("A");
+const b = new Computer("B");
+const verdict: Record<string, unknown> = {};
+
+const execution = (computer: Computer) => ({
+  accessMode: "full-access",
+  harnessInstanceId: computer.harnessId,
+  modelSelection: { modelId: "claude-opus-5-6", options: {}, providerId: "anthropic" },
+});
+async function startTask(from: Computer, on: Computer, text: string): Promise<string> {
+  const started = await from.act<{ thread: { id: string } }>("thread.start", {
+    content: [{ text, type: "text" }],
+    environmentId: on.environmentId,
+    execution: execution(on),
+  });
+  return started.thread.id;
+}
+interface Task {
+  readonly thread: { readonly status: string; readonly environmentId: string };
+  readonly items?: readonly Item[];
+}
+const task = (from: Computer, threadId: string) =>
+  from.ask<Task>("thread.snapshot.get", { threadId });
+
+/** The AI account each computer uses: the stand-in, signed in with this run's key. */
+async function giveModel(home: Computer, on: Computer): Promise<void> {
+  const made = await home.act<{ harness?: { id: string }; harnessInstanceId?: string }>(
+    "harness.create",
+    {
+      config: { baseUrl: "http://127.0.0.1:4190" },
+      driverKind: "claude",
+      environmentId: on.environmentId,
+      name: `Model ${on.letter}`,
+      sourceId: "anthropic-compatible",
+      stateKind: "isolated",
+    },
+  );
+  on.harnessId = made.harness?.id ?? made.harnessInstanceId ?? "";
+  const which = { environmentId: on.environmentId, harnessInstanceId: on.harnessId };
+  await until("the sign-in to the AI begins", 60_000, () =>
+    home.act("harness.authentication.begin", {
+      ...which,
+      connectionSlot: "primary",
+      methodId: "claude-api-key",
+    }),
+  );
+  await home.act("harness.authentication.submit", { ...which, value: modelKey });
+  say(on.name, "has its AI account");
+}
+
+/** What a person sees in that window, one line for each change. */
+function watch(computer: Computer): () => void {
+  let going = true;
+  let before = "";
+  void (async () => {
+    while (going) {
+      const now = await computer
+        .text()
+        .then((text) => {
+          const where = /Run on (.{1,24}?) (?:Add|Set|Start|Your)/u.exec(text)?.[1];
+          const switching = /Switching to .{0,60}/u.exec(text)?.[0] ?? "";
+          return /What do you want to get done/u.test(text)
+            ? `works, on ${where ?? "?"} ${switching}`
+            : `shows: ${text.slice(0, 200)}`;
+        })
+        .catch((error: unknown) => `(${String(error).split("\n")[0]!.slice(0, 90)})`);
+      if (now !== before) {
+        appendFileSync(
+          path.join(out, `window-${computer.letter}.log`),
+          masked(`${clock()} ${now}\n`),
+        );
+        before = now;
+      }
+      await pause(250);
+    }
+  })();
+  return () => {
+    going = false;
+  };
+}
+
+/** One switch, begun in the window of the computer that is left, and everything asked of it after. */
+async function switchOver(word: string, from: Computer, to: Computer): Promise<void> {
+  const result: Record<string, unknown> = {};
+  verdict[word] = result;
+  const lines = from.log.length;
+  const processBefore = from.app.process().pid;
+  const long = `${word}-long`;
+  const work = await startTask(
+    from,
+    from,
+    `RUN: for i in $(seq 1 900); do date -u +%T >> ${long}.beat; sleep 1; done`,
+  );
+  const beats = (computer: Computer) => {
+    const file = path.join(computer.folder, "home", "Opensteer", `${long}.beat`);
+    return existsSync(file) ? readFileSync(file, "utf8").split("\n").length - 1 : 0;
+  };
+  await until("the agent works", 90_000, async () => beats(from) > 5);
+  say(word, "an agent works on", from.name);
+
+  const page = await from.goTo("/settings/devices");
+  await page
+    .locator("a.devices-row--machine")
+    .filter({ hasText: to.name })
+    .first()
+    .click({ timeout: 20_000 });
+  const button = page.getByRole("button", { name: /^(Switch|Run your agents here)$/u }).first();
+  await button.click({ timeout: 30_000 });
+  const pressed = Date.now();
+  const since = () => Math.round((Date.now() - pressed) / 100) / 10;
+  say(word, "Switch pressed on", from.name);
+  await from.picture(`${word}-1-pressed`);
+
+  // In the pause the person goes on writing, in the window of the computer that is left.
+  const inPause = `${word}-from-the-pause`;
+  const written = (async () => {
+    await until("the pause", 240_000, async () =>
+      (await from.text()).includes("Agents are paused"),
+    );
+    result.pauseAfterSeconds = since();
+    const page = await from.goTo("/");
+    const box = page.locator("[contenteditable=true]:visible, textarea:visible").last();
+    await box.click({ timeout: 3_000 });
+    await page.keyboard.type(`RUN: echo ${inPause}`);
+    await page.keyboard.press("Enter");
+    say(word, "a new task is written in the pause");
+    await from.picture(`${word}-2-pause`);
+    return true;
+  })().catch((error: unknown) => {
+    say(word, "nothing could be written in the pause:", String(error).slice(0, 200));
+    return false;
+  });
+
+  let asked = false;
+  await until(`${to.name} is the main computer`, 300_000, async () => {
+    const standing = (await to.snapshot()).mainComputer;
+    if (!asked && standing?.move?.problem === "sign-in") {
+      asked = true;
+      say(word, to.name, "asks for the sign-in");
+      await to.signIn("Sign in");
+    }
+    if (standing?.here !== "main") return false;
+    return to.ask<Shell>("personal.shell.get").then((shell) => shell.environments.length > 0);
+  });
+  result.mainAfterSeconds = since();
+  const changed = Date.now();
+  say(word, to.name, "is the main computer,", since(), "s after the press");
+
+  // 1. The computer that was left, with its app still running.
+  let refusal = "";
+  const again = await until(`a task on ${from.name} again`, 240_000, async () => {
+    const threadId = await startTask(to, from, `RUN: echo ${word}-again on $HOME`).catch(
+      async (error: unknown) => {
+        const now = String(error).slice(0, 260);
+        if (now !== refusal) say(word, "no task on", from.name, "yet:", (refusal = now));
+        await pause(3_000);
+        throw error;
+      },
+    );
+    return threadId;
+  }).catch((error: unknown) => {
+    result.leftComputer = String(error).slice(0, 400);
+    return null;
+  });
+  if (again) {
+    const answer = await until("its answer", 120_000, async () => {
+      const now = await task(to, again);
+      const said = JSON.stringify(now.items ?? []);
+      return now.thread.status === "idle" && said.includes("Came back") ? said : null;
+    }).catch(async (error: unknown) => {
+      result.leftComputer = `${String(error).slice(0, 300)} ${JSON.stringify((await task(to, again)).thread).slice(0, 500)}`;
+      return null;
+    });
+    if (answer) {
+      result.leftComputer = "a task ran";
+      result.leftComputerRanAfterSeconds = Math.round((Date.now() - changed) / 100) / 10;
+      result.leftComputerItWas = answer.includes(`/${from.letter}/home`);
+    }
+  }
+  result.sameProcess =
+    from.app.process().pid === processBefore && from.app.process().exitCode === null;
+  say(word, "the computer that was left:", JSON.stringify(result));
+  await from.picture(`${word}-3-left`);
+  await to.picture(`${word}-3-main`);
+
+  // 2. What was written in the pause.
+  if (await written)
+    result.fromThePause = await until("the task from the pause", 90_000, async () => {
+      const shell = JSON.stringify(await to.ask("personal.shell.get"));
+      const ran =
+        existsSync(path.join(root, "model.log")) &&
+        readFileSync(path.join(root, "model.log"), "utf8");
+      return shell.includes(inPause) && ran && ran.includes(`echo ${inPause}`)
+        ? "arrived and ran"
+        : null;
+    }).catch((error: unknown) => String(error).slice(0, 200));
+  else result.fromThePause = "not written";
+
+  // 3. The agent that was cut off.
+  const had = beats(to);
+  result.agentWentOn = await until(
+    "the agent goes on",
+    90_000,
+    async () => beats(to) > had + 5 && "yes",
+  ).catch((error: unknown) => String(error).slice(0, 200));
+  await to.act("thread.stop", { threadId: work }).catch(() => undefined);
+  const said = from.log.slice(lines).join("");
+  result.stopNotConfirmed = /Couldn't confirm that one task|runner-shutdown-unconfirmed/u.test(
+    said,
+  );
+  say(word, "done:", JSON.stringify(result));
+}
+
+const postgres = await startJourneyPostgres({
+  binDirectory: path.join(runtime, "postgres", "bin"),
+  dataDirectory: path.join(root, "account-postgres"),
+});
+// The account service asks the stand-in wherever it would ask the tunnel provider.
+const reach = globalThis.fetch;
+const provider = "https://api.cloudflare.com/client/v4";
+globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
+  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  return url.startsWith(`${provider}/`)
+    ? reach(`http://127.0.0.1:4170${url.slice(provider.length)}`, init)
+    : reach(input, init);
+}) as typeof fetch;
+let names: ReturnType<typeof setInterval> | undefined;
+let account: Awaited<ReturnType<typeof startControlPlane>> | undefined;
+let failure: unknown;
+try {
+  background("edge", path.join(root, "bin", "tunnel"), ["edge"], {
+    API_TOKEN: edgeToken,
+    INNER: "127.0.0.1:4170",
+    OUTER: "127.0.0.1:4171",
+    STATE: path.join(root, "edge.json"),
+  });
+  background("model", process.execPath, [path.join(import.meta.dirname, "model.mjs")], {
+    SWITCH_MODEL_KEY: modelKey,
+  });
+  background(
+    "front",
+    "/usr/bin/sudo",
+    [
+      "-n",
+      "/usr/bin/env",
+      `SWITCH_ADDRESS=${address}`,
+      `SWITCH_DOMAIN=${domain}`,
+      `SWITCH_LOG=${path.join(root, "refused.jsonl")}`,
+      `SWITCH_TLS=${path.join(root, "tls")}`,
+      process.execPath,
+      path.join(import.meta.dirname, "front.mjs"),
+    ],
+    {},
+  );
+  // Every name the account service makes at the stand-in resolves to this Mac.
+  const known = new Set<string>();
+  names = setInterval(() => {
+    try {
+      const { records } = JSON.parse(readFileSync(path.join(root, "edge.json"), "utf8")) as {
+        records?: Record<string, { name: string }>;
+      };
+      for (const { name } of Object.values(records ?? {})) {
+        if (known.has(name) || !/^[a-z0-9-]+\.connect\.[a-z0-9.-]+$/u.test(name)) continue;
+        known.add(name);
+        execFileSync("/usr/bin/sudo", ["-n", "/usr/bin/tee", "-a", "/etc/hosts"], {
+          input: `${address} ${name}\n`,
+          stdio: ["pipe", "ignore", "ignore"],
+        });
+      }
+    } catch {
+      // Not written yet, or being replaced: the next look finds it.
+    }
+  }, 300);
+  account = await startControlPlane(
+    loadControlPlaneConfig({
+      ...accountServiceEnvironment({
+        databaseUrl: await postgres.database("account"),
+        port: 4142,
+        publicOrigin: accountOrigin,
+      }),
+      OPENSTEER_CONNECT_CLOUDFLARE_API_TOKEN: edgeToken,
+      OPENSTEER_CONNECT_DOMAIN: `connect.${domain}`,
+      OPENSTEER_PORTAL_ORIGIN: `https://portal.${domain}`,
+    }),
+  );
+  await until(
+    "the account service answers",
+    30_000,
+    async () => (await reach(`${accountOrigin}/sign-in/app-review`)).ok,
+  );
+  say("the account service answers");
+
+  await a.start();
+  await a.setUp("Use this computer");
+  deployment = (
+    await until("the Home's number", 60_000, async () => (await a.snapshot()).deployments[0])
+  ).deploymentId;
+  await until("computer A answers", 60_000, () => a.ask("personal.shell.get"));
+  // B can be added once A is reached through its own address.
+  await until("computer A is reached from outside", 180_000, async () => {
+    const response = await reach(
+      `https://connect-${deployment.slice(4)}.connect.${domain}/healthz`,
+    );
+    return response.status < 500;
+  });
+  await b.start();
+  await b.setUp("Add this computer");
+
+  const machines = await until("both computers", 60_000, async () => {
+    const { machines } = await a.ask<{
+      machines: { kind?: string; selfRunnerId?: string | null }[];
+    }>("machines.list");
+    return machines.filter((row) => row.selfRunnerId).length >= 2 ? machines : null;
+  });
+  for (const row of machines)
+    if (row.selfRunnerId)
+      await a.act("machine.rename", {
+        machineId: row.selfRunnerId,
+        name: row.kind === "home" ? a.name : b.name,
+      });
+  await until("both by name", 30_000, async () => {
+    const { environments } = await a.ask<Shell>("personal.shell.get");
+    for (const computer of [a, b])
+      computer.environmentId = environments.find(({ name }) => name === computer.name)?.id ?? "";
+    return a.environmentId && b.environmentId;
+  });
+  for (const computer of [a, b]) await giveModel(a, computer);
+  await a.picture("0-ready");
+  await b.picture("0-ready");
+
+  const stop = [watch(a), watch(b)];
+  await switchOver("there", a, b);
+  await switchOver("back", b, a);
+  for (const end of stop) end();
+} catch (error) {
+  failure = error;
+  say(
+    "STOPPED:",
+    error instanceof Error ? (error.stack ?? error.message).slice(0, 1_500) : String(error),
+  );
+  for (const computer of [a, b])
+    if (computer.app) {
+      await computer.picture("stopped");
+      say(
+        computer.name,
+        "shows:",
+        await computer.text().then((text) => text.slice(0, 600), String),
+      );
+    }
+} finally {
+  for (const computer of [a, b])
+    if (computer.app) {
+      writeFileSync(path.join(out, `app-${computer.letter}.log`), masked(computer.log.join("")));
+      const child = computer.app.process();
+      await Promise.race([computer.app.evaluate(quitApp).catch(() => undefined), pause(5_000)]);
+      await Promise.race([
+        new Promise<void>((resolve) =>
+          child.exitCode === null ? child.once("exit", () => resolve()) : resolve(),
+        ),
+        pause(30_000),
+      ]);
+      if (child.exitCode === null) child.kill("SIGKILL");
+    }
+  clearInterval(names);
+  await Promise.race([account?.close(), pause(10_000)]);
+  for (const child of children) child.kill("SIGTERM");
+  await postgres.stop();
+  for (const name of ["edge", "front", "model"])
+    if (existsSync(path.join(root, `${name}.log`)))
+      writeFileSync(
+        path.join(out, `${name}.log`),
+        masked(readFileSync(path.join(root, `${name}.log`), "utf8")),
+      );
+  if (existsSync(path.join(root, "refused.jsonl")))
+    writeFileSync(
+      path.join(out, "refused.jsonl"),
+      masked(readFileSync(path.join(root, "refused.jsonl"), "utf8")),
+    );
+}
+writeFileSync(path.join(out, "verdict.json"), masked(`${JSON.stringify(verdict, null, 2)}\n`));
+say("VERDICT", JSON.stringify(verdict));
+const good = (part: unknown) => {
+  const result = part as Record<string, unknown> | undefined;
+  return (
+    result?.leftComputer === "a task ran" &&
+    result.sameProcess === true &&
+    result.leftComputerItWas === true
+  );
+};
+process.exit(!failure && good(verdict.there) && good(verdict.back) ? 0 : 1);

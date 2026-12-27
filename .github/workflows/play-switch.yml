@@ -1,0 +1,77 @@
+name: Switch on a Mac (trial)
+
+# TRIAL ONLY, never merged: Opensteer switches between two copies of the app on one of GitHub's
+# Macs, there and back, while an agent works. The question: can tasks run again on the Mac that was
+# left, without starting the app again? Built like `mac-journeys.yml`.
+on:
+  push:
+    branches: ["try/switch-on-mac"]
+  workflow_dispatch: null
+
+permissions:
+  contents: read
+
+concurrency:
+  group: play-switch
+  cancel-in-progress: true
+
+jobs:
+  switch:
+    name: there and back, with an agent at work
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      SWITCH_ADDRESS: 192.88.99.10
+      SWITCH_DOMAIN: switch.opensteer.example
+      # PostgreSQL's socket path may have 104 bytes at most.
+      SWITCH_ROOT: /private/tmp/sw
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Take the native programs of the newest Beta
+        id: programs
+        background: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 30 \
+            --json tagName --jq '[.[].tagName | select(test("^v[0-9.]+-insider$"))][0]')
+          echo "Native programs of ${tag:?no published Beta}"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/beta" \
+            --pattern Opensteer-mac-arm64.zip
+          resources=Opensteer.app/Contents/Resources
+          unzip -q "$RUNNER_TEMP/beta/Opensteer-mac-arm64.zip" "$resources/personal-runtime/*" \
+            "$resources/process-supervisor/*" "$resources/cloudflared/*" -d "$RUNNER_TEMP/beta"
+          rm "$RUNNER_TEMP/beta/Opensteer-mac-arm64.zip"
+      - uses: ./.github/actions/ci-setup
+      - name: Build the app
+        run: |
+          pnpm --filter @opensteer/desktop build
+          (cd apps/desktop && node node_modules/electron/install.js)
+      - name: Wait for the native programs
+        wait: programs
+      - name: Put this commit's Home and Runner around the native programs
+        run: |
+          pnpm exec tsx apps/desktop/scripts/electron-native-browser-resources.ts \
+            "$RUNNER_TEMP/beta/Opensteer.app/Contents/Resources" "$RUNNER_TEMP/resources"
+      - name: Make the address, the certificate and the stand-ins
+        run: |
+          touch "$HOME/.opensteer-test-guest"
+          bash tests/switch-on-mac/prepare.sh "$RUNNER_TEMP/resources"
+      - name: Switch there and back
+        timeout-minutes: 25
+        env:
+          NODE_EXTRA_CA_CERTS: /private/tmp/sw/tls/ca.pem
+          OPENSTEER_PERSONAL_E2E_RESOURCES: ${{ runner.temp }}/resources
+          SWITCH_OUT: ${{ runner.temp }}/switch
+          TMPDIR: /private/tmp/sw/
+        run: pnpm exec tsx tests/switch-on-mac/play.ts
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: play-switch-${{ github.sha }}
+          path: ${{ runner.temp }}/switch
+          if-no-files-found: ignore
+          retention-days: 7
