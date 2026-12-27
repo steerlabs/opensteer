@@ -410,18 +410,6 @@ export function useVirtualTranscript({
     [],
   );
 
-  // Mark the scroller as virtualized before first paint so browser heuristic scroll anchoring
-  // never fights our own pre-paint tail/anchor pinning on frame 1.
-  useLayoutEffect(() => {
-    if (!enabled) return;
-    const node = scroller?.() ?? null;
-    if (!node) return;
-    node.dataset.virtualized = "true";
-    return () => {
-      delete node.dataset.virtualized;
-    };
-  }, [enabled, scroller]);
-
   // Measure mounted rows and lock visual anchor synchronously before paint after layout-affecting commits.
   useLayoutEffect(() => {
     if (!enabled) return;
