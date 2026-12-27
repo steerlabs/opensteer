@@ -7,7 +7,7 @@ import { accessModeOptions, connectionAccessModeOptions } from "./access-modes.j
 import { agentClaim } from "./agent-identity.js";
 import { chatFacts, chatTasksNow, messagingAccountView } from "./chat-view.js";
 import { isolatedPlainSentence, plainSentence, type SentencePart } from "./sentence-parts.js";
-import { agentBrowserOptions } from "./connected-agent-options.js";
+import { agentBrowserOptions, startingAgentDraft } from "./connected-agent-options.js";
 import {
   connectedAgentDetail,
   connectedAgentPhase,
@@ -687,6 +687,23 @@ describe("consent option sources", () => {
     expect(
       agentBrowserOptions({ browserProfiles: [], browserProfileHomes: [], machines }).homes,
     ).toEqual([]);
+  });
+
+  it("starts a consent on a new profile alone, or on nothing where none can live", () => {
+    const start = (browserProfileHomes?: string[]) =>
+      startingAgentDraft(
+        agentBrowserOptions({
+          browserProfiles: [{ id: profile, name: "Shopping", homeRunnerId: null }],
+          ...(browserProfileHomes ? { browserProfileHomes } : {}),
+          machines,
+        }),
+      );
+    const alone = { scope: "selected", tasks: false, resources: [] };
+    const mac = "rnr_00000000-0000-4000-8000-000000000002";
+    expect(start([mac])).toEqual({ ...alone, newProfile: { homeRunnerId: mac } });
+    // A Home that doesn't say places it itself.
+    expect(start()).toEqual({ ...alone, newProfile: { homeRunnerId: null } });
+    expect(start([])).toEqual({ ...alone, newProfile: null });
   });
 });
 

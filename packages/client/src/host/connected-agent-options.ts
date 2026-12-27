@@ -1,6 +1,7 @@
 import { AgentGrantResourceSchema, type AgentGrantResource } from "@opensteer/core";
 import type { MachineSummary } from "@opensteer/protocol";
 import { hostsDeployment } from "../computers/computers.js";
+import type { AgentGrantDraft } from "./connected-agent-view.js";
 import { agentWords } from "./connected-agents-copy.js";
 
 import type { HostSnapshot } from "./client.js";
@@ -92,4 +93,22 @@ export function agentBrowserOptions(
   });
   homes.sort((a, b) => Number(b.home) - Number(a.home) || Number(b.online) - Number(a.online));
   return { profiles, homes, defaultHome: homes[0]?.runnerId ?? null };
+}
+
+/**
+ * What a consent starts from on every surface, until the person chooses: only a new dedicated
+ * profile, or nothing where no Device can hold one.
+ */
+export function startingAgentDraft(
+  browser: Pick<BrowserOptions, "homes" | "defaultHome">,
+): AgentGrantDraft {
+  return {
+    scope: "selected",
+    tasks: false,
+    resources: [],
+    newProfile:
+      browser.homes === null || browser.homes.length > 0
+        ? { homeRunnerId: browser.defaultHome }
+        : null,
+  };
 }

@@ -31,6 +31,7 @@ import {
   signInCodeInput,
   signInCodeRefusal,
   signInCodeShown,
+  startingAgentDraft,
   unwrapRpcResult,
   type AgentGrantDraft,
   type HostClient,
@@ -186,8 +187,6 @@ export function AgentConsent({
   // A retried approval reuses the profile the first attempt created.
   const createdProfile = useRef<string | null>(null);
   const revision = useRef(0);
-  const defaultHome = browser.defaultHome;
-  const canCreate = browser.homes === null || browser.homes.length > 0;
   useEffect(() => {
     const controller = new AbortController();
     ++revision.current;
@@ -239,12 +238,7 @@ export function AgentConsent({
     if (arrived !== null) connected.current?.(arrived);
   }, [arrived]);
   // The default waits for the Devices list, so a new profile lands where the Home keeps them.
-  const chosen: AgentGrantDraft = draft ?? {
-    scope: "selected",
-    tasks: false,
-    resources: [],
-    newProfile: canCreate ? { homeRunnerId: defaultHome } : null,
-  };
+  const chosen = draft ?? startingAgentDraft(browser);
 
   async function decide(approve: boolean) {
     if (load.kind !== "ready" || busy) return;

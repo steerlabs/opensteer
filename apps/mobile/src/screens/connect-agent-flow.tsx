@@ -46,6 +46,8 @@ export type ConnectTokenForm = {
   readonly draft?: AgentGrantDraft;
 };
 const emptyTokenForm: ConnectTokenForm = { name: "", mode: "approval-required" };
+/** A token gives nothing until the person picks it, as on the web. */
+const noneChosen = draftFromGrant({ scope: "selected", tasks: false, resources: [] });
 
 /**
  * Connect an agent, wherever it starts from: the list of agents and Settings → Connected agents
@@ -75,7 +77,7 @@ export function useConnectAgentFlow(input: {
   // The token being written: held here, so a tab switch neither loses it nor reopens it.
   const [tokenForm, setTokenForm] = useState<ConnectTokenForm>(emptyTokenForm);
   const editor = useAgentEditor(host);
-  const tokenDraft = tokenForm.draft ?? draftFromGrant({ scope: "everything" });
+  const tokenDraft = editor.placed(tokenForm.draft ?? noneChosen);
   const [tokenError, setTokenError] = useState<string | null>(null);
   const [openedAt, setOpenedAt] = useState(() => new Date());
   const [baseline, setBaseline] = useState<ReadonlySet<string> | null>(null);
