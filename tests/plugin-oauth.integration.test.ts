@@ -1505,11 +1505,20 @@ test.each(["activating", "relinked", "starting", "early"] as const)(
       database.updateTable("personalRemoteAccountLink").set({ state }).execute();
     if (during === "relinked") await link("r".repeat(43));
     else await setState("activating");
-    // The engine can renew in the background up to the moment the link changes.
-    // Count only requests after that change and compare against the grant it left in place.
+    // The engine can renew in the background up to the moment the link changes, and a request that
+    // left before it may still be on its way. Count only from when none holds the grant any more.
+    const settled = () =>
+      vi.waitFor(
+        async () => {
+          const now = await saved();
+          expect(now.status).not.toMatch(/^refresh_/u);
+          return now;
+        },
+        { interval: 100, timeout: 20_000 },
+      );
+    const before = await settled();
     const asked = providerRefreshes;
     try {
-      const before = await saved();
       if (during === "starting") {
         await restartEngine();
       }
@@ -1519,14 +1528,7 @@ test.each(["activating", "relinked", "starting", "early"] as const)(
       });
       expect(providerRefreshes).toBe(asked);
       // A renewal of the engine's own can hold the grant right now. It ends by itself and keeps it.
-      const after = await vi.waitFor(
-        async () => {
-          const now = await saved();
-          expect(now.status).not.toMatch(/^refresh_/u);
-          return now;
-        },
-        { interval: 100, timeout: 20_000 },
-      );
+      const after = await settled();
       expect(after.status).toMatch(/^ready_/u);
       expect(after.encrypted.equals(before.encrypted)).toBe(true);
       expect(after.credentials.equals(before.credentials)).toBe(true);
@@ -1705,24 +1707,34 @@ test.each(["renewal", "removal"] as const)(
     };
     const renewing = use();
     await deadline(answered.promise, "The renewal did not begin");
-    const save = () => finish.resolve();
     let removing: Promise<void> | undefined;
-    const remove = () => {
-      removing = disconnect();
-      removing.catch(() => undefined);
+    // Each names the statement with which it takes the grant. The renewal also confirms its claim
+    // every few seconds, and that waits for the grant too, but says nothing about the order.
+    const save = {
+      begin: () => finish.resolve(),
+      grant: `^update "plugin_engine_oauth_grants" set "encrypted"`,
     };
-    // Both reach the grant while the test holds it, so each has taken what it locks before.
+    const remove = {
+      begin: () => {
+        removing = disconnect();
+        removing.catch(() => undefined);
+      },
+      grant: `^delete from "plugin_engine_oauth_grants"`,
+    };
+    const lockAccount = `^update "plugin_engine_accounts" set "created_at"`;
+    // The first waits for the grant that the test holds, with the account in its hands. The second
+    // has to wait for the account then, and not for the grant with something the first one needs.
     await database.transaction().execute(async (tx) => {
-      const waiting = (count: number) =>
+      const untilWaiting = (at: string) =>
         vi.waitFor(
           async () => {
             // Inside a transaction PostgreSQL shows the activity it saw first until told otherwise.
             await sql`select pg_stat_clear_snapshot()`.execute(tx);
-            const { rows } = await sql<{ count: number }>`
-              select count(*)::int as count from pg_stat_activity
+            const { rows } = await sql<{ query: string }>`
+              select query from pg_stat_activity
               where datname = current_database() and wait_event_type = 'Lock'
-                and pid <> pg_backend_pid()`.execute(tx);
-            expect(rows[0]!.count).toBeGreaterThanOrEqual(count);
+                and trim(query) ~* ${at}`.execute(tx);
+            expect(rows).toHaveLength(1);
           },
           { interval: 20, timeout: 10_000 },
         );
@@ -1731,10 +1743,10 @@ test.each(["renewal", "removal"] as const)(
           where id = ${account} for update`.execute(tx),
       );
       const [one, other] = first === "renewal" ? [save, remove] : [remove, save];
-      one();
-      await waiting(1);
-      other();
-      await waiting(2);
+      one.begin();
+      await untilWaiting(one.grant);
+      other.begin();
+      await untilWaiting(`${other.grant}|${lockAccount}`);
     });
     await renewing;
     await removing;

@@ -985,10 +985,6 @@ export function assertAccessModeEnforceable(
   });
 }
 
-/**
- * Admits a choice just made against this account's catalog, and hands it back
- * as the Host stores it: under the id and native id the catalog gives it.
- */
 /** What can be said of a selection before its account has said which models it has. */
 function allowedModelSelection(selection: ModelSelection, access: ModelAccess) {
   const answer = usable({ ...access, model: selection });
@@ -996,6 +992,10 @@ function allowedModelSelection(selection: ModelSelection, access: ModelAccess) {
   return storedModelSelection(selection, undefined);
 }
 
+/**
+ * Admits a choice just made against this account's catalog, and hands it back
+ * as the Host stores it: under the id and native id the catalog gives it.
+ */
 export function assertModelSelectionAvailable(
   catalog: HarnessInstanceCatalog | undefined,
   selection: ModelSelection,

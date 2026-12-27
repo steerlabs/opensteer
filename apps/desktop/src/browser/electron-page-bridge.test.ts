@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import type { IpcMain, WebContents, WebFrameMain } from "electron";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ElectronPageBridge } from "./electron-page-bridge.js";
 
 function fakeFrame(options: {
@@ -310,5 +310,168 @@ describe("ElectronPageBridge.checkPreviewAllowed", () => {
     expect(pendingReplies.length).toBe(0);
 
     bridge.close();
+  });
+});
+
+describe("a tab's icon", () => {
+  const icon = `data:image/png;base64,${"A".repeat(16)}`;
+  const page = "https://app.example/";
+
+  /**
+   * A tab whose page is too busy to answer until `busyMs` after it opened, and needs `workMs` for an
+   * icon. A new question ends its work on the last one, as in the page. With `first` it names two
+   * icons, and says that about the first one.
+   */
+  function openTab(busyMs: number, workMs = 5, first?: unknown) {
+    vi.useFakeTimers();
+    const opened = Date.now();
+    const ipc = new EventEmitter();
+    const bridge = new ElectronPageBridge(ipc as unknown as IpcMain);
+    const asked: string[] = [];
+    let work: ReturnType<typeof setTimeout> | undefined;
+    const main = fakeFrame({
+      frameTreeNodeId: 1,
+      origin: "https://app.example",
+      manualReply: true,
+      onRpc: (method, args, reply) => {
+        if (method !== "faviconPlan" && method !== "faviconRead") return;
+        asked.push(method);
+        const free = opened + busyMs - Date.now();
+        if (free === Infinity) return;
+        if (method === "faviconPlan") {
+          setTimeout(() => reply({ count: first ? 2 : 1, key: "one" }), Math.max(5, free));
+          return;
+        }
+        clearTimeout(work);
+        work = setTimeout(
+          () => reply(first && args[0] === 0 ? first : { icon, kind: "icon" }),
+          Math.max(0, free) + workMs,
+        );
+      },
+    });
+    main.frame.framesInSubtree = [main.frame];
+    const webContents = Object.assign(new EventEmitter(), {
+      debugger: new EventEmitter(),
+      getURL: () => page,
+      id: 7,
+      isDestroyed: () => false,
+      mainFrame: main.frame,
+    }) as unknown as WebContents;
+    main.bindReply((requestId, value) =>
+      ipc.emit(
+        "opensteer:rpc-result",
+        { sender: webContents },
+        value instanceof Error
+          ? { requestId, ok: false, error: value.message }
+          : { requestId, ok: true, value },
+      ),
+    );
+    const shown: (string | null)[] = [];
+    const observer = bridge
+      .createNativeSurface(webContents, {
+        cdp: () => Promise.reject(new Error("unused")),
+        isAllowedUrl: () => true,
+        isPageDomainEnabled: () => false,
+        targetId: async () => "target",
+      })
+      .observeFavicon((favicon) => shown.push(favicon));
+    ipc.emit(
+      "opensteer:frame-ready",
+      { sender: webContents, senderFrame: main.frame },
+      { contextId: 100, isMainFrame: true },
+    );
+    observer.refresh("document", page);
+    const tell = (event: "changed" | "loaded") =>
+      ipc.emit(
+        "opensteer:favicon-event",
+        { sender: webContents, senderFrame: main.frame },
+        { event },
+      );
+    const quicken = () => (workMs = 5);
+    return { asked, bridge, observer, quicken, shown, tell };
+  }
+
+  afterEach(() => vi.useRealTimers());
+
+  // A tab opened in the background says nothing more by itself once it has loaded.
+  it.each([
+    [0, 5],
+    [2_000, 5],
+    [5_000, 5],
+    [0, 3_000],
+    [0, 12_000],
+    [4_000, 6_000],
+  ])(
+    "comes also from a page that is busy for %i ms and works on it for %i ms",
+    async (busyMs, workMs) => {
+      const { observer, shown } = openTab(busyMs, workMs);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(shown).toEqual([icon]);
+      void observer.close();
+    },
+  );
+
+  it("is asked for soon again after the page has spoken, however long it was silent", async () => {
+    const { observer, shown, tell } = openTab(62_000);
+    await vi.advanceTimersByTimeAsync(61_000);
+    tell("loaded");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(shown).toEqual([icon]);
+    void observer.close();
+  });
+
+  it.each([{ kind: "miss" }, new Error("The page stumbled over it.")])(
+    "is the next one when the page can't load the first, however late it says so (%s)",
+    async (first) => {
+      const { observer, shown } = openTab(0, 3_000, first);
+      await vi.advanceTimersByTimeAsync(7_000);
+      expect(shown).toEqual([icon]);
+      void observer.close();
+    },
+  );
+
+  it("is still asked for after the page was silent about it several times", async () => {
+    const { observer, quicken, shown } = openTab(0, 10 * 60_000);
+    for (let turn = 0; turn < 3; turn++) {
+      await vi.advanceTimersByTimeAsync(70_000);
+      observer.refresh("document", page);
+    }
+    await vi.advanceTimersByTimeAsync(70_000);
+    quicken();
+    observer.refresh("document", page);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(shown).toEqual([icon]);
+    void observer.close();
+  });
+
+  it("does not wait for the icon the page no longer has", async () => {
+    const { observer, quicken, shown, tell } = openTab(0, 10 * 60_000);
+    await vi.advanceTimersByTimeAsync(25_000);
+    quicken();
+    tell("changed");
+    await vi.advanceTimersByTimeAsync(20);
+    expect(shown).toEqual([icon]);
+    void observer.close();
+  });
+
+  it("is no longer asked for once the browser is gone", async () => {
+    const { bridge } = openTab(Infinity);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    bridge.close();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("is not asked for without end while the page never answers", async () => {
+    const { asked, observer, shown } = openTab(Infinity);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(asked).toEqual(["faviconPlan"]);
+    expect(shown).toEqual([]);
+    // The next thing that happens in the tab asks again.
+    observer.refresh("document", page);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(asked).toEqual(["faviconPlan", "faviconPlan"]);
+    void observer.close();
   });
 });

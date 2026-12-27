@@ -4911,6 +4911,7 @@
     "plugins.publish connection.grant.resources.[].app.platform": "part of the app's identity, never a level",
     "plugins.publish connection.grant.resources.[].target.deviceId": "Limits a named plugin to one computer. Compare with the current grant: omitted covers every computer it is on.",
     "plugins.publish connection.grant.resources.[].thing": "Names one app, or a phone's screen, photos, location, calendar, contacts or reminders.",
+    "thread.fork withFiles": "Same personal task and message. Open a local copy of the saved folder when present. Omit to fork the conversation as before.",
     "thread.sendMessage execution": "same class; omitted: keep the task choice (thread-inbox.ts)",
     "thread.sendMessage execution.accessMode": "same class; omitted: keep the task choice (thread-inbox.ts)",
     "thread.sendMessage execution.modelSelection.nativeModelId": "same class; omitted: keep the task choice (thread-inbox.ts)",

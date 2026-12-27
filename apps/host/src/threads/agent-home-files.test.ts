@@ -13,7 +13,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { createId } from "@opensteer/core";
+import { createId, OpensteerError } from "@opensteer/core";
 import { agentInstructionsMaxBytes } from "@opensteer/protocol";
 import { expect, it, vi } from "vitest";
 import { withFolderPluginPackage } from "../plugins/folder-plugin-package.js";
@@ -436,3 +436,40 @@ function makeFiles(path: string) {
     transport,
   });
 }
+
+it("distinguishes a clean refusal from losing the reply after sending", async () => {
+  const files = makeFiles("/unused");
+  const source = { runnerId: createId("runner"), runId: createId("run"), bindingGeneration: 2 };
+  const folder = "Forks/try-" + "a".repeat(32);
+  const signal = new AbortController().signal;
+  const offline = new OpensteerError({ code: "runner_offline", message: "disconnected" });
+  const request = vi
+    .spyOn(files.options.transport, "requestHomeFile")
+    .mockRejectedValueOnce(new DOMException("aborted before send", "AbortError"))
+    .mockRejectedValueOnce(new OpensteerError({ code: "forbidden", message: "moved" }))
+    .mockRejectedValueOnce(
+      new OpensteerError({ code: "runner_offline", reason: "device-asleep", message: "asleep" }),
+    )
+    .mockRejectedValueOnce(offline)
+    .mockImplementationOnce(async (_id, _request, signal, bind) => {
+      bind?.({} as never, signal);
+      throw offline;
+    });
+  try {
+    await expect(files.openReply(source, folder, signal)).rejects.toThrow("aborted before send");
+    await expect(files.openReply(source, folder, signal)).resolves.toEqual({
+      reason: "unavailable",
+    });
+    await expect(files.openReply(source, folder, signal)).resolves.toEqual({ reason: "asleep" });
+    await expect(files.openReply(source, folder, signal)).resolves.toEqual({ reason: "missing" });
+    await expect(files.openReply(source, folder, signal)).rejects.toThrow("didn’t confirm");
+    expect(request.mock.calls.at(-1)?.[1]).toEqual({
+      type: "host.home-files.reply",
+      runId: source.runId,
+      bindingGeneration: 2,
+      folder,
+    });
+  } finally {
+    files.close();
+  }
+});

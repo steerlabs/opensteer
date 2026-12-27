@@ -136,7 +136,6 @@ export async function publishThreadSummaryValues(
           ...view,
           thread,
           ...(next ? { nextExecution: next } : {}),
-          ...(row.forkedFrom ? { forkedFrom: row.forkedFrom } : {}),
           ...openTaskView(row),
           endedOrigin: origin === null ? null : (origins.get(origin) ?? null),
         }),

@@ -9871,6 +9871,10 @@
      "type": "string",
      "const": "thread.fork"
     },
+    "withFiles": {
+     "type": "boolean",
+     "const": true
+    },
     "idempotencyKey": {
      "type": "string",
      "minLength": 1,
@@ -58580,6 +58584,22 @@
         "targetSilent": {
          "type": "boolean",
          "const": true
+        },
+        "sameName": {
+         "type": "array",
+         "prefixItems": [
+          {
+           "type": "string",
+           "maxLength": 4500
+          },
+          {
+           "type": "string",
+           "maxLength": 4500
+          }
+         ],
+         "items": false,
+         "minItems": 2,
+         "maxItems": 2
         }
        },
        "required": [
@@ -59904,6 +59924,18 @@
         },
         "title": {
          "type": "string"
+        },
+        "messageId": {
+         "type": "string",
+         "pattern": "^msg_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "copyMessageId": {
+         "type": "string",
+         "pattern": "^msg_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "chatOnly": {
+         "type": "string",
+         "maxLength": 240
         }
        },
        "required": [
@@ -133336,6 +133368,22 @@
         "targetSilent": {
          "type": "boolean",
          "const": true
+        },
+        "sameName": {
+         "type": "array",
+         "prefixItems": [
+          {
+           "type": "string",
+           "maxLength": 4500
+          },
+          {
+           "type": "string",
+           "maxLength": 4500
+          }
+         ],
+         "items": false,
+         "minItems": 2,
+         "maxItems": 2
         }
        },
        "required": [
@@ -133583,6 +133631,22 @@
         "targetSilent": {
          "type": "boolean",
          "const": true
+        },
+        "sameName": {
+         "type": "array",
+         "prefixItems": [
+          {
+           "type": "string",
+           "maxLength": 4500
+          },
+          {
+           "type": "string",
+           "maxLength": 4500
+          }
+         ],
+         "items": false,
+         "minItems": 2,
+         "maxItems": 2
         }
        },
        "required": [
@@ -133830,6 +133894,22 @@
         "targetSilent": {
          "type": "boolean",
          "const": true
+        },
+        "sameName": {
+         "type": "array",
+         "prefixItems": [
+          {
+           "type": "string",
+           "maxLength": 4500
+          },
+          {
+           "type": "string",
+           "maxLength": 4500
+          }
+         ],
+         "items": false,
+         "minItems": 2,
+         "maxItems": 2
         }
        },
        "required": [
@@ -144496,6 +144576,22 @@
             "targetSilent": {
              "type": "boolean",
              "const": true
+            },
+            "sameName": {
+             "type": "array",
+             "prefixItems": [
+              {
+               "type": "string",
+               "maxLength": 4500
+              },
+              {
+               "type": "string",
+               "maxLength": 4500
+              }
+             ],
+             "items": false,
+             "minItems": 2,
+             "maxItems": 2
             }
            },
            "required": [
@@ -145799,6 +145895,18 @@
             },
             "title": {
              "type": "string"
+            },
+            "messageId": {
+             "type": "string",
+             "pattern": "^msg_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            },
+            "copyMessageId": {
+             "type": "string",
+             "pattern": "^msg_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            },
+            "chatOnly": {
+             "type": "string",
+             "maxLength": 240
             }
            },
            "required": [
@@ -160477,6 +160585,22 @@
              "targetSilent": {
               "type": "boolean",
               "const": true
+             },
+             "sameName": {
+              "type": "array",
+              "prefixItems": [
+               {
+                "type": "string",
+                "maxLength": 4500
+               },
+               {
+                "type": "string",
+                "maxLength": 4500
+               }
+              ],
+              "items": false,
+              "minItems": 2,
+              "maxItems": 2
              }
             },
             "required": [
@@ -161796,6 +161920,18 @@
              },
              "title": {
               "type": "string"
+             },
+             "messageId": {
+              "type": "string",
+              "pattern": "^msg_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+             },
+             "copyMessageId": {
+              "type": "string",
+              "pattern": "^msg_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+             },
+             "chatOnly": {
+              "type": "string",
+              "maxLength": 240
              }
             },
             "required": [

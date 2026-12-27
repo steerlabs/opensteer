@@ -190,6 +190,8 @@ export class PageFavicon {
       this.#dirty = false;
       let force = this.#force;
       this.#force = false;
+      // A try set for later is this one now: none may come back to what this one finds.
+      this.#clearWake();
       const document = this.#document;
       if (!document || !/^https?:/i.test(document.url)) continue;
       this.#expired = false;
@@ -255,22 +257,21 @@ export class PageFavicon {
             break;
           }
         }
-        if (
-          !this.#closed &&
-          !this.#expired &&
-          this.#document === document &&
-          revision === this.#revision
-        ) {
-          this.#lastKey = key;
-          this.#retryAfter = icon === null || selected > 0 ? Date.now() + 5_000 : 0;
-          this.#publish(icon);
+        if (!this.#closed && this.#document === document && revision === this.#revision) {
+          if (!this.#expired) {
+            this.#lastKey = key;
+            this.#retryAfter = icon === null || selected > 0 ? Date.now() + 5_000 : 0;
+            this.#publish(icon);
+          }
           // A fallback is useful display content, not proof that a preferred
-          // authenticated/temporarily unavailable candidate cannot recover.
-          if ((icon === null || selected > 0) && this.#attempts < 2) {
+          // authenticated/temporarily unavailable candidate cannot recover, and
+          // a page that answered too late says nothing about its icon.
+          if ((this.#expired || icon === null || selected > 0) && this.#attempts < 2) {
+            this.#force = true;
             this.#clearWake();
             this.#wake = setTimeout(() => {
               this.#wake = null;
-              this.#dirty = this.#force = true;
+              this.#dirty = true;
               this.#pump();
             }, 750);
           }

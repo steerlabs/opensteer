@@ -752,6 +752,11 @@ async function startAgentsRunner(input: {
       automaticEngineUpdates: isLinuxWorkspace(config, applicationConfig),
       agentHome,
     });
+    const sweep = () =>
+      void runtime.replyFolders?.sweep(config.runnerKind === "main").catch(() => {});
+    sweep();
+    const replyTimer = setInterval(sweep, 60 * 60 * 1000);
+    replyTimer.unref();
     const startedMessaging = messagingModule;
     const startedPruner = pluginPruner;
     return {
@@ -765,6 +770,7 @@ async function startAgentsRunner(input: {
       },
       close: async () => {
         clearInterval(startedPruner);
+        clearInterval(replyTimer);
         await pruning;
         let proof: RunnerShutdownProof | undefined;
         try {

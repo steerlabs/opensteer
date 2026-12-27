@@ -150,6 +150,7 @@ import {
   type HostTransport,
   type ProviderContinuationIdentityProjector,
 } from "@opensteer/runner-client";
+import { ReplyFolders } from "../folders/reply-folders.js";
 import { KeptUnits, taskVariable } from "./kept-units.js";
 import { BackgroundWork } from "./background-work.js";
 import { CommandLedger, type CommandDecision } from "../agent/command-ledger.js";
@@ -755,6 +756,7 @@ export class RunnerRuntime {
   readonly #uncontainedRetryMs: number;
   readonly #unprovenLastResortMs: number;
   readonly #machineAccess: RunnerRuntimeOptions["machineAccess"];
+  readonly replyFolders: ReplyFolders | undefined;
   readonly #privateStateDirectory: string;
   /** Only on a Cloud Computer, where many Runs start at once. */
   readonly #runMemory: RunMemory | undefined;
@@ -1053,6 +1055,13 @@ export class RunnerRuntime {
     this.#journalShutdownDrainMs = options.journalShutdownDrainMs ?? 5_000;
     this.#machineAccess = options.machineAccess;
     this.#privateStateDirectory = resolve(options.privateStateDirectory);
+    if (
+      this.#nativeFsHelperBinary &&
+      (process.platform === "darwin" || process.platform === "linux")
+    )
+      this.replyFolders = new ReplyFolders(join(this.#dataDirectory, "private", "reply-folders"), {
+        helper: this.#nativeFsHelperBinary,
+      });
     this.#automaticUpdates = new AutomaticEngineUpdates(
       this.#privateStateDirectory,
       options.automaticEngineUpdates,
@@ -5291,6 +5300,7 @@ export class RunnerRuntime {
       );
       active.folders = folders;
       const { workingDirectory, writableRoots } = folders;
+      await this.replyFolders?.beforeRun(workingDirectory);
       const machineAccess = this.#machineAccess;
       if (signal.aborted) abortPreparation();
       else signal.addEventListener("abort", abortPreparation, { once: true });
@@ -5991,6 +6001,7 @@ export class RunnerRuntime {
           threadId: internalBinding.threadId,
         });
       }
+      const finished = active.folders;
       delete active.folders;
       terminal ??= failureEvent("Runner execution ended unexpectedly", "runner_internal_error");
       if (!active.shutdown && !active.journal.discarded) active.journal.terminalPending = true;
@@ -6072,6 +6083,27 @@ export class RunnerRuntime {
             runId: context.runId,
             threadId: context.threadId,
           });
+        }
+        // Register before the terminal event can reach a person. No filesystem
+        // work is awaited here, even if another reply is still being saved.
+        if (
+          command.saveReplyFolder &&
+          command.folder &&
+          asked &&
+          finished?.agentHome &&
+          context.taskPurpose === "task" &&
+          context.personalContext &&
+          context.personLineage &&
+          !context.assignment &&
+          !context.maintenance &&
+          !context.voiceCall &&
+          !active.shutdown &&
+          !active.revoked &&
+          !active.interruptionCause &&
+          terminal.type === "run.completed"
+        ) {
+          const reply = { runId: context.runId, bindingGeneration: context.bindingGeneration };
+          void this.replyFolders?.save(finished.agentHome, finished.workingDirectory, reply);
         }
         await this.#emit(active, terminal).catch((error: unknown) =>
           this.#logJournalError(active, error),

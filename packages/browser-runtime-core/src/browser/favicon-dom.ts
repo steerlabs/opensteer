@@ -220,7 +220,8 @@ export function installFaviconObserver(
     },
     async read(index: number): Promise<FaviconReadResult> {
       abort();
-      controller = new AbortController();
+      const reading = new AbortController();
+      controller = reading;
       timer = setTimeout(abort, 1500);
       const url = urls[index];
       if (!url) return { kind: "miss" };
@@ -228,14 +229,14 @@ export function installFaviconObserver(
         const response = await fetch(url, {
           mode: "no-cors",
           credentials: "include",
-          signal: controller.signal,
+          signal: reading.signal,
         });
         if (response.type === "opaque")
           return includeOpaqueUrl ? { kind: "opaque", url } : { kind: "opaque" };
         if (!response.ok || !response.body) return { kind: "miss" };
         const bytes = await readBoundedResponse(response, {
           maximumBytes: limit,
-          signal: controller.signal,
+          signal: reading.signal,
         });
         const contentType = response.headers.get("content-type") || "";
         const svg =
@@ -256,7 +257,7 @@ export function installFaviconObserver(
       } catch {
         // When a page CSP blocks fetch() in Electron's preload world, hand the
         // HTTP(S) URL back to the browser process so session.fetch can load it.
-        if (includeOpaqueUrl && !controller.signal.aborted && /^https?:/i.test(url)) {
+        if (includeOpaqueUrl && !reading.signal.aborted && /^https?:/i.test(url)) {
           return { kind: "opaque", url };
         }
         return { kind: "miss" };

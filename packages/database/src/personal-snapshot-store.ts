@@ -214,19 +214,21 @@ export async function detailThreadValue(
     thread: view,
     endedOrigin,
     ...(next ? { nextExecution: next } : {}),
-    ...(row.forkedFrom ? { forkedFrom: row.forkedFrom } : {}),
     ...openTaskView(row),
   };
 }
 
 /** What only a task that is open shows: what it left running, its to-do list, how full it is. */
 export function openTaskView(
-  row: Pick<ThreadRow, "backgroundWork" | "status" | "taskList"> & {
+  row: Pick<ThreadRow, "backgroundWork" | "status" | "taskList" | "forkedFrom"> & {
     readonly contextSnapshot: ProviderContextSnapshot | null;
   },
 ) {
   const { backgroundWork, contextSnapshot } = row;
+  const forkedFrom = row.forkedFrom && { ...row.forkedFrom };
+  if (forkedFrom) delete forkedFrom.original;
   return {
+    ...(forkedFrom ? { forkedFrom } : {}),
     ...(backgroundWork?.items.length
       ? {
           backgroundWork: {

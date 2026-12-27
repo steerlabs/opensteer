@@ -1210,6 +1210,15 @@ async function runDesktop(
   const personalShelf = loaded.config.trial
     ? undefined
     : new PersonalHomeShelf({
+        discardReplies: (cache) =>
+          new Promise<void>((resolve) => {
+            execFile(
+              loaded.config.localExecution.nativeFsHelperBinary,
+              ["reply-tree", cache, "", '{"op":"purge"}'],
+              { timeout: 30000 },
+              () => resolve(),
+            );
+          }),
         dataDirectory: loaded.config.dataDirectory,
         agentHome: path.join(homedir(), "Opensteer"),
       });

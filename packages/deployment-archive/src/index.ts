@@ -43,10 +43,10 @@ export {
 export {
   arrivedCopy,
   CopyLostError,
+  SameNameError,
   ServedCopy,
   TreeCopyReceiver,
   TreeCopySender,
-  treesBytes,
   type ArrivedCopy,
   type CopyIdentity,
   type CopyPosition,
@@ -61,7 +61,10 @@ export {
   copyAnswerHeader,
   copyContinuesRunsHeader,
   copyMigrationHeader,
+  copySameNameHeader,
   receiveCopy,
+  sameNameHeader,
+  sameNamesIn,
   type CopyAnswer,
   type ReceiveCopyOptions,
 } from "./copy-fetch.js";
