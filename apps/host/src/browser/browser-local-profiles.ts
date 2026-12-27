@@ -37,6 +37,8 @@ export class BrowserLocalProfiles {
     onReconciled?: (profileId: BrowserProfileId) => Promise<void>;
     /** A deleted tombstone's reconciliation committed, archiving its profile if it was not yet. */
     onProfileArchived?: () => void;
+    /** A computer holds a profile this Home has no record of: it stays there, closed. */
+    onUnrecorded?: (profileId: BrowserProfileId, runnerId: RunnerId) => void;
   };
   constructor(options: BrowserLocalProfiles["options"]) {
     this.options = options;
@@ -123,7 +125,10 @@ export class BrowserLocalProfiles {
       seen.add(binding.profileId);
     }
     for (const claim of inventory.profiles) {
-      const { archived } = await this.options.repository.reconcileBrowserProfileInventory(claim);
+      const { archived, unrecorded } =
+        await this.options.repository.reconcileBrowserProfileInventory(claim);
+      if (unrecorded)
+        this.options.onUnrecorded?.(claim.binding.profileId, stream.identity.runnerId);
       // A runner re-sends the tombstones it keeps on every attach; only a new archive refreshes.
       if (archived) this.options.onProfileArchived?.();
       await this.options.onReconciled?.(claim.binding.profileId);
