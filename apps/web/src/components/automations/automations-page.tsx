@@ -24,23 +24,15 @@ import { LoadingRows } from "../loading-rows.js";
 import { PageTopbar } from "../page-header.js";
 import { automationPath, useMinuteClock } from "../../ui-utils.js";
 import { AreaLink } from "../workspace/area-link.js";
+import { useWorkspace } from "../workspace/workspace-context.js";
 import { TaskMark } from "../workspace/task-mark.js";
-import { useStartTask } from "../start-task.js";
 import { machineOf, useAutomations } from "./use-automations.js";
 import { InlineFailure } from "../notice.js";
-
-/** Requests a first-time reader can send as written, to see what an automation is. */
-const examples = [
-  "Remind me at 6 PM to buy groceries",
-  "Every weekday at 8 AM, summarize my unread email",
-  "Check this page every morning and tell me when the price drops",
-] as const;
 
 /** Routed page listing what Opensteer does on its own, grouped by what each needs from you. */
 export function AutomationsPage() {
   const { hostClient, openMobileNavigation, snapshot } = useShell();
-  // An automation is asked for in words, in a new task.
-  const writeTask = useStartTask();
+  const { nav } = useWorkspace();
   const now = useMinuteClock();
   const { summaries, error, retry } = useAutomations(hostClient);
 
@@ -58,7 +50,7 @@ export function AutomationsPage() {
           <h1 className="page__title">Automations</h1>
           <button
             className="btn btn--primary btn--small"
-            onClick={() => writeTask("")}
+            onClick={() => nav.openConversation("/")}
             title="Ask your agent, in a new task, for something to happen on its own"
             type="button"
           >
@@ -81,7 +73,7 @@ export function AutomationsPage() {
           </div>
         ) : null}
 
-        {summaries?.length === 0 ? <FirstAutomation onWrite={writeTask} /> : null}
+        {summaries?.length === 0 ? <FirstAutomation /> : null}
 
         {sections.map((section) => {
           const titleId = `automations-${section.id}`;
@@ -120,7 +112,7 @@ export function AutomationsPage() {
 }
 
 /** An empty page is the place to learn what an automation is: by asking for one. */
-function FirstAutomation({ onWrite }: { readonly onWrite: (text: string) => void }) {
+function FirstAutomation() {
   return (
     <section aria-labelledby="automations-first" className="automations-first">
       <h2 className="automations-first__title" id="automations-first">
@@ -130,22 +122,6 @@ function FirstAutomation({ onWrite }: { readonly onWrite: (text: string) => void
         Ask Opensteer to remind you of something, do a task on a schedule, or keep an eye on
         something for you. It messages you when there is something to say.
       </p>
-      <div className="automations-list">
-        {examples.map((example) => (
-          <button
-            className="automation-row automation-row--example"
-            key={example}
-            onClick={() => onWrite(example)}
-            type="button"
-          >
-            <span className="automation-row__glyph">
-              <Icon name="message" />
-            </span>
-            <span className="automation-row__name">{example}</span>
-            <span className="automation-row__hint">Ask Opensteer</span>
-          </button>
-        ))}
-      </div>
     </section>
   );
 }
