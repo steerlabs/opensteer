@@ -42,7 +42,7 @@ export const webJourneys: readonly WebJourney[] = [
   { name: "task-arrange", seconds: 28 },
   { name: "task-done", seconds: 5 },
   { name: "task-features", seconds: 60 },
-  { name: "task-groups", seconds: 30 },
+  { name: "task-groups", seconds: 45 },
   { name: "task-marks", seconds: 6 },
   { name: "task-stop", seconds: 8 },
   { name: "transcript-links", seconds: 11 },
