@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { controlledClientSession } from "@opensteer/client/test-support";
 import { MockHostClient, mockCompanyState, mockMacBookDeviceId } from "@opensteer/client/mock";
 import type { ConnectionController } from "@opensteer/client/connections";
-import type { HostClient } from "@opensteer/client/host";
+import { shareApp, stopSharingApp, type HostClient } from "@opensteer/client/host";
 import { createId, RequestSchema } from "@opensteer/core";
 import { PluginConnectWindow, type PluginConnectInput } from "./plugin-connect.js";
 import { PluginsArea } from "./plugins-area.js";
@@ -338,6 +338,135 @@ it("says in one line that an update could not be installed, and what still works
   expect(document.querySelector('[role="alert"], .plugins-status--error')).toBeNull();
 });
 
+it.each([
+  { shared: true, persistentData: false },
+  { shared: true, persistentData: true },
+  { shared: false, persistentData: false },
+])(
+  "explains who sees a rollback and what stays (shared $shared, persistent storage $persistentData)",
+  async ({ shared, persistentData }) => {
+    const client = await host();
+    const pluginId = client.enginePlugins.plugins.find(({ name }) => name === "Ferry tracker")!.id;
+    if (persistentData)
+      await client.dispatch({
+        type: "plugins.hosted.deploy",
+        pluginId,
+        persistentData,
+        idempotencyKey: "save-data",
+      });
+    await shareApp(client, pluginId);
+    // Making the page private keeps the cloud copy, but its links no longer follow the version.
+    if (!shared) await stopSharingApp(client, pluginId);
+    await mount(`/settings/plugins/installed/${pluginId}`, client);
+    await until(() => text().includes("Use this version"), "the versions loaded");
+    expect
+      .soft(text().includes("An update can clear files saved on this cloud server."))
+      .toBe(!persistentData);
+    expect.soft(text()).not.toContain("Stored data stays available when you switch versions.");
+    await press("Use this version");
+    const message = dialog()!.textContent!;
+    expect(message).toContain("version 1");
+    expect.soft(message).toMatch(/local data|data (?:here|at home|on your computer)/iu);
+    // Only the current version is known to have a page.
+    expect.soft(/anyone with the link/iu.test(message)).toBe(shared);
+    expect.soft(message.includes("automatically publish shareable pages")).toBe(shared);
+    expect.soft(message.includes("may keep showing the previous page")).toBe(shared);
+    expect.soft(message.includes("./data")).toBe(shared && persistentData);
+    expect.soft(message.includes("detach the disk")).toBe(shared && persistentData);
+    expect.soft(/clear|deleted/iu.test(message)).toBe(shared && !persistentData);
+  },
+);
+
+it("warns when a shared rollback can detach the current cloud disk", async () => {
+  const client = await host();
+  const plugin = client.enginePlugins.plugins.find(({ name }) => name === "Ferry tracker")!;
+  await shareApp(client, plugin.id);
+  const release = (version: number, persistentData: boolean) => ({
+    id: `hdp_${crypto.randomUUID()}`,
+    sourceVersion: version,
+    kind: "server" as const,
+    sourceSha256: "a".repeat(64),
+    persistentData,
+  });
+  plugin.hosted = {
+    ...plugin.hosted!,
+    persistentData: true,
+    releases: { current: release(2, true), previous: release(1, false), hasVolume: true },
+  };
+  await mount(`/settings/plugins/installed/${plugin.id}`, client);
+  await until(() => text().includes("Use this version"), "the versions loaded");
+  await press("Use this version");
+  const message = dialog()!.textContent!;
+  expect(message).toContain("without persistent storage");
+  expect(message).toContain("detach the disk");
+  expect(message).toMatch(/Only files .*\.\/data.*persistent storage/iu);
+  expect(message).not.toMatch(/clear|delete/iu);
+});
+
+it("updates an open rollback warning when someone shares the page elsewhere", async () => {
+  const client = await host();
+  const plugin = client.enginePlugins.plugins.find(({ name }) => name === "Ferry tracker")!;
+  await mount(`/settings/plugins/installed/${plugin.id}`, client);
+  await until(() => text().includes("Use this version"), "the versions loaded");
+  await press("Use this version");
+  expect(dialog()!.textContent).not.toMatch(/anyone with the link/iu);
+  expect(button("Copy link").disabled).toBe(true);
+  await act(async () => {
+    await shareApp(client, plugin.id);
+  });
+  await until(() => !button("Copy link").disabled, "sharing reached the open page");
+  expect(dialog()!.textContent).toMatch(/anyone with the link/iu);
+  expect(dialog()!.textContent).toContain("can clear files");
+});
+
+it("says the selected version is already live while another update could still fail", async () => {
+  const client = await host();
+  const plugin = client.enginePlugins.plugins.find(({ name }) => name === "Ferry tracker")!;
+  await shareApp(client, plugin.id);
+  const hosted = plugin.hosted!;
+  plugin.hosted = {
+    ...hosted,
+    live: { sourceVersion: 1, deployedAt: hosted.updatedAt },
+    operation: { sourceVersion: 2, stage: "checking", startedAt: hosted.updatedAt },
+  };
+  await mount(`/settings/plugins/installed/${plugin.id}`, client);
+  await until(() => text().includes("Use this version"), "the versions loaded");
+  await press("Use this version");
+  const message = dialog()!.textContent!;
+  expect.soft(message).toContain("already sees this version");
+  // The Home sends the same operation for a private preview and a publish.
+  expect.soft(message).toContain("preview or update is in progress");
+  expect.soft(message).toContain("can clear files");
+  expect(message).not.toMatch(/will see|this clears/iu);
+});
+
+it.each(["live", "failed"])(
+  "explains why a %s version won't publish again on its own",
+  async (state) => {
+    const client = await host();
+    const plugin = client.enginePlugins.plugins.find(({ name }) => name === "Ferry tracker")!;
+    await shareApp(client, plugin.id);
+    const hosted = plugin.hosted!;
+    // The link kept serving the previous version when the other one failed to publish.
+    plugin.hosted = {
+      ...hosted,
+      live: { sourceVersion: state === "live" ? 1 : 2, deployedAt: hosted.updatedAt },
+      failure: {
+        sourceVersion: state === "failed" ? 1 : 2,
+        stage: "checking",
+        at: hosted.updatedAt,
+        message: "The server did not start.",
+      },
+    };
+    await mount(`/settings/plugins/installed/${plugin.id}`, client);
+    await until(() => text().includes("Use this version"), "the versions loaded");
+    await press("Use this version");
+    const message = dialog()!.textContent!;
+    expect(message).toContain(state === "live" ? "already sees this version" : "Try again");
+    expect(message).not.toMatch(/clear|deleted/iu);
+  },
+);
+
 describe("the versions of a plugin on a Mac", () => {
   const version = (number: number) =>
     [...document.querySelectorAll(".card__row")].find(
@@ -538,6 +667,36 @@ it("changes what agents can do on the plugin's own page, and updates an edited p
   );
   await until(() => !text().includes("Update available"), "the update landed");
 });
+
+it.each(["Remove Notes search", "Remove from Alex's MacBook Pro"])(
+  "warns which stopped copy may keep its files after reconnection on %s",
+  async (label) => {
+    const client = await host();
+    const pluginId = "plg_notes_search";
+    await client.dispatch({
+      type: "plugins.server.install",
+      pluginId,
+      deviceId: mockMacBookDeviceId,
+      idempotencyKey: "second-copy",
+    });
+    await client.dispatch({
+      type: "plugins.server.stop",
+      pluginId,
+      deviceId: mockMacBookDeviceId,
+      idempotencyKey: "stop-second",
+    });
+    await mount(`/settings/plugins/installed/${pluginId}`, client);
+    await until(() => text().includes("Stopped"), "the stopped copy loaded");
+    // The Home still reports a stopped installation as stopped when the computer goes away.
+    await act(async () => client.setMachineStatus(mockMacBookDeviceId, "offline"));
+    await press(label);
+    const message = dialog()!.textContent!;
+    expect.soft(message.includes("from every computer?")).toBe(label === "Remove Notes search");
+    expect.soft(message).toContain("Opensteer tries to delete the plugin data it manages.");
+    expect(message).toContain("Files on Alex's MacBook Pro may remain even after it reconnects.");
+    expect(message).not.toContain("Files on Mac mini");
+  },
+);
 
 it("says first that texting Opensteer stops when Messages is removed", async () => {
   const { client } = await mount("/settings/plugins/installed/plg_apple_messages");

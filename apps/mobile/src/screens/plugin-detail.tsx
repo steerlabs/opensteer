@@ -585,7 +585,10 @@ function PluginDetail(props: {
           const label = version.createdAt
             ? `Version ${version.version} · ${when(version.createdAt)}`
             : `Version ${version.version}`;
-          const { choice, note } = pluginVersionView(plugin, version);
+          // A native alert keeps its first message even if another device shares the page.
+          const { choice, note } = pluginVersionView(plugin, version, data.hosted, {
+            sharingMayChange: Boolean(data.share),
+          });
           const said = detail(
             version.active ? "In use" : null,
             note,
@@ -617,7 +620,7 @@ function PluginDetail(props: {
         ...sectionRows("versions", versions, `Show all ${data.versionCount} versions`),
       ],
     });
-  const removal = pluginRemoval(data);
+  const removal = pluginRemoval(data, machines);
   if (kept)
     sections.push({ key: "kept", title: "", rows: [{ key: "kept", kind: "text", label: kept }] });
   if (!plugin.company?.required)

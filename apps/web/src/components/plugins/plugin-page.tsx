@@ -942,11 +942,7 @@ function VersionsSection({
 }) {
   const { hostClient } = useShell();
   const action = usePluginAction();
-  const [confirming, setConfirming] = useState<{
-    readonly version: number;
-    readonly label: string;
-    readonly text: string;
-  } | null>(null);
+  const [confirming, setConfirming] = useState<number | null>(null);
   const versions = usePluginSection(
     data.versions,
     data.versionCount,
@@ -966,6 +962,9 @@ function VersionsSection({
   }, [standing]);
   // One version is no choice: the plugin says where it came from at the top.
   if (data.versionCount < 2) return null;
+  // Sharing can change on another device while this dialog is open.
+  const selected = versions.items.find(({ version }) => version === confirming);
+  const confirmation = selected && pluginVersionView(data.plugin, selected, data.hosted).choice;
   const activate = (version: number, done: () => void) =>
     action.run("activate", () =>
       activatePluginVersion(hostClient, data.plugin.id, version).then(() => {
@@ -980,7 +979,7 @@ function VersionsSection({
       </h2>
       <div className="card">
         {versions.items.map(({ active, author, createdAt, version }) => {
-          const { choice, note } = pluginVersionView(data.plugin, { active, version });
+          const { choice, note } = pluginVersionView(data.plugin, { active, version }, data.hosted);
           return (
             <SettingsRow
               key={version}
@@ -997,7 +996,7 @@ function VersionsSection({
                       disabled={action.pending !== null}
                       onClick={() =>
                         choice.confirm
-                          ? setConfirming({ version, label: choice.label, text: choice.confirm })
+                          ? setConfirming(version)
                           : activate(version, () => restoreFocus(null, () => heading.current))
                       }
                       type="button"
@@ -1016,14 +1015,13 @@ function VersionsSection({
           section={versions}
         />
       </div>
-      <p className="settings-footnote">Stored data stays available when you switch versions.</p>
       <SettingsError message={action.error} />
-      {confirming ? (
+      {selected && confirmation?.confirm ? (
         <Dialog
           labelledBy={titleId}
           narrow
           onClose={() => setConfirming(null)}
-          title={<span id={titleId}>{confirming.label}?</span>}
+          title={<span id={titleId}>{confirmation.label}?</span>}
           footer={
             <>
               <button className="btn btn--ghost" onClick={() => setConfirming(null)} type="button">
@@ -1034,16 +1032,16 @@ function VersionsSection({
                 disabled={action.pending !== null}
                 onClick={() => {
                   chose.current = true;
-                  activate(confirming.version, () => setConfirming(null));
+                  activate(selected.version, () => setConfirming(null));
                 }}
                 type="button"
               >
-                {action.pending ? "Switching…" : confirming.label}
+                {action.pending ? "Switching…" : confirmation.label}
               </button>
             </>
           }
         >
-          <p>{confirming.text}</p>
+          <p>{confirmation.confirm}</p>
         </Dialog>
       ) : null}
     </section>
@@ -1051,11 +1049,11 @@ function VersionsSection({
 }
 
 function RemoveSection({ data }: { readonly data: InstalledPluginView }) {
-  const { hostClient } = useShell();
+  const { hostClient, snapshot } = useShell();
   const navigate = useNavigate();
   const action = usePluginAction();
   const [confirming, setConfirming] = useState(false);
-  const removal = pluginRemoval(data);
+  const removal = pluginRemoval(data, snapshot.machines);
   return (
     <section aria-label="Remove" className="device-remove">
       <button className="btn btn--danger" onClick={() => setConfirming(true)} type="button">
