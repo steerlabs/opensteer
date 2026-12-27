@@ -219,9 +219,8 @@ interface AgentRowProps {
   readonly accessibilityActions?: readonly { readonly label: string; readonly name: string }[];
   readonly onAccessibilityAction?: (name: string) => void;
   /**
-   * Android only: opens the menu of whatever holds this row (a task's). The row's own Pressable
-   * takes the touch, so the hold has to open that menu from here. It outranks the row's own Stop
-   * menu: the holder's menu offers its Stop too.
+   * On Android the row's Pressable takes the touch, so a task's own menu
+   * opens from here and takes precedence over a subagent Stop.
    */
   readonly onLongPress?: () => void;
   /** How an action on it went, said in its second line's place; its own Stop's by default. */
@@ -250,18 +249,21 @@ export function AgentStep(props: AgentRowProps): ReactNode {
   const compact = props.compact === true;
   const line = props.line ?? stopLine;
   const children = card.children;
-  const head = (
-    actions: AgentRowProps["accessibilityActions"],
-    onAction: AgentRowProps["onAccessibilityAction"],
-    openMenu?: () => void,
-  ) => (
+  const head = (onStop?: () => void) => (
     <Pressable
-      accessibilityActions={actions ?? []}
+      accessibilityActions={
+        onStop
+          ? [{ label: `Stop ${card.kind === "workflow" ? "workflow" : "subagent"}`, name: "stop" }]
+          : (props.accessibilityActions ?? [])
+      }
       accessibilityLabel={agentCardLabel(card, Date.now(), props.owner ?? null)}
       accessibilityRole="button"
       disabled={card.opens === null}
-      onAccessibilityAction={({ nativeEvent }) => onAction?.(nativeEvent.actionName)}
-      onLongPress={props.onLongPress ?? openMenu}
+      onAccessibilityAction={({ nativeEvent }) => {
+        if (nativeEvent.actionName === "stop" && onStop) onStop();
+        else props.onAccessibilityAction?.(nativeEvent.actionName);
+      }}
+      onLongPress={props.onLongPress ?? onStop}
       onPress={() => scope.onOpen(card)}
       style={({ pressed }) => [trace.row, pressed && trace.pressed]}
     >
@@ -307,24 +309,11 @@ export function AgentStep(props: AgentRowProps): ReactNode {
   );
   return (
     <View>
-      {scope.hostClient === undefined || card.stop === null ? (
-        head(props.accessibilityActions, props.onAccessibilityAction)
+      {scope.hostClient === undefined || !card.stop ? (
+        head()
       ) : (
         <SubagentStop card={card} hostClient={scope.hostClient}>
-          {(onStop, openMenu) =>
-            head(
-              [
-                {
-                  label: `Stop ${card.kind === "workflow" ? "workflow" : "subagent"}`,
-                  name: "stop",
-                },
-              ],
-              (name) => {
-                if (name === "stop") onStop();
-              },
-              openMenu,
-            )
-          }
+          {head}
         </SubagentStop>
       )}
       {children.length > 0 ? (
