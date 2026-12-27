@@ -311,7 +311,7 @@ spec:
             preStop:
               sleep: { seconds: 10 }
           resources:
-            requests: { cpu: 250m, memory: 512Mi }
+            requests: { cpu: 400m, memory: 512Mi }
             limits: { cpu: 500m, memory: 1Gi }
           securityContext:
             allowPrivilegeEscalation: false
