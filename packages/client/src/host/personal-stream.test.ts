@@ -4238,7 +4238,8 @@ function taskPageResponse(
     doneAt?: string | null;
     title?: string;
     status?: "idle" | "running";
-    doneReason?: "quiet";
+    doneReason?: "quiet" | null;
+    pendingRequestCount?: number;
     runQueued?: boolean;
   }[],
   window: { nextBefore: string | null; totalItems?: number },
@@ -4259,6 +4260,7 @@ function taskPageResponse(
             doneAt: (row.doneAt ?? null) as null,
           }).thread,
           doneReason: row.doneReason ?? null,
+          pendingRequests: row.pendingRequestCount ?? 0,
           askedAt: row.askedAt,
           groupId: row.groupId ?? null,
           environmentId,
