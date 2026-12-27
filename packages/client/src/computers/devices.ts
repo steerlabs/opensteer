@@ -134,6 +134,11 @@ export interface DevicesView {
   readonly alsoSignedIn: readonly SignedInDeviceRow[];
   readonly alsoSignedInCaption: string;
 }
+/** A device's logins go with its removal, even while the device list is loading. */
+export function isSeparateSignIn(session: AuthSessionSummary, mainId?: string): boolean {
+  return !session.leftBehind && (!session.deviceId || session.deviceId === mainId);
+}
+
 export function devicesView(input: {
   readonly machines: readonly MachineSummary[];
   readonly sessions: readonly AuthSessionSummary[];
@@ -143,7 +148,6 @@ export function devicesView(input: {
     (machine) => !isServiceMachine(machine) && !machine.leftBehind,
   );
   const sessions = input.sessions.filter(({ leftBehind }) => !leftBehind);
-  const ids = new Set(machines.map((machine) => machine.id));
   const rank = (machine: MachineSummary) =>
     machine.id === input.hereId ? 0 : isHomeDevice(machine) ? 1 : 2;
   return {
@@ -163,7 +167,7 @@ export function devicesView(input: {
         thisDevice: machine.id === input.hereId,
       })),
     alsoSignedIn: sessions
-      .filter((session) => !session.deviceId || !ids.has(session.deviceId))
+      .filter((session) => isSeparateSignIn(session))
       .map((session) => ({
         session,
         label: session.deviceLabel,

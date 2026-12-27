@@ -1,7 +1,9 @@
 import { homeFailureText } from "./failure-text.js";
 import { clientIssue, presentClientIssue } from "../feedback/client-issue.js";
 import { mutationIdempotencyKey, unwrapRpcResult } from "./host-session-client.js";
-import type { HostClient } from "./client.js";
+import { HostClientRequestError, type HostClient } from "./client.js";
+import { hostsDeployment } from "../computers/computers.js";
+import { isSeparateSignIn } from "../computers/devices.js";
 import type {
   PersonalRemoteAdministrationIntent,
   PersonalRemoteAdministrationStatus,
@@ -27,9 +29,19 @@ export async function requestPersonalRemoteAccess(
 }
 
 export async function removeHostSession(
-  client: Pick<HostClient, "dispatch">,
+  client: Pick<HostClient, "dispatch" | "rpc" | "getSnapshot">,
   sessionId: import("@opensteer/core").AuthSessionId,
 ): Promise<void> {
+  // Check again here so every Home answers the same way.
+  const { sessions } = unwrapRpcResult(await client.rpc["sessions.list"]({}));
+  const login = sessions.find((session) => session.id === sessionId);
+  if (!login) return;
+  if (!isSeparateSignIn(login, client.getSnapshot().machines.find(hostsDeployment)?.id))
+    throw new HostClientRequestError({
+      code: "conflict",
+      status: 409,
+      message: "To sign out this device, remove it in Devices.",
+    });
   await client.dispatch({
     type: "session.revoke",
     sessionId,

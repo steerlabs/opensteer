@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { clientDisplayName } from "@opensteer/client/feedback";
+import { createId } from "@opensteer/core";
 import { MockHostClient } from "@opensteer/client/mock";
 import type { NativeSettingsPageProps, NativeSettingsRow } from "./native-settings-page.types.js";
 const state = vi.hoisted(() => ({
@@ -100,8 +101,45 @@ afterEach(() => {
   mobile.linkSelectedPersonalAccount.mockClear();
 });
 
+const login = {
+  id: createId("authSession"),
+  createdAt: "2026-11-01T00:00:00Z",
+  lastSeenAt: "2026-11-01T00:00:00Z",
+  expiresAt: "2026-11-15T00:00:00Z",
+  absoluteExpiresAt: "2026-12-01T00:00:00Z",
+  deviceLabel: "Chrome on Mac",
+  current: false,
+  form: "computer" as const,
+  deviceId: null,
+};
+const mac = {
+  ...login,
+  id: createId("authSession"),
+  deviceId: createId("runner"),
+  deviceLabel: "Studio Mac",
+};
+const main = {
+  ...mac,
+  id: createId("authSession"),
+  deviceId: "rnr_11111111-1111-4111-8111-111111111111",
+  deviceLabel: "Mac mini",
+};
 async function mount(element: React.ReactElement) {
-  const host = new MockHostClient({ latencyMs: 0 });
+  const host = new MockHostClient({
+    latencyMs: 0,
+    sessions: [
+      mac,
+      main,
+      login,
+      {
+        ...login,
+        id: createId("authSession"),
+        current: true,
+        deviceLabel: "This phone",
+        form: "mobile",
+      },
+    ],
+  });
   await host.load();
   state.host = host;
   const root = createRoot(document.createElement("div"));
@@ -121,6 +159,22 @@ function press(found: NativeSettingsRow): Promise<void> {
   if (!("onPress" in found)) throw new Error(`${found.key} is not pressable`);
   return act(async () => found.onPress());
 }
+
+it("keeps a device out of Account and still offers Sign out for a browser", async () => {
+  const root = await mount(<AccountSettingsController />);
+  try {
+    const rows = state.page!.sections.find((section) => section.key === "sessions")!.rows;
+    expect(rows.map((row) => row.key)).not.toContain(mac.id);
+    expect(row("sessions", login.id)).toMatchObject({ actions: [{ label: "Sign out" }] });
+    expect(row("sessions", main.id)).toMatchObject({ actions: [{ label: "Sign out" }] });
+    await act(async () => root.render(<AccountSettingsController sessionId={mac.id} />));
+    expect(
+      state.page!.sections.flatMap((section) => section.rows.map((row) => row.key)),
+    ).not.toContain("sign-out");
+  } finally {
+    act(() => root.unmount());
+  }
+});
 
 it("pushes session identity only, then confirms Sign out in its detail", async () => {
   const root = await mount(<AccountSettingsController />);

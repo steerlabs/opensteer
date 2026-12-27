@@ -3,7 +3,12 @@ import { useClientRead, usePersonalRemoteAccess, useRemoteAccess } from "@openst
 import { createClientRead } from "@opensteer/client/reads";
 import { sessionActivityLine, settingsSessionRows } from "@opensteer/client/settings";
 import type { AuthSessionSummary } from "@opensteer/core";
-import { cloudComputerEntryDetail, cloudWords } from "@opensteer/client/computers";
+import {
+  cloudComputerEntryDetail,
+  cloudWords,
+  isSeparateSignIn,
+  hostsDeployment,
+} from "@opensteer/client/computers";
 import { useNavigation } from "@react-navigation/native";
 import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { Alert, Linking } from "react-native";
@@ -77,13 +82,19 @@ function AccountSettingsContent(props: {
         : createClientRead(host, {
             key: "auth-sessions",
             label: "where you're signed in",
-            read: async () =>
-              settingsSessionRows(unwrapRpcResult(await host.rpc["sessions.list"]({})).sessions),
+            read: async () => unwrapRpcResult(await host.rpc["sessions.list"]({})).sessions,
           }),
     [host],
   );
   const sessionsState = useClientRead(sessionsRead);
-  const sessions = sessionsState.data;
+  // Ending the main computer's login leaves the computer in place.
+  const mainId = snapshot?.machines.find(hostsDeployment)?.id;
+  const sessions =
+    sessionsState.data === null
+      ? null
+      : settingsSessionRows(
+          sessionsState.data.filter((session) => isSeparateSignIn(session, mainId)),
+        );
   const sessionsLine = settingsFooter(readLine(sessionsState, sessionsState.refresh));
   const signOutDevice = useScreenAction(host, "session-sign-out", {
     label: "sign out that device",
@@ -233,7 +244,11 @@ function AccountSettingsContent(props: {
             rows: [
               sessions === null
                 ? { key: "missing", kind: "placeholder", label: "Not loaded yet" }
-                : { key: "missing", kind: "text", label: "This device is no longer signed in." },
+                : {
+                    key: "missing",
+                    kind: "text",
+                    label: "This sign-in isn’t listed here. Check Devices.",
+                  },
             ],
             ...(sessionsLine ? { footer: sessionsLine } : {}),
           }
