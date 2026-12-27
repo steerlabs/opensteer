@@ -1,0 +1,1 @@
+{"times": 1, "unit": ["apps/web/src/components/browser/hosted-browser.interaction.test.tsx", "apps/web/src/components/browser/preopen-hosted.test.ts", "packages/client/src/host/hosted-browser-frame.test.ts"], "integration": [], "browser": [], "journeys": [], "command": [], "types": ["all"], "lint": []}
