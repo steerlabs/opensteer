@@ -24,6 +24,7 @@ import {
   cloneTestDatabase,
   ownTestDatabaseProducer,
 } from "../packages/database/src/test-database.test-support.js";
+import { withLockOrderMode } from "../packages/database/src/lock-order-checker.test-support.js";
 import { seedPersonalFixture } from "../packages/database/src/personal-fixture.test-support.js";
 import { recordPluginAuthor } from "../packages/database/src/plugin-agent-store.test-support.js";
 import { createPersonalRunFixturePort } from "../packages/database/src/personal-run-fixture.test-support.js";
@@ -1481,9 +1482,12 @@ test("a service linked before a move renews on the computer that has the Openste
   onTestFinished(() => void vi.useRealTimers());
   const moveTo = (home: typeof before) =>
     database.transaction().execute(async (tx) => {
-      const { rows } = await sql<{ status: string }>`
-        select status from plugin_engine.plugin_engine_oauth_grants
-        where id = ${account} for update`.execute(tx);
+      // Only this test locks the engine's grant from the Home's connection.
+      const { rows } = await withLockOrderMode("off", () =>
+        sql<{ status: string }>`
+          select status from plugin_engine.plugin_engine_oauth_grants
+          where id = ${account} for update`.execute(tx),
+      );
       expect(rows[0]!.status).toMatch(/^ready_/u);
       vi.useFakeTimers({ toFake: ["Date"], now: Date.now() - 121_000 });
       await isAt(home);
