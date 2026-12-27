@@ -2,6 +2,7 @@ import type { TriggerSummary } from "@opensteer/triggers/models";
 import { describe, expect, it } from "vitest";
 import {
   describeRepeating,
+  runControl,
   formatNextRun,
   latestRun,
   placeAutomation,
@@ -29,6 +30,18 @@ function automation(overrides: Partial<TriggerSummary> = {}): TriggerSummary {
     ...overrides,
   } as unknown as TriggerSummary;
 }
+
+it("offers Stop for the current manual run until its computer is asked", () => {
+  const once = { status: "running" as const, event: { source: { kind: "manual" } }, error: null };
+  expect(runControl(once as never)).toBeNull();
+  expect(runControl({ ...once, status: "pending" } as never)).toBe("Cancel");
+  const manual = { ...once, canStop: true };
+  expect(runControl(manual as never)).toBe("Stop");
+  expect(runControl({ ...manual, status: "pending" } as never)).toBe("Cancel");
+  expect(runControl({ ...manual, error: { stopRequested: true } } as never)).toBeNull();
+  expect(runControl({ ...manual, contactLostAt: at(0, 16) } as never)).toBe("Mark unknown");
+  expect(runControl({ ...manual, event: { source: { kind: "schedule" } } } as never)).toBeNull();
+});
 
 describe("placing automations", () => {
   it("puts one that waits, was stopped or lost contact where its owner looks", () => {

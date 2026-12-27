@@ -35,6 +35,7 @@ import {
   triggerAnchorStopIsHeld,
 } from "./index.js";
 import "./connection.js";
+import { automationLineageStands } from "./command-proposal-reach.js";
 import { issueRunGrant } from "./run-grants.js";
 import { jsonValue } from "./store-primitives.js";
 const databaseUrl = process.env.OPENSTEER_TEST_DATABASE_URL;
@@ -1190,7 +1191,379 @@ integration.sequential("Trigger failure auto-pause", () => {
       ).failingSince,
     ).toBeNull();
   });
-  it("counts an in-flight failure without changing an already paused Trigger, and cancels pending firings on pause (Y12)", async ({
+  it("allows a single manual run during a deliberate pause and refuses a system pause", async ({
+    storeFixture,
+  }) => {
+    const { createFixture, createScheduleTrigger, triggers, store, database, detail } =
+      storeFixture;
+    const fixture = await createFixture("run-once");
+    const { trigger } = await createScheduleTrigger(fixture, "run-once");
+    const request = { actorThreadId: null, ownerId: fixture.userId, triggerId: trigger.id };
+    await triggers.setStatus({ ...request, status: "paused" });
+    const run = await triggers.enqueueManual({ ...request, idempotencyKey: "one" });
+    expect((await triggers.enqueueManual({ ...request, idempotencyKey: "one" })).id).toBe(run.id);
+    await expect(
+      triggers.enqueueManual({ ...request, idempotencyKey: "two" }),
+    ).rejects.toMatchObject({
+      code: "conflict",
+    });
+    expect(await store.claimCommand(run.commandId, "manual")).not.toBeNull();
+    const runner = { runnerBootId: "manual", runnerId: fixture.runnerId };
+    const started = await triggers.startExecution({ commandId: run.commandId, ...runner });
+    const scope = {
+      ...runner,
+      executionGeneration: started.executionGeneration,
+      occurrenceId: run.id,
+    };
+    expect(await triggers.activeFiringCapabilityScope(scope)).not.toBeNull();
+    expect((await detail(trigger.id, fixture.userId)).trigger).toMatchObject({
+      nextFireAt: null,
+      status: "paused",
+    });
+    await database
+      .updateTable("triggers")
+      .set({
+        pausedBy: "system",
+        pauseReason: "The computer was removed.",
+      })
+      .where("id", "=", trigger.id)
+      .execute();
+    expect(await triggers.activeFiringCapabilityScope(scope)).toBeNull();
+    expect(await triggers.listPausedRunningFirings()).toMatchObject([{ occurrenceId: run.id }]);
+    const blocked = await createScheduleTrigger(fixture, "system-paused");
+    await database
+      .updateTable("triggers")
+      .set({
+        status: "paused",
+        pausedBy: "system",
+        nextFireAt: null,
+        pauseReason: "The computer was removed.",
+      })
+      .where("id", "=", blocked.trigger.id)
+      .execute();
+    await expect(
+      triggers.enqueueManual({ ...request, triggerId: blocked.trigger.id }),
+    ).rejects.toThrow("The computer was removed.");
+    expect((await detail(blocked.trigger.id, fixture.userId)).occurrences).toHaveLength(0);
+  });
+
+  it("interrupts only the selected manual run and remembers Stop until its computer answers", async ({
+    storeFixture,
+  }) => {
+    const { createFixture, createScheduleTrigger, triggers, store, database } = storeFixture;
+    const fixture = await createFixture("manual-stop");
+    const { trigger } = await createScheduleTrigger(fixture, "manual-stop");
+    const request = { actorThreadId: null, ownerId: fixture.userId, triggerId: trigger.id };
+    const run = await triggers.enqueueManual(request);
+    expect((await storeFixture.detail(trigger.id, fixture.userId)).occurrences[0]?.canStop).toBe(
+      true,
+    );
+    await store.claimCommand(run.commandId, "manual-stop");
+    const runner = { runnerBootId: "manual-stop", runnerId: fixture.runnerId };
+    const started = await triggers.startExecution({ commandId: run.commandId, ...runner });
+    const scope = {
+      ...runner,
+      executionGeneration: started.executionGeneration,
+      occurrenceId: run.id,
+    };
+    const target = { actorThreadId: null, triggerId: trigger.id, occurrenceId: run.id };
+    await triggers.cancelPendingOccurrences(fixture.userId, target);
+    expect(await triggers.activeFiringCapabilityScope(scope)).not.toBeNull();
+    const stop = await triggers.cancelPendingOccurrences(fixture.userId, {
+      ...target,
+      stopRunning: true,
+    });
+    expect(stop.stopping).toMatchObject(scope);
+    expect(await automationLineageStands(database, { originatingOccurrenceId: run.id })).toBe(
+      false,
+    );
+    expect(await triggers.listPausedRunningFirings()).toEqual([stop.stopping]);
+    expect(await triggers.activeFiringCapabilityScope(scope)).toBeNull();
+    await expect(triggers.enqueueManual(request)).rejects.toMatchObject({ code: "conflict" });
+    const attach = (terminal: boolean) =>
+      triggers.attachRunnerFirings({
+        ...runner,
+        dispatchingOccurrenceIds: [],
+        firings: [
+          {
+            occurrenceId: run.id,
+            executionGeneration: scope.executionGeneration,
+            environmentId: fixture.environmentId,
+            terminal,
+          },
+        ],
+      });
+    expect((await attach(false)).results).toMatchObject([{ status: "revoked" }]);
+    expect((await attach(true)).results).toMatchObject([{ status: "attached" }]);
+    await triggers.completeExecution({
+      ...runner,
+      executionGeneration: started.executionGeneration,
+      output: {
+        completedAt: new Date().toISOString(),
+        occurrenceId: run.id,
+        status: "unknown",
+        exitCode: null,
+        error: "Lost contact",
+        result: null,
+        stderr: "",
+        stdout: "",
+      },
+    });
+    expect((await attach(false)).results).toMatchObject([{ status: "revoked" }]);
+    expect((await attach(true)).results).toMatchObject([{ status: "attached" }]);
+  });
+
+  it("accepts the earlier computer’s receipt without replacing a newer run", async ({
+    storeFixture,
+  }) => {
+    const { createFixture, createScheduleTrigger, triggers, store, detail } = storeFixture;
+    const fixture = await createFixture("manual-replace");
+    const { trigger } = await createScheduleTrigger(fixture, "manual-replace");
+    const target = { actorThreadId: null, triggerId: trigger.id, ownerId: fixture.userId };
+    const first = await triggers.enqueueManual(target);
+    const runner = { runnerBootId: "first", runnerId: fixture.runnerId };
+    await store.claimCommand(first.commandId, "first");
+    const started = await triggers.startExecution({ commandId: first.commandId, ...runner });
+    await store.markCommandFrameSent(first.commandId);
+    await triggers.attachRunnerFirings({ ...runner, dispatchingOccurrenceIds: [], firings: [] });
+    expect((await detail(trigger.id, fixture.userId)).occurrences[0]?.status).toBe("unknown");
+    const replacement = await triggers.enqueueManual(target);
+    const receipt = {
+      occurrenceId: first.id,
+      environmentId: fixture.environmentId,
+      executionGeneration: started.executionGeneration,
+    };
+    const rejoin = (terminal: boolean) =>
+      triggers.attachRunnerFirings({
+        ...runner,
+        dispatchingOccurrenceIds: [],
+        firings: [{ ...receipt, terminal }],
+      });
+    expect((await rejoin(false)).results).toMatchObject([{ status: "revoked" }]);
+    expect((await rejoin(true)).results).toMatchObject([{ status: "attached" }]);
+    expect((await detail(trigger.id, fixture.userId)).occurrences).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: first.id, status: "unknown" }),
+        expect.objectContaining({ id: replacement.id, status: "pending" }),
+      ]),
+    );
+  });
+
+  it("rechecks a connected agent’s grant on a manual run during a pause", async ({
+    storeFixture,
+  }) => {
+    const { createFixture, database, store, triggers } = storeFixture;
+    const fixture = await createFixture("manual-agent");
+    const connections = new AgentConnectionStore(database);
+    const connection = await connections.create({
+      accessMode: "full-access",
+      clientName: "Reports",
+      label: "Reports",
+      expiresAt: new Date(Date.now() + 3_600_000),
+      grant: { scope: "everything" },
+      resource: "https://opensteer.test/mcp",
+      userId: fixture.userId,
+    });
+    await connections.connect(connection.id, { accessHash: "manual-agent" });
+    await database
+      .updateTable("threads")
+      .set({ originConnectionId: connection.id })
+      .where("id", "=", fixture.threadId)
+      .execute();
+    const actor = { actorConnectionId: connection.id, actorThreadId: null };
+    const { trigger } = await triggers.create({
+      ...actor,
+      anchorThreadId: fixture.threadId,
+      createdBy: fixture.userId,
+      idempotencyKey: "reports",
+      name: "Reports",
+      source: { kind: "webhook" },
+      webhookRouteKey: "whk_" + randomUUID().replaceAll("-", ""),
+      script: { interpreter: null, text: "console.log('ready')" },
+    });
+    const target = { ...actor, ownerId: fixture.userId, triggerId: trigger.id };
+    await triggers.setStatus({ ...target, status: "paused" });
+    const run = await triggers.enqueueManual(target);
+    expect(await store.claimCommand(run.commandId, "reports")).not.toBeNull();
+    const runner = { runnerId: fixture.runnerId, runnerBootId: "reports" };
+    const started = await triggers.startExecution({ ...runner, commandId: run.commandId });
+    const scope = {
+      ...runner,
+      occurrenceId: run.id,
+      executionGeneration: started.executionGeneration,
+    };
+    expect(await triggers.activeFiringCapabilityScope(scope)).not.toBeNull();
+    await connections.revoke(fixture.userId, connection.id);
+    expect(await triggers.activeFiringCapabilityScope(scope)).toBeNull();
+  });
+
+  it("keeps Cancel available for a selected manual run of a one-time reminder", async ({
+    storeFixture,
+  }) => {
+    const { createFixture, triggers, store, detail } = storeFixture;
+    const f = await createFixture("manual-reminder");
+    const { trigger } = await triggers.create({
+      actorThreadId: null,
+      anchorThreadId: f.threadId,
+      createdBy: f.userId,
+      idempotencyKey: "manual-reminder",
+      name: "Single reminder",
+      script: { interpreter: null, text: "console.log('ok')" },
+      source: {
+        kind: "schedule",
+        schedule: { kind: "at", at: new Date(Date.now() + 86400000).toISOString() },
+      },
+    });
+    const request = { triggerId: trigger.id, ownerId: f.userId, actorThreadId: null };
+    const waiting = await triggers.enqueueManual(request);
+    const first = (await detail(trigger.id, f.userId)).occurrences[0]!;
+    expect(first.canStop).not.toBe(true);
+    const canceled = await triggers.cancelPendingOccurrences(f.userId, {
+      actorThreadId: null,
+      triggerId: trigger.id,
+      occurrenceId: waiting.id,
+    });
+    expect(canceled.canceledOccurrenceIds).toEqual([waiting.id]);
+    const second = await triggers.enqueueManual(request);
+    await store.claimCommand(second.commandId, "single");
+    await triggers.startExecution({
+      commandId: second.commandId,
+      runnerBootId: "single",
+      runnerId: f.runnerId,
+    });
+    expect((await detail(trigger.id, f.userId)).occurrences[0]?.canStop).not.toBe(true);
+    expect(
+      (
+        await triggers.cancelPendingOccurrences(f.userId, {
+          actorThreadId: null,
+          triggerId: trigger.id,
+          occurrenceId: second.id,
+          stopRunning: true,
+        })
+      ).stopping,
+    ).toBeUndefined();
+  });
+
+  it("stops a claimed manual command before handoff and never starts it on retry", async ({
+    storeFixture,
+  }) => {
+    const { createFixture, createScheduleTrigger, triggers, store, detail } = storeFixture;
+    const fixture = await createFixture("manual-race");
+    const { trigger } = await createScheduleTrigger(fixture, "manual-race");
+    const target = { actorThreadId: null, triggerId: trigger.id };
+    const ownerId = fixture.userId;
+    await expect(
+      triggers.cancelPendingOccurrences(ownerId, { ...target, stopRunning: true }),
+    ).rejects.toMatchObject({ code: "bad_request" });
+    const runner = { runnerBootId: "manual-race", runnerId: fixture.runnerId };
+    for (const phase of ["claimed", "unsent", "sent"]) {
+      const task = await triggers.enqueueManual({ ...target, ownerId });
+      const commandId = task.commandId;
+      expect(await store.claimCommand(commandId, "manual-race")).not.toBeNull();
+      if (phase !== "claimed") {
+        const started = await triggers.startExecution({ ...runner, commandId });
+        const authority = await triggers.activeFiringCapabilityScope({
+          ...runner,
+          occurrenceId: task.id,
+          executionGeneration: started.executionGeneration,
+        });
+        await triggers.assertActiveExecutionBinding(authority!);
+      }
+      if (phase === "sent") await store.markCommandFrameSent(commandId);
+      const result = await triggers.cancelPendingOccurrences(ownerId, {
+        ...target,
+        occurrenceId: task.id,
+        stopRunning: true,
+      });
+      if (phase === "claimed") {
+        expect(result.canceledOccurrenceIds).toEqual([task.id]);
+        await expect(triggers.startExecution({ ...runner, commandId })).rejects.toMatchObject({
+          code: "conflict",
+        });
+      } else {
+        if (phase === "unsent") {
+          await expect(store.markCommandFrameSent(commandId)).rejects.toMatchObject({
+            code: "conflict",
+          });
+          expect((await detail(trigger.id, ownerId)).occurrences[0]?.sent).toBe(false);
+        }
+        if (phase === "sent") {
+          await expect(store.retryCommand(commandId, new Error("sent"))).rejects.toMatchObject({
+            code: "conflict",
+          });
+          expect((await detail(trigger.id, ownerId)).occurrences[0]?.status).toBe("running");
+        }
+        await store.retryCommand(commandId, new Error("not started"), {
+          provenNotStarted: phase === "sent",
+        });
+      }
+      expect((await detail(trigger.id, ownerId)).occurrences[0]?.status).toBe("canceled");
+      expect(await store.claimCommand(commandId, "manual-race")).toBeNull();
+    }
+  });
+
+  it("leaves a paused webhook closed to events while allowing its owner one run", async ({
+    storeFixture,
+  }) => {
+    const { createFixture, triggers, store, detail } = storeFixture;
+    const fixture = await createFixture("manual-webhook");
+    const routeKey = "whk_manual_12345678901234567890123456789012";
+    const { trigger } = await triggers.create({
+      actorThreadId: null,
+      anchorThreadId: fixture.threadId,
+      createdBy: fixture.userId,
+      idempotencyKey: "manual-webhook",
+      name: "Notify the desk",
+      source: { kind: "webhook" },
+      webhookRouteKey: routeKey,
+      script: { interpreter: null, text: "console.log('ready')" },
+    });
+    const target = { actorThreadId: null, triggerId: trigger.id, ownerId: fixture.userId };
+    await triggers.setStatus({ ...target, status: "paused" });
+    await expect(
+      triggers.enqueueWebhook({ headers: {}, method: "POST", routeKey }),
+    ).rejects.toMatchObject({ code: "not_found" });
+    const task = await triggers.enqueueManual(target);
+    await store.claimCommand(task.commandId, "webhook");
+    const runner = { runnerBootId: "webhook", runnerId: fixture.runnerId };
+    const run = await triggers.startExecution({ commandId: task.commandId, ...runner });
+    expect(
+      await triggers.activeFiringCapabilityScope({
+        ...runner,
+        occurrenceId: task.id,
+        executionGeneration: run.executionGeneration,
+      }),
+    ).not.toBeNull();
+    expect((await detail(trigger.id, fixture.userId)).trigger.status).toBe("paused");
+  });
+
+  it("cancels a scheduled occurrence still in the queue on Pause", async ({ storeFixture }) => {
+    const { createFixture, createScheduleTrigger, triggers, database } = storeFixture;
+    const fixture = await createFixture("pause-schedule");
+    const { trigger } = await createScheduleTrigger(fixture, "pause-schedule");
+    await database
+      .updateTable("triggers")
+      .set({ nextFireAt: new Date(Date.now() - 1000) })
+      .where("id", "=", trigger.id)
+      .execute();
+    const [due] = (await triggers.claimDueSchedules(new Date())).occurrences;
+    const wrong = await triggers.cancelPendingOccurrences(fixture.userId, {
+      actorThreadId: null,
+      triggerId: trigger.id,
+      occurrenceId: due!.id,
+      stopRunning: true,
+    });
+    expect(wrong.canceledOccurrenceIds).toEqual([]);
+    const paused = await triggers.setStatusWithEffects({
+      actorThreadId: null,
+      ownerId: fixture.userId,
+      triggerId: trigger.id,
+      status: "paused",
+    });
+    expect(paused.canceledOccurrenceIds).toEqual([due!.id]);
+  });
+
+  it("keeps a manual run queued and then running across Pause without resuming its clock", async ({
     storeFixture,
   }) => {
     const { createFixture, createScheduleTrigger, triggers, store, detail } = storeFixture;
@@ -1207,25 +1580,33 @@ integration.sequential("Trigger failure auto-pause", () => {
       status: "paused",
       triggerId: created.trigger.id,
     });
-    expect(pausedWithPending.canceledOccurrenceIds).toEqual([pendingOcc.id]);
+    expect(pausedWithPending.canceledOccurrenceIds).toEqual([]);
     expect(pausedWithPending.runningFirings).toEqual([]);
-
-    await triggers.setStatus({
-      actorThreadId: null,
-      ownerId: fixture.userId,
-      status: "active",
-      triggerId: created.trigger.id,
-    });
-    const runningOcc = await triggers.enqueueManual({
-      actorThreadId: null,
-      ownerId: fixture.userId,
-      triggerId: created.trigger.id,
-    });
+    const runningOcc = pendingOcc;
     await store.claimCommand(runningOcc.commandId, "pause-test");
     const started = await triggers.startExecution({
       commandId: runningOcc.commandId,
       runnerBootId: "boot-already-paused",
       runnerId: fixture.runnerId,
+    });
+    const scope = {
+      executionGeneration: started.executionGeneration,
+      occurrenceId: runningOcc.id,
+      runnerBootId: "boot-already-paused",
+      runnerId: fixture.runnerId,
+    };
+    expect(await triggers.activeFiringCapabilityScope(scope)).toMatchObject({
+      threadId: fixture.threadId,
+      requestedBy: fixture.userId,
+    });
+    expect(
+      await triggers.activeFiringCapabilityScope({ ...scope, executionGeneration: 0 }),
+    ).toBeNull();
+    await triggers.setStatus({
+      actorThreadId: null,
+      ownerId: fixture.userId,
+      status: "active",
+      triggerId: created.trigger.id,
     });
     const pausedWithRunning = await triggers.setStatusWithEffects({
       actorThreadId: null,
@@ -1233,15 +1614,17 @@ integration.sequential("Trigger failure auto-pause", () => {
       status: "paused",
       triggerId: created.trigger.id,
     });
-    expect(pausedWithRunning.runningFirings).toEqual([
-      {
-        commandId: runningOcc.commandId,
-        environmentId: fixture.environmentId,
-        executionGeneration: started.executionGeneration,
-        occurrenceId: runningOcc.id,
-        runnerBootId: "boot-already-paused",
-        runnerId: fixture.runnerId,
-      },
+    expect(pausedWithRunning.runningFirings).toEqual([]);
+    expect(await triggers.listPausedRunningFirings()).toEqual([]);
+    const reattach = () =>
+      triggers.attachRunnerFirings({
+        dispatchingOccurrenceIds: [],
+        firings: [{ ...scope, environmentId: fixture.environmentId, terminal: false }],
+        runnerBootId: scope.runnerBootId,
+        runnerId: scope.runnerId,
+      });
+    expect((await reattach()).results).toEqual([
+      { occurrenceId: runningOcc.id, status: "attached" },
     ]);
     await triggers.completeExecution({
       executionGeneration: started.executionGeneration,
@@ -3313,7 +3696,7 @@ integration.sequential("Trigger failure auto-pause", () => {
       })
     ).occurrence;
     await store.claimCommand(first.commandId, "lost-dispatcher");
-    await triggers.startExecution({
+    const { executionGeneration } = await triggers.startExecution({
       commandId: first.commandId,
       runnerBootId: "boot-lost-forever",
       runnerId: fixture.runnerId,
@@ -3349,6 +3732,20 @@ integration.sequential("Trigger failure auto-pause", () => {
     expect(settled.status).toBe("unknown");
     expect(settled.completedAt).not.toBeNull();
     expect(await store.claimCommand(second.commandId, "lost-dispatcher")).not.toBeNull();
+    const returned = await triggers.attachRunnerFirings({
+      dispatchingOccurrenceIds: [],
+      runnerBootId: "boot-lost-forever",
+      runnerId: fixture.runnerId,
+      firings: [
+        {
+          occurrenceId: first.id,
+          executionGeneration,
+          environmentId: fixture.environmentId,
+          terminal: false,
+        },
+      ],
+    });
+    expect(returned.results).toMatchObject([{ status: "revoked" }]);
   });
 
   it("returns identical 404 from enqueueWebhook when the anchor task loses authority (AA14.3)", async ({
