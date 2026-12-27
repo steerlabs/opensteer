@@ -1695,7 +1695,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Publish a sandbox, a page, a server, or a combination. Pass pluginId to publish a new version, with the expectedVersion your files were made from. Choose pageSource when several parts serve a page. Folders start at Agent home, not where you work. Read opensteer:plugins for PORT, persistent data and connection grants. A version with a page shows a card in this task. tab_open({ pluginId }) opens its page.",
+    "description": "Publish a sandbox, page, server or combination. To update, pass pluginId and the expectedVersion your files came from. A shared plugin can publish a shareable page to existing links automatically. Links may still show the previous version. Cloud updates can erase data without persistent storage. Choose pageSource if several parts serve a page. Folders start at Agent home. Read opensteer:plugins for PORT, persistent data and connection grants. Pages appear as cards in this task. tab_open({ pluginId }) opens the page.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -2633,7 +2633,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Activate a retained plugin version. This restores that version's code and page while keeping plugin storage. Provider credentials follow their linked account scopes.",
+    "description": "Restore a saved version's code and page. Local data stays. A shared plugin can publish a shareable page to existing links automatically. Links may still show the previous version. Cloud updates can erase data without persistent storage. Provider credentials follow their linked account scopes.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -2663,7 +2663,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Remove an installed plugin, close its page tabs and revoke its links. This stops its managed servers and disconnects its plugin connection.",
+    "description": "Remove a plugin, close its tabs, revoke its links, stop managed servers and disconnect its plugin connection. Removal can delete managed data. Files may remain even after reconnecting.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
