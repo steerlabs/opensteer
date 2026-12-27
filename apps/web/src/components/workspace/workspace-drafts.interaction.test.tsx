@@ -3,7 +3,12 @@ import { act } from "react";
 
 import { describe, expect, it, vi, type MockInstance } from "vitest";
 import { MockHostClient } from "@opensteer/client/mock";
-import { HostClientRequestError, placeList, type PlaceItem } from "@opensteer/client/host";
+import {
+  HostClientRequestError,
+  hostMessageOutbox,
+  placeList,
+  type PlaceItem,
+} from "@opensteer/client/host";
 import { BrowserSurfaceIdSchema } from "@opensteer/core";
 
 /** The browser session this device was shown a page tab through. */
@@ -124,16 +129,21 @@ it("starts the words that were sent, and keeps a revision from another window as
     { kind: "task", draftId: homeDraftId },
   );
   const create = watchStarts();
-  await write(element("[data-composer-input]"), "Earlier first message");
-  await act(async () => {
-    element<HTMLButtonElement>(".composer__send").click();
-    // The outbox has the first words' revision by the time this one is written.
-    await vi.waitFor(() => expect(storedMessageRecords().join()).toContain("Earlier first"), {
-      timeout: 1000,
-    });
+  const outbox = hostMessageOutbox(client)!;
+  const enqueue = outbox.enqueue;
+  let queued = "";
+  // Write after the outbox has the first revision and before the editor consumes
+  // it. A quick reply can retire the outbox record between two polling ticks.
+  vi.spyOn(outbox, "enqueue").mockImplementationOnce(async (...args) => {
+    const id = await enqueue(...args);
+    queued = storedMessageRecords().join();
     await composerDrafts.update(key, { text: "Revised in another window" });
+    return id;
   });
+  await write(element("[data-composer-input]"), "Earlier first message");
+  await click(element(".composer__send"));
   await vi.waitFor(() => expect(create).toHaveBeenCalledOnce(), { timeout: 1000 });
+  expect(queued).toContain("Earlier first");
   expect(create.mock.calls[0]![0].content).toEqual([
     { type: "text", text: "Earlier first message" },
   ]);
