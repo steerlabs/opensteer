@@ -158,6 +158,7 @@ case "$*" in
       cat "$base/account.yaml"
     fi ;;
   *"set-last-applied"*) cat > "$FAKE_DIR/recorded" ;;
+  "apply --dry-run=server -f -") cat > /dev/null ;;
   "apply -f -")
     if [[ -f "$FAKE_DIR/applied" ]]; then
       [[ -f "$FAKE_DIR/ready" && "$FAIL" != interrupt ]] || exit 95

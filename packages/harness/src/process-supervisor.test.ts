@@ -162,58 +162,62 @@ describe("spawnSupervised", () => {
   it.runIf(process.platform === "linux").each(Array.from({ length: 3 }, (_, run) => run))(
     "reports a target the kernel killed whose other threads were still dying when a force for it was queued (run %i)",
     async (run) => {
-      const marker = `dying-${process.pid}-${run}-${Date.now()}`;
-      const child = node("console.log(process.pid); setInterval(() => {}, 1000)", {
-        environment: { OPENSTEER_TEST_MARKER: marker },
-        output: "raw",
-      });
-      const supervisorPid = child.child.pid!;
-      let printed = "";
-      for await (const chunk of child.stdout) {
-        printed += chunk.toString("utf8");
-        if (printed.includes("\n")) break;
-      }
-      const targetPid = Number(printed.trim());
-      const threads = () =>
-        readdirSync(`/proc/${String(targetPid)}/task`).filter((id) => id !== String(targetPid));
-      const held = threads();
-      expect(held.length).toBeGreaterThan(0);
-      for (const thread of held) {
-        execFileSync("taskset", ["-pc", "0", thread], { stdio: "ignore" });
-        execFileSync("chrt", ["--idle", "-p", "0", thread], { stdio: "ignore" });
-      }
-      const busy = spawn(
-        "taskset",
-        ["-c", "0", process.execPath, "-e", 'console.log("busy"); for (;;) {}'],
-        { stdio: ["ignore", "pipe", "ignore"] },
-      );
+      // On a busy machine the threads can get their turn before the look. That run was the sequence
+      // above, held to the same end, and a fresh target tries again.
       let stillDying = false;
-      try {
-        // The loop holds the CPU before the kill, or the threads die at once on an idle one.
-        for await (const chunk of busy.stdout) if (String(chunk).includes("busy")) break;
-        process.kill(supervisorPid, "SIGSTOP");
-        try {
-          await waitForProcessState(supervisorPid, "T");
-          process.kill(targetPid, "SIGKILL");
-          await waitForProcessState(targetPid, "Z");
-          stillDying = threads().length > 0;
-          runningSupervisedProcesses()
-            .find(({ pid }) => pid === supervisorPid)
-            ?.control("force");
-        } finally {
-          process.kill(supervisorPid, "SIGCONT");
+      for (let attempt = 0; attempt < 10 && !stillDying; attempt += 1) {
+        const marker = `dying-${process.pid}-${run}-${attempt}-${Date.now()}`;
+        const child = node("console.log(process.pid); setInterval(() => {}, 1000)", {
+          environment: { OPENSTEER_TEST_MARKER: marker },
+          output: "raw",
+        });
+        const supervisorPid = child.child.pid!;
+        let printed = "";
+        for await (const chunk of child.stdout) {
+          printed += chunk.toString("utf8");
+          if (printed.includes("\n")) break;
         }
-        await expect(child.exited).resolves.toMatchObject({ code: 137 });
-      } finally {
-        if (busy.pid !== undefined) process.kill(busy.pid, "SIGKILL");
+        const targetPid = Number(printed.trim());
+        const threads = () =>
+          readdirSync(`/proc/${String(targetPid)}/task`).filter((id) => id !== String(targetPid));
+        const held = threads();
+        expect(held.length).toBeGreaterThan(0);
+        for (const thread of held) {
+          execFileSync("taskset", ["-pc", "0", thread], { stdio: "ignore" });
+          execFileSync("chrt", ["--idle", "-p", "0", thread], { stdio: "ignore" });
+        }
+        const busy = spawn(
+          "taskset",
+          ["-c", "0", process.execPath, "-e", 'console.log("busy"); for (;;) {}'],
+          { stdio: ["ignore", "pipe", "ignore"] },
+        );
+        try {
+          // The loop holds the CPU before the kill, or the threads die at once on an idle one.
+          for await (const chunk of busy.stdout) if (String(chunk).includes("busy")) break;
+          process.kill(supervisorPid, "SIGSTOP");
+          try {
+            await waitForProcessState(supervisorPid, "T");
+            process.kill(targetPid, "SIGKILL");
+            await waitForProcessState(targetPid, "Z");
+            stillDying = threads().length > 0;
+            runningSupervisedProcesses()
+              .find(({ pid }) => pid === supervisorPid)
+              ?.control("force");
+          } finally {
+            process.kill(supervisorPid, "SIGCONT");
+          }
+          await expect(child.exited).resolves.toMatchObject({ code: 137 });
+        } finally {
+          if (busy.pid !== undefined) process.kill(busy.pid, "SIGKILL");
+        }
+        expect(
+          killedSupervisedProcesses().some(
+            ({ environment }) => environment.OPENSTEER_TEST_MARKER === marker,
+          ),
+        ).toBe(true);
       }
       // The window was held: when the force was queued, the target had not wholly ended.
       expect(stillDying).toBe(true);
-      expect(
-        killedSupervisedProcesses().some(
-          ({ environment }) => environment.OPENSTEER_TEST_MARKER === marker,
-        ),
-      ).toBe(true);
     },
   );
 
