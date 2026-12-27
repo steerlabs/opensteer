@@ -1501,11 +1501,7 @@ describe("a tree's tasks", () => {
         }),
     });
     const { container } = await panel(host);
-    await vi.waitFor(() =>
-      expect(container.textContent).toContain(
-        "Ask your agent for something and it shows up here while it works.",
-      ),
-    );
+    await vi.waitFor(() => expect(container.textContent).toContain("No tasks to show here."));
     expect(taskIds(container)).toEqual([]);
   });
 
