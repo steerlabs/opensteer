@@ -12,7 +12,6 @@ import {
   rename,
   rm,
   rmdir,
-  symlink,
   unlink,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -27,6 +26,7 @@ import {
   agentHomePlace,
   archiveTreeRoots,
   dumpDatabase,
+  makeLink,
   packArchive,
   postgresConnection,
   restoreDatabase,
@@ -858,9 +858,10 @@ async function placeLinkNoReplace(
   source: string,
   destination: string,
   target: string,
+  tree: string,
 ): Promise<void> {
   try {
-    await symlink(target, destination);
+    await makeLink(target, destination, tree);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "EEXIST") throw notOurs(destination);
     throw error;
@@ -1086,8 +1087,8 @@ async function placeTree(
     touchedDirs.add(dirname(destination));
   }
   // Links last: nothing here is ever placed through one.
-  for (const { source, destination, target } of linksToPlace) {
-    await placeLinkNoReplace(source, destination, target);
+  for (const { source, destination, target: leadsTo } of linksToPlace) {
+    await placeLinkNoReplace(source, destination, leadsTo, target);
     touchedDirs.add(dirname(destination));
   }
   for (const source of filesAlreadyPresent) {

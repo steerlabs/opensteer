@@ -16,6 +16,7 @@ export {
   type ArchiveWriteInput,
   type ArchiveWriteReport,
 } from "./container.js";
+export { makeLink } from "./links.js";
 export {
   SealedArchiveError,
   defaultSealedChunkBytes,
