@@ -156,7 +156,12 @@ describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)("computer_list paginat
               isRunnerConnected: () => true,
               moduleReadiness: () => "ready",
             },
-            computerApps: { status: () => [], attached: () => false, deviceStatus: () => null },
+            computerApps: {
+              status: () => [],
+              screenAttachment: () => null,
+              deviceStatus: () => null,
+              displayStream: () => null,
+            },
             integrations: { devices: { deviceConnections: async () => [] } },
           } as unknown as AdministrationDependencies,
           vi.fn(),
