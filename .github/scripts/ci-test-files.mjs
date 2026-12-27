@@ -35,6 +35,7 @@ export const realBrowserTests = [
   "apps/browser-runtime/src/browser/playwright-cdp.test.ts",
   "apps/browser-runtime/src/browser/session-files.test.ts",
   "apps/control-plane/src/auth/sign-in-return.chromium.test.ts",
+  "apps/control-plane/src/portal/asks-again.chromium.test.ts",
   "apps/control-plane/src/portal/handoff-origin.chromium.test.ts",
   "apps/host/src/server/home-entry.chromium.test.ts",
   "apps/host/src/server/sign-out-origin.chromium.test.ts",
