@@ -324,6 +324,7 @@ it("exposes the fresh, uniquely named Host baseline and the migrations after it"
     hostedBrowserLogoutNotifyMigrationName,
     "0270_retained_history_indexes",
     companyConnectionMigrationName,
+    "0274_message_search_words",
   ]);
   // Kysely runs migrations in name order, so names must be unique and ascending (gaps are allowed).
   expect(new Set(names).size).toBe(names.length);
