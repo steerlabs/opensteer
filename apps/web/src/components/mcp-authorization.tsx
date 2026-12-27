@@ -2,6 +2,7 @@ import { AgentRules } from "./access/agent.js";
 import { AgentWhoLine } from "./settings/agent-who.js";
 import {
   AgentConnectionAuthorizationTargetSchema,
+  agentConnectionConsentRefusals,
   agentConnectionDeepLink,
   type AgentConnectionConsent,
 } from "@opensteer/protocol";
@@ -39,6 +40,7 @@ import {
   type SentencePart,
   agentSentence,
   agentSignInStatus,
+  agentConsentReadFailure,
   consentFinePrintId,
   waitForAgentSignIn,
   isPresenceCancelled,
@@ -73,11 +75,12 @@ type Answered =
   /** This browser started the sign-in: it is on its way back to the agent. */
   | { readonly kind: "finishing"; readonly approved: boolean }
   /**
-   * Answered on another device: the page that started it finishes by itself. `before` holds the
-   * connections listed before the answer, so the new one is the one not among them.
+   * Answered outside the starting page. Only the starting browser can offer the completion.
+   * `before` holds the connections listed before the answer so we can spot the new one.
    */
   | {
       readonly kind: "elsewhere";
+      readonly completion?: string;
       readonly approved: boolean;
       readonly before: ReadonlySet<string> | null;
     };
@@ -85,10 +88,6 @@ type Answered =
 const selectProfiles = (snapshot: HostSnapshot) => snapshot.browserProfiles;
 const selectProfileHomes = (snapshot: HostSnapshot) => snapshot.browserProfileHomes;
 const selectMachines = (snapshot: HostSnapshot) => snapshot.machines;
-
-function failureCode(error: unknown): string {
-  return classifyClientFailure(error).code;
-}
 
 const assign = (url: string) => window.location.assign(url);
 
@@ -123,7 +122,7 @@ export function McpAuthorization({
             requestId={requestId}
             {...(onConnected ? { onConnected } : {})}
             {...(fetch ? { fetch } : {})}
-            {...(finish ? { finish } : {})}
+            {...(onClose ? {} : { finish: finish ?? assign })}
           />
           {onClose ? (
             <button className="btn" type="button" onClick={onClose}>
@@ -139,7 +138,7 @@ export function McpAuthorization({
 /**
  * The consent itself, wherever it is shown. The person chooses what the agent can use, defaulting
  * to a new dedicated profile. Only the browser that started the sign-in can read its code, so it approves in
- * one tap and finishes the sign-in itself; any other device asks for the code and never opens the
+ * one tap. Only the agent’s own page navigates. Another device asks for the code and never opens the
  * completion (it would fail without that browser's cookie): the starting page finishes by itself.
  */
 export function AgentConsent({
@@ -147,13 +146,14 @@ export function AgentConsent({
   requestId,
   onConnected,
   fetch,
-  finish = assign,
+  finish,
   variant = "page",
 }: {
   readonly client: HostClient;
   readonly requestId: string | null;
   readonly onConnected?: (connectionId: string) => void;
   readonly fetch?: typeof globalThis.fetch;
+  /** Only the standalone page opened by the agent may navigate away. */
   readonly finish?: (url: string) => void;
   /** Inside another surface's own heading (Connect an agent): its title is a second level. */
   readonly variant?: "page" | "embedded";
@@ -216,14 +216,68 @@ export function AgentConsent({
       })
       .catch((reason: unknown) => {
         if (controller.signal.aborted) return;
-        setLoad(failureCode(reason) === "not_found" ? { kind: "expired" } : { kind: "failed" });
+        setLoad(agentConsentReadFailure(reason));
       });
+    // Back can restore the entire document, including the old editable form.
+    const restore = (event: PageTransitionEvent) => {
+      if (event.persisted) setAttempt((n) => n + 1);
+    };
+    window.addEventListener("pageshow", restore);
     return () => {
+      window.removeEventListener("pageshow", restore);
       controller.abort();
       ++revision.current;
     };
   }, [attempt, client, requestId, fetch]);
-  // Approved on another device: once the agent finishes signing in, its page is the next step.
+  useEffect(() => {
+    if (load.kind !== "ready" || busy || answered) return;
+    const remaining = Date.parse(load.consent.expiresAt) - Date.now();
+    if (remaining <= 0) return setLoad({ kind: "expired" });
+    const timer = setTimeout(() => setLoad({ kind: "expired" }), remaining);
+    return () => clearTimeout(timer);
+  }, [load, busy, answered]);
+
+  // The list is capped. Only a disappearance prompts a fresh read, which tells us why it ended.
+  // The starting page has its own held request and must be allowed to finish.
+  const listed = useRef<string | null>(null);
+  useEffect(() => {
+    if (!requestId || !signIns) return;
+    if (signIns.some((entry) => entry.requestId === requestId)) listed.current = requestId;
+    else if (
+      listed.current === requestId &&
+      load.kind === "ready" &&
+      !busy &&
+      !answered &&
+      !(finish && load.ownCode !== null)
+    ) {
+      listed.current = null;
+      setAttempt((n) => n + 1);
+    }
+  }, [requestId, signIns, load, busy, answered, finish]);
+
+  // Only the agent's page goes back to it. The answer can come from another tab.
+  const waiting = useRef<AbortController | null>(null);
+  useEffect(() => {
+    if (!finish || load.kind !== "ready" || load.ownCode === null || busy || answered) return;
+    const controller = new AbortController();
+    waiting.current = controller;
+    void waitForAgentSignIn({
+      origin: window.location.origin,
+      requestId: load.consent.requestId,
+      signal: controller.signal,
+      ...(fetch ? { fetch } : {}),
+    })
+      .then((outcome) => {
+        if (controller.signal.aborted) return;
+        if (outcome.kind === "decided") {
+          setLoad({ kind: "answered" });
+          finish(outcome.completion);
+        } else setLoad({ kind: "expired" });
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [load, busy, answered, fetch, finish]);
+  // Once the agent finishes signing in, its page in Settings is the next step.
   const before = answered?.kind === "elsewhere" && answered.approved ? answered.before : null;
   const arrived =
     before !== null && load.kind === "ready"
@@ -237,6 +291,16 @@ export function AgentConsent({
   useEffect(() => {
     if (arrived !== null) connected.current?.(arrived);
   }, [arrived]);
+  // The agent tab may be asleep. Never open a second completion automatically.
+  const completion = answered?.kind === "elsewhere" && !arrived ? answered.completion : undefined;
+  const [offerFinish, setOfferFinish] = useState(false);
+  useEffect(() => {
+    setOfferFinish(false);
+    if (!completion) return;
+    const offer = setTimeout(() => setOfferFinish(true), 5000);
+    return () => clearTimeout(offer);
+  }, [completion]);
+
   // The default waits for the Devices list, so a new profile lands where the Home keeps them.
   const chosen = draft ?? startingAgentDraft(browser);
 
@@ -245,6 +309,7 @@ export function AgentConsent({
     const { consent, ownCode } = load;
     if (approve && ownCode === null && code.length !== 6) return;
     const current = revision.current;
+    waiting.current?.abort();
     setBusy(approve ? "allow" : "deny");
     setError(null);
     setChanged(false);
@@ -284,14 +349,14 @@ export function AgentConsent({
           : { kind: "deny" },
       );
       if (stale()) return;
-      if (ownCode !== null) {
-        // This browser holds the sign-in: it takes the answer back to the agent.
+      if (ownCode !== null && finish) {
         setAnswered({ kind: "finishing", approved: approve });
         finish(completion);
         return;
       }
       setAnswered({
         kind: "elsewhere",
+        ...(approve && ownCode !== null ? { completion } : {}),
         approved: approve,
         before: listed === null ? null : new Set(listed.map(({ id }) => id)),
       });
@@ -316,8 +381,9 @@ export function AgentConsent({
         await reviewAgain(consent.requestId, ownCode, stale);
         return;
       }
-      const { code: failure, kind, said } = classifyClientFailure(reason);
-      if (said) setError(said);
+      const { code: failure, kind, said, reason: refusalReason } = classifyClientFailure(reason);
+      if (refusalReason === agentConnectionConsentRefusals.answered) setLoad({ kind: "answered" });
+      else if (said) setError(said);
       else if (failure === "conflict") setLoad({ kind: "answered" });
       else if (failure === "not_found")
         setLoad(approve && wrongCodes.current > 0 ? { kind: "ended" } : { kind: "expired" });
@@ -348,7 +414,7 @@ export function AgentConsent({
       setChanged(true);
     } catch (reason) {
       if (stale()) return;
-      setLoad(failureCode(reason) === "not_found" ? { kind: "expired" } : { kind: "failed" });
+      setLoad(agentConsentReadFailure(reason));
     }
     setBusy(null);
   }
@@ -389,7 +455,11 @@ export function AgentConsent({
         />
       ) : null}
       {load.kind === "ready" && answered ? (
-        <ConsentAnswered answered={answered} consent={load.consent} />
+        <ConsentAnswered
+          answered={answered}
+          consent={load.consent}
+          finishLink={offerFinish ? completion : undefined}
+        />
       ) : null}
       {load.kind === "ready" && !answered ? (
         <ConsentForm
@@ -455,9 +525,11 @@ function ConsentEnded({
 /** Said once the person answered: where the sign-in goes from here. */
 function ConsentAnswered({
   answered,
+  finishLink,
   consent,
 }: {
   readonly answered: Answered;
+  readonly finishLink: string | undefined;
   readonly consent: AgentConnectionConsent;
 }) {
   const identity = connectedAgentIdentity(
@@ -481,6 +553,10 @@ function ConsentAnswered({
             <Icon name={answered.approved ? "check-circle" : "close"} />
             {answered.kind === "finishing" ? (
               agentWords("consent.finishing")
+            ) : finishLink ? (
+              <a href={finishLink} target="_blank" rel="noopener noreferrer">
+                <SentenceText parts={agentSentence("consent.finishIn", { agent })} />
+              </a>
             ) : (
               <SentenceText
                 parts={agentSentence(

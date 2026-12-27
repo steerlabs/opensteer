@@ -175,6 +175,7 @@ export const connectedAgentsCopy = {
   "consent.code.ended": "Too many wrong codes. Start connecting again from the agent.",
   "consent.waiting": "Waiting for you to approve in Opensteer…",
   "consent.finishing": "Approved. Finishing the connection…",
+  "consent.finishIn": "Finish in {agent}",
   "consent.answeredElsewhere": "Done. {agent} finishes connecting where it started.",
   "consent.expected": "You started connecting {agent} a moment ago.",
   "consent.unexpected":
@@ -198,7 +199,7 @@ export const connectedAgentsCopy = {
   "consent.edge.expired.title": "This request expired",
   "consent.edge.expired.detailUnnamed": "Start connecting again from the agent.",
   "consent.edge.answered.title": "Already answered",
-  "consent.edge.answered.detail": "You answered this on another device.",
+  "consent.edge.answered.detail": "This request is closed.",
   "consent.edge.failed.title": "Can’t review this request",
   "consent.edge.failed.detail": "Check your connection and try again.",
   "consent.edge.noDeviceOnline":

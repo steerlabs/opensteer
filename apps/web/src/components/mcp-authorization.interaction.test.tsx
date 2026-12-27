@@ -7,13 +7,14 @@ import { everythingAgentGrant, createId } from "@opensteer/core";
 import { MockHostClient } from "@opensteer/client/mock";
 import type { AgentConnectionConsent } from "@opensteer/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { McpAuthorization, McpAuthorizationLaunch } from "./mcp-authorization.js";
+import { AgentConsent, McpAuthorization, McpAuthorizationLaunch } from "./mcp-authorization.js";
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
 let host: MockHostClient | undefined;
 afterEach(() => {
   act(() => root?.unmount());
   host?.dispose();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   document.body.replaceChildren();
 });
@@ -392,6 +393,164 @@ async function render(
 }
 
 describe("approving a sign-in", () => {
+  it("keeps Opensteer open and finishes in the signed-in agent tab", async () => {
+    const origin = window.location.origin;
+    host = new MockHostClient({
+      latencyMs: 0,
+      connectionConsent: consentFrom({ resource: `${origin}/internal/v1/mcp` }),
+      connectionConsentCode: "482913",
+    });
+    const fetch = mockSignInStatusFetch(host);
+    const finish = vi.fn();
+    const assign = vi.spyOn(window.location, "assign").mockImplementation(() => {});
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    const dispatch = vi.spyOn(host, "dispatch");
+    const container = await render(
+      <>
+        <McpAuthorization client={host} requestId={signIn} fetch={fetch} finish={finish} />
+        <section id="app">
+          <AgentConsent client={host} requestId={signIn} fetch={fetch} />
+        </section>
+      </>,
+    );
+    const app = container.querySelector<HTMLElement>("#app")!;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await act(async () => button(app, "Allow").click());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6000);
+    });
+    expect(open).not.toHaveBeenCalled();
+    expect(app.querySelector("a")).toBeNull();
+    expect(assign).not.toHaveBeenCalled();
+    expect(finish).toHaveBeenCalledExactlyOnceWith(
+      `${origin}/oauth/mcp/complete?request=${signIn}`,
+    );
+    expect(
+      dispatch.mock.calls.filter(([action]) => action.type === "connection.authorize"),
+    ).toHaveLength(1);
+    expect(container.querySelector("button")).toBeNull();
+  });
+
+  it.each(["arrives", "approved with one second left", "denied"])(
+    "offers a manual finish only while an approved connection is missing (%s)",
+    async (outcome) => {
+      const origin = window.location.origin;
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      host = new MockHostClient({
+        latencyMs: 0,
+        connectionConsent: consentFrom({
+          clientName: "ChatGPT",
+          resource: `${origin}/internal/v1/mcp`,
+          expiresAt: new Date(Date.now() + 10_000).toISOString(),
+        }),
+        connectionConsentCode: "482913",
+      });
+      const open = vi.spyOn(window, "open").mockReturnValue(null);
+      const container = await render(
+        <AgentConsent
+          client={host}
+          requestId={signIn}
+          fetch={mockSignInStatusFetch(host)}
+          variant="embedded"
+        />,
+      );
+      // A browser may take a while to return, even though the Home already has the decision.
+      const list = host.rpc["connections.list"];
+      const gate = Promise.withResolvers<void>();
+      Object.defineProperty(host.rpc, "connections.list", {
+        configurable: true,
+        value: async () => {
+          await gate.promise;
+          return list({});
+        },
+      });
+      if (outcome === "approved with one second left") {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(9000);
+        });
+      }
+      await act(async () => button(container, outcome === "denied" ? "Deny" : "Allow").click());
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4999);
+      });
+      expect(container.textContent).not.toContain("This request expired");
+      expect(container.querySelector("a")).toBeNull();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(open).not.toHaveBeenCalled();
+      if (outcome !== "denied") {
+        const link = container.querySelector("a");
+        expect(link?.href).toBe(`${origin}/oauth/mcp/complete?request=${signIn}`);
+        expect(link?.target).toBe("_blank");
+        expect(link?.textContent).toContain("Finish in");
+        expect(link?.textContent).toContain("ChatGPT");
+        expect(container.textContent).not.toContain("Done.");
+        // The old deadline no longer applies, even if the list is slow to return.
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(5001);
+        });
+        expect(container.querySelector("a")).toBe(link);
+      }
+      await act(async () => gate.resolve());
+      expect(container.querySelector("a")).toBeNull();
+    },
+  );
+
+  it("retires an open form as soon as another tab answers, including after Back", async () => {
+    host = new MockHostClient({ latencyMs: 0, connectionConsent: consentFrom() });
+    const container = await render(<AgentConsent client={host} requestId={signIn} />);
+    expect(button(container, "Allow")).toBeDefined();
+    await act(async () => {
+      await host!.dispatch({
+        type: "connection.authorize",
+        requestId: signIn,
+        idempotencyKey: "elsewhere",
+        decision: { kind: "deny" },
+      });
+    });
+    expect(container.textContent).toContain("Already answered");
+    expect(container.querySelector("input,button")).toBeNull();
+    await act(async () =>
+      root!.render(<AgentConsent key="back" client={host!} requestId={signIn} />),
+    );
+    expect(container.textContent).toContain("Already answered");
+    expect(container.querySelector("input,button")).toBeNull();
+  });
+
+  it("checks a form restored from the browser cache before another answer", async () => {
+    host = new MockHostClient({ latencyMs: 0, connectionConsent: consentFrom() });
+    const container = await render(<AgentConsent client={host} requestId={signIn} />);
+    expect(button(container, "Allow")).toBeDefined();
+    Object.defineProperty(host.rpc, "connections.authorization.get", {
+      configurable: true,
+      value: async () => ({
+        ok: false,
+        error: { code: "not_found", reason: "consent-answered", message: "Answered" },
+      }),
+    });
+    await act(async () => {
+      window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true }));
+    });
+    expect(container.textContent).toContain("Already answered");
+    expect(container.querySelector("input,button")).toBeNull();
+  });
+
+  it("retires the form at expiry without waiting for another click", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    host = new MockHostClient({
+      latencyMs: 0,
+      connectionConsent: consentFrom({ expiresAt: new Date(Date.now() + 5000).toISOString() }),
+    });
+    const container = await render(<AgentConsent client={host} requestId={signIn} />);
+    expect(button(container, "Allow")).toBeDefined();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5001);
+    });
+    expect(container.textContent).toContain("This request expired");
+    expect(container.querySelector("input,button")).toBeNull();
+  });
+
   it("approves in one tap in the browser that started it, and finishes it there", async () => {
     // This page runs on the Home's origin with the cookie the sign-in set: it reads its own code.
     const origin = window.location.origin;
