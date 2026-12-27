@@ -387,6 +387,22 @@ function watch(computer: Computer): () => void {
   };
 }
 
+/** Where a file of that name lies in the computer's home folder: a task can have a folder of its own. */
+function found(computer: Computer, name: string): string[] {
+  const home = path.join(computer.folder, "home");
+  try {
+    return execFileSync(
+      "/usr/bin/find",
+      [home, "-name", "Library", "-prune", "-o", "-type", "f", "-name", name, "-print"],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
+    )
+      .split("\n")
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
 /** One switch, begun in the window of the computer that is left, and everything asked of it after. */
 async function switchOver(word: string, from: Computer, to: Computer): Promise<void> {
   const result: Record<string, unknown> = {};
@@ -400,10 +416,18 @@ async function switchOver(word: string, from: Computer, to: Computer): Promise<v
     `RUN: for i in $(seq 1 900); do date -u +%T >> ${long}.beat; sleep 1; done`,
   );
   const beats = (computer: Computer) => {
-    const file = path.join(computer.folder, "home", "Opensteer", `${long}.beat`);
-    return existsSync(file) ? readFileSync(file, "utf8").split("\n").length - 1 : 0;
+    const file = found(computer, `${long}.beat`)[0];
+    return file ? readFileSync(file, "utf8").split("\n").length - 1 : 0;
   };
-  await until("the agent works", 90_000, async () => beats(from) > 5);
+  await until("the agent works", 90_000, async () => beats(from) > 5).catch(
+    async (error: unknown) => {
+      say(word, "files of the agent:", found(from, "*.beat").join(" ") || "none");
+      const now = await task(from, work).catch(String);
+      say(word, "its task:", JSON.stringify(now).slice(-3_000));
+      throw error;
+    },
+  );
+  say(word, "the agent writes to", found(from, `${long}.beat`).join(" "));
   say(word, "an agent works on", from.name);
 
   const page = await from.goTo("/settings/devices");
