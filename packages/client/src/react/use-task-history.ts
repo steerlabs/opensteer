@@ -6,7 +6,8 @@ import { mutationIdempotencyKey } from "../host/rpc-result.js";
 
 export const TaskHistoryContext = createContext<{
   /** Null where the task isn't the person's alone: a chat's or another agent's can't be copied. */
-  fork: ((messageId: string) => void) | null;
+  fork: ((messageId: string, reply?: boolean) => void) | null;
+  source?: { messageId: string; title: string; open: () => void } | undefined;
   edit: (message: MessageEntry) => void;
 } | null>(null);
 
@@ -28,6 +29,22 @@ function refused(error: unknown, action: string): FailureWords | null {
   return { detail, title };
 }
 
+export function forkNotice(
+  thread: Pick<ThreadSummary, "forkedFrom" | "latestRunStatus" | "runQueued" | "providerSessionId">,
+) {
+  if (
+    !thread.forkedFrom?.copyMessageId ||
+    thread.latestRunStatus ||
+    thread.runQueued ||
+    thread.providerSessionId
+  )
+    return null;
+  return (
+    thread.forkedFrom.chatOnly ??
+    "This copies the conversation and folder without copying servers or undoing mail or pushes, and ports, caches and absolute paths may still be shared."
+  );
+}
+
 export const rewindQuestion = "Edit from here?";
 export const rewindDescription =
   "This message returns to the message box and everything after it leaves the chat. Changed files stay as they are.";
@@ -37,14 +54,18 @@ export function useTaskHistory(
   client: HostClient,
   threadId: string,
   /** What a Voice conversation said is neither edited nor copied: only a task's is. */
-  thread: Pick<ThreadSummary, "originConnectionId" | "purpose" | "revision"> | null | undefined,
-  open: (id: string) => void,
+  thread:
+    | Pick<ThreadSummary, "originConnectionId" | "purpose" | "revision" | "forkedFrom">
+    | null
+    | undefined,
+  open: (id: string, messageId?: string) => void,
   /** Forking or editing did not happen, in the words that say why. */
   failed: (failure: FailureWords) => void,
   confirmEdit: (accept: () => void) => void,
   restore: (words: { text: string; parts: readonly ContentPart[] }) => Promise<boolean>,
 ) {
   const revision = thread?.revision;
+  const from = thread?.forkedFrom;
   const task = thread?.purpose === "task";
   const forkable = !thread?.originConnectionId;
   const pending = useRef(false);
@@ -56,13 +77,16 @@ export function useTaskHistory(
   });
   return useMemo(() => {
     if (!task) return null;
-    const fork = async (messageId: string) => {
+    const fork = async (messageId: string, reply = false) => {
       const { open, failed } = current.current;
       if (pending.current || current.current.threadId !== threadId) return;
       pending.current = true;
       try {
         const result = await client.dispatch({
           type: "thread.fork",
+          ...(reply && client.getSnapshot().replyFoldersAvailable
+            ? { withFiles: true as const }
+            : {}),
           threadId,
           messageId,
           idempotencyKey: mutationIdempotencyKey("fork"),
@@ -111,6 +135,13 @@ export function useTaskHistory(
       };
       confirmEdit(() => void rewind());
     }
-    return { fork: forkable ? fork : null, edit };
-  }, [client, threadId, task, forkable]);
+    const source = from?.copyMessageId
+      ? {
+          messageId: from.copyMessageId,
+          title: from.title,
+          open: () => current.current.open(from.threadId, from.messageId),
+        }
+      : undefined;
+    return { fork: forkable ? fork : null, edit, source };
+  }, [client, threadId, task, forkable, from]);
 }

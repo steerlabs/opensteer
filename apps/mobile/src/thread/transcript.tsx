@@ -602,6 +602,11 @@ function ReplyBubble(props: {
     true,
   );
   const { onReply } = props;
+  const history = useMessageHistory(message);
+  const finished =
+    props.showSurfaces !== false &&
+    (props.turn === undefined || turnState(props.turn) === "settled");
+  const fork = finished ? history?.fork : null;
   const visual = carriesVisual(client, message);
   const words = visual ? "" : message.body;
   const parts = useMemo(() => replyParts(words), [words]);
@@ -627,20 +632,7 @@ function ReplyBubble(props: {
             whole={parts.length > 1 ? message.body : undefined}
           />
         ))}
-        {visual ? (
-          // A hold here would be taken from the page, so its actions stand under it.
-          <>
-            <MessageAttachments attachments={message.attachments ?? []} title={message.body} />
-            <View style={styles.marks}>
-              <MessageMore
-                onActivity={props.onActivity}
-                onReply={reply}
-                reportId={message.id}
-                text=""
-              />
-            </View>
-          </>
-        ) : parts.length === 0 ? (
+        {!visual && parts.length === 0 ? (
           // With no words to hold, the files are what offers Reply, Run Details and Report.
           <MessageHold
             onActivity={props.onActivity}
@@ -652,14 +644,27 @@ function ReplyBubble(props: {
             <MessageAttachments attachments={message.attachments ?? []} />
           </MessageHold>
         ) : (
-          <MessageAttachments attachments={message.attachments ?? []} />
+          <MessageAttachments
+            attachments={message.attachments ?? []}
+            {...(visual ? { title: message.body } : {})}
+          />
         )}
         <MessagePages pages={message.pages ?? []} />
         <MessagePlaces places={message.places ?? []} />
-        <HistoryActions message={message} />
+        {visual || fork ? (
+          <View style={styles.marks}>
+            <MessageMore
+              onActivity={props.onActivity}
+              onFork={fork ? () => fork(message.id, true) : undefined}
+              onReply={reply}
+              reportId={message.id}
+              text={words}
+            />
+          </View>
+        ) : null}
+        {history?.source?.messageId === message.id ? <ForkSource source={history.source} /> : null}
         {/* The record of a finished reply; while its Run works, the conversation's header follows it. */}
-        {props.showSurfaces !== false &&
-        (props.turn === undefined || turnState(props.turn) === "settled") ? (
+        {finished ? (
           <ReplyPlaces
             turn={props.turn ?? { runId: message.runId, work: [] }}
             turnKey={props.turnKey}
@@ -1607,7 +1612,8 @@ function AssistantMessage(props: {
     true,
   );
   const body = carriesVisual(client, message) ? "" : message.body;
-  const fork = useMessageHistory(message)?.fork;
+  const history = useMessageHistory(message);
+  const fork = history?.fork;
   return (
     // No bubble, and the full measure: an agent's turn is long markdown with
     // headings, lists and code in it, and a bubble around that is a column
@@ -1634,7 +1640,7 @@ function AssistantMessage(props: {
             ) : null}
             <View style={body ? styles.markAfter : null}>
               <MessageMore
-                onFork={fork ? () => fork(message.id) : undefined}
+                onFork={fork ? () => fork(message.id, true) : undefined}
                 reportId={props.message.id}
                 text={body}
               />
@@ -1642,6 +1648,7 @@ function AssistantMessage(props: {
             {props.used === undefined ? null : <View style={styles.markUsed}>{props.used}</View>}
           </View>
         )}
+        {history?.source?.messageId === message.id ? <ForkSource source={history.source} /> : null}
       </View>
     </TranscriptRunContext.Provider>
   );
@@ -1864,6 +1871,14 @@ export function Message(props: {
 /** A bubble fits its words unless they hold lists, headings or code, which take its whole measure. */
 function bubbleFit(body: string): string | null {
   return notOnlyParagraphs.test(body) || /^ {0,3}(?:`{3}|~{3})/mu.test(body) ? null : body;
+}
+
+function ForkSource({ source }: { source: { title: string; open: () => void } }) {
+  return (
+    <Pressable accessibilityRole="button" onPress={source.open}>
+      <AppText role="secondary">Forked from {source.title}</AppText>
+    </Pressable>
+  );
 }
 
 function HistoryActions({ message }: { message: MessageEntry }) {

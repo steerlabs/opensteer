@@ -38,9 +38,6 @@ export interface MessageActionOptions {
 export function messageActions(options: MessageActionOptions): readonly MessageAction[] {
   const wordless = options.worded === false;
   return [
-    ...(options.onReply === undefined
-      ? []
-      : [{ group: 0, id: "reply", image: "arrowshape.turn.up.left", title: "Reply" } as const]),
     ...(options.onFork === undefined
       ? []
       : [
@@ -51,6 +48,9 @@ export function messageActions(options: MessageActionOptions): readonly MessageA
             title: "Fork from here",
           } as const,
         ]),
+    ...(options.onReply === undefined
+      ? []
+      : [{ group: 0, id: "reply", image: "arrowshape.turn.up.left", title: "Reply" } as const]),
     ...(wordless
       ? []
       : [

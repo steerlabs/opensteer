@@ -1231,8 +1231,14 @@ function Focused(
                 key={companion.threadId}
                 onGone={closeCompanion}
                 onHeader={onHeader}
-                onOpenThread={(id) =>
-                  navigation.dispatch(StackActions.push("Thread", { deploymentId, threadId: id }))
+                onOpenThread={(id, messageId) =>
+                  navigation.dispatch(
+                    StackActions.push("Thread", {
+                      deploymentId,
+                      threadId: id,
+                      ...(messageId ? { messageId } : {}),
+                    }),
+                  )
                 }
                 requestId={null}
                 withPage={{ page: shownPage, showTab: viewer.kind === "page" ? onSwitchTab : null }}
