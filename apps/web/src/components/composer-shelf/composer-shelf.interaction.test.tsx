@@ -2,6 +2,8 @@
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createId } from "@opensteer/core";
+import type { HostClient } from "@opensteer/client/host";
 import type { StagedAttachment } from "../attachments/use-staged-attachments.js";
 import type { ComposerQuote } from "../composer.js";
 import type { ContextChip } from "../workspace/composer-context.js";
@@ -71,7 +73,7 @@ interface Draft {
   readonly quote?: ComposerQuote | null;
 }
 
-function mount(initial: Draft) {
+function mount(initial: Draft, hostClient: HostClient | null = null) {
   const calls = {
     dismiss: vi.fn(),
     leave: vi.fn(),
@@ -96,7 +98,7 @@ function mount(initial: Draft) {
       <div className="composer">
         <ComposerShelf
           disabled={false}
-          hostClient={null}
+          hostClient={hostClient}
           onDismissNotice={calls.dismiss}
           onLeave={calls.leave}
           onRemoveFile={(key) => {
@@ -143,6 +145,31 @@ describe("the composer's shelf", () => {
   it("draws nothing for an empty draft", () => {
     const { node } = mount({ chips: [], items: [] });
     expect(node.querySelector(".composer-shelf")).toBeNull();
+  });
+
+  it("shows the total while some of the included items are out of view", () => {
+    const { node } = mount({
+      chips: [],
+      items: [staged("air"), staged("notes"), staged("review")],
+    });
+    const row = node.querySelector("ul")!;
+    let width = 370;
+    Object.defineProperties(row, {
+      clientWidth: { get: () => width },
+      scrollWidth: { value: 600 },
+    });
+    const measure = () =>
+      act(() => {
+        row.dispatchEvent(new Event("scroll"));
+      });
+    measure();
+    expect(node.textContent).toContain("3 items");
+    row.scrollLeft = 230;
+    measure();
+    expect(node.textContent).toContain("3 items");
+    width = 600;
+    measure();
+    expect(node.textContent).not.toContain("3 items");
   });
 
   it("draws places alone as a line, cleanly titled, and turns every piece into a tile with a file", () => {
@@ -222,6 +249,43 @@ describe("the composer's shelf", () => {
     expect(node.querySelectorAll(".composer-shelf__status")).toHaveLength(1);
     act(() => button("Close").click());
     expect(calls.dismiss).toHaveBeenCalledOnce();
+  });
+
+  it("opens a staged document without sending it, then returns the keyboard to its tile", () => {
+    const open = vi.fn(() => new Promise(() => {}));
+    const part = {
+      type: "artifact" as const,
+      artifactId: createId("attachment"),
+      name: "outline.pdf",
+      mediaType: "application/pdf",
+      sizeBytes: 123,
+    };
+    const { calls, node } = mount(
+      {
+        chips: [],
+        items: [staged("outline", { part }), staged("second", { status: "uploading" })],
+      },
+      {
+        subscribe: () => () => {},
+        transcriptFiles: { open, sleepingComputer: () => null, cachedText: () => undefined },
+      } as unknown as HostClient,
+    );
+    expect(button("Preview second.pdf")).toBeNull();
+    const preview = button("Preview outline.pdf");
+    expect(preview).not.toBeNull();
+    preview.focus();
+    act(() => preview.click());
+    expect(open).toHaveBeenCalledExactlyOnceWith(
+      null,
+      { kind: "attachment", attachmentId: part.artifactId },
+      expect.any(AbortSignal),
+    );
+    key(button("Close"), "Escape");
+    expect(document.activeElement).toBe(preview);
+    expect(calls.removeFile).not.toHaveBeenCalled();
+    expect(node.querySelectorAll("[data-shelf-piece]")).toHaveLength(2);
+    act(() => button("Remove outline.pdf").click());
+    expect(calls.removeFile).toHaveBeenCalledExactlyOnceWith("outline");
   });
 
   it("retries a failed photo when it is pressed, and opens a ready one larger", () => {
