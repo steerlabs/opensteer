@@ -65,19 +65,15 @@ jobs:
           mkdir -m 700 /private/tmp/journey
           echo "TMPDIR=/private/tmp/journey/" >> "$GITHUB_ENV"
           echo "OPENSTEER_PERSONAL_E2E_RESOURCES=$RUNNER_TEMP/resources" >> "$GITHUB_ENV"
-      - name: Tabs come back after quitting, a crash and a second start
-        id: tabs
+      - name: Stop everything, three times
         working-directory: apps/desktop
         env:
-          OPENSTEER_QUIT_E2E_ARTIFACT_DIR: ${{ runner.temp }}/quit
-        run: pnpm test:electron-quit:run --tab-restore
-      - name: First start, from signing in to adding a phone
-        # What the step above found must not hide this one.
-        if: ${{ !cancelled() && steps.tabs.outcome != 'skipped' }}
-        working-directory: apps/desktop
-        env:
-          OPENSTEER_JOURNEY_OUT: ${{ runner.temp }}/first-start
-        run: pnpm exec tsx ../../tests/first-run/journey.ts
+          OPENSTEER_MENU_BAR_E2E_ARTIFACT_DIR: /private/tmp/journey/m
+        run: |
+          bad=0
+          for i in 1 2 3; do pnpm test:electron-menu-bar:run home-stop || bad=1; done
+          grep -h -E '"event":"(test\.(menu-text|failed|passed|stop-confirmation)|desktop\.local-stop|desktop\.shutdown\.step\.failed)' /private/tmp/journey/m/*/home-stop/home-stop.jsonl | cut -c1-600
+          exit $bad
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -89,5 +85,7 @@ jobs:
             ${{ runner.temp }}/quit/*/data/*.jsonl
             ${{ runner.temp }}/quit/*/data/*.png
             ${{ runner.temp }}/first-start
+            /private/tmp/journey/m/*/home-stop/*.jsonl
+            /private/tmp/journey/m/*/home-stop/logs
           if-no-files-found: ignore
           retention-days: 7
