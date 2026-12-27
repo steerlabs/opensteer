@@ -1,4 +1,5 @@
 import { HostedWatch } from "../browser/hosted-browser.js";
+import { isCommittedPrimaryPress, preopenHostedTab } from "../browser/preopen-hosted.js";
 import { useHostedPage } from "@opensteer/client/react";
 import { viewerPictureStatus, useMediaPictureSource } from "../browser/browser-picture.js";
 import { MediaStreamCanvas } from "../../media/media-stream-canvas.js";
@@ -102,6 +103,12 @@ export const Viewfinder = memo(function Viewfinder({
   const [pictureAttempt, setPictureAttempt] = useState(0);
   const [pictureFailed, setPictureFailed] = useState(false);
   const name = placeName(place);
+  // Warm interactive admission when the task's Run is actively working in a running hosted tab.
+  const actingHostedTabId =
+    live && acting && place.kind === "page" && destination?.kind === "tab" ? place.placeKey : null;
+  useEffect(() => {
+    if (actingHostedTabId) preopenHostedTab(hostClient, actingHostedTabId);
+  }, [actingHostedTabId, hostClient]);
   return (
     <span className="viewfinder-slot">
       <button
@@ -121,6 +128,10 @@ export const Viewfinder = memo(function Viewfinder({
         onClick={() => {
           if (onUnfold) onUnfold();
           else if (destination) nav.showPlace(destination, { byPerson: true });
+        }}
+        onPointerDown={(event) => {
+          if (!onUnfold && destination && isCommittedPrimaryPress(event))
+            preopenHostedTab(hostClient, place.placeKey);
         }}
         onFocus={() => highlight.set({ placeKey: place.placeKey, threadId: null, threadIds: [] })}
         onPointerEnter={() =>

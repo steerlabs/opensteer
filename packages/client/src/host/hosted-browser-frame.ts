@@ -314,13 +314,38 @@ export class HostedBrowserFrame {
       this.clearHeld();
       if (Date.now() < held.expiresAt) {
         const request = (this.#request = new AbortController());
-        void this.admitUrl(held.url, held.started, request).finally(() => {
-          if (this.#request === request) this.#request = undefined;
-        });
+        void this.admitUrl(held.url, held.started, request)
+          .catch(() => {
+            if (!request.signal.aborted && this.#visible && !this.#terminal) this.again("offline");
+          })
+          .finally(() => {
+            if (this.#request === request) this.#request = undefined;
+          });
         return;
       }
     }
+    if (this.#reason && this.#request && !this.#origin && !this.#retry) this.#phase("opening");
     if (this.#reason && !this.#request && !this.#retry) void this.open();
+  }
+  /**
+   * Starts a single non-retrying admission request ahead of presentation (e.g.,
+   * committed pointerdown or opening a task that owns an already-running browser).
+   * Never mutates `#resume`, never loads an iframe while hidden, and never retries
+   * if the user does not open.
+   */
+  preopen() {
+    if (
+      this.watch ||
+      this.#terminal ||
+      this.#visible ||
+      this.#origin ||
+      !this.#reason ||
+      this.#request ||
+      this.#retry ||
+      this.#heldUrl
+    )
+      return;
+    void this.open(true);
   }
   private stopHeartbeat() {
     clearTimeout(this.#heartbeat);
@@ -418,30 +443,38 @@ export class HostedBrowserFrame {
     if (this.#losses === 1 && this.#visible) void this.open();
     else this.again("reconnecting", 1000);
   }
-  private async open() {
-    const host = this.#host;
-    if (!host || !this.#visible || this.#terminal || !this.#reason || this.#request) return;
-    if (this.watch && !this.#resume) return;
+  private async open(speculative = false) {
+    const initialHost = this.#host;
+    if (
+      (!speculative && (!initialHost || !this.#visible)) ||
+      this.#terminal ||
+      !this.#reason ||
+      this.#request
+    )
+      return;
+    if (this.watch && (!initialHost || !this.#resume)) return;
     // An unsent launch has a total budget. An existing page can outlast a
     // host change. Keep asking while it is visible, with a limit per call.
-    if (!this.watch && !this.#resume)
+    if (!this.watch && !this.#resume && !speculative)
       this.#admission ??= setTimeout(() => this.requireRetry("offline"), admissionMs);
     const request = (this.#request = new AbortController());
     const started = Date.now();
-    if (!this.#origin && this.#reason === "initial" && !this.#retry) this.#phase("opening");
+    if (!speculative && !this.#origin && this.#reason === "initial" && !this.#retry)
+      this.#phase("opening");
     const deadline = setTimeout(() => {
       if (this.#request === request) {
         this.cancel();
-        this.again("offline");
+        if (this.#visible && this.#host) this.again("offline");
       }
     }, minute);
     try {
       const answer = await this.#home.open(this.#input, request.signal);
+      const host = this.#host;
       if (
         this.#request !== request ||
         request.signal.aborted ||
         this.#terminal ||
-        this.#host !== host ||
+        (!speculative && host !== initialHost) ||
         (this.watch && !this.#visible)
       )
         return;
@@ -450,10 +483,11 @@ export class HostedBrowserFrame {
         return;
       }
       if ("asleep" in answer) {
-        this.again("sleeping");
+        if (this.#visible && host) this.again("sleeping");
         return;
       }
       if ("waiting" in answer) {
+        if (!this.#visible || !host) return;
         if (this.#reason === "initial") this.#reason = "waiting";
         if (answer.waiting === "full") {
           // Room comes when somebody else is done, so this wait has no end of its own.
@@ -472,7 +506,7 @@ export class HostedBrowserFrame {
         return;
       }
       if (Date.now() - started >= minute) {
-        this.again("offline");
+        if (this.#visible && host) this.again("offline");
         return;
       }
       const url = new URL(answer.url);
@@ -480,18 +514,24 @@ export class HostedBrowserFrame {
         url.username ||
         url.password ||
         url.hash ||
-        url.origin === host.parent ||
+        (host?.parent && url.origin === host.parent) ||
         url.pathname.startsWith("/s/") ||
         !(url.protocol === "https:" || (url.protocol === "http:" && url.hostname === "127.0.0.1"))
       )
         throw new Error();
-      if (!this.#visible) {
+      if (!this.#visible || !host) {
         if (!this.watch) this.holdUrl(url, started);
         return;
       }
       await this.admitUrl(url, started, request);
     } catch (error) {
-      if (!request.signal.aborted && this.#host === host) {
+      const host = this.#host;
+      if (
+        !request.signal.aborted &&
+        host &&
+        (!speculative || this.#visible) &&
+        (speculative || host === initialHost)
+      ) {
         if (!this.watch) {
           if (
             error instanceof HostClientRequestError &&
@@ -529,6 +569,10 @@ export class HostedBrowserFrame {
     const host = this.#host;
     if (!host || this.#terminal) return;
     const url = new URL(source.href);
+    if (host.parent && url.origin === host.parent) {
+      this.requireRetry("offline");
+      return;
+    }
     if (url.origin === this.#origin) {
       if (this.#reason === "startup") {
         this.stopAdmission();
