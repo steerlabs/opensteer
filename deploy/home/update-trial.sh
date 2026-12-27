@@ -130,6 +130,8 @@ trial_can_continue() {
 
 run_update_trial() {
   local trial=$1 db="$1-postgres" host="$1-host" image=$2 postgres=$3 until copy deadline=$((SECONDS + 600))
+  # Never give either container a network. The copy has the live Home's
+  # identity and credentials and could otherwise act on its behalf.
   local flags=(--rm --pull never --network none --cap-drop ALL --security-opt no-new-privileges
     --log-driver none --ulimit core=0:0 --cpus 1 --cpu-shares 128 --oom-score-adj 1000 --label "org.opensteer.trial=$1")
   docker volume create --label "org.opensteer.trial=$trial" --opt type=tmpfs --opt device=tmpfs \

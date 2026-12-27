@@ -2430,6 +2430,49 @@ it.each(["running Home needs repair", "copy took too long"])(
   },
 );
 
+it("starts both trial containers without a network and with a named database volume", () => {
+  const check = spawnSync(
+    "bash",
+    [
+      "-c",
+      `
+    source "$1/common.sh"
+    source "$1/update-trial.sh"
+    docker() {
+      case "$1 $2" in
+        "volume inspect") echo trial ;;
+        "image inspect") echo '[{"Config":{"Entrypoint":[],"Cmd":["node","test"]}}]' ;;
+        "run -d") printf '%s\\n' "$@" > "${work}/postgres.args" ;;
+        "run -i") printf '%s\\n' "$@" > "${work}/host.args"; cat >/dev/null ;;
+        "exec -i") cat >/dev/null ;;
+        "exec trial-postgres") echo fixture ;;
+      esac
+    }
+    postgres_tool() { echo copy; }
+    pod_snapshot() { :; }
+    pod_healthy() { :; }
+    random_secret() { echo fixture; }
+    compose() { :; }
+    kill() { [[ $2 != "$copy" ]]; } # Finished copying, Host still starting.
+    timeout() { wait "$pid"; }
+    cat() { if [[ $* == /proc/sys/kernel/random/uuid ]]; then echo fixture; else command cat "$@"; fi; }
+    run_update_trial trial host-image db-image
+  `,
+      "trial",
+      source,
+    ],
+    { encoding: "utf8" },
+  );
+  expect(check.status, check.stderr).toBe(0);
+  for (const container of ["postgres", "host"]) {
+    const args = readFileSync(join(work, `${container}.args`), "utf8").split("\n");
+    expect(args[args.indexOf("--network") + 1], container).toBe("none");
+    if (container === "postgres") {
+      expect(args).toContain("type=volume,src=trial-data,dst=/var/lib/postgresql");
+    }
+  }
+});
+
 it("does not blame a release when its limited trial ran out of time", () => {
   const check = spawnSync(
     "bash",
