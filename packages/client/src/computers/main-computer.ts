@@ -153,6 +153,13 @@ export function restoredBackupLine(at: string): string {
   return `Restored from a backup taken ${backupTime(at)}`;
 }
 
+/** A link alone cannot tell us when, or even whether, this task or message existed. */
+export function missingWorkAfterRestore(at: string | undefined): string | undefined {
+  return at
+    ? `Opensteer was restored from a backup taken ${backupTime(at)}. Tasks and messages created between the backup and the restore are missing.`
+    : undefined;
+}
+
 export function mainComputerPaused(
   status: MainComputerStatus | null | undefined,
 ): MainComputerPausedView | null {

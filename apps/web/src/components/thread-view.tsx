@@ -303,8 +303,11 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
   // A link to a task that was deleted, or that this reader may not see, says so;
   // otherwise its connection or its own read does, until the task arrives and
   // renders in the same frame under the gate as it fades.
+  const restoredFrom = snapshot.mainComputer?.restoredFrom;
   const gateView = thread ? null : (
-    <div className="thread">{missing ? <Unavailable onBack={back} /> : gate}</div>
+    <div className="thread">
+      {missing ? <Unavailable onBack={back} restoredFrom={restoredFrom} /> : gate}
+    </div>
   );
   if (heldBack) return null;
   return (
@@ -314,6 +317,7 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
           <ThreadView
             key={`${deploymentId ?? ""}:${userId ?? ""}:${thread.id}`}
             deploymentId={deploymentId}
+            restoredFrom={restoredFrom}
             shell={shell}
             userId={userId}
             voiceHistory={voiceHistory}
@@ -361,6 +365,7 @@ type ThreadShell = Pick<
 interface ThreadViewProps {
   deploymentId: string | null;
   shell: ThreadShell;
+  restoredFrom: string | undefined;
   userId: NonNullable<HostSnapshot["user"]>["id"] | null;
   /** A current or earlier Voice conversation belonging to this person. */
   voiceHistory: ReturnType<typeof voiceHistoryMode>;
@@ -419,6 +424,7 @@ const ThreadView = memo(function ThreadView({
   detailCurrent = true,
   cuts = 0,
   generation = 0,
+  restoredFrom,
   shell,
   thread,
   userId,
@@ -1902,6 +1908,7 @@ const ThreadView = memo(function ThreadView({
                         <Unavailable
                           backLabel="Close"
                           inline
+                          restoredFrom={restoredFrom}
                           unloaded={missingMessage.unloaded ? "this message" : null}
                           onBack={() => setMissingMessage(null)}
                           onRetry={() =>

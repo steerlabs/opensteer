@@ -2007,6 +2007,39 @@ describe("a conversation with a page", () => {
     );
   });
 
+  it("explains the gap for a missing task after Resume", async () => {
+    const task = snapshotFor({ entries: [], run: null, threadId: workId });
+    const host = fakeHost({
+      ...task,
+      mainComputer: mockMainComputerStatus("restored"),
+      threads: [],
+      threadLookups: { [workId]: "missing" },
+    });
+    const { container } = await mount(host, workId);
+    expect(text(container)).toContain("between the backup and the restore");
+    expect(text(container)).not.toContain("deleted");
+  });
+
+  it.each([
+    ["restored", "missing", true],
+    ["restored", "offline", false],
+    ["ok", "missing", false],
+  ] as const)(
+    "explains a missing message only after restore (%s, %s)",
+    async (scene, reason, gap) => {
+      const task = snapshotFor({ entries: [], run: null, threadId: workId });
+      const host = fakeHost({ ...task, mainComputer: mockMainComputerStatus(scene) });
+      host.loadEarlierTranscript.mockRejectedValueOnce(
+        reason === "missing"
+          ? new HostClientRequestError({ code: "not_found", message: "Unavailable", status: 404 })
+          : new Error("offline"),
+      );
+      const { container } = await mount(host, workId, { messageId: createId("message") });
+      expect(text(container).includes("between the backup and the restore")).toBe(gap);
+      expect(text(container).includes("Try again")).toBe(!gap);
+    },
+  );
+
   it("says in an open task that Opensteer switches only while agents rest", async () => {
     const task = snapshotFor({ entries: [], run: null, threadId: workId });
     const host = fakeHost({ ...task, mainComputer: mockMainComputerStatus("moving-copying") });

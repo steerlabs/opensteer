@@ -1081,6 +1081,24 @@ describe("native places", () => {
 });
 
 describe("a missing task", () => {
+  it("explains the gap for a missing message but still offers to retry an unread link", async () => {
+    await mount((source) => {
+      source.mockMainComputer("restored");
+      vi.spyOn(source, "loadEarlierTranscript")
+        .mockRejectedValueOnce(new Error("offline"))
+        .mockResolvedValueOnce(true);
+      const task = source.getSnapshot().threads.find((thread) => thread.purpose === "task")!;
+      return `/tasks/${task.id}?messageId=${createId("message")}`;
+    });
+    const unavailable = () => element(".ref-unavailable");
+    await until("retry", () => expect(unavailable().textContent).toContain("Try again"));
+    expect(unavailable().textContent).not.toContain("backup");
+    await click(unavailable().querySelector("button")!);
+    await until("missing message", () =>
+      expect(unavailable().textContent).toContain("between the backup and the restore"),
+    );
+  });
+
   it("a missing task says it isn't available, with its place intact, and Back goes home", async () => {
     await mount((source) => {
       const missingId = createId("thread");
@@ -1097,7 +1115,13 @@ describe("a missing task", () => {
       });
       return `/tasks/${missingId}${tabSearch(pageTab(source))}`;
     });
-    expect(element(".ref-unavailable").textContent).toContain("This isn't available");
+    const unavailable = () => element(".ref-unavailable").textContent;
+    expect(unavailable()).toContain("This isn't available");
+    expect(unavailable()).toContain("may have been deleted");
+    await act(async () => client.mockMainComputer("restored"));
+    expect(unavailable()).toContain("between the backup and the restore");
+    expect(unavailable()).toMatch(/24.*2026.*:54:45/u);
+    expect(unavailable()).not.toContain("deleted");
     expect(placeParams(history.at(-1)!.search)).toBe(placeParams(tabSearch(pageTab())));
     expect(element(".place").getAttribute("data-place-key")).toBe(pageTab().key);
     await click(
