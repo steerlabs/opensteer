@@ -47,10 +47,14 @@ function heading() {
 async function openAddDevice(
   options: {
     readonly portalOrigin?: string;
+    readonly noScreen?: boolean;
     readonly refused?: { readonly computers: string; readonly phones?: string };
   } = {},
 ) {
-  client = new MockHostClient({ latencyMs: 0 });
+  client = new MockHostClient({
+    latencyMs: 0,
+    ...(options.noScreen ? { iphoneScreen: "absent" as const } : {}),
+  });
   await client.load();
   if (options.refused)
     client.mockCompany("limited", { limits: { says: [], refused: options.refused } });
@@ -153,6 +157,16 @@ it("offers Mac and Phone, and adds a phone by its code until the phone signs in"
   expect(heading()).toBe("Set up screen control");
   await click("Back");
   expect(page.textContent).toContain("Jo’s Pixel is added");
+});
+
+it("keeps waiting for the phone app when only a screen connects", async () => {
+  const page = await openAddDevice({ noScreen: true });
+  await click("Phone");
+  await act(async () => client!.setIphoneScreenState("ready"));
+  expect(page.textContent).toContain("Waiting for your phone to sign in…");
+  expect(page.textContent).not.toContain("You can use Opensteer on it now.");
+  await act(async () => client!.mockPhoneSignIn({ name: "New phone", platform: "ios" }));
+  expect(page.textContent).toContain("New phone is added");
 });
 
 it("opens the setup on the phone that shows the code", async () => {

@@ -2,7 +2,12 @@ import { DeploymentIdSchema, DeviceIdSchema } from "@opensteer/core";
 import { deviceWords, isPhoneMachine } from "@opensteer/client/computers";
 import { mainComputerAwayWords } from "@opensteer/client/feedback";
 import { companyRefuses, dismissDeviceConnectedNotice } from "@opensteer/client/host";
-import { phonePlatform, type PhonePlatform } from "@opensteer/client/integrations";
+import {
+  phoneHasApp,
+  phonePlatform,
+  screenControlAttached,
+  type PhonePlatform,
+} from "@opensteer/client/integrations";
 import { useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router";
 import { useHostSelector, usePersonalRemoteAccess } from "@opensteer/client/react";
@@ -30,7 +35,11 @@ type Step =
   | { readonly kind: "choose" }
   | { readonly kind: "mac" }
   | { readonly kind: "phone" }
-  | { readonly kind: "joined"; readonly phone: Phone; readonly platform: PhonePlatform | null }
+  | {
+      readonly kind: "joined";
+      readonly phone: MachineSummary;
+      readonly platform: PhonePlatform | null;
+    }
   | { readonly kind: "cable" }
   | { readonly kind: "screen"; readonly phone: Phone | null; readonly platform: PhonePlatform };
 
@@ -143,7 +152,8 @@ export function AddDeviceDialog({
     );
 
   const joined = step.kind === "joined" ? step : null;
-  const offersScreen = joined !== null && computerRefused === null;
+  const offersScreen =
+    joined !== null && !screenControlAttached(joined.phone) && computerRefused === null;
   return (
     <Dialog
       continued={steps.length > 1}
@@ -411,13 +421,14 @@ function AddPhone({
   // computer the same button would set up the computer's browser, not the phone.
   const touch = useMediaQuery("(pointer: coarse)");
   const machines = useHostSelector(hostClient, (current) => current.machines);
-  const [known] = useState(() => new Set(machines.map(({ id }) => id)));
+  const [known] = useState(() => new Set(machines.filter(phoneHasApp).map(({ id }) => id)));
   const joined = machines.find(
     (machine) =>
       !known.has(machine.id) &&
       machine.ownership === "mine" &&
       machine.status !== "pending" &&
-      isPhoneMachine(machine),
+      isPhoneMachine(machine) &&
+      phoneHasApp(machine),
   );
   const onJoinedRef = useRef(onJoined);
   onJoinedRef.current = onJoined;

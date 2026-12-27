@@ -1,4 +1,8 @@
-import { computerGlyph, visibleDeviceConnectedNotices } from "@opensteer/client/computers";
+import {
+  computerGlyph,
+  deviceWords,
+  visibleDeviceConnectedNotices,
+} from "@opensteer/client/computers";
 import { dismissDeviceConnectedNotice } from "@opensteer/client/host";
 import { useContext, useEffect } from "react";
 import { useNavigate } from "react-router";
@@ -11,7 +15,7 @@ import { useAddingDevice } from "./adding-device.js";
 import { deviceRoute, devicesRoute } from "./device-routes.js";
 
 /**
- * Tells the person, on each of their other devices, that a new Mac or phone signed in to this
+ * Tells the person, on each of their other devices, that a device was added to this
  * Opensteer. Add a device says so itself while it is open, so this waits. On Devices its own row
  * says it, so there it counts as seen.
  */
@@ -37,8 +41,7 @@ export function DeviceConnected() {
     "device-connected",
     notice && !adding && !shownThere
       ? {
-          title: `${notice.name} joined`,
-          detail: "It signed in to your Opensteer.",
+          title: deviceWords("devices.added", { name: notice.name }),
           icon: live ? computerIcon(computerGlyph(live)) : "laptop",
           onClose: () => seen(notice.deviceId),
           ...(live

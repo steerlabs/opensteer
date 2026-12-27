@@ -434,7 +434,7 @@ async function deviceConnectedCandidates(
   if (!row) return [];
   const name = row.deviceName || row.recordedName;
   const body =
-    plainTextExcerpt(`${name} connected`, notificationBodyMaxCharacters) ??
+    plainTextExcerpt(`${name} was added`, notificationBodyMaxCharacters) ??
     "A new device connected";
   return [
     {
