@@ -812,7 +812,11 @@ await test("a backup shows its progress and starts the Home again after a late f
       "",
     ].join("\n"),
   );
-  assert.deepEqual(readdirSync(home).filter((name) => name.startsWith("backup.")), [], saved.stderr);
+  assert.deepEqual(
+    readdirSync(home).filter((name) => name.startsWith("backup.")),
+    [],
+    saved.stderr,
+  );
   const failed = run("failing");
   assert.equal(failed.status, 1);
   assert.match(failed.stdout, /compose stop .*\n.*started\n$/su, failed.stderr);
@@ -832,7 +836,10 @@ await test("A backup interrupted before launch leaves the Home running", (t) => 
   assert.equal(result.status, 143, result.stderr);
   assert.equal(result.signal, null);
   assert.equal(result.stdout, "");
-  assert.deepEqual(readdirSync(home).filter((name) => name.startsWith("backup.")), []);
+  assert.deepEqual(
+    readdirSync(home).filter((name) => name.startsWith("backup.")),
+    [],
+  );
 });
 
 for (const [stage, repository, signalAt] of [
