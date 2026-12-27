@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { once } from "node:events";
-import { connect } from "node:net";
+import { connect, type Socket } from "node:net";
 import {
   ConnectOperationIdSchema,
   ControlPlaneErrorResponseSchema,
@@ -365,7 +365,9 @@ integration("Opensteer Account host", () => {
       store,
     });
     const { hostname, port } = new URL(await leaving.listen({ host: "127.0.0.1", port: 0 }));
+    const kept = once(leaving.server, "connection") as Promise<[Socket]>;
     const router = connect({ host: hostname, port: Number(port) });
+    const [connection] = await kept;
     let answers = "";
     router.setEncoding("utf8").on("data", (text: string) => (answers += text));
     const request = `GET /healthz HTTP/1.1\r\nhost: ${publicOrigin.host}\r\n`;
@@ -375,8 +377,10 @@ integration("Opensteer Account host", () => {
 
     // The router sends the next one on the connection it kept, just as the release stops this one.
     answers = "";
+    const before = connection.bytesRead;
     router.write(request);
-    await new Promise((next) => setImmediate(next));
+    // A connection counts as idle, and is closed, until its next request has begun to arrive.
+    await vi.waitFor(() => expect(connection.bytesRead).toBe(before + request.length));
     const stopped = leaving.close();
     router.write("\r\n");
     await once(router, "close");
