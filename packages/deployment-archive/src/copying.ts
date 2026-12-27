@@ -709,11 +709,16 @@ export class TreeCopySender {
     look: Omit<Look, "entries">,
     watch: TreeLook,
     ahead: Set<string>,
-    seen: ReadonlySet<string>,
+    seen: Set<string>,
     passedOver: readonly string[],
   ): AsyncGenerator<Buffer> {
     // Under a seal somebody waits: then one look over everything has to do.
-    if (this.#totalBytes === null && look.seal === null) yield* this.#goAhead(watch, ahead);
+    if (this.#totalBytes === null && look.seal === null) {
+      yield* this.#goAhead(watch, ahead);
+      // What went ahead may be gone by now, or have another name.
+      seen.clear();
+      delete look.hadIn;
+    }
     yield* this.#trees(watch);
     // What is gone, by its topmost name; nothing below a name that was passed over.
     const gone = new Set<string>();

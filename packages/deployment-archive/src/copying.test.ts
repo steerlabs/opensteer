@@ -562,6 +562,46 @@ describe("names that are one name on some computers' disks", () => {
     expect(await listing(there)).toEqual(await listing(home));
   });
 
+  it("follows what is renamed after it went ahead in the very first look", async () => {
+    for (const name of ["Docs", "Docs/Deep", "Back", "Away", "z1", "z2", "z3", "z4", "z5"])
+      await mkdir(join(home, name));
+    await writeFile(join(home, "Docs", "Deep", "x"), "x");
+    await writeFile(join(home, "Docs", "y"), "y");
+    await writeFile(join(home, "Back", "b"), "b");
+    await writeFile(join(home, "Notes.md"), "notes");
+    // One entry a part: the folders go one by one, and the files only after the last of them.
+    const from = await sender(1);
+    const to = await receiver();
+    const sent: string[] = [];
+    const next = async () => {
+      const part = await from.next(to.position, { seal: null });
+      if (part.kind !== "part") return false;
+      sent.push(...(await inside(part.file)));
+      await take(to, await readFile(part.file));
+      return true;
+    };
+    while (!sent.includes("agent-home/Docs/Deep")) await next();
+    await rename(join(home, "Docs"), join(home, "docs"));
+    await rename(join(home, "Notes.md"), join(home, "notes.md"));
+    await rename(join(home, "Back"), join(home, "back"));
+    await rename(join(home, "back"), join(home, "Back"));
+    await rm(join(home, "Away"), { recursive: true });
+    while (await next());
+    expect(await listing(there)).toEqual(await listing(home));
+    expect(sent.indexOf('gone: ["agent-home/Docs"]')).toBeGreaterThan(-1);
+    expect(sent.indexOf("agent-home/docs")).toBeGreaterThan(
+      sent.indexOf('gone: ["agent-home/Docs"]'),
+    );
+    expect(sent.filter((name) => /Notes|Back$/iu.test(name))).toEqual([
+      "agent-home/Back",
+      "agent-home/notes.md",
+    ]);
+    // And back again, up to the end.
+    await rename(join(home, "docs"), join(home, "Docs"));
+    await pass(from, to, true);
+    expect(await listing(there)).toEqual(await listing(home));
+  });
+
   it.runIf(tellsApart)("sends two that are alike ahead of all other files, and once", async () => {
     for (let i = 0; i < 4; i += 1) await writeFile(join(home, `a${i}`), randomBytes(200_000));
     await mkdir(join(home, "z", "deep"), { recursive: true });
