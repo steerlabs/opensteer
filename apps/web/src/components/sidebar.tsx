@@ -1,5 +1,5 @@
 import { InlineFailure } from "./notice.js";
-import { markTaskUnread, remindTask, reminderChoices } from "@opensteer/client/host";
+import { markTaskUnread, remindTask, reminderChoices, reminderTime } from "@opensteer/client/host";
 import { TaskOriginLine } from "./agent-work.js";
 import { popUpError, popUpOutcome, runAction } from "./use-action.js";
 import { workspaceBrowsers } from "@opensteer/client/host";
@@ -1699,6 +1699,7 @@ const TaskRowItem = memo(function TaskRowItem({
   const limit = useTaskUsageLimitLabel(row);
   const { chat, tone } = row;
   const work = limit ?? (row.failureCode === runTerminationUnprovenCode ? row.line : row.workLine);
+  const reminder = row.snoozedUntil ? reminderTime(row.snoozedUntil) : null;
   const settled = chat && (tone === "idle" || tone === "finished");
   // Open, a task reads like the conversation beside it.
   const quiet = row.quiet && !open;
@@ -1709,7 +1710,7 @@ const TaskRowItem = memo(function TaskRowItem({
     branch === "active" ? "is-active-group" : "",
     openTone === "open" ? "is-open" : openTone === "filled" ? "is-filled" : quiet ? "is-quiet" : "",
     lit ? "is-match" : "",
-    origin || work ? "has-line" : "",
+    origin || work || reminder ? "has-line" : "",
   ];
   const words = settled ? (chat.typing ? managerWords.typing : null) : taskStateWords(tone);
   const mainRef = useRef<HTMLAnchorElement | null>(null);
@@ -1721,6 +1722,7 @@ const TaskRowItem = memo(function TaskRowItem({
     row.unread && row.tone !== "asking" ? `${row.title}, unread` : row.title,
     origin ? isolatedPlainSentence(origin) : null,
     asking && ask ? `asking: ${ask}` : (work ?? words),
+    reminder,
     unsent ? "unsent draft" : null,
   ]
     .filter(Boolean)
@@ -1799,7 +1801,7 @@ const TaskRowItem = memo(function TaskRowItem({
           }}
           onFocus={() => highlight.set({ placeKey: null, threadId, threadIds: [] })}
           ref={mainRef}
-          title={asking ? `${row.title}\n${ask}` : row.title}
+          title={[row.title, asking ? ask : null, reminder].filter(Boolean).join("\n")}
           to={conversationHref(path)}
         >
           {chat ? (
@@ -1811,6 +1813,7 @@ const TaskRowItem = memo(function TaskRowItem({
             <span className="side-task__title">{row.title}</span>
             <TaskOriginLine parts={origin} />
             {work ? <span className="side-task__work">{work}</span> : null}
+            {reminder ? <span className="side-task__work">{reminder}</span> : null}
           </span>
           {unsent ? <UnsentMark /> : null}
           {settled && !row.unread && !row.done ? <ChatSign chat={chat} /> : null}
