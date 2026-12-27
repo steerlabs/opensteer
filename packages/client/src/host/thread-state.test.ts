@@ -246,3 +246,108 @@ it("warns on Mac Done after the phone turns a previously opened task into a chat
     mac.dispose();
   }
 });
+
+it("preserves omitted facts and applies explicit clears to the detail and page", () => {
+  const state = new ThreadStateProjection();
+  const original = {
+    id: createId("thread"),
+    title: "Trip",
+    icon: "plane",
+    color: "blue",
+    folder: "work",
+    pinned: true,
+    groupId: "travel",
+    chat: true,
+    doneAt: null,
+    doneReason: null,
+    status: "failed",
+    failureCode: "provider_error",
+    retry: { attempt: 1, message: "Retrying", status: "retrying" },
+    work: idleTaskWork,
+    pendingRequests: 3,
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  } as ThreadSummary;
+  state.reconcile(original, SequenceSchema.parse("1"));
+  const olderHome = {
+    id: original.id,
+    title: "Travel",
+    work: idleTaskWork,
+    status: "failed",
+    pendingRequests: 1,
+    updatedAt: original.updatedAt,
+  } as ThreadSummary;
+  const page = state.reconcile(olderHome, SequenceSchema.parse("2"), undefined, {});
+  expect(page).toMatchObject({ ...original, title: "Travel", pendingRequests: 1 });
+  const clear = {
+    chat: false,
+    pinned: false,
+    groupId: null,
+    folder: null,
+    icon: null,
+    retry: null,
+    failureCode: null,
+  };
+  state.reconcile({ ...page, ...clear }, SequenceSchema.parse("3"), undefined, {
+    icon: null,
+    retry: null,
+  });
+  expect(state.view(original)).toMatchObject(clear);
+  const client = new MockHostClient({ latencyMs: 0 });
+  try {
+    const base = client.getSnapshot();
+    const entry = { thread: page, lastReply: "Page preview", failure: null, failureCode: "old" };
+    const result = withThreadState(
+      { ...base, threads: [original], tasks: { entries: [entry], window: base.tasks!.window } },
+      (thread) => state.view(thread),
+    );
+    expect(result.threads[0]).toMatchObject({ ...clear, pendingRequests: 3 });
+    expect(result.tasks.entries[0]).toMatchObject({
+      thread: { ...clear, pendingRequests: 1 },
+      lastReply: "Page preview",
+      failureCode: null,
+    });
+  } finally {
+    client.dispose();
+  }
+  expect(state.reconcile(original, SequenceSchema.parse("1"))).toMatchObject({
+    ...clear,
+    pendingRequests: 3,
+  });
+});
+
+it.each([true, false])("fills equal-revision gaps with the compact row first %s", (first) => {
+  const state = new ThreadStateProjection();
+  const revision = SequenceSchema.parse("2");
+  const base = {
+    id: createId("thread"),
+    title: "Trip",
+    status: "idle",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    pendingRequests: 0,
+    work: idleTaskWork,
+  } as ThreadSummary;
+  const row = () => state.reconcile({ ...base, chat: true }, revision, undefined, {});
+  const reply = () => state.reconcile({ ...base, folder: "travel" }, revision);
+  const order = first ? [row, reply] : [reply, row];
+  for (const accept of order) accept();
+  expect(state.view(base)).toMatchObject({ chat: true, folder: "travel" });
+});
+
+it("keeps a held task's work sequence when more than 128 other tasks leave the list", () => {
+  const state = new ThreadStateProjection();
+  const row = {
+    id: createId("thread"),
+    status: "idle",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    pendingRequests: 0,
+    work: { ...idleTaskWork, commands: 1 },
+  } as ThreadSummary;
+  const cut = SequenceSchema.parse("2");
+  state.reconcile(row, cut, undefined, {}, cut);
+  for (let n = 0; n < 130; n++) state.reconcile({ ...row, id: createId("thread") }, cut);
+  state.retainLoaded([row]);
+  const stopped = { ...row, work: idleTaskWork };
+  state.reconcile(stopped, SequenceSchema.parse("1"), undefined, {}, SequenceSchema.parse("3"));
+  expect(state.view(row).work).toEqual(idleTaskWork);
+  expect(state.reconcile(row, cut, undefined, {}, cut).work).toEqual(idleTaskWork);
+});

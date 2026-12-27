@@ -48,7 +48,7 @@ import {
   type AuthSessionId,
 } from "@opensteer/core";
 import type { PersonalStreamCache } from "./personal-stream-cache.js";
-import { withThreadState } from "./optimistic-command-patches.js";
+import { applyThreadView, withThreadState } from "./optimistic-command-patches.js";
 import { ScopedThreadReader, TranscriptBodies, transcriptBodyKey } from "./scoped-thread-reader.js";
 import { nodeTranscriptCard, transcriptCard } from "./transcript-item-view.js";
 import { displayedItemIds } from "./thread-transcript-store.js";
@@ -193,7 +193,7 @@ import type { ExecutionChoice, ExecutionSelection } from "./execution-preference
 import { createHttpHostApiClient, hostRpcGetRequest } from "./host-api-client.js";
 import { threadInDirectory } from "./host-snapshot-selectors.js";
 import { RunPlaceStore, type RunPlace } from "./run-place.js";
-import { heldThread, taskList, taskGroupStep, taskStep, taskPlacementNow } from "./task-list.js";
+import { taskList, taskGroupStep, taskStep, taskPlacementNow } from "./task-list.js";
 import {
   browserViewerGraceMs,
   type ClientLifecycle,
@@ -209,7 +209,7 @@ import { FencedReads, type FencedRead } from "./fenced-reads.js";
 import { threadStopTarget } from "./thread-activity.js";
 import { isThreadUnread } from "./thread-unread.js";
 
-import { ThreadStateProjection, type CompactThreadFields } from "./thread-state.js";
+import { ThreadStateProjection } from "./thread-state.js";
 
 type HostCapability = AuthorityHostCapability;
 
@@ -409,7 +409,7 @@ export class HttpHostClient {
   readonly #scopeReaders = new Map<string, ScopedThreadReader>();
   readonly #bodies = new TranscriptBodies();
   readonly #threadReaders = new Map<string, () => void>();
-  readonly #shellEntries = new WeakMap<Parameters<typeof compactThread>[0], TaskEntry>();
+  #shellEntries = new WeakMap<Parameters<typeof compactThread>[0], TaskEntry>();
   /** Task page reads, fenced by the viewer and the shell cut they extend. */
   readonly #taskReads = new FencedReads({
     epoch: () => `${this.#viewerGeneration}:${this.#shellCut}`,
@@ -1526,7 +1526,11 @@ export class HttpHostClient {
     const viewer = this.#viewerGeneration;
     const result = await this.#dispatch(command, expectedSessionId);
     if (viewer !== this.#viewerGeneration || this.#disposed) return result;
-    if ("thread" in result && "asOfSequence" in result) {
+    if (
+      "thread" in result &&
+      "asOfSequence" in result &&
+      !this.#removedTasks.has(result.thread.id)
+    ) {
       const thread = this.#threadState.reconcile(
         toThreadSummary(
           result.thread,
@@ -1535,8 +1539,10 @@ export class HttpHostClient {
           this.#snapshot.removedDevices,
         ),
         result.asOfSequence,
+        undefined,
+        result,
       );
-      this.#update({ ...this.#snapshot, threads: upsertThread(this.#snapshot.threads, thread) });
+      this.#publishThread(thread);
     }
     if (result.type === "execution.preferences.remember")
       this.#update({ ...this.#snapshot, executionPreferences: result.preferences });
@@ -1972,18 +1978,16 @@ export class HttpHostClient {
             taskList: row.taskList ?? null,
             context: row.context ?? null,
             nextExecution: row.nextExecution ?? null,
-            personWaiting: row.personWaiting,
-            latestRunStatus: row.latestRunStatus,
+            ...runFacts(row),
             ...(row.originConnectionId ? { originConnectionId: row.originConnectionId } : {}),
             ...(row.retry === undefined ? {} : { retry: row.retry }),
           },
           SequenceSchema.parse(row.revision),
           undefined,
-          undefined,
+          row,
           state.threadSequence ? SequenceSchema.parse(state.threadSequence) : undefined,
         );
-        const threads = upsertThread(this.#snapshot.threads, thread);
-        if (threads !== this.#snapshot.threads) this.#update({ ...this.#snapshot, threads });
+        this.#publishThread(thread);
       }
       if (!state.synchronized || !this.#showsThread(threadId)) return;
       const refresh =
@@ -2113,6 +2117,8 @@ export class HttpHostClient {
     this.#openDepth = personalShellSettledTasks;
     this.#doneDepth = 0;
     this.#removedTasks.clear();
+    this.#openCache = undefined;
+    this.#shellEntries = new WeakMap();
   }
 
   /**
@@ -2339,9 +2345,10 @@ export class HttpHostClient {
     const cached = this.#shellEntries.get(row);
     if (cached) return cached;
     const workSequence = this.#stream.shell.taskSequence(row);
-    const thread = this.#reconcilePageThread(
+    const thread = this.#threadState.reconcile(
       compactThread(row),
       SequenceSchema.parse(row.revision),
+      undefined,
       row,
       workSequence ? SequenceSchema.parse(workSequence) : undefined,
     );
@@ -2349,7 +2356,6 @@ export class HttpHostClient {
       thread,
       lastReply: row.lastReplyPreview,
       failure: row.failurePreview,
-      failureCode: row.failureCode ?? null,
     };
     this.#shellEntries.set(row, entry);
     return entry;
@@ -2440,68 +2446,29 @@ export class HttpHostClient {
     }
     if (taskChanges) {
       for (const row of state.taskChanges) {
-        const held = heldThread(this.#snapshot, row.id);
         if (this.#donePages || this.#taskReads.busy("done")) {
           // What this client knew of the task's Done membership before the push, if anything.
           const prior = old?.tasks.get(row.id);
           const listed = this.#donePages?.entries.some(({ thread }) => thread.id === row.id);
-          // The answer to a Done or Reopen reaches the held copy before its push, so a copy that says
-          // Done, of a task Done does not list, says nothing of where it was.
+          // A reply may already have changed the task itself. Only the prior
+          // list knows whether it was open, in Done, or outside the pages read.
           const was = listed
             ? true
             : prior
               ? isDoneTask(prior)
-              : held && !isDoneTask(held)
+              : this.#openCache?.byId.has(row.id)
                 ? false
                 : undefined;
           doneMoves.push({ row, was, now: !("removed" in row) && isDoneTask(row) });
         }
         if ("removed" in row) {
           this.#removedTasks.add(row.id);
+          this.#threadState.forget(row.id);
           removedUsage.add(row.id);
           continue;
         }
-        const workSequence = this.#stream.shell.taskSequence(row);
-        if (held)
-          this.#threadState.reconcile(
-            {
-              ...held,
-              revision: row.revision,
-              title: row.title,
-              ...(row.icon === undefined ? {} : { icon: row.icon }),
-              ...(row.color === undefined ? {} : { color: row.color }),
-              ...(row.folder === undefined ? {} : { folder: row.folder }),
-              ...(row.pinned === undefined ? {} : { pinned: row.pinned }),
-              ...(row.orderKey === undefined ? {} : { orderKey: row.orderKey }),
-              ...(row.groupId === undefined ? {} : { groupId: row.groupId }),
-              ...(row.chat === undefined ? {} : { chat: row.chat }),
-              status: row.status,
-              work: row.work ?? idleTaskWork,
-              doneAt: row.doneAt,
-              doneReason: row.doneReason,
-              markedUnreadAt: row.markedUnreadAt,
-              snoozedUntil: row.snoozedUntil,
-              latestRunCompletedAt: row.latestRunCompletedAt,
-              ...(row.latestDirectMessageAt === undefined
-                ? {}
-                : { latestDirectMessageAt: row.latestDirectMessageAt }),
-              inputQueuePaused: row.inputQueuePaused ?? held.inputQueuePaused,
-              runQueued: row.runQueued,
-              personWaiting: row.personWaiting,
-              latestRunStatus: row.latestRunStatus,
-              runStartHoldReason: row.runStartHoldReason ?? null,
-              failureCode: row.failureCode ?? null,
-              failureProviderCode: row.failureProviderCode ?? null,
-              usageLimitResetAt: row.usageLimitResetAt ?? null,
-              limitRecovery: row.limitRecovery ?? null,
-              ...(row.originConnectionId ? { originConnectionId: row.originConnectionId } : {}),
-              ...(row.retry === undefined ? {} : { retry: row.retry }),
-            },
-            SequenceSchema.parse(row.revision),
-            undefined,
-            row,
-            workSequence ? SequenceSchema.parse(workSequence) : undefined,
-          );
+        this.#removedTasks.delete(row.id);
+        this.#shellEntry(row);
       }
     }
     if (doneMoves.length) this.#moveDone(doneMoves);
@@ -2571,13 +2538,15 @@ export class HttpHostClient {
           connectionInterrupted: attached ? false : this.#snapshot.connectionInterrupted,
           ...taskLists,
           ...browserUsageDrop,
-          ...(promoted.size
+          ...(promoted.size || (taskChanges && this.#removedTasks.size)
             ? {
-                threads: this.#snapshot.threads.map((thread) =>
-                  promoted.has(thread.id)
-                    ? { ...thread, listed: true, parentThreadId: null }
-                    : thread,
-                ),
+                threads: this.#snapshot.threads
+                  .filter(({ id }) => !this.#removedTasks.has(id))
+                  .map((thread) =>
+                    promoted.has(thread.id)
+                      ? { ...thread, listed: true, parentThreadId: null }
+                      : thread,
+                  ),
               }
             : {}),
           ...(pendingChanged ? { pendingRequestCount: shell.counts.pendingRequestCount } : {}),
@@ -4097,24 +4066,16 @@ export class HttpHostClient {
         this.#snapshot.harnesses,
         this.#snapshot.removedDevices,
       );
-      if (generation === this.#viewerGeneration)
-        renamed = this.#threadState.reconcile(renamed, result.asOfSequence);
     } finally {
       if (
         generation === this.#viewerGeneration &&
         this.#threadRenames.get(threadId)?.token === token
       ) {
         this.#threadRenames.delete(threadId);
-        if (!this.#disposed)
-          this.#update(
-            thread
-              ? withThreadState(this.#snapshot, (current) =>
-                  current.id === threadId ? this.#threadState.view(thread) : current,
-                )
-              : this.#snapshot,
-          );
+        if (!this.#disposed) this.#update(this.#snapshot, true);
       }
     }
+    if (generation !== this.#viewerGeneration) return renamed;
     return this.#snapshot.threads.find((item) => item.id === threadId) ?? renamed;
   }
 
@@ -4397,17 +4358,8 @@ export class HttpHostClient {
       this.#snapshot.harnesses,
       this.#snapshot.removedDevices,
     );
-    if (generation === this.#viewerGeneration) {
-      const reconciled = this.#threadState.reconcile(summary, result.asOfSequence);
-      this.#update({
-        ...this.#snapshot,
-        threads: this.#snapshot.threads.map((current) =>
-          current.id === reconciled.id ? reconciled : current,
-        ),
-      });
-      return reconciled;
-    }
-    return summary;
+    if (generation !== this.#viewerGeneration) return summary;
+    return this.#snapshot.threads.find(({ id }) => id === input.threadId) ?? summary;
   }
 
   async stopBackgroundWork(threadId: string): Promise<void> {
@@ -5018,7 +4970,7 @@ export class HttpHostClient {
     this.#publishTasks();
   }
 
-  /** One page of tasks, as entries; a shell row newer than the page's cut stands for its own. */
+  /** The page supplies its own previews and counts, even if a newer row is already held. */
   async #taskPage(
     input: { readonly done?: true; readonly active?: true; readonly before?: string },
     read: FencedRead,
@@ -5043,43 +4995,29 @@ export class HttpHostClient {
     const page = unwrapRpcResult(reply);
     // A page from a cut since replaced touches nothing, the shared thread state included.
     if (!read.current()) return { entries: [], window: page.window };
-    const rows = this.#stream.shell.getSnapshot().tasks;
-    const asOf = BigInt(page.asOfSequence);
     const entries = page.tasks.flatMap((entry): TaskEntry[] => {
       if (this.#removedTasks.has(entry.thread.id)) return [];
-      const row = rows.get(entry.thread.id);
-      if (row && BigInt(row.revision) > asOf) return [this.#shellEntry(row)];
-      const { originConnectionId, work, ...task } = entry;
-      const thread = {
-        ...toThreadSummary(
-          entry.thread,
-          this.#snapshot.environments,
-          this.#snapshot.harnesses,
-          this.#snapshot.removedDevices,
-        ),
-        work: work ?? idleTaskWork,
-        ...(originConnectionId ? { originConnectionId } : {}),
-      };
-      return [
+      const thread = this.#threadState.reconcile(
         {
-          ...task,
-          thread: this.#reconcilePageThread(
-            // The queued-account reason and active retry ride beside the Thread on the page, as on the shell row.
-            {
-              ...thread,
-              ...(entry.runQueued === undefined ? {} : { runQueued: entry.runQueued }),
-              ...(entry.personWaiting === undefined ? {} : { personWaiting: entry.personWaiting }),
-              ...(entry.latestRunStatus === undefined
-                ? {}
-                : { latestRunStatus: entry.latestRunStatus }),
-              ...(entry.retry === undefined ? {} : { retry: entry.retry }),
-            },
-            page.asOfSequence,
-            undefined,
-            page.asOfSequence,
+          ...toThreadSummary(
+            entry.thread,
+            this.#snapshot.environments,
+            this.#snapshot.harnesses,
+            this.#snapshot.removedDevices,
           ),
+          work: entry.work ?? idleTaskWork,
+          ...(entry.originConnectionId ? { originConnectionId: entry.originConnectionId } : {}),
+          ...(entry.runQueued === undefined ? {} : { runQueued: entry.runQueued }),
+          personWaiting: entry.personWaiting,
+          latestRunStatus: entry.latestRunStatus,
+          ...(entry.retry === undefined ? {} : { retry: entry.retry }),
         },
-      ];
+        page.asOfSequence,
+        undefined,
+        entry,
+        page.asOfSequence,
+      );
+      return [{ thread, lastReply: entry.lastReply, failure: entry.failure }];
     });
     return { entries, window: page.window };
   }
@@ -5123,8 +5061,8 @@ export class HttpHostClient {
               window: done.window,
               entries: done.entries.flatMap((entry) => {
                 if (this.#removedTasks.has(entry.thread.id)) return [];
-                // A held row takes a pushed change through the thread state.
-                return state.tasks.get(entry.thread.id)?.doneAt === null ? [] : [entry];
+                const current = this.#currentEntry(entry);
+                return isDoneTask(current.thread) ? [current] : [];
               }),
             },
           }
@@ -5167,7 +5105,7 @@ export class HttpHostClient {
           cache.byId.delete(id);
         }
         const row = state.tasks.get(id);
-        const entry = row
+        const source = row
           ? this.#shellEntry(row)
           : this.#removedTasks.has(id)
             ? undefined
@@ -5176,7 +5114,8 @@ export class HttpHostClient {
                 ...this.#activePages,
                 ...this.#groupedPages,
               ].find(({ thread }) => thread.id === id);
-        if (!entry) continue;
+        if (!source) continue;
+        const entry = this.#currentEntry(source);
         cache.byId.set(id, entry);
         if (isOpenTask(entry.thread)) insert(open, entry);
         if (isActiveTask(entry)) insert(active, entry);
@@ -5195,7 +5134,7 @@ export class HttpHostClient {
       ...paged(this.#activePages),
       ...paged(this.#groupedPages),
     ])
-      if (!byId.has(entry.thread.id)) byId.set(entry.thread.id, entry);
+      if (!byId.has(entry.thread.id)) byId.set(entry.thread.id, this.#currentEntry(entry));
     const open = [...byId.values()]
       .filter(({ thread }) => isOpenTask(thread))
       .sort((left, right) => compareTaskOrder(left.thread, right.thread));
@@ -5212,22 +5151,22 @@ export class HttpHostClient {
     return { open, active };
   }
 
-  #reconcilePageThread(
-    thread: ThreadSummary,
-    sequence: Sequence,
-    compact?: CompactThreadFields,
-    workSequence?: Sequence,
-  ) {
-    const reconciled = this.#threadState.reconcile(
-      thread,
-      sequence,
-      undefined,
-      compact,
-      workSequence,
-    );
-    return reconciled.pendingRequests === thread.pendingRequests
-      ? reconciled
-      : { ...reconciled, pendingRequests: thread.pendingRequests };
+  #publishThread(thread: ThreadSummary) {
+    const state = this.#stream.shell.getSnapshot();
+    const lists =
+      state.snapshot && this.#openCache?.byId.has(thread.id)
+        ? this.#taskLists(state, { tasks: state.tasks, changes: [thread] })
+        : undefined;
+    this.#update({
+      ...this.#snapshot,
+      ...lists,
+      threads: upsertThread(this.#snapshot.threads, thread),
+    });
+  }
+
+  #currentEntry(entry: TaskEntry) {
+    const thread = applyThreadView(entry.thread, this.#threadState.view(entry.thread));
+    return thread === entry.thread ? entry : { ...entry, thread };
   }
 
   async agentStop(connectionId: AgentConnectionId): Promise<boolean> {
@@ -5267,22 +5206,6 @@ export class HttpHostClient {
     });
     if (result.type !== "thread.done.set") throw new Error("Done command mismatch.");
     if (generation !== this.#viewerGeneration) return;
-    this.#mergeVisits([result.thread]);
-    const thread = this.#threadState.reconcile(
-      toThreadSummary(
-        result.thread,
-        this.#snapshot.environments,
-        this.#snapshot.harnesses,
-        this.#snapshot.removedDevices,
-      ),
-      result.asOfSequence,
-    );
-    this.#update({
-      ...this.#snapshot,
-      threads: this.#snapshot.threads.map((current) =>
-        current.id === thread.id ? thread : current,
-      ),
-    });
     // The task is Done as of the Home's answer: whoever waits on this need not wait for the list.
     if (this.#snapshot.doneTasks[mainDoneTasks]) void this.loadDoneTasks().catch(() => undefined);
   }
@@ -6797,6 +6720,21 @@ function mergeResourceRows<T>(held: readonly T[], page: readonly T[], id: (row: 
  * A shell task row as a Thread. The shell carries only sidebar tasks, and a sidebar task is a
  * parentless `task` Thread, so `listed` and `parentThreadId` hold by contract.
  */
+function runFacts(row: Parameters<typeof compactThread>[0]) {
+  return {
+    runQueued: row.runQueued,
+    personWaiting: row.personWaiting,
+    latestRunStatus: row.latestRunStatus,
+    ...(row.runStartHoldReason === undefined ? {} : { runStartHoldReason: row.runStartHoldReason }),
+    ...(row.failureCode === undefined ? {} : { failureCode: row.failureCode }),
+    ...(row.failureProviderCode === undefined
+      ? {}
+      : { failureProviderCode: row.failureProviderCode }),
+    ...(row.usageLimitResetAt === undefined ? {} : { usageLimitResetAt: row.usageLimitResetAt }),
+    ...(row.limitRecovery === undefined ? {} : { limitRecovery: row.limitRecovery }),
+  };
+}
+
 function compactThread(
   row: NonNullable<ReturnType<PersonalShellStore["getSnapshot"]>["snapshot"]>["tasks"][number],
 ): ThreadSummary {
@@ -6828,14 +6766,7 @@ function compactThread(
     providerSessionId: null,
     environmentId: row.environmentId,
     harnessInstanceId: row.harnessInstanceId,
-    runQueued: row.runQueued,
-    ...(row.personWaiting === undefined ? {} : { personWaiting: row.personWaiting }),
-    ...(row.latestRunStatus === undefined ? {} : { latestRunStatus: row.latestRunStatus }),
-    runStartHoldReason: row.runStartHoldReason ?? null,
-    failureCode: row.failureCode ?? null,
-    failureProviderCode: row.failureProviderCode ?? null,
-    usageLimitResetAt: row.usageLimitResetAt ?? null,
-    limitRecovery: row.limitRecovery ?? null,
+    ...runFacts(row),
     ...(row.originConnectionId ? { originConnectionId: row.originConnectionId } : {}),
     ...(row.retry === undefined ? {} : { retry: row.retry }),
     modelSelection: unknownModelSelection,
@@ -6849,7 +6780,7 @@ function compactThread(
     ...(row.orderKey === undefined ? {} : { orderKey: row.orderKey }),
     ...(row.groupId === undefined ? {} : { groupId: row.groupId }),
     ...(row.chat === undefined ? {} : { chat: row.chat }),
-    ...(row.folder ? { folder: row.folder } : {}),
+    ...(row.folder === undefined ? {} : { folder: row.folder }),
   };
 }
 
@@ -6911,7 +6842,7 @@ function toThreadSummary(
     ...(thread.orderKey === undefined ? {} : { orderKey: thread.orderKey }),
     ...(thread.groupId === undefined ? {} : { groupId: thread.groupId }),
     ...(thread.chat === undefined ? {} : { chat: thread.chat }),
-    ...(thread.folder ? { folder: thread.folder } : {}),
+    ...(thread.folder === undefined ? {} : { folder: thread.folder }),
     unread: false,
     updatedAt: thread.updatedAt,
   };
