@@ -70,36 +70,41 @@ it("shares one read and the same wait reason between Scheduled and All automatio
   expect([...container.children].map((child) => child.textContent)).toEqual([why, why]);
 });
 
-it("never shows one Home's automations under another, not even for the render of the switch", async () => {
-  const first = await home();
-  const second = await home();
-  // The second Home has not answered yet when it is switched to.
-  const rpc = second.rpc;
-  Object.defineProperty(second, "rpc", {
-    value: new Proxy(rpc, {
-      get: (target, name, receiver) =>
-        name === "triggers.list"
-          ? () => new Promise(() => undefined)
-          : Reflect.get(target, name, receiver),
-    }),
-  });
-  const renders: { client: HostClient; read: AutomationsRead }[] = [];
-  const Probe = ({ client }: { readonly client: HostClient }) => {
-    renders.push({ client, read: useAutomations(client) });
-    return null;
-  };
-  const container = document.createElement("div");
-  document.body.append(container);
-  const root = createRoot(container);
-  mounted.push(root);
-  await act(async () => root.render(createElement(Probe, { client: first })));
-  await vi.waitFor(() => expect(renders.at(-1)!.read.summaries?.length).toBeGreaterThan(0));
+it.each(["loaded", "loading"])(
+  "never shows another Home's automations when switching while the first list is %s",
+  async (state) => {
+    const first = await home();
+    const second = await home();
+    const answer = await first.rpc["triggers.list"]({});
+    expect(unwrapRpcResult(answer).triggers.length).toBeGreaterThan(0);
+    const pending = Promise.withResolvers<typeof answer>();
+    const list = vi.fn(() => pending.promise);
+    Object.defineProperty(first.rpc, "triggers.list", { value: list });
+    // Leave the new Home unanswered, including when the old reply arrives late.
+    Object.defineProperty(second.rpc, "triggers.list", {
+      value: () => new Promise(() => undefined),
+    });
+    const renders: { client: HostClient; read: AutomationsRead }[] = [];
+    const Probe = ({ client }: { readonly client: HostClient }) => {
+      renders.push({ client, read: useAutomations(client) });
+      return null;
+    };
+    const root = createRoot(document.createElement("div"));
+    mounted.push(root);
+    await act(async () => root.render(createElement(Probe, { client: first })));
+    await vi.waitFor(() => expect(list).toHaveBeenCalled());
+    if (state === "loaded") {
+      await act(async () => pending.resolve(answer));
+      await vi.waitFor(() => expect(renders.at(-1)!.read.summaries?.length).toBeGreaterThan(0));
+    }
 
-  await act(async () => root.render(createElement(Probe, { client: second })));
-  const underSecond = renders.filter((render) => render.client === second);
-  expect(underSecond.length).toBeGreaterThan(0);
-  for (const render of underSecond) {
-    expect(render.read.summaries).toBeNull();
-    expect(render.read.error).toBeNull();
-  }
-});
+    await act(async () => root.render(createElement(Probe, { client: second })));
+    if (state === "loading") await act(async () => pending.resolve(answer));
+    const underSecond = renders.filter((render) => render.client === second);
+    expect(underSecond.length).toBeGreaterThan(0);
+    for (const render of underSecond) {
+      expect(render.read.summaries).toBeNull();
+      expect(render.read.error).toBeNull();
+    }
+  },
+);
