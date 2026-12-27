@@ -705,6 +705,18 @@ export class ComputerAppHub {
       : null;
   }
 
+  /** The live screen binding, including a helper that cannot stream video. */
+  screenAttachment(deviceId: DeviceId) {
+    const route = this.#cachedRoute(deviceId);
+    return route?.role === "screen"
+      ? {
+          runnerId: route.runnerId,
+          generation: route.generation,
+          connectionGeneration: route.auxiliaryFence.connectionGeneration,
+        }
+      : null;
+  }
+
   activeScreenRunnerId(deviceId: DeviceId): RunnerId | undefined {
     return this.#options.drivers?.activeScreenRunner(deviceId);
   }
