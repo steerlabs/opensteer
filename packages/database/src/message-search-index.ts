@@ -11,10 +11,61 @@ export const messageSearchIndexDefinition = `on messages using gin (
   jsonb_to_tsvector('simple', jsonb_path_query_array(content, '$[*] ? (@.type == "text").text'), '["string"]')
 ) where published and kind <> 'continuation'`;
 
-async function isWhole(database: Kysely<DatabaseSchema>): Promise<boolean | undefined> {
+export const wordSearchIndexName = "messages_conversation_search_words";
+export const wordSearchMigration = "0274_message_search_words";
+
+/** Only the function is installed during the update. Building its index is
+ * the running Home's job, so the update never has to scan messages. */
+export async function installMessageSearchWords(database: Kysely<unknown>) {
+  await sql`
+    create function message_search_text(parts jsonb) returns text
+    language sql immutable strict parallel safe as $$
+      select translate(coalesce(string_agg(part->>'text', ' ' order by n), ''),
+        U&'\\00A0\\202F\\2018\\2019\\201C\\201D', U&'  \\0027\\0027\\0022\\0022')
+      from jsonb_array_elements(parts) with ordinality as items(part,n)
+      where part->>'type'='text' and jsonb_typeof(part->'text')='string'
+    $$
+  `.execute(database);
+}
+
+const wordSearchIndexDefinition = `on messages using gin (
+  to_tsvector('simple', message_search_text(content))
+) where published and kind <> 'continuation'`;
+
+// The transactions and readers of a Home share its adapter. Keep the old
+// query and index paired until the concurrent build has committed.
+const ready = new WeakSet<object>();
+export function searchWords(database: Kysely<DatabaseSchema>, search: string) {
+  if (!ready.has(database.getExecutor().adapter)) return search;
+  return search
+    .replaceAll(/[\u00a0\u202f]/gu, " ")
+    .replaceAll(/[‘’]/gu, "'")
+    .replaceAll(/[“”]/gu, '"');
+}
+
+export function messageMatches(database: Kysely<DatabaseSchema>, search: string) {
+  const vector = ready.has(database.getExecutor().adapter)
+    ? sql`to_tsvector('simple', message_search_text(messages.content))`
+    : sql`jsonb_to_tsvector('simple', jsonb_path_query_array(messages.content, '$[*] ? (@.type == "text").text'), '["string"]')`;
+  return sql<boolean>`${vector} @@ plainto_tsquery('simple', ${searchWords(database, search)})`;
+}
+
+export function messageExcerpt(database: Kysely<DatabaseSchema>, query: string) {
+  const text = ready.has(database.getExecutor().adapter)
+    ? sql`message_search_text(messages.content)`
+    : sql`(select string_agg(part->>'text', ' ') from jsonb_array_elements(messages.content) part
+          where part->>'type'='text')`;
+  return sql<string>`left(ts_headline('simple', ${text}, plainto_tsquery('simple', ${searchWords(database, query)}),
+        'StartSel="", StopSel="", MaxFragments=2, MinWords=4, MaxWords=12'), 320)`;
+}
+
+async function isWhole(
+  database: Kysely<DatabaseSchema>,
+  name: string,
+): Promise<boolean | undefined> {
   const found = await sql<{ whole: boolean }>`
     select indisvalid as whole from pg_index
-    where indexrelid = to_regclass(${`public.${messageSearchIndexName}`})`.execute(database);
+    where indexrelid = to_regclass(${`public.${name}`})`.execute(database);
   return found.rows[0]?.whole;
 }
 
@@ -28,8 +79,8 @@ export function buildMessageSearchIndex(database: Kysely<DatabaseSchema>): {
 } {
   let stopped = false;
   let backend: number | undefined;
-  const build = async () => {
-    const whole = await isWhole(database);
+  const build = async (name: string, definition: string) => {
+    const whole = await isWhole(database, name);
     if (whole || stopped) return;
     await database.connection().execute(async (connection) => {
       const own = await sql<{ pid: number }>`select pg_backend_pid() as pid`.execute(connection);
@@ -38,11 +89,9 @@ export function buildMessageSearchIndex(database: Kysely<DatabaseSchema>): {
         if (stopped) return;
         // A build that was cut off leaves an index no query uses and every write keeps up.
         if (whole === false)
-          await sql`drop index concurrently ${sql.table(messageSearchIndexName)}`.execute(
-            connection,
-          );
+          await sql`drop index concurrently ${sql.table(name)}`.execute(connection);
         if (stopped) return;
-        await sql`create index concurrently ${sql.raw(messageSearchIndexName)} ${sql.raw(messageSearchIndexDefinition)}`.execute(
+        await sql`create index concurrently ${sql.raw(name)} ${sql.raw(definition)}`.execute(
           connection,
         );
       } finally {
@@ -50,7 +99,12 @@ export function buildMessageSearchIndex(database: Kysely<DatabaseSchema>): {
       }
     });
   };
-  const done = build().catch((error: unknown) => {
+  const done = (async () => {
+    await build(wordSearchIndexName, wordSearchIndexDefinition);
+    if (stopped) return;
+    ready.add(database.getExecutor().adapter);
+    await build(messageSearchIndexName, messageSearchIndexDefinition);
+  })().catch((error: unknown) => {
     if (!stopped) throw error;
   });
   return {

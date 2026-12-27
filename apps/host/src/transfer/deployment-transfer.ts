@@ -58,6 +58,7 @@ import {
   settleRestoredWork,
   withDatabaseTransaction,
   messageSearchIndexName,
+  wordSearchIndexName,
   migrateToLatest,
   companyOf,
   OpensteerStore,
@@ -647,7 +648,9 @@ export async function adoptDeployment(
       dump: join(work, "database.dump"),
       // The Host builds it once it runs. A migration still to come may expect it.
       withoutIndexes:
-        manifest.database.latestMigration === [...known].at(-1) ? [messageSearchIndexName] : [],
+        manifest.database.latestMigration === [...known].at(-1)
+          ? [messageSearchIndexName, wordSearchIndexName]
+          : [],
       lz4: compressions.rows[0]?.lz4 === true,
     });
     await rm(join(work, "database.dump"));
