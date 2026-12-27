@@ -14,6 +14,7 @@ describe("connection tool refusals", () => {
   it.each([
     ["person-declined", "declined_by_person"],
     ["agent-stopped", "stopped_by_person"],
+    ["work-stopped", "stopped_by_person"],
     ["authority-changed", "access_changed"],
     ["agent-work-closed", "access_changed"],
     ["target-unavailable", "not_found"],
