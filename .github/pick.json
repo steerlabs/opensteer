@@ -1,0 +1,1 @@
+{"times": 1, "unit": ["tests/outbox-boundaries.model.test.ts"], "integration": [], "browser": [], "journeys": ["phone-setup", "task-done"], "types": ["all"], "lint": []}
