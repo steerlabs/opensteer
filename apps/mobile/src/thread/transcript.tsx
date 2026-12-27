@@ -654,7 +654,6 @@ function ReplyBubble(props: {
         <MessagePlaces places={message.places ?? []} />
         {visual || onFork ? (
           <View style={styles.marks}>
-            {onFork ? <ForkMark onFork={onFork} /> : null}
             <MessageMore
               onActivity={props.onActivity}
               onFork={onFork}
@@ -1645,7 +1644,6 @@ function AssistantMessage(props: {
             {body.trim() ? (
               <CopyMark accessibilityLabel="Copy reply" style={styles.mark} text={body} />
             ) : null}
-            {onFork ? <ForkMark onFork={onFork} /> : null}
             <View style={body ? styles.markAfter : null}>
               <MessageMore onFork={onFork} reportId={props.message.id} text={body} />
             </View>
@@ -1875,14 +1873,6 @@ export function Message(props: {
 /** A bubble fits its words unless they hold lists, headings or code, which take its whole measure. */
 function bubbleFit(body: string): string | null {
   return notOnlyParagraphs.test(body) || /^ {0,3}(?:`{3}|~{3})/mu.test(body) ? null : body;
-}
-
-function ForkMark({ onFork }: { onFork: () => void }) {
-  return (
-    <Pressable accessibilityRole="button" hitSlop={8} onPress={onFork}>
-      <AppText role="secondary">Fork from here</AppText>
-    </Pressable>
-  );
 }
 
 function ForkSource({ source }: { source: { title: string; open: () => void } }) {

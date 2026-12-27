@@ -134,6 +134,33 @@ it("only asks a capable Home for a reply folder and leaves input forks alone", a
   expect(input).not.toHaveProperty("withFiles");
 });
 
+it("shows the sleeping computer while it wakes and stays put if the person left", async () => {
+  const task = await open({ threadId: "thr_a", revision: "4" });
+  const snapshot = task.host.getSnapshot();
+  vi.spyOn(task.host, "getSnapshot").mockReturnValue({ ...snapshot, replyFoldersAvailable: true });
+  vi.spyOn(task.host.transcriptFiles, "sleepingComputer").mockReturnValue("Waking your computer…");
+  const result = Promise.withResolvers<{ type: "thread.fork"; threadId: string }>();
+  vi.mocked(task.host.dispatch).mockReturnValueOnce(result.promise as never);
+  vi.useFakeTimers();
+  try {
+    act(() => {
+      task.row().fork!("msg_2", true);
+    });
+    act(() => {
+      vi.advanceTimersByTime(1200);
+    });
+    expect(task.row().opening).toContain("Waking your computer");
+    task.show({ threadId: "thr_b", revision: "5" });
+    expect(task.row().opening).toBeNull();
+    await act(async () => {
+      result.resolve({ type: "thread.fork", threadId: "thr_copy" });
+    });
+    expect(task.log).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("explains a new copy until its first send", () => {
   const forkedFrom = { threadId: "thr_a", title: "Race results", copyMessageId: "msg_2" };
   const thread = { forkedFrom, providerSessionId: null };

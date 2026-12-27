@@ -1671,7 +1671,6 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     ],
   );
   const popUps = usePopUps();
-  const copyNotice = thread ? forkNotice(thread) : null;
   const historyActions = useTaskHistory(
     hostClient,
     threadId,
@@ -1685,6 +1684,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
       ]),
     sendAsNew,
   );
+  const copyNotice = historyActions?.opening ?? (thread ? forkNotice(thread) : null);
   const listHeader = useMemo(
     () => (
       <>

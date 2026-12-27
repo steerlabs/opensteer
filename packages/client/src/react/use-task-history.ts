@@ -1,5 +1,6 @@
+import { useFileWakeNotice } from "./use-workspace-wake.js";
 import type { ContentPart } from "@opensteer/core";
-import { createContext, useLayoutEffect, useMemo, useContext, useRef } from "react";
+import { createContext, useLayoutEffect, useMemo, useContext, useRef, useState } from "react";
 import type { HostClient, MessageEntry, RunEntry, ThreadSummary } from "../host/client.js";
 import { clientIssue, presentClientIssue, type FailureWords } from "../feedback/index.js";
 import { mutationIdempotencyKey } from "../host/rpc-result.js";
@@ -7,6 +8,7 @@ import { mutationIdempotencyKey } from "../host/rpc-result.js";
 export const TaskHistoryContext = createContext<{
   /** Null where the task isn't the person's alone: a chat's or another agent's can't be copied. */
   fork: ((messageId: string, reply?: boolean) => void) | null;
+  opening?: string | null;
   source?: { messageId: string; title: string; open: () => void } | undefined;
   edit: (message: MessageEntry) => void;
 } | null>(null);
@@ -84,11 +86,21 @@ export function useTaskHistory(
   const task = thread?.purpose === "task";
   const forkable = !thread?.originConnectionId;
   const pending = useRef(false);
+  const [openingFor, setOpeningFor] = useState<string | null>(null);
+  const opening = useFileWakeNotice(
+    client,
+    threadId,
+    openingFor === threadId,
+    "The fork opens once it connects.",
+  );
   // Menus stay mounted through live revisions. Read the last committed callbacks when
   // clicked, then hold that revision through confirmation so a stale edit is refused.
   const current = useRef({ threadId, open, failed, revision, confirmEdit, restore });
   useLayoutEffect(() => {
     current.current = { threadId, open, failed, revision, confirmEdit, restore };
+    return () => {
+      current.current.threadId = "";
+    };
   });
   return useMemo(() => {
     if (!task) return null;
@@ -96,12 +108,12 @@ export function useTaskHistory(
       const { open, failed } = current.current;
       if (pending.current || current.current.threadId !== threadId) return;
       pending.current = true;
+      const withFiles = reply && client.getSnapshot().replyFoldersAvailable;
+      if (withFiles) setOpeningFor(threadId);
       try {
         const result = await client.dispatch({
           type: "thread.fork",
-          ...(reply && client.getSnapshot().replyFoldersAvailable
-            ? { withFiles: true as const }
-            : {}),
+          ...(withFiles ? { withFiles: true as const } : {}),
           threadId,
           messageId,
           idempotencyKey: mutationIdempotencyKey("fork"),
@@ -113,6 +125,7 @@ export function useTaskHistory(
         if (failure) failed(failure);
       } finally {
         pending.current = false;
+        setOpeningFor(null);
       }
     };
     function edit(message: MessageEntry) {
@@ -157,6 +170,6 @@ export function useTaskHistory(
           open: () => current.current.open(from.threadId, from.messageId),
         }
       : undefined;
-    return { fork: forkable ? fork : null, edit, source };
-  }, [client, threadId, task, forkable, from]);
+    return { fork: forkable ? fork : null, edit, source, opening };
+  }, [client, threadId, task, forkable, from, opening]);
 }

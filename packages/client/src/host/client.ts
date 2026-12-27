@@ -323,7 +323,6 @@ export interface ThreadSummary {
   originConnectionId?: string;
   /** The chat or connected agent that started this task ended, so it takes no new messages. */
   endedOrigin?: "chat" | "agent" | null | undefined;
-  /** What the task left running after its replies; null when nothing runs. */
   forkedFrom?:
     | {
         threadId: string;
@@ -333,6 +332,7 @@ export interface ThreadSummary {
         chatOnly?: string | undefined;
       }
     | undefined;
+  /** What the task left running after its replies; null when nothing runs. */
   backgroundWork?: {
     readonly items: readonly {
       readonly id: string;

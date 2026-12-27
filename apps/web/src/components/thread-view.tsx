@@ -1558,7 +1558,6 @@ const ThreadView = memo(function ThreadView({
   }, [sheetOpen]);
 
   const popUps = usePopUps();
-  const copyNotice = thread ? forkNotice(thread) : null;
   const historyActions = useTaskHistory(
     hostClient,
     thread.id,
@@ -1590,6 +1589,7 @@ const ThreadView = memo(function ThreadView({
       return saved;
     },
   );
+  const copyNotice = historyActions?.opening ?? (thread ? forkNotice(thread) : null);
   const threadPath = nav.threadPath(thread.id);
   const openSubagent = useCallback(
     (nodeId: string, replace: boolean) => {
