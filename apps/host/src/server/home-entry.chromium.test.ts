@@ -1,4 +1,12 @@
-import { appOriginResponseHeaders, appOriginRequestHeaders } from "../plugins/plugin-tunnel.js";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { connect } from "node:net";
+import { closeHttpServerNow } from "@opensteer/shared/httpServer";
+import {
+  appOriginResponseHeaders,
+  appOriginRequestHeaders,
+  requestAppHttp,
+} from "../plugins/plugin-tunnel.js";
 import type { RouteShorthandOptions } from "fastify";
 import Fastify from "fastify";
 import { chromium } from "playwright-core";
@@ -214,6 +222,116 @@ it("round-trips app cookie names and comma values through separate browser field
   } finally {
     await browser.close();
     await app.close();
+  }
+});
+
+it("shares preview cookies with the first page script in both directions, only on that host", async () => {
+  const browser = await chromium.launch();
+  const html = `<!doctype html><html><head data-original="yes"><meta charset="utf-8"><script>
+    document.title = document.cookie || "empty";
+    document.cookie = "language=en=GB; Domain=localhost; Path=/";
+    document.cookie = "opensteer-app=reserved";
+    document.cookie = "__Host-opensteer-app=reserved";
+  </script></head><body>Préview</body></html>`;
+  let finish: (() => void) | undefined;
+  const upstream = createServer((req, res) => {
+    if (req.url === "/echo") {
+      res.end(req.headers.cookie ?? "");
+      return;
+    }
+    res.setHeader("Content-Type", "text/html");
+    if (req.url === "/first") {
+      res.setHeader("Set-Cookie", ["theme=dark", "private=hidden; HttpOnly"]);
+      res.write(html);
+      finish = () => res.end();
+    } else res.end(html);
+  });
+  let origin: string;
+  let parent: string;
+  const gateway = createServer((req, res) => {
+    const address = upstream.address();
+    if (!address || typeof address === "string") throw new Error("No server");
+    if (req.url === "/home") {
+      res.setHeader("Content-Type", "text/html");
+      res.end(
+        `<iframe name="preview" sandbox="allow-same-origin allow-scripts allow-forms allow-modals" referrerpolicy="no-referrer" src="${origin}/first"></iframe>`,
+      );
+      return;
+    }
+    void requestAppHttp({
+      preview: true,
+      method: "GET",
+      path: req.url!,
+      prefix: "",
+      headers: req.headers,
+      originMode: { origin: "http://" + req.headers.host, parents: [parent] },
+      signal: AbortSignal.timeout(5000),
+      connect: async () => ({
+        stream: connect({ host: "127.0.0.1", port: address.port }),
+        port: address.port,
+      }),
+    }).then(
+      (result) => {
+        if (req.url === "/first")
+          result.headers["set-cookie"] = [
+            "__Host-opensteer-app=fixture; HttpOnly; Secure; SameSite=None; Partitioned; Path=/",
+            ...[result.headers["set-cookie"] ?? []].flat(),
+          ];
+        res.writeHead(result.status, result.headers);
+        result.body.on("error", () => res.destroy()).pipe(res);
+      },
+      () => res.destroy(),
+    );
+  });
+  try {
+    for (const server of [upstream, gateway]) {
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+    }
+    const address = gateway.address();
+    if (!address || typeof address === "string") throw new Error("No gateway");
+    const home = await browser.newPage();
+    origin = `http://first.localhost:${address.port}`;
+    parent = `http://127.0.0.1:${address.port}`;
+    await home.goto(parent + "/home", { waitUntil: "domcontentloaded" });
+    await home
+      .frameLocator("iframe")
+      .locator("title")
+      .waitFor({ state: "attached", timeout: 3000 });
+    const page = home.frame({ name: "preview" })!;
+    expect.soft(await page.title()).toBe("theme=dark");
+    // The first script ran before the dev server finished the response.
+    finish!();
+    await page.waitForLoadState();
+    expect(await page.locator("body").innerText()).toBe("Préview");
+    expect(await page.locator("head").getAttribute("data-original")).toBe("yes");
+    expect(await page.evaluate(() => document.compatMode)).toBe("CSS1Compat");
+    const echo = () => page.evaluate(async () => (await fetch("/echo")).text());
+    expect
+      .soft((await echo()).split("; ").sort())
+      .toEqual(["language=en=GB", "private=hidden", "theme=dark"]);
+    expect(await page.evaluate(async () => (await fetch("/fragment")).text())).toBe(html);
+    await page.evaluate(() => {
+      document.cookie = "theme=; Max-Age=0";
+    });
+    expect.soft(await page.evaluate(() => document.cookie)).toBe("language=en=GB");
+    expect.soft((await echo()).split("; ").sort()).toEqual(["language=en=GB", "private=hidden"]);
+    const cookies = await home.context().cookies(origin);
+    expect(cookies.find((c) => c.name === "__Host-opensteer-app")).toMatchObject({
+      value: "fixture",
+      httpOnly: true,
+    });
+    expect
+      .soft(cookies.find((c) => c.name === "__Host-language"))
+      .toMatchObject({ domain: "first.localhost", secure: true });
+    await page.goto(`http://second.localhost:${address.port}/second`);
+    expect.soft(await page.title()).toBe("empty");
+    expect(await echo()).toBe("language=en=GB");
+    expect(await home.evaluate(() => document.cookie)).toBe("");
+  } finally {
+    await browser.close();
+    await closeHttpServerNow(gateway);
+    await closeHttpServerNow(upstream);
   }
 });
 

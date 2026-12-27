@@ -481,6 +481,26 @@ function bootstrapOffset(html: string, start: number): number {
   return at;
 }
 
+// A preview streams its HTML. Wait for enough of the prologue to keep the
+// doctype and opening tags intact even when split across network reads.
+export function previewScriptOffset(prefix: string): number {
+  const start = prefix.startsWith("\xef\xbb\xbf") ? 3 : 0;
+  const doctype = scanDoctype(prefix, skipLeadingWhitespaceAndComments(prefix, start));
+  let end = bootstrapOffset(prefix, doctype < 0 ? start : doctype);
+  // Leave leading charset and policy declarations before the injected script.
+  for (;;) {
+    const next = skipLeadingWhitespaceAndComments(prefix, end);
+    const meta = scanStartTag(prefix, next, "meta");
+    if (meta === -1) {
+      // A comment or tag with a quoted '>' may still be incomplete.
+      const rest = prefix.slice(next);
+      if (!rest.includes(">") || /^<(?:!|(?:html|head|meta)[\s/>])/iu.test(rest)) return -1;
+      return end;
+    }
+    end = meta;
+  }
+}
+
 export function appContentHeight(value: unknown): number | null {
   if (
     !value ||
