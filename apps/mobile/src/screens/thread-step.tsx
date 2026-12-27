@@ -148,7 +148,7 @@ function ToolDetail(props: {
         ))}
       </TranscriptImageContext>
       {preview.view}
-      {body.output
+      {preview.offered && body.output
         ? previewLinks(body.output).map((url) => (
             <Pressable key={url} accessibilityRole="link" onPress={() => preview.open(url)}>
               <AddressSentence parts={sentence`Open ${url}`} />

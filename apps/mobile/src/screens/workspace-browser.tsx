@@ -1,5 +1,5 @@
 import { TaskPreview } from "../thread/task-preview.js";
-import { taskPreviewLink, taskForPreview } from "@opensteer/client/host";
+import { offeredPreviewLink, taskForPreview } from "@opensteer/client/host";
 import { placePartKey, withoutPlace } from "@opensteer/client/composer-shelf";
 import { HostedMobilePage } from "../browser/hosted-browser.js";
 import { useVoiceAction } from "../voice/use-voice-action.js";
@@ -924,8 +924,8 @@ function Focused(
   const onWent = useCallback(() => navigation.setParams({ goTo: undefined }), [navigation]);
   const task = taskForPreview(tab.openedBy, route.threadId);
   const preview = useMemo(
-    () => route.goTo && taskPreviewLink(task, route.goTo.url),
-    [route.goTo, task],
+    () => route.goTo && offeredPreviewLink(hostClient.getSnapshot(), task, route.goTo.url),
+    [hostClient, route.goTo, task],
   );
   // Another tab of the same browser takes this one's place in the route, as
   // Safari's tab swipe does; the way out still returns where the page came from.

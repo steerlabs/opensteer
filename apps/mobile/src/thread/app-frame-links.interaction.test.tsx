@@ -84,6 +84,7 @@ vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn(async () => true) }));
 vi.mock("expo-haptics", () => ({ selectionAsync: vi.fn(async () => undefined) }));
 vi.mock("../ui/primitives.js", () => ({
   AppText: (props: { children?: ReactNode }) => <span>{props.children}</span>,
+  DisplayTitle: (props: { children?: ReactNode }) => <h2>{props.children}</h2>,
   monoFontFamily: "Menlo",
 }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
@@ -113,6 +114,12 @@ function phone(deploymentId: string): IphoneAppsController {
     getState: () => state,
     subscribe: () => () => undefined,
   } as unknown as IphoneAppsController;
+}
+
+/** The Home says that it shows a task's own page. */
+function offersPreviews(host: MockHostClient) {
+  const snapshot = host.getSnapshot();
+  vi.spyOn(host, "getSnapshot").mockReturnValue({ ...snapshot, taskPreviewAvailable: true });
 }
 
 function app(
@@ -388,6 +395,7 @@ it("shows a conversation's localhost link only in its private preview and closes
   const entryUrl = "https://ceirceirceirceirceirceirce.pages.example.test/dev";
   const preview = vi.fn().mockResolvedValue({ ok: true, data: { id, entryUrl } });
   Object.assign(host.rpc, { "task.preview": preview });
+  offersPreviews(host);
   const open = vi.spyOn(host as unknown as TabsClient, "openTab");
   await act(async () => {
     openWindow("http://localhost:5173/dev");
@@ -419,6 +427,7 @@ it("shows how to start a stopped server before mounting a WebView and opens it w
     .mockResolvedValueOnce({ ok: true, data: { waiting: true } })
     .mockResolvedValue({ ok: true, data: { id, entryUrl } });
   Object.assign(host.rpc, { "task.preview": preview });
+  offersPreviews(host);
   vi.useFakeTimers();
   try {
     await act(async () => {

@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { Pressable, View } from "react-native";
 import { WebView } from "react-native-webview";
-import { useTaskPreview } from "@opensteer/client/react";
-import { taskPreviewLink, type HostClient, type TaskPreviewLink } from "@opensteer/client/host";
+import { useHostSelector, useTaskPreview } from "@opensteer/client/react";
+import { offeredPreviewLink, type HostClient, type TaskPreviewLink } from "@opensteer/client/host";
 import { Modal } from "../ui/modal.js";
 import { AppText, DisplayTitle } from "../ui/primitives.js";
 import { color } from "../theme.js";
@@ -64,9 +64,12 @@ export function TaskPreview({
 }
 export function usePreviewLink(client: HostClient, threadId?: string) {
   const [target, setTarget] = useState<TaskPreviewLink | null>(null);
+  const offered = useHostSelector(client, (snapshot) => snapshot.taskPreviewAvailable === true);
   return {
+    /** Whether this Home shows such pages at all. */
+    offered,
     open: (url: string) => {
-      const next = taskPreviewLink(threadId, url);
+      const next = offeredPreviewLink(client.getSnapshot(), threadId, url);
       if (!next) return false;
       setTarget(next);
       return true;

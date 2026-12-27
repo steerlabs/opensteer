@@ -4,7 +4,7 @@ import {
   appOriginTicketParameter,
   isAppOriginUrl,
 } from "@opensteer/shared/appFrame";
-import type { HostClient } from "./client.js";
+import type { HostClient, HostSnapshot } from "./client.js";
 import { unwrapRpcResult } from "./rpc-result.js";
 
 export interface TaskPreviewLink {
@@ -54,6 +54,20 @@ export function taskPreviewLink(
   if (!link) return null;
   const id = ThreadIdSchema.safeParse(task);
   return id.success ? { threadId: id.data, ...link } : null;
+}
+
+/**
+ * The same link where the Home can show it now. Anywhere else, as on a Home that doesn't offer it
+ * or is out of reach, the address opens like any other.
+ */
+export function offeredPreviewLink(
+  snapshot: Pick<HostSnapshot, "connection" | "taskPreviewAvailable">,
+  task: string | null | undefined,
+  url: string,
+): TaskPreviewLink | null {
+  return snapshot.taskPreviewAvailable === true && snapshot.connection !== "offline"
+    ? taskPreviewLink(task, url)
+    : null;
 }
 
 /** Console output is still copied verbatim. Offer each local link once beside it. */

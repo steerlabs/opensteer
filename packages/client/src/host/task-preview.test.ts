@@ -1,6 +1,12 @@
 import { createId } from "@opensteer/core";
 import { expect, it, vi } from "vitest";
-import { taskForPreview, taskPreviewLink, previewLinks, openTaskPreview } from "./task-preview.js";
+import {
+  offeredPreviewLink,
+  openTaskPreview,
+  previewLinks,
+  taskForPreview,
+  taskPreviewLink,
+} from "./task-preview.js";
 
 const thread = createId("thread");
 it("identifies only an explicit dev address inside a task and keeps its path, query and fragment", () => {
@@ -58,4 +64,25 @@ it("recognizes Vite's colored localhost address exactly once", () => {
   const output = `  ➜  Local:   ${color}36mhttp://localhost:${color}1m5173${color}22m/${color}39m\nhttp://localhost:5173/`;
   expect(previewLinks(output.split("\n")[0]!)).toEqual(["http://localhost:5173/"]);
   expect(previewLinks(output)).toEqual(["http://localhost:5173/"]);
+});
+
+it("offers a preview only where the Home shows one and can be reached", () => {
+  const url = "http://localhost:5173/tiger";
+  const link = taskPreviewLink(thread, url);
+  const offer = (taskPreviewAvailable: boolean | undefined, connection = "connected" as const) =>
+    offeredPreviewLink(
+      { connection, ...(taskPreviewAvailable === undefined ? {} : { taskPreviewAvailable }) },
+      thread,
+      url,
+    );
+  expect(link).not.toBeNull();
+  expect(offer(true)).toEqual(link);
+  // An older Home doesn't say; one without its own page address says no.
+  expect(offer(undefined)).toBeNull();
+  expect(offer(false)).toBeNull();
+  const offline = { connection: "offline", taskPreviewAvailable: true } as const;
+  expect(offeredPreviewLink(offline, thread, url)).toBeNull();
+  const connecting = { connection: "connecting", taskPreviewAvailable: true } as const;
+  expect(offeredPreviewLink(connecting, thread, url)).toEqual(link);
+  expect(offeredPreviewLink(connecting, thread, "https://example.com")).toBeNull();
 });

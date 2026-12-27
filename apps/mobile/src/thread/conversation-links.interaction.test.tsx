@@ -61,7 +61,11 @@ vi.mock("../browser/local-tabs.js", async (actual) => ({
   // Whether this phone's own browser is running; its tabs are still the mock Host's.
   useLocalBrowserRunner: () => phoneBrowser.runnerId,
 }));
-vi.mock("./task-preview.js", () => ({ TaskPreview: () => null }));
+vi.mock("./task-preview.js", () => ({
+  TaskPreview: ({ target }: { target: { port: number; path: string } }) => (
+    <output>{`${target.port}${target.path}`}</output>
+  ),
+}));
 vi.mock("../ui/copy-mark.js", () => ({ CopyMark: () => null }));
 vi.mock("../ui/primitives.js", () => ({ monoFontFamily: "Menlo" }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
@@ -367,6 +371,32 @@ it("leaves the web to the person's own browser on a phone that doesn't browse, u
     url: "https://unsplash.com/photos/tiger",
   });
   expect(linking.openURL).toHaveBeenCalledOnce();
+});
+
+it("shows the task's own page here where the Home offers it, and opens nothing else", () => {
+  const { container, host, tap } = conversation({ enrolled: true });
+  const open = vi.spyOn(host as unknown as TabsClient, "openTab");
+  const snapshot = host.getSnapshot();
+  vi.spyOn(host, "getSnapshot").mockReturnValue({ ...snapshot, taskPreviewAvailable: true });
+  tap("the preview");
+  expect(container.querySelector("output")?.textContent).toBe("5173/tiger");
+  expect(open).not.toHaveBeenCalled();
+  expect(linking.openURL).not.toHaveBeenCalled();
+  tap("the photo");
+  expect(open).toHaveBeenCalledOnce();
+});
+
+it("sends the computer's own address outside when a Home with previews is out of reach", () => {
+  const { container, host, tap } = conversation({ enrolled: true });
+  const snapshot = host.getSnapshot();
+  vi.spyOn(host, "getSnapshot").mockReturnValue({
+    ...snapshot,
+    connection: "offline",
+    taskPreviewAvailable: true,
+  });
+  tap("the preview");
+  expect(container.querySelector("output")).toBeNull();
+  expect(linking.openURL).toHaveBeenCalledExactlyOnceWith("http://localhost:5173/tiger");
 });
 
 it("sends the computer's own address outside when that computer can't open it", () => {

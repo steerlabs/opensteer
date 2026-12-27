@@ -18,7 +18,7 @@ import { useNavigate } from "react-router";
 import { DeviceIdSchema } from "@opensteer/core";
 import { observeResize } from "@opensteer/shared/resizeObserver";
 import {
-  taskPreviewLink,
+  offeredPreviewLink,
   type TaskPreviewLink,
   workspaceBrowsers,
   browserCapabilities,
@@ -110,9 +110,9 @@ export function openWorkspaceWebLink(
   threadId: string | null,
   preview?: (target: TaskPreviewLink) => void,
 ): void {
-  const localLink = preview && taskPreviewLink(threadId, url);
-  if (localLink && preview) return preview(localLink);
   const snapshot = hostClient.getSnapshot();
+  const localLink = preview && offeredPreviewLink(snapshot, threadId, url);
+  if (localLink && preview) return preview(localLink);
   const conversationRunnerId =
     threadId === null ? null : conversationComputerId(snapshot, threadId);
   const input = replyLinkTarget({

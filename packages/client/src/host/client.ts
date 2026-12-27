@@ -1138,6 +1138,8 @@ export interface HostSnapshot {
   threadLookups: Record<string, ThreadLookupState>;
   /** The Home serves `chat-tasks-v1`: a task can be a chat, a personal manager for one. */
   chatTasksAvailable?: boolean;
+  /** The Home serves `task-preview-v1`: a task's own `localhost` page can be shown here. */
+  taskPreviewAvailable?: boolean;
   /** The Home serves `task-id-v1`: this app names the task it starts, and opens it at once. */
   taskIdAvailable?: boolean;
   /**

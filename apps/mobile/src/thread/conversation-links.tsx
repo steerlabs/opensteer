@@ -1,6 +1,6 @@
 import { TaskPreview } from "./task-preview.js";
 import {
-  taskPreviewLink,
+  offeredPreviewLink,
   type TaskPreviewLink,
   conversationComputerId,
   linkOnComputerNetwork,
@@ -144,7 +144,7 @@ export function ConversationLinksProvider(props: {
           void references?.open(url);
           return;
         }
-        const local = taskPreviewLink(threadId, url);
+        const local = offeredPreviewLink(hostClient.getSnapshot(), threadId, url);
         if (local) {
           setPreview(local);
           return;

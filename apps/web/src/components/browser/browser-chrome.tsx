@@ -6,7 +6,7 @@ import { BrowserDownloads } from "./browser-downloads.js";
 import { ProfileChip } from "../workspace/profile-chip.js";
 import { taskLinkOrigin } from "../workspace/task-link-origin.js";
 import { Popover } from "../popover.js";
-import { browserAddressParts, taskForPreview, taskPreviewLink } from "@opensteer/client/host";
+import { browserAddressParts, offeredPreviewLink, taskForPreview } from "@opensteer/client/host";
 import {
   sameIdentity,
   startPageIndex,
@@ -427,14 +427,13 @@ const BrowserAddress = memo(function BrowserAddress({
         workspace?.nav.beginPlaceOperation({ byPerson: true })(action.destination);
       else if (action.kind === "open-url" || action.kind === "search-web") {
         const address = action.kind === "open-url" ? action.url : webSearchUrl(action.query);
-        const opened = tabId
-          ? omnibox.hostClient.getSnapshot().tabs.get(tabId as TabId)?.openedBy
-          : null;
+        const snapshot = omnibox.hostClient.getSnapshot();
+        const opened = tabId ? snapshot.tabs.get(tabId as TabId)?.openedBy : null;
         const task = taskForPreview(
           opened ?? undefined,
           tabId ? taskLinkOrigin(omnibox.hostClient, tabId) : null,
         );
-        if (workspace && task && taskPreviewLink(task, address))
+        if (workspace && offeredPreviewLink(snapshot, task, address))
           workspace.openWebLink(address, task);
         else onNavigate(address, row.kind === "address");
         onNavigated?.();
