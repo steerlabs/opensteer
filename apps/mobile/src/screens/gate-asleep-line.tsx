@@ -14,10 +14,7 @@ export function GateAsleepLine(props: {
   if (!props.macHome) return null;
   return (
     <AsleepMoment
-      centered
       homeKind="mac"
-      line={null}
-      lineAlways={false}
       moment={`gate:${props.deploymentId}`}
       onOpenCloudComputer={() => navigation.navigate("CloudComputer")}
     />
