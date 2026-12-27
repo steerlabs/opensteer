@@ -167,6 +167,9 @@ void delivered
       onSignInRequired: () => {
         parent.postMessage({ type: "runner.worker.sign-in-required" });
       },
+      onNotRecognized: () => {
+        parent.postMessage({ type: "runner.worker.not-recognized" });
+      },
       ...(bootstrap.browserExit
         ? {
             browserExit: {
