@@ -74,14 +74,22 @@ describe("DesktopUpdateController", () => {
     expect(fake.follows[0]!.signal.aborted).toBe(true);
   });
 
-  it("repeats the idempotency key after a lost response", async () => {
+  it("rechecks status after a lost reply and reuses the key only on a confirmed retry", async () => {
     const { controller, follows, request } = shown();
     follows[0]!.listener(status());
     request.mockRejectedValueOnce(new DesktopUpdatesError("offline"));
     controller.request({ action: "update" });
     await vi.waitFor(() => expect(controller.getSnapshot().failure).toBe("offline"));
+    // The first request may never have arrived. Reconnecting alone must not start an install.
     request.mockResolvedValueOnce(operation("a"));
     controller.retry();
+    expect(follows).toHaveLength(2);
+    expect(follows[0]!.signal.aborted).toBe(true);
+    follows[0]!.listener(status(operation("obsolete", "failed")));
+    expect(controller.getSnapshot().status).toBeNull();
+    follows[1]!.listener(status());
+    expect(request).toHaveBeenCalledOnce();
+    controller.request({ action: "update" });
     await vi.waitFor(() => expect(controller.getSnapshot().status?.operation?.id).toBe("a"));
     expect(request.mock.calls.map(([sent]) => sent.idempotencyKey)).toEqual(["key-1", "key-1"]);
   });

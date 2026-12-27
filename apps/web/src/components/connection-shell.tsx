@@ -279,9 +279,15 @@ export function ShellConnectionPill({
   }, [host, inline, returnFocus, slot]);
   useLayoutEffect(() => () => host?.remove(), [host]);
   if (!host)
-    return <ConnectionPill details={shown} gated={gated} notice={notice} source={current.key} />;
+    return (
+      <>
+        <ConnectionPill details={shown} gated={gated} notice={notice} source={current.key} />
+        {appUpdate.dialog}
+      </>
+    );
   return (
     <>
+      {appUpdate.dialog}
       <span className="connection-pill-host" ref={setInline} />
       {/* Screen readers can say a live region again when it moves, so it stays here. */}
       <ConnectionAnnouncement gated={gated} notice={notice} source={current.key} />
@@ -560,7 +566,7 @@ function GateFor({
     );
   }
   const aside = needsUpdate ? (
-    <AppUpdateAside detail={appUpdate.detail} fallback={appUpdate.fallback} />
+    <AppUpdateAside {...appUpdate} />
   ) : asleep ? (
     options.unreachableAside
   ) : null;

@@ -5,8 +5,7 @@ import type { ActivitySnapshot } from "./desktop-activity.js";
 import type { ShutdownLog } from "./desktop-shutdown.js";
 
 export const backgroundNoticeTitle = "Opensteer is still running";
-export const backgroundNoticeBody =
-  "Opensteer is still running in the menu bar so your agents and phone stay connected.";
+export const backgroundNoticeBody = "Use Quit to stop Opensteer.";
 /** Electron ignores a Dock hide this soon after a show. */
 export const dockHideRetryMs = 1_100;
 
@@ -23,11 +22,13 @@ export function quitCompletelyConfirmation(work: ActivitySnapshot): QuitConfirma
   if (!work.hostsHome && !work.deviceHomes.length && work.known && !work.lines.length) return null;
   return {
     message: menuBarWords("menubar.quit.title"),
-    detail: [
-      menuBarWords("menubar.quit.body"),
-      ...(work.hostsHome ? [menuBarWords("menubar.quit.bodyHome")] : []),
-      ...(work.known ? [] : [menuBarWords("menubar.quit.bodyUnknown")]),
-    ].join(" "),
+    detail: menuBarWords(
+      work.hostsHome
+        ? "menubar.quit.bodyHome"
+        : work.known
+          ? "menubar.quit.body"
+          : "menubar.quit.bodyUnknown",
+    ),
   };
 }
 
@@ -37,7 +38,6 @@ export interface DesktopBackgroundModeOptions {
     readonly signal: AbortSignal;
     request(reason: string): void;
   };
-  readonly window: { hide(): void };
   /** macOS only: the app leaves the Dock and the app switcher while no window shows. */
   readonly dock?: { hide(): void; show(): Promise<void> | void; isVisible(): boolean };
   readonly notice: {
@@ -52,14 +52,7 @@ export interface DesktopBackgroundModeOptions {
   readonly schedule?: (run: () => void, delayMs: number) => () => void;
 }
 
-/**
- * Opensteer as a menu bar app: Cmd+Q, the app menu's Quit and closing the
- * window put it away and leave the Home, this Mac's Device Runners, helpers
- * and tabs running. Only Quit Opensteer Completely asks the ordered shutdown
- * to run. Termination macOS starts — logout, restart, power off — and SIGTERM
- * reach the shutdown directly and are never routed through here; one that
- * arrives while Quit Completely is getting ready to ask wins, with no question.
- */
+/** Closing the window leaves the app running. System shutdown bypasses the Quit question. */
 export class DesktopBackgroundMode {
   readonly #options: DesktopBackgroundModeOptions;
   readonly #schedule: NonNullable<DesktopBackgroundModeOptions["schedule"]>;
@@ -79,10 +72,8 @@ export class DesktopBackgroundMode {
       });
   }
 
-  /** Cmd+Q, the app menu's Quit, and the window's own quit shortcut. */
-  quitRequested(): void {
+  windowClosed(): void {
     if (this.#options.shutdown.requested) return;
-    this.#options.window.hide();
     this.windowVisibility(false);
     this.#options.log("desktop.background.entered", {});
     if (this.#explained) return;
@@ -150,7 +141,7 @@ export class DesktopBackgroundMode {
   }
 
   async #explainOnce(): Promise<void> {
-    if (await this.#options.notice.seen()) return;
+    if ((await this.#options.notice.seen()) || this.#options.shutdown.requested) return;
     this.#options.notice.show();
     await this.#options.notice.markSeen();
   }

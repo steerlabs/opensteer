@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type CSSProperties } from "react";
+import { useEffect, type ComponentProps, type CSSProperties } from "react";
 import { updateEverythingPlan, type UpdateEverythingRow } from "@opensteer/client/settings";
 import type { DesktopUpdateState, DesktopUpdatesBridge } from "@opensteer/protocol/desktop";
 import {
@@ -8,14 +8,13 @@ import {
 } from "../desktop/app-update-model.js";
 import { desktopBridge } from "../desktop/desktop-bridge.js";
 import { selectedDeploymentFrom } from "../desktop/desktop-deployment-selection.js";
+import { subscribeUpdateDownloaded, useDesktopUpdateActivity } from "../desktop/update-store.js";
 import {
-  runDesktopUpdate,
-  subscribeUpdateDownloaded,
-  useDesktopUpdateActivity,
-} from "../desktop/update-store.js";
-import { useDesktopUpdatesBridge } from "./app-update.js";
+  UpdateRestartQuestion,
+  useDesktopUpdatesBridge,
+  useLocalUpdateCommand,
+} from "./app-update.js";
 import { useOptionalShell } from "./app-shell.js";
-import { Dialog } from "./dialog.js";
 import { Icon, type IconName } from "./icon.js";
 import { usePopUps } from "./pop-up.js";
 
@@ -153,16 +152,7 @@ export function UpdatePlanRows({ rows }: { readonly rows: readonly UpdateEveryth
 }
 
 /** Only restarting the main computer changes what the others will install. */
-export function RestartToUpdateDialog({
-  version,
-  onCancel,
-  onConfirm,
-}: {
-  readonly version: string | null;
-  readonly onCancel: () => void;
-  readonly onConfirm: () => void;
-}) {
-  const titleId = useId();
+export function RestartToUpdateDialog(props: ComponentProps<typeof UpdateRestartQuestion>) {
   const shell = useOptionalShell();
   const deployment =
     shell && selectedDeploymentFrom(shell.deploymentAccess, shell.desktopDeployment);
@@ -171,57 +161,19 @@ export function RestartToUpdateDialog({
       ? updateEverythingPlan({
           machines: shell.snapshot.machines,
           mainComputerName: deployment.name,
-          targetVersion: version,
+          targetVersion: props.version,
           intent: "update",
         }).rows.filter((row) => row.kind !== "home")
       : [];
   return (
-    <Dialog
-      footer={
-        <>
-          <button autoFocus className="btn btn--ghost" onClick={onCancel} type="button">
-            Cancel
-          </button>
-          <button className="btn btn--primary" onClick={onConfirm} type="button">
-            Restart
-          </button>
-        </>
-      }
-      labelledBy={titleId}
-      narrow={others.length === 0}
-      onClose={onCancel}
-      title={
-        version
-          ? `Install update ${version} and restart Opensteer?`
-          : "Install the update and restart Opensteer?"
-      }
-    >
-      <p>Running tasks will pause and continue after the restart.</p>
-      <UpdatePlanRows rows={others} />
-    </Dialog>
+    <UpdateRestartQuestion {...props}>
+      {others.length ? <UpdatePlanRows rows={others} /> : null}
+    </UpdateRestartQuestion>
   );
 }
 
-/** Runs an update action, asking first when it would restart the app. */
 export function useDesktopUpdateCommand(bridge: DesktopUpdatesBridge | null) {
-  const [confirming, setConfirming] = useState<string | null | false>(false);
-  const run = (mode: "check" | "stage" | "install", version: string | null) => {
-    if (!bridge) return;
-    if (mode === "install") setConfirming(version);
-    else void runDesktopUpdate(mode, bridge).catch(() => undefined);
-  };
-  const dialog =
-    confirming === false || !bridge ? null : (
-      <RestartToUpdateDialog
-        onCancel={() => setConfirming(false)}
-        onConfirm={() => {
-          setConfirming(false);
-          void runDesktopUpdate("install", bridge).catch(() => undefined);
-        }}
-        version={confirming}
-      />
-    );
-  return { dialog, run };
+  return useLocalUpdateCommand(bridge, RestartToUpdateDialog);
 }
 
 /**

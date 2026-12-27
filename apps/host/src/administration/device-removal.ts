@@ -179,6 +179,7 @@ export async function signOutDeviceSession(
     if (removal && owner.sessionId !== sessionId)
       throw new OpensteerError({
         code: "conflict",
+        reason: "device-sign-out",
         message: "To sign out this device, remove it in Devices.",
       });
     const remove = () =>

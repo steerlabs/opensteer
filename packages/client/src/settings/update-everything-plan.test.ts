@@ -56,7 +56,7 @@ describe("update everything", () => {
       kind: "home",
       name: "Studio Mac",
       tone: "now",
-      outcome: "Updates now and restarts. Agents there pause and pick up after.",
+      outcome: "Updates now and restarts.",
     });
     expect(rows[1]).toMatchObject({
       tone: "auto",
@@ -144,7 +144,7 @@ describe("update everything", () => {
 
   it("keeps the restart conditional when checking for an unknown version", () => {
     const { rows, summary } = plan([main, machine("Air")], { targetVersion: null });
-    expect(rows[0]?.outcome).toContain("if one is available");
+    expect(rows[0]?.outcome).toBe("Checks for updates and restarts if one is available.");
     expect(rows[1]?.tone).toBe("auto");
     expect(summary).toBe("One other computer follows when no one's using it.");
   });

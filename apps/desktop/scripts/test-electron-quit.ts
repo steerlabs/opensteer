@@ -20,6 +20,7 @@ import { readPersonalRuntimeRelease } from "../src/releases/personal-runtime-rel
 import { readPersonalProcessSupervisorRelease } from "../src/supervisor/personal-process-port.js";
 import { processSupervisorExecutableVariable } from "@opensteer/shared/processControl";
 import { desktopShutdownTimeoutMs } from "../src/app/desktop-shutdown.js";
+import { realProcessIO, sameProcess, type ProcessRow } from "./journey-processes.js";
 import { installProcessSmokeGuard } from "./test-support/process-smoke-guard.js";
 
 const restoreOnly = process.argv.includes("--tab-restore");
@@ -35,16 +36,10 @@ const trials = restoreOnly
       "quit-completely",
     ]);
 const activeChildPids = new Set<number>();
-const processInventory = () =>
-  execFileSync("ps", ["-axo", "pid=,ppid=,command="], { encoding: "utf8" })
-    .trim()
-    .split("\n")
-    .flatMap((line) => {
-      const match = /^\s*(\d+)\s+(\d+)\s+(.*)$/u.exec(line);
-      return match ? [{ pid: Number(match[1]), ppid: Number(match[2]), command: match[3]! }] : [];
-    });
+const processInventory = realProcessIO.processes;
 const processTree = (pid: number) => {
   const all = processInventory();
+  if (!all.some((row) => row.pid === pid && row.ppid === process.pid)) return [];
   const owned = new Set([pid]);
   for (let pass = 0; pass < all.length; pass += 1) {
     let changed = false;
@@ -66,26 +61,18 @@ const alive = (pid: number) => {
   }
 };
 /** Ends a process. One that has gone meanwhile is what the caller wants; nothing else is. */
-const end = (pid: number) => {
+const end = (child: ProcessRow) => {
+  if (!processInventory().some((row) => sameProcess(child, row))) return;
   try {
-    process.kill(pid, "SIGKILL");
+    process.kill(child.pid, "SIGKILL");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
   }
 };
-// The watchdog path: stop only the process trees of the children this driver started and recorded.
-// It never matches a process by name or command line; the `finally` below keeps its own sweep.
+// The watchdog and normal teardown may only stop a tree still rooted in our own child.
 const cleanupOwnedChildren = () => {
   for (const pid of activeChildPids) {
-    for (const entry of processTree(pid).toReversed()) {
-      if (alive(entry.pid)) {
-        try {
-          process.kill(entry.pid, "SIGKILL");
-        } catch {
-          /* The owned process exited meanwhile. */
-        }
-      }
-    }
+    for (const entry of processTree(pid).toReversed()) end(entry);
   }
   activeChildPids.clear();
 };
@@ -357,7 +344,7 @@ try {
           assert(Date.now() < hangDeadline);
           await delay(25);
         }
-        for (const { pid } of [...before].reverse()) end(pid);
+        cleanupOwnedChildren();
       } else appleQuit();
       const result = await withTimeout(exited, desktopShutdownTimeoutMs + 1_000, {
         timeoutError: () => new Error(`${trial} exceeded quit bound`),
@@ -427,16 +414,19 @@ try {
     );
     writeFileSync(path.join(root, `${trial}.before.json`), JSON.stringify(before, null, 2));
     if (trial === "background" || trial === "quit-completely") {
-      // Cmd+Q puts the app away: nothing stops, and the Home keeps answering.
+      // Closing the window leaves the Home running.
       child.kill("SIGUSR1");
       const backgroundDeadline = Date.now() + 10_000;
       while (!rows(trial).some(({ event }) => event === "test.backgrounded")) {
-        assert(alive(child.pid), `${trial} exited on Cmd+Q; see ${output}`);
+        assert(alive(child.pid), `${trial} exited when the window closed; see ${output}`);
         assert(
           !rows(trial).some(({ event }) => event === "test.failed"),
           JSON.stringify(rows(trial)),
         );
-        assert(Date.now() < backgroundDeadline, `${trial} did not keep serving after Cmd+Q`);
+        assert(
+          Date.now() < backgroundDeadline,
+          `${trial} did not keep serving after the window closed`,
+        );
         await delay(50);
       }
       assert(!rows(trial).some(({ event }) => event === "desktop.shutdown.started"));
@@ -445,7 +435,7 @@ try {
       assert.deepEqual(
         before.filter(({ pid }) => !alive(pid)),
         [],
-        "Cmd+Q stopped part of the stack",
+        "Closing the window stopped part of the stack",
       );
       progress(`${trial}:backgrounded`);
     }
@@ -566,21 +556,5 @@ try {
 } finally {
   fixture.closeAllConnections();
   fixture.close();
-  // Never address a process outside the isolated app's tree.
-  let remaining = "";
-  try {
-    remaining = execFileSync("pgrep", ["-f", executable], { encoding: "utf8" }).trim();
-  } catch {
-    /* No owned processes remain. */
-  }
-  for (const pid of remaining.split(/\s+/u).filter(Boolean).map(Number)) end(pid);
-  for (const { pid } of processInventory().filter(({ command }) =>
-    command.startsWith(`${resources}/`),
-  )) {
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch {
-      /* The owned process exited meanwhile. */
-    }
-  }
+  cleanupOwnedChildren();
 }

@@ -96,3 +96,22 @@ it("keeps saying it waits while only offline or reconnecting", () => {
   host.move({ issue: { code: "connection", reason: "reconnecting" }, network: "online" });
   expect(body.textContent).toContain("Waiting to send");
 });
+
+it.each([true, false])(
+  "says a message may have arrived after a lost answer, even when grouped (showStatus %s)",
+  (showStatus) => {
+    const body = render(
+      <MessageDelivery
+        attempted
+        phase="waiting"
+        showStatus={showStatus}
+        since={0}
+        waiting="Waiting to send"
+      >
+        <p>Book the table</p>
+      </MessageDelivery>,
+    );
+    expect(body.textContent).toContain("Not confirmed yet");
+    expect(body.textContent).not.toContain("Waiting to send");
+  },
+);

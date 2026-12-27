@@ -23,7 +23,7 @@ import { z } from "zod";
 import { configureDesktopApplicationPaths } from "../src/app/application-paths.js";
 import { createDesktopApplicationMenu } from "../src/app/application-menu.js";
 import { DesktopBackgroundMode } from "../src/app/background-mode.js";
-import { DesktopQuitRouting, type QuitActions } from "../src/app/quit-routing.js";
+import { DesktopQuitRouting } from "../src/app/quit-routing.js";
 import { DesktopShutdown } from "../src/app/desktop-shutdown.js";
 import { ElectronHostNetwork } from "../src/app/electron-host-network.js";
 import { electronBrowserPartition } from "../src/browser/electron-browser-launcher.js";
@@ -87,14 +87,11 @@ const shutdown = new DesktopShutdown({
 const quitRouting = new DesktopQuitRouting({
   shutdown,
   confirm: async () => false,
-  hideWindows: () => {
-    for (const window of BrowserWindow.getAllWindows()) window.hide();
-  },
   log,
 });
-const installQuitMenu = (quit: QuitActions) =>
+const installQuitMenu = (quit: () => void) =>
   Menu.setApplicationMenu(createDesktopApplicationMenu({ quit, workspaceContents: () => null }));
-if (app.isReady()) installQuitMenu(quitRouting.actions);
+if (app.isReady()) installQuitMenu(quitRouting.quit);
 else quitRouting.installAtReady(app, installQuitMenu);
 const watchdog = setTimeout(() => {
   log("test.watchdog");
@@ -577,7 +574,6 @@ async function run(): Promise<void> {
   if (trial === "background" || trial === "quit-completely") {
     const background = new DesktopBackgroundMode({
       shutdown,
-      window: { hide: () => shell.hide() },
       notice: {
         seen: async () => false,
         markSeen: async () => undefined,
@@ -600,13 +596,13 @@ async function run(): Promise<void> {
     assert.equal(item("quit").accelerator, "CommandOrControl+Q");
     log("test.quit-menu", { accelerator: item("quit").accelerator ?? "" });
     process.once("SIGUSR1", () => {
-      item("quit").click();
-      // Still serving after Cmd+Q: the Host answers, so the phone stays connected.
+      shell.hide();
+      background.windowClosed();
       void rpc("machines.list").then(
         () => log("test.backgrounded", { hostServing: true }),
         (error: unknown) => log("test.failed", { error: String(error) }),
       );
     });
-    process.once("SIGHUP", () => item("quit-completely").click());
+    process.once("SIGHUP", () => item("quit").click());
   }
 }

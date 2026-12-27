@@ -19,6 +19,7 @@ import {
   testModelSelection,
   type StoreFixture,
 } from "./store.integration.test-support.js";
+import { traceStatements } from "./trace-statements.test-support.js";
 import { readTaskWork, readTaskWorkClosure } from "./task-work.js";
 import { TriggerStore } from "./trigger-store.js";
 
@@ -55,6 +56,31 @@ async function startTrigger(
 }
 
 describeStore("Task work", (it) => {
+  it("uses the task rows already read for work summaries and complete page counts", async ({
+    storeFixture,
+  }) => {
+    const { database, createRunFixture } = storeFixture;
+    const f = await createRunFixture("complete page");
+    await database
+      .updateTable("threads")
+      .set({ inputQueuePaused: true })
+      .where("id", "=", f.threadId)
+      .execute();
+    const statements = await traceStatements(async () => {
+      const shell = await readPersonalShellSnapshot(database, { viewerId: f.userId });
+      if (shell.kind !== "snapshot") throw new Error("Expected a shell snapshot");
+      expect(shell.snapshot.taskCounts).toEqual({ active: 0, open: 1 });
+      const page = await readPersonalTaskPage(database, { viewerId: f.userId, window: "recent" });
+      expect(page.totalItems).toBe(1);
+      expect(page.tasks[0]).toMatchObject({ id: f.threadId, inputQueuePaused: true });
+    });
+    expect(
+      statements.filter((text) =>
+        /\) task_window\b|left join threads t on t\.id = roots\.id/iu.test(text),
+      ),
+    ).toHaveLength(0);
+  });
+
   it("publishes an idle trigger anchor as its delegated subtree works, reports a stop, asks and settles", async ({
     storeFixture,
   }) => {

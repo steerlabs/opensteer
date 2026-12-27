@@ -213,7 +213,23 @@ describe("desktopAppUpdateRemedy invariant", () => {
     }
   });
 
-  it("offers one-click Switch to Beta & update when up-to-date on Stable", () => {
+  it.each([
+    ["check", "check"],
+    ["download", "stage"],
+  ] as const)("retries only the failed %s on a blocked computer", (failed, command) => {
+    const { primary } = desktopAppUpdateRemedy({
+      state: makeState({
+        status: "error",
+        failed,
+        availableVersion: failed === "download" ? "0.1.825" : null,
+      }),
+      pending: null,
+      error: null,
+    });
+    expect(primary).toEqual({ label: "Try again", command, busy: false });
+  });
+
+  it("offers the Beta switch on Stable and only rechecks an up-to-date Beta", () => {
     const stableUpToDate = desktopAppUpdateRemedy({
       state: makeState({ status: "up-to-date", channel: "stable" }),
       pending: null,
@@ -237,7 +253,7 @@ describe("desktopAppUpdateRemedy invariant", () => {
     });
     expect(betaUpToDate.primary).toEqual({
       label: "Try again",
-      command: "install",
+      command: "check",
       busy: false,
     });
     expect(betaUpToDate.fallback?.command).toBe("open-download");

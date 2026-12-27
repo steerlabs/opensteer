@@ -9,6 +9,9 @@ import type { DesktopUpdatesFailure } from "../connections/desktop-updates-contr
 
 const resultLifetimeMs = 24 * 60 * 60 * 1_000;
 
+export const desktopUpdateRestartWarning =
+  "Restarting can interrupt work. Finish sign-ins first. Check what went through before repeating an action.";
+
 export interface DesktopUpdateConfirm {
   readonly title: string;
   /** Self-contained for an alert or any view without the list of devices. */
@@ -78,11 +81,9 @@ function updateAction(state: DesktopUpdateState, name: string): DesktopUpdateAct
     return null;
   const targetVersion = ready ? state.availableVersion : null;
   const description = targetVersion
-    ? `Opensteer ${targetVersion}`
+    ? `Opensteer ${targetVersion} is available.`
     : "Opensteer will install the latest update if one is available.";
-  const restart = targetVersion
-    ? `${name} updates to ${targetVersion} and restarts.`
-    : `${name} checks for updates and restarts if one is available.`;
+  const restart = `${name} checks for updates and restarts if one is available.`;
   return {
     kind: "request",
     label: ready
@@ -95,7 +96,7 @@ function updateAction(state: DesktopUpdateState, name: string): DesktopUpdateAct
     intent: { action: "update" },
     confirm: {
       title: "Update all your devices?",
-      body: `${restart} Agents pause during the restart and pick up after. Your other computers follow when no one's using them. Phones update from their app store.`,
+      body: `${restart} ${desktopUpdateRestartWarning} Your other computers follow when no one's using them. Phones update from their app store.`,
       confirmLabel: "Update",
       plan: { targetVersion, description },
     },
@@ -116,7 +117,7 @@ function switchAction(state: DesktopUpdateState, name: string): DesktopUpdateAct
     intent: { action: "channel", channel },
     confirm: {
       title: `Switch all your computers to ${channelName(channel)}?`,
-      body: `${name} switches first and may restart to update. Agents pause during the restart and pick up after. Your other computers follow automatically.${behind}`,
+      body: `${name} switches first and may restart to update. ${desktopUpdateRestartWarning} Your other computers follow automatically.${behind}`,
       confirmLabel: label,
     },
   };

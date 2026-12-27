@@ -47,10 +47,10 @@ import {
   type JourneyAccountTls,
 } from "./account-tls.js";
 import { journeyAppEnvironment } from "./app-environment.js";
-import { endHelpersStartedSince, runningHelpers } from "./helper-cleanup.js";
 import { presentedCertificate, presentedCertificateLine } from "./tls-evidence.js";
 import { phoneStepTitle, setupMoves } from "./setup-walk.js";
 import { openedByPress, type ElectronAppCalls } from "./system-browser.js";
+import { requireIdleComputerUseGuest } from "../../apps/desktop/scripts/journey-isolation.js";
 import { desktopFirstScreenWords } from "../../apps/web/src/components/places/desktop-first-screen-words.js";
 import {
   firstScreenOf,
@@ -100,15 +100,11 @@ const postgres = await startJourneyPostgres({
   dataDirectory: path.join(await mkdtemp(path.join(tmpdir(), "account-")), "postgres"),
 });
 const results: { trial: Trial; verdict: FirstRunTrialVerdict }[] = [];
-// The Computer Use helper the app starts outlives it by design: what the journey caused, it ends.
-const helpersBefore = runningHelpers();
 try {
   for (const trial of trials) results.push({ trial, verdict: await runTrial(trial) });
 } finally {
   await postgres.stop();
-  const ended = await endHelpersStartedSince(helpersBefore);
-  if (ended.length > 0)
-    console.log(`first-run: ended the Computer Use helper the app started (${ended.join(", ")})`);
+  // Launch Services owns the shared Computer Use helper. The app requests its exit on quit.
 }
 for (const { trial, verdict } of results) {
   console.log(
@@ -136,6 +132,7 @@ async function runTrial(trial: Trial): Promise<FirstRunTrialVerdict> {
   const log: string[] = [];
   let app: ElectronApplication | undefined;
   try {
+    requireIdleComputerUseGuest();
     app = await electron.launch({
       args: [desktop],
       cwd: desktop,
@@ -371,7 +368,7 @@ function bounded<T>(promise: Promise<T>, what: string, ms = settleMs): Promise<T
 async function quit(app: ElectronApplication): Promise<void> {
   const child = app.process();
   const exited = new Promise<void>((resolve) => {
-    if (child.exitCode !== null) resolve();
+    if (child.exitCode !== null || child.signalCode !== null) resolve();
     else child.once("exit", () => resolve());
   });
   await app.evaluate(quitApp).catch(() => undefined);
@@ -379,8 +376,8 @@ async function quit(app: ElectronApplication): Promise<void> {
     () => true,
     () => false,
   );
-  if (!quitInTime && child.pid !== undefined) {
-    process.kill(child.pid, "SIGTERM");
+  if (!quitInTime) {
+    child.kill("SIGTERM");
     await exited;
   }
 }

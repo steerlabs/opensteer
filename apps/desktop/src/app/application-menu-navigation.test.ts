@@ -7,6 +7,7 @@ import type {
   Menu,
   MenuItem,
   MenuItemConstructorOptions,
+  MessageBoxOptions,
   WebContents,
 } from "electron";
 import type { DesktopUpdateState } from "@opensteer/protocol/desktop";
@@ -17,12 +18,16 @@ import {
   desktopBrowserAppFocusShortcut,
   desktopBrowserAppShortcut,
   createDesktopApplicationMenu,
+  offerDesktopUpdate,
   showDesktopHomeUiMenu,
   showDesktopUpdateMenuItem,
 } from "./application-menu.js";
 
-const { build } = vi.hoisted(() => ({ build: vi.fn((template: unknown) => template) }));
-vi.mock("electron", () => ({ Menu: { buildFromTemplate: build } }));
+const { build, showMessageBox } = vi.hoisted(() => ({
+  build: vi.fn((template: unknown) => template),
+  showMessageBox: vi.fn(async (options: MessageBoxOptions) => ({ response: options.cancelId })),
+}));
+vi.mock("electron", () => ({ Menu: { buildFromTemplate: build }, dialog: { showMessageBox } }));
 
 describe("browser navigation menu", () => {
   it.each([
@@ -160,6 +165,52 @@ describe("browser navigation menu", () => {
 });
 
 describe("update menu", () => {
+  it("asks once before restarting from the Mac menu and respects Later", async () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    const updates = { check: vi.fn(), download: vi.fn(), restart: vi.fn() };
+    createDesktopApplicationMenu({ updates, workspaceContents: () => null });
+    const template = build.mock.calls.at(-1)![0] as MenuItemConstructorOptions[];
+    const items = template[0]!.submenu as MenuItemConstructorOptions[];
+    const restart = items.find((item) => item.id === "restart-to-update")!.click!;
+    const click = () => restart({} as MenuItem, undefined, {} as KeyboardEvent);
+
+    showMessageBox.mockClear();
+    await click();
+    expect(updates.restart).not.toHaveBeenCalled();
+    expect(showMessageBox).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        buttons: ["Restart to Update", "Later"],
+        cancelId: 1,
+        detail: expect.stringContaining("Finish sign-ins first."),
+      }),
+    );
+
+    showMessageBox.mockResolvedValueOnce({ response: 0 });
+    await click();
+    expect(showMessageBox).toHaveBeenCalledTimes(2);
+    expect(updates.restart).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["Download and Restart", 0],
+    ["Download", 1],
+    ["Later", 2],
+  ] as const)("asks once after a check finds a download and honors %s", async (_, response) => {
+    const download = vi.fn();
+    const restart = vi.fn();
+    showMessageBox.mockClear().mockResolvedValueOnce({ response });
+    await offerDesktopUpdate({ release: "Opensteer 1.1", restart, download });
+    expect(showMessageBox).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        buttons: ["Download and Restart", "Download", "Later"],
+        cancelId: 2,
+        detail: expect.stringContaining("Finish sign-ins first."),
+      }),
+    );
+    expect(restart).toHaveBeenCalledTimes(response === 0 ? 1 : 0);
+    expect(download).toHaveBeenCalledTimes(response === 1 ? 1 : 0);
+  });
+
   it("shows the one update item the state allows", () => {
     vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
     const updates = { check: vi.fn(), download: vi.fn(), restart: vi.fn() };
@@ -200,10 +251,11 @@ describe("update menu", () => {
       "Restart to Update (disabled)",
     ]);
     expect(shown({ status: "unavailable" })).toEqual(["Check for Updates…"]);
-    for (const item of items) (item.click as (() => void) | undefined)?.();
+    for (const id of ["check-for-updates", "download-update"])
+      items.find((item) => item.id === id)!.click!({} as MenuItem, undefined, {} as KeyboardEvent);
     expect(updates.check).toHaveBeenCalledOnce();
     expect(updates.download).toHaveBeenCalledOnce();
-    expect(updates.restart).toHaveBeenCalledOnce();
+    expect(updates.restart).not.toHaveBeenCalled();
   });
 });
 

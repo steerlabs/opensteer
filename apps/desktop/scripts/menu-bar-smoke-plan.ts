@@ -19,7 +19,7 @@ export interface MenuBarTrialPlan {
   /**
    * `self`: the trial checks itself and exits. `quit-during-startup`: the
    * driver presses Cmd+Q once it is starting. `quit-question`: the driver
-   * opens Quit Completely's question, then logs out or sends SIGTERM.
+   * opens Quit's question, then logs out or sends SIGTERM.
    */
   readonly drive: "self" | "quit-during-startup" | "quit-question";
 }

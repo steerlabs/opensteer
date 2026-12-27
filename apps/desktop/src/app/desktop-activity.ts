@@ -128,7 +128,7 @@ export interface DesktopActivityOptions {
 
 /**
  * What is using this Mac, read fresh, for the two decisions that would stop
- * it: Quit Opensteer Completely's question, and installing an update. Every
+ * it: Quit Opensteer's question, and installing an update. Every
  * Home this Mac works for is read, the one it hosts and each one whose Device
  * Runner is running here. A read that failed, or a Home that does not list
  * this Mac's Runner, makes the answer unknown, never idle.

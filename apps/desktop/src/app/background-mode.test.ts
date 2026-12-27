@@ -7,13 +7,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDesktopApplicationMenu } from "./application-menu.js";
 import {
   backgroundNoticeFileStore,
+  backgroundNoticeBody,
   DesktopBackgroundMode,
   dockHideRetryMs,
   quitCompletelyConfirmation,
 } from "./background-mode.js";
 import type { ActivitySnapshot } from "./desktop-activity.js";
 import { DesktopShutdown } from "./desktop-shutdown.js";
-import { DesktopQuitRouting, type QuitActions } from "./quit-routing.js";
+import { DesktopQuitRouting } from "./quit-routing.js";
 
 const { build } = vi.hoisted(() => ({ build: vi.fn((template: unknown) => template) }));
 vi.mock("electron", () => ({ Menu: { buildFromTemplate: build } }));
@@ -45,7 +46,6 @@ function fixture(work: () => Promise<ActivitySnapshot> = async () => nothing, an
   });
   const stopped = vi.fn();
   shutdown.add({ component: "personal", step: "stop", order: 40, timeoutMs: 100, stop: stopped });
-  const window = { hide: vi.fn() };
   let docked = true;
   let shownAt = -Infinity;
   let clock = 0;
@@ -78,7 +78,6 @@ function fixture(work: () => Promise<ActivitySnapshot> = async () => nothing, an
   const confirm = vi.fn(async (_confirmation: unknown, _signal: AbortSignal) => answer);
   const mode = new DesktopBackgroundMode({
     shutdown,
-    window,
     dock,
     notice,
     work,
@@ -92,7 +91,7 @@ function fixture(work: () => Promise<ActivitySnapshot> = async () => nothing, an
       };
     },
   });
-  const routing = new DesktopQuitRouting({ shutdown, hideWindows: vi.fn(), log, confirm });
+  const routing = new DesktopQuitRouting({ shutdown, log, confirm });
   const exited = () =>
     vi.waitFor(() => expect(application.exit).toHaveBeenCalledWith(0), { timeout: 2_000 });
   return {
@@ -108,13 +107,12 @@ function fixture(work: () => Promise<ActivitySnapshot> = async () => nothing, an
     routing,
     shutdown,
     stopped,
-    window,
   };
 }
 
 /** The production app menu, built as main builds it, and one of its items clicked. */
-function menuItem(actions: QuitActions, id: string): MenuItemConstructorOptions {
-  createDesktopApplicationMenu({ quit: actions, workspaceContents: () => null });
+function menuItem(quit: () => void, id: string): MenuItemConstructorOptions {
+  createDesktopApplicationMenu({ quit, workspaceContents: () => null });
   const template = build.mock.calls.at(-1)![0] as MenuItemConstructorOptions[];
   const items = template.flatMap((item) =>
     Array.isArray(item.submenu) ? (item.submenu as MenuItemConstructorOptions[]) : [item],
@@ -126,61 +124,51 @@ const click = (item: MenuItemConstructorOptions) =>
   item.click!({} as MenuItem, undefined, {} as KeyboardEvent);
 
 describe("quit routing through the production app menu", () => {
-  it("puts the app away on Cmd+Q and keeps every service running", async () => {
-    const { application, dock, mode, notice, routing, shutdown, stopped, window } = fixture();
+  it("offers one Quit with Cmd+Q and goes straight to shutdown when idle", async () => {
+    const { routing, mode, confirm, exited, stopped } = fixture();
     routing.attach(mode);
-    const quit = menuItem(routing.actions, "quit");
+    const quit = menuItem(routing.quit, "quit");
     expect(quit.accelerator).toBe("CommandOrControl+Q");
+    expect(menuItem(routing.quit, "quit-completely")).toBeUndefined();
     click(quit);
-    click(quit);
-    await vi.waitFor(() => expect(notice.markSeen).toHaveBeenCalled());
-    expect(window.hide).toHaveBeenCalledTimes(2);
-    expect(dock.hide).toHaveBeenCalled();
-    expect(notice.show).toHaveBeenCalledTimes(1);
-    expect(shutdown.requested).toBe(false);
-    expect(stopped).not.toHaveBeenCalled();
-    expect(application.exit).not.toHaveBeenCalled();
-  });
-
-  it("is installed at ready, before the menu bar app exists, and never quits then", () => {
-    const { routing, shutdown } = fixture();
-    const application = new EventEmitter();
-    const installed = vi.fn();
-    routing.installAtReady(application, installed);
-    expect(installed).not.toHaveBeenCalled();
-    application.emit("ready");
-    expect(installed).toHaveBeenCalledWith(routing.actions);
-    click(menuItem(routing.actions, "quit"));
-    expect(shutdown.requested).toBe(false);
-    expect(routing.quitBeforeStart).toBe(true);
-    // Failure mode: opened again while it still starts, it never shows.
-    routing.openedBeforeStart();
-    expect(routing.quitBeforeStart).toBe(false);
-    click(menuItem(routing.actions, "quit"));
-    expect(routing.quitBeforeStart).toBe(true);
-  });
-
-  it("asks about unknown activity when quitting completely during startup", async () => {
-    const { routing, shutdown, confirm } = fixture();
-    confirm.mockResolvedValue(false);
-    click(menuItem(routing.actions, "quit-completely"));
-    await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
-    expect(confirm).toHaveBeenCalledWith(
-      expect.objectContaining({ detail: expect.stringContaining("can’t tell") }),
-      expect.any(AbortSignal),
-    );
-    expect(shutdown.requested).toBe(false);
-  });
-
-  it("runs the full ordered shutdown for Quit Opensteer Completely", async () => {
-    const { confirm, exited, mode, routing, shutdown, stopped } = fixture();
-    routing.attach(mode);
-    click(menuItem(routing.actions, "quit-completely"));
-    await vi.waitFor(() => expect(shutdown.requested).toBe(true));
-    expect(confirm).not.toHaveBeenCalled();
     await exited();
-    expect(stopped).toHaveBeenCalledTimes(1);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(stopped).toHaveBeenCalledOnce();
   });
+
+  it("asks once for Cmd+Q when the Mac is in use and keeps working on Cancel", async () => {
+    const { routing, mode, confirm, shutdown, stopped } = fixture(
+      async () => ({ ...nothing, deviceHomes: ["Office"] }),
+      false,
+    );
+    routing.attach(mode);
+    click(menuItem(routing.quit, "quit"));
+    click(menuItem(routing.quit, "quit"));
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+    expect(stopped).not.toHaveBeenCalled();
+    expect(shutdown.requested).toBe(false);
+  });
+
+  it.each([true, false])(
+    "asks on Cmd+Q during startup and honours the answer (%s)",
+    async (answer) => {
+      const { routing, mode, shutdown, confirm, exited } = fixture(async () => nothing, answer);
+      const application = new EventEmitter();
+      const installed = vi.fn();
+      routing.installAtReady(application, installed);
+      application.emit("ready");
+      expect(installed).toHaveBeenCalledWith(routing.quit);
+      click(menuItem(routing.quit, "quit"));
+      routing.attach(mode);
+      click(menuItem(routing.quit, "quit"));
+      expect(confirm).toHaveBeenCalledOnce();
+      if (answer) await exited();
+      else {
+        await Promise.resolve();
+        expect(shutdown.requested).toBe(false);
+      }
+    },
+  );
 
   it("asks first when this Mac hosts a Home, and stays running when the person declines", async () => {
     const hosting = async () => ({ ...nothing, hostsHome: true });
@@ -189,7 +177,7 @@ describe("quit routing through the production app menu", () => {
     expect(declined.confirm).toHaveBeenCalledWith(
       {
         message: "Quit Opensteer?",
-        detail: expect.stringContaining("Your agents run on this Mac"),
+        detail: expect.stringContaining("disconnect other devices"),
       },
       declined.shutdown.signal,
     );
@@ -207,7 +195,7 @@ describe("quit routing through the production app menu", () => {
     await expect(mode.quitCompletely()).resolves.toBe(false);
     expect(confirm).toHaveBeenCalledWith(
       expect.objectContaining({
-        detail: expect.stringContaining("can’t tell right now whether agents are using this Mac"),
+        detail: expect.stringContaining("may interrupt work"),
       }),
       expect.anything(),
     );
@@ -232,7 +220,7 @@ describe("quit routing through the production app menu", () => {
     await exited();
   });
 
-  it("asks nothing when SIGTERM arrives while Quit Completely reads what is running", async () => {
+  it("asks nothing when SIGTERM arrives while Quit reads what is running", async () => {
     let finish!: (snapshot: ActivitySnapshot) => void;
     const { confirm, exited, mode, shutdown } = fixture(
       () =>
@@ -253,18 +241,29 @@ describe("quit routing through the production app menu", () => {
     ["logout, restart or power off", (power: EventEmitter) => power.emit("shutdown")],
     ["SIGTERM", () => process.emit("SIGTERM")],
   ])("shuts down fully and without a question for %s", async (_name, terminate) => {
-    const { confirm, exited, mode, power, routing, shutdown, stopped, window } = fixture(
-      async () => ({ ...nothing, hostsHome: true }),
-    );
+    const { confirm, exited, mode, power, routing, shutdown, stopped } = fixture(async () => ({
+      ...nothing,
+      hostsHome: true,
+    }));
     routing.attach(mode);
     terminate(power);
     expect(shutdown.requested).toBe(true);
     await exited();
     expect(stopped).toHaveBeenCalledTimes(1);
     expect(confirm).not.toHaveBeenCalled();
-    click(menuItem(routing.actions, "quit"));
-    expect(window.hide).not.toHaveBeenCalled();
+    click(menuItem(routing.quit, "quit"));
+    expect(confirm).not.toHaveBeenCalled();
   });
+});
+
+it("keeps working after Close and explains the menu bar only once", async () => {
+  const { mode, shutdown, notice, docked } = fixture();
+  mode.windowClosed();
+  mode.windowClosed();
+  await vi.waitFor(() => expect(notice.show).toHaveBeenCalledOnce());
+  expect(docked()).toBe(false);
+  expect(backgroundNoticeBody).toBe("Use Quit to stop Opensteer.");
+  expect(shutdown.requested).toBe(false);
 });
 
 describe("Dock", () => {
@@ -295,7 +294,7 @@ describe("quit confirmation", () => {
   it("asks in the design's words whenever a quit would stop something", () => {
     expect(quitCompletelyConfirmation({ ...nothing, deviceHomes: ["Office"] })).toEqual({
       message: "Quit Opensteer?",
-      detail: "Agents can’t use this Mac until you open it again.",
+      detail: "Quitting stops agents from using this Mac until you reopen Opensteer.",
     });
     expect(quitCompletelyConfirmation({ ...nothing, lines: ["Running: Book flights"] })).not.toBe(
       null,
@@ -304,7 +303,7 @@ describe("quit confirmation", () => {
 
   it("adds that this Mac is the Home, and when it cannot tell what is using it", () => {
     expect(quitCompletelyConfirmation({ ...nothing, hostsHome: true, known: false })?.detail).toBe(
-      "Agents can’t use this Mac until you open it again. Your agents run on this Mac, so your phone and other devices can’t use Opensteer until then either. Opensteer can’t tell right now whether agents are using this Mac.",
+      "Quitting may interrupt work on this Mac and disconnect other devices.",
     );
   });
 });

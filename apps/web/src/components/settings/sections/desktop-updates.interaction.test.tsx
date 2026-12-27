@@ -2,6 +2,7 @@
 
 import type { DesktopUpdates } from "@opensteer/client/settings";
 import type { DesktopUpdateState, DesktopUpdatesBridge } from "@opensteer/protocol/desktop";
+import type { DesktopUpdateStatus } from "@opensteer/protocol/maintenance";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -49,11 +50,14 @@ async function mount(local?: DesktopUpdateState) {
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   }));
+  let publish: ((status: DesktopUpdateStatus) => void) | undefined;
+  const available = { supported: true, state, operation: null, revision: "host:1" };
   const remote: DesktopUpdates = {
     request,
     status: vi.fn(),
     subscribeWhileVisible(listener) {
-      listener({ supported: true, state, operation: null, revision: "host:1" });
+      if (!publish) listener(available);
+      publish = listener;
       return () => undefined;
     },
   };
@@ -102,7 +106,9 @@ async function mount(local?: DesktopUpdateState) {
       </ShellContext>,
     ),
   );
-  return { request, updates, node, push };
+  const report = (change: Partial<DesktopUpdateStatus> = {}) =>
+    act(() => publish!({ ...available, ...change }));
+  return { request, updates, node, push, report };
 }
 
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!;
@@ -117,13 +123,16 @@ describe("account updates in General", () => {
     await act(async () => opener.click());
     expect(dialog().textContent).toContain("Update all your devices?");
     expect(dialog().textContent).toContain("Opensteer 1.1.0");
+    // With a Home row, the plan replaces the standalone confirmation text.
+    expect(dialog().textContent).toContain("Finish sign-ins first.");
+    expect(dialog().textContent).toMatch(/check .*before repeating/i);
     expect(
       [...dialog().querySelectorAll("li")].map((row) => [
         row.querySelector(".card__row-title")?.textContent,
         row.querySelector(".card__row-detail")?.textContent,
       ]),
     ).toEqual([
-      ["Studio Mac", "Updates now and restarts. Agents there pause and pick up after."],
+      ["Studio Mac", "Updates now and restarts."],
       ["Air", "Up to date"],
       ["Pixel", "Updates from Google Play"],
     ]);
@@ -145,6 +154,7 @@ describe("account updates in General", () => {
     await act(async () => button("Switch to Beta").click());
     expect(dialog().textContent).toContain("Switch all your computers to Beta?");
     expect(dialog().textContent).toContain("Studio Mac switches first");
+    expect(dialog().textContent).toContain("Finish sign-ins first.");
     expect(request).not.toHaveBeenCalled();
     await act(async () => button("Switch to Beta", dialog()).click());
     expect(request).toHaveBeenCalledExactlyOnceWith({
@@ -152,6 +162,67 @@ describe("account updates in General", () => {
       idempotencyKey: expect.any(String),
     });
   });
+
+  it("checks status after losing a reply and asks again before resending the switch", async () => {
+    const { request, report } = await mount();
+    request.mockRejectedValueOnce(new Error("Lost reply"));
+    const start = () => act(async () => button("Switch to Beta").click());
+    const confirm = () => act(async () => button("Switch to Beta", dialog()).click());
+    await start();
+    await confirm();
+    expect(request).toHaveBeenCalledOnce();
+    await act(async () => button("Try again").click());
+    expect(request).toHaveBeenCalledOnce();
+    expect(button("Update to 1.1.0")).toBeUndefined();
+    expect(button("Switch to Beta")).toBeUndefined();
+    await report();
+    await start();
+    expect(request).toHaveBeenCalledOnce();
+    await confirm();
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[1]).toEqual(request.mock.calls[0]);
+  });
+
+  it.each(["pending", "failed"] as const)(
+    "dismisses a second confirmation when the first update appears as %s",
+    async (result) => {
+      const { request, report } = await mount();
+      request.mockRejectedValueOnce(new Error("Lost reply"));
+      await act(async () => button("Update to 1.1.0").click());
+      await act(async () => button("Update", dialog()).click());
+      await act(async () => button("Try again").click());
+      await report();
+      await act(async () => button("Update to 1.1.0").click());
+      // An unchanged long poll leaves the question open.
+      await report();
+      expect(dialog()).not.toBeNull();
+      await report({
+        revision: "host:2",
+        operation: {
+          id: "first",
+          intent: { action: "update" },
+          state: result,
+          fromVersion: state.currentVersion,
+          targetVersion: null,
+          incarnationId: null,
+          detail: null,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+      });
+      expect(dialog()).toBeNull();
+      expect(request).toHaveBeenCalledOnce();
+      if (result === "failed") {
+        // A deliberate new attempt after seeing the result is a new request.
+        await act(async () => button("Update to 1.1.0").click());
+        await act(async () => button("Update", dialog()).click());
+        expect(request).toHaveBeenCalledTimes(2);
+        expect(request.mock.calls[1]![0].idempotencyKey).not.toBe(
+          request.mock.calls[0]![0].idempotencyKey,
+        );
+      }
+    },
+  );
 
   it("shows the account-wide switch and a compact list of other devices on the main computer", async () => {
     const { node } = await mount({ ...state, status: "downloaded" });
@@ -200,6 +271,7 @@ describe("account updates in General", () => {
     expect(node.textContent).toContain("On · Set on Studio Mac for all your computers");
     await act(async () => button("Restart now").click());
     expect(dialog().querySelector("li")).toBeNull();
+    expect(dialog().textContent).toContain("can interrupt work");
     expect(updates.update).not.toHaveBeenCalled();
     await act(async () => button("Restart").click());
     expect(updates.update).toHaveBeenCalledExactlyOnceWith("install");

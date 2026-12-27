@@ -60,10 +60,9 @@ export const menuBarCopy = {
   "menubar.openAtLogin": "Open at login",
   "menubar.quit": "Quit",
   "menubar.quit.title": "Quit Opensteer?",
-  "menubar.quit.body": "Agents can’t use this Mac until you open it again.",
-  "menubar.quit.bodyHome":
-    "Your agents run on this Mac, so your phone and other devices can’t use Opensteer until then either.",
-  "menubar.quit.bodyUnknown": "Opensteer can’t tell right now whether agents are using this Mac.",
+  "menubar.quit.body": "Quitting stops agents from using this Mac until you reopen Opensteer.",
+  "menubar.quit.bodyHome": "Quitting may interrupt work on this Mac and disconnect other devices.",
+  "menubar.quit.bodyUnknown": "Quitting stops Opensteer on this Mac and may interrupt work.",
   "common.cancel": "Cancel",
 } as const;
 

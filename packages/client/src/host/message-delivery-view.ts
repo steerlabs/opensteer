@@ -23,6 +23,26 @@ export function messageDeliveryActions(
   return [];
 }
 
+/** An attempted send waiting for an answer may have arrived. It needs its
+ * own status even when a later, unsent message follows it. */
+export function messageDeliveryStatus(
+  message: {
+    readonly phase: MessageDeliveryPhase;
+    readonly attempted: boolean;
+    readonly showStatus: boolean;
+    readonly waiting?: string | null | undefined;
+    readonly rejection?: string | null | undefined;
+  },
+  quiet: boolean,
+): string | null {
+  if (message.phase === "rejected") return message.rejection ?? "";
+  if (message.phase === "restoring") return "Returning to draft";
+  if (message.phase === "waiting" && message.attempted) return "Not confirmed yet";
+  if (!message.showStatus || message.phase === "delivered") return null;
+  if (message.phase === "waiting") return message.waiting || "Waiting to send";
+  return quiet ? null : "Sending…";
+}
+
 /**
  * Which messages of a transcript's run carry the status line: a run of waiting
  * messages says it once, under the last, as a grouped receipt does.

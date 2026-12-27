@@ -1,6 +1,5 @@
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { useRemoteDesktopUpdate } from "@opensteer/client/react";
-import type { DesktopUpdateAction } from "@opensteer/client/settings";
 import { DeploymentIdSchema } from "@opensteer/core";
 import { BridgeDesktopUpdates } from "../../desktop/deployment-updates.js";
 import type { PlaceRow } from "../../desktop/places.js";
@@ -17,7 +16,7 @@ export function PlaceUpdate({ row }: { readonly row: Pick<PlaceRow, "id" | "name
     [bridge, row.id],
   );
   const visible = usePageVisible();
-  const { run, view } = useRemoteDesktopUpdate(
+  const { run, view, confirming, setConfirming } = useRemoteDesktopUpdate(
     updates,
     row.name,
     updates !== null && visible,
@@ -31,10 +30,6 @@ export function PlaceUpdate({ row }: { readonly row: Pick<PlaceRow, "id" | "name
       if (places.snapshot.account.status !== "signed-in") await places.bridge.signIn();
     },
   );
-  const [confirming, setConfirming] = useState<Extract<
-    DesktopUpdateAction,
-    { readonly kind: "request" }
-  > | null>(null);
   if (updates === null || view.hidden) return null;
   if (confirming)
     return (

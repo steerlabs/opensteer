@@ -9,7 +9,7 @@ import type {
 import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
-import { AppUpdateProvider } from "./app-update.js";
+import { AppUpdateAction, AppUpdateGate, AppUpdateProvider } from "./app-update.js";
 import {
   ConnectionGateScope,
   ConnectionGateView,
@@ -201,7 +201,59 @@ it("respects presenter retry authority on the gate and details while keeping sec
   }
 });
 
-it("resolves update-app on gates and pills from AppUpdateProvider across Desktop and Web", async () => {
+async function answerRestart(label: string) {
+  const dialogs = document.querySelectorAll('[role="dialog"]');
+  expect(dialogs).toHaveLength(1);
+  expect(dialogs[0]!.textContent).toContain("Finish sign-ins first.");
+  const button = [...dialogs[0]!.querySelectorAll("button")].find((b) => b.textContent === label);
+  expect(button).toBeDefined();
+  await act(async () => button!.click());
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+}
+
+it.each([
+  ["setup and the place chooser", <AppUpdateAction compact />],
+  ["a blocked app before it connects", <AppUpdateGate detail="Update this app to continue." />],
+] as const)("retries only the download in %s and asks before restart", async (_, surface) => {
+  const failed: DesktopUpdateState = {
+    status: "error",
+    failed: "download",
+    channel: "stable",
+    currentVersion: "1.0.0",
+    latestVersion: "1.1.0",
+    availableVersion: "1.1.0",
+    downloadPercent: null,
+  };
+  const updates: DesktopUpdatesBridge = {
+    get: async () => failed,
+    onChanged: () => () => undefined,
+    setChannel: vi.fn(),
+    update: vi.fn(async () => ({ ...failed, status: "downloaded" as const, failed: null })),
+  };
+  const node = document.createElement("div");
+  const root = createRoot(node);
+  const primary = () => node.querySelector<HTMLButtonElement>(".btn--primary")!;
+  try {
+    await act(async () =>
+      root.render(
+        <AppUpdateProvider bridge={{ updates, openExternalUrl: vi.fn() }}>
+          {surface}
+        </AppUpdateProvider>,
+      ),
+    );
+    expect(primary().textContent).toBe("Try again");
+    await act(async () => primary().click());
+    expect(updates.update).toHaveBeenCalledExactlyOnceWith("stage");
+    expect(primary().textContent).toBe("Restart to update");
+    await act(async () => primary().click());
+    await answerRestart("Cancel");
+    expect(updates.update).toHaveBeenCalledOnce();
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it("asks once per install from blocked gates and pills and offers reload on the web", async () => {
   const node = document.createElement("div");
   document.body.append(node);
   const root = createRoot(node);
@@ -255,7 +307,7 @@ it("resolves update-app on gates and pills from AppUpdateProvider across Desktop
   } as unknown as ClientConnection;
 
   try {
-    // Desktop: auto-checks when mounted in idle and shows one-click Update button even without secondary.
+    // The automatic check can run immediately. Installing needs a separate choice.
     await act(async () =>
       root.render(
         <AppUpdateProvider bridge={{ updates, openExternalUrl }}>
@@ -272,9 +324,15 @@ it("resolves update-app on gates and pills from AppUpdateProvider across Desktop
     );
     expect(updateBtn).toBeDefined();
     await act(async () => updateBtn?.click());
+    expect(updates.update).toHaveBeenCalledExactlyOnceWith("check");
+    await answerRestart("Cancel");
+    expect(updates.update).toHaveBeenCalledOnce();
+    await act(async () => updateBtn?.click());
+    await answerRestart("Restart");
+    expect(updates.update).toHaveBeenCalledTimes(2);
     expect(updates.update).toHaveBeenLastCalledWith("install");
 
-    // Stable up-to-date while blocked offers one-click Switch to Beta & update + Download fallback.
+    // Switching to Beta can install immediately, so ask before changing the channel too.
     act(() => push(makeState({ status: "up-to-date", channel: "stable" })));
     const betaBtn = [...node.querySelectorAll("button")].find(
       (b) => b.textContent === "Switch to Beta & update",
@@ -282,26 +340,39 @@ it("resolves update-app on gates and pills from AppUpdateProvider across Desktop
     expect(betaBtn).toBeDefined();
     expect(node.textContent).toContain("Download Opensteer");
     await act(async () => betaBtn?.click());
-    expect(updates.setChannel).toHaveBeenCalledWith("beta");
+    expect(updates.setChannel).not.toHaveBeenCalled();
+    await answerRestart("Switch to Beta & update");
+    expect(updates.setChannel).toHaveBeenCalledExactlyOnceWith("beta");
+    expect(updates.update).toHaveBeenCalledTimes(3);
     expect(updates.update).toHaveBeenLastCalledWith("install");
 
     // Downloaded update shows Restart to update on both the gate and the pill.
     act(() => push(makeState({ status: "downloaded", availableVersion: "0.1.825-insider" })));
     expect(node.textContent).toContain("Restart to update");
 
-    await act(async () =>
-      root.render(
-        <AppUpdateProvider bridge={{ updates, openExternalUrl }}>
-          <ConnectionGateScope>
-            <ShellConnectionPill
-              current={{ key: "personal", mark: "desktop", connection: updateRequiredConn }}
-            />
-          </ConnectionGateScope>
-        </AppUpdateProvider>,
-      ),
-    );
+    const showPill = (connection: ClientConnection) =>
+      act(async () =>
+        root.render(
+          <AppUpdateProvider bridge={{ updates, openExternalUrl }}>
+            <ConnectionGateScope>
+              <ShellConnectionPill current={{ key: "personal", mark: "desktop", connection }} />
+            </ConnectionGateScope>
+          </AppUpdateProvider>,
+        ),
+      );
+    await showPill(updateRequiredConn);
     const pillAction = node.querySelector<HTMLButtonElement>(".connection-pill__action");
     expect(pillAction?.textContent).toBe("Restart to update");
+    await act(async () => pillAction?.click());
+    await answerRestart("Cancel");
+    expect(updates.update).toHaveBeenCalledTimes(3);
+
+    // A later interruption should not reopen an unanswered restart question.
+    await act(async () => pillAction?.click());
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    await showPill(source.connection);
+    await showPill(updateRequiredConn);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
 
     // Web (bridge: null): the page comes from the Opensteer itself, so a reload is the update,
     // and the title says what the button does.
@@ -412,6 +483,9 @@ it("re-checks stale Stable up-to-date once across co-mounted surfaces and preser
       (b) => b.textContent === "Restart to update",
     );
     await act(async () => restartBtn?.click());
+    expect(update).toHaveBeenCalledExactlyOnceWith("check");
+    await answerRestart("Restart");
+    expect(update).toHaveBeenCalledTimes(2);
     expect(node.textContent).toContain("Couldn’t restart to update right now.");
     act(() => push(makeState({ status: "downloaded", availableVersion: "0.1.830" })));
     expect(node.textContent).toContain("Couldn’t restart to update right now.");

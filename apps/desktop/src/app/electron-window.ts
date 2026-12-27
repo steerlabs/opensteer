@@ -51,11 +51,18 @@ export function desktopWindowChromeOptions(platform: NodeJS.Platform): DesktopWi
 }
 
 export function desktopQuitShortcut(
-  input: Pick<Electron.Input, "control" | "key" | "meta" | "type">,
+  input: Pick<Electron.Input, "alt" | "control" | "key" | "meta" | "shift" | "type">,
   platform: NodeJS.Platform,
 ): boolean {
-  const modifier = platform === "darwin" ? input.meta : input.control;
-  return input.type === "keyDown" && modifier && input.key.toLowerCase() === "q";
+  const modifier =
+    platform === "darwin" ? input.meta && !input.control : input.control && !input.meta;
+  return (
+    input.type === "keyDown" &&
+    !input.alt &&
+    !input.shift &&
+    modifier &&
+    input.key.toLowerCase() === "q"
+  );
 }
 
 export function configureDesktopSession(
