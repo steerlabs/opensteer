@@ -117,7 +117,7 @@ import {
   type BrowserSessionRequestGate,
 } from "./browser-session-policy.js";
 import { ElectronClipboardWrites } from "./electron-clipboard-writes.js";
-import { ElectronPageBridge } from "./electron-page-bridge.js";
+import { ElectronPageBridge, PageRefusedError } from "./electron-page-bridge.js";
 import type { TabCaptureLease } from "./capture/tab-capture-service.js";
 import {
   acquireElectronLocalProfile,
@@ -1891,6 +1891,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
   #paintedRendererGeneration = -1;
   #metricsSurfaceRevision = 0;
   #renderingDemand = false;
+  #capturingRestore = false;
   #placementDemand = 0;
   #previewDemand = 0;
   #hidden = false;
@@ -2977,17 +2978,29 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
   }
 
   async captureRestore(): Promise<unknown | null> {
+    // A page that stays silent is not asked again beside it: its late answer may be of a document
+    // that has gone.
+    if (this.#capturingRestore) throw new Error("The page has not answered the last capture.");
+    this.#capturingRestore = true;
+    try {
+      return await this.#readRestore();
+    } catch (error) {
+      // Null refuses this document, which only its own answer can.
+      if (error instanceof PageRefusedError || error instanceof z.ZodError) return null;
+      throw error;
+    } finally {
+      this.#capturingRestore = false;
+    }
+  }
+
+  async #readRestore(): Promise<unknown | null> {
     if (this.#pageBridge.hasMainFrame(this.#webContents)) {
-      try {
-        const storage = await this.#pageBridge.readSessionStorage(this.#webContents);
-        return boundPageRestore({
-          entries: this.#webContents.navigationHistory.getAllEntries(),
-          index: this.#webContents.navigationHistory.getActiveIndex(),
-          sessionStorage: ElectronPageRestoreSchema.shape.sessionStorage.parse(storage),
-        });
-      } catch {
-        return null;
-      }
+      const storage = await this.#pageBridge.readSessionStorage(this.#webContents);
+      return boundPageRestore({
+        entries: this.#webContents.navigationHistory.getAllEntries(),
+        index: this.#webContents.navigationHistory.getActiveIndex(),
+        sessionStorage: ElectronPageRestoreSchema.shape.sessionStorage.parse(storage),
+      });
     }
     const cdp = await this.cdp();
     const frame = z

@@ -26,6 +26,11 @@ import { z } from "zod";
 
 const faviconByteLimit = 1_024 * 1_024;
 const faviconFetchTimeoutMs = 1_500;
+/**
+ * How long a page may take to answer about its icon. It has its own, short limits for the work; but
+ * a hidden page gets little of a busy computer, and asking it again would only end what it has begun.
+ */
+export const faviconPatienceMs = 60_000;
 const defaultRpcTimeoutMs = 2_000;
 
 const planSchema = z.object({ key: z.string().max(64), count: z.number().int().min(0).max(9) });
@@ -115,6 +120,9 @@ async function runBounded<T>(
   return !failed;
 }
 
+/** The page answered that it cannot do what it was asked. One that gave no answer never said so. */
+export class PageRefusedError extends Error {}
+
 /**
  * Main-process IPC coordinator for Electron browser pages' isolated preload world.
  * Keeps human browsing 100% debugger-free: titles, favicons, dialogs, editing/autofill,
@@ -199,7 +207,9 @@ export class ElectronPageBridge {
     if (payload.ok === true) pending.resolve(payload.value);
     else
       pending.reject(
-        new Error(typeof payload.error === "string" ? payload.error : "Preload RPC failed."),
+        new PageRefusedError(
+          typeof payload.error === "string" ? payload.error : "Preload RPC failed.",
+        ),
       );
   };
 
@@ -1142,14 +1152,14 @@ export class ElectronPageBridge {
     let dirty = false;
     let force = false;
     let running: Promise<void> | null = null;
-    let revision = 0;
     let lastKey: string | null = null;
     let attemptKey: string | null = null;
     let attempts = 0;
     let retryAfter = 0;
     let nextRead = 0;
     let wake: ReturnType<typeof setTimeout> | null = null;
-    let fetchAbort: AbortController | null = null;
+    /** Ends when another document or another icon is asked about. */
+    let subject = new AbortController();
 
     const clearWake = () => {
       if (wake) clearTimeout(wake);
@@ -1174,97 +1184,86 @@ export class ElectronPageBridge {
         });
     };
 
+    /** Null for silence, at once when nobody needs the answer any more. Undefined for a refusal. */
+    const ask = (method: string, args: readonly unknown[]) =>
+      this.#mainRpc(slot.webContents, method, args, faviconPatienceMs, subject.signal).catch(
+        (error: unknown) => (error instanceof PageRefusedError ? undefined : null),
+      );
+
+    const startOver = () => {
+      subject.abort();
+      subject = new AbortController();
+      lastKey = attemptKey = null;
+      attempts = retryAfter = nextRead = 0;
+      clearWake();
+    };
+
     const onFaviconEvent = (event: "changed" | "loaded") => {
       if (closed || !documentId) return;
-      if (event === "changed") {
-        revision++;
-        fetchAbort?.abort();
-        lastKey = attemptKey = null;
-        attempts = 0;
-        clearWake();
-        nextRead = 0;
-        force = true;
-      } else if (event === "loaded") {
-        attemptKey = null;
-        force = true;
-      }
-      dirty = true;
+      if (event === "changed") startOver();
+      clearWake();
+      attemptKey = null;
+      dirty = force = true;
       pump();
     };
+
+    const stop = () => {
+      closed = true;
+      clearWake();
+      subject.abort();
+    };
+    slot.onDestroy.add(stop);
 
     const wasEmpty = slot.faviconListeners.size === 0;
     slot.faviconListeners.add(onFaviconEvent);
     if (wasEmpty) this.#sendToMainFrame(slot, "opensteer:favicon-watch", true);
 
-    const readOpaqueInMain = async (url: string, myRevision: number): Promise<string | null> => {
-      let parsed: URL;
-      try {
-        parsed = new URL(url);
-      } catch {
-        return null;
-      }
-      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    const readOpaqueInMain = async (url: string, signal: AbortSignal): Promise<string | null> => {
+      if (!/^https?:/i.test(url)) return null;
       const session = slot.webContents.session as
         (Electron.Session & { fetch?: typeof fetch }) | undefined;
       if (typeof session?.fetch !== "function") return null;
-      fetchAbort?.abort();
-      const controller = new AbortController();
-      fetchAbort = controller;
-      const timer = setTimeout(() => controller.abort(), faviconFetchTimeoutMs);
+      const limit = AbortSignal.any([signal, AbortSignal.timeout(faviconFetchTimeoutMs)]);
+      let source: string;
       try {
-        const response = await session.fetch(parsed.href, {
-          credentials: "include",
-          signal: controller.signal,
-        });
-        if (!response.ok || !response.body || closed || myRevision !== revision) return null;
+        const response = await session.fetch(url, { credentials: "include", signal: limit });
+        if (!response.ok || !response.body) return null;
         const contentType = (response.headers.get("content-type") ?? "").split(";", 1)[0]!.trim();
         if (contentType && /^(text\/html|application\/json|text\/plain)$/i.test(contentType))
           return null;
         const { readBoundedResponse } = createBoundedResponseReader();
         const bytes = await readBoundedResponse(response, {
           maximumBytes: faviconByteLimit,
-          signal: controller.signal,
+          signal: limit,
         });
-        if (closed || myRevision !== revision || bytes.byteLength === 0) return null;
+        if (bytes.byteLength === 0) return null;
         const buffer = Buffer.from(bytes);
         const svg =
           /^image\/svg\+xml$/i.test(contentType) ||
           /^\s*(?:<\?xml[^>]*>\s*|<!--[\s\S]*?-->\s*)*<svg[\s>]/i.test(buffer.toString("utf8"));
         const mime = svg ? "image/svg+xml" : contentType || "image/png";
-        const dataUrl = `data:${mime};base64,${buffer.toString("base64")}`;
-        const normalized = await this.#mainRpc(
-          slot.webContents,
-          "faviconNormalize",
-          [dataUrl],
-          2_000,
-        ).catch(() => null);
-        const valid = BrowserFaviconSchema.safeParse(normalized);
-        return valid.success ? valid.data : null;
+        source = `data:${mime};base64,${buffer.toString("base64")}`;
       } catch {
         return null;
-      } finally {
-        clearTimeout(timer);
-        if (fetchAbort === controller) fetchAbort = null;
       }
+      if (signal.aborted) return null;
+      const valid = BrowserFaviconSchema.safeParse(await ask("faviconNormalize", [source]));
+      return valid.success ? valid.data : null;
     };
 
     const drain = async (): Promise<void> => {
       while (!closed && !dialogOpen && dirty) {
         dirty = false;
+        clearWake();
         const forced = force;
         force = false;
         if (!documentId || !isWebDocumentUrl(documentUrl)) {
           publish(null);
           return;
         }
-        if (!this.hasMainFrame(slot.webContents)) return;
-        const myRevision = revision;
-        const planRaw = await this.#mainRpc(slot.webContents, "faviconPlan", [], 1_500).catch(
-          () => null,
-        );
-        if (closed || dialogOpen || myRevision !== revision) return;
-        const parsedPlan = planSchema.safeParse(planRaw);
-        if (!parsedPlan.success) return;
+        const { signal } = subject;
+        const parsedPlan = planSchema.safeParse(await ask("faviconPlan", []));
+        if (signal.aborted || dialogOpen || !parsedPlan.success) return;
         const { key, count } = parsedPlan.data;
         if (count === 0) return;
         if (!forced && (key === lastKey || (key === attemptKey && attempts >= 3))) return;
@@ -1272,42 +1271,30 @@ export class ElectronPageBridge {
           attemptKey = key;
           attempts = 0;
         }
-        attempts++;
         nextRead = Date.now() + 200;
         let icon: string | null = null;
-        for (let index = 0; index < count; index++) {
-          if (closed || dialogOpen || myRevision !== revision) return;
-          const raw = await this.#mainRpc(slot.webContents, "faviconRead", [index], 2_000).catch(
-            () => null,
-          );
-          if (closed || dialogOpen || myRevision !== revision) return;
-          const result = faviconReadSchema.safeParse(raw);
+        for (let index = 0; index < count && !icon; index++) {
+          const answer = await ask("faviconRead", [index]);
+          // Silence says nothing about the icon. The page is asked again once it speaks.
+          if (signal.aborted || dialogOpen || answer === null) return;
+          const result = faviconReadSchema.safeParse(answer);
           if (!result.success) continue;
-          if (result.data.kind === "icon") {
-            icon = result.data.icon;
-            break;
-          }
+          if (result.data.kind === "icon") icon = result.data.icon;
           if (result.data.kind === "opaque" && result.data.url) {
-            const fetched = await readOpaqueInMain(result.data.url, myRevision);
-            if (fetched) {
-              icon = fetched;
-              break;
-            }
+            icon = await readOpaqueInMain(result.data.url, signal);
+            if (signal.aborted || dialogOpen) return;
           }
         }
-        if (closed || dialogOpen || myRevision !== revision) return;
         if (icon) {
           lastKey = key;
           retryAfter = 0;
           publish(icon);
-        } else if (attempts < 3) {
+        } else if (++attempts < 3) {
           retryAfter = Date.now() + 2_000;
           wake ??= setTimeout(() => {
             wake = null;
-            if (!closed && !dialogOpen) {
-              dirty = true;
-              pump();
-            }
+            dirty = true;
+            pump();
           }, 2_000);
         } else {
           publish(null);
@@ -1319,15 +1306,9 @@ export class ElectronPageBridge {
       refresh: (id, url) => {
         if (closed) return;
         if (documentId !== id) {
-          revision++;
-          fetchAbort?.abort();
+          startOver();
           documentId = id;
           documentUrl = url;
-          lastKey = attemptKey = null;
-          attempts = 0;
-          retryAfter = 0;
-          nextRead = 0;
-          clearWake();
         } else {
           documentUrl = url;
           if (retryAfter && Date.now() >= retryAfter) {
@@ -1349,10 +1330,8 @@ export class ElectronPageBridge {
       },
       close: async () => {
         if (closed) return;
-        closed = true;
-        revision++;
-        clearWake();
-        fetchAbort?.abort();
+        stop();
+        slot.onDestroy.delete(stop);
         slot.faviconListeners.delete(onFaviconEvent);
         if (slot.faviconListeners.size === 0 && this.hasMainFrame(slot.webContents)) {
           await this.#mainRpc(slot.webContents, "faviconStop", [], 250).catch(() => undefined);
@@ -1646,6 +1625,7 @@ export class ElectronPageBridge {
     method: string,
     args: readonly unknown[],
     timeoutMs: number,
+    signal?: AbortSignal,
   ): Promise<unknown> {
     const slot = this.#slots.get(webContents.id);
     if (!slot || webContents.isDestroyed())
@@ -1662,6 +1642,7 @@ export class ElectronPageBridge {
       args,
       undefined,
       timeoutMs,
+      signal,
     );
   }
 

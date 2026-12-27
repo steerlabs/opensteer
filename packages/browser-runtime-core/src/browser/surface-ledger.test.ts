@@ -125,6 +125,43 @@ describe("SurfaceLedger", () => {
     }
   });
   it.each([
+    ["does not answer in time", () => new Promise<never>(() => undefined)],
+    ["is lost on the way", () => Promise.reject(new Error("Frame navigated."))],
+  ])("tries a later sleep again when its question to the page %s", async (_how, silence) => {
+    vi.useFakeTimers();
+    const page = new FakePage({ url: "https://busy.test/" });
+    const ledger = new SurfaceLedger(new FakeContext([page]));
+    await ledger.start();
+    const record = [...ledger.policyRecords()][0]!;
+    try {
+      page.captureRestore = silence;
+      const sleeping = ledger.sleep(record.id, () => null);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await sleeping).toBe(false);
+      expect(record).toMatchObject({ lastRefusal: "capture-failed", unrestorable: false });
+      page.captureRestore = async () => ({ saved: true });
+      expect(await ledger.sleep(record.id, () => null)).toBe(true);
+      expect(record.restore?.engine).toEqual({ saved: true });
+    } finally {
+      vi.useRealTimers();
+      await ledger.closeOwnedPages();
+      await ledger.close();
+    }
+  });
+  it("leaves a page alone that says itself it cannot be restored", async () => {
+    const page = new FakePage({ url: "https://large.test/" });
+    page.captureRestore = async () => null;
+    const ledger = new SurfaceLedger(new FakeContext([page]));
+    await ledger.start();
+    const record = [...ledger.policyRecords()][0]!;
+    try {
+      expect(await ledger.sleep(record.id, () => null)).toBe(false);
+      expect(record).toMatchObject({ lastRefusal: "unrestorable", unrestorable: true });
+    } finally {
+      await ledger.close();
+    }
+  });
+  it.each([
     ["the tab itself wakes with its state", "restored", true],
     ["a fresh page opens at its address", "fresh", false],
     ["it slept with nothing to restore", "address", false],
