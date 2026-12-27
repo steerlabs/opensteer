@@ -385,7 +385,6 @@ export function Sidebar({
   useDoneTasks(hostClient);
   const doneList = useMemo(() => doneTaskList(directory.snapshot), [directory.snapshot]);
   const doneRows = doneList?.rows ?? list.done;
-  const doneCount = doneList ? doneList.total : doneRows.length;
   const [quietSeen, markQuietSeen] = useQuietSeen(quietSeenScope(directory.snapshot));
   const moved = useMemo(() => quietlyMoved(doneList, quietSeen, Date.now()), [doneList, quietSeen]);
   const showView = (next: TaskView) => {
@@ -842,7 +841,6 @@ export function Sidebar({
   if (mobileOpen) classes.push("sidebar--open");
   const days = doneView ? doneDays(doneRows, Date.now()) : [];
   const doneMore = doneList?.hasMore ?? list.hasMore;
-  const doneLine = doneCount > 0 || doneList?.hasMore === true || moved.length > 0;
   const scheduled = automations.summaries
     ? scheduledAutomations(automations.summaries, Date.now())
     : null;
@@ -871,7 +869,7 @@ export function Sidebar({
             ...activeRows.map((row) => row.key),
             ...(snoozed.length > 0 ? ["snoozed", ...snoozed.map((row) => row.threadId)] : []),
             ...(list.hasMore ? ["show-more"] : []),
-            ...(doneLine ? ["done-shelf"] : []),
+            "done-shelf",
           ];
   const chatKeys = managerOffer ? [managerOfferKey] : list.chats.map((row) => row.threadId);
   const rowKeys = [...chatKeys, ...pinnedRows.map((row) => row.key), ...viewKeys];
@@ -981,7 +979,6 @@ export function Sidebar({
                   onArrange={onArrange}
                   counts={{
                     active: activeCount,
-                    done: doneCount,
                     ...(scheduled ? { scheduled: scheduled.length } : {}),
                   }}
                   onChange={showView}
@@ -1225,7 +1222,11 @@ export function Sidebar({
                                 data-motion-key="done-empty"
                                 key="done-empty"
                               >
-                                Nothing in Done yet.
+                                {doneList ? (
+                                  "Nothing in Done yet."
+                                ) : (
+                                  <LoadingRows label="Loading Done" />
+                                )}
                               </li>,
                             ]
                           : []),
@@ -1262,23 +1263,18 @@ export function Sidebar({
                             ]
                           : []),
                         ...(list.hasMore ? [showMore("show-more")] : []),
-                        ...(doneLine
-                          ? [
-                              <DoneLine
-                                active={doneActive}
-                                count={doneCount}
-                                hostClient={hostClient}
-                                key="done-shelf"
-                                lineRef={doneShelf}
-                                moved={moved}
-                                onOpen={() => showView("done")}
-                                onOpenTask={openTask}
-                                onSeen={markQuietSeen}
-                                origins={origins}
-                                quietTaskDays={directory.snapshot.quietTaskDays}
-                              />,
-                            ]
-                          : []),
+                        <DoneLine
+                          active={doneActive}
+                          hostClient={hostClient}
+                          key="done-shelf"
+                          lineRef={doneShelf}
+                          moved={moved}
+                          onOpen={() => showView("done")}
+                          onOpenTask={openTask}
+                          onSeen={markQuietSeen}
+                          origins={origins}
+                          quietTaskDays={directory.snapshot.quietTaskDays}
+                        />,
                       ]),
               ]}
             </RowMotion>

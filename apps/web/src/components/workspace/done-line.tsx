@@ -58,13 +58,11 @@ function readSeen(scope: string | null): string | null {
 }
 
 /**
- * The last row of Tasks: Done and how many it holds. It opens Done in place
- * of Tasks. When the Host has just moved quiet tasks there, a "+N" beside it
- * opens a card that names them and moves them back.
+ * The last row opens Done in place of Tasks. When Home has moved quiet tasks
+ * there, "+N" opens a card that names them and lets the person move them back.
  */
 export function DoneLine({
   active,
-  count,
   hostClient,
   lineRef,
   moved,
@@ -76,7 +74,6 @@ export function DoneLine({
 }: {
   /** The open conversation is one of the Done tasks. */
   readonly active: boolean;
-  readonly count: number;
   readonly hostClient: HostClient;
   readonly lineRef: Ref<HTMLLIElement>;
   readonly moved: readonly TaskRow[];
@@ -113,7 +110,7 @@ export function DoneLine({
     >
       <button
         aria-current={active ? "true" : undefined}
-        aria-label={`Done, ${count} ${count === 1 ? "task" : "tasks"}`}
+        aria-label="Done"
         className="side-task__main side-done__main"
         onClick={onOpen}
         ref={main}
@@ -135,9 +132,6 @@ export function DoneLine({
           +{shown.length}
         </button>
       ) : null}
-      <span aria-hidden className="side-done__count">
-        {count}
-      </span>
       {card && chip.current ? (
         <Popover
           anchor={chip.current}
