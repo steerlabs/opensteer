@@ -7,8 +7,10 @@ import {
   holdHomeRelease,
   homeReleaseHeld,
   listHomeReleases,
+  longTrialWait,
   newerVersion,
   type HomeRelease,
+  type HomeTrialWait,
   type HomeUpdateFailure,
 } from "./home-releases.js";
 import { givenBilling, givenSubscription, isGiven } from "./given.js";
@@ -2886,13 +2888,17 @@ export class CloudComputerStore {
       | {
           lastUpdate: NonNullable<HomeHealthReport["lastUpdate"]>;
           updateFailure?: HomeUpdateFailure | undefined;
+        }
+      | {
+          lastUpdate: NonNullable<HomeHealthReport["lastUpdate"]>;
+          trialWait: HomeTrialWait;
         },
     supportsWorkspace = false,
   ) {
     // Reject bad credentials without a transaction. Recheck under the row
     // lock so rotation or deletion between the read and write wins.
     await this.#requireBootedHome(this.#db, id, authorization, "read");
-    const { setup, failed } = await this.#db.transaction().execute(async (tx) => {
+    const { setup, update } = await this.#db.transaction().execute(async (tx) => {
       const home = await this.#requireBootedHome(tx, id, authorization, "share");
       const receivedAt = this.#now();
       // Only a full Host report replaces health. Lock that row before the release row.
@@ -2907,7 +2913,11 @@ export class CloudComputerStore {
           .execute();
       }
       return {
-        failed: fullReport ? undefined : await this.#countFailedUpdate(tx, id, report, receivedAt),
+        update: fullReport
+          ? undefined
+          : "trialWait" in report
+            ? await this.#waitingUpdate(tx, report, receivedAt)
+            : await this.#countFailedUpdate(tx, id, report, receivedAt),
         setup:
           fullReport &&
           supportsWorkspace &&
@@ -2923,7 +2933,23 @@ export class CloudComputerStore {
         .filter(({ code }) => problemTable[code].severity === "needs-you")
         .map(({ code }) => code),
     );
-    return { codes: [...codes], failed };
+    return { codes: [...codes], update };
+  }
+
+  /** What the operator hears of a Home that cannot try its release for a day. It never counts as a failure. */
+  async #waitingUpdate(
+    tx: TransactionDb,
+    report: {
+      readonly lastUpdate: NonNullable<HomeHealthReport["lastUpdate"]>;
+      readonly trialWait: HomeTrialWait;
+    },
+    now: Date,
+  ) {
+    const { at, toVersion: version } = report.lastUpdate;
+    // A wait for one that is no longer given out is over.
+    if (!version || (await findHomeRelease(tx, this.#options.config))?.version !== version) return;
+    const message = longTrialWait(version, at, report.trialWait, now);
+    return message ? { held: false, version, message } : undefined;
   }
 
   // Two different Homes can stop the release they were offered. One alone cannot, whatever reason

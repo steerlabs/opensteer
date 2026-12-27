@@ -185,6 +185,51 @@ integration("the release a Cloud Computer is given", () => {
     expect(more).toEqual([]);
   });
 
+  it("tells the operator of a Home that cannot try its release for a day, and never counts it", async () => {
+    const [{ id, post }, second] = [await sold(), await sold()];
+    await name("1.2.8");
+    await name("1.2.9");
+    const since = f.now;
+    const wait = (trialWait = "memory", toVersion = "1.2.9", at = since) => ({
+      lastUpdate: { result: "waiting", at: reportTime(at), fromVersion: "1.2.3", toVersion },
+      trialWait,
+    });
+    const told = async (home: typeof second, payload: object) => {
+      f.logs.length = 0;
+      expect((await home.post(payload)).statusCode).toBe(204);
+      expect(said("account.home_release")).toEqual([]);
+      return said("account.cloud_computer.unhealthy");
+    };
+    minutes(23 * 60 + 58);
+    expect(await told({ id, post }, wait())).toEqual([]);
+    minutes(2);
+    const [line, ...more] = await told({ id, post }, wait());
+    expect(more).toEqual([]);
+    expect(line).toContain(id);
+    expect(line).toContain("update.failed");
+    expect(line).toContain("to try 1.2.9 on a copy of its database: it has too little free memory");
+    for (const reason of ["disk", "timeout"])
+      expect(await told(second, wait(reason))).toHaveLength(1);
+    // One that is no longer given out, and one whose clock runs ahead.
+    expect(await told(second, wait("disk", "1.2.8"))).toEqual([]);
+    expect(await told(second, wait("disk", "1.2.9", new Date(+f.now + 60_000)))).toEqual([]);
+
+    const { lastUpdate } = wait();
+    for (const mixed of [
+      { lastUpdate },
+      { ...wait(), updateFailure: "release" },
+      { ...wait(), trialWait: "anything else" },
+      { ...wait(), lastUpdate: { ...lastUpdate, result: "failed" } },
+    ])
+      expect((await post(mixed)).statusCode).toBe(400);
+
+    // Two Homes that wait hold nothing, and count for nothing when one fails later.
+    expect(await given()).toBe("1.2.9");
+    expect(await operator("home-releases")).toMatchObject({
+      releases: [{ version: "1.2.9", state: "named", wentBack: null }, {}],
+    });
+  });
+
   /** A running Home that reports a failed update, and whether our operator hears of a hold. */
   const reporter = async () => {
     const { id, post } = await sold();

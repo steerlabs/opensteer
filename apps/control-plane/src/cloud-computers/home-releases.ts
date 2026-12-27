@@ -80,6 +80,28 @@ export const FollowedReleaseSchema = HomeReleaseSchema.extend({
 export const HomeUpdateFailureSchema = z.enum(["release", "local", "unconfirmed"]);
 export type HomeUpdateFailure = z.infer<typeof HomeUpdateFailureSchema>;
 
+/** Why a Home has not yet tried a release on a copy of its database, in words for the operator. */
+const trialWaits = {
+  memory: "it has too little free memory",
+  disk: "its disk has too little room",
+  timeout: "making the copy takes too long",
+} as const;
+export const HomeTrialWaitSchema = z.enum(["memory", "disk", "timeout"]);
+export type HomeTrialWait = z.infer<typeof HomeTrialWaitSchema>;
+
+/** What the operator hears of such a wait, once it has lasted a day. Shorter ones end by themselves. */
+export function longTrialWait(
+  version: string,
+  since: string,
+  reason: HomeTrialWait,
+  now: Date,
+): string | undefined {
+  const at = Date.parse(since);
+  if (!(now.getTime() - at >= 24 * 60 * 60_000)) return undefined;
+  const minute = new Date(at).toISOString().slice(0, 16).replace("T", " ");
+  return `A Home has waited since ${minute} UTC to try ${version} on a copy of its database: ${trialWaits[reason]}. It keeps running what it has.`;
+}
+
 /** Whether `left` is a later version than `right`. Both are plain `x.y.z`. */
 export function newerVersion(left: string, right: string): boolean {
   const [a, b] = [left, right].map((version) => version.split(".").map(Number));
