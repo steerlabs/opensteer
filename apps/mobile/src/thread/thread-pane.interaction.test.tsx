@@ -5455,10 +5455,22 @@ describe("a task", () => {
     expect(text(container)).toContain("What would you like to do?");
   });
 
-  it("holds what waited behind a Stop, and the composer's circle resumes it", async () => {
+  it("holds queued work through a second Stop tap until a deliberate Resume", async () => {
     const task = taskAtWork();
     const waiting = said("Include the card fees", null);
     const host = fakeHost(
+      snapshotFor({
+        entries: [...task.entries, waiting],
+        run: { id: task.runId, status: "running" },
+        queue: [waitingInput(waiting, workId)],
+        threadId: workId,
+      }),
+    );
+    const { container } = await mount(host, workId);
+    const first = button(container, "Stop the task");
+    await press(container, "Stop the task");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    host.move(
       snapshotFor({
         entries: [
           ...task.entries.map((entry) =>
@@ -5472,7 +5484,18 @@ describe("a task", () => {
         threadId: workId,
       }),
     );
-    const { container } = await mount(host, workId);
+    try {
+      await act(async () => vi.advanceTimersByTimeAsync(0));
+      const next = button(container, "Resume");
+      await act(async () => next.click());
+      expect(host.stopTask).toHaveBeenCalledExactlyOnceWith(workId);
+      expect(host.resumeThreadInputQueue).not.toHaveBeenCalled();
+      expect(next).not.toBe(first);
+      await act(async () => vi.advanceTimersByTimeAsync(600));
+      expect(next.disabled).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
 
     const queued = container.querySelector('[aria-label="Queued messages"]');
     expect(queued?.textContent).toContain("Held. Send a message or tap Resume to go on.");
