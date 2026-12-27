@@ -2,6 +2,7 @@ import { usePopUps } from "../ui/pop-up.js";
 import { Alert } from "react-native";
 import {
   TaskHistoryContext,
+  forkNotice,
   useTaskHistory,
   rewindQuestion,
   rewindDescription,
@@ -345,7 +346,7 @@ interface ThreadPaneProps {
    */
   readonly onAnchorReleased?: (() => void) | undefined;
   /** Opens another Thread on this deployment: a delegation, or a sender. */
-  readonly onOpenThread: (threadId: string) => void;
+  readonly onOpenThread: (threadId: string, messageId?: string) => void;
   /**
    * Takes the reader away from a task that isn't on its Host, removed here or
    * on another device or never there, once the pane is in front of them.
@@ -1670,6 +1671,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     ],
   );
   const popUps = usePopUps();
+  const copyNotice = thread ? forkNotice(thread) : null;
   const historyActions = useTaskHistory(
     hostClient,
     threadId,
@@ -1686,7 +1688,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   const listHeader = useMemo(
     () => (
       <>
-        {thread?.forkedFrom ? (
+        {thread?.forkedFrom && !thread.forkedFrom.copyMessageId ? (
           <Pressable
             accessibilityRole="button"
             onPress={() => onOpenThread(thread.forkedFrom!.threadId)}
@@ -2149,6 +2151,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
             <>
               {mainComputerLine}
               <CompanyHeldNotice deploymentId={props.deploymentId} hostClient={hostClient} />
+              {copyNotice ? <ComposerNotice>{copyNotice}</ComposerNotice> : null}
               {continueOffer ? (
                 <ComposerNotice
                   action={{

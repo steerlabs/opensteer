@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import type { MessageEntry } from "../host/client.js";
 import { MockHostClient } from "../mock/mock-host-client.js";
-import { TaskHistoryContext, useTaskHistory } from "./use-task-history.js";
+import { TaskHistoryContext, useTaskHistory, forkNotice } from "./use-task-history.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -66,6 +66,7 @@ async function open(initial: { readonly threadId: string; readonly revision: str
   show(initial);
   return {
     log,
+    host,
     show,
     sent: () => dispatch.mock.calls.map(([command]) => command),
     /** The actions as the row last received them. */
@@ -118,4 +119,27 @@ it("acts on the task now shown, and drops an edit accepted for the one before", 
     expect.objectContaining({ type: "thread.rewind", threadId: "thr_b", expectedRevision: "9" }),
   ]);
   expect(task.log).toEqual(["thr_b opened thr_b-copy", "thr_b restored Earlier words"]);
+});
+
+it("only asks a capable Home for a reply folder and leaves input forks alone", async () => {
+  const task = await open({ threadId: "thr_a", revision: "4" });
+  await act(async () => task.row().fork!("msg_2", true));
+  const snapshot = task.host.getSnapshot();
+  vi.spyOn(task.host, "getSnapshot").mockReturnValue({ ...snapshot, replyFoldersAvailable: true });
+  await act(async () => task.row().fork!("msg_2", true));
+  await act(async () => task.row().fork!("msg_1"));
+  const [older, reply, input] = task.sent();
+  expect(older).not.toHaveProperty("withFiles");
+  expect(reply).toMatchObject({ withFiles: true });
+  expect(input).not.toHaveProperty("withFiles");
+});
+
+it("explains a new copy until its first send", () => {
+  const forkedFrom = { threadId: "thr_a", title: "Race results", copyMessageId: "msg_2" };
+  const thread = { forkedFrom, providerSessionId: null };
+  expect(forkNotice(thread)).toContain("ports");
+  const chatOnly = "Chat only: the folder changed during the copy.";
+  expect(forkNotice({ ...thread, forkedFrom: { ...forkedFrom, chatOnly } })).toBe(chatOnly);
+  expect(forkNotice({ ...thread, runQueued: true })).toBeNull();
+  expect(forkNotice({ ...thread, latestRunStatus: "completed" })).toBeNull();
 });

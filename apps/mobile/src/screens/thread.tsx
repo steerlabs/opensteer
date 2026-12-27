@@ -64,8 +64,14 @@ const AttachedThread = memo(function AttachedThread(props: {
         onGone={() => navigation.dispatch(StackActions.pop())}
         // Pushed: navigating to Thread from a Thread would replace this one,
         // and Back would skip past it.
-        onOpenThread={(id) =>
-          navigation.dispatch(StackActions.push("Thread", { deploymentId, threadId: id }))
+        onOpenThread={(id, messageId) =>
+          navigation.dispatch(
+            StackActions.push("Thread", {
+              deploymentId,
+              threadId: id,
+              ...(messageId ? { messageId } : {}),
+            }),
+          )
         }
         requestId={requestId ?? null}
         threadId={threadId}

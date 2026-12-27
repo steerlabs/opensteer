@@ -1,4 +1,4 @@
-import { useMessageHistory } from "@opensteer/client/react";
+import { useMessageHistory, useReplyHistory } from "@opensteer/client/react";
 import { accessSteps } from "@opensteer/client/react";
 import { AccessFailure, SettledAccess } from "./access/receipt.js";
 import { TranscriptRunContext } from "@opensteer/client/react";
@@ -1368,6 +1368,7 @@ function ConversationTurn({ turn, turnKey }: { turn: Turn; turnKey: string }) {
       {said.map((message) => (
         <ReplyBubble
           arrived={typed.current && !stood.has(message.id)}
+          run={settled && message === view.reply ? turn.run : null}
           key={message.id}
           message={message}
           turnKey={message === view.reply ? turnKey : null}
@@ -1457,11 +1458,13 @@ function useActivityAnchor(panelId: string | null, control: RefObject<HTMLElemen
  */
 function ReplyBubble({
   arrived = false,
+  run,
   message: preview,
   turnKey = null,
 }: {
   /** It replaced its typing on this screen, so it arrives rather than just stands there. */
   arrived?: boolean;
+  run?: RunEntry | null;
   message: MessageEntry;
   /** The turn it answers, whose Activity it offers; none for a reply no turn wrote. */
   turnKey?: string | null;
@@ -1482,20 +1485,24 @@ function ReplyBubble({
   const className = ["reply", arrived ? "reply--arrived" : "", holding ? "reply--menu" : ""]
     .filter(Boolean)
     .join(" ");
+  const { source, onFork } = useReplyHistory(message, run);
   const more = (
-    <ReplyMenu
-      activityPanelId={activityPanelId}
-      message={message}
-      onActivity={
-        openActivity && turnKey !== null && activity && activity.steps.length > 0
-          ? (opener) => openActivity(turnKey, opener)
-          : undefined
-      }
-      onOpenChange={setMenuOpen}
-      onReply={replyWith}
-      open={menuOpen}
-      whole={parts.length > 1}
-    />
+    <>
+      {onFork ? <ForkMark run={onFork} /> : null}
+      <ReplyMenu
+        activityPanelId={activityPanelId}
+        message={message}
+        onActivity={
+          openActivity && turnKey !== null && activity && activity.steps.length > 0
+            ? (opener) => openActivity(turnKey, opener)
+            : undefined
+        }
+        onOpenChange={setMenuOpen}
+        onReply={replyWith}
+        open={menuOpen}
+        whole={parts.length > 1}
+      />
+    </>
   );
   return (
     <TranscriptRunContext.Provider value={message.runId ?? null}>
@@ -1509,13 +1516,11 @@ function ReplyBubble({
             streaming={message.streaming === true && index === parts.length - 1}
           />
         ))}
-        {parts.length === 0 && visualTitle === null ? (
-          <div className="reply__line">{more}</div>
-        ) : null}
         <MessagePages pages={message.pages ?? []} />
         <MessagePlaces places={message.places ?? []} />
         <MessageAttachments attachments={message.attachments ?? []} visualTitle={visualTitle} />
-        {visualTitle === null ? null : <div className="reply__marks">{more}</div>}
+        {parts.length === 0 ? <div className="reply__marks">{more}</div> : null}
+        {source ? <ForkSource source={source} /> : null}
       </div>
     </TranscriptRunContext.Provider>
   );
@@ -1568,6 +1573,27 @@ function ReplyBubblePart({
   );
 }
 
+function ForkMark({ run }: { run: () => void }) {
+  return (
+    <button
+      aria-label="Fork from here"
+      title="Fork from here"
+      className="mark"
+      type="button"
+      onClick={run}
+    >
+      <Icon name="fork" />
+    </button>
+  );
+}
+function ForkSource({ source }: { source: { title: string; open: () => void } }) {
+  return (
+    <button className="mark mark--words" onClick={source.open} type="button">
+      Forked from {source.title}
+    </button>
+  );
+}
+
 interface ReplyMenuItem {
   readonly icon: IconName;
   readonly label: string;
@@ -1602,11 +1628,7 @@ function ReplyMenu({
   const moreRef = useRef<HTMLButtonElement | null>(null);
   useActivityAnchor(activityPanelId, moreRef);
   const menuId = useId();
-  const fork = useMessageHistory(message)?.fork;
   const items: ReplyMenuItem[] = [
-    ...(fork
-      ? [{ icon: "fork" as const, label: "Fork from here", run: () => fork(message.id) }]
-      : []),
     ...(onReply && message.body
       ? [{ icon: "reply" as const, label: "Reply", run: () => onReply(message) }]
       : []),
@@ -2033,6 +2055,7 @@ function TurnContent({
           return (
             <Reply
               copyable={status && !active && row.entry.id === turn.answerId}
+              run={turn.run}
               key={row.key}
               message={row.entry}
               streaming={live && row.entry.streaming === true}
@@ -2223,10 +2246,12 @@ const ReplyUsed = createContext<ReactNode>(null);
 
 function Reply({
   copyable = false,
+  run,
   message: preview,
   streaming: wasStreaming,
 }: {
   copyable?: boolean;
+  run?: RunEntry | null;
   message: MessageEntry;
   streaming: boolean;
 }) {
@@ -2236,6 +2261,7 @@ function Reply({
   const streaming = wasStreaming || message.streaming === true;
   const visualTitle = visualMessageTitle(client, message);
   const used = useContext(ReplyUsed);
+  const { source, onFork } = useReplyHistory(message, run);
   const words = visualTitle === null && message.body.trim() !== "";
   return (
     <TranscriptRunContext.Provider value={message.runId ?? null}>
@@ -2253,12 +2279,14 @@ function Reply({
         <MessagePages pages={message.pages ?? []} />
         <MessagePlaces places={message.places ?? []} />
         <MessageAttachments attachments={message.attachments ?? []} visualTitle={visualTitle} />
-        {copyable && !streaming && (words || used !== null) ? (
+        {copyable && !streaming && (words || used !== null || onFork) ? (
           <div className="msg--assistant__marks">
             {used}
             {words ? <CopyMark label="Copy reply" text={message.body} /> : null}
+            {onFork ? <ForkMark run={onFork} /> : null}
           </div>
         ) : null}
+        {source ? <ForkSource source={source} /> : null}
       </div>
     </TranscriptRunContext.Provider>
   );
