@@ -20,6 +20,7 @@ import {
 import { usePlace, usePlaceActivity, useTabStrip } from "@opensteer/client/react";
 import type { TabGroup, TabId, WorkOwner } from "@opensteer/core";
 import { observeResize } from "@opensteer/shared/resizeObserver";
+import { isCommittedPrimaryPress, preopenHostedTab } from "../browser/preopen-hosted.js";
 import { Icon } from "../icon.js";
 import { Popover } from "../popover.js";
 import { SidebarRestoreButton } from "../sidebar-chrome.js";
@@ -464,6 +465,10 @@ const StripTab = memo(function StripTab({
         aria-label={label}
         className="tab-strip__main"
         onClick={() => onOpen(place.destination)}
+        onPointerDown={(event) => {
+          if (!active && !unavailable && !place.asleep && isCommittedPrimaryPress(event))
+            preopenHostedTab(hostClient, place.key);
+        }}
         onKeyDown={(event) => {
           if (!(event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey))) return;
           event.preventDefault();
@@ -610,6 +615,10 @@ function AllTabsRow({
         aria-current={active ? "true" : undefined}
         className="picker__row"
         onClick={() => onOpen(place)}
+        onPointerDown={(event) => {
+          if (!active && !place.asleep && isCommittedPrimaryPress(event))
+            preopenHostedTab(hostClient, place.key);
+        }}
         role="menuitem"
         title={place.title}
         type="button"
