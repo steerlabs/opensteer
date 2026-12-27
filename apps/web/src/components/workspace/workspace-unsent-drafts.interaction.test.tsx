@@ -132,6 +132,26 @@ describe("what a person has written and not sent", () => {
     expect(savedDrafts()).toHaveLength(1);
   });
 
+  it("keeps Home's draft and its file when starting an automation", async () => {
+    await mounted("/", { mock: { automations: "absent" } });
+    await write(field(), "Review these notes");
+    await attach("notes.txt");
+    await until("The draft and its file were never saved", () => {
+      expect(savedDrafts().map((key) => composerDrafts.read(key))).toMatchObject([
+        { text: "Review these notes", files: [{ name: "notes.txt" }] },
+      ]);
+    });
+
+    await act(async () => {
+      await goTo?.("/automations");
+    });
+    await until("The empty automations page never appeared", () => element(".automations-first"));
+    await click(element(".automations-head .btn"));
+    await shown("New task", (path) => path === "/");
+    expect(composerText(field())).toBe("Review these notes");
+    expect(document.body.textContent).toContain("notes.txt");
+  });
+
   it("reopens a named Home draft from the sidebar", async () => {
     await mount("/?draft=workshop");
     await write(field(), "Plan the workshop");
