@@ -63,7 +63,8 @@ export const MessageDelivery = memo(function MessageDelivery(props: {
     >
       {props.children}
       {status === null ? null : (
-        <div className="delivery__status" key={status} role="status">
+        // One row for each phase: when only its words change, it keeps its buttons and the focus.
+        <div className="delivery__status" key={props.phase} role="status">
           {props.phase === "rejected" ? (
             <span className="delivery__reason">{status}</span>
           ) : (
