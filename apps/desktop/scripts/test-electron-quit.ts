@@ -510,13 +510,11 @@ try {
         ),
       );
     }
-    // Nothing had begun to stop before the signal, see above. Electron answers it on a Mac.
-    if (trial === "background")
+    // Nothing had begun to stop before the signal, see above, and the app itself heard it.
+    if (trial === "sigterm" || trial === "background")
       assert(
         rows(trial).some(
-          (row) =>
-            row.event === "desktop.shutdown.started" &&
-            ["SIGTERM", "before-quit"].includes(String(row.reason)),
+          (row) => row.event === "desktop.shutdown.started" && row.reason === "SIGTERM",
         ),
       );
     assert(rows(trial).some((row) => row.event === "test.local-runner-running"));
