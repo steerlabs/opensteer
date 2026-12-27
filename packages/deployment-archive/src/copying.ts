@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream, constants as fsConstants } from "node:fs";
-import { lstat, mkdir, open, readFile, readdir, rename, rm, symlink } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, readdir, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -29,6 +29,7 @@ import {
   type TarEntry,
   type TreeLook,
 } from "./container.js";
+import { makeLink } from "./links.js";
 import { type ArchiveTreeRoot } from "./manifest.js";
 import { SealedArchiveError, openArchive, sealArchive } from "./sealing.js";
 
@@ -871,7 +872,7 @@ export class TreeCopyReceiver {
   async #place(reader: BlockReader): Promise<PlacedPart> {
     const folders = new Set<string>();
     const touched = new Set<string>();
-    const links: { readonly path: string; readonly target: string; readonly name: string }[] = [];
+    const links: { readonly path: string; readonly target: string; readonly tree: string }[] = [];
     const modes: ArchiveDirectoryMode[] = [];
     const writing = new Set<Promise<void>>();
     let failed: unknown;
@@ -914,7 +915,7 @@ export class TreeCopyReceiver {
         if (segments.length === 0) throw new ArchiveFormatError("A tree root cannot be a file");
         if (entry.type === "SymbolicLink") {
           if (root !== linkedTree) throw new ArchiveFormatError(`${entry.path} is a link`);
-          links.push({ path, target: entry.linkpath!, name: entry.path });
+          links.push({ path, target: entry.linkpath!, tree: directory });
           continue;
         }
         if (entry.size > inMemoryFileBytes) {
@@ -938,9 +939,9 @@ export class TreeCopyReceiver {
       await Promise.allSettled(writing);
     }
     // Links last: nothing in a part is written through one it brought.
-    for (const { path, target } of links) {
+    for (const { path, target, tree } of links) {
       const arriving = join(this.#arriving, randomUUID());
-      await symlink(target, arriving);
+      await makeLink(target, arriving, tree, path);
       await rename(arriving, path);
     }
     for (const folder of touched) await syncDirectory(folder);
