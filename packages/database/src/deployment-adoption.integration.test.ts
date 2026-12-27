@@ -1312,7 +1312,8 @@ describeStore("restoring a backup", (test) => {
     // The same restore once more, at another time.
     await f.database
       .updateTable("mainComputer")
-      .set({ leaseRenewedAt: new Date("2026-12-24T19:52:45.000Z") })
+      // It held a lease, so its row is its own and outlives Resume.
+      .set({ leaseRenewedAt: new Date("2026-12-24T19:52:45.000Z"), restoreStandalone: false })
       .execute();
     await resumeAfterRestore(f.database, await restore(f));
     // An older handoff doesn't say when the copy was made: the estimate outlives Resume.
