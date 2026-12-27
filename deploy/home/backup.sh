@@ -148,12 +148,13 @@ backup_home() {
   snapshot_id=$(jq -ser '.[] | select(.message_type == "summary") | .snapshot_id | select(test("^[0-9a-f]{8,64}$"))' "$staging/restic-result.jsonl")
   printf 'snapshot %s saved\n' "$snapshot_id"
   echo 'Starting Home services.'
-  resume_after_backup=false
   if ! start_pod; then
+    resume_after_backup=false
     backup_failure restart-failed
     echo "Snapshot $snapshot_id was saved, but the Home did not start again. Start it with: sudo opensteer-home start" >&2
     return 1
   fi
+  resume_after_backup=false
   rm -f -- "$home_dir/backup.resume"
   if [[ $action == scheduled-backup ]]; then report_backup "$snapshot_id" "$completed_at"; fi
 }
@@ -349,13 +350,16 @@ restore_home() {
 
 cleanup_backup() {
   local result=$?
-  trap - EXIT INT TERM HUP
+  trap '' INT TERM HUP
+  trap - EXIT
   if [[ -n ${backup_signal:-} ]]; then echo "The operation was stopped by $backup_signal." >&2; fi
   if $cleanup_restore; then
     restore_rollback || echo 'Restore recovery is pending. The journal was retained.' >&2
   fi
-  rm -rf -- "$staging"
-  if ((result != 0)); then echo 'Its unfinished files were removed.' >&2; fi
+  if [[ -n $staging ]] && ! rm -rf -- "$staging"; then
+    echo 'Could not remove the unfinished files.' >&2
+    result=1
+  elif ((result != 0)); then echo 'Its unfinished files were removed.' >&2; fi
   if ${resume_after_backup:-false}; then
     echo 'The backup did not finish after Home services were stopped. Starting them again.' >&2
     if start_pod; then
@@ -367,6 +371,48 @@ cleanup_backup() {
     fi
   fi
   exit "$result"
+}
+
+# This job owns staging until its EXIT trap has finished recovering the Home.
+backup_operation() {
+  set +m
+  # Bash may unwind a function's locals before its EXIT handler. These
+  # belong to the worker process and live through its last cleanup.
+  staging= resume_after_backup=false cleanup_restore=false
+  trap cleanup_backup EXIT
+  trap 'backup_signal=SIGINT; exit 130' INT
+  trap 'backup_signal=SIGTERM; exit 143' TERM
+  trap 'backup_signal=SIGHUP; exit 129' HUP
+  if $interrupted; then exit 143; fi
+  staging=$(mktemp -d "$home_dir/backup.XXXXXX")
+  if [[ $action == snapshots ]]; then
+    [[ $# == 0 ]] || fail "Usage: opensteer-home snapshots"
+    restic_container "$restic_script"'snapshot snapshots --no-lock --host "$1" --tag opensteer-home' "$hostname"
+  elif [[ $action == restore ]]; then
+    restore_home "$@"
+  else
+    [[ $# == 0 ]] || fail "Usage: opensteer-home backup"
+    backup_home
+  fi
+  # Bash 3 can finish an asynchronous function without running its EXIT trap.
+  exit 0
+}
+
+interrupt_backup() {
+  interrupted=true
+  if [[ -n $operation ]] && ! $forwarded; then
+    trap '' INT TERM HUP
+    forwarded=true
+    # Only this shell can assign another job number. Check the leader and
+    # use the exact number even if the current job changes before the signal.
+    local job leader='^\[([0-9]+)\][+ -]?[[:space:]]+([0-9]+)[[:space:]]'
+    while IFS= read -r job; do
+      if [[ $job =~ $leader && ${BASH_REMATCH[2]} == "$operation" ]]; then
+        kill -TERM "%${BASH_REMATCH[1]}" 2>/dev/null || true
+        break
+      fi
+    done <<<"$(jobs -l)"
+  fi
 }
 
 backup_command() {
@@ -385,7 +431,7 @@ backup_command() {
       fail "Managed Cloud Computers are restored through the Opensteer Account."
     fi
   fi
-  local backup_mounts=() volume_args=() project hostname staging resume_after_backup=false cleanup_restore=false restored volume_set identity_secrets
+  local backup_mounts=() volume_args=() project hostname restored volume_set identity_secrets
   if ! backup_config; then
     [[ $action == scheduled-backup ]] && return 0
     fail "Configure RESTIC_REPOSITORY_FILE, RESTIC_PASSWORD_FILE, AWS_ACCESS_KEY_ID_FILE, and AWS_SECRET_ACCESS_KEY_FILE."
@@ -395,34 +441,24 @@ backup_command() {
     project=$(compose_project)
     restore_state
   fi
-  staging=$(mktemp -d "$home_dir/backup.XXXXXX")
   rm -f -- "$home_dir/backup.failure"
-  # The EXIT trap must run while these local variables and the operation lock are in scope.
-  # Interruption and termination end it like any failure, so cleanup always runs.
-  (
-    trap cleanup_backup EXIT
-    trap 'backup_signal=SIGINT; exit 130' INT
-    trap 'backup_signal=SIGTERM; exit 143' TERM
-    trap 'backup_signal=SIGHUP; exit 129' HUP
-    if [[ $action == snapshots ]]; then
-      [[ $# == 0 ]] || fail "Usage: opensteer-home snapshots"
-      restic_container "$restic_script"'snapshot snapshots --no-lock --host "$1" --tag opensteer-home' "$hostname"
-    elif [[ $action == restore ]]; then
-      restore_home "$@"
-    else
-      [[ $# == 0 ]] || fail "Usage: opensteer-home backup"
-      backup_home
-    fi
-  ) &
-  local operation=$! status=0
-  # A signal to this command reaches the operation and the command it is running, which
-  # returns at once; the operation then cleans up before this command returns.
-  trap 'kill -TERM "$operation" 2>/dev/null; pkill -TERM -P "$operation" 2>/dev/null || true' INT TERM HUP
-  wait "$operation" || status=$?
-  while kill -0 "$operation" 2>/dev/null; do
-    status=0
+  # Give the operation and its pipelines a private job. Keep the operation
+  # lock through cleanup, even when the parent is interrupted repeatedly.
+  local operation= status=0 interrupted=false forwarded=false shell_flags=$-
+  trap interrupt_backup INT TERM HUP
+  set -m
+  backup_operation "$@" </dev/null &
+  operation=$!
+  [[ $shell_flags == *m* ]] || set +m
+  if $interrupted; then
+    interrupt_backup
+  else
     wait "$operation" || status=$?
-  done
+  fi
+  if $interrupted; then
+    wait "$operation" 2>/dev/null || true
+    status=143
+  fi
   trap - INT TERM HUP
   if [[ $action == scheduled-backup ]] && declare -F record_backup_result >/dev/null; then
     if ((status == 0)); then
