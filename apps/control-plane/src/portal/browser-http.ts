@@ -4,6 +4,13 @@ import { ControlPlaneError } from "../server/errors.js";
 export const denyFraming = "frame-ancestors 'none'";
 
 /**
+ * An answer that is no page, opened as one: Opensteer's own pages stay with the person, so it is
+ * a page of no site at all, and nothing in it acts as this one. A program that asks for the
+ * answer notices nothing.
+ */
+const noPagePolicy = `sandbox; default-src 'none'; ${denyFraming}`;
+
+/**
  * The referrer policy of a page whose form posts to another site that checks where it came
  * from: an Opensteer's own address checks the handoff came from this site. A form post sends
  * `Origin: null` across sites under `same-origin` or `no-referrer`, so such a page sends only
@@ -18,9 +25,20 @@ export function secureBrowserResponse(reply: FastifyReply): void {
   if (!reply.hasHeader("referrer-policy")) void reply.header("referrer-policy", "same-origin");
   void reply
     .header("strict-transport-security", "max-age=31536000; includeSubDomains")
-    .header("permissions-policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
+    .header(
+      "permissions-policy",
+      // `unload`: see `asksAgain` in pages.ts.
+      "camera=(), microphone=(), geolocation=(), payment=(), usb=(), unload=(self)",
+    )
     .header("x-content-type-options", "nosniff")
     .header("x-frame-options", "DENY");
+  const type = reply.getHeader("content-type");
+  const page = typeof type === "string" && type.startsWith("text/html");
+  // A redirect is never shown, and signing in goes over them.
+  if (!page && (reply.statusCode < 300 || reply.statusCode >= 400)) {
+    void reply.header("content-security-policy", noPagePolicy);
+    return;
+  }
   const policy = reply.getHeader("content-security-policy");
   if (
     typeof policy !== "string" ||

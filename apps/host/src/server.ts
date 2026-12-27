@@ -2876,7 +2876,7 @@ export async function createHostServer(
         return { type: command.type, operation };
       }
       case "session.revoke":
-        await signOutDeviceSession(dependencies, userId, command.sessionId, owner.afterResponse);
+        await signOutDeviceSession(dependencies, owner, command.sessionId, owner.afterResponse);
         return { type: command.type };
       case "runner.enrollment.retire": {
         // Only the enrollment's own owner reaches it; anyone else is told it
@@ -3794,7 +3794,12 @@ export async function createHostServer(
     // Signing out the session that signed in (authenticated by its scope) only narrows.
     async (session, sessionId, afterResponse) => {
       await beforeNarrowing();
-      await signOutDeviceSession(dependencies, session.user.id, sessionId, afterResponse);
+      await signOutDeviceSession(
+        dependencies,
+        { userId: session.user.id, sessionId: session.id },
+        sessionId,
+        afterResponse,
+      );
     },
   );
 

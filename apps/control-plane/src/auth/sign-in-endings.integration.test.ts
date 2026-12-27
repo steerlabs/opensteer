@@ -336,7 +336,9 @@ integration("How a browser sign-in ends", () => {
       expect(ended.statusCode, ended.body).toBe(400);
       expect(ended.headers.location).toBeUndefined();
       expect(ended.body).not.toContain("elsewhere.example");
-      expect(ended.body).not.toContain("<script");
+      expect(ended.body).not.toContain("<script>provider");
+      // Its only script is the one every page has.
+      expect(ended.body.match(/<script/gu)).toHaveLength(1);
     }
   });
 

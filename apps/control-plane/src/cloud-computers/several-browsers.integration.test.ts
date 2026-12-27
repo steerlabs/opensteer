@@ -253,7 +253,9 @@ integration("Several cloud browsers of one computer", () => {
       main: false,
       name: "Work",
     });
-    for (const answer of answers) expect(answer).toEqual({ browser });
+    // Only the one that made it says so.
+    expect(answers.filter((answer) => "made" in answer)).toEqual([{ browser, made: true }]);
+    for (const answer of answers) expect(answer).toMatchObject({ browser });
     // Two different ones at once, with room for one.
     const both = await Promise.all([
       make({ key: key(), name: "Shop" }),

@@ -14,6 +14,7 @@ import {
   type BrowserPageFonts,
   type BrowserPageIcon,
 } from "@opensteer/shared/browserPage";
+import { createHash } from "node:crypto";
 import type { FastifyReply } from "fastify";
 import {
   accountSignInProviderLabel,
@@ -41,7 +42,8 @@ import { deviceWord, isHandheld, type BrowserPlatform } from "./platform.js";
  * Account host and the website read as one product, in the app's setup frame.
  *
  * The policy allows the inline stylesheet and this origin's own fonts, and
- * nothing else. A page that needs a script passes its own policy with a nonce.
+ * nothing else. A page that needs a script passes its own policy with a nonce, and
+ * `sendBrowserPage` adds the one script every page has.
  */
 export const browserPageContentSecurityPolicy = `default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; base-uri 'none'; ${denyFraming}`;
 
@@ -55,6 +57,22 @@ export function browserPagePolicyWithScript(nonce: string, extra: readonly strin
     "base-uri 'none'",
     denyFraming,
   ].join("; ");
+}
+
+/**
+ * On every page. Opensteer's own pages stay with the person: one they come back to is asked for
+ * again, and never shown as the browser kept it. A browser keeps no page that listens for its
+ * own end, and `unload=(self)` in `secureBrowserResponse` is what lets a page listen for it.
+ */
+const asksAgain = 'addEventListener("unload",()=>{})';
+const asksAgainSource = `'sha256-${createHash("sha256").update(asksAgain).digest("base64")}'`;
+
+function policyWithAsksAgain(policy: string): string {
+  const directives = policy.split("; ");
+  const scripts = directives.findIndex((directive) => directive.startsWith("script-src "));
+  if (scripts === -1) directives.push(`script-src ${asksAgainSource}`);
+  else directives[scripts] += ` ${asksAgainSource}`;
+  return directives.join("; ");
 }
 
 export function sendBrowserPage(
@@ -72,10 +90,13 @@ export function sendBrowserPage(
 ): string {
   void reply
     .header("cache-control", "no-store")
-    .header("content-security-policy", page.policy ?? browserPageContentSecurityPolicy)
+    .header(
+      "content-security-policy",
+      policyWithAsksAgain(page.policy ?? browserPageContentSecurityPolicy),
+    )
     .type("text/html; charset=utf-8");
   return renderBrowserPage({
-    body: page.body,
+    body: `${page.body}<script>${asksAgain}</script>`,
     title: page.title,
     ...(page.fonts ? { fonts: page.fonts } : {}),
     ...(page.preconnect ? { preconnect: page.preconnect } : {}),
