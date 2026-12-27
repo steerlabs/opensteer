@@ -153,9 +153,11 @@ export class ManagedConnector {
       [
         "tunnel",
         "--no-autoupdate",
+        // Within this time it tells Cloudflare that it goes. With none it can't, and for some
+        // seconds requests still go to a connector that is no more, also once the next one is up.
         // The Host is stopping too; long-lived tunnel sockets cannot drain on their own.
         "--grace-period",
-        "0s",
+        "1s",
         "--loglevel",
         "warn",
         "--metrics",
