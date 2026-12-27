@@ -251,6 +251,11 @@ it("says what the chosen version waits for, newer or older, and nothing of any o
   expect(row(at(2, [2, 3], "running", true), 2)).toEqual([refused, "Try again"]);
   expect(row(at(3, [3, 2], "offline", true), 3)).toEqual([refused, null]);
   expect(row(at(3, [3, 3]), 3)).toEqual([null, null]);
+  // A choice can leave a computer on a different version.
+  for (const current of [at(3, [3, 3], "offline"), at(3, [3, 2], "running", true)]) {
+    const { choice } = pluginVersionView(current, { version: 1, active: false });
+    expect.soft(choice?.confirm).toBe("Choosing version 1 of Messages keeps your local data.");
+  }
   const linear = plugin("Linear");
   expect(row(linear, linear.chosenVersion!)).toEqual([null, null]);
 });
@@ -337,10 +342,12 @@ describe("removing a plugin", () => {
     const messages = plugin("Messages");
     expect(pluginRemoval({ plugin: messages, hosted: null })).toEqual({
       label: "Remove Messages",
-      title: "Remove Messages?",
+      title: "Remove Messages from every computer?",
       lines: [
         "Texting Opensteer through iMessage stops.",
-        "It’s taken off Mac mini and Alex's MacBook Pro, and what you chose for it is forgotten.",
+        "Opensteer forgets this plugin’s settings on Mac mini and Alex's MacBook Pro.",
+        "Removal can delete data this plugin saved in Opensteer.",
+        "Opensteer tries to delete the plugin data it manages.",
         "If you add it again, it starts with everything its Mac allows, and macOS may ask again.",
       ],
       confirm: "Remove",
@@ -352,21 +359,72 @@ describe("removing a plugin", () => {
     expect(pluginComputerRemoval("Messages", macBook!)).toMatchObject({
       title: "Remove Messages from Alex's MacBook Pro?",
       lines: [
+        "Opensteer tries to delete the plugin data it manages.",
         "What you chose for it there is forgotten, and macOS may ask again if you add it back. It stays on your other computers.",
       ],
     });
   });
 
-  it("says what else goes, and that accounts stay", () => {
-    expect(
-      pluginRemoval({ plugin: plugin("Linear"), hosted: { public: true } as never }).lines,
-    ).toEqual([
-      "What you chose for it is forgotten.",
-      "If you add it again, it starts with everything allowed.",
-      "Its cloud copy and share links go too.",
-      "The accounts you connected stay saved.",
-    ]);
+  it("warns about other versions’ files on offline computers even with an independent server", () => {
+    const notes = plugin("Notes search");
+    const server = notes.server!;
+    const installations = plugin("Messages").server!.installations.map(({ name, deviceId }) => ({
+      ...server.installations[0]!,
+      name,
+      deviceId,
+      state: "offline" as const,
+    }));
+    const remove = (kind: "launch" | "attach") =>
+      pluginRemoval({
+        plugin: { ...notes, server: { ...server, kind, installations } },
+        hosted: null,
+      }).lines;
+    const offline =
+      "Files on Mac mini and Alex's MacBook Pro may remain even after they reconnect.";
+    expect.soft(remove("launch").join(" ")).toContain(offline);
+    const attached = remove("attach").join(" ");
+    expect.soft(attached).toContain(offline);
+    expect.soft(attached).toContain("delete any data it managed for other versions");
+    expect.soft(attached).toContain("leaves the server’s own files alone");
+    const single = pluginComputerRemoval(notes.name, installations[0]!, [], "attach").lines.join(
+      " ",
+    );
+    expect.soft(single).toContain("delete any data it managed for other versions");
+    expect(single).toContain("Files on Mac mini may remain even after it reconnects.");
   });
+
+  it("warns about past installations when the current version has no server", () => {
+    const notes = plugin("Notes search");
+    // The Home no longer lists retired copies or the names of their computers.
+    const removal = pluginRemoval({
+      plugin: { ...notes, server: null, version: 2, chosenVersion: 2 },
+      hosted: null,
+    });
+    const message = removal.lines.join(" ");
+    expect
+      .soft(message)
+      .toContain("may delete any data it managed for other versions on any computer");
+    expect
+      .soft(message)
+      .toContain("Files on offline computers may remain even after they reconnect");
+    expect(message).not.toContain(notes.server!.installations[0]!.name);
+  });
+
+  it.each([false, true])(
+    "warns about cloud data and keeps connected accounts (public %s)",
+    (isPublic) => {
+      expect(
+        pluginRemoval({ plugin: plugin("Linear"), hosted: { public: isPublic } as never }).lines,
+      ).toEqual([
+        "What you chose for it is forgotten.",
+        "Removal can delete data this plugin saved in Opensteer.",
+        "Opensteer may delete any data it managed for other versions on any computer. Files on offline computers may remain even after they reconnect.",
+        "If you add it again, it starts with everything allowed.",
+        "Opensteer requests deletion of the cloud copy and its saved data. Any share links may still work until deletion finishes.",
+        "The accounts you connected stay saved.",
+      ]);
+    },
+  );
 });
 
 describe("installing a plugin", () => {
