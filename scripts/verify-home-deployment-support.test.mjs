@@ -713,7 +713,6 @@ exit "$status"
       if [[ $1 == config ]]; then printf '%s' '{"name":"proof","services":{"gateway":{"environment":{"OPENSTEER_HOME_HOSTNAME":"home.example.test"}}}}'
       else echo "compose $*"; fi
     }
-    durable_marker() { :; }
     postgres_tool() { echo database; }
     start_pod() {
       if [[ -e $home_dir/upload ]]; then echo "upload still present" >&2; return 1; fi
@@ -733,12 +732,14 @@ exit "$status"
     upload_id_fixture=${"c".repeat(64)}
     docker() {
       case "$*" in
+        "ps -aq --no-trunc --filter label=org.opensteer.backup=$home_dir")
+          if [[ -f $home_dir/upload ]]; then echo "$upload_id_fixture"; fi ;;
         "start --attach $upload_id_fixture")
           restic_container "$(cat "$home_dir/upload")" "$hostname" ;;
         "wait $upload_id_fixture") echo 0 ;;
         "stop $upload_id_fixture")
           [[ -f $staging/database.dump ]] && touch "$home_dir/stopped" ;;
-        "rm -f $upload_id_fixture")
+        "rm $upload_id_fixture"|"rm -f $upload_id_fixture")
           rm "$home_dir/upload" ;;
         *) return 1 ;;
       esac
@@ -844,12 +845,63 @@ await test("a backup shows its progress and starts the Home again after a late f
   assert.match(failed.stdout, /compose stop .*\n.*started\n$/su, failed.stderr);
   assert.match(
     failed.stderr,
-    /connection reset by peer\nIts unfinished files were removed\.\nThe backup did not finish after Home services were stopped\. Starting them again\.\nHome services were started again\.\n/u,
+    /connection reset by peer\nIts unfinished files were removed\.\nStarting Home services again\.\nHome services were started again\.\n/u,
   );
   assert.deepEqual(
     readdirSync(home).filter((name) => name.startsWith("backup.")),
     [],
   );
+});
+
+await test("recovery removes only this Home's uploads before restarting after a hard kill", (t) => {
+  const { home } = backupHome(t);
+  const marker = resolve(home, "backup.resume");
+  const stage = resolve(home, "backup.abc123");
+  const other = resolve(home, "backup.xyz789");
+  mkdirSync(stage);
+  mkdirSync(other);
+  writeFileSync(marker, "backup.abc123\n");
+  const command = readFileSync("deploy/home/opensteer-home", "utf8");
+  const recovery = command.match(/^recover_home\(\) \{.*?^\}/msu);
+  assert.ok(recovery);
+  const script = `
+    export OPENSTEER_HOME_DIR=${quote(home)}
+    source deploy/home/common.sh
+    source deploy/home/backup.sh
+    ${recovery[0]}
+    upload_id_fixture=${"d".repeat(64)}
+    docker() {
+      case "$*" in
+        "ps -aq --no-trunc --filter label=org.opensteer.backup=$home_dir")
+          if [[ $mode == offline ]]; then return 1; fi
+          if [[ -e $home_dir/upload ]]; then echo "$upload_id_fixture"; fi ;;
+        "stop $upload_id_fixture") : ;;
+        "rm -f $upload_id_fixture") if [[ $mode != stuck ]]; then rm "$home_dir/upload"; fi ;;
+        *) return 1 ;;
+      esac
+    }
+    restore_rollback() { echo rollback; test ! -e "$home_dir/upload"; }
+    recover_switch() { echo switch; }
+    start_pod() { echo start; test ! -e "$home_dir/upload"; }
+    mode=$1
+    recover_home
+  `;
+  const recover = (mode) => spawnSync("bash", ["-c", script, "proof", mode], { encoding: "utf8" });
+  writeFileSync(resolve(home, "upload"), "");
+  for (const mode of ["offline", "stuck"]) {
+    const attempt = recover(mode);
+    assert.equal(attempt.status, 1);
+    assert.equal(attempt.stdout, "");
+    assert.match(attempt.stderr, /Home was left stopped/u);
+    assert.ok(existsSync(marker));
+    assert.ok(existsSync(stage));
+  }
+  const retry = recover("available");
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.equal(retry.stdout, "rollback\nswitch\nstart\n");
+  assert.equal(existsSync(marker), false);
+  assert.equal(existsSync(stage), false);
+  assert.ok(existsSync(other));
 });
 
 await test("A backup interrupted before launch leaves the Home running", (t) => {
@@ -905,14 +957,18 @@ for (const [stage, repository, signalAt] of [
       assert.doesNotMatch(stderr, /upload returned/u);
       if (stage === "upload") {
         assert.doesNotMatch(stdout, /snapshot .* saved/u);
+        assert.match(stderr, /may already have been saved.*opensteer-home snapshots/u);
         assert.equal(existsSync(resolve(home, "stopped")), true);
+      } else {
+        assert.match(stderr, /snapshot 1234abcd/u);
+        assert.doesNotMatch(stderr, /may already have been saved/u);
       }
       assert.equal(existsSync(resolve(home, "upload")), false);
       assert.match(stdout, /Uploaded 50%.*\nrecovering\nstarted\n$/su);
       assert.equal(stdout.match(/^started$/gmu)?.length, 1);
       assert.match(
         stderr,
-        /The operation was stopped by SIGTERM\.\nIts unfinished files were removed\.\nThe backup did not finish after Home services were stopped\. Starting them again\.\nHome services were started again\.\n/u,
+        /The operation was stopped by SIGTERM\.\n.*Starting Home services again\.\nHome services were started again\.\n/su,
       );
       assert.deepEqual(
         readdirSync(home).filter((name) => name.startsWith("backup.")),
