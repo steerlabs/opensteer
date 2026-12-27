@@ -202,16 +202,14 @@ async function stop(child: ChildProcess): Promise<void> {
     const kill = spawnSync(
       windowsSystem32Path(process.env, "taskkill.exe"),
       ["/PID", String(child.pid), "/T", "/F"],
-      { windowsHide: true, timeout: 15_000 },
+      { encoding: "utf8", windowsHide: true, timeout: 15_000 },
     );
-    // Exit 128 means the process tree was already gone.
-    if (kill.error || (kill.status !== 0 && kill.status !== 128)) {
-      throw new Error(
-        `taskkill.exe failed (${kill.error?.message ?? `exit ${kill.status ?? "unknown"}`})`,
-      );
-    }
+    // It also fails when a child ends by itself in that moment, so the app's own exit decides.
+    // A child it left behind still holds its files, and removing the data below fails.
+    const said = `${kill.error?.message ?? `exit ${kill.status ?? "unknown"}`} ${kill.stderr ?? ""}`;
     const result = await Promise.race([exit, delay(15_000).then(() => null)]);
-    if (!result) throw new Error("Desktop did not exit after taskkill.exe");
+    if (!result) throw new Error(`Desktop did not exit after taskkill.exe: ${said}`);
+    if (kill.status !== 0) console.log(`Desktop ended. taskkill.exe said: ${said}`);
     return;
   }
   child.kill("SIGTERM");

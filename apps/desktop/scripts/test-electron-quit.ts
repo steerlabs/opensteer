@@ -462,10 +462,14 @@ try {
     const finished = rows(trial).find(({ event }) => event === "desktop.shutdown.finished");
     assert(finished);
     assert(z.number().parse(finished.elapsedMs) < desktopShutdownTimeoutMs);
+    // Messaging starts only once an account is connected. Whatever started has to stop.
+    const messaging = rows(trial).some(
+      (row) => row.event === "test.child" && row.component === "messaging",
+    );
     for (const component of [
       "remote-access",
       "local-runners",
-      "messaging",
+      ...(messaging ? ["messaging"] : []),
       "browser",
       "runner",
       "host",
@@ -506,10 +510,13 @@ try {
         ),
       );
     }
+    // Nothing had begun to stop before the signal, see above. Electron answers it on a Mac.
     if (trial === "background")
       assert(
         rows(trial).some(
-          (row) => row.event === "desktop.shutdown.started" && row.reason === "SIGTERM",
+          (row) =>
+            row.event === "desktop.shutdown.started" &&
+            ["SIGTERM", "before-quit"].includes(String(row.reason)),
         ),
       );
     assert(rows(trial).some((row) => row.event === "test.local-runner-running"));
