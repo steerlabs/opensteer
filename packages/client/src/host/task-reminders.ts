@@ -1,6 +1,14 @@
 import type { HostClient } from "./client.js";
 import { mutationIdempotencyKey } from "./rpc-result.js";
 
+const indefinite = { label: "Indefinitely", until: "9999-12-31T23:59:59.000Z" };
+
+export function reminderTime(until: string): string {
+  return until === indefinite.until
+    ? indefinite.label
+    : new Date(until).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
 // Calendar choices use the clock and time zone of the device showing the menu.
 export function reminderChoices(now: Date) {
   const calendar = (days: number, hour: number) =>
@@ -29,7 +37,7 @@ export function reminderChoices(now: Date) {
         },
       ];
     })
-    .concat({ label: "Indefinitely", until: "9999-12-31T23:59:59.000Z" });
+    .concat(indefinite);
 }
 
 export function markTaskUnread(client: HostClient, threadId: string) {
