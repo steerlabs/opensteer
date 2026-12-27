@@ -2,7 +2,11 @@ import { statSync, unwatchFile, watch, watchFile, type FSWatcher, type Stats } f
 import { lstat } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type { RunnerAgentInstructionsReport } from "@opensteer/protocol";
-import { agentInstructionsErrorMessage, readAgentHomeInstructions } from "./agent-home.js";
+import {
+  agentInstructionsErrorMessage,
+  isOnThisComputer,
+  readAgentHomeInstructions,
+} from "./agent-home.js";
 
 type Result = RunnerAgentInstructionsReport["result"];
 
@@ -144,8 +148,11 @@ export function watchAgentHomeInstructions(
           message: agentInstructionsErrorMessage(error),
         }),
       );
+      const followed =
+        entry?.isSymbolicLink() === true &&
+        (await isOnThisComputer(path, agentHomePath).catch(() => false));
       if (signal.aborted) return;
-      syncSymlinkPoll(entry?.isSymbolicLink() === true, result.status === "present");
+      syncSymlinkPoll(followed, result.status === "present");
       await report(result).catch(() => undefined);
     });
     return reports;
