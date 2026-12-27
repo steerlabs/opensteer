@@ -6177,6 +6177,137 @@ describe("reads that race a repair", () => {
   });
 });
 
+describe("live replies after reading earlier messages", () => {
+  function replies(status: "running" | "completed") {
+    const f = fixture();
+    f.syncShell();
+    const attemptId = createId("runAttempt");
+    const alpha = createId("message");
+    const beta = createId("message");
+    const throughSequence = status === "completed" ? "6" : "2";
+    const run = {
+      id: `run:${runId}`,
+      kind: "run",
+      runId,
+      attemptId,
+      nodeId: null,
+      position: "1",
+      revision: status === "completed" ? "5" : "1",
+      isTurnStart: false,
+      createdAt: time,
+      view: { status },
+    };
+    // The window holds the Run card, but the first reply is on the preceding page.
+    const cut = f.detailSnapshot([{ ...item, position: "3" }]);
+    expect(
+      f.stream.receive({
+        ...cut,
+        throughSequence,
+        snapshot: {
+          ...cut.snapshot,
+          runs: [run],
+          nextBefore: { ...cursor, beforePosition: "3" },
+        },
+      }),
+    ).toBe(true);
+    expect(f.stream.receive({ ...f.address, type: "host.synchronized", throughSequence })).toBe(
+      true,
+    );
+
+    const reply = (id: typeof messageId, revision: string) => ({
+      ...item,
+      id,
+      messageId: id,
+      messageKind: "assistant" as const,
+      attemptId,
+      position: id === alpha ? "2" : "4",
+      revision,
+      view: {},
+    });
+    const revision = status === "completed" ? "4" : "2";
+    const rpc = {
+      "thread.items.page": async () => ({
+        ok: true,
+        data: {
+          kind: "page",
+          threadId,
+          nodeId: null,
+          revision,
+          items: [{ ...reply(alpha, revision), text: "Alpha done." }],
+          hasMore: false,
+          nextBefore: null,
+          nextAfter: null,
+        },
+      }),
+    } as unknown as import("@opensteer/protocol").HostApiClient;
+    const reader = new ScopedThreadReader(f.detail, rpc, new TranscriptBodies());
+    const liveBootId = crypto.randomUUID();
+    const live = (id: typeof messageId, afterSequence: string, text: string | null) => {
+      const frame = {
+        ...f.address,
+        type: "host.live",
+        handle: id === alpha ? 1 : 2,
+        liveBootId,
+        runId,
+        attemptId,
+        bindingGeneration: 1,
+        streamId: id,
+        itemId: id,
+        afterSequence,
+      };
+      expect(
+        f.stream.receive(
+          text === null
+            ? { ...frame, update: { operation: "close" } }
+            : {
+                ...frame,
+                item: reply(id, afterSequence),
+                update: { operation: "append", offset: 0, text, totalLength: text.length },
+              },
+        ),
+      ).toBe(true);
+    };
+    return { alpha, beta, live, reader, text: f.detail.text };
+  }
+
+  it("drops late text for a final reply and streams the next reply of the same Run", async () => {
+    const { alpha, beta, live, reader, text } = replies("running");
+    try {
+      expect(await reader.loadEarlier()).toBe(true);
+      live(alpha, "1", "Alpha ");
+      expect(text.get(alpha)).toBeUndefined();
+      live(beta, "2", "Beta");
+      expect(text.get(beta)?.text).toBe("Beta");
+      expect(reader.getSnapshot().entries).toMatchObject([
+        { kind: "run", status: "running" },
+        { id: alpha, body: "Alpha done." },
+        { id: item.id },
+        { id: beta, streaming: true },
+      ]);
+    } finally {
+      reader.dispose();
+    }
+  });
+
+  it("does not reopen an ended Run's stream when history supplies an older reply", async () => {
+    const { alpha, beta, live, reader, text } = replies("completed");
+    try {
+      // The Home closes each stream at Run end, even if this client missed its text.
+      live(beta, "5", null);
+      expect(await reader.loadEarlier()).toBe(true);
+      live(beta, "6", "late");
+      expect(text.get(beta)).toBeUndefined();
+      expect(reader.getSnapshot().entries).toMatchObject([
+        { kind: "run", status: "completed" },
+        { id: alpha, body: "Alpha done." },
+        { id: item.id },
+      ]);
+    } finally {
+      reader.dispose();
+    }
+  });
+});
+
 test("a repair snapshot retires stale live text for finalized items and checkpoint packs oversized live windows by bytes", () => {
   const f = fixture();
   f.syncShell();
