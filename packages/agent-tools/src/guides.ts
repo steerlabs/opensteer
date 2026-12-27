@@ -103,7 +103,7 @@ export function connectionInstructionsFor(
           ...(names.has("plugin_resume")
             ? ["For pending plugin input, use plugin_resume with the returned executionId instead."]
             : []),
-          "unknown, or a call that broke off without an answer, means it may have happened: check the current state before acting again. stopped_by_person: the person stopped you in Opensteer. Every call is refused until they press Resume there. declined_by_person: do not retry that action.",
+          "If a call returns unknown or breaks off without an answer, it may have happened. Check the current state before acting again. For stopped_by_person or a stopped ending, ask before restarting the work. For declined_by_person, do not retry that action.",
         ]
       : []),
     ...(hasDirectWork && names.has("opensteer_task_create")
