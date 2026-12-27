@@ -111,7 +111,7 @@ interface Standing {
   readonly move?: { readonly problem: string | null; readonly step: string } | null;
 }
 interface Snapshot {
-  readonly deployments: readonly { readonly deploymentId: string }[];
+  readonly selectedDeploymentId: string | null;
   readonly mainComputer?: Standing;
 }
 interface Shell {
@@ -595,9 +595,11 @@ try {
 
   await a.start();
   await a.setUp("Use this computer");
-  deployment = (
-    await until("the Home's number", 60_000, async () => (await a.snapshot()).deployments[0])
-  ).deploymentId;
+  deployment = await until(
+    "the Home's number",
+    60_000,
+    async () => (await a.snapshot()).selectedDeploymentId,
+  );
   await until("computer A answers", 60_000, () => a.ask("personal.shell.get"));
   // B can be added once A is reached through its own address.
   await until("computer A is reached from outside", 180_000, async () => {
