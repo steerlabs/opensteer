@@ -1,6 +1,7 @@
 import {
   AttachmentNameSchema,
   DeploymentIdSchema,
+  RunIdSchema,
   EnvironmentIdSchema,
   ThreadFolderSchema,
   ToolOutputImageMediaTypeSchema,
@@ -69,6 +70,16 @@ export const HomeDirectoryIdentitySchema = z.strictObject({
 });
 export type HomeDirectoryIdentity = z.infer<typeof HomeDirectoryIdentitySchema>;
 
+/** Fixed reasons keep filenames and operating-system errors off the wire. */
+export const ReplyFolderResultSchema = z.union([
+  z.strictObject({ copied: z.literal(true) }),
+  z.strictObject({
+    reason: z.enum(["missing", "unavailable"]),
+  }),
+]);
+export type ReplyFolderResult = z.infer<typeof ReplyFolderResultSchema>;
+const ForkFolderSchema = z.string().regex(/^Forks\/try-[a-f0-9]{32}$/u);
+export const replyFoldersCapability = "reply-folders-v1" as const;
 export const taskFilesCapability = "task-files-v1" as const;
 /** Answers `host.home-files.search`. */
 export const fileSearchCapability = "file-search-v1" as const;
@@ -185,6 +196,14 @@ export type RunnerAgentHomeReport = z.infer<typeof RunnerAgentHomeReportSchema>;
 const base = { ...RunnerConnectionFenceSchema.shape, requestId: z.uuid() };
 
 export const HostHomeFileRequestSchema = z.discriminatedUnion("type", [
+  // No path from a client and no file data in either direction.
+  z.strictObject({
+    ...base,
+    type: z.literal("host.home-files.reply"),
+    runId: RunIdSchema,
+    bindingGeneration: z.number().int().positive(),
+    folder: ForkFolderSchema,
+  }),
   z.strictObject({
     ...base,
     type: z.literal("host.home-files.interface"),
@@ -307,6 +326,7 @@ export const HostHomeFileRequestSchema = z.discriminatedUnion("type", [
 export type HostHomeFileRequest = z.infer<typeof HostHomeFileRequestSchema>;
 
 export const RunnerHomeFileDataSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("reply"), result: ReplyFolderResultSchema }),
   z.strictObject({
     kind: z.literal("interface"),
     merged: z

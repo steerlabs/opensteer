@@ -137,6 +137,11 @@ func main() {
 	}
 	if len(os.Args) >= 2 {
 		switch os.Args[1] {
+		case "reply-tree":
+			if runReplyTree(os.Args[2:]) != nil {
+				os.Exit(1)
+			}
+			return
 		case "shell-keygen":
 			if err := runShellKeygen(os.Args[2:], os.Stdout); err != nil {
 				fmt.Fprintln(os.Stderr, err)

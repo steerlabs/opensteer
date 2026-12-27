@@ -43,6 +43,14 @@ describe("what holding a message offers", () => {
   it("offers to fork a task from a reply, ahead of what copies it", () => {
     const fork = titles({ onFork: () => undefined, reportId: "message", selectable: true });
     expect(fork).toEqual(["Fork from here", "Copy", "Share…", "Report…"]);
+    expect(
+      titles({
+        onFork: () => undefined,
+        onReply: () => undefined,
+        worded: false,
+        reportId: "file",
+      }),
+    ).toEqual(["Fork from here", "Reply", "Report…"]);
   });
 
   it("lets an agent's message be reported, and never a person's own", () => {

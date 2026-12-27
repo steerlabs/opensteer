@@ -1,5 +1,5 @@
 import { useSecondClock } from "./second-clock.js";
-import { useMessageHistory } from "@opensteer/client/react";
+import { useMessageHistory, useReplyHistory } from "@opensteer/client/react";
 import { accessSteps, useAccessReceipt } from "@opensteer/client/react";
 import { AccessReceipt, AccessFailure } from "./access-receipt.js";
 import { TranscriptRunContext } from "@opensteer/client/react";
@@ -602,6 +602,10 @@ function ReplyBubble(props: {
     true,
   );
   const { onReply } = props;
+  const finished =
+    props.showSurfaces !== false &&
+    (props.turn === undefined || turnState(props.turn) === "settled");
+  const { source, onFork } = useReplyHistory(message, finished ? props.turn?.run : null);
   const visual = carriesVisual(client, message);
   const words = visual ? "" : message.body;
   const parts = useMemo(() => replyParts(words), [words]);
@@ -619,6 +623,7 @@ function ReplyBubble(props: {
           <ReplyPartRow
             key={index}
             onActivity={props.onActivity}
+            onFork={onFork}
             onReply={reply}
             part={part}
             reportId={message.id}
@@ -627,23 +632,11 @@ function ReplyBubble(props: {
             whole={parts.length > 1 ? message.body : undefined}
           />
         ))}
-        {visual ? (
-          // A hold here would be taken from the page, so its actions stand under it.
-          <>
-            <MessageAttachments attachments={message.attachments ?? []} title={message.body} />
-            <View style={styles.marks}>
-              <MessageMore
-                onActivity={props.onActivity}
-                onReply={reply}
-                reportId={message.id}
-                text=""
-              />
-            </View>
-          </>
-        ) : parts.length === 0 ? (
+        {!visual && parts.length === 0 ? (
           // With no words to hold, the files are what offers Reply, Run Details and Report.
           <MessageHold
             onActivity={props.onActivity}
+            onFork={onFork}
             onReply={reply}
             previewRadius={radius.md}
             reportId={message.id}
@@ -652,14 +645,27 @@ function ReplyBubble(props: {
             <MessageAttachments attachments={message.attachments ?? []} />
           </MessageHold>
         ) : (
-          <MessageAttachments attachments={message.attachments ?? []} />
+          <MessageAttachments
+            attachments={message.attachments ?? []}
+            {...(visual ? { title: message.body } : {})}
+          />
         )}
         <MessagePages pages={message.pages ?? []} />
         <MessagePlaces places={message.places ?? []} />
-        <HistoryActions message={message} />
+        {visual || onFork ? (
+          <View style={styles.marks}>
+            <MessageMore
+              onActivity={props.onActivity}
+              onFork={onFork}
+              onReply={reply}
+              reportId={message.id}
+              text={words}
+            />
+          </View>
+        ) : null}
+        {source ? <ForkSource source={source} /> : null}
         {/* The record of a finished reply; while its Run works, the conversation's header follows it. */}
-        {props.showSurfaces !== false &&
-        (props.turn === undefined || turnState(props.turn) === "settled") ? (
+        {finished ? (
           <ReplyPlaces
             turn={props.turn ?? { runId: message.runId, work: [] }}
             turnKey={props.turnKey}
@@ -674,6 +680,7 @@ function ReplyBubble(props: {
 const notOnlyParagraphs = /^\s*(?:[-*+]\s|\d{1,9}[.)]\s|#{1,6}\s|>|\|)/mu;
 
 function ReplyPartRow(props: {
+  readonly onFork: (() => void) | undefined;
   readonly onActivity: (() => void) | undefined;
   readonly onReply: (() => void) | undefined;
   readonly part: ReplyPart;
@@ -690,6 +697,7 @@ function ReplyPartRow(props: {
     <View style={styles.partRow}>
       <MessageHold
         code={part.kind === "code"}
+        onFork={props.onFork}
         onActivity={props.onActivity}
         onReply={props.onReply}
         previewRadius={bubble.radius}
@@ -1044,6 +1052,7 @@ function TurnRows(
                 <WorkRowView
                   active={active}
                   answer={row.entry.id === replyId}
+                  run={turn.run}
                   {...(usedInReply && row.entry.id === replyId ? { used: props.used } : {})}
                   highlightRequestId={highlightRequestId}
                   live={props.live}
@@ -1397,6 +1406,7 @@ export function SubagentSteps(props: {
 
 /** One row of a turn's work; a helper's progress redraws its own row, never these. */
 const WorkRowView = memo(function WorkRowView(props: {
+  readonly run?: RunEntry | null | undefined;
   readonly active: boolean;
   readonly answer?: boolean;
   readonly highlightRequestId: string | null;
@@ -1413,6 +1423,7 @@ const WorkRowView = memo(function WorkRowView(props: {
       return (
         <AssistantMessage
           answer={props.answer === true}
+          run={props.run}
           message={row.entry}
           {...(props.used === undefined ? {} : { used: props.used })}
         />
@@ -1592,6 +1603,7 @@ function carriesVisual(client: HostClient | null, message: MessageEntry): boolea
 }
 
 function AssistantMessage(props: {
+  readonly run?: RunEntry | null | undefined;
   /** The turn's finished last word, which is what a person came to copy. */
   readonly answer: boolean;
   readonly message: MessageEntry;
@@ -1607,7 +1619,7 @@ function AssistantMessage(props: {
     true,
   );
   const body = carriesVisual(client, message) ? "" : message.body;
-  const fork = useMessageHistory(message)?.fork;
+  const { source, onFork } = useReplyHistory(message, props.run);
   return (
     // No bubble, and the full measure: an agent's turn is long markdown with
     // headings, lists and code in it, and a bubble around that is a column
@@ -1633,15 +1645,12 @@ function AssistantMessage(props: {
               <CopyMark accessibilityLabel="Copy reply" style={styles.mark} text={body} />
             ) : null}
             <View style={body ? styles.markAfter : null}>
-              <MessageMore
-                onFork={fork ? () => fork(message.id) : undefined}
-                reportId={props.message.id}
-                text={body}
-              />
+              <MessageMore onFork={onFork} reportId={props.message.id} text={body} />
             </View>
             {props.used === undefined ? null : <View style={styles.markUsed}>{props.used}</View>}
           </View>
         )}
+        {source ? <ForkSource source={source} /> : null}
       </View>
     </TranscriptRunContext.Provider>
   );
@@ -1864,6 +1873,14 @@ export function Message(props: {
 /** A bubble fits its words unless they hold lists, headings or code, which take its whole measure. */
 function bubbleFit(body: string): string | null {
   return notOnlyParagraphs.test(body) || /^ {0,3}(?:`{3}|~{3})/mu.test(body) ? null : body;
+}
+
+function ForkSource({ source }: { source: { title: string; open: () => void } }) {
+  return (
+    <Pressable accessibilityRole="button" onPress={source.open}>
+      <AppText role="secondary">Forked from {source.title}</AppText>
+    </Pressable>
+  );
 }
 
 function HistoryActions({ message }: { message: MessageEntry }) {

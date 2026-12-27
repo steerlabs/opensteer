@@ -12,7 +12,11 @@ import {
   HttpHostClient,
   type UsageLimitRecoveryModel,
 } from "@opensteer/client/host";
-import { ActiveUsageLimitContext, type ActiveUsageLimit } from "@opensteer/client/react";
+import {
+  TaskHistoryContext,
+  ActiveUsageLimitContext,
+  type ActiveUsageLimit,
+} from "@opensteer/client/react";
 import { PersonalDetailSnapshotSchema } from "@opensteer/protocol/personal-sync";
 import { TranscriptItemSchema } from "@opensteer/protocol/transcript";
 import type {
@@ -179,6 +183,96 @@ function status(container: HTMLElement): HTMLElement {
 }
 
 describe("AgentTranscript work", () => {
+  it("offers one Fork from here beside Copy only for a finished reply", async () => {
+    const fork = vi.fn();
+    const source = { title: "Race results", messageId: "answer", open: vi.fn() };
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    const show = async (id: string, active = false, answer = note, confirmed = true) =>
+      act(async () => {
+        root.render(
+          <MemoryRouter>
+            <TaskHistoryContext value={{ fork, edit: vi.fn(), source }}>
+              <AgentTranscript
+                entries={[
+                  {
+                    ...run,
+                    status: active ? "running" : "completed",
+                    replyMessageId: confirmed ? id : null,
+                  },
+                  { ...answer, id },
+                ]}
+              />
+            </TaskHistoryContext>
+          </MemoryRouter>,
+        );
+      });
+    const action = () => container.querySelector('[aria-label="Fork from here"]');
+    await show("unfinished", false, note, false);
+    expect(action()).toBeNull();
+    await show("answer", true);
+    expect(action()).toBeNull();
+    await show("answer");
+    expect(action()?.parentElement?.querySelector('[aria-label="Copy reply"]')).toBeTruthy();
+    click(action());
+    expect(fork).toHaveBeenCalledWith("answer", true);
+    expect(container.querySelectorAll('[aria-label="Fork from here"]')).toHaveLength(1);
+    const link = container.querySelector('[data-message-id="answer"] .mark--words');
+    expect(link?.textContent).toBe("Forked from Race results");
+    click(link);
+    expect(source.open).toHaveBeenCalledOnce();
+    await show("file", false, {
+      ...note,
+      body: "",
+      attachments: [
+        {
+          type: "artifact",
+          artifactId: createId("attachment"),
+          name: "score.txt",
+          mediaType: "text/plain",
+          sizeBytes: 10,
+        },
+      ],
+    });
+    expect(container.querySelector('[aria-label="Copy reply"]')).toBeNull();
+    click(action());
+    expect(fork).toHaveBeenLastCalledWith("file", true);
+  });
+
+  it.each([false, true])(
+    "keeps Fork on copied replies and only requests files for the linked reply (conversation: %s)",
+    async (conversation) => {
+      const fork = vi.fn();
+      const container = document.createElement("div");
+      document.body.append(container);
+      const root = createRoot(container);
+      roots.push(root);
+      const source = { title: "Race results", messageId: "linked", open: vi.fn() };
+      for (const [id, link] of [
+        ["ordinary", undefined],
+        ["earlier", source],
+        ["linked", source],
+      ] as const) {
+        await act(async () => {
+          root.render(
+            <MemoryRouter>
+              <TaskHistoryContext value={{ fork, edit: vi.fn(), source: link }}>
+                <AgentTranscript
+                  conversation={conversation}
+                  entries={[{ ...note, id, runId: null }]}
+                />
+              </TaskHistoryContext>
+            </MemoryRouter>,
+          );
+        });
+        click(container.querySelector('[aria-label="Fork from here"]'));
+        expect(fork).toHaveBeenLastCalledWith(id, id === "linked");
+      }
+    },
+  );
+
   it.each(mcpPresentationScenarios)(
     "presents %s while running and after completion",
     (name, args, active, done) => {
@@ -2738,6 +2832,41 @@ describe("multi-answer folding in web transcript", () => {
     createdAt: "2026-08-16T10:00:05.000Z",
     id: "msg-answer-2",
   };
+
+  it.each(["interrupted", "failed", "completed"] as const)(
+    "keeps ordinary Fork on an earlier reply when the Run is %s",
+    (status) => {
+      const fork = vi.fn();
+      const container = document.createElement("div");
+      document.body.append(container);
+      const root = createRoot(container);
+      roots.push(root);
+      const replyMessageId = status === "completed" ? trailingNote.id : null;
+      const entries = [{ ...run, status, replyMessageId }, fullAnswer, tool(), trailingNote];
+      const draw = (conversation: boolean) =>
+        act(() =>
+          root.render(
+            <MemoryRouter>
+              <TaskHistoryContext value={{ fork, edit: vi.fn() }}>
+                <AgentTranscript conversation={conversation} entries={entries} />
+              </TaskHistoryContext>
+            </MemoryRouter>,
+          ),
+        );
+      const action = (id: string) =>
+        container.querySelector(`[data-message-id="${id}"] [aria-label="Fork from here"]`);
+      draw(true);
+      click(action(fullAnswer.id));
+      expect(fork).toHaveBeenCalledWith(fullAnswer.id, false);
+      if (replyMessageId) {
+        click(action(replyMessageId));
+        expect(fork).toHaveBeenLastCalledWith(replyMessageId, true);
+      }
+      draw(false);
+      expect(action(fullAnswer.id)).toBeNull();
+      expect(!!action(trailingNote.id)).toBe(!!replyMessageId);
+    },
+  );
 
   it("keeps earlier explicit final answers visible when folded in both task and conversation views", () => {
     const entries: TranscriptEntry[] = [

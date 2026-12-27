@@ -880,6 +880,8 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
   }),
   z.strictObject({
     type: z.literal("thread.fork"),
+    /** Try the reply's own files, never the current folder. Absent on older apps. */
+    withFiles: z.literal(true).optional(),
     idempotencyKey: idempotencyKeySchema,
     threadId: ThreadIdSchema,
     messageId: MessageIdSchema,

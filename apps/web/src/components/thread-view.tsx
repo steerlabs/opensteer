@@ -1,6 +1,7 @@
 import { mainComputerNotice } from "@opensteer/client/computers";
 import {
   TaskHistoryContext,
+  forkNotice,
   useTaskHistory,
   rewindQuestion,
   rewindDescription,
@@ -1572,7 +1573,7 @@ const ThreadView = memo(function ThreadView({
     hostClient,
     thread.id,
     thread,
-    (id) => nav.openConversation(nav.threadPath(id)),
+    (id, messageId) => nav.openConversation(nav.threadPath(id), messageId ? { messageId } : {}),
     popUps.failed,
     (accept) => {
       if (window.confirm(`${rewindQuestion}\n\n${rewindDescription}`)) accept();
@@ -1599,6 +1600,7 @@ const ThreadView = memo(function ThreadView({
       return saved;
     },
   );
+  const copyNotice = historyActions?.opening ?? (thread ? forkNotice(thread) : null);
   const threadPath = nav.threadPath(thread.id);
   const openSubagent = useCallback(
     (nodeId: string, replace: boolean) => {
@@ -1846,7 +1848,7 @@ const ThreadView = memo(function ThreadView({
                           <EmptyThread voice={voiceThread} />
                         )
                       ) : null}
-                      {thread.forkedFrom ? (
+                      {thread.forkedFrom && !thread.forkedFrom.copyMessageId ? (
                         <button
                           className="mark mark--words"
                           type="button"
@@ -1952,6 +1954,7 @@ const ThreadView = memo(function ThreadView({
                   ) : null}
                 </div>
                 <ComposerNoticeSlot />
+                {copyNotice ? <ComposerNotice about="next" icon="fork" title={copyNotice} /> : null}
                 {voiceThread ? null : (
                   <div className="running-now-slot">
                     {thread.taskList ? <TaskListCard list={thread.taskList} /> : null}

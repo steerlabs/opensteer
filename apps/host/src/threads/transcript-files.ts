@@ -54,6 +54,10 @@ export class TranscriptFiles {
     this.assets = assets;
     this.#opening = opening;
   }
+  // Waking invalidates the earlier read of the task and its grants.
+  withAwakeHome<T>(read: (home: AgentHomeFiles) => Promise<T>) {
+    return onceAwake(() => read(this.#opening.options.home));
+  }
   open(input: TranscriptFileOpenInput, actor: FileActor, signal?: AbortSignal) {
     return onceAwake(() => this.#open(input, actor, signal));
   }
@@ -202,7 +206,7 @@ export function createTranscriptFileServices({
   ...options
 }: ConstructorParameters<typeof AssetService>[0] & {
   /** Waits for a sleeping computer; false where it is awake or does not come. */
-  readonly wake?: (runnerId: RunnerId, signal: AbortSignal) => Promise<boolean>;
+  readonly wake?: (runnerId: RunnerId, signal: AbortSignal, reply: boolean) => Promise<boolean>;
 }) {
   const { access } = options;
   const assets = new AssetService(options);
@@ -216,7 +220,8 @@ export function createTranscriptFileServices({
       transport: {
         ...transport,
         requestHomeFile: async (runnerId, request, signal, ...rest) => {
-          if (await wake(runnerId, signal)) throw new ComputerWoke();
+          if (await wake(runnerId, signal, request.type === "host.home-files.reply"))
+            throw new ComputerWoke();
           return transport.requestHomeFile(runnerId, request, signal, ...rest);
         },
       },
