@@ -132,7 +132,7 @@ const screenshots: string[] = [];
 const pageErrors: string[] = [];
 const responsiveness = { initialMs: 0, appendPaintMs: [] as number[], composerPaintMs: 0 };
 
-async function installFixture(context: BrowserContext) {
+async function installFixture(context: BrowserContext, initial: TranscriptEntry[]) {
   // tsx names nested functions with a helper that the browser does not ship.
   await context.addInitScript("globalThis.__name = (value) => value;");
   await context.addInitScript(
@@ -154,6 +154,10 @@ async function installFixture(context: BrowserContext) {
       });
       let base: TranscriptFixtureSnapshot | undefined;
       let projected: TranscriptFixtureSnapshot | undefined;
+      const status = entries.some((entry) => entry.kind === "run" && entry.status === "running")
+        ? "running"
+        : "idle";
+      const messages = entries.filter((entry) => entry.kind === "message").length;
       let current = entries;
       let showRequests = false;
       Object.defineProperty(window, "opensteerLargeTranscriptRequests", {
@@ -199,7 +203,7 @@ async function installFixture(context: BrowserContext) {
                   ids.has(thread.id)
                     ? {
                         ...thread,
-                        status: showRequests && thread.id === first ? "waiting" : "idle",
+                        status: showRequests && thread.id === first ? "waiting" : status,
                         pendingRequests: showRequests && thread.id === first ? 1 : 0,
                         inputQueuePaused: false,
                       }
@@ -238,8 +242,8 @@ async function installFixture(context: BrowserContext) {
                         threadId,
                         byteCount: 0,
                         hasMore: false,
-                        itemCount: 1084,
-                        totalItems: 1084,
+                        itemCount: messages,
+                        totalItems: messages,
                         nextBefore: null,
                       },
                     ]),
@@ -253,8 +257,20 @@ async function installFixture(context: BrowserContext) {
         },
       });
     },
-    { entries: fixture.entries, first: threadA, second: threadB },
+    { entries: initial, first: threadA, second: threadB },
   );
+}
+
+async function openTranscript(entries: TranscriptEntry[]) {
+  const context = await web.browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await context.route(
+    (url) => url.origin !== web.origin,
+    (route) => route.fulfill({ status: 204, body: "" }),
+  );
+  await installFixture(context, entries);
+  const page = await context.newPage();
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  return page;
 }
 
 async function settle(page: Page) {
@@ -315,6 +331,7 @@ async function geometry(page: Page, newestMessageId = fixture.newestMessageId) {
         flexShrink: css.flexShrink,
         computedHeight: css.height,
         overflowY: css.overflowY,
+        overflowAnchor: css.getPropertyValue("overflow-anchor"),
       };
     });
     const body = boxes[1]!;
@@ -376,6 +393,7 @@ async function geometry(page: Page, newestMessageId = fixture.newestMessageId) {
       newestVisible: !!rect && rect.bottom > top && rect.bottom <= bottom,
       bodyOverflow: body.scrollHeight - body.clientHeight,
       tailGap: owner.scrollHeight - owner.clientHeight - owner.scrollTop,
+      overflowAnchor: owner.overflowAnchor,
       scrollOwner: phoneSheet ? ".thread__body" : ".transcript-scroll",
       composerOverlap: owner.bottom - composer.top,
       composerVisible: composer.top >= 0 && composer.bottom <= innerHeight + 1,
@@ -413,6 +431,117 @@ async function latest(page: Page, name: string, newestMessageId?: string) {
   expectThat(observed, observed.tailGap <= 2, "opening this task did not reach its latest content");
   expectThat(observed, observed.composerVisible, "the composer is outside the window");
   return observed;
+}
+
+// At the trace window boundary each new note displaces one above the viewport.
+// The scroll height can stay constant even as the browser moves the reader up.
+async function followRunningTask() {
+  const runId = "run_00000000-0000-4000-8000-000000000001";
+  const at = (n: number) => new Date(Date.UTC(2026, 9, 25, 0, 0, n)).toISOString();
+  const note = (n: number, body: string): TranscriptEntry => ({
+    kind: "message",
+    messageKind: "assistant",
+    id: `note-${n}`,
+    runId,
+    createdAt: at(n),
+    author: { kind: "platform", cause: "synthetic fixture" },
+    body,
+  });
+  const page = await openTranscript([
+    {
+      kind: "run",
+      id: `run:${runId}`,
+      runId,
+      createdAt: at(0),
+      status: "running",
+      replyMessageId: null,
+      error: null,
+    },
+    ...Array.from({ length: 31 }, (_, i) => note(i + 1, `Update ${i + 1}`)),
+  ]);
+  try {
+    await page.goto(`${web.origin}/tasks/${threadA}`);
+    await page.locator('[data-message-id="note-31"]').waitFor();
+    await settle(page);
+    await check("a running task opens at its latest reply before any new work", async () => {
+      const initial = await geometry(page, "note-31");
+      expectThat(
+        initial,
+        initial.tailGap <= 2 && initial.newestVisible && !initial.jumpVisible,
+        "the running task opened behind its latest reply",
+      );
+      return initial;
+    });
+    let next = 32;
+    const append = async (body: string) => {
+      const entry = note(next++, body);
+      await page.evaluate((value) => {
+        const publish = Reflect.get(window, "opensteerLargeTranscriptAppend") as (
+          entry: TranscriptEntry,
+        ) => void;
+        publish(value);
+      }, entry);
+      await page.locator(`[data-message-id="${entry.id}"]`).waitFor();
+      await settle(page);
+      return geometry(page, entry.id);
+    };
+    await check("a cold open follows a running task as older notes fold", async () => {
+      const gaps = [];
+      for (const body of ["One", "Two", "A longer update.\n\n".repeat(10), "Latest"]) {
+        const { tailGap, newestVisible, jumpVisible } = await append(body);
+        gaps.push({ tailGap, newestVisible, jumpVisible });
+      }
+      expectThat(
+        { gaps },
+        gaps.every((step) => step.tailGap <= 2 && step.newestVisible && !step.jumpVisible),
+        "a saved reply left a stationary reader behind",
+      );
+      return { gaps };
+    });
+
+    // A constant scrollTop is wrong here. The note above the reader disappears
+    // inside a single turn, so the surviving text must stay at the same height.
+    const readEarlier = async () => {
+      const target = page.locator('[data-message-id="note-24"]');
+      await target.evaluate((element) => element.scrollIntoView({ block: "center" }));
+      const jump = page.locator(".transcript__jump");
+      await jump.waitFor();
+      await settle(page);
+      const before = await target.evaluate((element) => element.getBoundingClientRect().top);
+      const { scrollOwner, tailGap } = await append("While reading earlier work");
+      const after = await target.evaluate((element) => element.getBoundingClientRect().top);
+      const observed = { scrollOwner, before, after, tailGap };
+      expectThat(
+        observed,
+        Math.abs(after - before) <= 2 && tailGap > 100 && (await jump.count()) === 1,
+        "folding an earlier note moved the one being read",
+      );
+      await page.locator(scrollOwner).evaluate((element) => {
+        element.scrollTop = element.scrollHeight;
+      });
+      await jump.waitFor({ state: "detached" });
+      const latest = await append("Back at the latest reply");
+      expectThat(
+        latest,
+        latest.tailGap <= 2 && latest.newestVisible && latest.overflowAnchor === "none",
+        "returning to the latest reply did not resume following",
+      );
+      return observed;
+    };
+    await check("desktop holds the same note as earlier work folds", readEarlier);
+    await page
+      .locator(".side-section--tabs .side-tab[data-place-key] .side-tab__main")
+      .first()
+      .click();
+    await page.locator(".workspace--work").waitFor();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator(".thread__sheet-handle").click();
+    await page.locator(".thread--sheet-open").waitFor();
+    await settle(page);
+    await check("the phone sheet holds the same note as earlier work folds", readEarlier);
+  } finally {
+    await page.context().close();
+  }
 }
 
 async function showRequests(page: Page, enabled: boolean) {
@@ -518,14 +647,7 @@ try {
     expectThat(observed, observed.bytes >= 7 * 1024 * 1024, "fixture is smaller than the incident");
     return observed;
   });
-  const context = await web.browser.newContext({ viewport: { width: 1440, height: 900 } });
-  await context.route(
-    (url) => url.origin !== web.origin,
-    (route) => route.fulfill({ status: 204, body: "" }),
-  );
-  await installFixture(context);
-  const page = await context.newPage();
-  page.on("pageerror", (error) => pageErrors.push(error.message));
+  const page = await openTranscript(fixture.entries);
   await page.goto(`${web.origin}/tasks/${threadA}`);
   await shownThread(page, threadA);
   await page
@@ -750,11 +872,12 @@ try {
   await check("the phone sheet scrolls its long request to Answer with input pinned", () =>
     requestReachable(page, "phone-request"),
   );
+  await page.context().close();
+  await followRunningTask();
   await check("the large transcript raises no browser errors", async () => {
     expectThat({ pageErrors }, pageErrors.length === 0, "browser errors occurred");
     return { pageErrors };
   });
-  await context.close();
 } catch (error) {
   abort(error);
 } finally {
