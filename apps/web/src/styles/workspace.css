@@ -1802,7 +1802,7 @@
 }
 
 /* Done: one quiet line that shows Done in Tasks' place. Its button covers
-   the whole row; only the "+N" beside the count answers on its own. Scheduled's
+   the whole row. Only "+N" answers on its own. Scheduled's
    ways to a new automation and to all of them are the same quiet line. */
 :is(.side-done__main, .side-link__main) {
   color: var(--muted);
@@ -1839,15 +1839,6 @@
 
 .side-automation.has-problem .side-task__work {
   color: var(--red-text);
-}
-
-.side-done__count {
-  flex: none;
-  padding-right: var(--space-10);
-  color: var(--muted);
-  font-size: var(--text-sm);
-  font-variant-numeric: tabular-nums;
-  pointer-events: none;
 }
 
 .side-done__moved {
