@@ -11,7 +11,7 @@ import {
   ClientOperationError,
   type ClientFailure,
 } from "./operation-error.js";
-import { homeUpdatingReason, HostTransportError } from "./host-transport-error.js";
+import { homeLeavingReasons, HostTransportError } from "./host-transport-error.js";
 import type {
   ClientLifecycle,
   ClientLifecycleSnapshot,
@@ -956,7 +956,7 @@ it("carries route and stays reconnecting past the 5 s hold while an initial atte
 
 describe("a Home that went away to update", () => {
   const updating = classifyClientFailure(
-    new HostTransportError("unreachable", { reason: homeUpdatingReason }),
+    new HostTransportError("unreachable", { reason: homeLeavingReasons.updating }),
   );
   const unreachable = classifyClientFailure(new HostTransportError("unreachable"));
 

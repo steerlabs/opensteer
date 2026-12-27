@@ -55,7 +55,7 @@ import {
 } from "@opensteer/database/test-support/store";
 import { apiVersionHeaders, hostKeyFingerprint } from "@opensteer/deployment-authority";
 import {
-  homeUpdatingCloseCode,
+  homeLeavingCloseCode,
   runEventsCapability,
   runExecuteRequiredCapabilities,
   RunnerDescriptorSchema,
@@ -2260,13 +2260,18 @@ it("is reached at its Opensteer's stable address, and the route survives the Hos
       handshakeTimeout: 10_000,
     });
     await once(app, "open");
-    const heard = once(app, "close").then(([code]) => ({
+    const heard = once(app, "close").then(([code, why]) => ({
       code: Number(code),
+      why: String(why),
       connectorGone: existsSync(join(directory, "connector-gone")),
     }));
     host.leaveToUpdate();
     await host.close();
-    await expect(heard).resolves.toEqual({ code: homeUpdatingCloseCode, connectorGone: false });
+    await expect(heard).resolves.toEqual({
+      code: homeLeavingCloseCode,
+      why: "updating",
+      connectorGone: false,
+    });
     expect(existsSync(join(directory, "connector-gone"))).toBe(true);
     host = await start();
     await expect.poll(() => projections.length, { timeout: 60_000 }).toBeGreaterThan(before);

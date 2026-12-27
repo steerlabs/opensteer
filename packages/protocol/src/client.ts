@@ -102,10 +102,12 @@ export type ThreadMessageWindow = z.infer<typeof ThreadMessageWindowSchema>;
 export const unsupportedVersionCloseCode = 4011;
 
 /**
- * The close code of a Home that goes away to update and is back within a moment. An app that
- * doesn't know it sees a connection that ended, as with any other stop.
+ * The close code of a Home that goes away for a moment, with why as its reason: it updates, or
+ * Opensteer switched to another computer, where it is reached next. An app that doesn't know it
+ * sees a connection that ended, as with any other stop.
  */
-export const homeUpdatingCloseCode = 4013;
+export const homeLeavingCloseCode = 4013;
+export type HomeLeaving = "updating" | "switching";
 
 export const ClientToHostMessageSchema = z.discriminatedUnion("type", [
   z.strictObject({

@@ -5,7 +5,7 @@ import { createClientAction } from "../actions/client-action.js";
 import {
   expectedMutationSessionHeader,
   lastTabIcon,
-  homeUpdatingCloseCode,
+  homeLeavingCloseCode,
   unsupportedVersionCloseCode,
 } from "@opensteer/protocol";
 import type { ScopedClientMessage } from "@opensteer/protocol/personal-sync";
@@ -588,7 +588,12 @@ describe("personal connection admission", () => {
     }
   });
 
-  it("hears that its Home goes away to update, and forgets it once it is back", async () => {
+  it.each([
+    { said: "updating", hears: "updating" },
+    { said: "switching", hears: "switching" },
+    // A word from a newer Home is no reason to doubt the code.
+    { said: "something newer", hears: "updating" },
+  ])("hears why its Home goes away ($said), and forgets it once it is back", async (word) => {
     const host = new MockPersonalHost();
     const sockets: MockPersonalSocket[] = [];
     const client = new HttpHostClient({
@@ -600,15 +605,13 @@ describe("personal connection admission", () => {
       },
     });
     const leave = () =>
-      sockets
-        .at(-1)!
-        .emit("close", { code: homeUpdatingCloseCode, reason: "Opensteer is updating" });
+      sockets.at(-1)!.emit("close", { code: homeLeavingCloseCode, reason: word.said });
     const issue = () => client.connection.getSnapshot().issue;
     try {
       await client.load();
       expect(client.connection.getSnapshot().phase).toBe("ready");
       leave();
-      await vi.waitFor(() => expect(issue()).toMatchObject({ reason: "updating" }));
+      await vi.waitFor(() => expect(issue()).toMatchObject({ reason: word.hears }));
       await vi.waitFor(() => expect(sockets.length).toBeGreaterThan(1));
       await vi.waitFor(() => expect(client.connection.getSnapshot().phase).toBe("ready"));
       expect(issue()).toBeNull();

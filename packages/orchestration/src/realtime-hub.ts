@@ -1,6 +1,7 @@
 import type { AuthSessionId, RunId, ThreadId, UserId } from "@opensteer/core";
 import {
-  homeUpdatingCloseCode,
+  homeLeavingCloseCode,
+  type HomeLeaving,
   type HostToClientMessage,
   type Screen,
   type WorkspaceRequest,
@@ -100,7 +101,7 @@ export class RealtimeHub {
   registerConnection(input: Omit<Connection, "answers" | "asked">): () => void {
     const connection: Connection = { ...input, asked: new Map() };
     if (this.#updating) {
-      this.#sayUpdating(connection);
+      connection.sink.close(homeLeavingCloseCode, "updating" satisfies HomeLeaving);
       return () => {};
     }
     this.#connections.add(connection);
@@ -175,17 +176,16 @@ export class RealtimeHub {
     connection.sync.close(reason);
   }
 
-  /** Tells every app why this Home goes now, and any that connects again before it is gone. */
-  leaveToUpdate(): void {
-    this.#updating = true;
+  /**
+   * Tells every app why this Home goes now, and for an update any that connects again before it is
+   * gone. After a switch it goes on running, and says itself that Opensteer moved.
+   */
+  leave(why: HomeLeaving): void {
+    this.#updating ||= why === "updating";
     for (const connection of this.#connections) {
       this.#release(connection);
-      this.#sayUpdating(connection);
+      connection.sink.close(homeLeavingCloseCode, why);
     }
-  }
-
-  #sayUpdating({ sink }: Connection): void {
-    sink.close(homeUpdatingCloseCode, "Opensteer is updating");
   }
 
   closeAll(reason = "Personal Host closed"): void {

@@ -1,3 +1,4 @@
+import type { HomeLeaving } from "@opensteer/protocol";
 import { clientLoginId, type ClientLoginId } from "@opensteer/core";
 export { clientLoginId, type ClientLoginId };
 import { clientIssueFromFailure, type ClientIssue } from "../feedback/client-issue.js";
@@ -13,7 +14,7 @@ import {
   type RealtimeLiveness,
 } from "../host/lifecycle.js";
 import { classifyClientFailure, unrefTimer, type ClientFailure } from "./operation-error.js";
-import { homeUpdatingReason, HostTransportError } from "./host-transport-error.js";
+import { homeLeavingReasons, HostTransportError } from "./host-transport-error.js";
 
 export interface ClientScope {
   readonly authorityKey: string;
@@ -125,8 +126,8 @@ export interface ConnectionControllerOptions {
 }
 
 const defaultOfflineBackoffBaseMs = 1_500;
-/** How long a Home that went to update is said to be updating. */
-const homeUpdateMs = 60_000;
+/** How long a Home that said why it goes is said to be away for that. */
+const homeLeavingMs = 60_000;
 export const defaultOfflineBackoffMaximumMs = 15_000;
 
 /** Abort reasons that end a probe without failing the lease. */
@@ -162,9 +163,9 @@ class SessionConnectionController implements ConnectionController {
   #probeFollowsNetwork = false;
   #lastProbeAt = 0;
   #backgroundAt: number | null = null;
-  /** Until then the Home counts as updating, as it said when it went. */
-  #updatingUntil = 0;
-  #updating: ReturnType<typeof setTimeout> | null = null;
+  /** Why the Home is away, as it said when it went, for as long as that is believed. */
+  #leaving: { readonly why: HomeLeaving; readonly end: ReturnType<typeof setTimeout> } | null =
+    null;
   #recovery = 0;
   #retryNotBefore = 0;
   #unreadable = 0;
@@ -293,7 +294,7 @@ class SessionConnectionController implements ConnectionController {
     this.#restart(true);
   };
   stop = (): void => {
-    this.#clearUpdating();
+    this.#clearLeaving();
     this.#recovery++;
     this.#desired = false;
     this.#attempt = 0;
@@ -424,7 +425,7 @@ class SessionConnectionController implements ConnectionController {
       this.#recovery++;
       this.#lease = lease;
       this.#clearHold();
-      this.#clearUpdating();
+      this.#clearLeaving();
       this.#publish({
         phase: "ready",
         trying: false,
@@ -518,11 +519,7 @@ class SessionConnectionController implements ConnectionController {
       reason:
         network === "offline"
           ? "offline"
-          : Date.now() < this.#updatingUntil
-            ? "updating"
-            : unreachable
-              ? "unreachable"
-              : "reconnecting",
+          : (this.#leaving?.why ?? (unreachable ? "unreachable" : "reconnecting")),
       ...(this.#state.name ? { name: this.#state.name } : {}),
       ...(this.#state.route ? { route: this.#state.route } : {}),
       ...(this.#state.asleep !== undefined ? { asleep: this.#state.asleep } : {}),
@@ -530,21 +527,19 @@ class SessionConnectionController implements ConnectionController {
       target: this.#state.target,
     };
   }
-  /** An update takes seconds. One that isn't over after a minute is said to be what it looks like. */
-  #wentToUpdate(): void {
-    this.#clearUpdating();
-    this.#updatingUntil = Date.now() + homeUpdateMs;
-    this.#updating = setTimeout(() => {
-      this.#clearUpdating();
-      if (this.#state.issue?.reason === "updating")
-        this.#publish({ issue: this.#connectionIssue(true) });
-    }, homeUpdateMs);
-    unrefTimer(this.#updating);
+  /** Both take seconds. One that isn't over after a minute is said to be what it looks like. */
+  #left(why: HomeLeaving): void {
+    this.#clearLeaving();
+    const end = setTimeout(() => {
+      this.#clearLeaving();
+      if (this.#state.issue?.reason === why) this.#publish({ issue: this.#connectionIssue(true) });
+    }, homeLeavingMs);
+    unrefTimer(end);
+    this.#leaving = { why, end };
   }
-  #clearUpdating(): void {
-    if (this.#updating) clearTimeout(this.#updating);
-    this.#updating = null;
-    this.#updatingUntil = 0;
+  #clearLeaving(): void {
+    if (this.#leaving) clearTimeout(this.#leaving.end);
+    this.#leaving = null;
   }
   #failed(failure: ClientFailure, explicit = false): void {
     const accessLost =
@@ -574,7 +569,8 @@ class SessionConnectionController implements ConnectionController {
       });
       return;
     }
-    if (failure.reason === homeUpdatingReason) this.#wentToUpdate();
+    for (const why of ["updating", "switching"] as const)
+      if (failure.reason === homeLeavingReasons[why]) this.#left(why);
     this.#waiting({
       phase: "recovering",
       network: this.#osNetwork,

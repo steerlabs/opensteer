@@ -6591,6 +6591,8 @@ export async function createHostRuntime(
               { epoch },
               "Opensteer moved to another computer; this Host starts no work",
             );
+            // Before anything closes the way to them. They come back at the other computer.
+            realtime.leave("switching");
             options.onPersonalMovedAway?.();
             // The move is done: nothing more for it to do, and its archive was adopted.
             mainComputerChange?.close();
@@ -6866,7 +6868,7 @@ export async function createHostRuntime(
           failures.push(error);
         });
         // Before the connector: past it no word reaches an app any more.
-        if (performance.now() - leavingToUpdateAt < updateStopMs) realtime.leaveToUpdate();
+        if (performance.now() - leavingToUpdateAt < updateStopMs) realtime.leave("updating");
         // It takes its leave of Cloudflare beside the steps below, and is gone before the HTTP server.
         const connectorClosed = managedConnector?.close().catch((error) => {
           failures.push(error);

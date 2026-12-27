@@ -1,4 +1,4 @@
-import { cantOpenText, updatingText } from "@opensteer/control-plane-protocol";
+import { cantOpenText, leavingText } from "@opensteer/control-plane-protocol";
 import { companyGateReason } from "@opensteer/protocol";
 import {
   classifyClientFailure,
@@ -353,7 +353,8 @@ export function mainComputerAwayFor(
   options: { readonly home?: AwayHome } = {},
 ): MainComputerAwayWords | null {
   const issue = state.issue;
-  if (state.showInterruption && state.phase !== "ready" && isUpdating(issue)) return updatingText;
+  const leaving = leavingWords(issue);
+  if (leaving && state.showInterruption && state.phase !== "ready") return leaving;
   const asleep = state.asleep ?? issue?.asleep;
   const away =
     state.showInterruption &&
@@ -365,14 +366,17 @@ export function mainComputerAwayFor(
   return away ? mainComputerAwayWords(state.name, state.signedOut === true, options) : null;
 }
 
-/** The Home said that it goes away to update; `ConnectionController` ends this after a minute. */
-const isUpdating = (issue: ClientIssue | null) =>
-  issue?.code === "connection" && issue.reason === "updating";
-const updatingPresentation: ClientIssuePresentation = {
-  title: updatingText.title,
-  detail: updatingText.detail,
-  action: null,
-};
+/** The Home said why it goes away for a moment; `ConnectionController` ends this after a minute. */
+function leavingWords(issue: ClientIssue | null): MainComputerAwayWords | null {
+  if (issue?.code !== "connection") return null;
+  return issue.reason === "updating" || issue.reason === "switching"
+    ? leavingText[issue.reason]
+    : null;
+}
+function leavingPresentation(issue: ClientIssue): ClientIssuePresentation | null {
+  const words = leavingWords(issue);
+  return words && { title: words.title, detail: words.detail, action: null };
+}
 
 /** A sleeping or paused computer comes back by itself; a server or a Cloud Computer is retried. */
 function awayPresentation(
@@ -414,7 +418,8 @@ export function presentClientIssue(issue: ClientIssue): ClientIssuePresentation 
     action: ClientIssuePresentation["action"] = null,
     detail: string | null = null,
   ): ClientIssuePresentation => ({ title, detail, action });
-  if (isUpdating(issue)) return updatingPresentation;
+  const leaving = leavingPresentation(issue);
+  if (leaving) return leaving;
   switch (issue.code) {
     case "connection":
       return issue.reason === "offline"
@@ -629,7 +634,8 @@ export function presentConnectionGate(
       detail: null,
       action: null,
     };
-  if (isUpdating(issue)) return updatingPresentation;
+  const leaving = leavingPresentation(issue);
+  if (leaving) return leaving;
   const route = state.route ?? issue.route ?? null;
   const sameComputer = route === "same-computer";
   const value = {
@@ -711,7 +717,8 @@ export function presentConnectionDetail(
 ): ClientIssuePresentation {
   const name = clientDisplayName(issue.name, issue.target);
   const subject = clientDisplayName(issue.name, issue.target, true);
-  if (isUpdating(issue)) return updatingPresentation;
+  const leaving = leavingPresentation(issue);
+  if (leaving) return leaving;
   switch (issue.code) {
     case "connection":
       return issue.reason === "offline"

@@ -59,14 +59,17 @@ const safe = "Your tasks and files are safe.";
 const support = "If this keeps happening, contact support from opensteer.com/help.";
 
 /**
- * While an Opensteer that said it goes to update is away. It is back within a moment, so there is
- * nothing to press, and after a minute the words for one that can't be reached take over.
+ * While an Opensteer that said why it goes is away. It is back within a moment, so there is nothing
+ * to press, and after a minute the words for one that can't be reached take over.
  */
-export const updatingText = {
-  title: "Opensteer is updating",
+const backInAMoment = {
   detail: "It’ll be back in a moment.",
   waiting: "Sends when Opensteer is back",
   help: { label: "Still not working?", tips: [safe, support] },
+} as const;
+export const leavingText = {
+  updating: { title: "Opensteer is updating", ...backInAMoment },
+  switching: { title: "Opensteer is switching computers", ...backInAMoment },
 } as const;
 
 /**

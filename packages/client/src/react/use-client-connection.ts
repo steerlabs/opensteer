@@ -1,9 +1,9 @@
+import { leavingText } from "@opensteer/control-plane-protocol";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import type {
   ClientConnection,
   ClientConnectionState,
 } from "../connections/connection-controller.js";
-import { updatingText } from "@opensteer/control-plane-protocol";
 import {
   mainComputerAwayFor,
   mainComputerAwayWords,
@@ -12,7 +12,6 @@ import {
 
 const noConnection = () => () => {};
 const detached = () => null;
-const updatingKey = "updating";
 
 export function useClientConnection(connection: ClientConnection): ClientConnectionState;
 export function useClientConnection(
@@ -46,9 +45,9 @@ export function useMainComputerAway(
 ): MainComputerAwayWords | null {
   const read = useCallback(() => {
     const state = connection?.getSnapshot();
-    const away = state && mainComputerAwayFor(state);
-    if (!away) return null;
-    if (away === updatingText) return updatingKey;
+    if (!state || !mainComputerAwayFor(state)) return null;
+    const why = state.issue?.reason;
+    if (why === "updating" || why === "switching") return why;
     return `${state.signedOut ? "1" : "0"}:${state.name ?? ""}`;
   }, [connection]);
   const key = useSyncExternalStore(connection?.subscribe ?? noConnection, read, read);
@@ -56,8 +55,8 @@ export function useMainComputerAway(
     () =>
       key === null
         ? null
-        : key === updatingKey
-          ? updatingText
+        : key === "updating" || key === "switching"
+          ? leavingText[key]
           : mainComputerAwayWords(key.slice(2), key.startsWith("1:")),
     [key],
   );
