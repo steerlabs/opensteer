@@ -23,7 +23,7 @@ import {
   type MainComputerChangePorts,
 } from "./main-computer-change.js";
 import { FakeMainComputerAccount, MemoryMainComputerState } from "./main-computer.test-support.js";
-import { MoveCopies } from "./move-copies.js";
+import { MoveCopies, type SameName } from "./move-copies.js";
 import { SealStillInFlight } from "./seal.js";
 
 const computer = {
@@ -185,6 +185,10 @@ describe("a move whose files travel first", () => {
     begin: () => undefined,
     reach: async () => true,
     tooOld: (_transferId: string) => false,
+    same: null as SameName | null,
+    sameName(transferId: string) {
+      return transferId === "trf_1" ? this.same : null;
+    },
     completed(seal: string) {
       return this.done === "always" || this.done === seal;
     },
@@ -938,6 +942,42 @@ describe("a move whose files travel first", () => {
       });
     },
   );
+
+  it("ends before anybody pauses when the other computer can't have two of the names, and says which", async () => {
+    const paths = ["notes/a.md", "notes/A.md"] as const;
+    for (const [same, sameName] of [
+      [{ copy: "agent-home", paths }, paths],
+      [{ copy: "agent-home", paths: null }, undefined],
+      // Nobody can rename one of Opensteer's own.
+      [{ copy: "host", paths }, undefined],
+    ] as const) {
+      const copies = fakeCopies();
+      const { change, state, account, steps } = await harness({ copies });
+      await change.start(mac);
+      await vi.waitFor(() => expect(recorded(state).step).toBe("copying"));
+      Object.assign(copies, { caughtUp: true, same });
+      await change.idle();
+      expect(steps.filter((step) => !step.startsWith("unseal"))).toEqual([]);
+      expect(account.transfer?.state).toBe("cancelled");
+      const { stayed } = mainComputerStatus(state.row)!;
+      expect(stayed).toMatchObject({ reason: "write-failed" });
+      expect(stayed!.sameName).toEqual(sameName);
+    }
+  });
+
+  it("lets everybody go on at once when two such names came up in the pause", async () => {
+    const copies = fakeCopies();
+    copies.caughtUp = true;
+    const { change, state, steps, advance } = await harness({ copies });
+    await change.start(mac);
+    await vi.waitFor(() => expect(recorded(state).step).toBe("backing-up"));
+    advance(1);
+    copies.same = { copy: "agent-home", paths: ["a", "A"] };
+    await change.idle();
+    expect(state.row).toMatchObject({ sealedAt: null, change: null });
+    expect(steps.filter((step) => step.startsWith("seal"))).toHaveLength(1);
+    expect(mainComputerStatus(state.row)?.stayed?.sameName).toEqual(["a", "A"]);
+  });
 
   it("says no such thing of a Cloud Computer, which nobody signs in on, or of one that had asked", async () => {
     const copies = { ...fakeCopies(), asked: false };

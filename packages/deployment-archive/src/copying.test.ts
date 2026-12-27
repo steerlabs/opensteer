@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { createReadStream } from "node:fs";
 import {
   appendFile,
   chmod,
@@ -17,17 +18,20 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buffer } from "node:stream/consumers";
-import { gzipSync } from "node:zlib";
+import { createGunzip, gzipSync } from "node:zlib";
 import { Header } from "tar";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BlockReader, padding, readEntry } from "./container.js";
 import { restAfterLook } from "./copying.js";
 import {
   ArchiveFormatError,
   CopyLostError,
+  SameNameError,
   SealedArchiveError,
   TreeCopyReceiver,
   TreeCopySender,
   arrivedCopy,
+  openArchive,
   sealArchive,
 } from "./index.js";
 
@@ -97,6 +101,56 @@ async function pass(
     if (parts > 200) throw new Error("The copy never ends");
   }
 }
+
+/** The names in a part in their order, and what it says is gone. */
+async function inside(file: string): Promise<string[]> {
+  const opened = createReadStream(file).pipe(openArchive(key, { onHeader: () => undefined }));
+  const reader = new BlockReader(opened.pipe(createGunzip()));
+  const names: string[] = [];
+  for (let entry = await readEntry(reader); entry; entry = await readEntry(reader)) {
+    const body = (await reader.read(entry.size)).toString();
+    await reader.skip(padding(entry.size).byteLength);
+    if (entry.path !== "part/end.json")
+      names.push(entry.path === "part/removed.json" ? `gone: ${body}` : entry.path);
+  }
+  return names;
+}
+
+/** The next part for `to`, made by hand: a file with its text, a folder, or a link. */
+async function sealedPart(
+  to: TreeCopyReceiver,
+  entries: readonly { path: string; text?: string; link?: string }[],
+): Promise<Buffer> {
+  const plain = [...entries, { path: "part/end.json", text: '{"final":false}' }].flatMap(
+    ({ path, text, link }: { path: string; text?: string; link?: string }) => {
+      const header = Buffer.alloc(512);
+      const type = text !== undefined ? "File" : link ? "SymbolicLink" : "Directory";
+      const size = text?.length ?? 0;
+      const linkpath = link ? { linkpath: link } : {};
+      new Header({ path, type, mode: 0o700, size, ...linkpath }).encode(header, 0);
+      return [header, Buffer.from(text ?? ""), padding(size)];
+    },
+  );
+  const sealed = sealArchive(key, {
+    archiveId: `${ids.archiveId}/${ids.name}/${to.position.part + 1}/${to.position.chain}`,
+    deploymentId: ids.deploymentId,
+  });
+  const written = buffer(sealed);
+  sealed.end(gzipSync(Buffer.concat([...plain, Buffer.alloc(1024)])));
+  return written;
+}
+
+/** Whether the disk these tests run on tells `a` from `A`, as Linux does and most Macs don't. */
+const tellsApart = await (async () => {
+  const folder = await mkdtemp(join(tmpdir(), "tree-copy-names-"));
+  await writeFile(join(folder, "a"), "");
+  const apart = await stat(join(folder, "A")).then(
+    () => false,
+    () => true,
+  );
+  await rm(folder, { recursive: true });
+  return apart;
+})();
 
 const arrivedModes = async () =>
   (
@@ -461,6 +515,159 @@ describe("a tree copied while it is in use", () => {
   });
 });
 
+describe("names that are one name on some computers' disks", () => {
+  it("keeps what was only renamed in its capitals or its accents, also a whole folder", async () => {
+    await mkdir(join(home, "Docs", "Deep"), { recursive: true });
+    await writeFile(join(home, "Docs", "Deep", "x"), "x");
+    await writeFile(join(home, "Docs", "y"), "y");
+    await writeFile(join(home, "Notes.md"), "notes\n");
+    await writeFile(join(home, "caf\u00e9.md"), "coffee\n");
+    const from = await sender();
+    const to = await receiver();
+    await pass(from, to);
+    await rename(join(home, "Docs"), join(home, "docs"));
+    await rename(join(home, "Notes.md"), join(home, "notes.md"));
+    await rename(join(home, "caf\u00e9.md"), join(home, "cafe\u0301.md"));
+    await pass(from, to);
+    expect(await listing(there)).toEqual(await listing(home));
+    // And back again, with one file in it changed, up to the end.
+    await rename(join(home, "docs"), join(home, "Docs"));
+    await writeFile(join(home, "Docs", "y"), "changed");
+    await pass(from, to, true);
+    expect(await listing(there)).toEqual(await listing(home));
+    expect(await listing(there)).toMatchObject({ "Docs/Deep/x": "644 x", "Docs/y": "644 changed" });
+  });
+
+  it("says that the old spelling is gone before the new one comes, and only then", async () => {
+    await mkdir(join(home, "Docs"));
+    await writeFile(join(home, "Docs", "x"), "x");
+    await writeFile(join(home, "away.md"), "away");
+    const from = await sender();
+    const to = await receiver();
+    await pass(from, to);
+    await rename(join(home, "Docs"), join(home, "docs"));
+    await rm(join(home, "away.md"));
+    await writeFile(join(home, "new.md"), "new");
+    const next = await from.next(to.position, { seal: null });
+    if (next.kind !== "part") throw new Error("There is more");
+    expect(await inside(next.file)).toEqual([
+      'gone: ["agent-home/Docs"]',
+      "agent-home/docs",
+      "agent-home/docs/x",
+      "agent-home/new.md",
+      'gone: ["agent-home/away.md"]',
+    ]);
+    await take(to, await readFile(next.file));
+    expect(await pass(from, to)).toBe(0);
+    expect(await listing(there)).toEqual(await listing(home));
+  });
+
+  it("follows what is renamed after it went ahead in the very first look", async () => {
+    for (const name of ["Docs", "Docs/Deep", "Back", "Away", "z1", "z2", "z3", "z4", "z5"])
+      await mkdir(join(home, name));
+    await writeFile(join(home, "Docs", "Deep", "x"), "x");
+    await writeFile(join(home, "Docs", "y"), "y");
+    await writeFile(join(home, "Back", "b"), "b");
+    await writeFile(join(home, "Notes.md"), "notes");
+    // One entry a part: the folders go one by one, and the files only after the last of them.
+    const from = await sender(1);
+    const to = await receiver();
+    const sent: string[] = [];
+    const next = async () => {
+      const part = await from.next(to.position, { seal: null });
+      if (part.kind !== "part") return false;
+      sent.push(...(await inside(part.file)));
+      await take(to, await readFile(part.file));
+      return true;
+    };
+    while (!sent.includes("agent-home/Docs/Deep")) await next();
+    await rename(join(home, "Docs"), join(home, "docs"));
+    await rename(join(home, "Notes.md"), join(home, "notes.md"));
+    await rename(join(home, "Back"), join(home, "back"));
+    await rename(join(home, "back"), join(home, "Back"));
+    await rm(join(home, "Away"), { recursive: true });
+    while (await next());
+    expect(await listing(there)).toEqual(await listing(home));
+    expect(sent.indexOf('gone: ["agent-home/Docs"]')).toBeGreaterThan(-1);
+    expect(sent.indexOf("agent-home/docs")).toBeGreaterThan(
+      sent.indexOf('gone: ["agent-home/Docs"]'),
+    );
+    expect(sent.filter((name) => /Notes|Back$/iu.test(name))).toEqual([
+      "agent-home/Back",
+      "agent-home/notes.md",
+    ]);
+    // And back again, up to the end.
+    await rename(join(home, "docs"), join(home, "Docs"));
+    await pass(from, to, true);
+    expect(await listing(there)).toEqual(await listing(home));
+  });
+
+  it.runIf(tellsApart)("sends two that are alike ahead of all other files, and once", async () => {
+    for (let i = 0; i < 4; i += 1) await writeFile(join(home, `a${i}`), randomBytes(200_000));
+    await mkdir(join(home, "z", "deep"), { recursive: true });
+    await writeFile(join(home, "z", "deep", "Notes.md"), "one");
+    await writeFile(join(home, "z", "deep", "notes.md"), "other");
+    const from = await sender(100_000);
+    const to = await receiver();
+    const next = await from.next(to.position, { seal: null });
+    if (next.kind !== "part") throw new Error("There is more");
+    const ahead = await inside(next.file);
+    expect(ahead).toContain("agent-home/z/deep/Notes.md");
+    expect(ahead).toContain("agent-home/z/deep/notes.md");
+    expect(ahead).not.toContain("agent-home/a3");
+    expect(from.totalBytes).toBe(800_000 + 8 + 9 + 8);
+    await pass(from, to);
+    expect(await listing(there)).toEqual(await listing(home));
+    expect([from.sentBytes, from.heldBytes]).toEqual([from.totalBytes, from.totalBytes]);
+  });
+
+  describe.skipIf(tellsApart)("on a disk that takes them for one", () => {
+    const [first, second] = ["agent-home/Notes", "agent-home/notes"];
+    it.each([
+      ["files", { path: first, text: "one" }, { path: second, text: "other" }],
+      ["folders", { path: first }, { path: second }],
+      ["links", { path: first, link: "one" }, { path: second, link: "other" }],
+      ["a file and a folder", { path: first, text: "one" }, { path: second }],
+      ["a folder and a link", { path: first }, { path: second, link: "other" }],
+      [
+        "two ways to write é",
+        { path: "agent-home/e\u0301", text: "one" },
+        { path: "agent-home/\u00e9", text: "other" },
+      ],
+    ])("refuses to put one in the other's place: %s", async (_label, one, other) => {
+      const to = await receiver();
+      await take(to, await sealedPart(to, [{ path: "agent-home" }, one]));
+      const before = await listing(there);
+      await arrive(to, await sealedPart(to, [other]));
+      const paths = [other.path, one.path].map((path) => path.slice("agent-home/".length));
+      // However often it is tried: the first one stays as it is.
+      for (const again of [to, await receiver()]) {
+        const refused = await again.apply().then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+        expect(refused).toBeInstanceOf(SameNameError);
+        expect((refused as SameNameError).paths).toEqual(paths);
+        expect(await listing(there)).toEqual(before);
+      }
+    });
+
+    it("lets what has the very same name take its place, also a second time", async () => {
+      const to = await receiver();
+      const names = [
+        { path: "agent-home" },
+        { path: "agent-home/Docs" },
+        { path: "agent-home/\u00e9", text: "one" },
+        { path: "agent-home/Link", link: "one" },
+      ];
+      await take(to, await sealedPart(to, names));
+      await take(to, await sealedPart(to, [...names.slice(0, 2), { ...names[2]!, text: "two" }]));
+      await take(to, await sealedPart(to, [{ path: "agent-home/Link", link: "two" }]));
+      expect(await listing(there)).toEqual({ Docs: "folder", "\u00e9": "700 two", Link: "-> two" });
+    });
+  });
+});
+
 describe("what a package manager installed", () => {
   const install = async (project: string, record?: string) => {
     await mkdir(join(home, project, "node_modules", "left-pad"), { recursive: true });
@@ -520,17 +727,8 @@ describe("what a target takes", () => {
     await symlink(outside, join(home, "out"));
     const to = await receiver();
     await pass(await sender(), to);
-    const body = Buffer.from("x");
-    const entry = Buffer.alloc(512);
-    new Header({ path, type: "File", mode: 0o600, size: 1 }).encode(entry, 0);
-    const plain = Buffer.concat([entry, body, Buffer.alloc(511), Buffer.alloc(1024)]);
-    const sealed = sealArchive(key, {
-      archiveId: `${ids.archiveId}/${ids.name}/${to.position.part + 1}/${to.position.chain}`,
-      deploymentId: ids.deploymentId,
-    });
-    const written = buffer(sealed);
-    sealed.end(gzipSync(plain));
-    await expect(take(to, await written)).rejects.toThrow(ArchiveFormatError);
+    const part = await sealedPart(to, [{ path, text: "x" }]);
+    await expect(take(to, part)).rejects.toThrow(ArchiveFormatError);
     expect(await readdir(outside)).toEqual([]);
     expect(await readdir(join(root, "there"))).toEqual(["agent-home"]);
   });

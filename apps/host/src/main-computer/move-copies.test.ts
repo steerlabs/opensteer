@@ -15,7 +15,9 @@ import {
   copyAnswerHeader,
   copyContinuesRunsHeader,
   copyMigrationHeader,
+  copySameNameHeader,
   receiveCopy,
+  sameNameHeader,
 } from "@opensteer/deployment-archive";
 import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -151,6 +153,29 @@ it("hands nothing to a computer whose Opensteer is too old for this Home's data"
   expect(copies.tooOld("dtr_1")).toBe(true);
   // The next move is judged by what its own target says.
   expect(copies.tooOld("dtr_2")).toBe(false);
+});
+
+it("hands nothing more to a computer that can't have two of the names", async () => {
+  const says = (paths: [string, string], token?: string) =>
+    ask("agent-home", token, { [copySameNameHeader]: sameNameHeader({ paths }) });
+  // Only from whom the copy is for.
+  expect((await says(["a", "A"], `otd_${"X".repeat(43)}`)).status).toBe(404);
+  expect(copies.sameName("dtr_1")).toBeNull();
+  // It ends the move too, but nobody reads it.
+  for (const paths of [
+    ["Call 555", "now"],
+    ["a\u202eb", "A\u202eb"],
+  ] as [string, string][]) {
+    expect((await says(paths)).status).toBe(204);
+    expect(copies.sameName("dtr_1")).toMatchObject({ copy: "agent-home", paths: null });
+  }
+  const answer = await says(["notes/é.md", "notes/É.md"]);
+  expect([answer.status, answer.headers.get(copyAnswerHeader)]).toEqual([204, "unchanged"]);
+  expect(copies.sameName("dtr_1")).toMatchObject({
+    copy: "agent-home",
+    paths: ["notes/é.md", "notes/É.md"],
+  });
+  expect(copies.sameName("dtr_2")).toBeNull();
 });
 
 it("knows whether the Home it goes to takes up the Runs that are cut off here", async () => {
