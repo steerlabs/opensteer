@@ -1469,16 +1469,26 @@ test("a rotated answer cannot restore a service disconnected before commit", asy
   const calls = apiTokens.length;
   const asked = providerRefreshes;
   renewedFor = 3600;
-  beforeRefreshResult = disconnect;
+  // The engine can renew by itself just then and take the change with it. This call then ends once
+  // the service is unlinked, while its account is still being removed: wait for all of it.
+  const disconnected = Promise.withResolvers<void>();
+  disconnected.promise.catch(() => undefined);
+  beforeRefreshResult = () => {
+    const done = disconnect();
+    disconnected.resolve(done);
+    return done;
+  };
   try {
     expect(await use()).toMatchObject({ ok: false });
-    expect(providerRefreshes).toBe(asked + 1);
-    const saved =
-      await sql`select id from plugin_engine.plugin_engine_accounts where id = ${account}
-      union all select id from plugin_engine.plugin_engine_oauth_grants where id = ${account}`.execute(
-        database,
-      );
-    expect(saved.rows).toEqual([]);
+    await deadline(disconnected.promise, "The disconnect did not finish");
+    // The renewal that took the change may have been on its way already.
+    expect(providerRefreshes).toBeLessThanOrEqual(asked + 1);
+    const left = await sql`
+      select 'account' as kind, null as status
+        from plugin_engine.plugin_engine_accounts where id = ${account}
+      union all select 'grant', status
+        from plugin_engine.plugin_engine_oauth_grants where id = ${account}`.execute(database);
+    expect(left.rows).toEqual([]);
     expect(apiTokens).toHaveLength(calls);
   } finally {
     beforeRefreshResult = undefined;
