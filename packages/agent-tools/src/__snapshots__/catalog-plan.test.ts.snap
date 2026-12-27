@@ -2956,7 +2956,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "description": "From computer_list. Defaults to your computer.",
         },
         "folder": {
-          "description": "A new delegation on the same computer inherits your folder. Relative paths start at Agent home on the main computer only. Absolute paths require full access and an existing folder. Helpers on one job share it and can commit their own work; the \`code\` skill says how. For a separate job, make a git worktree, pass its folder and remove it once all its work is merged.",
+          "description": "New delegations on the same computer inherit your folder. Relative paths start at Agent home (main computer only). Absolute paths need full access and an existing folder. Helpers can share a folder and commit (see the \`code\` skill). For separate work, pass a git worktree path and remove the worktree after merge.",
           "maxLength": 1024,
           "minLength": 1,
           "type": "string",
@@ -3351,7 +3351,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "description": "From computer_list. Defaults to your computer.",
         },
         "folder": {
-          "description": "A new delegation on the same computer inherits your folder. Relative paths start at Agent home on the main computer only. Absolute paths require full access and an existing folder. Helpers on one job share it and can commit their own work; the \`code\` skill says how. For a separate job, make a git worktree, pass its folder and remove it once all its work is merged.",
+          "description": "New delegations on the same computer inherit your folder. Relative paths start at Agent home (main computer only). Absolute paths need full access and an existing folder. Helpers can share a folder and commit (see the \`code\` skill). For separate work, pass a git worktree path and remove the worktree after merge.",
           "maxLength": 1024,
           "minLength": 1,
           "type": "string",
