@@ -1,5 +1,6 @@
 import {
   messageDeliveryActions,
+  messageDeliveryStatus,
   type MessageDeliveryAction,
   type MessageDeliveryPhase,
 } from "@opensteer/client/host";
@@ -29,9 +30,6 @@ const defaultCopy = {
   edit: "Edit",
   remove: "Remove local copy",
   retry: "Send again",
-  sending: "Sending…",
-  restoring: "Returning to draft",
-  waiting: "Waiting to send",
 };
 
 /**
@@ -106,7 +104,7 @@ export const MessageDelivery = memo(function MessageDelivery(props: {
   readonly waiting?: string | null | undefined;
   readonly style?: ViewStyle;
 }): ReactNode {
-  const copy = props.waiting ? { ...defaultCopy, waiting: props.waiting } : defaultCopy;
+  const copy = defaultCopy;
   const unconfirmed = props.unconfirmed === true;
   const quiet = useQuietMoment(props.phase === "sending" ? props.since : null, quietMs);
   const dimmed = props.phase === "waiting" || (props.phase === "sending" && !quiet);
@@ -142,17 +140,7 @@ export const MessageDelivery = memo(function MessageDelivery(props: {
         ? messageDeliveryActions(props.phase, props.attempted, unconfirmed)
         : [];
   const onAction = props.onAction;
-  const status =
-    props.phase === "rejected" || props.phase === "restoring"
-      ? props.phase
-      : !props.showStatus || props.phase === "delivered"
-        ? null
-        : props.phase === "waiting"
-          ? "waiting"
-          : quiet
-            ? null
-            : "sending";
-
+  const status = messageDeliveryStatus(props, quiet);
   return (
     <View
       accessibilityActions={accessibilityActions}
@@ -180,13 +168,13 @@ export const MessageDelivery = memo(function MessageDelivery(props: {
           key={status ?? "actions"}
           style={styles.status}
         >
-          {status === null ? null : status === "rejected" ? (
+          {status === null ? null : props.phase === "rejected" ? (
             <AppText role="caption" style={styles.reason} tone={unconfirmed ? "muted" : "danger"}>
-              {props.rejection ?? null}
+              {status}
             </AppText>
           ) : (
             <AppText role="caption" tone="muted">
-              {copy[status]}
+              {status}
             </AppText>
           )}
           {onAction === undefined
