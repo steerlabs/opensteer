@@ -72,7 +72,8 @@ export const devicesCopy = {
     "Temporary: remove this computer once it has been disconnected for 10 minutes",
   "devices.temporary.optionDetail":
     "For a cloud machine you will shut down. A restart or a short network drop keeps it. Tasks still running there fail when it is removed.",
-  "devices.temporary.away": "Not responding · removed if not back within 10 minutes",
+  "devices.temporary.away":
+    "Reconnect if offline. After 10 minutes offline, Opensteer can remove it and mark unfinished work failed.",
   "home.account": "Opensteer account",
   "home.thisComputer": "Running on this computer",
   "where.here": "Running on this computer",

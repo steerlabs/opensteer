@@ -1071,13 +1071,36 @@ describe("executionComputers", () => {
       { detail: "Home · Awake", name: "Mac mini", temporary: false },
       { detail: "Temporary · Awake", name: "Cloud box", temporary: true },
       {
-        detail: "Temporary · Not responding · removed if not back within 10 minutes",
+        detail:
+          "Temporary · Reconnect if offline. After 10 minutes offline, Opensteer can remove it and mark unfinished work failed.",
         name: "Shutting down",
         temporary: true,
       },
     ]);
     // Listed, but not selectable for a new task.
     expect(computers.find(({ name }) => name === "Shutting down")?.canExecuteTasks).toBe(false);
+  });
+
+  it("keeps task availability separate from temporary computer removal", () => {
+    const environment = makeEnvironment("env-temp-off", "local", "Build box", {
+      can: { executeTasks: false },
+      connected: false,
+      runnerId: "rnr_temp_off",
+      status: "disconnected",
+    });
+    const read = (
+      status: "offline" | "online" | "needs-update",
+      agentsStoppedSince: string | null,
+    ) =>
+      executionComputers({
+        environments: [{ ...environment, agentsStoppedSince }],
+        machines: [makeMachine("rnr_temp_off", "Build box", { lifecycle: "temporary", status })],
+      })[0]!.detail;
+    expect(read("needs-update", null)).toContain("10 minutes offline");
+    expect(read("online", null)).not.toMatch(/reconnect|remove/iu);
+    const stopped = read("offline", "2026-10-01T09:45:00.000Z");
+    expect(stopped).toContain("Stopped on Build box");
+    expect(stopped).toContain("10 minutes offline");
   });
 
   it("marks agentsStopped computers cleanly on ExecutionComputer", () => {
