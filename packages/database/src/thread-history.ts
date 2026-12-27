@@ -13,7 +13,8 @@ import type { ThreadMessagePage } from "@opensteer/protocol";
 import { sql, type Kysely } from "kysely";
 import { z } from "zod";
 import type { DatabaseSchema } from "./schema.js";
-import { messageMatches, keptMessageSql, messageViewFromRow } from "./thread-row-mappers.js";
+import { messageMatches, messageExcerpt } from "./message-search-index.js";
+import { keptMessageSql, messageViewFromRow } from "./thread-row-mappers.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
 import { boundedSerializedPrefix, serializedArrayBytes } from "./message-window.js";
 const historyCursorSchema = z.strictObject({
@@ -105,7 +106,7 @@ export async function readThreadHistory(
         .where("messages.threadId", "=", input.threadId)
         .where(sql<boolean>`messages.published`)
         .where(keptMessageSql());
-      if (search) visible = visible.where(messageMatches(search));
+      if (search) visible = visible.where(messageMatches(database, search));
       const listed = visible.selectAll("messages").select("threadInputs.policy");
       let rows;
       if (input.aroundMessageId) {
@@ -244,16 +245,12 @@ export function searchTaskMessages(
       .where(sidebarTaskSql())
       .where(sql<boolean>`messages.published and messages.kind <> 'continuation'`)
       .where(keptMessageSql())
-      .where(messageMatches(query))
+      .where(messageMatches(database, query))
       .select([
         "threads.title",
         "messages.threadId",
         "messages.id as messageId",
-        sql<string>`left(ts_headline('simple', (
-          select string_agg(part->>'text', ' ') from jsonb_array_elements(messages.content) part
-          where part->>'type'='text'
-        ), plainto_tsquery('simple', ${query}),
-        'StartSel="", StopSel="", MaxFragments=2, MinWords=4, MaxWords=12'), 320)`.as("excerpt"),
+        messageExcerpt(database, query).as("excerpt"),
       ])
       .limit(40)
       .execute();

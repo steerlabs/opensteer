@@ -170,9 +170,6 @@ export function messageFromRow(
 export function isRetiredMessageRow(row: Pick<Selectable<MessageTable>, "author">): boolean {
   return (row.author as { readonly kind?: unknown }).kind === "team-member";
 }
-export function messageMatches(search: string) {
-  return sql<boolean>`jsonb_to_tsvector('simple', jsonb_path_query_array(messages.content, '$[*] ? (@.type == "text").text'), '["string"]') @@ plainto_tsquery('simple', ${search})`;
-}
 /**
  * Whether a rewind took a sent message out of its task. One still waiting, or whose Run never
  * started, isn't published either, and still counts.

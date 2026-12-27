@@ -1,6 +1,7 @@
 import { sql } from "kysely";
 import { expect, it } from "vitest";
 import { buildMessageSearchIndex, messageSearchIndexName } from "./message-search-index.js";
+import { readThreadHistory, searchTaskMessages } from "./thread-history.js";
 import { createStoreFixture } from "./store.integration.test-support.js";
 
 it("builds the search index a moved Home opened without, or one a stop left unfinished", async () => {
@@ -48,4 +49,50 @@ it("stops building when the Home stops, and the next start finishes it", async (
     select indisvalid as whole from pg_index
     where indexrelid = to_regclass(${`public.${messageSearchIndexName}`})`.execute(database);
   expect(rows).toEqual([{ whole: true }]);
+});
+
+it("finds words across typographic quotes and spaces once the added index is ready", async () => {
+  const { database, startRunFixture } = await createStoreFixture();
+  const f = await startRunFixture("word-boundaries");
+  const text = "“July 1958” and ‘March’ were quiet. 1969\u00a0/\u202f579.74. ‘1700–1988’";
+  const [message] = (
+    await sql<{ id: string }>`update messages set
+    content=jsonb_build_array(jsonb_build_object('type','text','text',${text}::text))
+    where thread_id=${f.thread.id} and published returning id`.execute(database)
+  ).rows;
+  const history = async (query: string) =>
+    (
+      await readThreadHistory(database, {
+        threadId: f.thread.id,
+        ownerId: f.userId,
+        query,
+      })
+    )?.messages.map(({ id }) => id);
+  expect(await history("quiet")).toContain(message!.id);
+  await buildMessageSearchIndex(database).done;
+  for (const query of [
+    "July 1958",
+    "“July 1958”",
+    '"July 1958"',
+    "March",
+    "1969",
+    "579.74",
+    "1700–1988",
+  ]) {
+    expect(await history(query), query).toContain(message!.id);
+    expect(
+      (await searchTaskMessages(database, f.userId, query)).map(({ messageId }) => messageId),
+      query,
+    ).toContain(message!.id);
+  }
+  expect(await history("qui")).not.toContain(message!.id);
+  const original = await sql`select 1 from messages where id=${message!.id}
+    and jsonb_to_tsvector('simple',jsonb_path_query_array(content,'$[*] ? (@.type == "text").text'),'["string"]')
+    @@ plainto_tsquery('simple','quiet')`.execute(database);
+  expect(original.rows).toHaveLength(1);
+  const indexes = await sql`select 1 from pg_index where indisvalid and indexrelid in
+    ('messages_conversation_search'::regclass,'messages_conversation_search_words'::regclass)`.execute(
+    database,
+  );
+  expect(indexes.rows).toHaveLength(2);
 });
