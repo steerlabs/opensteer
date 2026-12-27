@@ -1,0 +1,1 @@
+{"times": 1, "unit": ["tests/no-raw-failure-text.test.ts", "tests/deployment-policy.test.ts"], "integration": [], "browser": [], "journeys": [], "command": ["node --import tsx --test --test-name-pattern='[Aa] backup|the backup check' scripts/verify-home-deployment-support.test.mjs"], "types": ["all"], "lint": ["all"]}

@@ -1,0 +1,78 @@
+name: Picked tests
+# Only on trial branches ci-win/pick/*, never on main: runs exactly what .github/pick.json names on this commit.
+on:
+  push:
+    branches: ["ci-win/pick/**"]
+permissions:
+  contents: read
+concurrency:
+  group: pick-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      lanes: ${{ steps.lanes.outputs.lanes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: lanes
+        run: echo "lanes=$(jq -c '[to_entries[]|select(.key!="times" and (.value|length>0))|.key]' .github/pick.json)" >> "$GITHUB_OUTPUT"
+  run:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: ${{ fromJSON(needs.plan.outputs.lanes) }}
+    name: ${{ matrix.lane }}
+    env:
+      OPENSTEER_LOCK_ORDER_MODE: enforce
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          # The lint compares its baseline with the merge base on main.
+          fetch-depth: ${{ matrix.lane == 'lint' && '0' || '1' }}
+      - name: Pull the integration PostgreSQL image
+        if: matrix.lane == 'integration'
+        shell: bash
+        run: |
+          daemon=$(sudo cat /etc/docker/daemon.json 2>/dev/null || echo '{}')
+          jq '."registry-mirrors" = ["https://mirror.gcr.io"]' <<< "$daemon" | sudo tee /etc/docker/daemon.json > /dev/null
+          sudo systemctl restart docker
+          image=$(yq -er .services.postgres.image deploy/compose/compose.yaml)
+          docker --config "$(mktemp -d "$RUNNER_TEMP/docker-config.XXXXXX")" pull "$image"
+      - uses: ./.github/actions/ci-setup
+      - if: contains(fromJSON('["unit","integration","browser","journeys"]'), matrix.lane)
+        uses: ./.github/actions/ci-browser
+      - name: Run what was picked
+        shell: bash
+        run: |
+          set -o pipefail
+          mapfile -t files < <(jq -r '."${{ matrix.lane }}"[]' .github/pick.json); times=$(jq -r '.times // 1' .github/pick.json); bad=0
+          case "${{ matrix.lane }}" in
+            unit|browser)
+              pnpm --filter @opensteer/runner build:native-fs; pnpm --filter @opensteer/runner build:native-fs:test; pnpm --filter @opensteer/desktop build:process-supervisor ;;
+          esac
+          for i in $(seq 1 "$times"); do echo "=== round $i of $times"
+            case "${{ matrix.lane }}" in
+              unit) pnpm exec vitest run "${files[@]}" || bad=1 ;;
+              browser) pnpm exec vitest run --config vitest.browser.config.ts "${files[@]}" || bad=1 ;;
+              integration) sudo sysctl -w net.ipv4.ip_local_reserved_ports=48612 > /dev/null; pnpm test:integration -- "${files[@]}" || bad=1 ;;
+              journeys) pnpm --filter @opensteer/web test:journeys --jobs 2 --evidence "$RUNNER_TEMP/evidence" "${files[@]}" || bad=1 ;;
+              command) for c in "${files[@]}"; do echo "+ $c"; bash -c "$c" || bad=1; done ;;
+              types) pnpm typecheck || bad=1 ;;
+              lint) rm -f .github/pick.json .github/workflows/picked-tests.yml; pnpm lint || bad=1; pnpm format:check || bad=1; break ;;
+            esac
+          done
+          exit $bad
+      - if: always() && matrix.lane == 'journeys'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: journeys-${{ github.sha }}
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: ignore
+          retention-days: 7
