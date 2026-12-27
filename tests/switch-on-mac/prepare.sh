@@ -77,6 +77,8 @@ HOME="$root/engine" bash -c 'curl -fsSL https://claude.ai/install.sh | bash' >/d
 for letter in A B; do
   home="$root/$letter/home"
   mkdir -p "$home/.local/bin" "$home/.local/share" "$root/$letter/data" "$root/$letter/tmp"
+  # The app takes a data folder only when nobody else can read it.
+  chmod 700 "$root/$letter" "$root/$letter/data" "$root/$letter/tmp"
   cp -Rc "$root/engine/.local/share/claude" "$home/.local/share/"
   ln -sfn "$home/.local/share/claude/versions/$(ls "$home/.local/share/claude/versions" | tail -1)" \
     "$home/.local/bin/claude"
