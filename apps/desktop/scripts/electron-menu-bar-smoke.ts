@@ -946,7 +946,12 @@ async function homeStop(): Promise<void> {
   const restartsBeforeStop = restartCompleted;
   const stopStarted = performance.now();
   await item.click(".menu-bar__stop-all");
-  await waitFor("stopped state with Resume offered", stoppedMenuReady);
+  await waitFor("stopped state with Resume offered", stoppedMenuReady).catch(
+    async (error: unknown) => {
+      log("test.menu-text", { text: await item.text(), phase: localStop.phase });
+      throw error;
+    },
+  );
   const firstLocalStopMs = Math.round(performance.now() - stopStarted);
   await waitFor(
     "stopped timestamp confirmed",
