@@ -65,9 +65,10 @@ export class DesktopQuitRouting {
       if (this.#shutdown.requested) return;
       this.#failed("desktop.quit-completely.failed", error);
       // Not waited for: while this message is open, the next Quit has to work.
-      void this.#tellFailed().catch((untold: unknown) =>
-        this.#failed("desktop.quit-completely.failure-untold", untold),
-      );
+      void this.#tellFailed().catch((untold: unknown) => {
+        if (!this.#shutdown.requested)
+          this.#failed("desktop.quit-completely.failure-untold", untold);
+      });
     }
   }
 
