@@ -49,6 +49,7 @@ interface CachedJwks {
 export class AccountJwksUnavailableError extends Error {}
 
 export class AccountJwksVerifier {
+  readonly #signal: AbortSignal | undefined;
   readonly #fetch: typeof globalThis.fetch;
   readonly #issuer: string;
   readonly #jwksUrl: URL;
@@ -56,7 +57,12 @@ export class AccountJwksVerifier {
   #lastForcedRefreshAt = 0;
   #refresh: Promise<CachedJwks> | undefined;
 
-  constructor(options: { readonly fetch?: typeof globalThis.fetch; readonly issuer: URL }) {
+  constructor(options: {
+    readonly fetch?: typeof globalThis.fetch;
+    readonly issuer: URL;
+    readonly signal?: AbortSignal;
+  }) {
+    this.#signal = options.signal;
     this.#issuer = publicHttpsOrigin(options.issuer).origin;
     this.#jwksUrl = new URL("/api/auth/jwks", this.#issuer);
     this.#fetch =
@@ -112,12 +118,13 @@ export class AccountJwksVerifier {
   }
 
   async #fetchJwks(): Promise<CachedJwks> {
+    const timeout = AbortSignal.timeout(10_000);
     const response = await this.#fetch(this.#jwksUrl, {
       credentials: "omit",
       headers: { accept: "application/json" },
       method: "GET",
       redirect: "manual",
-      signal: AbortSignal.timeout(10_000),
+      signal: this.#signal ? AbortSignal.any([this.#signal, timeout]) : timeout,
     });
     if (!response.ok) {
       await response.body?.cancel();

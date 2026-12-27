@@ -87,7 +87,7 @@ export interface HostedAppsClientPort {
     input: HostedAppExecRequest,
     signal: AbortSignal,
   ): Promise<HostedAppExecResponse>;
-  logs(appId: AppId): Promise<HostedAppLogsResponse>;
+  logs(appId: AppId, signal?: AbortSignal): Promise<HostedAppLogsResponse>;
   grantAccess(
     appId: AppId,
     input: { readonly accessId: string; readonly expiresAt: string | null },
@@ -324,7 +324,7 @@ export class HostedAppsClient implements HostedAppsClientPort {
     );
   }
 
-  async logs(appId: AppId): Promise<HostedAppLogsResponse> {
+  async logs(appId: AppId, signal?: AbortSignal): Promise<HostedAppLogsResponse> {
     const session = await this.#requireSession();
     return this.#requestJson(
       session.publishApiUrl,
@@ -333,6 +333,8 @@ export class HostedAppsClient implements HostedAppsClientPort {
       hostedAppLogsPath(appId),
       undefined,
       HostedAppLogsResponseSchema,
+      managementRequestTimeoutMs,
+      signal,
     );
   }
 
