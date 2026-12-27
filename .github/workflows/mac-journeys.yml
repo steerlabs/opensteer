@@ -1,9 +1,9 @@
 name: Mac journeys
 
-# Once a day on one of GitHub's Macs, two things no change's own checks try in the real app: that
-# tabs come back after it quits or is killed, and a person's first start, from signing in to adding
-# their phone. The big native programs (Node, PostgreSQL, the engines) come from the newest Beta;
-# the app, its Home and its Runner are built from this commit.
+# Once a day on one of GitHub's Macs, three things no change's own checks try in the real app: that
+# tabs come back after it quits or is killed, that quitting ends all of it, and a person's first
+# start, from signing in to adding their phone. The big native programs (Node, PostgreSQL, the
+# engines) come from the newest Beta; the app, its Home and its Runner are built from this commit.
 on:
   schedule:
     - cron: "11 9 * * *"
@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   journeys:
-    name: tabs after quitting, first start
+    name: tabs, quitting, first start
     runs-on: macos-26
     timeout-minutes: 45
     steps:
@@ -73,8 +73,14 @@ jobs:
         env:
           OPENSTEER_QUIT_E2E_ARTIFACT_DIR: ${{ runner.temp }}/quit
         run: pnpm test:electron-quit:run --tab-restore
+      - name: Quitting ends everything and keeps the data, every way the app can be asked
+        # What a step above found must not hide this one or the next.
+        if: ${{ !cancelled() && steps.tabs.outcome != 'skipped' }}
+        working-directory: apps/desktop
+        env:
+          OPENSTEER_QUIT_E2E_ARTIFACT_DIR: ${{ runner.temp }}/quit
+        run: pnpm test:electron-quit:run
       - name: First start, from signing in to adding a phone
-        # What the step above found must not hide this one.
         if: ${{ !cancelled() && steps.tabs.outcome != 'skipped' }}
         working-directory: apps/desktop
         env:
@@ -86,6 +92,7 @@ jobs:
           name: mac-journeys-${{ github.sha }}
           path: |
             ${{ runner.temp }}/quit/*/*.log
+            ${{ runner.temp }}/quit/*/*.json
             ${{ runner.temp }}/quit/*/*.jsonl
             ${{ runner.temp }}/quit/*/data/*.json
             ${{ runner.temp }}/quit/*/data/*.jsonl
