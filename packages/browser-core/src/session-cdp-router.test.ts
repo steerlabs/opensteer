@@ -2736,6 +2736,43 @@ describe("SessionCdpRouter under a connection: cookies in events, one sentence, 
   }
 
   it.each([false, true])(
+    "says nothing more to a session the browser has already ended (connection %s)",
+    async (connection) => {
+      const f = await standard({ connection });
+      const told = (method: string) => f.events.filter((event) => event.method === method);
+      const begin = (type: string, sessionId = type) => {
+        const from = f.channel.commands.length;
+        f.channel.emit("Target.attachedToTarget", {
+          sessionId,
+          targetInfo: { targetId: sessionId, type, url: "https://example.test/" },
+        });
+        for (const { parameters } of f.channel.commands.slice(from))
+          if (typeof parameters?.message === "string")
+            f.channel.emit("Target.receivedMessageFromTarget", {
+              sessionId,
+              message: JSON.stringify({ id: JSON.parse(parameters.message).id, result: {} }),
+            });
+      };
+      const detaches = () =>
+        f.channel.commands
+          .filter(({ method }) => method === "Target.detachFromTarget")
+          .map(({ parameters }) => parameters?.sessionId);
+      begin("iframe");
+      begin("worker");
+      await vi.waitFor(() => expect(told("Target.attachedToTarget").length).toBeGreaterThan(1));
+      for (const sessionId of ["worker", "iframe"])
+        f.channel.emit("Target.detachedFromTarget", { sessionId, targetId: sessionId });
+      expect(told("Target.detachedFromTarget")).toHaveLength(2);
+      // One that still runs is let go when the client leaves.
+      begin("worker", "running");
+      await f.send("Page.enable");
+      f.client.close();
+      await f.router.close();
+      expect(detaches()).toEqual(["running"]);
+    },
+  );
+
+  it.each([false, true])(
     "keeps a submitted write's unknown outcome when the standard connection closes (nested %s)",
     async (nested) => {
       const f = await standard({ connection: true });

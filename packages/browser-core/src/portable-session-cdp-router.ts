@@ -1905,7 +1905,8 @@ export class SessionCdpRouter {
           candidate.channel.parent === attached.channel &&
           candidate.channel.id === parameters.sessionId,
       );
-      if (!child) return;
+      if (!(child?.channel instanceof ChildCdpChannel)) return;
+      child.channel.detached = true;
       this.#appendEvent(
         state,
         method,
@@ -3135,6 +3136,8 @@ class ChildCdpChannel implements CdpChannel {
   readonly #isolation: CdpProductIsolation | undefined;
   readonly parent: CdpChannel;
   readonly id: string;
+  /** Whether the browser already detached this session. */
+  detached = false;
   constructor(parent: CdpChannel, id: string, protectProductWorlds = false) {
     this.#isolation = protectProductWorlds ? new CdpProductIsolation() : undefined;
     this.parent = parent;
@@ -3204,6 +3207,8 @@ class ChildCdpChannel implements CdpChannel {
     for (const pending of this.#pending.values())
       pending.reply.reject(new Error("Child CDP attachment closed"));
     this.#pending.clear();
+    // The browser already detached this session.
+    if (this.detached) return;
     await this.parent
       .send("Target.detachFromTarget", { sessionId: this.id })
       .catch(() => undefined);
