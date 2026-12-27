@@ -879,13 +879,15 @@ integration.sequential("automation failure notices", () => {
 
     // 1. Paused mid-run
     const pausedTrigger = await createCronTrigger(fixture, "z6-paused");
-    await database
-      .updateTable("triggers")
-      .set({ nextFireAt: new Date(Date.now() - 1000) })
-      .where("id", "=", pausedTrigger.trigger.id)
-      .execute();
-    const [scheduled] = (await triggers.claimDueSchedules(new Date())).occurrences;
-    const pausedRun = await start(fixture, scheduled!, "boot-z6-1");
+    const pausedRun = await start(
+      fixture,
+      await triggers.enqueueManual({
+        actorThreadId: null,
+        ownerId: fixture.userId,
+        triggerId: pausedTrigger.trigger.id,
+      }),
+      "boot-z6-1",
+    );
     expect(
       await triggers.activeFiringCapabilityScope({
         executionGeneration: pausedRun.executionGeneration,

@@ -5,6 +5,7 @@ import {
   firingOutcome,
   firingStopped,
   manualFiring,
+  pausedRunPrefix,
 } from "./firing-policy.js";
 import { environmentAgentsOff, taskFollowsMainComputer } from "./device-store.js";
 import { automationProposalThreads, closeAutomationProposals } from "./command-proposal-reach.js";
@@ -784,12 +785,15 @@ export class TriggerStore {
           )
         ).input;
         const ending = input.status === "paused" || input.status === "archived";
+        // A run counts as running until its computer reports how it ended.
+        const mayReturn = sql<boolean>`(status in ('pending', 'running')
+          or (status = 'unknown' and runner_reported_at is null and not (${firingStopped})))`;
         const observedActive = ending
           ? await transaction
               .selectFrom("triggerOccurrences")
               .select(["id"])
               .where("triggerId", "=", input.triggerId)
-              .where("status", "in", ["pending", "running"])
+              .where(mayReturn)
               .orderBy("id", "asc")
               .forNoKeyUpdate()
               .execute()
@@ -840,9 +844,8 @@ export class TriggerStore {
                 .executeTakeFirstOrThrow();
         const needsUpdate = revision !== null && !revision.executable;
         if (input.status === "active" && needsUpdate) throw conflict(TRIGGER_SCRIPT_UPDATE_REASON);
-        // Repeating the current status is a no-op: a paused Trigger keeps
-        // its reason and an active one keeps its failure count.
-        if (trigger.status === input.status) {
+        // Pause keeps the original reason but ends any run started since.
+        if (trigger.status === input.status && input.status !== "paused") {
           return {
             canceledOccurrenceIds: [],
             runningFirings: [],
@@ -876,10 +879,7 @@ export class TriggerStore {
               "status",
             ])
             .where("triggerId", "=", trigger.id)
-            .where("status", "in", ["pending", "running"])
-            .$if(input.status === "paused" && !needsUpdate, (query) =>
-              query.where(sql<boolean>`not (${manualFiring})`),
-            )
+            .where(mayReturn)
             .orderBy("id", "asc")
             .execute();
           if (activeOccurrences.some(({ id }) => !heldOccurrences.has(id))) {
@@ -965,6 +965,24 @@ export class TriggerStore {
         const runningFirings: RunningFiringRef[] = [];
         if (ending && activeOccurrences.length > 0) {
           const pending = activeOccurrences.filter((row) => row.status === "pending");
+          const started = activeOccurrences.filter((row) => row.status !== "pending");
+          if (input.status === "paused" && started.length) {
+            // A run from before this Pause stays ended after Resume.
+            await transaction
+              .updateTable("triggerOccurrences")
+              .set({
+                error: sql`coalesce(error, '{"message":"Waiting for the computer to stop."}'::jsonb)
+                  || '{"stopRequested":true}'::jsonb`,
+                updatedAt: now,
+              })
+              .where(
+                "id",
+                "in",
+                started.map(({ id }) => id),
+              )
+              .execute();
+            if (trigger.status === "paused") await wakePausedTriggerInterrupts(transaction);
+          }
           const lostPersonalRunning = activeOccurrences.filter(
             (row) =>
               row.status === "running" && row.connectionId === null && row.contactLostAt !== null,
@@ -1001,7 +1019,12 @@ export class TriggerStore {
                   updatedAt: now,
                 })
                 .where("id", "=", row.commandId)
-                .where("status", "=", "pending")
+                .where((eb) =>
+                  eb.or([
+                    eb("status", "=", "pending"),
+                    eb.and([eb("status", "=", "dispatched"), eb("frameSentAt", "is", null)]),
+                  ]),
+                )
                 .executeTakeFirst();
               if (command.numUpdatedRows !== 1n) continue;
               await transaction
@@ -2278,18 +2301,30 @@ export class TriggerStore {
         throw conflict("Watch automations run continuously and cannot create occurrences");
       }
       await requireTriggerExecutionAuthority(transaction, trigger);
+      const paused = trigger.status === "paused";
+      if (
+        paused &&
+        (input.actorThreadId !== null || input.actorConnectionId || input.commandIdentity?.admit)
+      ) {
+        throw new OpensteerError({
+          code: "forbidden",
+          message: "Only you can run a paused automation.",
+        });
+      }
       const sourceKey =
         input.idempotencyKey === undefined
           ? `manual:${globalThis.crypto.randomUUID()}`
           : `manual-command:${JSON.stringify([input.ownerId, input.actorThreadId, input.idempotencyKey])}`;
+      const pausedKey = pausedRunPrefix + sourceKey;
       if (input.idempotencyKey !== undefined) {
+        // A retry can cross Pause or Resume. It still names the original run.
         const existing = await transaction
           .selectFrom("triggerOccurrences")
           .leftJoin("commands", "commands.id", "triggerOccurrences.commandId")
           .selectAll("triggerOccurrences")
           .select("commands.frameSentAt")
           .where("triggerOccurrences.triggerId", "=", trigger.id)
-          .where("triggerOccurrences.sourceKey", "=", sourceKey)
+          .where("triggerOccurrences.sourceKey", "in", [sourceKey, pausedKey])
           .executeTakeFirst();
         if (existing) return occurrenceFromRow(existing);
       }
@@ -2301,11 +2336,10 @@ export class TriggerStore {
         .where("status", "in", ["pending", "running"])
         .executeTakeFirst();
       if (activeOccurrence) throw conflict("This automation already has a firing in progress.");
-      const enqueued = await enqueueOccurrence(transaction, trigger, sourceKey, {
+      const key = paused ? pausedKey : sourceKey;
+      const enqueued = await enqueueOccurrence(transaction, trigger, key, {
         payload: input.payload ?? null,
-        source: {
-          kind: "manual",
-        },
+        source: { kind: "manual" },
       });
       return enqueued.occurrence;
     });

@@ -338,10 +338,9 @@ it("explains what Pause does to queued and running work before the click", async
   const pause = button(node, "Pause");
   expect(pause.disabled).toBe(false);
   const notice = document.getElementById(pause.getAttribute("aria-describedby")!);
-  expect(notice?.textContent).toMatch(/cancels queued automatic runs/i);
-  expect(notice?.textContent).toMatch(/manual runs continue/i);
-  expect(notice?.textContent).toMatch(/asks .* to stop/i);
-  expect(notice?.textContent).toMatch(/closes .*pending approval requests/i);
+  expect(notice?.textContent).toBe(
+    "Pausing stops everything it's doing now. You can still run it once yourself.",
+  );
 });
 
 it("reports a queued run while the computer has yet to start it", async () => {

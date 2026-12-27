@@ -559,7 +559,7 @@ export function automationPauseNotice(
 ): string | undefined {
   if (automation.status !== "active") return undefined;
   return showRunNow(automation.source, null)
-    ? "Pausing cancels queued automatic runs, asks running automatic runs to stop and closes pending approval requests. Manual runs continue."
+    ? "Pausing stops everything it's doing now. You can still run it once yourself."
     : `Pausing ${stopEffects(automation.kind)}`;
 }
 

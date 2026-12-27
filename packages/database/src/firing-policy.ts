@@ -15,6 +15,10 @@ export const manualFiring = sql<boolean>`(trigger_occurrences.event #>> '{source
       and trigger_revisions.trigger_id = trigger_occurrences.trigger_id
       and trigger_revisions.script is not null and ${acceptsManualRun})) is true`;
 
+// Only a person using Run now under the paused trigger's lock gets this
+// source key. Existing manual runs, including those from older Homes, do not.
+export const pausedRunPrefix = "paused:";
+
 /** Stop is durable until the computer reports how the run ended. */
 export const firingStopped = sql<boolean>`(trigger_occurrences.error->>'stopRequested') is not distinct from 'true'`;
 
@@ -30,6 +34,7 @@ export const firingMayRun = sql<boolean>`(not (${firingStopped}) and (
   triggers.status = 'active' or (
     triggers.status = 'paused' and triggers.paused_by in ('person', 'agent', 'connection')
     and triggers.pause_reason is null and ${manualFiring}
+    and starts_with(trigger_occurrences.source_key, ${sql.lit(pausedRunPrefix)})
   ))) is true`;
 
 /** A dispatch that never started normally goes back to the queue. A person

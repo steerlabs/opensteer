@@ -958,6 +958,9 @@ describe("One schedule", () => {
     const summary = await named(f, "Nightly typecheck");
     const screen = detailScreen(summary.id);
     await shown(screen, "Active", "the schedule never loaded");
+    expect(screen.textContent).toContain(
+      "Pausing stops everything it's doing now. You can still run it once yourself.",
+    );
     // A waiting run adds its row and its Cancel button.
     const controls = () => screen.querySelectorAll("button[aria-label]").length;
     const before = controls();
