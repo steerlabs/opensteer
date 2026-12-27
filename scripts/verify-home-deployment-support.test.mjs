@@ -1199,7 +1199,7 @@ await test("the managed scheduler enables the update timer from install, whateve
     );
     assert.doesNotMatch(output, /disable/u);
     assert.doesNotMatch(output, /backup/u);
-    assert.match(readFileSync(updateTimer, "utf8"), /OnCalendar=hourly/u);
+    assert.match(readFileSync(updateTimer, "utf8"), /OnCalendar=minutely/u);
   }
   // A self-hosted install retains its backup scheduler. Switching to managed
   // snapshots must retire the old units even on an already enabled install.
