@@ -150,6 +150,7 @@ import {
   type HostTransport,
   type ProviderContinuationIdentityProjector,
 } from "@opensteer/runner-client";
+import { ReplyFolders } from "../folders/reply-folders.js";
 import { BackgroundWork } from "./background-work.js";
 import { CommandLedger, type CommandDecision } from "../agent/command-ledger.js";
 import {
@@ -753,6 +754,7 @@ export class RunnerRuntime {
   readonly #uncontainedRetryMs: number;
   readonly #unprovenLastResortMs: number;
   readonly #machineAccess: RunnerRuntimeOptions["machineAccess"];
+  readonly replyFolders: ReplyFolders | undefined;
   readonly #privateStateDirectory: string;
   /** Only on a Cloud Computer, where many Runs start at once. */
   readonly #runMemory: RunMemory | undefined;
@@ -1050,6 +1052,13 @@ export class RunnerRuntime {
     this.#journalShutdownDrainMs = options.journalShutdownDrainMs ?? 5_000;
     this.#machineAccess = options.machineAccess;
     this.#privateStateDirectory = resolve(options.privateStateDirectory);
+    if (
+      this.#nativeFsHelperBinary &&
+      (process.platform === "darwin" || process.platform === "linux")
+    )
+      this.replyFolders = new ReplyFolders(join(this.#dataDirectory, "private", "reply-folders"), {
+        helper: this.#nativeFsHelperBinary,
+      });
     this.#automaticUpdates = new AutomaticEngineUpdates(
       this.#privateStateDirectory,
       options.automaticEngineUpdates,
@@ -5950,6 +5959,7 @@ export class RunnerRuntime {
           threadId: internalBinding.threadId,
         });
       }
+      const finished = active.folders;
       delete active.folders;
       terminal ??= failureEvent("Runner execution ended unexpectedly", "runner_internal_error");
       if (!active.shutdown && !active.journal.discarded) active.journal.terminalPending = true;
@@ -6035,6 +6045,27 @@ export class RunnerRuntime {
         await this.#emit(active, terminal).catch((error: unknown) =>
           this.#logJournalError(active, error),
         );
+        // Send the terminal event first. Capture the shared folder independently
+        // of other writers, including the person's next turn.
+        if (
+          command.saveReplyFolder &&
+          command.folder &&
+          asked &&
+          finished?.agentHome &&
+          context.taskPurpose === "task" &&
+          context.personalContext &&
+          context.personLineage &&
+          !context.assignment &&
+          !context.maintenance &&
+          !context.voiceCall &&
+          !active.shutdown &&
+          !active.revoked &&
+          !active.interruptionCause &&
+          active.journal.terminal?.type === "run.completed"
+        ) {
+          const reply = { runId: context.runId, bindingGeneration: context.bindingGeneration };
+          void this.replyFolders?.save(finished.agentHome, finished.workingDirectory, reply);
+        }
       } finally {
         if (active.journal.terminalPending) {
           delete active.journal.terminalPending;

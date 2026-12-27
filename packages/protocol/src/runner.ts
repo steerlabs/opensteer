@@ -329,6 +329,8 @@ const ExecuteRunSchema = runnerCommandBase.extend({
   workspace: RunWorkspaceSchema,
   /** Optional working folder for this thread (relative to agentHome on Home, or absolute). */
   folder: ThreadFolderSchema.optional(),
+  /** Only for Homes and Runners that both serve reply-folders-v1. */
+  saveReplyFolder: z.literal(true).optional(),
   context: RunExecutionContextSchema,
   inputs: z
     .array(HarnessInputSchema)

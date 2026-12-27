@@ -39,6 +39,7 @@ import {
   automaticEngineUpdatesCapability,
   taskFilesCapability,
   filePiecesCapability,
+  replyFoldersCapability,
   fileSearchCapability,
   homeFilesOutputImageMaxBytes,
   hostInternalRoutePaths,
@@ -1364,6 +1365,7 @@ export class ReconnectingHostConnection {
               taskFilesCapability,
               fileSearchCapability,
               filePiecesCapability,
+              ...(agents.runtime.replyFolders ? [replyFoldersCapability] : []),
             ]
           : []),
         ...(this.#supportsPowerState() ? [runnerPowerStateCapability] : []),
@@ -2230,6 +2232,7 @@ export const stoppedWorkAllowed = {
   "host.home-files.interface": true,
   "host.home-files.pack": true,
   "host.home-files.put": false,
+  "host.home-files.reply": false,
   "host.home-files.copy": true,
   "host.home-files.read": true,
   "host.home-files.resolve": true,
@@ -2394,6 +2397,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
     if (homeFileOptions && options.signFileTransfer) {
       this.#homeFiles = new HomeFilesHandler({
         ...homeFileOptions,
+        replyFolders: options.agents.runtime.replyFolders,
         transfers: this.#outputImageTransfers,
       });
       options.sink.setOutputImagePublisher((image, signal) =>
@@ -2590,6 +2594,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
           this.#options.fail("File response failed"),
         );
         return;
+      case "host.home-files.reply":
       case "host.home-files.list":
       case "host.home-files.read":
       case "host.home-files.resolve":
@@ -3561,6 +3566,7 @@ function reachOnlyWorkSession(
             message: notRunningAgents,
           });
           return;
+        case "host.home-files.reply":
         case "host.home-files.list":
         case "host.home-files.read":
         case "host.home-files.resolve":

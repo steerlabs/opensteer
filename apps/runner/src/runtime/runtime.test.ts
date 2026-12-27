@@ -170,6 +170,57 @@ afterAll(async () => {
 });
 
 describe("RunnerRuntime", () => {
+  it.skipIf(process.platform === "win32")(
+    "delivers the reply and releases the task while its save is stalled",
+    async () => {
+      const root = await realpath(await mkdtemp(join(testPrivateStateRoot, "reply-")));
+      const home = join(root, "home");
+      const folder = join(home, "scores");
+      await mkdir(folder, { recursive: true });
+      const registry = new HarnessRegistry();
+      registry.registerDriver(new FakeHarnessDriver());
+      const environmentId = createId("environment");
+      const command = executeCommand(environmentId);
+      command.folder = "scores";
+      command.saveReplyFolder = true;
+      const runtime = configuredRuntime({
+        registry,
+        environmentId,
+        privateStateDirectory: join(root, "state"),
+        workspacePrepare: async () => ({
+          path: home,
+          workingDirectory: folder,
+          instructions: undefined,
+        }),
+      });
+      const stalled = deferred<boolean>();
+      const save = vi.spyOn(runtime.replyFolders!, "save").mockReturnValue(stalled.promise);
+      const messages: RunnerOperationalReport[] = [];
+      try {
+        await reconcile(registry, command);
+        await runtime.handleCommand(command, {
+          send: async (message) => {
+            messages.push(message);
+          },
+        });
+        await waitUntil(
+          () => runtime.activeRunIds().length === 0 && hasEvent(messages, "run.completed"),
+        );
+        expect(save).toHaveBeenCalledWith(
+          home,
+          folder,
+          expect.objectContaining({
+            runId: command.context.runId,
+            bindingGeneration: command.context.bindingGeneration,
+          }),
+        );
+      } finally {
+        stalled.resolve(false);
+        await runtime.close();
+      }
+    },
+  );
+
   it.each([false, true])(
     "ignores a legacy pending header before and after background, preserving a person's Stop (%s)",
     async (personStops) => {
