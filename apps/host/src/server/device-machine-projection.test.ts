@@ -23,6 +23,7 @@ const project = (
         selfRunnerId: null,
         drivers: [{ runnerId, role: "screen", generation: 2, attached, runnerName: "Work Mac" }],
         screenConnected: attached,
+        displayStreamSupported: attached,
         screenStatus: attached
           ? {
               ...RunnerAuxiliaryFrameFenceSchema.parse({
