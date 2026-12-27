@@ -613,6 +613,7 @@ export class HostedCdp {
         // As for the address: whoever lost access meanwhile hears of that only.
         if (this.#closed) throw lost();
         await options.authorize();
+        if (this.#closed) throw lost();
         throw browserNotOpened(false);
       });
   }
