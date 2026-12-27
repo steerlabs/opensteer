@@ -55,6 +55,7 @@ async function moved(database: Kysely<DatabaseSchema>) {
   await upsertSelfDeviceInTransaction(database, cloud);
   await database.updateTable("personalSettings").set({ agentHomeRebind: true }).execute();
   return {
+    userId,
     mac,
     cloud,
     arrive: () =>
@@ -92,6 +93,31 @@ describeStore("a main computer Opensteer moved to", (it) => {
     // A plugin's page comes from Agent home there, and Settings has no switch that could open it.
     expect(await publishes()).toBe("now");
     expect(await arrive()).toBe(false);
+  });
+
+  it("carries the file share and a legacy live server in one move", async ({
+    storeFixture: { database },
+  }) => {
+    const { userId, mac, cloud, arrive } = await moved(database);
+    const folder = { computerId: mac, path: "/Users/me/Opensteer/apps/notes" };
+    const server = { kind: "start", spec: { folder, command: "start" } };
+    await database.transaction().execute(async (tx) => {
+      await sql`insert into plugins
+        (id, owner_id, name, source, latest_version, active_version, created_at, updated_at)
+        values ('notes', ${userId}, 'Notes', '{"origin":"files"}', 1, 1, now(), now())`.execute(tx);
+      await sql`insert into plugin_versions (plugin_id, version, server, created_at)
+        values ('notes', 1, ${JSON.stringify(server)}::jsonb, now())`.execute(tx);
+    });
+    expect(await arrive()).toBe(true);
+    expect((await access(database, cloud)).policy.shares).toEqual([
+      { mode: "read-write", path: there },
+    ]);
+    const version = await database
+      .selectFrom("pluginVersions")
+      .select("server")
+      .where("pluginId", "=", "notes")
+      .executeTakeFirstOrThrow();
+    expect(version.server).toMatchObject({ spec: { folder: "apps/notes" } });
   });
 
   it("opens no more than was open there", async ({ storeFixture: { database } }) => {

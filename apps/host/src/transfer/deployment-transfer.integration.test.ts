@@ -1878,6 +1878,14 @@ it(
       const fenced = ["restored", "--epoch", "2", "--host-credential-file", credential];
       await expect(deploymentTransferMain(fenced, env)).rejects.toThrow(/Account's fence/u);
       expect(await deploymentTransferMain(fenced.slice(0, 3), env)).toBe(2);
+      const copyTime = ["--snapshot-created-at", "2026-12-24T11:54:45-08:00"];
+      expect(await deploymentTransferMain(["restored", ...copyTime], env)).toBe(2);
+      expect(await deploymentTransferMain([...fenced, "--snapshot-created-at", "bad"], env)).toBe(
+        2,
+      );
+      await expect(deploymentTransferMain([...fenced, ...copyTime], env)).rejects.toThrow(
+        /Account's fence/u,
+      );
       expect(await readMainComputer(fixture.database)).toBeUndefined();
       expect(await prepare()).toBe(0);
       expect((await readMainComputer(fixture.database))?.restoreId).toBeTruthy();

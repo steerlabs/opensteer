@@ -12,6 +12,8 @@ import {
   type ThreadTranscriptSnapshot,
 } from "@opensteer/client/react";
 import { hostMessageOutbox, splitLocalMessages } from "@opensteer/client/host";
+import { missingWorkAfterRestore } from "@opensteer/client/computers";
+import { classifyClientFailure, isMissingClientResource } from "@opensteer/client/connections";
 import { feedbackActions } from "@opensteer/client/feedback";
 import { useOutboxTranscript } from "@opensteer/client/react";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
@@ -375,6 +377,13 @@ export interface PageCompanion {
   readonly showTab: ((tabId: TabId) => void) | null;
 }
 
+function failedRead(resource: string, retry: () => void): ActionLineValue {
+  return issueLine({ code: "read-failed", resource }, String(Date.now()), {
+    label: feedbackActions.tryAgain,
+    onPress: retry,
+  });
+}
+
 /** The pane's complete read set; maps and run entries are scoped to this Thread. */
 function selectThreadPane(snapshot: HostSnapshot, threadId: string) {
   const voiceHistory = voiceHistoryMode(snapshot, threadId);
@@ -409,6 +418,7 @@ function selectThreadPane(snapshot: HostSnapshot, threadId: string) {
     waitingRequests: snapshot.waitingRequests,
     thread: snapshot.threads.find(({ id }) => id === threadId) ?? null,
     lookup: snapshot.threadLookups[threadId],
+    restoredFrom: snapshot.mainComputer?.restoredFrom,
     // These helpers read requester/worker Threads and delegated work. Select their
     // answers against the full store so unrelated transcript maps cannot go stale.
     task: taskHeading(snapshot, threadId),
@@ -531,11 +541,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   const [pageInset, setPageInset] = useState(0);
   // A read the reader asked for that didn't come, with its own way to ask again.
   // Said only while the connection is fine: otherwise the pill says why.
-  const [failure, setFailure] = useState<{
-    readonly key: number;
-    readonly resource: string;
-    readonly retry: () => void;
-  } | null>(null);
+  const [failure, setFailure] = useState<ActionLineValue | null>(null);
   const pendingMutationOwner = (): ThreadMutationOwner | null => null;
   // One gate per Thread, shared with the settings sheet: it is a sibling route
   // in the native stack, so no context of this pane's can reach it, and an
@@ -921,10 +927,27 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
       setFailure(null);
       void hostClient
         .loadEarlierTranscript(threadId, { throughItemId: anchorMessageId })
-        .catch(() => setFailure({ key: Date.now(), resource: "that update", retry: open }));
+        .catch((error) => {
+          if (anchored.current !== anchorMessageId) return;
+          const gap = isMissingClientResource(classifyClientFailure(error))
+            ? missingWorkAfterRestore(snapshot.restoredFrom)
+            : undefined;
+          setFailure(
+            gap
+              ? { key: anchorMessageId, text: gap, tone: "muted" }
+              : failedRead("that update", open),
+          );
+        });
     };
     open();
-  }, [anchorMessageId, follow, hostClient, threadDetail.synchronized, threadId]);
+  }, [
+    anchorMessageId,
+    follow,
+    hostClient,
+    snapshot.restoredFrom,
+    threadDetail.synchronized,
+    threadId,
+  ]);
   const anchor = useMemo(
     () =>
       anchorMessageId === null
@@ -1014,7 +1037,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
           // Gone, the link is spent; a read that failed on the way is the reader's to try again.
           if ((error as { code?: unknown } | null)?.code === "not_found")
             revealed.current = requestId;
-          else setFailure({ key: Date.now(), resource: "that update", retry: seek });
+          else setFailure(failedRead("that update", seek));
         });
     };
     seek();
@@ -1621,13 +1644,9 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   const passwordsOffer = useMemo(() => passwordsSetupOffer(groups), [groups]);
   const loadMoreSubagents = useCallback(
     function loadMoreSubagents() {
-      void hostClient.loadMoreOverlays(threadId, "nodes").catch(() =>
-        setFailure({
-          key: Date.now(),
-          resource: "more activity",
-          retry: loadMoreSubagents,
-        }),
-      );
+      void hostClient
+        .loadMoreOverlays(threadId, "nodes")
+        .catch(() => setFailure(failedRead("more activity", loadMoreSubagents)));
     },
     [hostClient, threadId],
   );
@@ -1639,9 +1658,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
       setFailure(null);
       void hostClient
         .loadThreadInputQueue(threadId)
-        .catch(() =>
-          setFailure({ key: Date.now(), resource: "waiting messages", retry: loadWaitingMessages }),
-        );
+        .catch(() => setFailure(failedRead("waiting messages", loadWaitingMessages)));
     },
     [hostClient, threadId],
   );
@@ -1920,7 +1937,8 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     // Gone is a fact about the task; anything else not loaded yet is the
     // connection's to explain, and the gate does, or the read is under way. Its way
     // out is the page's own Back or the companion's Close, and it leaves on its own.
-    if (snapshot.lookup === "missing") return <UnavailableState />;
+    if (snapshot.lookup === "missing")
+      return <UnavailableState restoredFrom={snapshot.restoredFrom} />;
     if (snapshot.lookup !== "failed" || !connectionReady)
       return (
         <ThreadOpening
@@ -2092,17 +2110,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
         <ComposerOutcome line={deliveryNotice} onClose={() => setDeliveryNotice(null)} />
       )}
       {failure === null || !connectionReady ? null : (
-        <ComposerOutcome
-          line={issueLine(
-            { code: "read-failed", resource: failure.resource },
-            String(failure.key),
-            {
-              label: feedbackActions.tryAgain,
-              onPress: failure.retry,
-            },
-          )}
-          onClose={() => setFailure(null)}
-        />
+        <ComposerOutcome line={failure} onClose={() => setFailure(null)} />
       )}
       {snapshot.user === null ? null : (
         <>

@@ -1,7 +1,7 @@
 import { constants as fsConstants } from "node:fs";
 import { open } from "node:fs/promises";
 import { join } from "node:path";
-import type { Readable } from "node:stream";
+import { Transform, pipeline, type Readable } from "node:stream";
 import {
   TransferCopyNameSchema,
   transferCopyNames,
@@ -146,6 +146,8 @@ export class MoveCopies {
   readonly #over = new Set<string>();
   /** What was served before is no longer read, or written to. */
   #closing: Promise<void> = Promise.resolve();
+  /** How often each copy's target has asked for a part of any move: it is heard by its own. */
+  readonly #asks: Record<TransferCopyName, number> = { host: 0, "agent-home": 0 };
   /** The move whose target said that it cannot read this Home's database. */
   #tooOldFor: string | undefined;
   /** The move whose target said that it goes on with the Runs that are cut off here. */
@@ -193,6 +195,14 @@ export class MoveCopies {
   /** Whether every copy's target has asked for a part of this move since this start. */
   get asked(): boolean {
     return transferCopyNames.every((name) => this.#move?.asked.has(name));
+  }
+
+  /**
+   * Grows with every part of this copy that its target asks for, also once it has everything, and
+   * while the bytes of one go out: a large file is one part, and may travel for hours.
+   */
+  asks(name: TransferCopyName): number {
+    return this.#asks[name];
   }
 
   /** Copying begins, or goes on after a pause that was lifted: `caughtUp` starts over. */
@@ -267,11 +277,29 @@ export class MoveCopies {
       void this.close();
       move = this.#move = new ServedMove(offer.transferId);
     }
+    this.#asks[name] += 1;
     move.asked.add(name);
     move.askedAgain.add(name);
     // Whoever asks waits a little after this answer, as it never does after "making".
     if (offer.ahead && (await this.#options.spareNetwork?.())) return { kind: "unchanged" };
-    return (await this.#source(move, offer, name)).next(position, offer);
+    const next = await (await this.#source(move, offer, name)).next(position, offer);
+    if (next === "making" || next.kind !== "part") return next;
+    return {
+      ...next,
+      read: async (start, signal) => this.#counting(name, await next.read(start, signal)),
+    };
+  }
+
+  /** The same bytes, each piece of which says that their target still takes them. */
+  #counting(name: TransferCopyName, bytes: Readable): Readable {
+    const taken = new Transform({
+      transform: (chunk, _encoding, done) => {
+        this.#asks[name] += 1;
+        done(null, chunk);
+      },
+    });
+    // Either end closes the other; whoever reads `taken` hears of a failure there.
+    return pipeline(bytes, taken, () => undefined);
   }
 
   /**

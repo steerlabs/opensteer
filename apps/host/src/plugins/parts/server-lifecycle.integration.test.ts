@@ -20,6 +20,7 @@ import {
 } from "@opensteer/core";
 import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "@opensteer/access/host";
 import {
+  admitCommand,
   AgentConnectionStore,
   connectionGrantsAsHeld,
   coveredPluginServers,
@@ -29,6 +30,7 @@ import {
   PluginAgentStore,
   PluginServerStore,
   PluginStore,
+  rebindPersonalAgentHome,
   pluginListLimit,
   withPersonalTransaction,
 } from "@opensteer/database";
@@ -118,7 +120,7 @@ async function fixture(test: TestContext) {
   let loseStop = false;
   let failStarts = false;
   let failSyncs = 0;
-  let syncs = 0;
+  const syncedApps: string[][] = [];
   let failRemoval = false;
   let dataOnline = false;
   const removals: string[] = [];
@@ -127,7 +129,7 @@ async function fixture(test: TestContext) {
     // A copy, as the registry gives one: a reconnect is a new connection.
     appConnection: () => (connection.signal.aborted ? undefined : { ...connection }),
     syncApps: async (_runnerId, _connectionId, request) => {
-      syncs += 1;
+      syncedApps.push(request.apps.map(({ spec }) => spec.appId));
       if (failSyncs > 0) {
         failSyncs -= 1;
         throw new Error("The computer did not answer in time");
@@ -343,7 +345,7 @@ async function fixture(test: TestContext) {
     failNextSync: () => {
       failSyncs = 1;
     },
-    syncs: () => syncs,
+    syncedApps,
   };
 }
 
@@ -877,12 +879,12 @@ it("starts a server on the connection it has, though the first word to the compu
   await vi.waitFor(() => expect(starts()).toBe(before + 1));
 
   // A computer that can run none, as a phone, is not asked at all.
-  const asked = f.syncs();
+  const asked = f.syncedApps.length;
   f.reconnectRunner();
   f.connection.withoutApps = true;
   await f.part.connected(f.home.runnerId);
   await vi.advanceTimersByTimeAsync(600_000);
-  expect(f.syncs()).toBe(asked);
+  expect(f.syncedApps.length).toBe(asked);
 });
 
 it("records why reconcile cannot run a server on a 0.1.808 Runner, writing and sending nothing, and runs it once the computer updates (kept for 0.1.808)", async (test) => {
@@ -1185,6 +1187,196 @@ it("records a crash against the new installation after uninstall and reinstall e
   expect(await f.store.get(owner, pluginId)).toMatchObject({ lastError: null, retired: true });
 });
 
+it("takes a server's source from the new Agent home only when asked to install it there", async (test) => {
+  const f = await fixture(test);
+  const owner = f.home.userId;
+  const publisher = publisherOver(f, f.part, {});
+  const { pluginId } = await publisher.publish(
+    { owner },
+    {
+      type: "plugins.publish",
+      idempotencyKey: "live",
+      name: "Live server",
+      pageSource: "server",
+      parts: {
+        server: {
+          kind: "start",
+          source: f.home.agentHome.path + "/apps/notes",
+          page: true,
+          targetDeviceId: f.deviceId,
+          start: "start",
+        },
+      },
+    },
+  );
+  const original = await f.store.get(owner, pluginId);
+  expect(original?.descriptor).toMatchObject({ kind: "start", spec: { folder: "apps/notes" } });
+  const { otherRunnerId, otherDeviceId } = await otherComputer(f, f.deviceId);
+  const current = { computerId: otherRunnerId, path: "/workspace" };
+  await f.database.updateTable("personalSettings").set({ agentHomeRebind: true }).execute();
+  await commitPersonalMutation(f.database, (tx) => rebindPersonalAgentHome(tx, current));
+  f.home.agentHome = current;
+  expect((await f.store.get(owner, pluginId))?.computerId).toBe(f.home.runnerId);
+  await expect(
+    f.part.start({
+      owner,
+      pluginId,
+      command: {
+        type: "plugins.server.start",
+        pluginId,
+        idempotencyKey: "restart",
+      },
+    }),
+  ).rejects.toThrow("Install this server on the new main computer");
+  const snapshot = vi.spyOn(f.sources, "snapshot").mockResolvedValue("a".repeat(64));
+  await f.part.reconcile(otherRunnerId);
+  await f.part.install({
+    owner,
+    pluginId,
+    deviceId: otherDeviceId,
+    command: {
+      type: "plugins.server.install",
+      pluginId,
+      deviceId: otherDeviceId,
+      idempotencyKey: "install",
+    },
+  });
+  expect(snapshot).toHaveBeenCalledWith(
+    expect.objectContaining({
+      agentHome: current,
+      folder: { ...current, path: "/workspace/apps/notes" },
+    }),
+  );
+  expect((await f.store.get(owner, pluginId))?.computerId).toBe(otherRunnerId);
+});
+
+it("checks Agent home files before asking to move a live server or reserving its version", async (test) => {
+  const f = await fixture(test);
+  const owner = f.home.userId;
+  const pluginId = await versioned(f, [
+    { kind: "start", spec: { folder: "apps/notes", command: "start" } },
+  ]);
+  const { otherRunnerId, otherDeviceId: deviceId } = await otherComputer(f, f.deviceId);
+  f.home.agentHome = { computerId: otherRunnerId, path: "/workspace" };
+  await f.database.updateTable("personalSettings").set({ agentHomeRebind: true }).execute();
+  await commitPersonalMutation(f.database, (tx) => rebindPersonalAgentHome(tx, f.home.agentHome));
+  const command = {
+    type: "plugins.server.install",
+    pluginId,
+    deviceId,
+    idempotencyKey: "move",
+  } as const;
+  const connectionId = createId("agentConnection");
+  await new AgentConnectionStore(f.database).createToken({
+    userId: owner,
+    label: "Server installer",
+    connectionId,
+    tokenHash: randomBytes(32).toString("hex"),
+    accessMode: "approval-required",
+    grant: { scope: "everything" },
+  });
+  const admission = () =>
+    admitCommand(f.database, {
+      ownerUserId: owner,
+      subject: { kind: "connection", agentConnectionId: connectionId },
+      command,
+    });
+  expect((await admission()).answer).toBe("ask");
+  const { accessPolicy } = await f.database
+    .selectFrom("devices")
+    .select("accessPolicy")
+    .where("id", "=", deviceId)
+    .executeTakeFirstOrThrow();
+  const closed = withDeviceCapability(accessPolicy as MachineAccessPolicy, "files", false);
+  await f.database
+    .updateTable("devices")
+    .where("id", "=", deviceId)
+    .set({ accessPolicy: sql`${JSON.stringify(closed)}::jsonb` })
+    .execute();
+  expect((await admission()).answer).toBe("not_found");
+  await f.database
+    .updateTable("agentConnections")
+    .set({ accessMode: "full-access" })
+    .where("id", "=", connectionId)
+    .execute();
+  expect((await admission()).answer).toBe("not_found");
+  // A direct installation also has to check the source before reserving.
+  const reserve = vi.spyOn(PluginStore.prototype, "reserve");
+  try {
+    await expect(f.part.install({ owner, pluginId, deviceId, command })).rejects.toMatchObject({
+      code: "not_found",
+    });
+    expect(reserve).not.toHaveBeenCalled();
+  } finally {
+    reserve.mockRestore();
+  }
+});
+
+it("carries a legacy Agent home source but leaves a computer's own program and unrelated paths alone", async (test) => {
+  const f = await fixture(test);
+  const { otherRunnerId } = await otherComputer(f, f.deviceId);
+  const root = f.home.agentHome;
+  const folder = { ...root, path: root.path + "/apps/notes" };
+  const start = { kind: "start", spec: { folder, command: "start" } };
+  const local = { ...start, spec: { ...start.spec, sourceOnTarget: true } };
+  const outside = {
+    ...start,
+    spec: { ...start.spec, folder: { ...root, path: root.path + "-other/app" } },
+  };
+  const pluginId = await versioned(f, [start, local, outside]);
+  const current = { computerId: otherRunnerId, path: "/workspace" };
+  await f.database.updateTable("personalSettings").set({ agentHomeRebind: true }).execute();
+  await commitPersonalMutation(f.database, (tx) => rebindPersonalAgentHome(tx, current));
+  const versions = await f.database
+    .selectFrom("pluginVersions")
+    .select("server")
+    .where("pluginId", "=", pluginId)
+    .orderBy("version")
+    .execute();
+  expect(versions.map((v) => v.server)).toEqual([
+    { ...start, spec: { ...start.spec, folder: "apps/notes" } },
+    local,
+    outside,
+  ]);
+});
+
+it("drops a legacy live server from the former computer on sync but keeps its own program", async (test) => {
+  const f = await fixture(test);
+  const { otherRunnerId } = await otherComputer(f, f.deviceId);
+  const folder = { ...f.home.agentHome, path: f.home.agentHome.path + "/apps/notes" };
+  const spec = { folder, command: "start" };
+  const live = await versioned(f, [{ kind: "start", spec }]);
+  const local = await versioned(f, [{ kind: "start", spec: { ...spec, sourceOnTarget: true } }]);
+  await sql`update plugin_servers set port = 51000 where plugin_id = ${live}`.execute(f.database);
+  await sql`update plugin_servers set port = 51001 where plugin_id = ${local}`.execute(f.database);
+  // A Home already moved before it learned to save relative paths.
+  f.home.agentHome = { computerId: otherRunnerId, path: "/workspace" };
+  f.reconnectRunner();
+  expect(await f.part.reconcile(f.home.runnerId)).toBe(true);
+  expect(f.syncedApps.at(-1)).toEqual([local]);
+});
+
+it("reinstalls a relative source in place when this is still the main computer", async (test) => {
+  const { f, owner, pluginId } = await retiredStart(test, { folder: "apps/notes" });
+  const snapshot = vi.spyOn(f.sources, "snapshot");
+  await f.part.install({
+    owner,
+    pluginId,
+    deviceId: f.deviceId,
+    command: {
+      type: "plugins.server.install",
+      pluginId,
+      deviceId: f.deviceId,
+      idempotencyKey: "here",
+    },
+  });
+  expect(snapshot).not.toHaveBeenCalled();
+  expect(await f.store.get(owner, pluginId)).toMatchObject({
+    descriptor: { spec: { folder: "apps/notes" } },
+    desiredState: "running",
+  });
+});
+
 it("snapshots Agent home for a start server reinstalled on another computer", async (test) => {
   const { f, owner, pluginId, install, otherRunnerId } = await retiredStart(test, {});
   const digest = "b".repeat(64);
@@ -1201,9 +1393,7 @@ it("snapshots Agent home for a start server reinstalled on another computer", as
 
 it("refuses to reinstall source on target on a different computer", async (test) => {
   const { install } = await retiredStart(test, { sourceOnTarget: true });
-  await expect(install()).rejects.toThrow(
-    "Publish a snapshot from Agent home to move this server.",
-  );
+  await expect(install()).rejects.toThrow("This server uses a program on its original computer");
 });
 
 /** No iPhone is in these fixtures. */

@@ -39,6 +39,8 @@ export const mainComputerCopy = {
   "switch.stopping": "Stopping…",
   "switch.full": "Couldn’t switch. Free up space on {computer}.",
   "switch.failed": "Couldn’t switch. Everything is still on {computer}.",
+  "switch.silent":
+    "Couldn’t switch. The other computer stopped answering. Everything is still on {computer}.",
   "switch.olderCloud":
     "Everything is still on {computer}. Try switching again after your Cloud Computer updates automatically.",
   "switch.resting": "Switching to {target}.",
@@ -139,11 +141,24 @@ export interface MainComputerPausedView {
 
 const backupTime = (at: string) =>
   new Date(at).toLocaleString(undefined, {
+    year: "numeric",
     month: "short",
     day: "numeric",
     hour: "numeric",
     minute: "2-digit",
+    second: "2-digit",
   });
+
+export function restoredBackupLine(at: string): string {
+  return `Restored from a backup taken ${backupTime(at)}`;
+}
+
+/** A link alone cannot tell us when, or even whether, this task or message existed. */
+export function missingWorkAfterRestore(at: string | undefined): string | undefined {
+  return at
+    ? `Opensteer was restored from a backup taken ${backupTime(at)}. Tasks and messages created between the backup and the restore are missing.`
+    : undefined;
+}
 
 export function mainComputerPaused(
   status: MainComputerStatus | null | undefined,
@@ -322,6 +337,7 @@ export function mainComputerStayedLine(
   if (!status?.stayed) return null;
   if (status.stayed.cloudComputerIsOlder)
     return mainComputerWords("switch.olderCloud", { computer });
+  if (status.stayed.targetSilent) return mainComputerWords("switch.silent", { computer });
   return status.stayed.reason === "disk-full"
     ? mainComputerWords("switch.full", { computer })
     : mainComputerWords("switch.failed", { computer });

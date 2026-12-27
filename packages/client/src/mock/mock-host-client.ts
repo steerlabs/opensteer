@@ -4334,6 +4334,7 @@ type MockHistoryWindow = {
 /** Main computer states the preview opens on (`?mock-main=` on web). */
 export const mockMainComputerScenes = [
   "ok",
+  "restored",
   "cloud-copying",
   "cloud-ready",
   "cloud-stayed",
@@ -4362,6 +4363,8 @@ export function mockMainComputerStatus(
   switch (scene) {
     case "ok":
       return ok;
+    case "restored":
+      return { ...ok, restoredFrom: "2026-12-24T19:54:45.000Z" };
     case "cloud-copying":
     case "cloud-ready":
     case "cloud-stayed":

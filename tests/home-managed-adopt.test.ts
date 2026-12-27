@@ -1284,6 +1284,20 @@ export -f env install`;
     expect(fenced).not.toContain("osc_secret");
     expect(existsSync(run)).toBe(false);
 
+    // Older handoffs have no copy time. A reviewed copy supplies it independently of the lease.
+    expect(fenceLine).not.toContain("--snapshot-created-at");
+    writeFileSync(
+      join(home, "boot/restore-lease.json"),
+      JSON.stringify({ epoch: 7, snapshotCreatedAt: "2026-12-24T11:54:45-08:00" }),
+      { mode: 0o600 },
+    );
+    writeFileSync(calls, "");
+    const timed = restored();
+    expect(timed.status, timed.stderr).toBe(0);
+    expect(readFileSync(calls, "utf8")).toContain(
+      "--snapshot-created-at 2026-12-24T11:54:45-08:00",
+    );
+
     // A reset also takes a one-off adopt container a power loss left, which holds the volumes.
     const reset = spawnSync(
       "bash",

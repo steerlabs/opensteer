@@ -156,6 +156,25 @@ export function registerSessionExchangeRoute(
           userAgent,
         });
         copyResponseHeaders(reply, result.headers);
+        // A redirect keeps the Account's cross-site Fetch Metadata. The Home then
+        // serves Standard even to someone who chose a custom interface. Finish a
+        // top-level sign-in here so the Home opens its own page with its new cookie.
+        if (
+          request.headers["sec-fetch-mode"] === "navigate" &&
+          request.headers["sec-fetch-dest"] === "document"
+        ) {
+          return reply
+            .header("cache-control", "no-store")
+            .header("referrer-policy", "no-referrer")
+            .header(
+              "content-security-policy",
+              "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+            )
+            .type("text/html; charset=utf-8")
+            .send(
+              '<!doctype html><meta http-equiv="refresh" content="0; url=/"><title>Opening Opensteer</title><a href="/">Open Opensteer</a>',
+            );
+        }
         return reply.header("cache-control", "no-store").redirect("/", 303);
       }
       if (media !== "application/json") throw badContentType();

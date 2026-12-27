@@ -1824,7 +1824,7 @@ integration.sequential("Trigger failure auto-pause", () => {
     const next = await wakes("Write the brief");
     expect([first.message.id, byHand.message.id]).not.toContain(next.message.id);
   });
-  it("gives a wake whose answer was lost its own message once the one it was answered with went out", async ({
+  it("replays a merged wake whose answer was lost even after the first message went out", async ({
     storeFixture,
   }) => {
     const { createFixture, createScheduleTrigger, database, markRunning, store, triggers } =
@@ -1878,10 +1878,7 @@ integration.sequential("Trigger failure auto-pause", () => {
       .set({ state: "claimed", runId: one.run!.id })
       .where("messageId", "=", one.message.id)
       .execute();
-    // As if it came due only now: one message of its own, however often it asks.
-    const own = await second.send();
-    expect(own.message.id).not.toBe(one.message.id);
-    expect((await second.send()).message.id).toBe(own.message.id);
+    expect((await second.send()).message.id).toBe(one.message.id);
     expect(
       await database
         .selectFrom("threadInputs")
@@ -1889,7 +1886,8 @@ integration.sequential("Trigger failure auto-pause", () => {
         .where("threadId", "=", fixture.threadId)
         .where("state", "=", "pending")
         .execute(),
-    ).toEqual([{ messageId: own.message.id }]);
+    ).toEqual([]);
+    await second.ends();
   });
   it("associates a Trigger message that steers a Run from another causal chain", async ({
     storeFixture,

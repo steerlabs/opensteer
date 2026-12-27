@@ -2689,6 +2689,9 @@ describeStore("PostgreSQL store", (it) => {
       runnerKind: "main",
       tokenHash: oldTokenHash,
     });
+    const pending = () =>
+      store.listPendingRunnerEnrollments({ includeDeployment: true, ownerId, limit: 10 });
+    expect(await pending()).toMatchObject([{ name: "Original Main" }]);
     const oldKeys = generateKeyPairSync("ed25519");
     await store.enrollRunnerConnection({
       descriptor: testRunnerDescriptor({
@@ -2762,6 +2765,8 @@ describeStore("PostgreSQL store", (it) => {
     expect(await store.createRunnerEnrollment(next.input)).toMatchObject({
       replacesRunnerId: oldRunnerId,
     });
+    // A new permit for the same computer doesn't add a second device while it reconnects.
+    expect(await pending()).toEqual([]);
     // Only the newest one counts, and only under the main computer's own id.
     await expect(lost.enroll()).rejects.toMatchObject({ message: "Runner enrollment expired" });
     await expect(next.enroll(createId("runner"))).rejects.toMatchObject({ code: "forbidden" });

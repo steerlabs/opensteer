@@ -102,7 +102,7 @@ let revokeFails = false;
 let loseRefresh = false;
 let providerRefreshes = 0;
 /** What the provider answers a refresh with instead of new tokens. */
-let refreshAnswer: (() => Response) | undefined;
+let refreshAnswer: ((token: string | null) => Response) | undefined;
 let drivePickerRefreshes = 0;
 let providerRevocations = 0;
 let googleRevocations = 0;
@@ -115,12 +115,14 @@ let metadataUnavailable = false;
 let brokerStatusPolls = 0;
 let beforeStartResult: (() => Promise<void>) | undefined;
 let beforeRefresh: (() => Promise<void>) | undefined;
+let beforeRefreshResult: (() => Promise<void>) | undefined;
 let beforePullResult: (() => Promise<void>) | undefined;
 const refreshIds: string[] = [];
 const tokenRedirects: string[] = [];
 const tokenRequests: URLSearchParams[] = [];
 const registrations: string[] = [];
 const apiTokens: string[] = [];
+let refuseBearer: string | undefined;
 const unpinnedTokens: string[] = [];
 const errors: unknown[] = [];
 const createdRequests: CreatePluginOAuthAttemptRequest[] = [];
@@ -174,7 +176,7 @@ const source = (kind: Kind, extraSite = false) =>
   kind === "drive-picker"
     ? drivePickerSource
     : `
-import { defineApp, defineProvider, oauth2, object, query, router } from "apps";
+import { defineApp, defineProvider, oauth2, object, ProviderError, query, router } from "apps";
 const service = defineProvider({name: "OAuth fixture", hosts: ${JSON.stringify([
         fixtureApiHost,
         ...(kind.startsWith("managed") ? [] : [new URL(providerOrigin).host]),
@@ -184,6 +186,8 @@ export default defineApp({user: {accounts: {service}}}, {tools: router({
  probe: query({input: object({})}, async ctx => {
    const token = ctx.user.accounts.service.fields.access_token;
    const response = await ctx.fetch("${fixtureApiOrigin}/secret", {headers: {authorization: "Bearer " + token}});
+   if (response.status === 401)
+     throw new ProviderError({reason: "unauthorized", status: 401, accountId: ctx.user.accounts.service.id});
    let refused;
    try { const result = await ctx.fetch("${providerOrigin}/credential-leak", {headers: {authorization: "Bearer " + token}}); refused = await result.text(); } catch {refused = "blocked";}
    return {token, echo: await response.text(), refused};
@@ -507,7 +511,7 @@ beforeAll(async () => {
       if (url.pathname === "/managed/token") {
         if (body.get("grant_type") === "refresh_token") {
           providerRefreshes++;
-          if (refreshAnswer) return refreshAnswer();
+          if (refreshAnswer) return refreshAnswer(body.get("refresh_token"));
         }
         return Response.json({
           access_token: providerRefreshes ? "renewed-test-token" : "managed-test-token",
@@ -631,6 +635,11 @@ beforeAll(async () => {
     }
     if (request.url !== "/secret") return false;
     apiTokens.push(String(request.headers.authorization));
+    if (refuseBearer && request.headers.authorization === refuseBearer) {
+      refuseBearer = undefined;
+      response.writeHead(401).end();
+      return true;
+    }
     response.setHeader("content-type", "text/plain");
     response.end(String(request.headers.authorization));
     return true;
@@ -652,6 +661,11 @@ beforeAll(async () => {
     oauthBroker: async (operation, input) => {
       if (operation === "oauthRefresh") await beforeRefresh?.();
       const result = await oauth.broker(operation, input);
+      if (operation === "oauthRefresh" && beforeRefreshResult) {
+        const change = beforeRefreshResult;
+        beforeRefreshResult = undefined;
+        await change();
+      }
       if (operation === "oauthStart" && beforeStartResult) await beforeStartResult();
       if (operation === "oauthPull" && beforePullResult) {
         const change = beforePullResult;
@@ -1107,19 +1121,26 @@ async function linkExpired() {
   expiresIn = 0;
   const target = await install("managed");
   const started = await start(target);
-  const proof = await consent(await launch(started));
+  const launched = await launch(started);
+  const proof = await consent(launched);
   const linked = await oauth.returned(started.attemptId, proof!, personal.userId);
   expect(linked).toMatchObject({ status: "completed" });
   const account = linked.account!;
   // Left linked, it keeps the engine at work for the tests that come after.
-  onTestFinished(async () => {
+  let removed = false;
+  const disconnect = async () => {
+    if (removed) return;
     await service.unlinkAccount({ ...target, account }, ownerContext);
     await service.removeAccount({ account }, ownerContext);
-  });
+    removed = true;
+  };
+  onTestFinished(disconnect);
   const slug = (await service.detail({ plugin: target.plugin }, ownerContext)).plugin.slug;
   const calls = { path: `${slug}.probe`, input: {} };
   return {
     account,
+    attemptId: launched.id,
+    disconnect,
     use: async () => (await service.call({ calls }, ownerContext)).result?.execution?.value,
   };
 }
@@ -1294,37 +1315,145 @@ test("a slow answer from before activation cannot undo a concurrent renewal", as
   }
 });
 
-test("a client missing when renewal returns is not evidence of a scope refusal", async () => {
+/** This provider immediately retires the old refresh token on every success. */
+function rotateOnRefresh() {
+  let valid = "refresh-test-token";
+  let rejected = 0;
+  refreshAnswer = (token) => {
+    if (token !== valid) {
+      rejected++;
+      return Response.json({ error: "invalid_grant" }, { status: 400 });
+    }
+    valid = randomUUID();
+    return Response.json({
+      access_token: `rotated-${providerRefreshes}`,
+      refresh_token: valid,
+      token_type: "Bearer",
+      scope: "read",
+      expires_in: renewedFor,
+    });
+  };
+  return () => rejected;
+}
+
+async function expectInterruptedRenewal(
+  change: "client" | "link",
+  when: "before request" | "before commit",
+  elapsed = 0,
+  lifetime = 3600,
+) {
   const { connection, redirectUri } = await oauth.prepare(await install("custom"), personal.userId);
-  renewedFor = 0;
-  const { use } = await linkExpired();
+  const rejected = rotateOnRefresh();
+  const { account, attemptId, use } = await linkExpired();
+  // Keep the token valid through discovery, including any concurrent catalog reads.
+  // Only the tool that gets a 401 from the fixture API should start this renewal.
   expect(await use()).toMatchObject({ ok: true });
-  // The engine renews in the background as well. Its token stays short until the list goes
-  // missing, and only requests from then on count.
-  let asked: number | undefined;
+  const bearer = apiTokens.at(-1)!;
+  const calls = apiTokens.length;
+  const expectedRefreshes = providerRefreshes + 1;
   const revoked = providerRevocations;
   const configuration = vi.spyOn(oauth, "configuration");
-  beforeRefresh = async () => {
-    if (asked !== undefined) return;
-    asked = providerRefreshes;
-    renewedFor = 3600;
-    configuration.mockResolvedValue({ clients: [] });
-    await service.oauthMethods({ connection, redirectUri, linked: true }, ownerContext);
+  const interrupt = async () => {
+    if (change === "link") await link("r".repeat(43));
+    else {
+      configuration.mockResolvedValue({ clients: [] });
+      await service.oauthMethods({ connection, redirectUri, linked: true }, ownerContext);
+    }
   };
+  const renewals: string[] = [];
+  const broker = oauth.broker;
+  const requests = vi.spyOn(oauth, "broker").mockImplementation(async (operation, input) => {
+    let interruptThis = false;
+    if (operation === "oauthRefresh") {
+      const own = "attemptId" in input && input.attemptId === attemptId;
+      interruptThis = own && refuseBearer === undefined;
+      renewals.push(
+        !own
+          ? "other account"
+          : interruptThis
+            ? "linked account after 401"
+            : "linked account before 401",
+      );
+    }
+    if (interruptThis && when === "before request") await interrupt();
+    const result = await broker(operation, input);
+    if (interruptThis && when === "before commit") await interrupt();
+    return result;
+  });
   try {
-    expect(await use()).toMatchObject({
+    refuseBearer = bearer;
+    renewedFor = lifetime;
+    // Date only this answer in the past. The engine process has its own clock.
+    if (elapsed) vi.useFakeTimers({ toFake: ["Date"], now: Date.now() - elapsed });
+    const result = await use();
+    expect(renewals).toEqual(["linked account after 401"]);
+    expect(result, `Renewals: ${renewals.join(", ")}`).toMatchObject({
       ok: false,
       error: { response: { code: "OAuthRenewalFailed" } },
     });
-    expect(providerRefreshes).toBe(asked! + 1);
+    const grant = await sql<{ status: string }>`
+      select status from plugin_engine.plugin_engine_oauth_grants where id = ${account}
+    `.execute(database);
+    expect(grant.rows[0]?.status).toMatch(/^ready_/);
+    // A later resolver sees the confirmed removal of the client, or the changed link.
+    const code = change === "client" ? "OAuthReconnectRequired" : "OAuthRenewalFailed";
+    expect(await use()).toMatchObject({ ok: false, error: { response: { code } } });
+    expect(providerRefreshes).toBe(expectedRefreshes);
+    expect(apiTokens).toHaveLength(calls + 1); // Only the refused request reached the API.
   } finally {
-    beforeRefresh = undefined;
+    vi.useRealTimers();
+    renewedFor = 3600;
+    refuseBearer = undefined;
+    requests.mockRestore();
     configuration.mockRestore();
+    await link();
   }
   expect(await use()).toMatchObject({ ok: true });
-  expect(providerRefreshes).toBe(asked! + 1);
+  expect(rejected()).toBe(0);
   expect(providerRevocations).toBe(revoked);
+  // After the new access token expires only the rotated refresh token can renew it.
+  expect(providerRefreshes).toBe(expectedRefreshes + (elapsed >= lifetime * 1000 ? 1 : 0));
+  expect(apiTokens.at(-1)).toBe(`Bearer rotated-${providerRefreshes}`);
+}
+
+test.each([
+  ["client", 5_000, 3600],
+  ["client", 180_000, 3600],
+  ["link", 5_000, 3600],
+  ["link", 180_000, 3600],
+  ["link", 180_000, 60],
+] as const)(
+  "keeps a rotated token if the %s changes before commit and returns after %i ms (lifetime %i s)",
+  (change, elapsed, lifetime) =>
+    expectInterruptedRenewal(change, "before commit", elapsed, lifetime),
+);
+
+test("a rotated answer cannot restore a service disconnected before commit", async () => {
+  rotateOnRefresh();
+  renewedFor = 0;
+  const { account, use, disconnect } = await linkExpired();
+  expect(await use()).toMatchObject({ ok: true });
+  const calls = apiTokens.length;
+  const asked = providerRefreshes;
+  renewedFor = 3600;
+  beforeRefreshResult = disconnect;
+  try {
+    expect(await use()).toMatchObject({ ok: false });
+    expect(providerRefreshes).toBe(asked + 1);
+    const saved =
+      await sql`select id from plugin_engine.plugin_engine_accounts where id = ${account}
+      union all select id from plugin_engine.plugin_engine_oauth_grants where id = ${account}`.execute(
+        database,
+      );
+    expect(saved.rows).toEqual([]);
+    expect(apiTokens).toHaveLength(calls);
+  } finally {
+    beforeRefreshResult = undefined;
+  }
 });
+
+test("a client missing when renewal returns is not evidence of a scope refusal", () =>
+  expectInterruptedRenewal("client", "before request"));
 
 test.each(["activating", "relinked", "starting", "early"] as const)(
   "a renewal while the Account link is interrupted keeps the service signed in (%s)",

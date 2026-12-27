@@ -68,6 +68,7 @@ import {
   credentialHash,
 } from "../mcp/connections/connection-authenticator.js";
 import { mcpResourcePath } from "../mcp/connections/connection-oauth.js";
+import { injectRpcRequest } from "../server/test-host-api-request.js";
 import { PersonalResources } from "../server/personal-resources.js";
 import { ResourceRevisions } from "./personal-resource-revisions.js";
 import {
@@ -1178,6 +1179,24 @@ require("node:http")
 process.on("SIGTERM", () => process.exit(0));
 `;
 
+function connectMain(config: HostConfig, mainToken: string) {
+  return connectPrimary(
+    config.port,
+    RunnerDescriptorSchema.parse({
+      bootId: `rbt_${crypto.randomUUID()}`,
+      capabilities: [runEventsCapability],
+      modules: {
+        agents: { environmentIds: [config.personal!.environmentId], harnessDrivers: [] },
+      },
+      name: "Hosting computer",
+      runnerId: createId("runner"),
+      runnerKind: "main",
+      runtimeVersion: "integration",
+    }),
+    { token: mainToken },
+  );
+}
+
 it("asks for its browser once it is claimed, when its own Runner was there first", async () => {
   const database = await cloneTestDatabase("host");
   const directory = await mkdtemp(join(tmpdir(), "opensteer-managed-first-"));
@@ -1201,21 +1220,7 @@ it("asks for its browser once it is claimed, when its own Runner was there first
       return { host: runtime, close: () => runtime.close() };
     });
     await host.listen();
-    main = await connectPrimary(
-      port,
-      RunnerDescriptorSchema.parse({
-        bootId: `rbt_${crypto.randomUUID()}`,
-        capabilities: [runEventsCapability],
-        modules: {
-          agents: { environmentIds: [config.personal!.environmentId], harnessDrivers: [] },
-        },
-        name: "Hosting computer",
-        runnerId: createId("runner"),
-        runnerKind: "main",
-        runtimeVersion: "integration",
-      }),
-      { token: mainToken },
-    );
+    main = await connectMain(config, mainToken);
     expect(host.browser.hosted).toBeUndefined();
     const { identity } = await discoverHome(host);
     expect(await claiming.claim(await assertion(identity))).toBeDefined();
@@ -1949,7 +1954,9 @@ it("makes, names and erases cloud browsers with its Account, whatever answer is 
 it("is reached at its Opensteer's stable address, and the route survives the Host that made it", async () => {
   const database = await cloneTestDatabase("host");
   const directory = await mkdtemp(join(tmpdir(), "opensteer-managed-connect-"));
-  const config = managedConfig(database.url, directory, await freePort());
+  const mainToken = randomBytes(32).toString("base64url");
+  const config = managedConfig(database.url, directory, await freePort(), mainToken);
+  let main: PrimaryConnection | undefined;
   const binary = join(directory, "cloudflared");
   await writeFile(binary, fakeCloudflared, { mode: 0o755 });
   const projections: ReturnType<typeof ConnectProjectionRequestSchema.parse>[] = [];
@@ -1960,6 +1967,7 @@ it("is reached at its Opensteer's stable address, and the route survives the Hos
   const account: typeof globalThis.fetch = async (input, init) => {
     const url = String(input);
     if (url === `${accountOrigin}/api/auth/jwks`) return accountFetch(input, init);
+    if (url === `${accountOrigin}/v1/host/browser-sessions`) return Response.json({ ended: [] });
     if (url === `${accountOrigin}/v1/host/connect/provision`) {
       const body = JSON.parse(String(init?.body)) as {
         hostInstanceId: string;
@@ -2006,6 +2014,8 @@ it("is reached at its Opensteer's stable address, and the route survives the Hos
     ).host;
   try {
     let host = await start();
+    await host.listen();
+    main = await connectMain(config, mainToken);
     identity = (await discoverHome(host)).identity;
     stable = `https://connect-${identity.deploymentId.slice("dep_".length)}.connect.example.test`;
     const subject = "acct_0192f4a1-2222-4000-8000-000000000002";
@@ -2046,25 +2056,28 @@ it("is reached at its Opensteer's stable address, and the route survives the Hos
     // The Account signs an app in at that address exactly as it does for a Mac.
     const issuedAt = Math.floor(Date.now() / 1_000);
     const accountGrantId = `ahs_${crypto.randomUUID()}`;
-    const grant = await new SignJWT({
-      account: { issuer: accountOrigin, subject },
-      authority: route.document.authority,
-      clientSurface: "desktop",
-      deploymentId: identity.deploymentId,
-      personalHostAccessRouteEnvelopeSha256: personalHostAccessRouteEnvelopeSha256(route),
-      route: route.document,
-      routeGeneration: route.document.route.generation,
-      targetKind: "personal-connect",
-      tokenUse: "opensteer-account-host-session",
-    })
-      .setProtectedHeader({ alg: "EdDSA", kid: "account-key" })
-      .setAudience(home)
-      .setExpirationTime(issuedAt + 120)
-      .setIssuedAt(issuedAt)
-      .setIssuer(accountOrigin)
-      .setJti(accountGrantId)
-      .setSubject(subject)
-      .sign(accountKeys.privateKey);
+    const signGrant = (clientSurface: "browser" | "desktop" | "native") =>
+      new SignJWT({
+        account: { issuer: accountOrigin, subject },
+        authority: route.document.authority,
+        clientSurface,
+        ...(clientSurface === "browser" ? { portalOrigin: accountOrigin } : {}),
+        deploymentId: identity.deploymentId,
+        personalHostAccessRouteEnvelopeSha256: personalHostAccessRouteEnvelopeSha256(route),
+        route: route.document,
+        routeGeneration: route.document.route.generation,
+        targetKind: "personal-connect",
+        tokenUse: "opensteer-account-host-session",
+      })
+        .setProtectedHeader({ alg: "EdDSA", kid: "account-key" })
+        .setAudience(home)
+        .setExpirationTime(issuedAt + 120)
+        .setIssuedAt(issuedAt)
+        .setIssuer(accountOrigin)
+        .setJti(clientSurface === "desktop" ? accountGrantId : `ahs_${crypto.randomUUID()}`)
+        .setSubject(subject)
+        .sign(accountKeys.privateKey);
+    const grant = await signGrant("desktop");
     const atRoute = { host: new URL(stable).host, "x-forwarded-proto": "https" };
     // Agents falling back to discovery at the root must get the same Connect
     // endpoints as those following the MCP resource's authorization server.
@@ -2116,6 +2129,111 @@ it("is reached at its Opensteer's stable address, and the route survives the Hos
       session: { user: { email: "pat@example.test" } },
     });
 
+    // The portal posts a browser form, the desktop holds a cookie and a phone uses a header.
+    // All three talk to the same Cloud Computer through its connection address.
+    const web = await host.app.inject({
+      method: "POST",
+      url: sessionExchangePath,
+      headers: {
+        ...atRoute,
+        origin: accountOrigin,
+        "sec-fetch-site": "cross-site",
+        "sec-fetch-mode": "navigate",
+        "sec-fetch-dest": "document",
+        "content-type": "application/x-www-form-urlencoded",
+      },
+      payload: new URLSearchParams({ grant: await signGrant("browser") }).toString(),
+    });
+    expect(web.statusCode).toBe(200);
+    expect(web.body).toContain('<meta http-equiv="refresh" content="0; url=/">');
+    const native = await host.app.inject({
+      method: "POST",
+      url: sessionExchangePath,
+      headers: { ...atRoute, "content-type": "application/json", ...apiVersionHeaders() },
+      payload: {
+        credential: {
+          expectedRoute: route,
+          grant: await signGrant("native"),
+          kind: "account-connect-grant",
+        },
+        credentialDelivery: "header",
+        schemaVersion: 2,
+      },
+    });
+    expect(native.statusCode).toBe(200);
+    const doors: Record<string, Record<string, string>> = {
+      desktop: { cookie, origin: stable },
+      browser: {
+        cookie: web.cookies.map(({ name, value }) => `${name}=${value}`).join("; "),
+        "sec-fetch-site": "same-origin",
+      },
+      phone: {
+        authorization: `PersonalRemote ${native.json<{ credential: { token: string } }>().credential.token}`,
+      },
+    };
+    for (const [door, credentials] of Object.entries(doors)) {
+      const headers = { ...atRoute, ...credentials };
+      for (const name of [
+        "personal.shell.get",
+        "tabs.state",
+        "browser.sources.get",
+        "ui.get",
+        "mainComputer.change.preview",
+        "agentPhone.target.get",
+      ] as const) {
+        const response = await injectRpcRequest(host.app, name, {}, headers);
+        expect(response.statusCode, `${door} ${name} ${response.body}`).toBe(200);
+        if (name === "agentPhone.target.get")
+          expect(response.json()).toMatchObject({ data: { hostUrl: stable } });
+      }
+      // A browser sends Origin for a POST, but ordinarily omits it on a same-origin GET.
+      const writeHeaders = door === "browser" ? { ...headers, origin: stable } : headers;
+      for (const path of ["/v1/realtime", "/v1/media"]) {
+        const socket = new WebSocket(`ws://127.0.0.1:${config.port}${path}`, {
+          headers: { ...writeHeaders, ...apiVersionHeaders() },
+          handshakeTimeout: 10_000,
+        });
+        await once(socket, "open");
+        socket.close();
+        await closed(socket);
+      }
+      const payload = Buffer.from("Hello from " + door);
+      const reserved = await injectRpcRequest(
+        host.app,
+        "commands.dispatch",
+        {
+          type: "attachment.upload.create",
+          name: "hello.txt",
+          mediaType: "text/plain",
+          idempotencyKey: crypto.randomUUID(),
+          sizeBytes: payload.length,
+        },
+        writeHeaders,
+      );
+      expect(reserved.statusCode, reserved.body).toBe(200);
+      const { attachment } = reserved.json<{ data: { attachment: { id: string } } }>().data;
+      const attachmentId = attachment.id;
+      const uploaded = await host.app.inject({
+        method: "POST",
+        url:
+          "/v1/rpc/attachment.upload?input=" + encodeURIComponent(JSON.stringify({ attachmentId })),
+        headers: {
+          ...writeHeaders,
+          ...apiVersionHeaders(),
+          "content-type": "application/octet-stream",
+        },
+        payload,
+      });
+      expect(uploaded.statusCode, uploaded.body).toBe(200);
+      const downloaded = await injectRpcRequest(
+        host.app,
+        "attachment.content",
+        { attachmentId },
+        headers,
+      );
+      expect(downloaded.rawPayload).toEqual(payload);
+    }
+
     // No desktop app runs beside a Cloud Computer's Home, so it never offers to update one.
     const desktopUpdate = await host.app.inject({
       method: "GET",
@@ -2127,6 +2245,9 @@ it("is reached at its Opensteer's stable address, and the route survives the Hos
 
     // A Host that finds the route already on (a restart, or a Home that arrived from a Mac with
     // it): the Account answers the same address, so the generation, and every session, stay.
+    main.socket.close();
+    await closed(main.socket);
+    main = undefined;
     const before = projections.length;
     await host.close();
     host = await start();
@@ -2141,6 +2262,8 @@ it("is reached at its Opensteer's stable address, and the route survives the Hos
     });
     await host.close();
   } finally {
+    main?.socket.close();
+    if (main) await closed(main.socket);
     await database.drop();
     await rm(directory, { recursive: true, force: true });
   }

@@ -88,12 +88,20 @@ export function serverSourceFolder(root: ComputerFolder, path: string, target?: 
   }
 }
 
+/** Resolve a saved source only when the Home needs it, using this computer's path rules. */
+export function serverFolder(
+  root: ComputerFolder,
+  source: ComputerFolder | string,
+): ComputerFolder {
+  return typeof source === "string" ? serverSourceFolder(root, source) : source;
+}
+
 export function serverFolderRelativeSegments(
   root: ComputerFolder,
   folder: ComputerFolder,
 ): string[] {
   if (root.computerId !== folder.computerId)
-    throw refused("conflict", "This server folder lives on another computer.");
+    throw refused("conflict", "Publish this server again from its folder in Agent home.");
   const paths = pathFor(root.path);
   const relative = paths.relative(root.path, folder.path);
   if (paths.isAbsolute(relative) || relative.includes("\0"))

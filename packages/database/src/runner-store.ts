@@ -185,18 +185,17 @@ function assertModulesWithinGrant(
   }
 }
 /**
- * The Deployment's main computer, signed in or waiting to sign in again. Read under
- * `lockMainRunnerEnrollment`, without a lock on its row.
+ * The Deployment's main computer, signed in or waiting to sign in again. Enrollment reads
+ * this under `lockMainRunnerEnrollment`, without a lock on its row.
  */
-async function presentMainRunner(transaction: Transaction<DatabaseSchema>) {
-  return transaction
+function presentMainRunner(database: Kysely<DatabaseSchema>) {
+  return database
     .selectFrom("runners")
     .select("id")
     .where("ownerKind", "=", "deployment")
     .where("ownerUserId", "is", null)
     .where("kind", "=", "main")
-    .where("revokedAt", "is", null)
-    .executeTakeFirst(databaseOperationOptions());
+    .where("revokedAt", "is", null);
 }
 
 /** Where the Deployment's main computer runs its work; undefined until there is one. */
@@ -1771,6 +1770,7 @@ export async function listPendingRunnerEnrollments(
     });
   }
   if (input.ids?.length === 0) return [];
+  // A permit to reconnect the existing main computer after restore adds no device.
   return database
     .selectFrom("runnerEnrollments")
     .select([
@@ -1782,6 +1782,9 @@ export async function listPendingRunnerEnrollments(
       "ownerKind",
       "runnerKind",
     ])
+    .where((eb) =>
+      eb.or([eb("runnerKind", "!=", "main"), eb.not(eb.exists(presentMainRunner(database)))]),
+    )
     .where("consumedAt", "is", null)
     .where("expiresAt", ">", input.asOf ?? new Date())
     .$if(input.ids !== undefined, (query) => query.where("id", "in", input.ids!))
@@ -1989,7 +1992,7 @@ export async function createRunnerEnrollment(
     }
     const replaced =
       input.mainEnrollmentPurpose === "replacement"
-        ? (await presentMainRunner(transaction))?.id
+        ? (await presentMainRunner(transaction).executeTakeFirst(databaseOperationOptions()))?.id
         : undefined;
     const replaces = replaced ? { replacesRunnerId: replaced } : {};
     // Before the idempotency lookup, so a replay of a request this Deployment
@@ -2110,14 +2113,9 @@ export async function createRunnerEnrollment(
           )
           .execute(databaseOperationOptions());
     } else if (input.mainEnrollmentPurpose) {
-      const activeMain = await transaction
-        .selectFrom("runners")
-        .select("id")
-        .where("ownerKind", "=", "deployment")
-        .where("ownerUserId", "is", null)
-        .where("kind", "=", "main")
-        .where("revokedAt", "is", null)
-        .executeTakeFirst(databaseOperationOptions());
+      const activeMain = await presentMainRunner(transaction).executeTakeFirst(
+        databaseOperationOptions(),
+      );
       const revokedMain = await transaction
         .selectFrom("runners")
         .select("id")
@@ -2426,7 +2424,9 @@ export async function enrollRunnerConnection(
       // folder, tasks, automations and browser; only the key that speaks for it is another, and
       // the machine before it has none any more.
       const main =
-        enrollment.runnerKind === "main" ? await presentMainRunner(transaction) : undefined;
+        enrollment.runnerKind === "main"
+          ? await presentMainRunner(transaction).executeTakeFirst(databaseOperationOptions())
+          : undefined;
       if (main ? main.id !== claimed?.id || enrollment.createdBy === null : claimed) {
         throw new OpensteerError({
           code: "forbidden",

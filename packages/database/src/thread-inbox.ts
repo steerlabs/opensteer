@@ -90,6 +90,7 @@ import {
   placeInputFailure,
   ContentPartSchema,
   MessageContentSchema,
+  MessageIdSchema,
   MessageAuthorSchema,
   nonTerminalRunStatuses,
   normalizeThreadFolder,
@@ -3133,6 +3134,16 @@ export function cancelSettledTaskQuestionNotice(
 function deliveryControlKey(key: string) {
   return `delivery:${createHash("sha256").update(key).digest("hex")}`;
 }
+// A task's creation command and its first message legitimately share a key.
+// Save the receipt for a merged schedule in its own command namespace.
+function mergedWakeKey(key: string) {
+  return `merged-wake:${createHash("sha256").update(key).digest("hex")}`;
+}
+const mergedWakeReceipt = z.object({
+  kind: z.literal("merged-wake"),
+  messageId: MessageIdSchema,
+  requestFingerprint: z.string(),
+});
 export async function lockThreadInputIdempotency(
   transaction: Transaction<DatabaseSchema>,
   request: Pick<
@@ -3244,6 +3255,31 @@ export async function enqueueThreadInputInTransaction(
       throw idempotencyConflict(request.idempotencyKey);
     }
     return replayThreadInput(transaction, existing);
+  }
+  // The original message may already have gone out, or the queue may
+  // have gone on hold since the schedule merged into it.
+  if (request.source.kind === "trigger") {
+    const receipt = await findCommandByIdempotency(
+      transaction,
+      request.requestedBy,
+      mergedWakeKey(request.idempotencyKey),
+    );
+    const saved =
+      receipt?.type === "thread.sendMessage" && receipt.status === "succeeded"
+        ? mergedWakeReceipt.safeParse(receipt.payload)
+        : undefined;
+    if (saved?.success) {
+      if (saved.data.requestFingerprint !== requestFingerprint)
+        throw idempotencyConflict(request.idempotencyKey);
+      const reused = await transaction
+        .selectFrom("threadInputs")
+        .selectAll()
+        .where("messageId", "=", saved.data.messageId)
+        .where("threadId", "=", request.threadId)
+        .where("requestedBy", "=", request.requestedBy)
+        .executeTakeFirstOrThrow();
+      return replayThreadInput(transaction, reused);
+    }
   }
   // Preferences precede Runs and Threads in lock order. A replay never writes them again.
   if (request.execution && request.source.kind === "human")
@@ -3419,7 +3455,32 @@ export async function enqueueThreadInputInTransaction(
           threadId: thread.id,
         })
       : undefined;
-  if (waiting && !wakeAfterLimit) return replayThreadInput(transaction, waiting);
+  if (waiting) {
+    // A retry of this tick must never lift a later hold.
+    await transaction
+      .insertInto("commands")
+      .values({
+        id: createId("command"),
+        type: "thread.sendMessage",
+        requestedBy: request.requestedBy,
+        idempotencyKey: mergedWakeKey(request.idempotencyKey),
+        environmentId: thread.environmentId,
+        threadId: thread.id,
+        runId: null,
+        actorPrincipalId: facts.actorPrincipalId,
+        authoritySource: jsonValue(facts.authoritySource),
+        status: "succeeded",
+        dispatcherId: null,
+        lastError: null,
+        payload: jsonValue({
+          kind: "merged-wake",
+          messageId: waiting.messageId,
+          requestFingerprint,
+        }),
+      })
+      .execute();
+    if (!wakeAfterLimit) return replayThreadInput(transaction, waiting);
+  }
 
   if (request.source.kind === "human" && policy !== "report" && prelockedActiveRunId) {
     const prior = await transaction
@@ -3503,7 +3564,6 @@ export async function enqueueThreadInputInTransaction(
     thread = { ...thread, inputQueuePaused: false, inputQueuePausedBy: null };
     await publishRunQueue(transaction, thread.id);
     if (waiting) {
-      // A fresh tick with the same words needs no second message.
       await refreshInputQueue(transaction, thread.id);
       await ensureQueuedRun(transaction, thread);
       return { ...(await replayThreadInput(transaction, waiting)), inputQueuePaused: false };

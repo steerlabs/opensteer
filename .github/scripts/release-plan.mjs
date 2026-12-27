@@ -190,14 +190,14 @@ export function preflight(
         if (list.launchCheck !== "passed") throw Error("Expected a launch-checked Insider");
         if (!ordinaryAccountReady(root, toolingSha, live, sha))
           return { superseded: true, supersededBy: "waiting for the serving Account" };
-        // No Home should be built with tooling from before the split.
-        if (!git("ls-tree", "--name-only", sha, "--", ".github/workflows/home-release.yml"))
-          return {
-            superseded: true,
-            supersededBy: "waiting for the first desktop with Home trials",
-          };
         ordinary = true;
       }
+      // No Home should be built with tooling from before the split, whichever way chose it.
+      if (!git("ls-tree", "--name-only", sha, "--", ".github/workflows/home-release.yml"))
+        return {
+          superseded: true,
+          supersededBy: "waiting for the first desktop with Home trials",
+        };
     } else sha = newestGreen(sourceSha, toolingSha, github);
     version = deriveReleaseVersion({ repositoryRoot: root, revision: sha });
   } else if (channel === "insider") {

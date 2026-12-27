@@ -72,7 +72,7 @@ import { confirmedCommandFailure } from "../commands/command-effect.js";
 import type { CommandAuthority } from "../commands/dispatch.js";
 import { hostedAppsBlocked, type HostedAppsClientPort } from "./hosted-apps-client.js";
 import type { PagesPart } from "./parts/pages-part.js";
-import { serverFolderRelativeSegments } from "./parts/server-source.js";
+import { serverFolder, serverFolderRelativeSegments } from "./parts/server-source.js";
 
 /**
  * Who asks for a cloud copy or a share link: the person on their session, or an agent the door
@@ -94,7 +94,7 @@ type HostedPlugin = PluginRecord & { readonly version: PluginVersion };
 interface PinnedHostedSource {
   readonly source: HostedSource;
   readonly archive: Uint8Array;
-  readonly server: AppServerSpec | null;
+  readonly server: Pick<AppServerSpec, "command" | "persistentData"> | null;
 }
 
 export interface PluginHostingOptions {
@@ -630,21 +630,18 @@ export class PluginHosting {
       let entries: AppArchiveEntry[];
       if (server) {
         const agentHome = await this.#options.agentHome();
-        if (
-          version !== app.version.version ||
-          (server.sourceOnTarget && !folderInAgentHome(agentHome, server.folder))
-        )
+        const folder = serverFolder(agentHome, server.folder);
+        if (version !== app.version.version || !folderInAgentHome(agentHome, folder))
           throw new OpensteerError({
             code: "conflict",
             reason: "source-required",
-            message:
-              "This version runs in place on its computer. Publish it again from Agent home to share it.",
+            message: "Publish this server again from its folder in Agent home to share it.",
           });
         // Its folder in Agent home is read now: admitted again, as a publish is, just before.
         await this.#admitHomeSource(actor, ownerId, command);
         entries = await this.#options.collectSources({
           agentHome,
-          folder: server.folder,
+          folder,
         });
       } else entries = await this.#options.pages.entries(record.pages!);
       entries = entries.filter(({ path }) => publishable(path, kind));

@@ -28,7 +28,7 @@ import { markSteerUnknown } from "./command-store.js";
 import { withDatabaseTransaction } from "./connection.js";
 import { classifySelfDevice } from "./device-inventory-store.js";
 import { endAllOpenShellSessions, personalDeploymentOwner } from "./machine-store.js";
-import { queuesPausedByRetiredEngine } from "./waiting-inputs.js";
+import { clearInputLease, queuesPausedByRetiredEngine } from "./waiting-inputs.js";
 import { markFollowingTasks } from "./following-work.js";
 import { ensureQueuedRun, enqueueThreadInputInTransaction, reportsForRun } from "./thread-inbox.js";
 import { commitPersonalMutation, repairPersonalStateInMigration } from "./personal-mutation.js";
@@ -466,8 +466,6 @@ const clearedMainComputer = {
   supersededEpoch: null,
   supersededAt: null,
   backupStartedAt: null,
-  // Left by earlier releases, which kept backups: they were of the source's database.
-  pendingBackups: sql<Record<string, unknown>>`'{}'::jsonb`,
   change: null,
   stayed: null,
   pendingCompletionTransferId: null,
@@ -488,6 +486,8 @@ async function resetAdoptedMainComputer(
 ): Promise<void> {
   const cleared = {
     ...clearedMainComputer,
+    // A move clears the source's backup state. A restore replaces it only with the new fence.
+    pendingBackups: jsonValue({}),
     leaseRenewedAt: null,
     pendingCompletionTransferId: completion?.transferId ?? null,
     pendingCompletionToken: completion?.completionToken ?? null,
@@ -604,6 +604,15 @@ export async function settleRestoredWork(
       .updateTable("threads")
       .set({ inputQueuePaused: false })
       .where("id", "in", queuesPausedByRetiredEngine(tx))
+      .execute(),
+  );
+  // A restore invalidates the old sessions. Their edit leases must not
+  // block the Run that reserves a waiting message behind a restore hold.
+  await step((tx) =>
+    tx
+      .updateTable("threadInputs")
+      .set(clearInputLease)
+      .where("editLeaseId", "is not", null)
       .execute(),
   );
   await warnWaitingTasks(database, step, restored);
@@ -803,6 +812,7 @@ async function warnNextRun(
 
 /** What the Account gave a Home that comes back from a snapshot, and gave to no other machine. */
 export interface RestoreFence {
+  readonly snapshotCreatedAt?: Date;
   readonly epoch: number;
   readonly hostCredential: string;
 }
@@ -811,7 +821,7 @@ export interface RestoreFence {
  * The first step of a fenced restore or a reclaimed Home, on its own because `main_computer` is locked before all the
  * rest: the marks of a move or of being superseded are the snapshot's, or this machine's from a
  * start without its fence, or the move's that left the copy here. The Account fences only a Home with no move open. The copy's last lease
- * renewal stays: it is how old the backup is (`restoredFrom`).
+ * renewal stays as an estimate for older handoffs that do not give the snapshot time.
  */
 export async function clearRestoredMainComputer(
   database: Kysely<DatabaseSchema>,
@@ -877,6 +887,7 @@ export async function holdAfterRestore(
   now: Date,
   installFence?: (transaction: Transaction<DatabaseSchema>) => Promise<void>,
   personalLinux = false,
+  snapshotCreatedAt?: Date,
 ): Promise<void> {
   await repairPersonalStateInMigration(tx, "current", async () => {
     const main = await tx.selectFrom("mainComputer").selectAll().executeTakeFirst();
@@ -895,8 +906,12 @@ export async function holdAfterRestore(
       throw new Error(
         "This backup belongs to a Home in a move. Resolve the move before restoring.",
       );
+    // An older handoff doesn't say when the copy was made: its last lease is close to that.
+    const restoredFrom = snapshotCreatedAt ?? main?.leaseRenewedAt;
     const hold = {
       restoreId: sql<string>`gen_random_uuid()`,
+      // Keep the copy's time independent of both Resume and future lease renewals.
+      pendingBackups: jsonValue(restoredFrom ? { restoredFrom: restoredFrom.toISOString() } : {}),
       pausedAt: now,
       leaseUntil: null,
       // Restoring a backup never restarts a copy to the cloud.

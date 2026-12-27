@@ -342,6 +342,7 @@ describe("a part that another computer sends through here", () => {
     await server.listen({ host: "127.0.0.1", port: 0 });
     const url = `${server.listeningOrigin}${transferCopyDownloadPath("dtr_1", "agent-home")}`;
     return {
+      asks: (name: TransferCopyName) => relayed.asks(name),
       ask: (signal?: AbortSignal) =>
         fetch(`${url}?part=0&chain=${first.chain}`, {
           headers: { authorization: `Bearer ${secrets("agent-home").downloadToken}` },
@@ -375,6 +376,21 @@ describe("a part that another computer sends through here", () => {
       await vi.waitFor(() => expect(stream.destroyed).toBe(true));
       await close();
     }
+  });
+
+  it("hears its target for as long as the bytes of one large part go out", async () => {
+    const stream = new PassThrough();
+    const { ask, asks, close } = await serving(async () => stream);
+    stream.write("a".repeat(40));
+    const response = await ask();
+    const begun = asks("agent-home");
+    stream.write("b".repeat(40));
+    await vi.waitFor(() => expect(asks("agent-home")).toBeGreaterThan(begun));
+    stream.end("c".repeat(20));
+    expect(await response.text()).toBe("a".repeat(40) + "b".repeat(40) + "c".repeat(20));
+    // It says nothing of the other copy.
+    expect(asks("host")).toBe(0);
+    await close();
   });
 
   it("answers that it cannot now when the part is gone, or its computer", async () => {

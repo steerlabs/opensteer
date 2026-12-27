@@ -85,13 +85,14 @@ export function mainComputerStatus(
         : null;
   if (state === "moved")
     return { state, lastBackupAt: null, backingUp: false, change: null, target };
+  const restoredFrom =
+    typeof row.pendingBackups?.restoredFrom === "string"
+      ? row.pendingBackups.restoredFrom
+      : row.restoreId && row.leaseRenewedAt?.toISOString();
   return {
     state,
     ...(row.restoreId ? { restoreId: row.restoreId } : {}),
-    // No renewal is recorded until the owner resumes it, so this is still the copy's own.
-    ...(row.restoreId && row.leaseRenewedAt
-      ? { restoredFrom: row.leaseRenewedAt.toISOString() }
-      : {}),
+    ...(restoredFrom ? { restoredFrom } : {}),
     ...(state === "waiting-to-confirm" && row.clockWrongAt !== null ? { clockWrong: true } : {}),
     ...(state === "waiting-to-confirm" && row.leaseTakenAt != null
       ? { startedElsewhere: true }

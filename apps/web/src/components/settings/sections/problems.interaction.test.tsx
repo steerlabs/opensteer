@@ -128,6 +128,10 @@ describe("Settings → Problems", () => {
       });
       const about = container.querySelector("#settings-general-about-body");
       expect(about?.textContent).toContain("Cloud Computer · 0.2.236");
+      expect(about?.textContent).not.toContain("Restored");
+      await act(async () => hostClient.mockMainComputer("restored"));
+      expect(about?.textContent).toMatch(/Restored from a backup.*24.*2026.*:54:45/u);
+      expect(about?.textContent).toContain("Updated");
       expect(about?.querySelector("button")).toBeNull();
       expect(read).toHaveBeenCalledOnce();
       read.mockResolvedValue(rpcSuccess({ ...view, body: null }));

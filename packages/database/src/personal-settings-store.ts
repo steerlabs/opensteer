@@ -1,3 +1,4 @@
+import { homeRelativePath } from "@opensteer/shared/homeRelativePath";
 import { compileDeviceAccess, deviceRules, ruledDevice } from "./device-access-compiler.js";
 import {
   MachineAccessPolicySchema,
@@ -264,25 +265,53 @@ export async function rebindPersonalAgentHome(
   // promotion wrote out (`completeDeploymentAdoption`).
   const home = await mainComputerDevice(transaction, agentHome.computerId);
   if (
-    !home ||
-    home.accessPolicyRevision !== 1 ||
-    deviceRules(home.accessPolicy).files !== undefined
-  )
-    return true;
-  const former = await transaction
-    .selectFrom("devices")
-    .innerJoin("deviceDrivers", "deviceDrivers.deviceId", "devices.id")
-    .select("devices.accessPolicy")
-    .where("deviceDrivers.runnerId", "=", settings.agentHomeComputerId)
-    .where("deviceDrivers.role", "=", "self")
-    .executeTakeFirst();
-  if (!former) return true;
-  const was = ruledDevice(former.accessPolicy);
-  const share = former.accessPolicy.shares.find(({ path }) => path === settings.agentHomePath);
-  await openMainComputerFiles(transaction, home, {
-    share: share && { mode: share.mode, path: agentHome.path },
-    files: deviceReachRule(was, "files"),
-    forwarding: was.rules.kept.forwarding,
-  });
+    home &&
+    home.accessPolicyRevision === 1 &&
+    deviceRules(home.accessPolicy).files === undefined
+  ) {
+    const former = await transaction
+      .selectFrom("devices")
+      .innerJoin("deviceDrivers", "deviceDrivers.deviceId", "devices.id")
+      .select("devices.accessPolicy")
+      .where("deviceDrivers.runnerId", "=", settings.agentHomeComputerId)
+      .where("deviceDrivers.role", "=", "self")
+      .executeTakeFirst();
+    if (former) {
+      const was = ruledDevice(former.accessPolicy);
+      const share = former.accessPolicy.shares.find(({ path }) => path === settings.agentHomePath);
+      await openMainComputerFiles(transaction, home, {
+        share: share && { mode: share.mode, path: agentHome.path },
+        files: deviceReachRule(was, "files"),
+        forwarding: was.rules.kept.forwarding,
+      });
+    }
+  }
+  // Lock plugin versions after the device, even when its file rule was already set.
+  // This is the last reliable pairing of the former computer and its Agent home. Older live
+  // server versions named both in their source. Leave snapshots and programs on a device alone.
+  const versions = await transaction
+    .selectFrom("pluginVersions")
+    .select(["pluginId", "version", "server"])
+    .where(sql<boolean>`server->'spec'->'folder'->>'computerId' = ${settings.agentHomeComputerId}`)
+    .orderBy("pluginId")
+    .orderBy("version")
+    .execute();
+  for (const { pluginId, version, server } of versions) {
+    if (
+      server?.kind !== "start" ||
+      server.spec.sourceOnTarget ||
+      server.spec.snapshotDigest ||
+      typeof server.spec.folder === "string"
+    )
+      continue;
+    const relative = homeRelativePath(settings.agentHomePath, server.spec.folder.path);
+    if (!relative || relative.includes("\\") || relative.includes("\0")) continue;
+    await transaction
+      .updateTable("pluginVersions")
+      .set({ server: sql`jsonb_set(server, '{spec,folder}', to_jsonb(${relative}::text))` })
+      .where("pluginId", "=", pluginId)
+      .where("version", "=", version)
+      .execute();
+  }
   return true;
 }

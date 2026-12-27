@@ -94,7 +94,12 @@ import {
 } from "./server-mcp.js";
 import { serverInstallation } from "../server-provider.js";
 import { ServerSecrets } from "./server-secrets.js";
-import { serverSourceFolder, type ServerSources, type SnapshotClaims } from "./server-source.js";
+import {
+  serverFolder,
+  serverSourceFolder,
+  type ServerSources,
+  type SnapshotClaims,
+} from "./server-source.js";
 
 export type ServerPublishInput = NonNullable<
   Extract<PluginCommand, { type: "plugins.publish" }>["parts"]["server"]
@@ -383,7 +388,9 @@ export class ServerPart {
       if (
         descriptor.kind === "start" &&
         !descriptor.spec.snapshotDigest &&
-        descriptor.spec.folder.computerId !== runnerId
+        (typeof descriptor.spec.folder === "string"
+          ? (await this.#options.agentHome()).computerId
+          : descriptor.spec.folder.computerId) !== runnerId
       )
         return this.#move({ ...input, installationId, version, runnerId }, true);
       const staged = await this.#stage(
@@ -448,24 +455,33 @@ export class ServerPart {
       (reinstall ? plugin.installations.length > 0 : before?.version !== input.version)
     )
       throw raisedBeforeEffect(notFound());
+    const sameVersion = Boolean(plugin.version.sandbox);
+    let descriptor = plugin.version.server;
+    let root: ComputerFolder | undefined;
     try {
       await this.#admit(store.database, input, input.runnerId);
       // Kept for 0.1.808: refuse before reserving a version or snapshotting Agent home.
-      await this.assertServerSupported(
-        input.runnerId,
-        plugin.version.server.kind,
-        plugin.version.server.platforms,
-      );
+      await this.assertServerSupported(input.runnerId, descriptor.kind, descriptor.platforms);
+      if (!reinstall && before?.computerId === input.runnerId) return { version: input.version };
+      if (descriptor.kind === "start" && !descriptor.spec.snapshotDigest) {
+        if (descriptor.spec.sourceOnTarget || sameVersion)
+          throw refused(
+            "conflict",
+            descriptor.spec.sourceOnTarget
+              ? "This server uses a program on its original computer, so publish a snapshot from Agent home to move it."
+              : "Publish a snapshot from Agent home to move this server.",
+          );
+        root = await agentHome();
+        await this.#admit(store.database, input, root.computerId, undefined, "files");
+      }
     } catch (error) {
       throw raisedBeforeEffect(asFailure(error));
     }
-    if (!reinstall && before?.computerId === input.runnerId) return { version: input.version };
     const callerKey = input.authority?.caller.key ?? `person:${input.owner}`;
     const publishKey = JSON.stringify([
       "server.install",
       "idempotencyKey" in input.command ? input.command.idempotencyKey : "",
     ]);
-    const sameVersion = Boolean(plugin.version.sandbox);
     const reservation = sameVersion
       ? undefined
       : await this.#plugins.reserve({
@@ -480,18 +496,12 @@ export class ServerPart {
         });
     if (reservation?.kind === "replay") return { version: reservation.receipt.version };
     await this.#admit(store.database, input, input.runnerId);
-    let descriptor = plugin.version.server;
-    if (descriptor.kind === "start" && !descriptor.spec.snapshotDigest) {
-      if (descriptor.spec.sourceOnTarget || sameVersion)
-        throw raisedBeforeEffect(
-          refused("conflict", "Publish a snapshot from Agent home to move this server."),
-        );
-      const root = await agentHome();
+    if (root && descriptor.kind === "start") {
       await this.#admit(store.database, input, root.computerId, undefined, "files");
       const digest = await sources.snapshot({
         files: await files(),
         agentHome: root,
-        folder: descriptor.spec.folder,
+        folder: serverFolder(root, descriptor.spec.folder),
         ...(input.signal ? { signal: input.signal } : {}),
       });
       descriptor = { ...descriptor, spec: { ...descriptor.spec, snapshotDigest: digest } };
@@ -1359,6 +1369,24 @@ export class ServerPart {
     await Promise.all([...this.#attending.values()].map(({ done }) => done));
   }
 
+  async #checkSource(descriptor: ServerDescriptor, runnerId: RunnerId) {
+    if (
+      descriptor.kind !== "start" ||
+      descriptor.spec.snapshotDigest ||
+      descriptor.spec.sourceOnTarget
+    )
+      return;
+    const root = await this.#options.agentHome();
+    const { folder } = descriptor.spec;
+    if (typeof folder !== "string" && folder.computerId !== root.computerId)
+      throw refused("conflict", "Publish this server again from its folder in Agent home.");
+    if (runnerId !== root.computerId)
+      throw refused(
+        "conflict",
+        "Install this server on the new main computer to use its files in Agent home.",
+      );
+  }
+
   async #stage(
     input: ServerCommand,
     before: PluginPlacedServer | null,
@@ -1376,6 +1404,7 @@ export class ServerPart {
     const opens = running && (!app || (!!before && !before.retired));
     const backend = descriptor.kind === "start" ? "http" : "mcp";
     try {
+      await this.#checkSource(descriptor, runnerId);
       // Kept for 0.1.808.
       await this.assertServerSupported(runnerId, descriptor.kind, descriptor.platforms);
       const fence = opens ? await this.#fence(runnerId, descriptor.kind, input.signal) : undefined;
@@ -1536,6 +1565,7 @@ export class ServerPart {
     // Kept for 0.1.808: refused before anything is written. A restart of its own (no command)
     // records why, which reconcile clears once the computer can run it.
     try {
+      await this.#checkSource(before.descriptor, before.runnerId);
       await this.assertServerSupported(
         before.runnerId,
         before.descriptor.kind,
@@ -1912,6 +1942,8 @@ export class ServerPart {
       connection,
       specs.filter(
         ({ spec }) =>
+          // A live source moved with Agent home. The old Runner must drop it on sync.
+          (spec.targetRunnerId ?? spec.agentHome.computerId) === runnerId &&
           !rows.some(
             (row) =>
               row.staged?.descriptor.kind === "start" &&
@@ -2071,7 +2103,7 @@ export class ServerPart {
     return {
       kind: "start",
       spec: {
-        folder: folder!,
+        folder: server.sourceOnTarget ? folder! : server.source,
         command: server.start,
         ...(server.page ? {} : { page: false }),
         ...(server.mcpPath ? { mcpPath: server.mcpPath } : {}),
@@ -2085,6 +2117,10 @@ export class ServerPart {
   async #spec(server: ServerGeneration): Promise<AppRuntimeSpec> {
     if (server.descriptor.kind !== "start" || server.port === null) throw notFound();
     const { spec } = server.descriptor;
+    const agentHome =
+      spec.sourceOnTarget && typeof spec.folder !== "string"
+        ? spec.folder
+        : await this.#options.agentHome();
     const appId = httpId(server.descriptor.transportId ?? server.pluginId, server.pluginId);
     this.#httpIds.set(appId, { owner: server.owner, installationId: server.installationId });
     return {
@@ -2092,9 +2128,9 @@ export class ServerPart {
       version: server.version,
       generation: server.generation,
       port: server.port,
-      folder: spec.folder,
+      folder: serverFolder(agentHome, spec.folder),
       command: spec.command,
-      agentHome: spec.sourceOnTarget ? spec.folder : await this.#options.agentHome(),
+      agentHome,
       ...(spec.snapshotDigest || spec.sourceOnTarget ? { targetRunnerId: server.runnerId } : {}),
       ...(spec.snapshotDigest ? { snapshotDigest: spec.snapshotDigest } : {}),
       ...(spec.prepare && spec.snapshotDigest ? { prepare: spec.prepare } : {}),

@@ -1,3 +1,4 @@
+import { missingWorkAfterRestore } from "@opensteer/client/computers";
 import { presentClientIssue } from "@opensteer/client/feedback";
 import { Icon } from "../icon.js";
 
@@ -12,18 +13,23 @@ export function Unavailable({
   inline = false,
   onBack,
   onRetry,
+  restoredFrom,
   unloaded = null,
 }: {
   readonly backLabel?: string;
   readonly inline?: boolean;
   readonly onBack?: () => void;
   readonly onRetry?: () => void;
+  /** Only for a missing task or message. */
+  readonly restoredFrom?: string | undefined;
   /** What could not be read, as in "Couldn't load {this request}." */
   readonly unloaded?: string | null;
 }) {
   const said = presentClientIssue(
     unloaded === null ? { code: "access-lost" } : { code: "read-failed", resource: unloaded },
   );
+  const detail =
+    unloaded === null ? (missingWorkAfterRestore(restoredFrom) ?? said.detail) : said.detail;
   return (
     <div
       className={inline ? "ref-unavailable ref-unavailable--inline" : "ref-unavailable"}
@@ -31,7 +37,7 @@ export function Unavailable({
     >
       <Icon name={unloaded === null ? "help-circle" : "reload"} />
       <p className="ref-unavailable__title">{said.title}</p>
-      {said.detail ? <p className="ref-unavailable__body">{said.detail}</p> : null}
+      {detail ? <p className="ref-unavailable__body">{detail}</p> : null}
       {onBack || (unloaded !== null && onRetry) ? (
         <div className="ref-unavailable__actions">
           {unloaded !== null && onRetry ? (

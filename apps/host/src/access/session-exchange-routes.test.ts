@@ -153,6 +153,28 @@ describe("registerSessionExchangeRoute", () => {
     await fixture.app.close();
   });
 
+  it("finishes a portal navigation on the Home before opening the person's chosen interface", async () => {
+    const fixture = await routeFixture({ personal: true });
+    try {
+      const response = await fixture.form(new URLSearchParams({ grant: accountGrant }).toString(), {
+        "sec-fetch-mode": "navigate",
+        "sec-fetch-dest": "document",
+        "sec-fetch-site": "cross-site",
+      });
+      // A 303 keeps the portal's Fetch Metadata on the next request. A document on
+      // the Home makes the request for the interface from the Home's own origin.
+      expect(response.statusCode).toBe(200);
+      expect(response.headers["content-type"]).toContain("text/html");
+      expect(response.headers["cache-control"]).toBe("no-store");
+      expect(response.headers["content-security-policy"]).toContain("frame-ancestors 'none'");
+      expect(String(response.headers["set-cookie"])).toContain("__Host-opensteer.session=");
+      expect(response.body).toContain('<meta http-equiv="refresh" content="0; url=/">');
+      expect(response.body).not.toContain(accountGrant);
+    } finally {
+      await fixture.app.close();
+    }
+  });
+
   it("rejects ambiguous or malformed portal forms", async () => {
     const fixture = await routeFixture({ personal: true });
 
@@ -319,12 +341,13 @@ async function routeFixture(options: {
         },
         url: sessionExchangePath,
       }),
-    form: (payload: string | Buffer) =>
+    form: (payload: string | Buffer, headers: Record<string, string> = {}) =>
       app.inject({
         headers: {
           "content-type": "application/x-www-form-urlencoded",
           host: "home.connect.test",
           origin: "https://portal.test",
+          ...headers,
           "user-agent": clientUserAgent,
           "x-forwarded-proto": "https",
         },

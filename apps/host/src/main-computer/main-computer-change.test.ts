@@ -174,6 +174,10 @@ describe("a move whose files travel first", () => {
   /** The copies as the targets' computers bring them on. */
   const fakeCopies = () => ({
     asked: true,
+    heard: { host: 1, "agent-home": 1 },
+    asks(name: "host" | "agent-home") {
+      return this.heard[name];
+    },
     caughtUp: false,
     done: null as string | null,
     fraction: null as number | null,
@@ -759,7 +763,9 @@ describe("a move whose files travel first", () => {
     };
     await change.start(cloud);
     await vi.waitFor(() => expect(recorded(state).step).toBe("copying"));
+    const asks = copies.asks("host");
     await Promise.all([ask("host"), ask("agent-home")]);
+    expect([copies.asks("host"), copies.asks("agent-home")]).toEqual([asks + 1, asks + 1]);
     await vi.waitFor(() => expect(seals()).toBe(1));
 
     // Both lines drop now: neither asks under the seal, and the pause ends.
@@ -877,6 +883,61 @@ describe("a move whose files travel first", () => {
     await vi.waitFor(async () => expect(await said()).not.toHaveProperty("waitsForTarget"));
     change.close();
   });
+
+  it("says so again of one that asked and then went silent, until it asks for more", async () => {
+    const copies = fakeCopies();
+    const { change, state, advance } = await harness({ copies });
+    const said = async () => mainComputerStatus(await state.read())?.change;
+    await change.start(mac);
+    copies.fraction = 0.4;
+    await vi.waitFor(() => expect(recorded(state).fraction).toBe(0.4));
+    // One part of the files may take minutes on a slow line.
+    advance(15 * 60_000);
+    copies.fraction = 0.5;
+    await vi.waitFor(() => expect(recorded(state).fraction).toBe(0.5));
+    expect(await said()).not.toHaveProperty("waitsForTarget");
+    advance(1);
+    await vi.waitFor(async () => expect(await said()).toMatchObject({ waitsForTarget: true }));
+    // Only one of its two files goes on: the other still waits.
+    copies.heard.host += 1;
+    copies.fraction = 0.6;
+    await vi.waitFor(() => expect(recorded(state).fraction).toBe(0.6));
+    expect(await said()).toMatchObject({ waitsForTarget: true });
+    copies.heard["agent-home"] += 1;
+    await vi.waitFor(async () => expect(await said()).not.toHaveProperty("waitsForTarget"));
+    change.close();
+  });
+
+  it.each([mac, cloud])(
+    "ends, and nobody ever paused, when a $kind that had asked is silent for a day",
+    async (target) => {
+      const copies = fakeCopies();
+      const { change, state, account, steps, advance } = await harness({ copies });
+      await change.start(target);
+      copies.fraction = 0.4;
+      await vi.waitFor(() => expect(recorded(state).fraction).toBe(0.4));
+      // It was heard just before the day was over: the day begins again.
+      advance(24 * 60 * 60_000 - 1);
+      copies.heard = { host: 2, "agent-home": 2 };
+      copies.fraction = 0.5;
+      await vi.waitFor(() => expect(recorded(state).fraction).toBe(0.5));
+      advance(24 * 60 * 60_000);
+      // One receiver that goes on asking doesn't speak for the other.
+      copies.heard.host += 1;
+      copies.fraction = 0.6;
+      await vi.waitFor(() => expect(recorded(state).fraction).toBe(0.6));
+      expect(state.row!.change).not.toBeNull();
+      advance(1);
+      await change.idle();
+      expect(state.row!.change).toBeNull();
+      expect(account.transfer?.state).toBe("cancelled");
+      expect(steps.filter((step) => step.startsWith("seal"))).toEqual([]);
+      expect(mainComputerStatus(state.row)?.stayed).toMatchObject({
+        reason: "write-failed",
+        targetSilent: true,
+      });
+    },
+  );
 
   it("says no such thing of a Cloud Computer, which nobody signs in on, or of one that had asked", async () => {
     const copies = { ...fakeCopies(), asked: false };
