@@ -556,6 +556,51 @@ integration.sequential("Trigger failure auto-pause", () => {
       first.id,
     );
   });
+  it("reads only the selected family when opening a task among thousands", async ({
+    storeFixture,
+  }) => {
+    const { database, triggers, createFixture } = storeFixture;
+    const { threadId, userId } = await createFixture("many tasks");
+    const other = await sql<{ id: typeof threadId }>`
+      with copies as materialized (select 'thr_' || gen_random_uuid() as id from generate_series(1, 1999))
+      insert into threads
+      select (jsonb_populate_record(null::threads, to_jsonb(t) || jsonb_build_object(
+        'id', copies.id, 'lineage_root_thread_id', copies.id))).*
+      from threads t cross join copies where t.id = ${threadId}
+      returning id`.execute(database);
+    for (const anchor of [threadId, ...other.rows.slice(0, 29).map(({ id }) => id)]) {
+      await triggers.create({
+        actorThreadId: null,
+        anchorThreadId: anchor,
+        createdBy: userId,
+        idempotencyKey: anchor,
+        name: "Daily check",
+        script: { interpreter: null, text: "console.log('ok')" },
+        source: {
+          kind: "schedule",
+          schedule: { expression: "0 9 * * *", kind: "cron", timezone: "UTC" },
+        },
+      });
+    }
+    await sql`analyze threads, triggers`.execute(database);
+    // Count this read in isolation, without relying on timing or an exact plan.
+    await database.transaction().execute(async (tx) => {
+      const tasksRead = async () =>
+        (
+          await sql<{ tasks: number }>`
+          select (seq_tup_read + idx_tup_fetch)::int as tasks from pg_stat_xact_user_tables
+          where relid = 'threads'::regclass`.execute(tx)
+        ).rows[0]!.tasks;
+      const before = await tasksRead();
+      const rows = await new TriggerStore(tx).listForOwner({
+        ownerId: userId,
+        anchorThreadId: threadId,
+      });
+      expect(rows).toHaveLength(1);
+      expect((await tasksRead()) - before).toBeLessThan(30);
+    });
+  });
+
   it("lists a conversation's family: its live automations, then its own tasks' ones, ended last", async ({
     storeFixture,
   }) => {

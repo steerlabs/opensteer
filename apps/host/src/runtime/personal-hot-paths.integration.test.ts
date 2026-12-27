@@ -261,7 +261,8 @@ it.skipIf(Boolean(reportPath))(
       // revalidation uses single-query `isSessionCurrent` instead of re-running 4-query
       // `requireSession` (20 -> 17). The shell no longer reads an attention list (17 -> 16).
       // An ordinary cookie is admitted with one statement instead of four (16 -> 13).
-      expect(shellSql).toHaveLength(13);
+      // A task window that isn't full is its own count, so neither is counted again (13 -> 11).
+      expect(shellSql).toHaveLength(11);
 
       const project = () =>
         personal.runtime.tabs.project({ kind: "person", ownerId: personal.ownerId });
@@ -352,6 +353,7 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * work, as the drain of incoming messages does, and then whether any reply is open; only then does it
  * read the next lease, which every start read before ("home startup": 290 -> 291).
  * A commit also writes the bytes of the change feed it keeps, in the row that holds its count.
+ * Neither task window is counted again when it isn't full ("home startup": 290 -> 288).
  * The task windows include the last Run status for settled tasks, without another statement.
  * A statement added, removed or changed on any of these paths fails it. Two paths
  * pin your own agents' tool calls as rule 7 asks (B9): "Run MCP task read", a native Run's, and
