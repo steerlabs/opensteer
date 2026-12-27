@@ -676,7 +676,7 @@ case "$*" in
   *backup*)
     echo '{"message_type":"status","percent_done":0.5,"files_done":3,"total_files":6}'
     case $RESTIC_REPOSITORY in
-      slow) exec sleep 5 ;;
+      slow) sleep 5; echo "upload returned" >&2 ;;
       failing) echo 'Fatal: unable to save snapshot: connection reset by peer' >&2; exit 1 ;;
     esac
     echo '{"message_type":"summary","snapshot_id":"0123abcd"}' ;;
@@ -703,6 +703,7 @@ exit "$status"
     source deploy/home/common.sh
     source deploy/home/backup.sh
     sync() { :; }
+    pkill() { echo "unexpected process search" > "$home_dir/process-search"; }
     backup_check_seconds=1
     backup_config() { :; }
     restore_state() { volume_set=proof; identity_secrets="$home_dir"; }
@@ -712,18 +713,45 @@ exit "$status"
     }
     durable_marker() { :; }
     postgres_tool() { echo database; }
-    start_pod() { echo started; }
+    start_pod() {
+      if [[ $RESTIC_REPOSITORY == restart && ! -e $home_dir/restarting ]]; then
+        touch "$home_dir/restarting"
+        echo restarting
+        sleep 5
+      elif [[ $RESTIC_REPOSITORY == slow || $RESTIC_REPOSITORY == restart ]]; then
+        echo recovering
+        sleep 0.2
+        touch "$home_dir/recovered"
+      fi
+      echo started
+    }
     touch "$home_dir/auth_secret" "$home_dir/environment_id"
-    restic_container() {
-      local script=\${1//\\/backups\\//${backups}/} argument arguments=()
-      script=\${script//\\/tmp\\//${backups}/}
+    restic_container() (
+      cd -- ${quote(backups)}
+      local script=\${1//\\/backups\\//./} argument arguments=()
+      script=\${script//\\/tmp\\//./}
       shift
       for argument in "$@"; do
-        argument=\${argument//\\/backups\\//${backups}/}
-        arguments+=("\${argument//\\/tmp\\//${backups}/}")
+        argument=\${argument//\\/backups\\//./}
+        arguments+=("\${argument//\\/tmp\\//./}")
       done
       PATH=${quote(bin)}:$PATH sh -euc "$script" home-backup "\${arguments[@]}"
-    }
+    )
+    if [[ $RESTIC_REPOSITORY == before ]]; then
+      set() {
+        if [[ $1 == -m ]]; then kill -TERM "$$"; fi
+        builtin set "$@"
+      }
+    elif [[ $RESTIC_REPOSITORY == slow || $RESTIC_REPOSITORY == restart ]]; then
+      # Another job in this shell can become current while a backup is running.
+      backup_operation_neighbor() { sleep 3; }
+      set() {
+        if [[ $1 == +m && $BASH_SUBSHELL == 0 ]]; then
+          backup_operation_neighbor </dev/null >/dev/null 2>&1 &
+        fi
+        builtin set "$@"
+      }
+    fi
     backup_command backup
   `;
   const run = (repository) =>
@@ -784,9 +812,10 @@ await test("a backup shows its progress and starts the Home again after a late f
       "",
     ].join("\n"),
   );
+  assert.deepEqual(readdirSync(home).filter((name) => name.startsWith("backup.")), [], saved.stderr);
   const failed = run("failing");
   assert.equal(failed.status, 1);
-  assert.match(failed.stdout, /compose stop .*\n.*started\n$/su);
+  assert.match(failed.stdout, /compose stop .*\n.*started\n$/su, failed.stderr);
   assert.match(
     failed.stderr,
     /connection reset by peer\nIts unfinished files were removed\.\nThe backup did not finish after Home services were stopped\. Starting them again\.\nHome services were started again\.\n/u,
@@ -797,33 +826,68 @@ await test("a backup shows its progress and starts the Home again after a late f
   );
 });
 
-await test("a backup sent TERM midway starts the Home again and removes its staging", async (t) => {
-  const { home, start } = backupHome(t);
-  const child = start("slow");
-  let stdout = "";
-  let stderr = "";
-  child.stdout.on("data", (chunk) => {
-    stdout += chunk;
-    if (stdout.includes("Uploaded 50%") && !child.signalled) {
-      child.signalled = true;
-      child.kill("SIGTERM");
-    }
-  });
-  child.stderr.on("data", (chunk) => {
-    stderr += chunk;
-  });
-  const [status] = await once(child, "close");
-  assert.notEqual(status, 0);
-  assert.match(stdout, /Uploaded 50%.*\nstarted\n$/su);
-  assert.match(
-    stderr,
-    /The operation was stopped by SIGTERM\.\nIts unfinished files were removed\.\nThe backup did not finish after Home services were stopped\. Starting them again\.\nHome services were started again\.\n/u,
-  );
-  assert.deepEqual(
-    readdirSync(home).filter((name) => name.startsWith("backup.")),
-    [],
-  );
+await test("A backup interrupted before launch leaves the Home running", (t) => {
+  const { run, home } = backupHome(t);
+  const result = run("before");
+  assert.equal(result.status, 143, result.stderr);
+  assert.equal(result.signal, null);
+  assert.equal(result.stdout, "");
+  assert.deepEqual(readdirSync(home).filter((name) => name.startsWith("backup.")), []);
 });
+
+for (const [stage, repository, signalAt] of [
+  ["upload", "slow", "Uploaded 50%"],
+  ["restart", "restart", "restarting"],
+]) {
+  await test(
+    "A backup interrupted during " + stage + " completes recovery before returning",
+    async (t) => {
+      const { home, start } = backupHome(t);
+      const sibling = spawn("sleep", ["30"]);
+      t.after(() => sibling.kill());
+      const child = start(repository);
+      let stdout = "";
+      let stderr = "";
+      const signals = [signalAt, "recovering"];
+      const delivered = [];
+      let recoveredAtExit = false;
+      child.once("exit", () => {
+        recoveredAtExit = existsSync(resolve(home, "recovered"));
+      });
+      child.stdout.on("data", (chunk) => {
+        stdout += chunk;
+        if (signals.length && stdout.includes(signals[0])) {
+          signals.shift();
+          delivered.push(child.kill("SIGTERM"));
+        }
+      });
+      child.stderr.on("data", (chunk) => {
+        stderr += chunk;
+      });
+      const [status, signal] = await once(child, "close");
+      assert.equal(status, 143, stderr);
+      assert.equal(signal, null);
+      assert.deepEqual(delivered, [true, true]);
+      assert.equal(recoveredAtExit, true);
+      assert.equal(existsSync(resolve(home, "process-search")), false);
+      assert.deepEqual(signals, [], stderr);
+      assert.equal(sibling.exitCode, null);
+      assert.equal(sibling.signalCode, null);
+      assert.doesNotMatch(stderr, /upload returned/u);
+      if (stage === "upload") assert.doesNotMatch(stdout, /snapshot .* saved/u);
+      assert.match(stdout, /Uploaded 50%.*\nrecovering\nstarted\n$/su);
+      assert.equal(stdout.match(/^started$/gmu)?.length, 1);
+      assert.match(
+        stderr,
+        /The operation was stopped by SIGTERM\.\nIts unfinished files were removed\.\nThe backup did not finish after Home services were stopped\. Starting them again\.\nHome services were started again\.\n/u,
+      );
+      assert.deepEqual(
+        readdirSync(home).filter((name) => name.startsWith("backup.")),
+        [],
+      );
+    },
+  );
+}
 
 await test("build-images.sh writes the manifest where it was asked, and checks that first", (t) => {
   const directory = mkdtempSync(resolve(tmpdir(), "home-build-"));
