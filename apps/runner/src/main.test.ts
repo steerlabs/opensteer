@@ -1,6 +1,8 @@
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { trackSignInRenewal } from "@opensteer/harness";
 import { inspectRunnerIdentity } from "@opensteer/runner-client";
+import { spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { closeSync, openSync, statSync } from "node:fs";
@@ -15,7 +17,7 @@ import {
   type RunnerConnectionFence,
 } from "@opensteer/protocol";
 import { WebSocketServer, type WebSocket } from "ws";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   consumeRunnerConfig,
   machineAccessRuntimeOptions,
@@ -79,6 +81,69 @@ it("leaves the proof in the receipt even when a renewal of a sign-in ends at onc
   await hooks.onShutdown(proof);
   expect(JSON.parse(await readFile(receipt, "utf8"))).toEqual(proof);
 });
+
+describe.runIf(process.platform === "darwin" || process.platform === "linux")(
+  "Runner shutdown",
+  () => {
+    let directory: string;
+    let receipt: string;
+    let child: ChildProcess;
+    let home: WebSocketServer;
+
+    // Start the real entry point before timing Stop.
+    beforeEach(async () => {
+      directory = await temporaryDirectory();
+      receipt = join(directory, "desktop.json");
+      home = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+      await once(home, "listening");
+      // Like getaddrinfo on an offline Mac, this native read cannot be cancelled by
+      // aborting a fetch. Keep the other end open until the Runner has exited.
+      const blocked = join(directory, "blocked.mjs");
+      await writeFile(blocked, "import {readFile} from 'node:fs'; readFile(3, () => {});");
+      child = spawn(
+        process.execPath,
+        ["--import", "tsx", "--import", blocked, join(import.meta.dirname, "main.ts")],
+        {
+          env: {
+            HOME: await temporaryDirectory(),
+            PATH: "/usr/bin:/bin",
+            TMPDIR: await temporaryDirectory(),
+            OPENSTEER_HOST_URL: `http://127.0.0.1:${(home.address() as AddressInfo).port}`,
+            OPENSTEER_NODE_EXECUTABLE: process.execPath,
+            OPENSTEER_RUNNER_DATA_DIR: directory,
+            OPENSTEER_RUNNER_ENROLLMENT_TOKEN: "s".repeat(32),
+            OPENSTEER_RUNNER_KIND: "local",
+            OPENSTEER_RUNNER_MODULES: "agents",
+            OPENSTEER_RUNNER_NAME: "Stop trial",
+            OPENSTEER_RUNNER_SHUTDOWN_RECEIPT: receipt,
+          },
+          stdio: ["ignore", "ignore", "inherit", "pipe"],
+        },
+      );
+      await once(home, "connection");
+    });
+
+    afterEach(async () => {
+      if (child?.exitCode === null && child.signalCode === null) {
+        child.kill("SIGKILL");
+        await once(child, "exit");
+      }
+      for (const client of home.clients) client.terminate();
+      home.close();
+    });
+
+    it("proves Stop and exits while a native worker is blocked", async () => {
+      await writeFile(receipt, "restarting");
+      child.kill("SIGTERM");
+      await expect(once(child, "exit")).resolves.toEqual([null, "SIGTERM"]);
+      expect(JSON.parse(await readFile(receipt, "utf8"))).toMatchObject({
+        termination: "proven",
+        unconfirmedScopes: [],
+      });
+      expect((await stat(join(directory, ".runner.lock"))).mtimeMs).toBe(0);
+    });
+  },
+);
 
 const canonicalHostKey =
   "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH";
