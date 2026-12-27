@@ -1,22 +1,38 @@
 import { sql } from "kysely";
 import { expect, it } from "vitest";
-import { buildMessageSearchIndex, messageSearchIndexName } from "./message-search-index.js";
+import { createDatabase } from "./connection.js";
+import {
+  buildMessageSearchIndex,
+  messageSearchIndexName,
+  wordSearchIndexName,
+} from "./message-search-index.js";
 import { readThreadHistory, searchTaskMessages } from "./thread-history.js";
 import { createStoreFixture } from "./store.integration.test-support.js";
 
 it("builds the search index a moved Home opened without, or one a stop left unfinished", async () => {
-  const { store } = await createStoreFixture();
+  const { store, databaseUrl } = await createStoreFixture();
   const { database } = store;
-  const state = async () =>
+  const state = async (name = messageSearchIndexName) =>
     (
       await sql<{ whole: boolean; oid: string }>`
         select indisvalid as whole, indexrelid::text as oid from pg_index
-        where indexrelid = to_regclass(${`public.${messageSearchIndexName}`})`.execute(database)
+        where indexrelid = to_regclass(${`public.${name}`})`.execute(database)
     ).rows[0];
   const first = await state();
   expect(first?.whole).toBe(true);
-  // There and whole: nothing is built.
+  // Only the original index exists on a newly upgraded Home.
   await buildMessageSearchIndex(database).done;
+  expect(await state()).toEqual(first);
+  const words = await state(wordSearchIndexName);
+  expect(words?.whole).toBe(true);
+  // A new pool checks both indexes without replacing either.
+  const next = createDatabase({ connectionString: databaseUrl });
+  try {
+    await buildMessageSearchIndex(next).done;
+  } finally {
+    await next.destroy();
+  }
+  expect(await state(wordSearchIndexName)).toEqual(words);
   expect(await state()).toEqual(first);
 
   await sql`drop index ${sql.table(messageSearchIndexName)}`.execute(database);

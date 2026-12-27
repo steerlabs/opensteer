@@ -355,6 +355,8 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * A commit also writes the bytes of the change feed it keeps, in the row that holds its count.
  * Neither task window is counted again when it isn't full ("home startup": 290 -> 288).
  * The task windows include the last Run status for settled tasks, without another statement.
+ * The first start after the search upgrade checks the word index, reads the builder's backend
+ * PID and builds it concurrently ("home startup": 288 -> 291). Later starts only check it.
  * A statement added, removed or changed on any of these paths fails it. Two paths
  * pin your own agents' tool calls as rule 7 asks (B9): "Run MCP task read", a native Run's, and
  * "automation program task read",
