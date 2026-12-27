@@ -780,7 +780,7 @@ it("shows all it did for a link to something only that holds, and the chat again
   expect(transcript()).not.toContain("Checked mail and calendar.");
 });
 
-it("marks what a link names in its own work once all of it is there, read for that a second time", async () => {
+async function linkedWork() {
   let work: TranscriptEntry[] = [];
   await openChat((userId) => [...work, ...talk(userId)], { earlier: true });
   const reads: ((landed: boolean) => void)[] = [];
@@ -795,6 +795,17 @@ it("marks what a link names in its own work once all of it is there, read for th
     expect(transcript()).toContain("Checked mail and calendar."),
   );
   expect(reads).toHaveLength(2);
+  return {
+    reads,
+    remove: async () => {
+      work = [];
+      await act(async () => void (await client.renameThread(own, "Max")));
+    },
+  };
+}
+
+it("marks what a link names in its own work once all of it is there, read for that a second time", async () => {
+  const { reads } = await linkedWork();
   // The second read took over from the first, which then brings nothing.
   await act(async () => {
     reads[0]!(false);
@@ -803,6 +814,122 @@ it("marks what a link names in its own work once all of it is there, read for th
   await until("It was never marked", () =>
     expect(element('[data-message-id="report"]').classList).toContain("transcript__found"),
   );
+  expect(document.querySelector(".ref-unavailable")).toBeNull();
+});
+
+it("offers a retry when a refresh loses the link during the second read", async () => {
+  const { reads, remove } = await linkedWork();
+  await remove();
+  await act(async () => {
+    reads[0]!(false);
+    reads[1]!(false);
+  });
+  await until("The replacement read lost the link", () =>
+    expect(element(".ref-unavailable").textContent).toContain("Try again"),
+  );
+});
+
+it("keeps a chat open when the reader moves on before linked work arrives", async () => {
+  let work: TranscriptEntry[] = [];
+  await openChat((userId) => [...work, ...talk(userId)], { earlier: true });
+  const read = Promise.withResolvers<boolean>();
+  vi.mocked(client.loadEarlierTranscript).mockImplementation((_id, options) =>
+    options?.throughItemId ? read.promise : Promise.resolve(false),
+  );
+  await act(async () => void goTo!(`/tasks/${own}?messageId=report`));
+  await until("The link never read back", () =>
+    expect(client.loadEarlierTranscript).toHaveBeenCalledWith(own, { throughItemId: "report" }),
+  );
+  await act(async () => {
+    element(".transcript-scroll").dispatchEvent(new Event("wheel"));
+  });
+  work = ownWork();
+  await act(async () => void (await client.renameThread(own, "Ada")));
+  await act(async () => read.resolve(true));
+  expect(transcript()).toContain("Friday at 9.");
+  expect(transcript()).not.toContain("Checked mail and calendar.");
+  expect(document.querySelector(".ref-unavailable")).toBeNull();
+});
+
+it("offers a retry when a linked chat read ends with no replacement", async () => {
+  await openChat(talk, { earlier: true });
+  await act(async () => void goTo!(`/tasks/${own}?messageId=report`));
+  await until("The unread link offered no retry", () =>
+    expect(element(".ref-unavailable").textContent).toContain("Try again"),
+  );
+});
+
+it.each([true, false])("holds the previous hit for a Run link, success %s", async (lands) => {
+  await openChat(() => []);
+  const view = client.getThreadTranscript(own);
+  const initial = view.getSnapshot();
+  const userId = client.getSnapshot().user!.id;
+  const [ask, started, answer] = talk(userId);
+  if (ask?.kind !== "message") throw new Error("Missing question");
+  const page = {
+    messageId: "hit",
+    earlier: false,
+    later: false,
+    entries: [
+      { ...ask, id: "earlier-question", runId: "older" },
+      run("older", true, "hit"),
+      words("hit", "older", "Earlier search match"),
+    ],
+  };
+  const live: TranscriptEntry[] = [
+    ask,
+    started!,
+    {
+      kind: "reasoning",
+      id: "work",
+      runId: "one",
+      createdAt: ask.createdAt,
+      state: "done",
+      text: "Reading the schedule",
+    },
+    answer!,
+  ];
+  let shown = initial;
+  const read = Promise.withResolvers<boolean>();
+  const older = vi.spyOn(client, "loadEarlierTranscript").mockImplementation(() => read.promise);
+  vi.spyOn(view, "getSnapshot").mockImplementation(() => shown);
+  const around = vi.fn(async (request: unknown) => {
+    shown = request === null ? { ...initial, entries: live } : { ...initial, messageContext: page };
+    await client.renameThread(own, request === null ? "Current" : "Earlier");
+    return true;
+  });
+  view.readMessageContext = around;
+  await act(async () => void goTo!(`/tasks/${own}?messageId=hit`));
+  await until("Did not show the earlier hit", () =>
+    expect(transcript()).toContain("Earlier search match"),
+  );
+  await act(async () => void goTo!(`/tasks/${own}?messageId=ask&runId=one`));
+  await until("The Run link did not read the live history", () =>
+    expect(older).toHaveBeenCalledWith(own, { throughItemId: "ask" }),
+  );
+  expect(around).toHaveBeenCalledTimes(1);
+  expect(transcript()).toContain("Earlier search match");
+  expect(document.querySelector(".activity__body")).toBeNull();
+  await act(async () => {
+    if (lands) {
+      shown = { ...shown, entries: live };
+      await client.renameThread(own, "Loaded");
+    }
+    read.resolve(lands);
+  });
+  if (lands) {
+    await until("The Run activity did not open", () =>
+      expect(element(".activity__body").textContent).toContain("Reading the schedule"),
+    );
+    expect(transcript()).toContain("Friday at 9.");
+    expect(transcript()).not.toContain("Earlier search match");
+    expect(around).toHaveBeenLastCalledWith(null);
+    expect(document.querySelector(".ref-unavailable")).toBeNull();
+  } else {
+    expect(transcript()).toContain("Earlier search match");
+    expect(around).toHaveBeenCalledTimes(1);
+    expect(element(".ref-unavailable").textContent).toContain("Try again");
+  }
 });
 
 it("says so in a chat just made, with nothing in it at all", async () => {
