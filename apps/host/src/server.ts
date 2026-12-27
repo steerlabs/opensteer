@@ -58,12 +58,7 @@ import {
 import { attachPersonalSocket, personalSocketCompression } from "./server/personal-socket.js";
 import { changeTaskHistory, readThreadHistory } from "@opensteer/database";
 import type { AuthenticatedHostSession } from "./identity/auth.js";
-import {
-  androidPhoneDefinitionId,
-  deviceReachRule,
-  iphoneScreenDefinitionId,
-  isLoopbackHostname,
-} from "@opensteer/core";
+import { deviceReachRule, isLoopbackHostname } from "@opensteer/core";
 import type { TabService } from "./tabs/tab-service.js";
 import type { TabPreviewService } from "./tabs/tab-preview-service.js";
 import { registerTabPreviewRoutes } from "./tabs/tab-preview-routes.js";
@@ -1851,7 +1846,6 @@ export async function createHostServer(
     const access = new Map(registry.access);
     const computerViews = new Map(registry.computerViews);
     const computerUseSessions = new Map(registry.computerUseSessions);
-    const computerUseDisplayStreamSupported = new Map(registry.computerUseDisplayStreamSupported);
     const visibleDeviceIds = new Set(devices.devices.map(({ id }) => id));
     const driverIds = [
       ...new Set(
@@ -1868,7 +1862,7 @@ export async function createHostServer(
             .where("id", "in", driverIds)
             .execute()
         : [];
-    const runnerNames = new Map(named.map((runner) => [runner.id, runner.name]));
+    const byRunner = new Map(named.map((runner) => [runner.id, runner]));
     const { policy } = store.company;
     const refusedRunner = (kind: "main" | "local" | "managed") => runnerRefused(policy, kind);
     // Which computer is the main one matters only while the others may not come.
@@ -1885,22 +1879,17 @@ export async function createHostServer(
       login: dependencies.authenticator.devicesRefused,
       runner: (id: RunnerId) => refusedRunner(runnerKinds.get(id) ?? "local"),
     };
-    const activeDrivers = new Map(
-      named
-        .filter((runner) => !runner.revokedAt)
-        .map((runner) => [runner.id, Number(runner.connectionGeneration)]),
-    );
     const inputs = await Promise.all(
       devices.devices.map(async (device) => {
         const bindings = drivers.filter((binding) => binding.deviceId === device.id);
-        const { screenDriver, view } = projectDeviceDrivers(
+        const view = projectDeviceDrivers(
           device,
           bindings,
           dependencies.computerApps,
-          (id) => runnerNames.get(id),
+          byRunner,
+          dependencies.runners,
         );
         const { selfRunnerId } = view;
-        const android = device.platform === "android";
         // A phone migrated from its screen helper keeps the helper's id: the Runner's policy under
         // that id is not the device's.
         if (!selfRunnerId || !access.has(device.id))
@@ -1920,31 +1909,9 @@ export async function createHostServer(
           device.id,
           dependencies.computerUse?.sessionsForRunner(device.id) ?? [],
         );
-        const stream = dependencies.computerApps.displayStream(device.id);
-        computerUseDisplayStreamSupported.set(
-          device.id,
-          stream !== null && stream !== "unsupported",
-        );
-        const screenGeneration = screenDriver && activeDrivers.get(screenDriver.runnerId);
         return {
           device,
           ...view,
-          screenAsleep:
-            !!screenDriver &&
-            screenGeneration !== undefined &&
-            dependencies.runners.asleepSince(screenDriver.runnerId, screenGeneration) !== null,
-          screenStopped:
-            !!screenDriver &&
-            dependencies.runners.agentsStoppedSince(screenDriver.runnerId) !== null,
-          screenStatus: dependencies.computerApps.deviceStatus(device.id),
-          screenConnected: android
-            ? dependencies.computerApps.attached(device.id, androidPhoneDefinitionId)
-            : !!screenDriver &&
-              screenGeneration !== undefined &&
-              dependencies.runners.identityForRunner(screenDriver.runnerId)
-                ?.connectionGeneration === screenGeneration &&
-              dependencies.computerApps.attached(device.id, iphoneScreenDefinitionId),
-          ...(android ? { screenApps: dependencies.computerApps.status(device.id) } : {}),
           phoneAccess: allowedLevel(rules.thing(device.id, "screen")),
           refused: deviceRefused(device.kind, view.drivers, refused),
         };
@@ -1959,7 +1926,6 @@ export async function createHostServer(
       access,
       computerViews,
       computerUseSessions,
-      computerUseDisplayStreamSupported,
       devices: inputs,
       deploymentOwnsMainComputer: true,
     });

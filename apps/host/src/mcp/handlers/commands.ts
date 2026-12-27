@@ -646,6 +646,7 @@ export class CommandTools {
                   machine,
                   (lent?.things ?? []).filter(({ deviceId }) => deviceId === machine.id),
                   {
+                    grant,
                     holdsDevice: agentGrantAllows(
                       grant,
                       { kind: "shell", deviceId: machine.id },
