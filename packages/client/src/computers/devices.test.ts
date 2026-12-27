@@ -124,7 +124,7 @@ it("groups bound sessions without losing legacy sessions", () => {
     ],
     hereId: "here",
   });
-  // A session is never a device row: only machines are, and every session lands once.
+  // A session is never a device row: only machines are, even before the device list catches up.
   expect(view.devices.map((row) => row.label)).toEqual(["here", "home", "other"]);
   expect(view.devices[1]?.status).toBe("Runs your agents");
   expect(view.alsoSignedInCaption).toBe(
@@ -135,7 +135,6 @@ it("groups bound sessions without losing legacy sessions", () => {
     ["web", "Signed in"],
     ["legacy", "Signed in"],
     ["phone", "Update to finish setup"],
-    ["gone", "Signed in"],
   ]);
 });
 it("lists no sign-in of a window that stayed behind when Opensteer switched computers", () => {

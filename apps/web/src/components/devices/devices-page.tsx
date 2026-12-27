@@ -11,7 +11,7 @@ import {
   type DeviceScreenRow,
   type SignedInDeviceRow,
 } from "@opensteer/client/computers";
-import { unwrapRpcResult } from "@opensteer/client/host";
+import { removeHostSession, unwrapRpcResult } from "@opensteer/client/host";
 import { act, failureWords } from "../use-action.js";
 import { useShell } from "../app-shell.js";
 import { DeviceRowContents } from "./device-row-contents.js";
@@ -26,7 +26,6 @@ import {
 } from "../settings/primitives.js";
 import { useSettingsRead } from "../settings/use-settings-read.js";
 import { usePopUps } from "../pop-up.js";
-import { mutationIdempotencyKey } from "@opensteer/client/host";
 import { AddButton } from "../add-button.js";
 import { AddDeviceDialog } from "./add-device-dialog.js";
 import {
@@ -98,16 +97,10 @@ export function DevicesSection() {
     void act(
       hostClient,
       { label: "sign out this device", done: "signed out", happened: "this device was signed out" },
-      () =>
-        hostClient.dispatch({
-          idempotencyKey: mutationIdempotencyKey(`session:${row.session.id}`),
-          sessionId: row.session.id,
-          type: "session.revoke",
-        }),
+      () => removeHostSession(hostClient, row.session.id),
     )
       .then(() => {
-        // Only an app window's own session gets here: a browser window signs out through the
-        // app's sign-out, which also ends its website sign-in.
+        // A desktop signed in by address can have no account dialog.
         if (row.session.current) {
           rememberSignedOutHere();
           window.location.assign("/");
@@ -202,7 +195,7 @@ export function DevicesSection() {
                     </span>
                   </span>
                   <span className="card__row-actions">
-                    {browserWindow ? (
+                    {browserWindow || (row.session.current && requestSignOut) ? (
                       requestSignOut ? (
                         <button
                           aria-label={`Sign out ${title}`}
