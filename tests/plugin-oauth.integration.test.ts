@@ -1326,6 +1326,72 @@ function rotateOnRefresh() {
   return () => rejected;
 }
 
+async function expectInterruptedRenewal(
+  change: "client" | "link",
+  when: "before request" | "before commit",
+  elapsed = 0,
+  lifetime = 3600,
+) {
+  const { connection, redirectUri } = await oauth.prepare(await install("custom"), personal.userId);
+  const rejected = rotateOnRefresh();
+  renewedFor = 0;
+  const { account, use } = await linkExpired();
+  const calls = apiTokens.length;
+  const revoked = providerRevocations;
+  const configuration = vi.spyOn(oauth, "configuration");
+  const interrupt = async () => {
+    if (change === "link") await link("r".repeat(43));
+    else {
+      configuration.mockResolvedValue({ clients: [] });
+      await service.oauthMethods({ connection, redirectUri, linked: true }, ownerContext);
+    }
+  };
+  // Listing a tool can renew in the background. Leave that token expired so the
+  // tool itself renews after discovery, and interrupt only that renewal.
+  const authorize = authority.authorize.bind(authority);
+  let expectedRefreshes: number | undefined;
+  const admission = vi.spyOn(authority, "authorize").mockImplementation((input, ...args) => {
+    if (input.operation === "callTool" && expectedRefreshes === undefined) {
+      expectedRefreshes = providerRefreshes + 1;
+      // Date only this answer in the past. The engine process has its own clock.
+      if (elapsed) vi.useFakeTimers({ toFake: ["Date"], now: Date.now() - elapsed });
+      renewedFor = lifetime;
+      if (when === "before request") beforeRefresh = interrupt;
+      else beforeRefreshResult = interrupt;
+    }
+    return authorize(input, ...args);
+  });
+  try {
+    expect(await use()).toMatchObject({
+      ok: false,
+      error: { response: { code: "OAuthRenewalFailed" } },
+    });
+    const grant = await sql<{ status: string }>`
+      select status from plugin_engine.plugin_engine_oauth_grants where id = ${account}
+    `.execute(database);
+    expect(grant.rows[0]?.status).toMatch(/^ready_/);
+    // A later resolver sees the confirmed removal of the client, or the changed link.
+    const code = change === "client" ? "OAuthReconnectRequired" : "OAuthRenewalFailed";
+    expect(await use()).toMatchObject({ ok: false, error: { response: { code } } });
+    expect(providerRefreshes).toBe(expectedRefreshes);
+    expect(apiTokens).toHaveLength(calls);
+  } finally {
+    vi.useRealTimers();
+    renewedFor = 3600;
+    beforeRefresh = undefined;
+    beforeRefreshResult = undefined;
+    admission.mockRestore();
+    configuration.mockRestore();
+    await link();
+  }
+  expect(await use()).toMatchObject({ ok: true });
+  expect(rejected()).toBe(0);
+  expect(providerRevocations).toBe(revoked);
+  // After the new access token expires only the rotated refresh token can renew it.
+  expect(providerRefreshes).toBe(expectedRefreshes! + (elapsed >= lifetime * 1000 ? 1 : 0));
+  expect(apiTokens.at(-1)).toBe(`Bearer rotated-${providerRefreshes}`);
+}
+
 test.each([
   ["client", 5_000, 3600],
   ["client", 180_000, 3600],
@@ -1334,53 +1400,8 @@ test.each([
   ["link", 180_000, 60],
 ] as const)(
   "keeps a rotated token if the %s changes before commit and returns after %i ms (lifetime %i s)",
-  async (change, elapsed, lifetime) => {
-    const { connection, redirectUri } = await oauth.prepare(
-      await install("custom"),
-      personal.userId,
-    );
-    const rejected = rotateOnRefresh();
-    renewedFor = 0;
-    const { account, use } = await linkExpired();
-    expect(await use()).toMatchObject({ ok: true });
-    const asked = providerRefreshes;
-    const calls = apiTokens.length;
-    const configuration = vi.spyOn(oauth, "configuration");
-    beforeRefreshResult = async () => {
-      if (change === "link") await link("r".repeat(43));
-      else {
-        configuration.mockResolvedValue({ clients: [] });
-        await service.oauthMethods({ connection, redirectUri, linked: true }, ownerContext);
-      }
-    };
-    // Date the answer in the past. The engine runs in a separate process with its own clock.
-    renewedFor = lifetime;
-    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() - elapsed });
-    try {
-      expect(await use()).toMatchObject({
-        ok: false,
-        error: { response: { code: "OAuthRenewalFailed" } },
-      });
-      const grant = await sql<{ status: string }>`
-      select status from plugin_engine.plugin_engine_oauth_grants where id = ${account}
-    `.execute(database);
-      expect(grant.rows[0]?.status).toMatch(/^ready_/);
-      expect(await use()).toMatchObject({ ok: false });
-      expect(providerRefreshes).toBe(asked + 1);
-      expect(apiTokens).toHaveLength(calls);
-    } finally {
-      vi.useRealTimers();
-      renewedFor = 3600;
-      beforeRefreshResult = undefined;
-      configuration.mockRestore();
-      await link();
-    }
-    expect(await use()).toMatchObject({ ok: true });
-    expect(rejected()).toBe(0);
-    // After the new access token expires only the rotated refresh token can renew it.
-    expect(providerRefreshes).toBe(asked + (elapsed >= lifetime * 1000 ? 2 : 1));
-    expect(apiTokens.at(-1)).toBe(`Bearer rotated-${providerRefreshes}`);
-  },
+  (change, elapsed, lifetime) =>
+    expectInterruptedRenewal(change, "before commit", elapsed, lifetime),
 );
 
 test("a rotated answer cannot restore a service disconnected before commit", async () => {
@@ -1407,37 +1428,8 @@ test("a rotated answer cannot restore a service disconnected before commit", asy
   }
 });
 
-test("a client missing when renewal returns is not evidence of a scope refusal", async () => {
-  const { connection, redirectUri } = await oauth.prepare(await install("custom"), personal.userId);
-  renewedFor = 0;
-  const { use } = await linkExpired();
-  expect(await use()).toMatchObject({ ok: true });
-  // The engine renews in the background as well. Its token stays short until the list goes
-  // missing, and only requests from then on count.
-  let asked: number | undefined;
-  const revoked = providerRevocations;
-  const configuration = vi.spyOn(oauth, "configuration");
-  beforeRefresh = async () => {
-    if (asked !== undefined) return;
-    asked = providerRefreshes;
-    renewedFor = 3600;
-    configuration.mockResolvedValue({ clients: [] });
-    await service.oauthMethods({ connection, redirectUri, linked: true }, ownerContext);
-  };
-  try {
-    expect(await use()).toMatchObject({
-      ok: false,
-      error: { response: { code: "OAuthRenewalFailed" } },
-    });
-    expect(providerRefreshes).toBe(asked! + 1);
-  } finally {
-    beforeRefresh = undefined;
-    configuration.mockRestore();
-  }
-  expect(await use()).toMatchObject({ ok: true });
-  expect(providerRefreshes).toBe(asked! + 1);
-  expect(providerRevocations).toBe(revoked);
-});
+test("a client missing when renewal returns is not evidence of a scope refusal", () =>
+  expectInterruptedRenewal("client", "before request"));
 
 test.each(["activating", "relinked", "starting", "early"] as const)(
   "a renewal while the Account link is interrupted keeps the service signed in (%s)",
