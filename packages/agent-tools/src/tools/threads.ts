@@ -168,7 +168,7 @@ export const opensteer_task_delegate = defineAgentTool({
         .optional()
         .describe("New task: 2–5 words naming the outcome; defaults to the first task line."),
       folder: ThreadFolderSchema.optional().describe(
-        "A new task on this computer inherits your folder. Pass a path relative to Agent home or, with full access, an existing absolute path. For a separate copy, make a git worktree yourself and pass its folder.",
+        "New tasks on this computer inherit your task's folder. Pass a path relative to Agent home or, with full access, an existing absolute path. Helpers on one job share the lead's folder and edit separate files. Only the lead commits. For a separate job in the same repository, make a git worktree and pass its folder. Remove your own worktree once its changes are merged and nothing is unsaved.",
       ),
       taskId: ThreadIdSchema.optional().describe(
         "Finished task to continue; it keeps its computer, AI account, model and folder.",
