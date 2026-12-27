@@ -166,6 +166,8 @@ interface Kept {
 
 export interface CatalogFeedOptions {
   readonly url: string;
+  /** Ends shared reads when the owner of this feed stops. */
+  readonly signal?: AbortSignal;
   /** Where the last index accepted is kept, so a restart asks only whether it changed. */
   readonly directory?: string;
   /** Who may sign the index. Unset: the pinned keys, or nobody for a feed on loopback. */
@@ -181,6 +183,7 @@ export interface CatalogFeedOptions {
  */
 export class CatalogFeed {
   readonly #url: string;
+  readonly #signal: AbortSignal | undefined;
   readonly #keys: readonly string[] | undefined;
   readonly #file: string | undefined;
   readonly #minimumEpoch: number;
@@ -190,6 +193,7 @@ export class CatalogFeed {
   constructor(options: CatalogFeedOptions) {
     const url = new URL(options.url);
     this.#url = url.href;
+    this.#signal = options.signal;
     this.#keys = options.keys ?? (isLoopbackHostname(url.hostname) ? undefined : pinnedKeys);
     this.#minimumEpoch = options.minimumEpoch ?? 0;
     this.#file = options.directory && join(options.directory, "index.json");
@@ -292,7 +296,8 @@ export class CatalogFeed {
   /** One GET, whole and without redirects, or word that the site still has what `etag` names. */
   async #get(url: string, maximumBytes: number, etag?: string | null) {
     try {
-      const signal = AbortSignal.timeout(30_000);
+      const timeout = AbortSignal.timeout(30_000);
+      const signal = this.#signal ? AbortSignal.any([this.#signal, timeout]) : timeout;
       const response = await fetch(url, {
         redirect: "manual",
         signal,
