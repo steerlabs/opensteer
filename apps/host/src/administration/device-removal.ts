@@ -2,12 +2,14 @@ import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
 import {
   deviceDriverRouting,
   DeviceIdSchema,
+  OpensteerError,
+  type AuthSessionId,
   RunnerIdSchema,
   type DeviceId,
   type RunnerId,
   type UserId,
 } from "@opensteer/core";
-import type { OpensteerStore } from "@opensteer/database";
+import { deviceSignedOutWith, type OpensteerStore } from "@opensteer/database";
 import type { AdministrationDependencies } from "./administration-service.js";
 import type { HostAuthenticator } from "../identity/auth.js";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
@@ -166,25 +168,25 @@ export async function removeSignedDevice(
 }
 export async function signOutDeviceSession(
   dependencies: Dependencies,
-  owner: UserId,
-  sessionId: import("@opensteer/core").AuthSessionId,
+  owner: { readonly userId: UserId; readonly sessionId: AuthSessionId | null },
+  sessionId: AuthSessionId,
   afterResponse?: (effect: () => void) => void,
 ) {
   return deviceMembershipTurn(dependencies.store, async () => {
-    const binding = await dependencies.store.database
-      .selectFrom("authSessions")
-      .select("deviceId")
-      .where("id", "=", sessionId)
-      .where("userId", "=", owner)
-      .executeTakeFirst();
+    const removal = await deviceSignedOutWith(dependencies.store.database, sessionId, owner.userId);
+    // A login can join a device after the list was read. Check under the same turn as
+    // machine.session.bind. Only a device signing itself out can leave this way.
+    if (removal && owner.sessionId !== sessionId)
+      throw new OpensteerError({
+        code: "conflict",
+        message: "To sign out this device, remove it in Devices.",
+      });
     const remove = () =>
       dependencies.store.revokeDeviceSession({
         sessionId,
-        userId: owner,
+        userId: owner.userId,
       });
-    const runnerId = binding?.deviceId
-      ? await dependencies.store.getDeviceSelfRunnerId(binding.deviceId)
-      : null;
+    const runnerId = removal?.runnerId;
     const result = runnerId
       ? await withRemovalAdmission(
           dependencies,

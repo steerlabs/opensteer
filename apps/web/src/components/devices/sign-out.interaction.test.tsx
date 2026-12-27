@@ -57,14 +57,17 @@ const otherButton = () =>
 /** This window's row, once the Devices page has read where the person is signed in. */
 const signedInRow = () => vi.waitFor(() => expect(rowButton()).toBeDefined());
 
-function shellOf(hostClient: unknown, snapshot: unknown): React.ContextType<typeof ShellContext> {
+function shellOf(
+  hostClient: unknown,
+  snapshot: unknown,
+): NonNullable<React.ContextType<typeof ShellContext>> {
   return {
     hostClient,
     snapshot,
     desktopBridge: null,
     desktopDeployment: null,
     deploymentAccess: { deployments: [] },
-  } as unknown as React.ContextType<typeof ShellContext>;
+  } as unknown as NonNullable<React.ContextType<typeof ShellContext>>;
 }
 
 it("signs this browser window out the one way a browser does: the app's own sign-out", async () => {
@@ -93,6 +96,33 @@ it("signs this browser window out the one way a browser does: the app's own sign
   expect(document.body.textContent).not.toContain("Sign out this device?");
   expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: "session.revoke" }));
 });
+
+it.each([true, false])(
+  "keeps Mac sign-out with an account preview available = %s",
+  async (preview) => {
+    host = new MockHostClient({ latencyMs: 0, sessions: [thisWindow] });
+    const requestSignOut = vi.fn();
+    const container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    const shell = { ...shellOf(host, host.getSnapshot()), desktopBridge: {} as never };
+    await act(async () =>
+      root!.render(
+        <MemoryRouter>
+          <ShellContext value={shell}>
+            <SignOutRequestProvider value={preview ? requestSignOut : null}>
+              <DevicesSection />
+            </SignOutRequestProvider>
+          </ShellContext>
+        </MemoryRouter>,
+      ),
+    );
+    await vi.waitFor(() => expect(signOutButton(thisWindow.deviceLabel)).toBeDefined());
+    await act(async () => signOutButton(thisWindow.deviceLabel)!.click());
+    if (preview) expect(requestSignOut).toHaveBeenCalledOnce();
+    else expect(document.body.textContent).toContain("Sign out this device?");
+  },
+);
 
 it("offers no sign-out of this window where the app has none", async () => {
   host = new MockHostClient({ latencyMs: 0, sessions: [thisWindow, otherWindow] });
