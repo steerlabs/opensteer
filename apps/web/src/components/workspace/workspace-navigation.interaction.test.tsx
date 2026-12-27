@@ -52,6 +52,7 @@ import {
   pressEnter,
   pushWithoutRouterState,
   typeInto,
+  write,
 } from "./workspace.interaction.test-support.js";
 import { composerText, rewrite } from "../composer-editor.test-support.js";
 /** The task that handed work to another, which the mock's family and task line belong to. */
@@ -66,6 +67,27 @@ function delegating(source: { getSnapshot(): TranscriptFixtureSnapshot }): strin
   if (!assignment) throw new Error("The mock hands out no work");
   return assignment.parentThreadId;
 }
+
+it("shows the matched words near the end of a long conversation result", async () => {
+  await mount((source) => "/tasks/" + source.mockLongThread(3));
+  await write(
+    element("[data-composer-input]"),
+    "Morning rehearsal. ".repeat(16) + "Final sundial cue.",
+  );
+  await click(element(".composer__send"));
+  await until("the long note was never sent", () =>
+    expect(document.querySelector(".transcript")?.textContent).toContain("Final sundial cue"),
+  );
+  await click(element('button[aria-label="Find in conversation"]'));
+  const field = element<HTMLInputElement>(".thread-find input");
+  await typeInto(field, "SUNDIAL");
+  await pressEnter(field);
+  const hit = element(".thread-find__result-excerpt");
+  expect(hit.textContent).toContain("sundial");
+  expect(hit.textContent!.length).toBeLessThanOrEqual(180);
+  await typeInto(field, "Morning");
+  expect(hit.textContent).toContain("sundial");
+});
 
 describe("Settings opens over the workspace and closes onto it exactly as it was", () => {
   const settingsDialog = () => document.querySelector<HTMLElement>(".dialog--large");
