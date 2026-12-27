@@ -803,6 +803,7 @@ it("marks what a link names in its own work once all of it is there, read for th
   await until("It was never marked", () =>
     expect(element('[data-message-id="report"]').classList).toContain("transcript__found"),
   );
+  expect(document.querySelector(".ref-unavailable")).toBeNull();
 });
 
 it("says so in a chat just made, with nothing in it at all", async () => {
