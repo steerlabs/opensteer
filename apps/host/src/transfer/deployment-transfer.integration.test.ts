@@ -207,6 +207,7 @@ it(
         bin,
         "change",
       );
+      await buildMessageSearchIndex(fixture.store.database).done;
       const interfaceFile = "a".repeat(64);
       await mkdir(join(source.config.dataDirectory, "ui-builds"));
       await writeFile(
@@ -284,7 +285,7 @@ it(
         }),
       ).resolves.toMatchObject({ id: run.deploymentId });
 
-      // Every index is there but the one that takes longest: a running Home builds it.
+      // A running Home builds both message search indexes.
       const indexes = (database: Kysely<DatabaseSchema>) =>
         sql<{ definition: string }>`
           select indexdef as definition from pg_indexes where schemaname = 'public' order by 1
@@ -293,9 +294,9 @@ it(
           .then(({ rows }) => rows.map((row) => row.definition));
       const before = await indexes(fixture.store.database);
       const search = before.filter((definition) => definition.includes(messageSearchIndexName));
-      expect(search).toHaveLength(1);
+      expect(search).toHaveLength(2);
       expect(await indexes(target.database)).toEqual(
-        before.filter((definition) => definition !== search[0]),
+        before.filter((definition) => !search.includes(definition)),
       );
       await buildMessageSearchIndex(target.database).done;
       expect(await indexes(target.database)).toEqual(before);
