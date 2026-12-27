@@ -453,7 +453,12 @@ it("enforces device rules, holds the task and records its answer", async (ctx) =
   await both((p) => p.getByRole("searchbox", { name: /Search apps on/ }).fill("Nothing here"));
   await both((p) => p.getByText(/No app called/).waitFor());
   await shot("13-empty");
-  await both((p) => button(p, "Done").click());
+  await both((p) =>
+    p
+      .getByRole("dialog", { name: "Choose apps", exact: true })
+      .getByRole("button", { name: "Done", exact: true })
+      .click(),
+  );
   await notesChoice(page).selectOption("refuse");
   await saved("14-app-block", (p) =>
     p
