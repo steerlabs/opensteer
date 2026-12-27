@@ -173,13 +173,19 @@ async function runTrial(trial: Trial): Promise<FirstRunTrialVerdict> {
     await page.locator(".add-device-card", { hasText: phoneStepTitle }).click();
     const shown = await phoneStepSettles(page);
     await page.screenshot({ path: path.join(directory, "phone-step.png") });
-    const accountLink = await page.evaluate(accountLinkStatus);
-    const verdict = judgeFirstRunTrial({
-      accountLink,
-      log: log.join(""),
-      provider: account.provider.calls,
-      screen: shown,
-    });
+    const judge = async () =>
+      judgeFirstRunTrial({
+        accountLink: await page.evaluate(accountLinkStatus),
+        log: log.join(""),
+        provider: account.provider.calls,
+        screen: shown,
+      });
+    // The account link and what the app logs can come after the phone step shows.
+    let verdict = await judge();
+    for (const until = Date.now() + 60_000; !verdict.passed && Date.now() < until;) {
+      await page.waitForTimeout(500);
+      verdict = await judge();
+    }
     await writeFile(path.join(directory, "phone-step.txt"), shown);
     await writeFile(path.join(directory, "verdict.json"), JSON.stringify(verdict, null, 2) + "\n");
     await writeFile(
