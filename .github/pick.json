@@ -1,0 +1,1 @@
+{"times": 1, "unit": ["packages/client/src/host/thread-state.test.ts", "packages/client/src/host/personal-stream.test.ts"], "integration": [], "browser": [], "journeys": [], "command": ["pnpm --filter @opensteer/client typecheck"], "types": [], "lint": ["all"]}
