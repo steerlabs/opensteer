@@ -2233,7 +2233,6 @@ export const stoppedWorkAllowed = {
   "host.home-files.pack": true,
   "host.home-files.put": false,
   "host.home-files.reply": false,
-  "host.home-files.reply-clean": false,
   "host.home-files.copy": true,
   "host.home-files.read": true,
   "host.home-files.resolve": true,
@@ -2595,7 +2594,6 @@ export class AgentsWorkSession implements RunnerWorkSession {
           this.#options.fail("File response failed"),
         );
         return;
-      case "host.home-files.reply-clean":
       case "host.home-files.reply":
       case "host.home-files.list":
       case "host.home-files.read":
@@ -3568,8 +3566,14 @@ function reachOnlyWorkSession(
             message: notRunningAgents,
           });
           return;
-        case "host.home-files.reply-clean":
         case "host.home-files.reply":
+          await sink.send({
+            type: "runner.home-files.result",
+            requestId: message.requestId,
+            ok: true,
+            data: { kind: "reply", result: { reason: "unavailable" } },
+          });
+          return;
         case "host.home-files.list":
         case "host.home-files.read":
         case "host.home-files.resolve":

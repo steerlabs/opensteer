@@ -1,14 +1,9 @@
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { relative } from "node:path";
 import { promisify } from "node:util";
 import type { RunId } from "@opensteer/core";
-import {
-  ReplyFolderResultSchema,
-  ReplyInventorySchema,
-  type ReplyFolderResult,
-} from "@opensteer/protocol";
+import { ReplyFolderResultSchema, type ReplyFolderResult } from "@opensteer/protocol";
 
 const run = promisify(execFile);
 type Reply = { readonly runId: RunId; readonly bindingGeneration: number };
@@ -18,7 +13,11 @@ const deadline = 30_000;
 /** The helper locks the store across publication, opening and expiry. Register
  * immediately and spawn it off the terminal event's critical path. */
 export class ReplyFolders {
-  readonly #pending = new Map<string, Promise<boolean>>();
+  readonly #pending = new Map<
+    string,
+    { source: string; saving: Promise<boolean>; stop: AbortController }
+  >();
+  #canSave = true;
   readonly #directory: string;
   readonly #helper: string;
   readonly #maxBytes: number;
@@ -34,35 +33,67 @@ export class ReplyFolders {
     this.#maxBytes = options.maxBytes ?? 32 * 1024 ** 3;
   }
 
-  async #call(home: string, operation: object, signal: AbortSignal): Promise<unknown> {
+  async #call(
+    home: string,
+    operation: object,
+    signal = AbortSignal.timeout(deadline),
+  ): Promise<ReplyFolderResult> {
     signal.throwIfAborted();
     const { stdout } = await run(
       this.#helper,
       ["reply-tree", this.#directory, home, JSON.stringify({ ...operation, max: this.#maxBytes })],
       { signal, killSignal: "SIGKILL" },
     );
-    return JSON.parse(stdout);
+    return ReplyFolderResultSchema.parse(JSON.parse(stdout));
+  }
+
+  async sweep(main: boolean) {
+    this.#canSave = false;
+    if (!("copied" in (await this.#call("", { op: main ? "sweep" : "purge" })))) return;
+    if (main && process.platform === "darwin") {
+      await run("/usr/bin/xattr", [
+        "-p",
+        "com.apple.metadata:com_apple_backup_excludeItem",
+        this.#directory,
+      ]).catch(() => run("/usr/bin/tmutil", ["addexclusion", this.#directory], { timeout: 30000 }));
+    }
+    this.#canSave = main;
   }
 
   save(home: string, source: string, reply: Reply): Promise<boolean> {
+    if (!this.#canSave) return Promise.resolve(false);
     const id = key(reply);
     const pending = this.#pending.get(id);
-    if (pending) return pending;
+    if (pending) return pending.saving;
+    const stop = new AbortController();
     const saving = Promise.resolve()
-      .then(async () => {
-        const result = ReplyFolderResultSchema.parse(
-          await this.#call(
-            home,
-            { op: "save", key: id, id: randomUUID(), folder: relative(home, source) },
-            AbortSignal.timeout(deadline),
-          ),
-        );
-        return "savedId" in result;
-      })
-      .catch(() => false)
+      .then(() =>
+        this.#call(
+          home,
+          { op: "save", key: id, folder: relative(home, source) },
+          AbortSignal.any([stop.signal, AbortSignal.timeout(deadline)]),
+        ),
+      )
+      .then(
+        (result) => "copied" in result,
+        () => false,
+      )
       .finally(() => this.#pending.delete(id));
-    this.#pending.set(id, saving);
+    this.#pending.set(id, { source, saving, stop });
     return saving;
+  }
+
+  // A follow-up may wait briefly. Kill a stalled helper before giving the
+  // next Run the folder so its writes cannot be published for this reply.
+  async beforeRun(source: string) {
+    const pending = [...this.#pending.values()].filter((p) => p.source === source);
+    if (!pending.length) return;
+    const timer = setTimeout(() => pending.forEach((p) => p.stop.abort()), 2000);
+    try {
+      await Promise.all(pending.map((p) => p.saving));
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async open(
@@ -76,18 +107,12 @@ export class ReplyFolders {
       const done = new AbortController();
       try {
         signal.throwIfAborted();
-        await Promise.race([pending, once(signal, "abort", { signal: done.signal })]);
+        await Promise.race([pending.saving, once(signal, "abort", { signal: done.signal })]);
       } finally {
         done.abort();
       }
     }
     signal.throwIfAborted();
-    return ReplyFolderResultSchema.parse(
-      await this.#call(home, { op: "open", key: key(reply), folder }, signal),
-    );
-  }
-
-  async clean(home: string, remove: readonly string[], signal = AbortSignal.timeout(deadline)) {
-    return ReplyInventorySchema.parse(await this.#call(home, { op: "clean", remove }, signal));
+    return this.#call(home, { op: "open", key: key(reply), folder }, signal);
   }
 }

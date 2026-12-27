@@ -2819,8 +2819,7 @@ export class RunnerRegistry {
     const task = "root" in request && typeof request.root === "object" ? request.root : undefined;
     if (
       (task && !connection.identity.capabilities.includes(taskFilesCapability)) ||
-      ((request.type === "host.home-files.reply" ||
-        request.type === "host.home-files.reply-clean") &&
+      (request.type === "host.home-files.reply" &&
         !connection.identity.capabilities.includes(replyFoldersCapability)) ||
       (request.type === "host.home-files.search" &&
         !connection.identity.capabilities.includes(fileSearchCapability)) ||

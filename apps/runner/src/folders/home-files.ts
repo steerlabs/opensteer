@@ -299,11 +299,6 @@ export class HomeFilesHandler {
     signal.throwIfAborted();
     try {
       switch (request.type) {
-        case "host.home-files.reply-clean":
-          return {
-            kind: "reply-inventory",
-            keys: (await this.#replyFolders?.clean(this.#home(), request.remove, signal)) ?? [],
-          };
         case "host.home-files.reply":
           return {
             kind: "reply",

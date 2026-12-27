@@ -5261,6 +5261,7 @@ export class RunnerRuntime {
       );
       active.folders = folders;
       const { workingDirectory, writableRoots } = folders;
+      await this.replyFolders?.beforeRun(workingDirectory);
       const machineAccess = this.#machineAccess;
       if (signal.aborted) abortPreparation();
       else signal.addEventListener("abort", abortPreparation, { once: true });

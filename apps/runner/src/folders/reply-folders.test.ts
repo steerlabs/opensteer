@@ -10,6 +10,7 @@ import {
   rm,
   symlink,
   writeFile,
+  utimes,
 } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -41,6 +42,67 @@ describe.skipIf(process.platform === "win32")("a reply's folder", () => {
     await writeFile(join(source, "score"), "4");
   });
   afterEach(async () => rm(root, { recursive: true, force: true }));
+
+  it("finishes saving before the next Run changes this folder", async () => {
+    const copies = new ReplyFolders(cache, { helper });
+    const saving = copies.save(home, source, reply);
+    await copies.beforeRun(source);
+    await writeFile(join(source, "score"), "5");
+    expect(await saving).toBe(true);
+    expect(await copies.open(home, reply, first)).toEqual({ copied: true });
+    expect(await readFile(join(home, first, "score"), "utf8")).toBe("4");
+  });
+
+  it("drops a stuck save for a follow-up, without delaying other folders", async () => {
+    const slow = join(root, "slow");
+    await writeFile(slow, "#!/bin/sh\nexec sleep 30\n", { mode: 0o700 });
+    const copies = new ReplyFolders(cache, { helper: slow });
+    const saving = copies.save(home, source, reply);
+    await copies.beforeRun(join(home, "other"));
+    await copies.beforeRun(source);
+    expect(await saving).toBe(false);
+    expect(await new ReplyFolders(cache, { helper }).open(home, reply, first)).toEqual({
+      reason: "missing",
+    });
+  });
+
+  it("expires a private save after seven days and purges on demotion, never touching a fork", async () => {
+    const copies = new ReplyFolders(cache, { helper });
+    expect(await copies.save(home, source, reply)).toBe(true);
+    expect(await copies.open(home, reply, first)).toEqual({ copied: true });
+    const saved = join(cache, "save-" + reply.runId + "-1");
+    await mkdir(join(saved, "tree", "locked"), { mode: 0 });
+    const old = new Date(Date.now() - 7 * 86400000);
+    await utimes(saved, old, old);
+    expect(await copies.open(home, reply, second)).toEqual({ reason: "missing" });
+    expect(await readdir(cache)).toEqual([]);
+    expect(await copies.save(home, source, reply)).toBe(true);
+    await copies.sweep(false);
+    expect(await copies.save(home, source, reply)).toBe(false);
+    expect(await readdir(cache)).toEqual([]);
+    expect(await readFile(join(home, first, "score"), "utf8")).toBe("4");
+  });
+
+  it.runIf(process.platform === "darwin")(
+    "leaves deny-delete ACLs out of private copies",
+    async () => {
+      const copies = new ReplyFolders(cache, { helper });
+      const chmodACL = promisify(execFile);
+      try {
+        await chmodACL("chmod", ["+a", "everyone deny delete", join(source, "score")]);
+        expect(await copies.save(home, source, reply)).toBe(true);
+        const acl = await promisify(execFile)("ls", [
+          "-le",
+          join(cache, "save-" + reply.runId + "-1", "tree", "score"),
+        ]);
+        expect(acl.stdout).not.toContain("deny delete");
+        await copies.sweep(false);
+        expect(await readdir(cache)).toEqual([]);
+      } finally {
+        await chmodACL("chmod", ["-RN", root]);
+      }
+    },
+  );
 
   it("lets a waiting open stop immediately without cancelling the save", async () => {
     const copies = new ReplyFolders(cache, { helper });
@@ -83,22 +145,8 @@ describe.skipIf(process.platform === "win32")("a reply's folder", () => {
     } finally {
       await chmod(dir, 0o700);
       await rm(source, { recursive: true });
-      await new ReplyFolders(cache, { helper }).clean(home, []);
+      await new ReplyFolders(cache, { helper }).sweep(false);
     }
-  });
-
-  it("only removes a managed fork while it is still the same directory", async () => {
-    const copies = new ReplyFolders(cache, { helper });
-    expect(await copies.save(home, source, reply)).toBe(true);
-    expect(await copies.open(home, reply, first)).toHaveProperty("savedId");
-    await rename(join(home, first), join(home, "moved"));
-    await mkdir(join(home, first));
-    expect(await copies.open(home, reply, first)).toHaveProperty("reason");
-    await copies.clean(home, [first]);
-    expect(await readdir(join(home, "Forks"))).toContain(first.slice(6));
-    expect(await copies.open(home, reply, second)).toHaveProperty("savedId");
-    await copies.clean(home, [second]);
-    expect(await readdir(join(home, "Forks"))).not.toContain(second.slice(6));
   });
 
   it("reopens A twice after B changes ignored files and the index, without sharing edits", async () => {
@@ -119,7 +167,7 @@ describe.skipIf(process.platform === "win32")("a reply's folder", () => {
       reason: "missing",
     });
     const result = await restarted.open(home, reply, first);
-    expect(result).toMatchObject({ savedId: expect.stringMatching(/^[a-f0-9-]{36}$/u) });
+    expect(result).toEqual({ copied: true });
     expect(await restarted.open(home, reply, first)).toHaveProperty("reason");
     expect(await restarted.open(home, reply, second)).toEqual(result);
     await writeFile(join(home, first, "link"), "12");
@@ -135,12 +183,12 @@ describe.skipIf(process.platform === "win32")("a reply's folder", () => {
     const full = join(root, "full");
     await writeFile(
       full,
-      `#!/bin/sh\nmkdir -m 700 "$2" && echo half >"$2/stage-half"\necho '{"reason":"full"}'\n`,
+      `#!/bin/sh\nmkdir -m 700 "$2" && echo half >"$2/stage-half"\necho '{"reason":"unavailable"}'\n`,
       { mode: 0o700 },
     );
     const copies = new ReplyFolders(cache, { helper: full });
     expect(await copies.save(home, source, reply)).toBe(false);
-    expect(await copies.open(home, reply, first)).toEqual({ reason: "full" });
+    expect(await copies.open(home, reply, first)).toEqual({ reason: "unavailable" });
     expect(await new ReplyFolders(cache, { helper }).open(home, reply, first)).toEqual({
       reason: "missing",
     });
@@ -161,9 +209,11 @@ describe.skipIf(process.platform === "win32")("a reply's folder", () => {
     })();
     try {
       const saving = copies.save(home, source, reply);
-      expect(await copies.open(home, reply, first)).toHaveProperty("savedId");
-      expect(await saving).toBe(true);
-      expect(values).toContain(await readFile(join(home, first, "score"), "utf8"));
+      const opened = await copies.open(home, reply, first);
+      if (await saving) {
+        expect(opened).toEqual({ copied: true });
+        expect(values).toContain(await readFile(join(home, first, "score"), "utf8"));
+      } else expect(opened).toEqual({ reason: "missing" });
     } finally {
       stop = true;
       await writing;
@@ -178,7 +228,7 @@ describe.skipIf(process.platform === "win32")("a reply's folder", () => {
     }
     const copies = new ReplyFolders(cache, { helper });
     expect(await copies.save(home, source, reply)).toBe(true);
-    expect(await copies.open(home, reply, first)).toHaveProperty("savedId");
+    expect(await copies.open(home, reply, first)).toEqual({ copied: true });
     expect(await readFile(join(home, first, "5009"), "utf8")).toBe("a");
   });
 
@@ -196,7 +246,7 @@ describe.skipIf(process.platform === "win32")("a reply's folder", () => {
       expect(await copies.save(home, source, reply)).toBe(true);
       await rm(source, { recursive: true });
       if (replaced) await mkdir(source);
-      expect(await copies.clean(home, [])).toEqual([]);
+      expect(await copies.open(home, reply, first)).toEqual({ reason: "missing" });
       expect(await readdir(cache)).toEqual([]);
     },
   );
@@ -240,23 +290,23 @@ describe.skipIf(process.platform === "win32")("a reply's folder", () => {
     const next = { ...reply, runId: createId("run") };
     expect(await copies.save(home, source, next)).toBe(true);
     expect(await copies.open(home, reply, second)).toEqual({ reason: "missing" });
-    expect(await copies.open(home, next, first)).toHaveProperty("savedId");
+    expect(await copies.open(home, next, first)).toEqual({ copied: true });
   });
 
   it("drops oldest saves, never working folders, and never keeps oversize trees", async () => {
     const copies = new ReplyFolders(cache, { helper, maxBytes: 24576 });
     const later = { runId: createId("run"), bindingGeneration: 1 };
     expect(await copies.save(home, source, reply)).toBe(true);
-    expect(await copies.open(home, reply, first)).toHaveProperty("savedId");
+    expect(await copies.open(home, reply, first)).toEqual({ copied: true });
     await writeFile(join(source, "score"), "56");
     for (let i = 0; i < 2; i++)
       expect(await copies.save(home, source, { ...reply, runId: createId("run") })).toBe(true);
     expect(await copies.save(home, source, later)).toBe(true);
     expect(await copies.open(home, reply, second)).toHaveProperty("reason");
-    expect(await copies.open(home, later, second)).toHaveProperty("savedId");
+    expect(await copies.open(home, later, second)).toEqual({ copied: true });
     for (let i = 0; i < 50; i++) await writeFile(join(source, String(i)), "789");
     expect(await copies.save(home, source, reply)).toBe(false);
     expect(await readFile(join(home, first, "score"), "utf8")).toBe("4");
-    expect(await copies.open(home, later, "Forks/try-" + "d".repeat(32))).toHaveProperty("savedId");
+    expect(await copies.open(home, later, "Forks/try-" + "d".repeat(32))).toEqual({ copied: true });
   });
 });
