@@ -1,5 +1,10 @@
 // @vitest-environment happy-dom
-import { cloudSuggestionStorageKey, type HomeKind } from "@opensteer/client/computers";
+import {
+  cloudSuggestionStorageKey,
+  hostsDeployment,
+  type HomeKind,
+} from "@opensteer/client/computers";
+import { MockHostClient, withToolStep } from "@opensteer/client/mock";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -27,6 +32,11 @@ vi.mock("react-native", () => ({
   ),
 }));
 vi.mock("../theme.js", () => ({ space: new Proxy({}, { get: () => 0 }) }));
+vi.mock("../thread/trace-styles.js", () => ({ traceIndent: 28 }));
+vi.mock("../thread/computer-use-line.js", async () => ({
+  TranscriptComputersContext: (await import("react")).createContext(null),
+}));
+vi.mock("../ui/mobile-client-context.js", () => ({ useMobileClient: () => ({}) }));
 vi.mock("../ui/primitives.js", () => ({
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
 }));
@@ -35,6 +45,8 @@ vi.mock("@react-navigation/native", () => ({
 }));
 const { AsleepMoment, resetCloudSuggestionForTests } = await import("./cloud-suggestion.js");
 const { GateAsleepLine } = await import("../screens/gate-asleep-line.js");
+const { AsleepActivityLine } = await import("../thread/asleep-activity-line.js");
+const { TranscriptComputersContext } = await import("../thread/computer-use-line.js");
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const day = 86_400_000;
@@ -62,14 +74,11 @@ const button = (label: string) =>
 function moment(props: {
   readonly homeKind: HomeKind | null;
   readonly moment: string;
-  readonly lineAlways?: boolean;
   readonly now?: number;
 }) {
   return (
     <AsleepMoment
       homeKind={props.homeKind}
-      line="Couldn’t reach MacBook Air: asleep"
-      lineAlways={props.lineAlways ?? false}
       moment={props.moment}
       now={() => props.now ?? start}
       onOpenCloudComputer={() => store.navigated.push("CloudComputer")}
@@ -107,9 +116,9 @@ describe("the asleep moment on the phone", () => {
     expect(JSON.parse(store.items.get(cloudSuggestionStorageKey)!)).toMatchObject({
       dismissed: true,
     });
-    await show(moment({ homeKind: "mac", moment: "tool:call_2", now: start + 13 * day }));
+    await show(moment({ homeKind: "mac", moment: "gate:dep_2", now: start + 13 * day }));
     expect(text()).toBe("");
-    await show(moment({ homeKind: "mac", moment: "tool:call_2", now: start + 14 * day }));
+    await show(moment({ homeKind: "mac", moment: "gate:dep_2", now: start + 14 * day }));
     expect(text()).toContain("Keep agents working while your computer sleeps");
   });
 
@@ -122,12 +131,37 @@ describe("the asleep moment on the phone", () => {
     expect(text()).toContain("Not now");
   });
 
-  it("keeps an activity line's fact on any Home, with the link only on a Mac Home", async () => {
-    await show(moment({ homeKind: "cloud", moment: "tool:call_1", lineAlways: true }));
-    expect(text()).toBe("Couldn’t reach MacBook Air: asleep");
-    await show(moment({ homeKind: "mac", moment: "tool:call_1", lineAlways: true }));
-    expect(text()).toContain("Couldn’t reach MacBook Air: asleep");
-    expect(text()).toContain("Keep agents working while your computer sleeps");
+  it("names the sleeping Device and saves the offer for the unreachable Mac Home", async () => {
+    const hostClient = new MockHostClient({ latencyMs: 0 });
+    try {
+      const { machines } = hostClient.getSnapshot();
+      const other = machines.find((machine) => !hostsDeployment(machine) && !machine.phoneDisplay)!;
+      const tool = withToolStep({
+        arguments: { computerId: other.id },
+        callId: "call_1",
+        createdAt: new Date(start).toISOString(),
+        id: "tool_1",
+        integration: null,
+        isError: true,
+        kind: "tool",
+        output: { text: JSON.stringify({ error: { code: "computer_asleep" } }) },
+        runId: null,
+        state: "failed",
+        streamText: "",
+        tool: null,
+      });
+      await show(
+        <TranscriptComputersContext value={{ hostClient, kept: null, machines }}>
+          <AsleepActivityLine tool={tool} />
+        </TranscriptComputersContext>,
+      );
+      expect(text()).toBe(`Couldn’t reach ${other.name}: asleep`);
+      expect(store.items.has(cloudSuggestionStorageKey)).toBe(false);
+      await show(<GateAsleepLine deploymentId="dep_1" macHome />);
+      expect(text()).toContain("Keep agents working while your computer sleeps");
+    } finally {
+      hostClient.dispose();
+    }
   });
 
   it("never suggests a Cloud Computer while the phone doesn't offer one", async () => {
@@ -135,8 +169,6 @@ describe("the asleep moment on the phone", () => {
     try {
       await show(<GateAsleepLine deploymentId="dep_1" macHome />);
       expect(text()).toBe("");
-      await show(moment({ homeKind: "mac", moment: "tool:call_1", lineAlways: true }));
-      expect(text()).toBe("Couldn’t reach MacBook Air: asleep");
       expect(store.items.size).toBe(0);
     } finally {
       offer.on = true;
