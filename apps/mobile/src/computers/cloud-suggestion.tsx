@@ -90,44 +90,23 @@ export function useCloudSuggestion(input: {
   };
 }
 
-/**
- * The asleep moment: one quiet line and, when allowed, the Cloud Computer link and Not now.
- * `line` shows alone when `lineAlways`; otherwise the whole moment waits on the suggestion.
- * Without a `line` (the gate already says it is asleep) only the suggestion shows.
- */
+/** The Cloud Computer offer under the gate's explanation of an unreachable Home. */
 export function AsleepMoment(props: {
-  readonly line: string | null;
-  readonly lineAlways: boolean;
   readonly homeKind: HomeKind | null;
   readonly moment: string;
   readonly onOpenCloudComputer: () => void;
-  readonly centered?: boolean;
   readonly now?: () => number;
 }): ReactNode {
-  const suggestion = useCloudSuggestion({
-    homeKind: props.homeKind,
-    moment: props.moment,
-    ...(props.now ? { now: props.now } : {}),
-  });
-  if (!props.lineAlways && !suggestion.visible) return null;
-  const align = props.centered === true ? styles.centered : null;
+  const suggestion = useCloudSuggestion(props);
+  if (!suggestion.visible) return null;
   return (
-    <View style={[styles.moment, props.centered === true ? styles.middle : null]}>
-      {props.line === null ? null : (
-        <AppText role="secondary" style={align} tone="muted">
-          {props.line}
-        </AppText>
-      )}
-      {suggestion.visible ? (
-        <View style={[styles.actions, props.centered === true ? styles.middle : null]}>
-          <QuietLink
-            label={cloudSuggestionWords.link}
-            onPress={props.onOpenCloudComputer}
-            tone="ember"
-          />
-          <QuietLink label={cloudSuggestionWords.notNow} onPress={suggestion.notNow} tone="muted" />
-        </View>
-      ) : null}
+    <View style={styles.actions}>
+      <QuietLink
+        label={cloudSuggestionWords.link}
+        onPress={props.onOpenCloudComputer}
+        tone="ember"
+      />
+      <QuietLink label={cloudSuggestionWords.notNow} onPress={suggestion.notNow} tone="muted" />
     </View>
   );
 }
@@ -148,8 +127,11 @@ function QuietLink(props: {
 }
 
 const styles = StyleSheet.create({
-  actions: { flexDirection: "row", flexWrap: "wrap", gap: space[12] },
-  centered: { textAlign: "center" },
-  middle: { alignItems: "center", justifyContent: "center" },
-  moment: { gap: space[4] },
+  actions: {
+    alignItems: "center",
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: space[12],
+    justifyContent: "center",
+  },
 });
