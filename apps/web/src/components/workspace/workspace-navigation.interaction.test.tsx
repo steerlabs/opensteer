@@ -1056,6 +1056,21 @@ describe("narrow screens", () => {
     expect(button.textContent).toBe("");
   });
 
+  it("follows the latest reply on the current scroll owner from a cold open", async () => {
+    await mount((source) => `/tasks/${delegating(source)}${tabSearch(pageTab(source))}`);
+    const owners = () => document.querySelectorAll(".thread [data-follow-tail]");
+    expect(owners()).toHaveLength(1);
+    expect(owners()[0]).toBe(element(".transcript-scroll"));
+
+    await resize(390);
+    expect(owners()).toHaveLength(1);
+    expect(owners()[0]).toBe(element(".thread__body"));
+
+    await resize(1440);
+    expect(owners()).toHaveLength(1);
+    expect(owners()[0]).toBe(element(".transcript-scroll"));
+  });
+
   it("≤ 700px: a place opens full screen with the conversation as a sheet", async () => {
     await mount((source) => `/tasks/${delegating(source)}${tabSearch(pageTab(source))}`, {
       width: 390,
