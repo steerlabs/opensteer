@@ -518,6 +518,11 @@ export interface HostServerDependencies {
     ownerId: UserId,
     threadId: import("@opensteer/core").ThreadId,
   ) => Promise<void>;
+  /** What was the former main computer's when a person's message was written (`ThreadService`). */
+  readonly followingWork?: Pick<
+    import("./main-computer/following-work.js").FollowingWork,
+    "inPlaceOf" | "leftInCloud"
+  >;
   /** The main computer is about to take over what followed it (`FollowingWork.takingOver`). */
   readonly takingOver?: () => boolean;
   /**

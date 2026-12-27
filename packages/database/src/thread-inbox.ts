@@ -168,6 +168,7 @@ import type {
   DelegateThreadRequest,
   DelegatedThreadResult,
   EnqueuedThreadInput,
+  AccountInPlace,
   EnqueueThreadInputRequest,
   MovedThreadInput,
   MoveThreadInputRequest,
@@ -2593,6 +2594,22 @@ async function returnHandOffsBehind(
       );
   }
 }
+/** Refused where the main computer has no account in the place of the one a message names. */
+export function requireAccountInPlace(place: AccountInPlace | null): HarnessInstanceId {
+  if (place?.harnessInstanceId) return place.harnessInstanceId;
+  if (!place || place.unsettled)
+    throw new OpensteerError({
+      code: "conflict",
+      message: "The main computer isn’t connected yet",
+      retryable: true,
+    });
+  throw new OpensteerError({
+    code: "conflict",
+    reason: "ai-not-on-main-computer",
+    message: "The AI chosen for this message isn’t on the main computer. Choose another one.",
+  });
+}
+
 async function lockThreadInputPreconditions(
   transaction: Transaction<DatabaseSchema>,
   input: {
@@ -2601,10 +2618,13 @@ async function lockThreadInputPreconditions(
     readonly threadId: ThreadId;
     readonly policy: EnqueueThreadInputRequest["policy"];
     readonly execution?: EnqueueThreadInputRequest["execution"];
+    readonly inItsPlace?: EnqueueThreadInputRequest["inItsPlace"];
     readonly expectedHarnessRevision?: number;
   },
 ): Promise<{
   readonly executionValid: boolean;
+  /** The account the message runs on, where it names one. */
+  readonly pickedAccount?: HarnessInstanceId;
   /** Not valid because the task's computer was removed: it can never run again. */
   readonly computerRemoved?: boolean;
   readonly driver?: import("@opensteer/core").HarnessId;
@@ -2670,14 +2690,20 @@ async function lockThreadInputPreconditions(
   const harnessId =
     input.execution?.harnessInstanceId ??
     (input.expectedHarnessRevision === undefined ? undefined : observed?.harnessInstanceId);
-  const harness = harnessId
-    ? await transaction
-        .selectFrom("harnessInstances")
-        .select(["runtimeRevision", "enabled", "environmentId", "driverKind", "removedAt"])
-        .where("id", "=", harnessId)
-        .forShare()
-        .executeTakeFirst()
-    : null;
+  const inItsPlace = input.execution && input.inItsPlace;
+  const lockHarness = (id: HarnessInstanceId) =>
+    transaction
+      .selectFrom("harnessInstances")
+      .select(["runtimeRevision", "enabled", "environmentId", "driverKind", "removedAt"])
+      .where("id", "=", id)
+      .forShare()
+      .executeTakeFirst();
+  const harnesses = new Map<string, Awaited<ReturnType<typeof lockHarness>>>();
+  for (const id of [...new Set([harnessId, inItsPlace?.harnessInstanceId])]
+    .filter((id): id is HarnessInstanceId => Boolean(id))
+    .sort())
+    harnesses.set(id, await lockHarness(id));
+  let harness = harnessId ? harnesses.get(harnessId) : null;
   if (
     input.expectedHarnessRevision !== undefined &&
     harness?.runtimeRevision !== input.expectedHarnessRevision
@@ -2700,6 +2726,14 @@ async function lockThreadInputPreconditions(
       () => new OpensteerError({ code: "not_found", message: "Task not found" }),
     );
   const { executionAdmitted, ...thread } = lockedThread;
+  let pickedAccount = input.execution?.harnessInstanceId;
+  if (
+    inItsPlace?.environmentId === thread.environmentId &&
+    harness?.environmentId !== thread.environmentId
+  ) {
+    pickedAccount = requireAccountInPlace(inItsPlace);
+    harness = harnesses.get(pickedAccount);
+  }
   if (
     input.execution &&
     (!harness?.enabled || harness.removedAt || harness.environmentId !== thread.environmentId)
@@ -2752,6 +2786,7 @@ async function lockThreadInputPreconditions(
     reopensDone,
     thread,
     ...(harness ? { driver: harness.driverKind } : {}),
+    ...(pickedAccount ? { pickedAccount } : {}),
     prelockedActiveRunId: active?.id ?? null,
     executionValid,
     ...(!executionValid &&
@@ -3131,9 +3166,12 @@ export async function enqueueThreadInputInTransaction(
       .forNoKeyUpdate()
       .executeTakeFirstOrThrow();
   const preconditions = prepared ?? (await lockThreadInputPreconditions(transaction, request));
-  const { executionValid, prelockedActiveRunId } = preconditions;
+  const { executionValid, pickedAccount, prelockedActiveRunId } = preconditions;
   let thread = preconditions.thread;
-  let execution = request.execution;
+  let execution =
+    request.execution && pickedAccount
+      ? { ...request.execution, harnessInstanceId: pickedAccount }
+      : request.execution;
   const ahead =
     automatic || execution
       ? nextExecution(

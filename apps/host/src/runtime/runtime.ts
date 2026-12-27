@@ -5821,6 +5821,7 @@ export async function createHostRuntime(
             }
           : {}),
         continueOnMainComputer: (ownerId, threadId) => movedWork.continueTask(ownerId, threadId),
+        followingWork: movedWork,
         takingOver: () => movedWork.takingOver,
         resumeRestore: async (restoreId) => {
           await resumeAfterRestore(database, restoreId, skipRestoredPluginSchedules);

@@ -260,8 +260,21 @@ export type ThreadInputSource =
       readonly noticeId: string;
       readonly triggerId: TriggerId;
     };
+export interface AccountInPlace {
+  readonly environmentId: EnvironmentId;
+  /** Null where the main computer has none. */
+  readonly harnessInstanceId: HarnessInstanceId | null;
+  /** It may have one still: it hasn't said which accounts it has since it connected. */
+  readonly unsettled?: true;
+}
 export interface EnqueueThreadInputRequest {
   readonly execution?: MessageExecution;
+  /**
+   * The main computer's account in the place of the one `execution` names: a message can wait on
+   * the person's device while the main computer changes. It counts where the task is there by now,
+   * and never makes a message another one than was sent before.
+   */
+  readonly inItsPlace?: AccountInPlace;
   /** The first message of a new task, which carries its AI whether or not the person picked it. */
   readonly startsTask?: true;
   readonly validateExecution?: (

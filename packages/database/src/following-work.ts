@@ -133,17 +133,7 @@ export async function followedAccounts(
       );
   return database
     .selectFrom("harnessInstances")
-    .select([
-      "id as harnessInstanceId",
-      "environmentId",
-      "config",
-      "driverKind",
-      "name",
-      "sourceId",
-      "stateKind",
-      "cameFrom",
-      "wasSignedInAs",
-    ])
+    .select(followedColumns)
     .where((eb) =>
       eb.or([
         eb("id", "in", tasks().select("threads.harnessInstanceId")),
@@ -176,6 +166,34 @@ export async function followedAccounts(
           : []),
       ]),
     )
+    .orderBy("id")
+    .execute();
+}
+
+const followedColumns = [
+  "id as harnessInstanceId",
+  "environmentId",
+  "config",
+  "driverKind",
+  "name",
+  "sourceId",
+  "stateKind",
+  "cameFrom",
+  "wasSignedInAs",
+] as const;
+
+/** Every account on the computer of `account`, itself included: each has a place of its own. */
+export function accountsBeside(
+  database: Kysely<DatabaseSchema>,
+  account: HarnessInstanceId,
+): Promise<readonly FollowedAccount[]> {
+  return database
+    .selectFrom("harnessInstances")
+    .select(followedColumns)
+    .where("environmentId", "=", (eb) =>
+      eb.selectFrom("harnessInstances as named").select("environmentId").where("id", "=", account),
+    )
+    .where("removedAt", "is", null)
     .orderBy("id")
     .execute();
 }
