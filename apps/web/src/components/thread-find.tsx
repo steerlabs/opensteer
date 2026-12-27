@@ -1,6 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import type { ThreadMessagePage } from "@opensteer/protocol";
-import { formatRelativeTime, messageAuthorName, type HostClient } from "@opensteer/client/host";
+import {
+  formatRelativeTime,
+  matchSearch,
+  messageAuthorName,
+  searchQuery,
+  searchText,
+  type HostClient,
+} from "@opensteer/client/host";
 import { outcomeWords, runAction } from "./use-action.js";
 import { messageText } from "./attachments/attachment-parts.js";
 import { Icon } from "./icon.js";
@@ -11,6 +18,7 @@ const queryLimit = 256;
 
 /** One canonical message, exactly as the Host’s search returns it. */
 type FoundMessage = ThreadMessagePage["messages"][number];
+type Result = Pick<FoundMessage, "id" | "author" | "createdAt"> & { excerpt: string };
 
 interface ThreadFindProps {
   readonly client: HostClient;
@@ -32,7 +40,7 @@ interface ThreadFindProps {
  */
 export function ThreadFind({ client, onClose, onJump, threadId }: ThreadFindProps) {
   const [query, setQuery] = useState("");
-  const [results, setResults] = useState<readonly FoundMessage[] | null>(null);
+  const [results, setResults] = useState<readonly Result[] | null>(null);
   const [nextBefore, setNextBefore] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -79,7 +87,14 @@ export function ThreadFind({ client, onClose, onJump, threadId }: ThreadFindProp
       return;
     }
     const page = outcome.value;
-    setResults((current) => (before && current ? [...current, ...page.messages] : page.messages));
+    const words = searchQuery(trimmed);
+    const hits = page.messages.map((message) => ({
+      id: message.id,
+      author: message.author,
+      createdAt: message.createdAt,
+      excerpt: excerpt(message, words),
+    }));
+    setResults((current) => (before && current ? [...current, ...hits] : hits));
     setNextBefore(page.window.nextBefore ?? null);
   };
 
@@ -179,7 +194,7 @@ export function ThreadFind({ client, onClose, onJump, threadId }: ThreadFindProp
                   </span>
                   <time dateTime={message.createdAt}>{formatRelativeTime(message.createdAt)}</time>
                 </span>
-                <span className="thread-find__result-excerpt">{excerpt(message)}</span>
+                <span className="thread-find__result-excerpt">{message.excerpt}</span>
               </button>
             ))}
             {nextBefore ? (
@@ -199,8 +214,12 @@ export function ThreadFind({ client, onClose, onJump, threadId }: ThreadFindProp
   );
 }
 
-function excerpt(message: FoundMessage): string {
+function excerpt(message: FoundMessage, words: readonly string[]): string {
   const text = messageText(message.content).replaceAll(/\s+/gu, " ").trim();
   if (text.length === 0) return "(attachment only)";
-  return text.length > 180 ? `${text.slice(0, 179)}…` : text;
+  if (text.length <= 180) return text;
+  const hit = matchSearch([{ text: searchText(text), weight: 1 }], words)?.ranges[0];
+  if (!hit || hit.end <= 179) return `${text.slice(0, 179)}…`;
+  const from = Math.min(Math.max(0, hit.start - 40), text.length - 179);
+  return text.length - from <= 179 ? `…${text.slice(from)}` : `…${text.slice(from, from + 178)}…`;
 }
