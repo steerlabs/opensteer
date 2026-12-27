@@ -32,7 +32,11 @@ import {
   type TranscriptEntry,
   type UsageLimitRecoveryModel,
 } from "@opensteer/client/host";
-import { ActiveUsageLimitContext, type ActiveUsageLimit } from "@opensteer/client/react";
+import {
+  ActiveUsageLimitContext,
+  TaskHistoryContext,
+  type ActiveUsageLimit,
+} from "@opensteer/client/react";
 import { mockComputerUseToolRefs, mockComputerUseTurn, withToolStep } from "@opensteer/client/mock";
 import { MockHostClient } from "@opensteer/client/mock";
 import { foldedWorkFixture, scopedTranscriptFixture } from "@opensteer/client/test-support";
@@ -246,7 +250,11 @@ vi.mock("./message-hold.js", () => ({
       {props.onActivity ? <button onClick={props.onActivity}>Run details</button> : null}
     </>
   ),
-  MessageMore: (props: { reportId: string }) => <i data-message-more={props.reportId} />,
+  MessageMore: (props: { reportId: string; onFork?: () => void }) => (
+    <i data-message-more={props.reportId}>
+      {props.onFork ? <button onClick={props.onFork}>Fork from here</button> : null}
+    </i>
+  ),
 }));
 vi.mock("../ui/copy-mark.js", () => ({
   CopyMark: ({ accessibilityLabel, text }: { accessibilityLabel: string; text: string }) => (
@@ -701,6 +709,19 @@ describe("native transcript prose", () => {
     expect(onOpenActivity).toHaveBeenCalledWith("turn:run:a");
     expect(container.textContent).not.toContain(note.body);
   });
+
+  it.each(["interrupted", "failed"] as const)(
+    "keeps ordinary Fork in the task reply menu after the Run is %s",
+    (status) => {
+      const { container, render } = setup();
+      const fork = vi.fn();
+      render([{ ...run, status }, note], {}, true, (row) => (
+        <TaskHistoryContext value={{ fork, edit: vi.fn() }}>{row}</TaskHistoryContext>
+      ));
+      press(container, "Fork from here");
+      expect(fork).toHaveBeenCalledWith(note.id, false);
+    },
+  );
 
   it("never shows what a failed Run wrote on the way as its answer", () => {
     const { container, render, onOpenActivity } = setup(true);

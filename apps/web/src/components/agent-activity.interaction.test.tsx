@@ -2833,6 +2833,41 @@ describe("multi-answer folding in web transcript", () => {
     id: "msg-answer-2",
   };
 
+  it.each(["interrupted", "failed", "completed"] as const)(
+    "keeps ordinary Fork on an earlier reply when the Run is %s",
+    (status) => {
+      const fork = vi.fn();
+      const container = document.createElement("div");
+      document.body.append(container);
+      const root = createRoot(container);
+      roots.push(root);
+      const replyMessageId = status === "completed" ? trailingNote.id : null;
+      const entries = [{ ...run, status, replyMessageId }, fullAnswer, tool(), trailingNote];
+      const draw = (conversation: boolean) =>
+        act(() =>
+          root.render(
+            <MemoryRouter>
+              <TaskHistoryContext value={{ fork, edit: vi.fn() }}>
+                <AgentTranscript conversation={conversation} entries={entries} />
+              </TaskHistoryContext>
+            </MemoryRouter>,
+          ),
+        );
+      const action = (id: string) =>
+        container.querySelector(`[data-message-id="${id}"] [aria-label="Fork from here"]`);
+      draw(true);
+      click(action(fullAnswer.id));
+      expect(fork).toHaveBeenCalledWith(fullAnswer.id, false);
+      if (replyMessageId) {
+        click(action(replyMessageId));
+        expect(fork).toHaveBeenLastCalledWith(replyMessageId, true);
+      }
+      draw(false);
+      expect(action(fullAnswer.id)).toBeNull();
+      expect(!!action(trailingNote.id)).toBe(!!replyMessageId);
+    },
+  );
+
   it("keeps earlier explicit final answers visible when folded in both task and conversation views", () => {
     const entries: TranscriptEntry[] = [
       { ...run, replyMessageId: trailingNote.id },

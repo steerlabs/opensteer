@@ -32,8 +32,8 @@ export function useMessageHistory(message: MessageEntry) {
     : null;
 }
 
-// Only the Run can distinguish its reply from a progress note. Copied replies
-// have no Run and keep ordinary Fork. Only the linked copy can ask for files.
+// Keep ordinary Fork on every eligible message. Only a confirmed final reply
+// or its linked copy can ask for files.
 export function useReplyHistory(
   message: MessageEntry,
   run?: Pick<RunEntry, "status" | "replyMessageId"> | null,
@@ -44,8 +44,8 @@ export function useReplyHistory(
     message.runId === null
       ? !!source
       : run?.status === "completed" && run.replyMessageId === message.id;
-  const fork = message.runId === null || withFiles ? history?.fork : null;
-  return { source, onFork: fork ? () => fork(message.id, withFiles) : undefined };
+  const fork = history?.fork;
+  return { source, withFiles, onFork: fork ? () => fork(message.id, withFiles) : undefined };
 }
 
 function refused(error: unknown, action: string): FailureWords | null {

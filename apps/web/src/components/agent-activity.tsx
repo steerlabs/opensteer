@@ -2261,7 +2261,9 @@ function Reply({
   const streaming = wasStreaming || message.streaming === true;
   const visualTitle = visualMessageTitle(client, message);
   const used = useContext(ReplyUsed);
-  const { source, onFork } = useReplyHistory(message, run);
+  const { source, withFiles, onFork } = useReplyHistory(message, run);
+  // The last line of a trace can be a progress note, even after the Run stops.
+  const traceFork = message.runId === null || withFiles ? onFork : undefined;
   const words = visualTitle === null && message.body.trim() !== "";
   return (
     <TranscriptRunContext.Provider value={message.runId ?? null}>
@@ -2279,11 +2281,11 @@ function Reply({
         <MessagePages pages={message.pages ?? []} />
         <MessagePlaces places={message.places ?? []} />
         <MessageAttachments attachments={message.attachments ?? []} visualTitle={visualTitle} />
-        {copyable && !streaming && (words || used !== null || onFork) ? (
+        {copyable && !streaming && (words || used !== null || traceFork) ? (
           <div className="msg--assistant__marks">
             {used}
             {words ? <CopyMark label="Copy reply" text={message.body} /> : null}
-            {onFork ? <ForkMark run={onFork} /> : null}
+            {traceFork ? <ForkMark run={traceFork} /> : null}
           </div>
         ) : null}
         {source ? <ForkSource source={source} /> : null}
