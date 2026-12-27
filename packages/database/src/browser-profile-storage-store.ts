@@ -1,4 +1,4 @@
-import { commitPersonalMutation } from "./personal-mutation.js";
+import { commitPersonalMutation, type PersonalMutation } from "./personal-mutation.js";
 import { lockBrowserHomeRunner } from "./browser-home-store.js";
 import {
   OpensteerError,
@@ -86,6 +86,31 @@ function bindingColumns(binding: LocalProfileBinding) {
     storageBindingId: binding.bindingId,
     storageEngine: binding.engine,
   };
+}
+
+/** Puts a profile bound to no computer yet on the one that holds it. The caller admitted the binding. */
+async function placeBrowserProfile(
+  transaction: Transaction<DatabaseSchema>,
+  mutation: PersonalMutation,
+  binding: LocalProfileBinding,
+): Promise<Selectable<BrowserProfileTable>> {
+  const placed = await transaction
+    .updateTable("browserProfiles")
+    .set({
+      ...bindingColumns(binding),
+      homeRunnerId: binding.runnerId,
+      storageState: "local",
+      initialized: false,
+      updatedAt: new Date(),
+    })
+    .where("id", "=", binding.profileId)
+    .returningAll()
+    .executeTakeFirstOrThrow(databaseOperationOptions());
+  mutation.bumpResource("browser-profile");
+  mutation.bumpResource("browser-home");
+  mutation.bumpResource("browser-placement");
+  mutation.bumpResource("browser-availability");
+  return placed;
 }
 
 async function validateBindingOwner(
@@ -330,7 +355,11 @@ export async function acknowledgeBrowserProfileDeletion(
 export async function reconcileBrowserProfileInventory(
   database: Kysely<DatabaseSchema>,
   claim: HeldLocalProfile,
-): Promise<{ readonly archived: boolean }> {
+): Promise<{
+  readonly archived: boolean;
+  /** The computer holds this profile, and this Home has no record of it to open it by. */
+  readonly unrecorded?: true;
+}> {
   return commitPersonalMutation(database, async (transaction, mutation) => {
     await lockBrowserProfile(transaction, claim.binding.profileId);
     const row = await transaction
@@ -338,19 +367,32 @@ export async function reconcileBrowserProfileInventory(
       .selectAll()
       .where("id", "=", claim.binding.profileId)
       .executeTakeFirst(databaseOperationOptions());
-    // Inventory is evidence of storage, never authority to create an identity or grant.
-    if (!row)
-      conflict(
-        "This computer holds an unknown browser profile. Restore its Host ownership records before opening it.",
-      );
-    if (claim.phase === "deleted") {
-      const retiredTabIds = await removeProfileTabs(transaction, row.ownerId, row.id);
+    // Inventory is evidence of storage, never authority to create an identity or grant. A Home
+    // restored from a copy older than this profile has no record of it: the profile stays on its
+    // computer, closed, and the computer's other profiles open as before.
+    if (!row) return { archived: false, ...(claim.phase === "ready" ? { unrecorded: true } : {}) };
+    // Bound to no computer yet here: the copy is older than the profile's first opening, and its
+    // home computer says where that was.
+    const openedSince =
+      row.storageState === "unbound" &&
+      row.archivedAt === null &&
+      row.hostedBrowserId === null &&
+      (row.homeRunnerId === null || row.homeRunnerId === claim.binding.runnerId);
+    const admitClaim = async () => {
       await validateBindingOwner(transaction, claim.binding, row.ownerId);
+      if (openedSince) {
+        await placeBrowserProfile(transaction, mutation, claim.binding);
+        return;
+      }
       const storage = profileStorage(row);
       if (storage.kind !== "local" || !sameProfileBinding(storage.binding, claim.binding))
         conflict(
           "This computer's browser profile binding conflicts with the Host. Restore the matching storage instance.",
         );
+    };
+    if (claim.phase === "deleted") {
+      const retiredTabIds = await removeProfileTabs(transaction, row.ownerId, row.id);
+      await admitClaim();
       // Retain the tombstone identity when rolling forward a pre-conversion database.
       await deleteBrowserProfileInTransaction(transaction, {
         ownerId: row.ownerId,
@@ -380,12 +422,7 @@ export async function reconcileBrowserProfileInventory(
       }
       return { archived: row.archivedAt === null };
     }
-    await validateBindingOwner(transaction, claim.binding, row.ownerId);
-    const storage = profileStorage(row);
-    if (storage.kind !== "local" || !sameProfileBinding(storage.binding, claim.binding))
-      conflict(
-        "This computer's browser profile binding conflicts with the Host. Restore the matching storage instance.",
-      );
+    await admitClaim();
     if (row.archivedAt) {
       await recordBrowserProfileDeletion(transaction, claim.binding);
       mutation.bumpResource("browser-profile");
@@ -430,23 +467,7 @@ export async function bindBrowserProfile(
         conflict("This profile is bound to its original computer and storage instance.");
       return storage;
     }
-    const bound = await transaction
-      .updateTable("browserProfiles")
-      .set({
-        ...bindingColumns(binding),
-        homeRunnerId: binding.runnerId,
-        storageState: "local",
-        initialized: false,
-        updatedAt: new Date(),
-      })
-      .where("id", "=", row.id)
-      .returningAll()
-      .executeTakeFirstOrThrow(databaseOperationOptions());
-    mutation.bumpResource("browser-profile");
-    mutation.bumpResource("browser-home");
-    mutation.bumpResource("browser-placement");
-    mutation.bumpResource("browser-availability");
-    return profileStorage(bound);
+    return profileStorage(await placeBrowserProfile(transaction, mutation, binding));
   });
 }
 export async function acknowledgeBrowserProfileReady(
