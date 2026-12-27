@@ -3,7 +3,7 @@ import { mainDoneTasks } from "@opensteer/client/host";
 import { expect, it } from "vitest";
 import { doneTaskList } from "./task-directory.js";
 
-it("shows the Host's Done total while more pages remain", () => {
+it("keeps Done paging without a display total", () => {
   const host = new MockHostClient({ latencyMs: 0 });
   try {
     const snapshot = host.getSnapshot();
@@ -24,7 +24,7 @@ it("shows the Host's Done total while more pages remain", () => {
       },
     });
     expect(done?.hasMore).toBe(true);
-    expect(done?.total).toBe(30);
+    expect(done).not.toHaveProperty("total");
   } finally {
     host.dispose();
   }

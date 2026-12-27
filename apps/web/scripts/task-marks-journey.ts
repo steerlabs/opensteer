@@ -456,7 +456,7 @@ try {
       if (unread) await client.visitThread(task.id, unread);
       await client.setTaskDone(task.id, true);
     });
-    await page.getByRole("button", { name: /^Done, \d+ tasks?$/u }).click();
+    await page.getByRole("button", { name: "Done", exact: true }).click();
     const doneList = page.getByRole("list", { name: "Done", exact: true });
     await doneList.locator(".side-task[data-thread-id]").first().waitFor();
     await check(`${density}x · quiet settled rows retain exceptional failure`, async () => {

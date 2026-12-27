@@ -29,7 +29,7 @@ await mkdir(directory, { recursive: true });
 // Done is a view of Tasks: one list in the same place, labelled by the view showing.
 const tasksList = (page: Page) => page.getByRole("list", { name: "Tasks", exact: true });
 const doneList = (page: Page) => page.getByRole("list", { name: "Done", exact: true });
-const doneLine = (page: Page) => page.getByRole("button", { name: /^Done, \d+ tasks?$/u });
+const doneLine = (page: Page) => page.getByRole("button", { name: "Done", exact: true });
 const groupRow = (page: Page, group: string, id: string) => {
   const working = ":is(.side-task--working, .side-task--waiting, .side-task--asking)";
   if (group === "done")
@@ -369,8 +369,8 @@ try {
     const shown = await page.locator(".side-view-pick").innerText();
     expectThat(
       { count, label, lines, shown },
-      count >= 2 && label === `Done, ${count} tasks` && lines === 1 && shown === "Done",
-      "Done line count, Done view rows or the view showing are wrong",
+      count >= 2 && label === "Done" && lines === 1 && shown === "Done",
+      "Done label, row count or view is wrong",
     );
     // Back to Active by keyboard, then Space on the Done line opens Done again.
     await page.getByRole("button", { name: /^Show tasks:/u }).focus();
