@@ -32,21 +32,23 @@ server_pid=''
 stage=setup
 cleanup() {
   cleanup_status=$?
-  if [[ -n "$probe_pid" ]]; then kill "$probe_pid" 2>/dev/null || true; wait "$probe_pid" 2>/dev/null || true; fi
-  if [[ -n "$server_pid" ]]; then kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; fi
-  # Restrict teardown to this invocation's unique directory, including Chrome helpers.
-  pkill -TERM -f "$work/" 2>/dev/null || true
-  for attempt in 1 2 3 4 5; do
-    pgrep -f "$work/" >/dev/null || break
-    sleep 0.2
+  trap - EXIT INT TERM
+  for child in "$probe_pid" "$server_pid"; do
+    [[ -n "$child" ]] || continue
+    if [[ "$(ps -o ppid= -p "$child" 2>/dev/null | tr -d ' ')" == "$$" ]]; then
+      kill "$child" 2>/dev/null || true
+    fi
+    wait "$child" 2>/dev/null || true
   done
-  pkill -KILL -f "$work/" 2>/dev/null || true
+  # The probe stops its own launches. Matches on a path are diagnostic only.
   pgrep -fl "$work/" > "$out/remaining-processes.txt" || true
   hdiutil detach "$work/mount" -quiet 2>/dev/null || true
   rm -rf "$work"
   node -e 'require("fs").writeFileSync(process.argv[1],JSON.stringify({stage:process.argv[2],exitCode:Number(process.argv[3])},null,2))' "$out/runner-result.json" "$stage" "$cleanup_status"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 xcrun swiftc --version
 stage=download-chrome
 curl -fL --max-time 180 https://dl.google.com/chrome/mac/universal/stable/GGRO/googlechrome.dmg -o "$work/chrome.dmg"

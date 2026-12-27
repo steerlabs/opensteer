@@ -178,15 +178,7 @@ enum PersonInput {
 
 /// Apps this journey opened, quit by their own handles.
 @MainActor enum Owned {
-  static var apps: [NSRunningApplication] = [] {
-    didSet {
-      // Written at each launch: after a crash the runner stops these by PID.
-      let pids = apps.map { String($0.processIdentifier) }.joined(separator: "\n") + "\n"
-      if let dir = ProcessInfo.processInfo.environment["OPENSTEER_SAFARI_FRONT_OWNED"] {
-        try? Data(pids.utf8).write(to: URL(fileURLWithPath: dir))
-      }
-    }
-  }
+  static var apps: [NSRunningApplication] = []
   static func stop(out: URL) async {
     var rows: [[String: Any]] = []
     for app in apps {
@@ -460,13 +452,14 @@ final class FrontSampler {
       .appendingPathComponent("front-events.jsonl")
     let safariPath = "/Applications/Safari.app"
     let record = try AppResolver.record(forBundleAtPath: safariPath).unwrap("Safari identity")
+    let running = NSRunningApplication.runningApplications(withBundleIdentifier: record.identity.bundleId)
+    try require(!running.contains { !$0.isTerminated }, "Safari must be closed before the journey")
     safariIdentity = try JSONSerialization.jsonObject(with: JSONCoding.encoder.encode(record.identity))
     try helper.start(socketURL: out.appendingPathComponent("helper.sock"))
     // Safari on the fixture, then the person's front app over part of it.
-    let configuration = NSWorkspace.OpenConfiguration()
-    configuration.activates = false
     let safariConfiguration = NSWorkspace.OpenConfiguration()
     safariConfiguration.activates = false
+    safariConfiguration.createsNewApplicationInstance = true
     // No windows restored from an earlier run: the fixture window is the only one.
     safariConfiguration.arguments = ["-ApplePersistenceIgnoreState", "YES"]
     safari = try await NSWorkspace.shared.open([fixtureURL], withApplicationAt: URL(fileURLWithPath: safariPath), configuration: safariConfiguration)
@@ -952,7 +945,10 @@ final class FrontSampler {
   func controlCase(_ caseOut: URL) async throws -> [String: Any] {
     let document = caseOut.appendingPathComponent("control.txt")
     try Data().write(to: document)
+    let running = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.TextEdit")
+    try require(!running.contains { !$0.isTerminated }, "TextEdit must be closed before the control")
     let configuration = NSWorkspace.OpenConfiguration()
+    configuration.createsNewApplicationInstance = true
     let textEdit = try await NSWorkspace.shared.open([document], withApplicationAt: URL(fileURLWithPath: "/System/Applications/TextEdit.app"), configuration: configuration)
     Owned.apps.append(textEdit)
     try await waitForWindow(pid: textEdit.processIdentifier, title: "control", seconds: 20)

@@ -6,6 +6,7 @@ import { passwordsBrokerSocketPath } from "../src/passwords/paths.js";
 import {
   authorizeRun,
   certify,
+  computerUseHelperPids,
   callingSession,
   JOURNEY_NAMES,
   journeyTemporaryDirectory,
@@ -127,6 +128,13 @@ function fixture() {
     removed,
   };
 }
+it("only observes helpers that could already be serving another app", () => {
+  const f = fixture();
+  f.processRow(50, "/guest/Opensteer Computer Use.app/Contents/MacOS/Opensteer Computer Use");
+  f.processRow(60, "/guest/Electron");
+  expect(computerUseHelperPids(f.io)).toEqual([50]);
+  expect(f.signals).toEqual([]);
+});
 it("certifies a clean fixture baseline", async () => {
   const f = fixture();
   expect((await certify("preflight", system(f))).exitCode).toBe(0);

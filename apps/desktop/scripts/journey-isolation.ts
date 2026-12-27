@@ -1,7 +1,12 @@
 import { execFileSync } from "node:child_process";
+import { homedir } from "node:os";
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
+import {
+  computerUseHelperAppName,
+  computerUseHelperExecutablePath,
+} from "../src/computer-use/helper-paths.js";
 import {
   bindPath,
   validatePathBinding,
@@ -206,6 +211,20 @@ export function guestAllowed(home: string): boolean {
     existsSync(path.join(home, ".opensteer-test-guest")) ||
     (home === "/Users/admin" && existsSync(path.join(home, "opensteer-job")))
   );
+}
+/** Read-only evidence. A helper launched by another app can use the same bundle. */
+export function computerUseHelperPids(io: ProcessIO = realProcessIO): number[] {
+  const executable = computerUseHelperExecutablePath(computerUseHelperAppName);
+  return io
+    .processes()
+    .filter(({ command }) => command.includes(executable))
+    .map(({ pid }) => pid);
+}
+
+/** Connecting can replace an existing helper, and quitting can request its exit. */
+export function requireIdleComputerUseGuest(): void {
+  if (!guestAllowed(homedir())) throw Error("Run this journey in a disposable test VM.");
+  if (computerUseHelperPids().length) throw Error("The guest already has a Computer Use helper.");
 }
 export function validateRun(runId: string, out: string, home: string, legacy = false): void {
   if (!RUN_ID_PATTERN.test(runId)) throw Error("Invalid run ID");
