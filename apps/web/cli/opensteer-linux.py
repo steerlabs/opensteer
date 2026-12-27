@@ -146,6 +146,9 @@ def main(argv):
                 if handoff:
                     rights = array.array("i", [stream.fileno()])
                     channel.sendmsg([b"\0"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, rights)])
+                    # macOS can break a socket whose sender closes it before SSH has picked it
+                    # up. SSH closes its end of the channel once it has it.
+                    select.select([channel], [], [], 10)
                 else:
                     relay(stream)
         return 0

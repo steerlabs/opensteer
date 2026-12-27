@@ -9,6 +9,7 @@ import io
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import threading
 import unittest
 from unittest.mock import Mock, call, patch
 
@@ -114,16 +115,35 @@ class Shortcut(unittest.TestCase):
         self.client.getresponse.side_effect = [
             reply("challenge", challenge=self.challenge), reply("starting"), reply("ready"),
         ]
-        with patch.object(helper.select, "select", return_value=([], [], [])) as poll:
-            self.assertEqual(helper.main(["connect-fd", str(self.key)]), 0)
-        poll.assert_called_once()
+        select, handed_over = helper.select.select, threading.Event()
+
+        def poll(read, write, error, timeout):
+            if not self.connect.called:
+                return [], [], []
+            handed_over.set()
+            return select(read, write, error, timeout)
+
+        results = []
+        ssh = threading.Thread(target=lambda: results.append(helper.main(["connect-fd", str(self.key)])))
+        with patch.object(helper.select, "select", side_effect=poll) as polled:
+            ssh.start()
+            self.assertTrue(handed_over.wait(10))
+            # The helper keeps its own socket open until SSH has picked it up.
+            ssh.join(0.1)
+            self.assertTrue(ssh.is_alive())
+            self.assertNotEqual(local.fileno(), -1)
+            parent.settimeout(2)
+            fd = array.array("i")
+            data, ancillary, flags, _ = parent.recvmsg(1, socket.CMSG_SPACE(fd.itemsize))
+            # As SSH does once it has the socket, and before it waits for the helper to exit.
+            parent.shutdown(socket.SHUT_WR)
+            ssh.join(5)
+            self.assertEqual(results, [0])
+        self.assertEqual(polled.call_count, 2)
         self.run.assert_called_once()
         self.relay.assert_not_called()
         self.connect.assert_called_once_with(("192.0.2.1", 2222), timeout=10)
         self.assertEqual(local.fileno(), -1)
-        parent.settimeout(2)
-        fd = array.array("i")
-        data, ancillary, flags, _ = parent.recvmsg(1, socket.CMSG_SPACE(fd.itemsize))
         self.assertEqual(data, b"\0")
         self.assertFalse(flags & socket.MSG_CTRUNC)
         self.assertEqual(len(ancillary), 1)
