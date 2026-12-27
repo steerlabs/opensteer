@@ -514,6 +514,34 @@ describe("what an account's row can do on a phone", () => {
   });
 });
 
+it("says an account comes from the company, leaves nothing to edit, and gives the Home's reason", async () => {
+  const isDefault = () =>
+    form.groups.flatMap((group) => group.rows).filter((row) => row.isDefault && row.line);
+  expect(form).toMatchObject({ addRefused: null, addComputerRefused: null });
+  expect(isDefault()).not.toEqual([]);
+  await act(async () => client.mockCompany("limited"));
+  expect(form.addComputerRefused).toBe("Not allowed by Acme.");
+  expect(isDefault().filter(({ line }) => line === "Not allowed by Acme.")).toEqual([]);
+  // No account can be added: said once, and no engine that only waits for one is listed.
+  expect(form.addRefused).toBe("Not allowed by Acme.");
+  expect(form.groups.some(({ addable, rows }) => addable || rows.length === 0)).toBe(false);
+  expect(form.installable).toEqual([]);
+  const rows = form.groups.flatMap((group) => group.rows);
+  const given = rows.find(({ line }) => line?.startsWith("From Acme"))!;
+  expect(given.menu.map(({ id }) => id)).toEqual(
+    expect.not.arrayContaining(["rename", "extra-models", "sign-in", "sign-out", "remove"]),
+  );
+  // The person's own, which the company rules out: the reason is no fault to fix, and only what
+  // the Home still does with it is offered.
+  const own = rows.filter(({ line }) => line === "Not allowed by Acme.");
+  expect(own.length).toBeGreaterThan(0);
+  for (const { attention, menu, primary } of own) {
+    expect({ attention, primary }).toEqual({ attention: null, primary: null });
+    expect(menu.map(({ id }) => id)).toEqual(expect.arrayContaining(["rename", "remove"]));
+    expect(menu.filter(({ id }) => !["sign-out", "rename", "remove"].includes(id))).toEqual([]);
+  }
+});
+
 describe("choosing who a new account talks to", () => {
   const source = (
     sourceId: string,

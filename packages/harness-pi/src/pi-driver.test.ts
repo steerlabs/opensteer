@@ -362,6 +362,29 @@ describe("Pi inspection", () => {
     });
   });
 
+  it("waits for a compatible endpoint as long as the account's settings say", async () => {
+    const directory = await temporaryDirectory();
+    const driver = testDriver({
+      fetchModels: (_input, init) =>
+        new Promise((_, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+        }),
+    });
+    expect(
+      await driver.inspect({
+        config: { answerTimeoutMs: 1_000, baseUrl: "https://ai.acme.com/v1" },
+        environment: stringEnvironment(process.env),
+        providerState: testProviderState(directory, "isolated"),
+        signal: new AbortController().signal,
+        sourceId: piCompatibleSourceId,
+        workingDirectory: directory,
+      }),
+    ).toMatchObject({
+      detail: "ai.acme.com didn't answer within 1 seconds.",
+      status: "unavailable",
+    });
+  });
+
   it("keeps a compatible endpoint's complete large list and rejects overflow", async () => {
     const directory = await temporaryDirectory();
     const providerState = testProviderState(directory, "isolated");

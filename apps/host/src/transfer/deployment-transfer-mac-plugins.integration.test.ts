@@ -1,3 +1,4 @@
+import { ofNoCompany } from "@opensteer/database/test-support/company";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
@@ -74,11 +75,13 @@ const createEventTool = { name: "create_event", readOnly: false } as const;
 async function emptyDatabase(): Promise<{ url: string; database: Kysely<DatabaseSchema> }> {
   const clone = await cloneTestDatabase("host");
   const { database } = await ownTestDatabaseProducer(clone.url, async () => {
-    const database = createDatabase({
-      connectionString: clone.url,
-      applicationName: "opensteer-transfer-mac-plugins-test",
-      maxConnections: 2,
-    });
+    const database = ofNoCompany(
+      createDatabase({
+        connectionString: clone.url,
+        applicationName: "opensteer-transfer-mac-plugins-test",
+        maxConnections: 2,
+      }),
+    );
     return { database, close: () => database.destroy() };
   });
   await sql`drop schema public cascade; create schema public`.execute(database);

@@ -1,5 +1,10 @@
 import type { DeviceId } from "@opensteer/core";
-import type { MachineSummary, PluginInstallationView, PluginServerView } from "@opensteer/protocol";
+import type {
+  MachineSummary,
+  PluginInstallationView,
+  PluginServerView,
+  PluginSummaryView,
+} from "@opensteer/protocol";
 import { accessCopy } from "../access/copy.js";
 import { appServerControls, appServerStatus, type AppStatus } from "../host/app-presentation.js";
 import { HostClientRequestError } from "../host/client.js";
@@ -51,10 +56,17 @@ export function pluginServerView(
     "id" | "name" | "kind" | "device" | "status" | "allowedModules" | "access"
   >[],
   hereId: string | null,
-  chosenVersion: number | null,
+  {
+    chosenVersion,
+    refused,
+  }: Pick<PluginSummaryView, "chosenVersion"> & Partial<Pick<PluginSummaryView, "refused">>,
 ): PluginServerScreenView {
   const { installations, multiple } = server;
   const app = server.kind === "app";
+  const controlsOf = (place: PluginInstallationView) => {
+    const { start, stop } = appServerControls({ server: place });
+    return { start: start && !refused, stop };
+  };
   const off = computersOff(machines);
   const rows = installations.map((place): PluginServerRow => ({
     key: place.deviceId,
@@ -71,7 +83,7 @@ export function pluginServerView(
           : appServerStatus(place.state),
     behind: behind(place, chosenVersion),
     lastError: place.lastError,
-    controls: app ? { start: false, stop: false } : appServerControls({ server: place }),
+    controls: app ? { start: false, stop: false } : controlsOf(place),
     canRemove: multiple && installations.length > 1,
     place,
   }));
@@ -88,19 +100,21 @@ export function pluginServerView(
   const mode = multiple || !rows.length ? "add" : "move";
   return {
     rows,
-    placement: targets.length
-      ? {
-          mode,
-          label: !rows.length
-            ? "Run on a computer"
-            : mode === "add"
-              ? "Add to another computer"
-              : "Run on another computer",
-          buttonLabel: mode === "add" ? "Add" : "Move",
-          targets,
-        }
-      : null,
-    secrets: server.secretCount > 0 && rows.length > 0,
+    // One the Home lets nothing of run is stopped and taken away here, and put nowhere else.
+    placement:
+      targets.length && !refused
+        ? {
+            mode,
+            label: !rows.length
+              ? "Run on a computer"
+              : mode === "add"
+                ? "Add to another computer"
+                : "Run on another computer",
+            buttonLabel: mode === "add" ? "Add" : "Move",
+            targets,
+          }
+        : null,
+    secrets: server.secretCount > 0 && rows.length > 0 && !refused,
   };
 }
 

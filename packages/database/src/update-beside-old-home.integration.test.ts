@@ -3,6 +3,7 @@ import { sql, type Kysely } from "kysely";
 import { expect, it } from "vitest";
 import { accountOriginMigrationName } from "./account-origin-migration.js";
 import { chatTasksMigrationName } from "./chat-tasks-migration.js";
+import { companyConnectionMigrationName } from "./company-connection-migration.js";
 import { createDatabase } from "./connection.js";
 import { withLockOrderMode } from "./lock-order-checker.test-support.js";
 import {
@@ -59,7 +60,8 @@ it("writes on while a newer Home, started beside it, migrates the database", asy
               name <= released ||
               name === accountOriginMigrationName ||
               name === chatTasksMigrationName ||
-              name === retainedChangeBytesMigrationName,
+              name === retainedChangeBytesMigrationName ||
+              name === companyConnectionMigrationName,
           ),
         ),
     });

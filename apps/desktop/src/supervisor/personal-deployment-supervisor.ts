@@ -17,7 +17,7 @@ import {
 import { cp, readFile, readdir, rm } from "node:fs/promises";
 import type { PersonalHomeShelf } from "./personal-home-shelf.js";
 import type { ResolvedConnection, VerifiedHostEndpoint } from "@opensteer/client/connections";
-import { computerName } from "./computer-name.js";
+import { computerName } from "@opensteer/shared/computerName";
 import { personFullName } from "./person-name.js";
 import {
   deploymentConnectionFromVerifiedEndpoints,

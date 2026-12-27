@@ -34,6 +34,31 @@ describe("Add a device on the phone", () => {
     expect(words).not.toMatch(/Agent Phone|only agents use|spare/iu);
     expect(words).toContain("Set up screen control by cable");
   });
+
+  it("says only that the company lets nobody add one, where it doesn't", () => {
+    const sections = addDeviceGuideSections({
+      refused: "Not allowed by Acme.",
+      mac: { portalOrigin: "https://opensteer.example", onShareLink: () => undefined },
+    });
+    expect(sections.flatMap(({ rows }) => rows.map(({ label }) => label))).toEqual([
+      "Not allowed by Acme.",
+    ]);
+  });
+});
+
+it("says how to add a phone where the company takes no computer, and nothing of its screen", () => {
+  const sections = addDeviceGuideSections({
+    mac: {
+      refused: "Not allowed by Acme.",
+      portalOrigin: "https://opensteer.example",
+      onShareLink: () => undefined,
+    },
+  });
+  expect(sections.map(({ rows, title }) => [title, rows.length])).toEqual([
+    ["Mac", 1],
+    ["Phone", 1],
+  ]);
+  expect(sections[0]!.rows[0]).toMatchObject({ kind: "text", label: "Not allowed by Acme." });
 });
 
 describe("Add a device › A Mac on the phone", () => {

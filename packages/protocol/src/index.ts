@@ -13,6 +13,7 @@ export * from "./person-fill.js";
 export * from "./bootstrap.js";
 export * from "./client.js";
 export * from "./common.js";
+export * from "./company.js";
 export * from "./android-phone.js";
 export * from "./computer-apps.js";
 export * from "./computer-use.js";

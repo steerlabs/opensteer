@@ -1,4 +1,5 @@
 import {
+  accountRefusal,
   BrowserProfileIdSchema,
   EnvironmentIdSchema,
   HarnessInstanceIdSchema,
@@ -17,14 +18,17 @@ import {
   readHarnessCatalogModelPage,
   readMachineResourceKeys,
   voiceHistories,
+  wholeCompanyOf,
 } from "@opensteer/database";
 import type { PersonalMutationTransaction } from "@opensteer/database/personal-mutation";
 import { authorizedSyncState, withPersonalSyncRead } from "@opensteer/database/personal-sync-store";
 import {
   automaticEngineUpdatesCapability,
+  driverWithinCeiling,
   maxExtraHarnessModels,
   maxHarnessModelsPerCatalog,
   type MachineListSummary,
+  type RunnerHarnessDriver,
 } from "@opensteer/protocol";
 import {
   pluginChangeResources,
@@ -350,13 +354,18 @@ export class PersonalResources {
           store.getAgentHomeSettings(ownerId),
         ]);
         const excluded = excludedBackgroundAccounts(models.settings);
+        const company = wholeCompanyOf(tx);
         return page(
-          rows.map((harness) => ({
-            ...harnessView(harness),
-            ...(harness.reportedSignedOut ? { reportedSignedOut: true } : {}),
-            ...(harness.wasSignedInAs ? { wasSignedInAs: harness.wasSignedInAs } : {}),
-            automaticEligible: automaticallyEligible(harness, excluded),
-          })),
+          rows.map((harness) => {
+            const refused = accountRefusal(company.account(harness.providedBy), company.policy);
+            return {
+              ...harnessView(harness),
+              ...(refused === null ? {} : { refused }),
+              ...(harness.reportedSignedOut ? { reportedSignedOut: true } : {}),
+              ...(harness.wasSignedInAs ? { wasSignedInAs: harness.wasSignedInAs } : {}),
+              automaticEligible: automaticallyEligible(harness, excluded),
+            };
+          }),
           (harnesses) => ({ kind: "harness", harnesses }),
         );
       }
@@ -412,9 +421,11 @@ export class PersonalResources {
               reason: toolFailure,
             };
           // Override only an audio capability the Runner cannot relay.
-          if (!canRelayVoice && driverSupportsVoice(driver))
-            return { ...driver, voiceCalls: false };
-          return driver;
+          const relayed: RunnerHarnessDriver =
+            driver.readiness !== "unavailable" && !canRelayVoice && driverSupportsVoice(driver)
+              ? { ...driver, voiceCalls: false }
+              : driver;
+          return driverWithinCeiling(relayed, wholeCompanyOf(store.database).policy);
         }),
         status: runner ? "connected" : "disconnected",
         ...(managedWorkspace ? { managedWorkspace: true as const } : {}),
@@ -455,6 +466,7 @@ export class PersonalResources {
       case "settings": {
         const { settings, executionPreferences, quietTaskDays, taskGroups } =
           await readPersonalSettings(tx, ownerId);
+        const company = this.#dependencies.company?.state();
         return {
           kind,
           settings: settings?.voiceThreadId
@@ -477,6 +489,7 @@ export class PersonalResources {
           executionPreferences,
           quietTaskDays,
           taskGroups,
+          ...(company ? { company } : {}),
         };
       }
       case "owner-profile":

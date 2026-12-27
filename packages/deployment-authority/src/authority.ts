@@ -308,6 +308,11 @@ export const HostCapabilitySchema = z.enum([
    * `view: "chat"`.
    */
   "chat-tasks-v1",
+  /**
+   * The Home can belong to a company: `company.get`, `company.join`, `company.cancel`,
+   * `company.leave`, `company.check`, and `company` in the `settings` resource of one that does.
+   */
+  "company-v1",
 ]);
 export type HostCapability = z.infer<typeof HostCapabilitySchema>;
 

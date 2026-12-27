@@ -7,7 +7,13 @@ import { preparePendingCancellation } from "./request-cancellation.js";
 import { lockRequestThreads, refreshRequestState } from "./request-persistence.js";
 import { jsonValue } from "./store-primitives.js";
 
-import { pluginAgentAccess, linkedPluginAccounts } from "./plugin-rule-store.js";
+import {
+  defaultPluginRules,
+  pluginAgentAccess,
+  linkedPluginAccounts,
+  type PluginRules,
+} from "./plugin-rule-store.js";
+import { companyPluginStandings, ruleUnderCompany } from "./plugin-company.js";
 export type PluginExecutionRecord = Selectable<DatabaseSchema["pluginExecutions"]>;
 export const pluginAccountDisconnected =
   "Plugin account disconnected. Reconnect it before starting new work.";
@@ -103,12 +109,42 @@ async function scrubRequest(
     .execute();
 }
 
+type SavedRule = PluginRules & {
+  readonly pluginId: string;
+  readonly author: "catalog" | "agent";
+  readonly revision: number;
+  /** Why the company keeps all of it from running, whatever is saved. */
+  readonly refused?: string;
+};
+function underCompany(
+  saved: readonly SavedRule[],
+  standings: Awaited<ReturnType<typeof companyPluginStandings>>,
+): readonly SavedRule[] {
+  if (!standings.size) return saved;
+  const rows = new Map(saved.map((row) => [row.pluginId, row]));
+  for (const [pluginId, standing] of standings) {
+    const row = rows.get(pluginId);
+    if (row || standing.refused !== null)
+      rows.set(pluginId, {
+        ...ruleUnderCompany(
+          row ?? { ...defaultPluginRules, pluginId, author: "agent", revision: 0 },
+          standing,
+        ),
+        ...(standing.refused === null ? {} : { refused: standing.refused }),
+      });
+  }
+  return [...rows.values()];
+}
+
 export class PluginAgentStore {
   readonly database: Kysely<DatabaseSchema>;
   constructor(database: Kysely<DatabaseSchema>) {
     this.database = database;
   }
-  /** A named call reads only its plugin's rules and linked accounts. */
+  /**
+   * Every plugin's access, or one's alone for a call that names it. With a company, as its rules
+   * let the saved choices count, one it refuses always among them.
+   */
   async settings(owner: UserId, pluginId?: string) {
     await requirePersonalOwner(this.database, owner);
     let query = this.database
@@ -124,7 +160,10 @@ export class PluginAgentStore {
       ])
       .where("ownerUserId", "=", owner);
     if (pluginId !== undefined) query = query.where("pluginId", "=", pluginId);
-    const rows = await query.execute();
+    const rows = underCompany(
+      await query.execute(),
+      await companyPluginStandings(this.database, owner, pluginId),
+    );
     const linked = await linkedPluginAccounts(
       this.database,
       rows

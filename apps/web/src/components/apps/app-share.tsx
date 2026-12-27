@@ -118,7 +118,7 @@ export function SharePanel({
     if (link) run("share this app", "shared", () => shareApp(hostClient, pluginId));
     else run("stop sharing this app", "stopped", () => stopSharingApp(hostClient, pluginId));
   };
-  const blocked = !view.shared && view.blocker !== null;
+  const blocked = !view.shared && (view.refused !== null || view.blocker !== null);
   return (
     <div className="app-share">
       {onDone ? <h2 className="app-share__title">Share {plugin.plugin.name}</h2> : null}
@@ -133,7 +133,9 @@ export function SharePanel({
         />
         <ShareOption
           checked={shared}
-          detail={blocked ? blockerWords(view.blocker!) : "No Opensteer account needed"}
+          detail={
+            blocked ? (view.refused ?? blockerWords(view.blocker!)) : "No Opensteer account needed"
+          }
           disabled={busy || blocked}
           icon="globe"
           label="Anyone with the link"
@@ -258,14 +260,16 @@ function ShareStatus({
         <span className="app-share__words">
           {plugin.hosted?.live ? `Version ${failure.version} didn't publish` : "Didn't publish"}
         </span>
-        <button
-          className="app-share__action"
-          disabled={busy}
-          onClick={() => retry(failure.version)}
-          type="button"
-        >
-          Try again
-        </button>
+        {view.refused ? null : (
+          <button
+            className="app-share__action"
+            disabled={busy}
+            onClick={() => retry(failure.version)}
+            type="button"
+          >
+            Try again
+          </button>
+        )}
         <button
           className="app-share__action"
           onClick={() => startTask(fixDraft(plugin.plugin.name, failure))}

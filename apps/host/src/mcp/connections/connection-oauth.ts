@@ -8,6 +8,7 @@ import {
   agentConnectionAccessTokenMilliseconds,
   agentConnectionSignInWindowMilliseconds,
   type AgentConnectionStore,
+  type Company,
 } from "@opensteer/database";
 import type {
   AgentConnectionIdentityAtConsent,
@@ -220,6 +221,7 @@ export class ConnectionOAuthError extends Error {
 interface ConnectionOAuthOptions {
   readonly deploymentId: DeploymentId;
   readonly store: AgentConnectionStore;
+  readonly company: Pick<Company, "policy">;
   readonly signingKey: KeyObject;
   readonly verificationKey: KeyObject;
   /**
@@ -307,6 +309,7 @@ export class ConnectionOAuth {
   constructor(options: ConnectionOAuthOptions) {
     this.#options = options;
     this.authenticator = new ConnectionAuthenticator(options.store, {
+      company: options.company,
       onFirstUse: options.onFirstUse,
     });
     this.attempts = new ConnectionAttemptLog(() => this.#now());
@@ -320,6 +323,10 @@ export class ConnectionOAuth {
   }
   #now() {
     return this.#options.now?.() ?? Date.now();
+  }
+  /** The company lets no agent connect here now. Those connected keep their place, and refresh. */
+  #notAllowed(): boolean {
+    return this.#options.company.policy?.only.has("agents") === true;
   }
   /** Tells the person's apps, at most once a second however many sign-ins move. */
   #notice() {
@@ -476,6 +483,7 @@ export class ConnectionOAuth {
         origin + mcpIssuerPath,
         boundary.data.state,
       );
+    if (this.#notAllowed()) throw refusal("access_denied");
     const parsed = AuthorizationSchema.safeParse(input);
     if (!parsed.success) {
       const response = z
@@ -926,6 +934,7 @@ export class ConnectionOAuth {
     )
       throw new ConnectionOAuthError("invalid_grant");
     if (!matchesResource(token.resource, origin)) throw new ConnectionOAuthError("invalid_target");
+    if (this.#notAllowed()) throw new ConnectionOAuthError("invalid_grant");
     const tokens = issuedTokens(
       connectionCredentialPrefix + opaqueId(),
       connectionRefreshPrefix + opaqueId(),

@@ -33,6 +33,7 @@ import { publishThreadSummary } from "./thread-status.js";
 import { sqlPayloadFlag } from "./steer-delivery.js";
 import type { DatabaseSchema } from "./schema.js";
 import {
+  agentsHeld,
   chatEndReason,
   chatEndedUnrevoked,
   connectionActive,
@@ -151,6 +152,8 @@ export async function connectionAttempts(
       or (${typeof revision === "string" ? sql.ref(revision) : revision} = f.cleanup_minimum_grant_revision
         and array_position(${modes}, ${typeof mode === "string" ? sql.ref(mode) : mode}) > array_position(${modes}, f.cleanup_maximum_mode)))`;
   };
+  // While the company allows none, its grant holds nothing.
+  const holdsNothing = agentsHeld(database) !== null;
   const runHandoff = sql`(a.admitted_grant_revision is not null or a.first_event_at is not null)`;
   const { rows } = await sql<
     LineageAttempt & {
@@ -430,7 +433,7 @@ export async function connectionAttempts(
       if (attempt.kind === "standard-cdp" && recovery)
         return [{ ...attempt, standardCdpRecovery: recovery }];
       if (attempt.kind === "shell") return [{ ...attempt, targetFence: shellFence ?? null }];
-      if (attempt.kind !== "agent-work" || disconnected) return [attempt];
+      if (attempt.kind !== "agent-work" || disconnected || holdsNothing) return [attempt];
       // As the Home holds it now: a profile a device still covers was not withdrawn.
       const held = grantAsHeld(AgentGrantSchema.parse(grant), coverage);
       const currentGrant = parentGrant
@@ -1136,12 +1139,12 @@ export async function recordConnectionRunHandoff(
                 and speak_me.status = 'linked'
                 and speak_me.linked_user_id = agent_connections.user_id)))`.as("senderMaySpeak"),
       ])
-      .select(connectionState().as("state"))
+      .select(connectionState(tx).as("state"))
       .where("id", "=", input.connectionId)
       .forShare()
       .executeTakeFirst();
     // A chat paused while its Run was prepared is held, from this same read.
-    if (connection?.state === "waiting") throw new ConnectionWaiting();
+    if (connection?.state === "waiting") throw new ConnectionWaiting(agentsHeld(tx));
     if (
       !connection ||
       connection.state !== "live" ||
@@ -1312,7 +1315,7 @@ export function connectionCdpAttempts(database: Kysely<DatabaseSchema>) {
         // state function.
         const connection = await tx
           .selectFrom("agentConnections")
-          .select(["grantRevision", liveConnection().as("live")])
+          .select(["grantRevision", liveConnection(tx).as("live")])
           .where("id", "=", witness.connectionId)
           .forShare()
           .executeTakeFirst();

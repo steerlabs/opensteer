@@ -35,6 +35,7 @@ export function addIphoneFailureText(
         action: `add this ${noun}`,
         done: "added",
         reason: failure.reason,
+        ...(failure.said ? { said: failure.said } : {}),
       }).title;
     case "webview-outdated":
       return "Update Android System WebView and Chrome in the Play Store, then try again.";

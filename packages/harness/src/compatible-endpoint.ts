@@ -27,7 +27,15 @@ export const compatibleEndpointBaseUrlSchema = z
     "Enter an HTTP or HTTPS base URL without credentials, query, or fragment",
   );
 
+/** The longest an account may let its address take to answer. */
+const maxAnswerTimeoutMs = 60_000;
+/**
+ * How long an account's address may take to answer, where its engine's few seconds are not enough.
+ * Nobody waits that long: the registry says that the account is getting ready.
+ */
+export const AnswerTimeoutSchema = z.int().min(1_000).max(maxAnswerTimeoutMs).optional();
 export const CompatibleEndpointConfigSchema = z.strictObject({
+  answerTimeoutMs: AnswerTimeoutSchema,
   baseUrl: compatibleEndpointBaseUrlSchema.optional(),
   runtime: ModelServerRuntimeSchema.default("generic"),
   models: HarnessModelSettingsMapSchema.default({}),
@@ -259,7 +267,7 @@ export interface CompatibleEndpointDiscoveryOptions {
 
 function boundedTimeout(value: number | undefined): number {
   return value !== undefined && Number.isFinite(value)
-    ? Math.min(Math.max(value, 1), 10_000)
+    ? Math.min(Math.max(value, 1), maxAnswerTimeoutMs)
     : requestTimeoutMs;
 }
 

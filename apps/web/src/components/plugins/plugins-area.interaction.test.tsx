@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { controlledClientSession } from "@opensteer/client/test-support";
-import { MockHostClient, mockMacBookDeviceId } from "@opensteer/client/mock";
+import { MockHostClient, mockCompanyState, mockMacBookDeviceId } from "@opensteer/client/mock";
 import type { ConnectionController } from "@opensteer/client/connections";
 import type { HostClient } from "@opensteer/client/host";
 import { createId, RequestSchema } from "@opensteer/core";
@@ -33,15 +33,16 @@ const harness = vi.hoisted(() => ({
   client: null as unknown as HostClient,
   open: null as unknown as (input: PluginConnectInput) => void,
 }));
-vi.mock("../app-shell.js", () => ({
-  useShell: () => ({
+vi.mock("../app-shell.js", () => {
+  const useShell = () => ({
     hostClient: harness.client,
     snapshot: useSyncExternalStore(harness.client.subscribe, harness.client.getSnapshot),
     desktopBridge: null,
     openMobileNavigation: () => {},
     openPluginConnect: (input: PluginConnectInput) => harness.open(input),
-  }),
-}));
+  });
+  return { useOptionalShell: useShell, useShell };
+});
 /** The shell's part: the window that connects an account, over the page that asked for it. */
 function Area() {
   const [input, setInput] = useState<PluginConnectInput | null>(null);
@@ -682,4 +683,99 @@ it("keeps saved accounts visible through an outage and says beside Remove that i
   await press("Remove account");
   await until(() => !text().includes("Live account"), "the confirmed removal updated the list");
   expect(remove).toHaveBeenCalledTimes(1);
+});
+
+it("installs nothing from an address while the company takes no plugin of the person's own", async () => {
+  const { client } = await mount("/settings/plugins/catalog");
+  const address = () => button("Add by address");
+  expect(address().disabled).toBe(false);
+  await act(async () => client.mockCompany("limited"));
+  expect(address().disabled).toBe(true);
+  expect(document.getElementById(address().getAttribute("aria-describedby")!)?.textContent).toBe(
+    "Not allowed by Acme.",
+  );
+});
+
+it("says that the company doesn't allow a plugin, and offers only what the Home still does with it", async () => {
+  const client = await host();
+  const { provides } = mockCompanyState("limited")!;
+  client.mockCompany("limited", { provides: { ...provides, plugins: [] } });
+  await mount("/settings/plugins/installed/plg_linear", client);
+  await until(() => text().includes("Close stale issues"), "the Linear plugin loaded");
+  expect(document.querySelector(".plugins-status")?.textContent).toBe("Not allowed by Acme.");
+  // The state says it for the whole page, so no notice above the page says it again.
+  expect(document.querySelector(".notice")).toBeNull();
+  expect(document.querySelector('[aria-label="What it needs"]')).toBeNull();
+  const labels = [...document.querySelectorAll("button")].map(
+    (entry) => entry.getAttribute("aria-label") ?? entry.textContent,
+  );
+  for (const refused of ["Change Work workspace", "Start", "Use this version"])
+    expect(labels).not.toContain(refused);
+  expect(labels).not.toContain("Finish setting up Project updates");
+  for (const kept of ["Unlink Work workspace", "Remove Linear"]) expect(labels).toContain(kept);
+  // A schedule can be turned off, and not on again.
+  const schedule = () =>
+    document.querySelector<HTMLInputElement>('[aria-label="Run Close stale issues"]')!;
+  expect(schedule().disabled).toBe(false);
+  await act(async () => schedule().click());
+  await until(() => !schedule().checked, "the schedule turned off");
+  await until(() => schedule().disabled, "it stayed off");
+});
+
+it.each([
+  ["requires", true, "Acme set this up, so it can’t be changed or removed here."],
+  ["offers", false, "Acme set this up, so it can’t be changed here."],
+])(
+  "says of a plugin that the company %s whose it is, and offers no rename or version",
+  async (_, required, kept) => {
+    const client = await host();
+    const { provides } = mockCompanyState("joined")!;
+    const plugins = [{ ...provides.plugins[0]!, required }];
+    client.mockCompany("joined", { provides: { ...provides, plugins } });
+    await mount("/settings/plugins/installed/plg_linear", client);
+    await until(() => text().includes("Close stale issues"), "the Linear plugin loaded");
+    expect(text()).toContain("From Acme");
+    expect(text()).toContain(kept);
+    const labels = [...document.querySelectorAll("button")].map(
+      (entry) => entry.getAttribute("aria-label") ?? entry.textContent,
+    );
+    for (const own of ["Rename Linear", "Use this version"]) expect(labels).not.toContain(own);
+    // Only one it requires stays whatever the person does.
+    expect(labels.includes("Remove Linear")).toBe(!required);
+  },
+);
+
+it("offers what the company gives while the catalog can't be reached, and says so once", async () => {
+  const client = await host();
+  const read = client.rpc["plugins.catalog.list"].bind(client.rpc);
+  const found = await read({ limit: 30, search: "reminders" });
+  if (!found.ok) throw new Error("catalog read failed");
+  const [own] = found.data.items;
+  let company: { required: boolean } | undefined = { required: false };
+  const list = vi.fn(async () => ({
+    ...found,
+    data: {
+      items: [{ ...own!, ...(company ? { company } : {}) }],
+      cursor: null,
+      catalog: "unavailable" as const,
+    },
+  }));
+  Object.defineProperty(client.rpc, "plugins.catalog.list", { value: list });
+  await mount("/settings/plugins/catalog", client);
+  const line = "The plugin catalog can't be reached right now.";
+  await until(() => text().includes(line), "the catalog said it can't be reached");
+  expect(text().split(line)).toHaveLength(2);
+  expect(document.querySelector('[aria-label="Install Reminders"]')).not.toBeNull();
+  expect(text()).not.toContain("Start the list again");
+  await press("Try again");
+  await until(() => list.mock.calls.length === 2 && text().includes(line), "it was read again");
+  await press("Install Reminders");
+  await until(() => !!document.querySelector('[role="dialog"]'), "the install opened");
+  // Whoever has no company sees what they always did, also with entries the Home still has.
+  company = undefined;
+  act(() => root!.unmount());
+  document.body.replaceChildren();
+  await mount("/settings/plugins/catalog", client);
+  await until(() => text().includes(line), "the catalog said it can't be reached");
+  expect(text()).not.toContain("Reminders");
 });

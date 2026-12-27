@@ -302,7 +302,9 @@ export async function serveMcp(
     } as unknown as ConstructorParameters<typeof DeviceToolHandlers>[0]["devices"],
     access: {} as never,
   });
-  const connections = new ConnectionAuthenticator(new AgentConnectionStore(store.database));
+  const connections = new ConnectionAuthenticator(new AgentConnectionStore(store.database), {
+    company: store.company,
+  });
   service = lastService = new OpensteerMcpService({
     ...(options.onToolError ? { onToolError: options.onToolError } : {}),
     realtime,

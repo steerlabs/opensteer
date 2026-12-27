@@ -6,8 +6,8 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { createId } from "@opensteer/core";
 import type { RunnerIdentity } from "@opensteer/orchestration";
-import { HostMessageSchema } from "./engine-protocol.js";
-import { engineInventoryEmpty } from "./engine-storage.js";
+import { HostMessageSchema, noCompanyInEngine } from "./engine-protocol.js";
+import { engineDemand, engineInventoryEmpty } from "./engine-storage.js";
 import { PluginService } from "./plugin-service.js";
 import { PluginStopCoordinator } from "./plugin-stop-coordinator.js";
 import { firstToGoUnderMemoryPressure, memoryKills } from "./memory-pressure.js";
@@ -21,7 +21,7 @@ vi.mock("./memory-pressure.js", () => ({
 const active = vi.hoisted(() => new Map<string, string>());
 vi.mock("./engine-storage.js", () => ({
   engineActiveVersions: async () => active,
-  engineDemand: async () => ({ busy: false, dueInMs: null }),
+  engineDemand: vi.fn(async () => ({ busy: false, dueInMs: null })),
   engineInventoryEmpty: vi.fn(async () => false),
 }));
 
@@ -47,6 +47,70 @@ it("lists through the engine when the installed inventory cannot be read", async
     );
     expect(request).toHaveBeenCalledExactlyOnceWith("list", {}, caller, undefined, undefined);
   } finally {
+    await service.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it("starts no engine for the webhook of a plugin that may run nothing", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "opensteer-plugin-webhook-test-"));
+  const plugin = "app_252169e9-de1b-4743-a005-50b6ed1b1fa0";
+  const refused = [plugin];
+  const service = new PluginService({
+    processEntry: new URL("file:///unused.js"),
+    databaseUrl: "postgres://unused.invalid/unused",
+    dataDirectory: directory,
+    owner: "owner",
+    credentialKey: new Uint8Array(32),
+    origin: "https://fixture.invalid",
+    refusedPlugins: async () => refused,
+  });
+  const caller = { caller: "personal", mode: "automatic" } as const;
+  const hook = {
+    plugin,
+    subscription: "whk_one",
+    request: { url: "https://fixture.invalid/", method: "POST", headers: {}, body: "" },
+  };
+  const request = vi.spyOn(service, "request").mockResolvedValue({ status: 200 } as never);
+  try {
+    await expect(service.webhook(hook, caller)).rejects.toMatchObject({ code: "forbidden" });
+    expect(request).not.toHaveBeenCalled();
+    refused.pop();
+    await service.webhook(hook, caller);
+    expect(request).toHaveBeenCalledExactlyOnceWith("webhook", hook, caller, undefined);
+  } finally {
+    await service.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it("wakes for what is due once the company lets it, whatever an earlier look still answers", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "opensteer-plugin-rest-test-"));
+  const service = new PluginService({
+    processEntry: new URL("file:///unused.js"),
+    databaseUrl: "postgres://unused.invalid/unused",
+    dataDirectory: directory,
+    owner: "owner",
+    credentialKey: new Uint8Array(32),
+    origin: "https://fixture.invalid",
+    company: async () => noCompanyInEngine,
+  });
+  const demand = vi.mocked(engineDemand);
+  try {
+    await service.start();
+    vi.useFakeTimers();
+    const atTheGate = Promise.withResolvers<Awaited<ReturnType<typeof engineDemand>>>();
+    demand.mockClear().mockReturnValueOnce(atTheGate.promise);
+    const early = service.companyChanged();
+    await vi.waitFor(() => expect(demand).toHaveBeenCalledTimes(1));
+    demand.mockResolvedValueOnce({ busy: false, dueInMs: 600_000 });
+    await service.companyChanged();
+    atTheGate.resolve({ busy: false, dueInMs: null });
+    await early;
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(demand).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
     await service.close();
     await rm(directory, { recursive: true, force: true });
   }

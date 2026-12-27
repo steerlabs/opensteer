@@ -12,6 +12,7 @@ import {
   type HarnessSummary,
 } from "@opensteer/client/host";
 import { HarnessModelDescriptorSchema, type HostApiCommandOutput } from "@opensteer/protocol";
+import { ShellContext } from "../../app-shell.js";
 import { AiEngineSettings, DefaultModelSettings, ModelAccessSettings } from "./ai-engines.js";
 import { ExtraModels } from "./ai-account-models.js";
 
@@ -37,6 +38,7 @@ async function mount(personalLinux = false) {
   const render = async (
     transform?: (placement: ThreadPlacementOption) => ThreadPlacementOption,
     locations?: readonly EnvironmentSummary[],
+    accounts?: readonly HarnessSummary[],
   ) => {
     const snapshot = client.getSnapshot();
     const environments = (locations ?? snapshot.environments).map((environment) => ({
@@ -54,15 +56,18 @@ async function mount(personalLinux = false) {
     await act(async () => {
       root.render(
         <MemoryRouter>
-          <AiEngineSettings
-            client={client}
-            environments={environments}
-            harnesses={snapshot.harnesses}
-            onAddAccount={onAddAccount}
-            onAuthenticate={onAuthenticate}
-            onError={onError}
-            placements={transform ? placements.map(transform) : placements}
-          />
+          <ShellContext value={{ hostClient: client, snapshot } as unknown as ShellContext}>
+            <AiEngineSettings
+              client={client}
+              company={snapshot.company ?? null}
+              environments={environments}
+              harnesses={accounts ?? snapshot.harnesses}
+              onAddAccount={onAddAccount}
+              onAuthenticate={onAuthenticate}
+              onError={onError}
+              placements={transform ? placements.map(transform) : placements}
+            />
+          </ShellContext>
         </MemoryRouter>,
       );
     });
@@ -129,6 +134,49 @@ it("dates models kept through a failed check by when they were read, not checked
   expect(container.querySelector(".ai-bar__checked")?.textContent).toBe(
     "Saved models · from 15m ago",
   );
+});
+
+it("offers only what the Home still does with an account the company rules out", async () => {
+  const { client, container, render } = await mount();
+  const name = "demo@opensteer.test";
+  // New work starts on it, until the company allows none there.
+  expect(accountRow(container, name).textContent).toContain("Default");
+  client.mockCompany("limited");
+  await render();
+  expect(accountRow(container, name).textContent).toContain("Not allowed by Acme.");
+  expect(accountRow(container, name).textContent).not.toContain("Default");
+  await openAccount(container, name);
+  expect(container.querySelector(".ai-detail")!.textContent).not.toContain("Default");
+  const page = container.querySelector<HTMLElement>(".ai-detail")!;
+  expect(page.textContent).toContain("Not allowed by Acme.");
+  expect(page.querySelector('[role="switch"]')).toBeNull();
+  await act(async () =>
+    page.querySelector<HTMLButtonElement>('[aria-label^="More actions for"]')!.click(),
+  );
+  const items = [...document.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent);
+  expect(items).toEqual(["Rename", "Change color", "Sign out", "Remove account"]);
+});
+
+it("says at Add account that the company takes none, and offers no other way in", async () => {
+  const { client, container, render } = await mount();
+  const buttons = (label: RegExp) =>
+    [...container.querySelectorAll<HTMLButtonElement>("button")].filter((button) =>
+      label.test(button.getAttribute("aria-label") ?? button.textContent ?? ""),
+    );
+  // With no Codex account here, Codex waits for one.
+  const noCodex = () =>
+    client.getSnapshot().harnesses.filter(({ driverKind }) => driverKind !== "codex");
+  await render(undefined, undefined, noCodex());
+  expect(buttons(/^Sign in to Codex$/u)).toHaveLength(1);
+  client.mockCompany("limited");
+  await render(undefined, undefined, noCodex());
+  const [add] = buttons(/^Add account$/u);
+  expect(add!.disabled).toBe(true);
+  expect(document.getElementById(add!.getAttribute("aria-describedby")!)?.textContent).toBe(
+    "Not allowed by Acme.",
+  );
+  const ways = buttons(/^(?:Sign in|Install|Connect)/u);
+  expect(ways.filter(({ disabled }) => !disabled)).toEqual([]);
 });
 
 describe("adding an account", () => {

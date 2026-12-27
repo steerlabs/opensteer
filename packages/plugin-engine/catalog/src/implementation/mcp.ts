@@ -145,11 +145,13 @@ export const generateMcpApp = (
     readonly name: string;
     readonly url: string | undefined;
     readonly oauthDiscoveryUrl?: string | undefined;
+    readonly bearer?: true | undefined;
   },
   host: CatalogHost,
 ) =>
   Effect.gen(function* () {
     const url = yield* mcpUrl(input.url, host.egress.policy);
+    if (input.bearer) return yield* generateMcpSource(input.name, url, { kind: "bearer" });
     const discovery = yield* mcpUrl(input.oauthDiscoveryUrl ?? url, host.egress.policy);
     const detection = yield* detectMcpAccess({ url, discovery }, host);
     type Decision = Effect.Effect<McpSourceAccess, CatalogImportFailed>;

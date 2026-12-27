@@ -92,9 +92,14 @@ export interface AppRunnerHost {
   /**
    * The network an app's isolates use for global `fetch`, bound to that app. It opens the
    * credential handles the runner seals with `credentialKey`; see credential-handles.ts. Bound to
-   * a host API revision, it refuses that API's document unless it has the revision.
+   * a host API revision, it refuses that API's document unless it has the revision. It reaches a
+   * private network only at `privateOrigins`.
    */
-  readonly outbound: (app: string, hostApi: HostApiCheck | undefined) => Fetcher;
+  readonly outbound: (
+    app: string,
+    hostApi: HostApiCheck | undefined,
+    privateOrigins?: readonly string[],
+  ) => Fetcher;
   /** Seals the secret fields of providers that declare hosts. App code never holds it. */
   readonly credentialKey: Effect.Effect<CryptoKey>;
   /**
@@ -133,6 +138,11 @@ export interface AppInvocation {
    * Worker's network refuses that API's document unless it has this revision; see `HostApiCheck`.
    */
   readonly hostApi?: HostApiCheck;
+  /**
+   * The exact origins on a private network this app may reach, by the host's decision and never
+   * the app's. Every other private destination stays refused.
+   */
+  readonly privateOrigins?: readonly string[];
   readonly database: boolean;
   readonly command: HostRequest;
   readonly accounts: HostAccounts;
@@ -441,7 +451,7 @@ class ColdStartFailed extends Schema.TaggedError<ColdStartFailed>()("ColdStartFa
 export const appWorker = (
   invocation: Pick<
     AppInvocation,
-    "app" | "build" | "database" | "command" | "accounts" | "hostApi"
+    "app" | "build" | "database" | "command" | "accounts" | "hostApi" | "privateOrigins"
   >,
 ) =>
   // Requirement names are unique across scopes, so one record names the account set.
@@ -449,10 +459,14 @@ export const appWorker = (
     Effect.map((selection) => {
       // A Worker's network is bound when it loads, so each host API revision has its own app
       // Worker and its own facet Worker. The facet's database is the supervisor's, whichever loads.
-      const identity =
+      // So has each set of private origins an app may reach: another set is another network.
+      const revision =
         invocation.hostApi === undefined
           ? selection
           : `${selection}:${invocation.hostApi.revision}`;
+      const identity = invocation.privateOrigins?.length
+        ? `${revision}:${[...invocation.privateOrigins].sort().join(" ")}`
+        : revision;
       return {
         identity,
         mode: runsInFacet(invocation) ? ("facet" as const) : ("worker" as const),
@@ -806,6 +820,9 @@ export const makeAppRunner = (host: AppRunnerHost) => {
             identity,
             cacheNamespace: appCacheNamespace(invocation.build, invocation.hostApi),
             ...(invocation.hostApi === undefined ? {} : { hostApi: invocation.hostApi }),
+            ...(invocation.privateOrigins === undefined
+              ? {}
+              : { privateOrigins: invocation.privateOrigins }),
             body,
             headers: invocation.headers,
             write:
@@ -1005,7 +1022,11 @@ export const makeAppRunner = (host: AppRunnerHost) => {
         const reply = yield* start(name, load, {
           body,
           headers: invocation.headers,
-          globalOutbound: host.outbound(invocation.app, invocation.hostApi),
+          globalOutbound: host.outbound(
+            invocation.app,
+            invocation.hostApi,
+            invocation.privateOrigins,
+          ),
           elicit: capabilities.elicit,
           controls: capabilities.controls,
           ...(capabilities.workflow === undefined

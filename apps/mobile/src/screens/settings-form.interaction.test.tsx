@@ -107,6 +107,7 @@ describe("Settings → AI services on a phone", () => {
     overrides: Partial<AiAccountsForm> = {},
   ): AiAccountsForm {
     return {
+      addRefused: null,
       automaticUpdates: null,
       busyId: null,
       confirmation: null,
@@ -188,6 +189,35 @@ describe("Settings → AI services on a phone", () => {
         candidate.textContent?.includes("Add account"),
       ),
     ).toBe(false);
+  });
+
+  it("says why no account can be added, in place of every way to add one", async () => {
+    const onSetUpAi = vi.fn();
+    await render({ aiAccounts: aiAccounts(updatable), onSetUpAi, page: "ai" });
+    expect(document.body.textContent).toContain("Add an AI");
+    document.body.replaceChildren();
+    await render({
+      aiAccounts: aiAccounts(updatable, { addRefused: "Not allowed by Acme.", groups: [] }),
+      onSetUpAi,
+      page: "ai",
+    });
+    expect(document.body.textContent).toContain("Add accountNot allowed by Acme.");
+    expect(document.body.textContent).not.toContain("Add an AI");
+  });
+
+  it("says why no computer can be added, and nothing there can be pressed", async () => {
+    const onAddComputer = vi.fn();
+    const locations = [{ id: "env_main", title: "Studio Mac" }];
+    const form = { ...aiAccounts(updatable, { locations }), onAddComputer };
+    await render({ aiAccounts: form, page: "ai" });
+    await act(async () => button("Add a computer")!.click());
+    expect(onAddComputer).toHaveBeenCalledOnce();
+    document.body.replaceChildren();
+    const refused = { ...form, addComputerRefused: "Not allowed by Acme." };
+    await render({ aiAccounts: refused, page: "ai" });
+    expect(document.body.textContent).toContain("Add a computerNot allowed by Acme.");
+    const pressed = [...document.querySelectorAll("button")].map((entry) => entry.textContent);
+    expect(pressed.join()).not.toContain("Add a computer");
   });
 
   it("adds an account from its engine's group", async () => {

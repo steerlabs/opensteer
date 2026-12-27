@@ -54,6 +54,18 @@ export function connectionAccessModeOptions(kind: "agent" | "chat"): readonly Ac
     );
 }
 
+/** Modes an engine has and the Home lets nobody choose now, and why. */
+export interface WithheldAccessModes {
+  readonly modes: readonly ThreadAccessMode[];
+  readonly reason: string;
+}
+/** What an engine enforces here, and what the Home withholds of it. */
+export interface AccessModeOffer {
+  readonly accessModes: readonly ThreadAccessMode[] | null;
+  readonly engineName: string;
+  readonly withheldAccessModes?: WithheldAccessModes | null | undefined;
+}
+
 /**
  * Why this engine cannot be held to this mode, or null when it can. An engine
  * declares the modes it enforces and the Host refuses the rest, so a control
@@ -63,11 +75,10 @@ export function connectionAccessModeOptions(kind: "agent" | "chat"): readonly Ac
  */
 export function accessModeUnavailableReason(
   mode: ThreadAccessMode,
-  engine: {
-    readonly accessModes: readonly ThreadAccessMode[] | null;
-    readonly engineName: string;
-  },
+  engine: AccessModeOffer,
 ): string | null {
+  // A mode the engine has and the Home withholds: the Home's own reason, not the engine's fault.
+  if (engine.withheldAccessModes?.modes.includes(mode)) return engine.withheldAccessModes.reason;
   if (engine.accessModes === null || engine.accessModes.includes(mode)) return null;
   return `${engine.engineName} cannot enforce this mode`;
 }
@@ -76,14 +87,10 @@ export function accessModeUnavailableReason(
  * Why work cannot start in this mode on this engine, in the words a composer
  * shows beside its blocked send; null when the engine can enforce the mode.
  */
-export function accessModeConflict(
-  mode: ThreadAccessMode,
-  engine: {
-    readonly accessModes: readonly ThreadAccessMode[] | null;
-    readonly engineName: string;
-  },
-): string | null {
-  if (accessModeUnavailableReason(mode, engine) === null) return null;
+export function accessModeConflict(mode: ThreadAccessMode, engine: AccessModeOffer): string | null {
+  const reason = accessModeUnavailableReason(mode, engine);
+  if (reason === null) return null;
+  if (reason === engine.withheldAccessModes?.reason) return `${reason} Choose another access mode.`;
   const label = accessModeOptions.find((option) => option.mode === mode)?.label ?? mode;
   return `${engine.engineName} can't run in ${label}. Choose another access mode.`;
 }

@@ -1,3 +1,4 @@
+import { ofNoCompany } from "@opensteer/database/test-support/company";
 import type { RequestId } from "@opensteer/core";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { DeviceIdSchema, createId, HarnessIdSchema, type ContentPart } from "@opensteer/core";
@@ -67,11 +68,13 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
   let database: ReturnType<typeof createDatabase>;
   beforeAll(async () => {
     isolated = await createMachineAccessDatabase(baseDatabaseUrl!);
-    database = createDatabase({
-      applicationName: "host-agent-phone-journey-test",
-      connectionString: isolated.url,
-      maxConnections: 4,
-    });
+    database = ofNoCompany(
+      createDatabase({
+        applicationName: "host-agent-phone-journey-test",
+        connectionString: isolated.url,
+        maxConnections: 4,
+      }),
+    );
   }, 120_000);
   beforeEach(async () => {
     mcp.callHandler = undefined;

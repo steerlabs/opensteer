@@ -1,3 +1,4 @@
+import { ofNoCompany } from "./company.test-support.js";
 import { createId, type ThreadId, type UserId } from "@opensteer/core";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -43,7 +44,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   clone = await cloneTestDatabase("host", { fromSnapshotOf: atMain });
-  database = createDatabase({ connectionString: clone.url });
+  database = ofNoCompany(createDatabase({ connectionString: clone.url }));
 });
 
 afterEach(async () => {

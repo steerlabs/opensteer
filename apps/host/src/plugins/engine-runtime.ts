@@ -1,4 +1,5 @@
 import type { AuthoritySubject, ScheduledPluginInvocation } from "@opensteer/database";
+import { companyFromElsewhere, SharedCompany } from "@opensteer/database/company";
 import {
   scheduledExecutionId,
   workflowStarterRefusedMessage,
@@ -6,6 +7,7 @@ import {
 import {
   engineHomeTransaction,
   HomeCommits,
+  HomeCompany,
   homeStoreLoader,
   HomeStoreLoader,
 } from "./engine-home-transaction.js";
@@ -117,6 +119,8 @@ import {
   AccountRequired,
   defaultToolListingPolicy,
   makeDeclarationCache,
+  isWorkflowHeld,
+  workflowHeld,
   type PluginEngine,
   type ToolListOptions,
 } from "@opensteer/plugin-engine-sdk/core";
@@ -134,14 +138,22 @@ import {
 } from "@opensteer/plugin-engine-sdk/scheduling";
 import { generateCustomApp } from "@opensteer/plugin-engine-catalog";
 import { graphqlAppSource } from "@opensteer/plugin-engine-app-templates";
-import { DestinationRefused, safeHttpClient } from "@opensteer/plugin-engine-utils/safe-fetch";
+import {
+  DestinationRefused,
+  safeHttpClient,
+  type OwnAddress,
+} from "@opensteer/plugin-engine-utils/safe-fetch";
 import {
   disallowedOpenapiAddress,
   openapiImport,
   openapiNotices,
   openapiNoticesFile,
 } from "./openapi-import.js";
-import { defaultUrlPolicy, parseDestination } from "@opensteer/plugin-engine-utils/url-policy";
+import {
+  defaultUrlPolicy,
+  HttpOrigin,
+  parseDestination,
+} from "@opensteer/plugin-engine-utils/url-policy";
 import { skills, SkillsInput } from "@opensteer/plugin-engine-mcp";
 import {
   engineAccounts,
@@ -159,7 +171,10 @@ import {
   operations,
   scheduleSubject,
   callbackOperations,
+  homeHeldReason,
+  type EngineCompany,
   PluginServiceError,
+  pluginServerUnreachable,
   PluginBrokerError,
   pluginCallerSubject,
   type EngineInit,
@@ -168,6 +183,7 @@ import {
   type PluginOperation,
   type PluginCallback,
 } from "./engine-protocol.js";
+import { homeAddress, isThisComputer } from "./own-address.js";
 import { z } from "zod";
 import { WorkflowFailure, type ElicitationHandler, type HostContext } from "apps/contracts";
 
@@ -239,6 +255,16 @@ export async function startEngine(
   homeCommitted: (commits: readonly PersonalCommit[]) => void = () => {},
 ) {
   const started = performance.now();
+  let company: EngineCompany;
+  let leadsHome: ReturnType<typeof homeAddress>;
+  const inForce = new SharedCompany();
+  /** The Host says it anew with each change (`PluginService.companyChanged`). */
+  const hearOfCompany = (said: EngineCompany) => {
+    company = said;
+    leadsHome = homeAddress(said.home, config.selfOrigin?.origin);
+    inForce.set(companyFromElsewhere(said.inForce));
+  };
+  hearOfCompany(config.company);
   const stores = homeStoreLoader(phase);
   // Before workerd opens anything in it: the directory is this process's until it exits.
   phase("directory");
@@ -269,6 +295,7 @@ export async function startEngine(
         Effect.provideService(ToolApprovalTtlMs, config.limits.interactionTtlMs),
         Effect.provideService(CurrentActor, config.owner),
         Effect.provideService(HomeCommits, homeCommitted),
+        Effect.provideService(HomeCompany, inForce),
         Effect.provideService(HomeStoreLoader, stores.load),
       ),
       signal === undefined ? undefined : { signal },
@@ -336,6 +363,9 @@ export async function startEngine(
           changed: (plugin) => callback("changed", { plugin }),
           deployment: (app, build) => engineDeploymentOfBuild(sql, app, build),
         };
+        // Where nothing of a company's leads, asked at every connection it has the Host make.
+        const ownAddress: OwnAddress = (address) =>
+          leadsHome(address) || (!company.development && isThisComputer(address));
         const local = yield* workerdApps({
           directory: join(config.directory, "workerd"),
           blobs,
@@ -350,6 +380,8 @@ export async function startEngine(
               command,
             ),
           encryptionKey: Redacted.make(config.secret),
+          privateOrigins: (app) => company.origins[app],
+          ownAddress,
           ...(config.npmRegistry === undefined ? {} : { npmRegistry: config.npmRegistry }),
           ...(config.selfOrigin === undefined ? {} : { selfOrigin: config.selfOrigin }),
         });
@@ -384,6 +416,7 @@ export async function startEngine(
           engine: Deferred.await(ready),
           owner,
           blobs,
+          company: () => inForce.current !== null,
           diagnose: phase,
           purgeAccountData: (plugins) =>
             Effect.forEach(
@@ -560,7 +593,7 @@ export async function startEngine(
           Effect.gen(function* () {
             const request = yield* CurrentPluginRequest;
             const scheduledExecution = yield* CurrentScheduledExecution;
-            const { allowed, reason } = yield* callback("authorize", {
+            const { allowed, because, reason } = yield* callback("authorize", {
               caller: config.owner,
               mode: "automatic",
               operation:
@@ -575,7 +608,13 @@ export async function startEngine(
               ...(version ? { version } : {}),
             });
             if (allowed) return;
+            // A run waits before its step, and an occurrence stays due.
+            if (reason === homeHeldReason) return yield* Effect.fail(workflowHeld());
             if (refusal) return yield* Effect.fail(refusal());
+            if (because)
+              return yield* Effect.fail(
+                new WorkflowFailure({ reason: "approval", retryable: false, message: because }),
+              );
             return yield* Effect.fail(
               reason === "plugin-ask"
                 ? new WorkflowFailure({
@@ -848,9 +887,12 @@ export async function startEngine(
                 Effect.flatMap(({ app }) =>
                   standing(app, undefined, run).pipe(
                     Effect.mapError((error) =>
-                      Schema.is(WorkflowFailure)(error)
-                        ? error
-                        : new WorkflowFailure({ reason: "credentials", retryable: false }),
+                      isWorkflowHeld(error)
+                        ? // It stays queued, and is started by the next look at queued runs.
+                          new WorkflowFailure({ reason: "engine", retryable: true })
+                        : Schema.is(WorkflowFailure)(error)
+                          ? error
+                          : new WorkflowFailure({ reason: "credentials", retryable: false }),
                     ),
                   ),
                 ),
@@ -984,6 +1026,7 @@ export async function startEngine(
         yield* Effect.forkScoped(deliverEvents(engine, database.reactivity));
         const pages = enginePages(engine, local.runtime, blobs, database, accountAdapter);
         return {
+          ownAddress,
           configureOAuth,
           credentialAdapter,
           sql,
@@ -1074,9 +1117,41 @@ export async function startEngine(
           ),
         ),
       );
+    /** Ends what would keep an app, or these accounts of it, from being removed. */
+    const stopWork = (app: AppId, accounts?: readonly string[]) =>
+      Effect.gen(function* () {
+        if (!accounts)
+          for (const schedule of yield* engine.schedules.list({ app, owner }))
+            if (schedule.enabled)
+              yield* engine.schedules
+                .update({ app, owner, name: schedule.name, copy: schedule.id, enabled: false })
+                .pipe(Effect.provideService(CurrentScheduleEnabler, { kind: "person" }));
+        for (const webhook of yield* engine.webhooks.list({ app })) {
+          if (webhook.status === "stopped") continue;
+          if (accounts && !accounts.includes(webhook.sourceAccount)) continue;
+          const target = { app, subscription: webhook.id };
+          // It is taken off at the service where that still works, and given up here either way.
+          if ((yield* engine.webhooks.remove(target)).status === "disabled")
+            yield* engine.webhooks.confirmRemoval(target);
+        }
+        let cursor: typeof WorkflowTarget.Type.run | undefined;
+        do {
+          const page = yield* engine.apps.workflowRuns.list({
+            app,
+            ...(cursor ? { cursor } : {}),
+          });
+          for (const run of page.items)
+            if (!["complete", "errored", "terminated"].includes(run.status))
+              yield* engine.apps.workflowRuns.terminate({ app, run: run.id });
+          cursor = page.next;
+        } while (cursor);
+      });
     const savedAccounts = Effect.gen(function* () {
-      const accounts = yield* engine.accounts.list({ owner });
-      if (!accounts.length) return [];
+      const listed = yield* engine.accounts.list({ owner });
+      if (!listed.length) return [];
+      // The company's own are nobody's to look at, link or change.
+      const provided = new Set((yield* accountAdapter.provided()).map(({ account }) => account));
+      const accounts = provided.size ? listed.filter(({ id }) => !provided.has(id)) : listed;
       // Stored checks only. Opening Settings never invokes a plugin or contacts a provider.
       const health = yield* engine.accounts.listHealth({ owner, links: [] });
       const identities = new Map(
@@ -1143,6 +1218,24 @@ export async function startEngine(
             );
           return yield* composed.setAgentWorkStopped(operations.agentWork.input.parse(raw).stopped);
         }
+        if (operation === "company" || operation === "provideAccounts") {
+          if (context.caller !== config.owner)
+            return yield* Effect.fail(
+              new PluginServiceError("forbidden", "Plugin operation is not authorized"),
+            );
+          if (operation === "company") {
+            hearOfCompany(operations.company.input.parse(raw));
+            return null;
+          }
+          const input = operations.provideAccounts.input.parse(raw);
+          const app = AppId.make(input.plugin);
+          const gone = yield* accountAdapter.providedBeside(app, Object.keys(input.accounts));
+          if (gone.length) yield* stopWork(app, gone);
+          const result = yield* accountAdapter.provideAccounts(app, input.accounts);
+          yield* publishTools(app);
+          yield* composed.wakeWebhookSources;
+          return result;
+        }
         const id = fields.executionId;
         const execution = fields.execution ?? (id?.startsWith("owner:") ? id : undefined);
         const permission = yield* callback("authorize", {
@@ -1168,13 +1261,14 @@ export async function startEngine(
               yield* engine.apps.list({ owner, ...(ids ? { ids } : {}) }),
               (plugin) =>
                 Effect.gen(function* () {
-                  const metadata = yield* accountAdapter.metadata(plugin);
+                  const { readiness, links } = yield* accountAdapter.metadata(plugin);
                   const versions = input.versions
                     ? yield* engine.apps.versions({ app: plugin.id, owner })
                     : undefined;
                   return {
                     plugin: { ...plugin, slug: pluginNamespace(plugin.slug) },
-                    ...metadata,
+                    readiness,
+                    links,
                     ...(versions
                       ? {
                           versions: versions
@@ -1250,10 +1344,43 @@ export async function startEngine(
                   files = Schema.decodeUnknownSync(SourceFiles)(input.files);
                   name = input.name;
                 } else if (input.kind === "mcp") {
-                  files = (yield* generateCustomApp(
-                    { ...input, kind: "mcp" },
-                    { egress: composed.egress },
-                  )).files;
+                  const policy = {
+                    ...defaultUrlPolicy,
+                    allowedHttpOrigins: (input.privateOrigins ?? []).map((origin) =>
+                      HttpOrigin.make(origin),
+                    ),
+                  };
+                  const generated = generateCustomApp(
+                    {
+                      kind: "mcp",
+                      name: input.name,
+                      url: input.url,
+                      ...(input.bearer ? { bearer: true } : {}),
+                    },
+                    {
+                      egress: input.privateOrigins
+                        ? {
+                            policy,
+                            client: yield* safeHttpClient(policy, undefined, composed.ownAddress),
+                          }
+                        : composed.egress,
+                    },
+                  );
+                  files = (yield* input.privateOrigins
+                    ? generated.pipe(
+                        Effect.catchTag("CatalogImportFailed", ({ _tag, code, reason }) =>
+                          Effect.fail(
+                            new PluginServiceError(
+                              "engine",
+                              reason,
+                              code === "mcp_probe" || code === "mcp_timeout"
+                                ? pluginServerUnreachable
+                                : _tag,
+                            ),
+                          ),
+                        ),
+                      )
+                    : generated).files;
                   name = input.name;
                 } else if (input.kind === "graphql") {
                   files = (yield* graphqlAppSource({
@@ -1382,7 +1509,10 @@ export async function startEngine(
           case "detail": {
             const app = AppId.make(operations.detail.input.parse(raw).plugin);
             const plugin = yield* engine.apps.get({ app, owner });
-            const selected = yield* accountAdapter.accounts(app).pipe(Effect.option);
+            // What it declares is read by running it, which is not done for one that may not run.
+            const selected = permission.codeRefused
+              ? Option.none()
+              : yield* accountAdapter.accounts(app).pipe(Effect.option);
             const read = <A, E>(effect: Effect.Effect<A, E>) =>
               effect.pipe(Effect.catch(() => Effect.succeed(null)));
             const shown = yield* shownVersion(plugin);
@@ -1431,6 +1561,7 @@ export async function startEngine(
             const input = operations.skillsPage.input.parse(raw);
             const app = AppId.make(input.plugin);
             const plugin = yield* engine.apps.get({ app, owner });
+            if (permission.codeRefused) return skillsPage({ plugin, skills: { skills: [] } }, "");
             const accounts = yield* accountAdapter.accounts(app);
             return skillsPage(
               { plugin, skills: yield* engine.skills.list({ app, accounts }) },
@@ -1516,16 +1647,18 @@ export async function startEngine(
               { concurrency: "unbounded" },
             );
           }
-          case "remove":
-            return yield* engine.apps.remove({
-              app: AppId.make(operations.remove.input.parse(raw).plugin),
-              owner,
-            });
+          case "remove": {
+            const input = operations.remove.input.parse(raw);
+            const app = AppId.make(input.plugin);
+            if (input.stopWork) yield* stopWork(app);
+            return yield* engine.apps.remove({ app, owner });
+          }
           case "accounts": {
             return yield* savedAccounts;
           }
           case "updateAccount": {
             const input = operations.updateAccount.input.parse(raw);
+            yield* accountAdapter.notProvided(input.account);
             return yield* engine.accounts.update({
               owner,
               account: Schema.decodeUnknownSync(AccountId)(input.account),
@@ -1589,7 +1722,7 @@ export async function startEngine(
           case "unlinkAccount":
             const input = operations.unlinkAccount.input.parse(raw);
             yield* accountAdapter.unlink(input);
-            yield* publishTools(AppId.make(input.plugin));
+            if (!permission.codeRefused) yield* publishTools(AppId.make(input.plugin));
             yield* composed.wakeWebhookSources;
             return null;
           case "pinOAuth":

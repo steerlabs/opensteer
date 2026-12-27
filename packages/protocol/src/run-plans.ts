@@ -26,6 +26,10 @@ export const PinnedPluginSchema = z.strictObject({
   name: z.string().min(1).max(64),
   digest: z.string().regex(/^[a-f0-9]{64}$/u),
 });
+/** The one package of a company's skills. A Run waits for it, and never starts without. */
+export const companySkillsPackageId = "company-skills";
+/** What their names start with. No plugin's own name has an underscore. */
+export const companySkillsNamespace = "company_skills";
 export const runPluginsPlanMaxVersions = 4_096;
 
 export const RunPluginsPlanSchema = z.strictObject({

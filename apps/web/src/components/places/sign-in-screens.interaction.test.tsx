@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DeploymentAccessSnapshot } from "@opensteer/protocol/desktop";
+import { accountPortalSignInUrl } from "../../portal/account-portal.js";
 import { SignInScreen } from "./sign-in-screens.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -62,6 +63,18 @@ it("signs in with the provider the person picks, and waits on that provider in t
   expect(text()).toContain("Continue in your browser");
   expect(text()).toContain("Pick your Apple account there, then come back.");
   expect(document.querySelector('[role="status"]')?.textContent).toBe("Waiting for your browser");
+});
+
+it("goes to a company's own sign-in from the quiet link, and says what the browser asks", async () => {
+  const { bridge, render } = await show(signedOut);
+  await click("Use your company sign-in");
+  expect(bridge.signIn).toHaveBeenCalledExactlyOnceWith({ provider: "company" });
+  await render(authorizing);
+  expect(text()).toContain("Enter your work email there and sign in, then come back.");
+  // A browser goes through the website, which hands the same word to the account's sign-in.
+  expect(accountPortalSignInUrl("https://app.opensteer.test", "company")).toBe(
+    "https://app.opensteer.test/auth/sign-in?provider=company",
+  );
 });
 
 it("opens the browser's page again, or copies its link, when the browser didn't open", async () => {

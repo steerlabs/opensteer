@@ -37,6 +37,7 @@ import {
   runHasActiveGrant,
   runWasStopped,
   type RevokedRunGrant,
+  agentsHeldStop,
 } from "./run-grants.js";
 import {
   attemptForBinding,
@@ -75,9 +76,11 @@ import {
   type Message,
   type MessageOrigin,
   type Run,
+  programsHeld,
 } from "@opensteer/core";
 import { type InsertObject, type Transaction, sql, type Kysely } from "kysely";
-import { connectionState } from "./connection-liveness.js";
+import { companyOf } from "./company.js";
+import { connectionEnded, connectionWaits } from "./connection-liveness.js";
 import {
   jsonValue,
   threadExecutionIsAvailableToUser,
@@ -150,6 +153,8 @@ export type RunnerControlInput =
       readonly authority?: ThreadCallerAuthority;
       /** The teammate whose ask this task answers withdrew it; no one here stopped it. */
       readonly teamCancel?: { readonly teamId: string; readonly requestId: string };
+      /** Why the company ends it: the Run ends as failed, with this for the person to read. */
+      readonly companyStop?: string | undefined;
     }
   | {
       readonly idempotencyKey: string;
@@ -208,7 +213,7 @@ async function claimObservedCommand(
   let triggerAuthorityLost = false;
   if (observed.type === "trigger.execute") {
     const { held } = await transaction
-      .selectNoFrom(firingHeld(observed.id).as("held"))
+      .selectNoFrom(firingHeld(transaction, observed.id).as("held"))
       .executeTakeFirstOrThrow();
     if (held) return null;
     const candidate = await transaction
@@ -1306,16 +1311,18 @@ async function applyRunnerControl(
     actorPrincipalId,
     authoritySource: jsonValue(
       taskStopAuthority ??
-        (input.type === "run.interrupt" && input.forMove
-          ? moveStopAuthority(targetRunBinding)
-          : input.type === "run.interrupt" && input.teamCancel
-            ? { kind: "team-cancel", ...input.teamCancel }
-            : callerAuthoritySource(
-                input.type === "request.respond"
-                  ? input.agentResponder?.authority
-                  : input.authority,
-                input.requestedBy,
-              )),
+        (input.type === "run.interrupt" && input.companyStop
+          ? { kind: agentsHeldStop, message: input.companyStop }
+          : input.type === "run.interrupt" && input.forMove
+            ? moveStopAuthority(targetRunBinding)
+            : input.type === "run.interrupt" && input.teamCancel
+              ? { kind: "team-cancel", ...input.teamCancel }
+              : callerAuthoritySource(
+                  input.type === "request.respond"
+                    ? input.agentResponder?.authority
+                    : input.authority,
+                  input.requestedBy,
+                )),
     ),
     dispatcherId: null,
     environmentId: thread.environmentId,
@@ -1471,7 +1478,7 @@ export async function claimNextCommand(
       .where("commands.status", "=", "pending")
       .where(sqlDispatchableRunSteer("commands"))
       .where(sqlDispatchableRunRestart("commands"))
-      .where((expression) => expression.not(chatWorkHeld()))
+      .where((expression) => expression.not(chatWorkHeld(transaction)))
       .where((expression) =>
         expression.or([
           expression("commands.type", "not in", homeHeldCommandTypes),
@@ -1748,10 +1755,15 @@ export async function listPendingCommands(
       )
       .select("runs.personWaited as runPersonWaited")
       // A voice call and a compaction fail at once where a message waits for its account's sign-in.
+      // Nobody here can sign in to a company's account: its Run goes on to be told so.
       .select(
-        sql<boolean>`(runs.voice_session_id is not null or runs.maintenance is not null)`.as(
-          "runCannotWait",
-        ),
+        sql<boolean>`(runs.voice_session_id is not null or runs.maintenance is not null${
+          companyOf(database).current
+            ? sql` or exists (select 1 from harness_instances
+                where harness_instances.id = ${runAccount}
+                  and harness_instances.provided_by is not null)`
+            : sql``
+        })`.as("runCannotWait"),
       )
       .where("commands.status", "=", "pending")
       .where("runs.finishIntent", "is", null)
@@ -1795,7 +1807,7 @@ export async function listPendingCommands(
                   )
                   .select("ended_occurrence.id")
                   .whereRef("ended_occurrence.commandId", "=", "commands.id")
-                  .where(sql<boolean>`${connectionState()} = 'ended'`),
+                  .where(connectionEnded()),
               ),
             ]),
           )
@@ -1826,8 +1838,8 @@ export async function listPendingCommands(
       )
       .where(sql<boolean>`not ${workFollowsMainComputer()}`)
       // A paused chat's work waits for the chat, not for time: it is not listed until it is back.
-      .where(sql<boolean>`not ${chatRuns ? chatRunHeld() : sql`(${chatLinkedRun()})`}`)
-      .$if(ticks, (query) => query.where(sql<boolean>`not ${triggerWorkHeld()}`))
+      .where(sql<boolean>`not ${chatRuns ? chatRunHeld(database) : sql`(${chatLinkedRun()})`}`)
+      .$if(ticks, (query) => query.where(sql<boolean>`not ${triggerWorkHeld(database)}`))
       // Work this Home may not start now (lease, seal, moved) waits until it may; controls go on.
       .where((expression) =>
         expression.or([
@@ -1856,34 +1868,38 @@ function workFollowsMainComputer() {
     and ${taskFollowsMainComputer()})`;
 }
 /**
- * The command is a paused chat's work, held until the chat is back (asked of the one state
- * function): a Run in the chat's lineage or a message steered into one, or an automation's run
- * whose lineage is the chat
+ * The command is work of a paused chat, or of any connected agent while the company allows none,
+ * held until that is over (asked of the one state function): a Run in the chat's lineage or a
+ * message steered into one, or an automation's run whose lineage is the chat
  * (`triggers.origin_connection_id`, as authority and Disconnect read it). A paused chat's
  * schedule fires nothing, so only a tick enqueued before the pause is held here. Reads `commands`
  * and the left-joined `runs`.
  */
-function chatWorkHeld() {
-  return sql<boolean>`(${chatRunHeld()}
-    or ${triggerWorkHeld()})`;
+function chatWorkHeld(database: Kysely<DatabaseSchema>) {
+  return sql<boolean>`(${chatRunHeld(database)}
+    or ${triggerWorkHeld(database)})`;
 }
 /** A Run in a chat's lineage, or a message steered into one. */
 function chatLinkedRun() {
   return sql<boolean>`commands.type in ('run.execute', 'run.steer') and runs.connection_id is not null`;
 }
 /** The Run side of `chatWorkHeld`. */
-function chatRunHeld() {
+function chatRunHeld(database: Kysely<DatabaseSchema>) {
   return sql<boolean>`(${chatLinkedRun()}
       and exists (
         select 1 from agent_connections
         where agent_connections.id = runs.connection_id
-          and agent_connections.bridge_account_id is not null
-          and ${connectionState()} = 'waiting'))`;
+          and ${connectionWaits(database)}))`;
 }
 /** A move can pause an automation with a scheduled or webhook firing already
  * queued. A deliberate Run now stays available while paused, as before.
- * A paused chat holds all its work. Check both at listing and again at claim. */
-function firingHeld(commandId: ReturnType<typeof sql.ref> | CommandRow["id"]) {
+ * A paused chat holds all its work, and a company every program where its limit does. Check at
+ * listing and again at claim. */
+function firingHeld(
+  database: Kysely<DatabaseSchema>,
+  commandId: ReturnType<typeof sql.ref> | CommandRow["id"],
+) {
+  if (programsHeld(companyOf(database).policy)) return sql<boolean>`true`;
   return sql<boolean>`exists (
         select 1 from trigger_occurrences held_occurrence
         join triggers held_trigger on held_trigger.id = held_occurrence.trigger_id
@@ -1892,11 +1908,11 @@ function firingHeld(commandId: ReturnType<typeof sql.ref> | CommandRow["id"]) {
             held_trigger.origin_connection_id)
         where held_occurrence.command_id = ${commandId}
           and ((held_trigger.status = 'paused' and held_occurrence.event #>> '{source,kind}' <> 'manual')
-            or (agent_connections.bridge_account_id is not null
-              and ${connectionState()} = 'waiting')))`;
+            or (${connectionWaits(database)})))`;
 }
-function triggerWorkHeld() {
-  return sql<boolean>`(commands.type = 'trigger.execute' and ${firingHeld(sql.ref("commands.id"))})`;
+function triggerWorkHeld(database: Kysely<DatabaseSchema>) {
+  return sql<boolean>`(commands.type = 'trigger.execute'
+    and ${firingHeld(database, sql.ref("commands.id"))})`;
 }
 export function claimCommand(
   database: Kysely<DatabaseSchema>,

@@ -8,6 +8,7 @@ export { sameTranscriptGroup, turnReplyIds } from "./task-responses.js";
 export * from "./conversation-presentation.js";
 export * from "./client.js";
 export * from "./failure-text.js";
+export * from "./from-company.js";
 export * from "./sentence-parts.js";
 export * from "./deployment-policy.js";
 export * from "./browser-access.js";

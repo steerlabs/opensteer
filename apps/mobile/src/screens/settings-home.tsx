@@ -1,4 +1,4 @@
-import { connectedAgentsCopy } from "@opensteer/client/host";
+import { connectedAgentsCopy, type HostSnapshot } from "@opensteer/client/host";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import type { ReactNode } from "react";
 import { GeneralSettingsController } from "./settings-general-controller.js";
@@ -7,6 +7,7 @@ import { DevicesSettingsController } from "./settings-devices-controller.js";
 import { AiSettingsController } from "./settings-ai-controller.js";
 import { SignInsSettingsController } from "./settings-sign-ins-controller.js";
 import { ExternalAgentsSettingsController } from "./settings-external-agents-controller.js";
+import { useHostValue } from "../ui/mobile-client-context.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
@@ -29,6 +30,7 @@ export type SettingsDestination =
         | "Schedules"
         | "SettingsAI"
         | "SettingsAccount"
+        | "SettingsCompany"
         | "SettingsDevices"
         | "SettingsExternalAgents"
         | "SettingsGeneral"
@@ -70,11 +72,24 @@ export function SettingsScreen(props?: Partial<SettingsScreenProps>): ReactNode 
     }
     navigation.dispatch(StackActions.push(to.name, { deploymentId }));
   };
-  return <NativeSettingsPage sections={settingsHubSections({ open })} />;
+  return <SettingsHub deploymentId={deploymentId} open={open} />;
+}
+
+const selectCompanyName = (snapshot: HostSnapshot) => snapshot.company?.name ?? null;
+
+/** The hub names the company once there is one. */
+function SettingsHub(props: {
+  readonly deploymentId: string;
+  readonly open: (to: SettingsDestination) => void;
+}): ReactNode {
+  const company = useHostValue(useAttachedHost(props.deploymentId), selectCompanyName, null);
+  return <NativeSettingsPage sections={settingsHubSections({ company, open: props.open })} />;
 }
 
 /** The Settings hub's sections when Opensteer is open. */
 export function settingsHubSections(input: {
+  /** The company this Opensteer works for; its page is in the hub only then. */
+  readonly company?: string | null;
   readonly open: (to: SettingsDestination) => void;
 }): readonly NativeSettingsSection[] {
   const page = (
@@ -122,6 +137,9 @@ export function settingsHubSections(input: {
         page("setup", "Set up Opensteer", "checklist", { name: "SettingsSetup" }),
         page("general", "General", "gearshape", { name: "SettingsGeneral" }),
         page("account", "Account settings", "person.crop.circle", { name: "SettingsAccount" }),
+        ...(input.company
+          ? [page("company", input.company, "person.2", { name: "SettingsCompany" })]
+          : []),
         aiSharingRow(() => input.open({ name: "SettingsAiSharing" })),
       ],
     },

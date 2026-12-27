@@ -33,6 +33,7 @@ import {
   withPersonalTransaction,
 } from "@opensteer/database";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
+import { ofNoCompany, putCompanyInForce } from "@opensteer/database/test-support/company";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { createIntegrationId } from "@opensteer/integration-core/ids";
 import {
@@ -74,7 +75,7 @@ import { ServerSources } from "./server-source.js";
 
 async function fixture(test: TestContext) {
   const clone = await cloneTestDatabase("host");
-  const database = createDatabase({ connectionString: clone.url });
+  const database = ofNoCompany(createDatabase({ connectionString: clone.url }));
   test.onTestFinished(async () => {
     try {
       await database.destroy();
@@ -2386,10 +2387,11 @@ it("refuses publish, stage, install and activate before reserving, fencing, snap
 });
 
 /**
- * A program on a computer that went away with it running, and comes back as one plugin connection
- * after the computer itself: what a `ServerPart` sees of it, a step at a time.
+ * A program that runs on a computer, which went away with it unless it is `connected` still. Its
+ * plugin connection comes back after the computer itself: what a `ServerPart` sees of it, a step at
+ * a time.
  */
-async function leftRunning(test: TestContext) {
+async function leftRunning(test: TestContext, { connected = false } = {}) {
   const f = await fixture(test);
   const publishKey = `left-running-${randomUUID()}`;
   const draft = await f.plugins.reserve({
@@ -2447,7 +2449,7 @@ async function leftRunning(test: TestContext) {
       stagedServer: { computerId: f.home.runnerId, generation: staged.generation, tools: [] },
     });
   });
-  let stream: ReturnType<typeof connection> | undefined;
+  let stream = connected ? before : undefined;
   const openMcpSession = vi.fn(async () => {
     throw new Error("It was started");
   });
@@ -2485,7 +2487,7 @@ async function leftRunning(test: TestContext) {
     deviceId: async () => f.deviceId,
   });
   test.onTestFinished(() => part.close());
-  await part.onRunnerDisconnected(f.home.runnerId, before.runnerConnectionId);
+  if (!connected) await part.onRunnerDisconnected(f.home.runnerId, before.runnerConnectionId);
   return {
     ...f,
     openMcpSession,
@@ -2496,7 +2498,6 @@ async function leftRunning(test: TestContext) {
       expect(stopMcpServer).toHaveBeenCalledBefore(openMcpSession);
     },
     stopMcpServer,
-    comesBack: () => void (stream = connection()),
     /** Its plugin connection comes back under a pass that began without one, and has its own pass. */
     comesBackUnderAPass: async () => {
       const list = f.store.list.bind(f.store);
@@ -2531,6 +2532,34 @@ it("starts what the person started while its computer was away, though its plugi
   await f.comesBackUnderAPass();
   expect(await f.store.get(f.home.userId, f.pluginId)).toMatchObject({ desiredState: "running" });
   f.startedOnceAfterTheOldEnded();
+});
+
+it("starts what the company let go again, though its plugin connection comes back under that pass", async (test) => {
+  const f = await leftRunning(test);
+  putCompanyInForce(f.database, null, { closed: "Join Acme first." });
+  await f.part.reconcile(f.home.runnerId);
+  expect(f.openMcpSession).not.toHaveBeenCalled();
+  putCompanyInForce(f.database, { name: "Acme" });
+  await f.comesBackUnderAPass();
+  expect(await f.store.get(f.home.userId, f.pluginId)).toMatchObject({ desiredState: "running" });
+  f.startedOnceAfterTheOldEnded();
+});
+
+it("keeps what the person had running while its computer cannot say that it ended at the gate", async (test) => {
+  const f = await leftRunning(test, { connected: true });
+  putCompanyInForce(f.database, null, { closed: "Join Acme first." });
+  f.stopMcpServer.mockRejectedValue(new Error("The computer did not say"));
+  await f.part.reconcile(f.home.runnerId);
+  putCompanyInForce(f.database, { name: "Acme" });
+  await f.part.reconcile(f.home.runnerId);
+  const placed = () => f.store.get(f.home.userId, f.pluginId);
+  expect(await placed()).toMatchObject({ desiredState: "running" });
+  expect(f.openMcpSession).not.toHaveBeenCalled();
+  // It can now.
+  f.stopMcpServer.mockResolvedValue();
+  await f.part.reconcile(f.home.runnerId);
+  expect(await placed()).toMatchObject({ desiredState: "running" });
+  expect(f.openMcpSession).toHaveBeenCalledOnce();
 });
 
 it("keeps a replacement Start stopped when the earlier generation could not be stopped", async (test) => {

@@ -61,6 +61,7 @@ export const hostApiScopes = {
   "tabs.get": "session",
   "tabs.state": "session",
   "ui.get": "session",
+  "company.get": "session",
   "attachment.upload": "mutation",
   "attachment.get": "session",
   "attachment.content": "session",

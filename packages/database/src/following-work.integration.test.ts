@@ -195,7 +195,9 @@ describeStore("work that follows the main computer", (test) => {
         accounts,
         after: null,
       });
-    expect(await place(new Map())).toMatchObject({ placed: 0 });
+    // Its account has no counterpart there yet, or was not even looked for: the next round is due.
+    expect(await place(new Map([[task.harnessInstance.id, null]]))).toMatchObject({ placed: 0 });
+    await expect(place(new Map())).rejects.toMatchObject({ code: "conflict", retryable: true });
     const accounts = await account(f, there.environmentId, task.harnessInstance.id);
     expect(await place(accounts)).toMatchObject({ placed: 1 });
     expect(await place(accounts)).toEqual({ last: null, placed: 0 });
@@ -386,7 +388,11 @@ describeStore("work that follows the main computer", (test) => {
     expect(await place(others)).toMatchObject({ placed: 0 });
     const gone = await account(f, environmentId, task.harnessInstance.id);
     await remove(gone.get(task.harnessInstance.id)!.harnessInstanceId);
-    expect(await place(new Map([...gone, ...others]))).toMatchObject({ placed: 0 });
+    // Removed only after the accounts were matched: they are matched again.
+    await expect(place(new Map([...gone, ...others]))).rejects.toMatchObject({
+      code: "conflict",
+      retryable: true,
+    });
     await expect(
       continueAtMainComputer(f.database, {
         ownerId: task.userId,
@@ -431,6 +437,48 @@ describeStore("work that follows the main computer", (test) => {
     expect(await now()).toMatchObject({
       run: { harnessInstanceId: ownThere },
       task: others.get(other.id)!,
+    });
+  });
+
+  test("ends a Run for good that the company stops while a change cuts it off, and says why", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.startRunFixture("follow-company-stop");
+    const why = "Not allowed by Acme.";
+    // Recorded one after the other: first the change's stop, then the company's.
+    for (const stop of [{ forMove: true as const }, { companyStop: why }])
+      await f.store.enqueueRunnerControl({
+        type: "run.interrupt",
+        idempotencyKey: `follow-company-stop-${Object.keys(stop)[0]}`,
+        keepQueueRunning: true,
+        requestedBy: task.userId,
+        runId: task.run.id,
+        threadId: task.threadId,
+        ...stop,
+      });
+    await f.store.commitRunnerEvent({
+      environmentId: task.environmentId,
+      runnerBootId: task.runnerBootId,
+      runnerId: task.runnerId,
+      event: pendingEvent({
+        environmentId: task.environmentId,
+        bindingGeneration: task.bindingGeneration,
+        runId: task.run.id,
+        threadId: task.threadId,
+        ordinal: 1,
+        type: "run.interrupted",
+        data: { status: "interrupted" },
+      }),
+    });
+    expect(
+      await f.database
+        .selectFrom("runs")
+        .select(["status", "failure"])
+        .where("id", "=", task.run.id)
+        .executeTakeFirstOrThrow(),
+    ).toMatchObject({
+      status: "failed",
+      failure: { code: "agents-not-allowed", message: why, retryable: false },
     });
   });
 

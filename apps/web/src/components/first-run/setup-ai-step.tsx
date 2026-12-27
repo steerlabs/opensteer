@@ -7,6 +7,7 @@ import {
 import { CloudAiAway } from "../settings/sections/cloud-ai-away.js";
 import { SetupTelemetryControl } from "../settings/sections/desktop-telemetry.js";
 import {
+  companyRefuses,
   executionSelectionForPlacement,
   cloudAiSignIn,
   lastExecutionSelection,
@@ -24,7 +25,14 @@ import { EngineMark } from "../model-picker.js";
 import { OptionRow } from "../option-row.js";
 import { ProviderLogo } from "../provider-brand.js";
 import { ErrorNotice } from "../onboarding-card.js";
-import { setupAiRows, setupPlans, type SetupAiRow, type SetupPlan } from "./setup-ai.js";
+import {
+  companyAi,
+  ownAi,
+  setupAiRows,
+  setupPlans,
+  type SetupAiRow,
+  type SetupPlan,
+} from "./setup-ai.js";
 import { SetupFooter, SetupFrame, type SetupProgress } from "./setup-frame.js";
 import { usePlanAccount } from "./use-plan-account.js";
 
@@ -77,11 +85,18 @@ export function SetupAiStep({
       desktopDeployment?.onThisComputer === true);
   const preferBrowser =
     here || (main !== null && typeof desktopBridge?.receiveLoopbackAuthCallback === "function");
+  const refused = companyRefuses(snapshot.company, "accounts");
   const { more, rows } = useMemo(
-    () => setupAiRows(placements, snapshot.environments, { preferBrowser }),
-    [placements, preferBrowser, snapshot.environments],
+    () => setupAiRows(placements, snapshot.environments, { preferBrowser, refused }),
+    [placements, preferBrowser, refused, snapshot.environments],
   );
   const choices = rows.filter((row): row is ReadyRow => row.kind === "ready");
+  /** The company whose account is among those ready to use. */
+  const giver = choices.some(({ placement }) =>
+    snapshot.harnesses.some(({ company, id }) => company && id === placement.harnessInstanceId),
+  )
+    ? (snapshot.company?.name ?? "Your company")
+    : null;
   const plans = rows.filter((row): row is PlanRow => row.kind === "plan" && leads(row));
   const others = [...rows, ...more].filter((row): row is PlanRow => !leads(row));
   // Claude Code signs in on the computer itself, with the person's own CLI.
@@ -271,7 +286,15 @@ export function SetupAiStep({
 
   return (
     <SetupFrame
-      description={main?.managedWorkspace ? cloudAiSignIn : "Sign in to one you already pay for."}
+      description={
+        giver
+          ? companyAi(giver)
+          : refused
+            ? null
+            : main?.managedWorkspace
+              ? cloudAiSignIn
+              : "Sign in to one you already pay for."
+      }
       footer={
         <SetupFooter
           action={
@@ -318,6 +341,16 @@ export function SetupAiStep({
               </div>
             ) : null}
             {plans.map((row) => planView(row, true))}
+            {refused ? (
+              <OptionRow
+                as="content"
+                className="setup-ai__plan"
+                detail={refused}
+                framed
+                leading={<RadioPlace />}
+                title={ownAi}
+              />
+            ) : null}
             {others.length > 0 ? (
               <OptionRow
                 as="button"
@@ -337,7 +370,7 @@ export function SetupAiStep({
             <p className="setup-frame__note" role="status">
               <span aria-hidden className="spinner" /> Reconnecting to this computer…
             </p>
-          ) : rows.length === 0 && others.length === 0 ? (
+          ) : rows.length === 0 && others.length === 0 && !refused ? (
             <p className="setup-frame__note">
               No AI is available here yet. <Link to="/settings/ai">Add one in Settings</Link>
             </p>

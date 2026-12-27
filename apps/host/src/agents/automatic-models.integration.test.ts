@@ -1,3 +1,4 @@
+import { standInModelAccess } from "@opensteer/database/test-support/model-access";
 import {
   backgroundModelWants,
   createId,
@@ -6,11 +7,12 @@ import {
   ModelIdSchema,
   ModelProviderIdSchema,
   ModelSelectionSchema,
+  ownAccount,
   type AgentHomeSettings,
   type EnvironmentId,
   type Thread,
 } from "@opensteer/core";
-import type { HarnessInstanceRecord } from "@opensteer/database";
+import { companyInForce, type HarnessInstanceRecord } from "@opensteer/database";
 import {
   HarnessInstanceCatalogSchema,
   type AgentHomeSettingsFileView,
@@ -79,6 +81,8 @@ interface AccountSpec {
   readonly sourceId?: string;
   readonly models: readonly (readonly [providerId: string, modelId: string])[];
   readonly connections?: readonly HarnessObservedConnection[];
+  /** The company's key for an account it gave. */
+  readonly providedBy?: string;
   /** The catalog's own small model. */
   readonly light?: readonly [providerId: string, modelId: string];
 }
@@ -101,6 +105,7 @@ function world(
     isDefault: spec.isDefault ?? index === 0,
     reportedSignedOut: spec.reportedSignedOut ?? false,
     name: `Account ${index + 1}`,
+    providedBy: spec.providedBy ?? null,
     removedAt: null,
     runtimeRevision: 1,
     sourceId: spec.sourceId ?? spec.driverKind ?? "claude",
@@ -147,6 +152,7 @@ function world(
   const dependencies = {
     store: {
       database: owner.database,
+      ...standInModelAccess(),
       getAgentHomeSettings: async () => ({ settings, file }),
       listEnvironmentsForUser: async () => [
         {
@@ -165,6 +171,7 @@ function world(
           (harness) => input?.environmentIds.includes(harness.environmentId) ?? true,
         ),
       listHarnessCatalogs: async () => catalogs,
+      getHarnessInstance: async (id: string) => harnesses.find((harness) => harness.id === id),
       getThreadForOwner: async () => options.chat ?? null,
     },
     runners: {
@@ -207,6 +214,76 @@ const selection = (modelId: string) =>
     options: {},
   });
 describe("automatic model resolution on the Host", () => {
+  it("runs work about a chat only on accounts of the same owner as the chat's own", async () => {
+    // Each owner lacks a small model once, and the other's is right there.
+    for (const [own, company] of [
+      [[haiku, sonnet], [sonnet]],
+      [[sonnet], [haiku, sonnet]],
+    ] as const) {
+      const { dependencies, harnesses } = world([
+        { models: own },
+        { models: company, providedBy: "ai" },
+        { models: [haiku], providedBy: "other", driverKind: "codex" },
+      ]);
+      const [mine, given, second] = harnesses;
+      const usedFor = async (chat: HarnessInstanceRecord) => {
+        const { candidates } = await resolveAutomaticModels(dependencies, {
+          userId,
+          about: chat,
+          wants: backgroundModelWants,
+          original: {
+            environmentId: main,
+            harnessInstanceId: chat.id,
+            modelSelection: selection("claude-sonnet-5-5"),
+          },
+          canRun: anyAccount,
+        });
+        return new Set(candidates.map(({ harnessInstanceId }) => harnessInstanceId));
+      };
+      expect(await usedFor(mine!)).toEqual(new Set([mine!.id]));
+      const theirs = await usedFor(given!);
+      expect(theirs).toContain(given!.id);
+      expect(theirs).not.toContain(mine!.id);
+      // Two accounts of the company's have one owner.
+      expect([given!.id, second!.id]).toEqual(
+        expect.arrayContaining([...(await usedFor(second!))]),
+      );
+    }
+  });
+  it("names nothing where only the other owner has an account", async () => {
+    const { dependencies, harnesses } = world([{ models: [haiku], providedBy: "ai" }]);
+    const candidates = async (about: Pick<HarnessInstanceRecord, "providedBy">) =>
+      (
+        await resolveAutomaticModels(dependencies, {
+          userId,
+          about,
+          wants: backgroundModelWants,
+          canRun: anyAccount,
+        })
+      ).candidates.length;
+    expect(await candidates(ownAccount)).toBe(0);
+    expect(await candidates(harnesses[0]!)).toBe(1);
+  });
+  it("shows the same: names on an account of the owner of the one new tasks start on", async () => {
+    const { dependencies, harnesses } = world([
+      { models: [haiku, sonnet] },
+      { models: [haiku, sonnet], providedBy: "ai" },
+    ]);
+    const shown = async (startsOn: HarnessInstanceRecord) => {
+      await owner.store.rememberExecutionChoice(userId, {
+        selection: {
+          environmentId: main,
+          harnessInstanceId: startsOn.id,
+          modelSelection: selection("claude-sonnet-5-5"),
+        },
+      });
+      return (await readAutomaticModelPreview(dependencies, userId)).naming?.accountDisplayName;
+    };
+    const [mine, given] = harnesses;
+    dependencies.store.company.set(companyInForce({ rules: null, name: "Acme" }));
+    expect(await shown(given!)).toBe("Account 2");
+    expect(await shown(mine!)).toBe("Account 1");
+  });
   it("skips a refused default for both background work and new tasks while its catalog still looks ready", async () => {
     const { dependencies, harnesses } = world([
       { models: [haiku], reportedSignedOut: true },
@@ -214,6 +291,7 @@ describe("automatic model resolution on the Host", () => {
     ]);
     const { candidates } = await resolveAutomaticModels(dependencies, {
       userId,
+      about: ownAccount,
       wants: backgroundModelWants,
       canRun: anyAccount,
     });
@@ -238,6 +316,7 @@ describe("automatic model resolution on the Host", () => {
     ]);
     const { candidates } = await resolveAutomaticModels(dependencies, {
       userId,
+      about: ownAccount,
       wants: backgroundModelWants,
       canRun: anyAccount,
     });
@@ -256,6 +335,7 @@ describe("automatic model resolution on the Host", () => {
     ]);
     const { candidates } = await resolveAutomaticModels(dependencies, {
       userId,
+      about: ownAccount,
       wants: backgroundModelWants,
       original: {
         environmentId: main,
@@ -324,6 +404,7 @@ describe("automatic model resolution on the Host", () => {
     ]);
     const { candidates } = await resolveAutomaticModels(dependencies, {
       userId,
+      about: ownAccount,
       wants: () => [
         {
           kind: "model" as const,
@@ -425,6 +506,7 @@ describe("automatic model resolution on the Host", () => {
     ]);
     const { candidates } = await resolveAutomaticModels(dependencies, {
       userId,
+      about: ownAccount,
       wants: () => [
         {
           kind: "model" as const,
@@ -470,6 +552,7 @@ describe("automatic model resolution on the Host", () => {
     const own = harnesses[0]!.id;
     const { candidates, skipped } = await resolveAutomaticModels(dependencies, {
       userId,
+      about: ownAccount,
       wants: backgroundModelWants,
       original: {
         environmentId: main,

@@ -18,6 +18,7 @@ import {
   DesktopDownloadTargetSchema,
   desktopDownloadsActiveLimit,
   desktopDownloadsFinishedLimit,
+  desktopRefusal,
   type DesktopDownload,
   type DesktopDownloadActionResult,
   type DesktopDownloadsBridge,
@@ -153,6 +154,8 @@ export function desktopPreviewBridge(
   let previewHere = query.get("desktop-preview-here");
   const previewOffline = query.get("desktop-preview-offline") === "1";
   const previewAsleep = query.get("desktop-preview-asleep") === "1";
+  // `&desktop-preview-company=other`: IT tied this Mac to a company the account's isn't in.
+  const previewOtherCompany = query.get("desktop-preview-company") === "other";
   const accountDeploymentIds = new Set<string>();
   const personalDeploymentId = createId("deployment");
   const privateDeploymentId = createId("deployment");
@@ -600,6 +603,11 @@ export function desktopPreviewBridge(
     getLocalExecutionStatus: async (input) => localExecutionFor(input),
 
     addThisMac: async (input: { readonly deploymentId: string }) => {
+      if (previewOtherCompany)
+        throw desktopRefusal(
+          "This computer belongs to the company at opensteer.acme.example, so it can only use an Opensteer that joined it.",
+          true,
+        );
       if (previewAsleep) return { opened: false };
       selection = DesktopDeploymentSelectionSchema.parse({
         ...selection,

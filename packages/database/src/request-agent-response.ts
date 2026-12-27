@@ -23,7 +23,7 @@ import {
 } from "kysely";
 import "./connection.js";
 import { assertRequestRevision, requestFromRow } from "./request-persistence.js";
-import { connectionState } from "./connection-liveness.js";
+import { connectionEnded } from "./connection-liveness.js";
 import { connectionTaskRequestScope, threadExecutionAdmitted } from "./resource-access.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
 import { threadCallerLineageId } from "./thread-caller.js";
@@ -151,7 +151,7 @@ async function connectionRequestsQuery(
                           .selectFrom("agentConnections")
                           .select("agentConnections.id")
                           .whereRef("agentConnections.id", "=", "threads.originConnectionId")
-                          .where(connectionState(), "!=", "ended"),
+                          .where(eb.not(connectionEnded())),
                       ),
                     ]),
                 taskAskedBy(eb, authority.connectionId, scope),

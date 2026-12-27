@@ -39,6 +39,7 @@ import {
   type EnvironmentId,
 } from "@opensteer/core";
 import type { PendingAgentEvent } from "@opensteer/protocol";
+import { ofNoCompany } from "./company.test-support.js";
 import { createDatabase } from "./connection.js";
 import {
   cloneTestDatabase,
@@ -86,11 +87,13 @@ export async function createStoreFixture(
   const clone = await cloneTestDatabase("host", fromSnapshotOf ? { fromSnapshotOf } : {});
   try {
     const { database } = await ownTestDatabaseProducer(clone.url, async () => {
-      const database = createDatabase({
-        connectionString: clone.url,
-        applicationName: "opensteer-integration-test",
-        maxConnections: 6,
-      });
+      const database = ofNoCompany(
+        createDatabase({
+          connectionString: clone.url,
+          applicationName: "opensteer-integration-test",
+          maxConnections: 6,
+        }),
+      );
       return { database, close: () => database.destroy() };
     });
     await initialize?.(database);

@@ -58,6 +58,8 @@ const messages = {
   update: "current",
   hasPage: false,
   shared: false,
+  company: { required: false },
+  refused: "Not allowed by Acme.",
   taskId: null,
   updatedAt: "2026-12-22T10:00:00.000Z",
 } satisfies Record<keyof PluginSummaryView, unknown>;

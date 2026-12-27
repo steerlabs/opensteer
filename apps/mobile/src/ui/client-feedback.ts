@@ -194,7 +194,8 @@ export interface ActionWords {
 export function failureWords(error: unknown, words: ActionWords, own?: string): string | null {
   const issue = clientIssue(error, { operation: "action", label: words.label });
   if (issue === null) return null;
-  if (own !== undefined && ownsFailure(error)) return own;
+  // A Home's own sentence, such as what a company doesn't allow, says more than the screen's.
+  if (own !== undefined && ownsFailure(error) && !issue.said) return own;
   return failureSentence(
     presentClientIssue({
       ...issue,

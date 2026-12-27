@@ -15,6 +15,7 @@ import {
   connectAgent,
   connectBlocked,
   connectTiles,
+  companyRefuses,
   createAccessToken,
   createDedicatedProfile,
   expectAgentConnection,
@@ -35,10 +36,15 @@ import {
   type HostClient,
   type SetupCard,
 } from "@opensteer/client/host";
-import { useConnectionAttempts, type RemoteAccessController } from "@opensteer/client/react";
+import {
+  useConnectionAttempts,
+  useHostSelector,
+  type RemoteAccessController,
+} from "@opensteer/client/react";
 import type { ThreadAccessMode } from "@opensteer/core";
 import type { AgentConnection, AgentConnectionPendingSignIn } from "@opensteer/protocol";
 import { useShell } from "../../app-shell.js";
+import { AddButton } from "../../add-button.js";
 import { AgentLogo } from "../../agent-logo.js";
 import { CopyBlock } from "../../copy-block.js";
 import { Dialog } from "../../dialog.js";
@@ -211,8 +217,11 @@ export function ConnectAgentDialog({
     made !== null ? (connections?.find(({ id }) => id === made.id) ?? null) : null;
   const madeConnected =
     madeConnection !== null && madeConnection.lastUsedAt !== null ? madeConnection.label : null;
+  // The company takes no agents from outside: said in place of how to connect one.
+  const refused = useHostSelector(client, ({ company }) => companyRefuses(company, "agents"));
   // The ways to connect are shown: no token, sign-in or connected agent has taken their place.
   const choosing =
+    refused === null &&
     made === null &&
     consentFor === null &&
     done === null &&
@@ -234,6 +243,10 @@ export function ConnectAgentDialog({
       </div>
     ) : done !== null ? (
       <ConnectedDone connection={done} />
+    ) : refused !== null ? (
+      <p className="notice" role="status">
+        {refused}
+      </p>
     ) : reach.kind === "unavailable" ? (
       <SettingsError message={reach.detail} />
     ) : reach.kind === "off" && reach.thisComputer === null ? (
@@ -831,6 +844,7 @@ const heroAgents = ["claude", "chatgpt", "claude-code", "codex", "cursor"] as co
 
 /** Nobody connected yet: the agents people start with, one line, and the one button. */
 export function ConnectHero({ onConnect }: { readonly onConnect: (agent: string | null) => void }) {
+  const refused = companyRefuses(useShell().snapshot.company, "agents");
   return (
     <div className="card connect-hero">
       <ul className="connect-hero__tiles">
@@ -841,6 +855,7 @@ export function ConnectHero({ onConnect }: { readonly onConnect: (agent: string 
               <button
                 aria-label={agent.name}
                 className="connect-tile__logo connect-hero__tile"
+                disabled={refused !== null}
                 onClick={() => onConnect(id)}
                 title={agent.name}
                 type="button"
@@ -852,10 +867,10 @@ export function ConnectHero({ onConnect }: { readonly onConnect: (agent: string 
         })}
       </ul>
       <p className="connect-hero__line">{agentWords("agents.connect.hero")}</p>
-      <button className="btn btn--primary" onClick={() => onConnect(null)} type="button">
+      <AddButton className="btn btn--primary" kind="agents" onClick={() => onConnect(null)}>
         <Icon name="plus" />
         {agentWords("agents.connect.action")}
-      </button>
+      </AddButton>
     </div>
   );
 }

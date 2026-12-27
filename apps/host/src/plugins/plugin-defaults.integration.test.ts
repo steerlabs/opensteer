@@ -1,3 +1,4 @@
+import { ofNoCompany } from "@opensteer/database/test-support/company";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -57,7 +58,7 @@ const calendar = (build: number) => {
 /** The real catalog, publisher and updater over fake Macs, by a Host that carries build 1. */
 async function calendarHome(test: TestContext) {
   const clone = await cloneTestDatabase("host");
-  const database = createDatabase({ connectionString: clone.url });
+  const database = ofNoCompany(createDatabase({ connectionString: clone.url }));
   const directory = await mkdtemp(join(tmpdir(), "plugin-defaults-"));
   test.onTestFinished(async () => {
     await database.destroy();

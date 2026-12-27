@@ -59,7 +59,7 @@ async function setup(test: TestContext) {
           home.plugins.push(installed(id, digest));
         home.defaults[id] = pluginId;
         home.computers.find(({ deviceId }) => deviceId === command.deviceId)?.had.push(id);
-        return { pluginId, status: "installed" };
+        return { pluginId, version: 1, status: "installed" };
       },
     ),
     update: vi.fn<PluginUpdaterOptions["publisher"]["update"]>(
@@ -85,6 +85,7 @@ async function setup(test: TestContext) {
       catalog: {
         refresh,
         newest: async () => (id) => home.releases.get(id),
+        newestOf: async () => (source) => home.releases.get(source.id),
         defaults: () => [...home.releases.values()].filter((entry) => entry.default),
       },
       plugins: {

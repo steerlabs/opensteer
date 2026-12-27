@@ -82,7 +82,9 @@ export function AiSettingsForm(
   return (
     <>
       <Button label="Choose account and model" onPress={() => props.onChooseModel?.()} />
-      {props.onSetUpAi ? <Button label="Add an AI" onPress={() => props.onSetUpAi?.()} /> : null}
+      {props.onSetUpAi && !props.aiAccounts?.addRefused ? (
+        <Button label="Add an AI" onPress={() => props.onSetUpAi?.()} />
+      ) : null}
       {props.aiAccounts ? (
         <Accounts
           form={props.aiAccounts}
@@ -157,6 +159,11 @@ function Accounts({
         </Section>
       )}
       <Computer form={form} />
+      {form.addRefused === null ? null : (
+        <Section>
+          <Lines detail={form.addRefused} title="Add account" />
+        </Section>
+      )}
       {form.groups.map((group) => (
         <Section key={group.driverKind} title={group.name}>
           <EngineStatusView driverKind={group.driverKind} form={form} status={group.status} />
@@ -255,7 +262,9 @@ function Computer({ form }: { readonly form: AiSettingsAccounts }): ReactNode {
           </Text>
         </HStack>
       )}
-      {form.onAddComputer === undefined ? null : (
+      {form.onAddComputer === undefined ? null : form.addComputerRefused ? (
+        <Lines detail={form.addComputerRefused} title="Add a computer" />
+      ) : (
         <Button label="Add a computer" onPress={() => form.onAddComputer?.()} />
       )}
     </Section>

@@ -178,6 +178,21 @@ a.btn:hover {
   transform: scale(0.97);
 }
 
+/* A way to add something that is off, and why, under it. */
+.add-button {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-4);
+}
+.add-button__refused {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+:is(.connect-hero, .messaging-overview__empty) > .add-button {
+  align-items: center;
+}
 .btn:disabled,
 /* Busy, not unavailable: the button keeps its focus and its tab stop while
    the change it started is saving, and only stops answering. */

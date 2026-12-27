@@ -31,6 +31,7 @@ import {
   type AccessStanding,
   type RuleEffect,
 } from "./plugin-rule-store.js";
+import { companyPluginStanding, ruleUnderCompany } from "./plugin-company.js";
 import type { DatabaseSchema } from "./schema.js";
 import { desktopAppSigner, type AgentGrant, type AgentGrantTarget } from "@opensteer/core";
 import type { AccessChange, AccessTarget } from "@opensteer/protocol";
@@ -103,7 +104,7 @@ export async function accessSubject(
     if (target.kind !== "plugin" || (deviceId && !installed)) return null;
     const plugin = await db
       .selectFrom("plugins")
-      .select(["id", "name"])
+      .select(["id", "name", "source"])
       .where("id", "=", target.pluginId)
       .where("ownerId", "=", owner)
       .where("deleting", "=", false)
@@ -116,9 +117,12 @@ export async function accessSubject(
       .where("pluginId", "=", plugin.id)
       .executeTakeFirst();
     const account = target.source.kind === "account" ? target.source.accountId : undefined;
-    const parent = saved ?? defaultPluginRules;
+    const standing = companyPluginStanding(db, plugin.source);
+    const parent = ruleUnderCompany(saved ?? defaultPluginRules, standing);
     return {
       name: plugin.name,
+      /** Why the company keeps all of it from running, whatever the person chose. */
+      refused: standing.refused,
       // A decision about one tool reads both scopes with the tool itself (`decideInstallation`).
       installed: installed && { installation: installed, parent },
       rule: installed ? installationRule(parent, installed) : effectivePluginRule(parent, account),

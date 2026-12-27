@@ -425,7 +425,10 @@ describe("HarnessAuthenticationCoordinator", () => {
     expect(fixture.manageHarnessAuthentication).not.toHaveBeenCalled();
 
     fixture.setConnected(true);
-    await expect(fixture.coordinator.remove(target, signal)).resolves.toBeUndefined();
+    await expect(fixture.coordinator.remove(target, signal)).resolves.toEqual({
+      authentication: { status: "not-started" },
+      environmentStatus: "connected",
+    });
     expect(fixture.manageHarnessAuthentication.mock.calls.at(-1)?.[1]).toMatchObject({
       action: "remove",
       harness: { id: harnessInstanceId },

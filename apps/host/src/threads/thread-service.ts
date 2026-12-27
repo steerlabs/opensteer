@@ -5,19 +5,23 @@ import {
 import { newTaskSelection } from "../agents/new-task-selection.js";
 import type { AuthSessionId } from "@opensteer/core";
 import {
+  notAllowedByCompany,
   threadAccessModeAtMost,
+  enforceableAccessMode,
+  notAllowedBy,
   createId,
   DEFAULT_THREAD_ACCESS_MODE,
   provisionalThreadTitle,
   isAbsoluteThreadFolder,
   isPlaceContentPart,
-  modelAccessReason,
   OpensteerError,
+  usable,
   type UserId,
   type EnvironmentId,
   type HarnessId,
   type ThreadAccessMode,
-  type AllowedModels,
+  type CompanyPolicy,
+  type ModelAccess,
   type ModelSelection,
   type ThreadId,
   harnessDriverLabel,
@@ -82,7 +86,8 @@ export type ThreadServiceStore = Pick<
   OpensteerStore,
   | "clearThreadStartHold"
   | "confirmThreadUnconfirmedStop"
-  | "getAllowedModels"
+  | "company"
+  | "getModelAccess"
   | "getEnvironment"
   | "findThreadCreationByIdempotency"
   | "getAgentHomeSettings"
@@ -182,16 +187,25 @@ export class ThreadService {
       };
       let creation: Parameters<OpensteerStore["createThread"]>[0] | undefined;
       let inItsPlace: AccountInPlace | null = null;
+      let notPicked = false;
       if (!(await store.hasAcceptedThreadInput(actor.userId, command.idempotencyKey))) {
         const id = command.threadId ?? createId("thread");
         const moved = await this.movedFromCloud(actor, command);
         inItsPlace = moved && moved.inItsPlace;
-        const { environmentId, selection, accessMode, account } = await this.placeNewTask(
+        const placed = await this.placeNewTask(
           actor,
           moved ? { ...command, ...moved.place } : command,
         );
+        const { environmentId, selection, accessMode, account } = placed;
+        notPicked = placed.notPicked;
         if (!request.message.validateExecution)
-          assertAccessModeEnforceable(runners, environmentId, account.driverKind, accessMode);
+          assertAccessModeEnforceable(
+            runners,
+            environmentId,
+            account.driverKind,
+            accessMode,
+            store.company.policy,
+          );
         const devices = content.filter(
           (part) => part.type === "computer-app" || part.type === "phone",
         );
@@ -215,7 +229,7 @@ export class ThreadService {
           modelSelection: request.message.validateExecution
             ? request.message.validateExecution(
                 environmentId,
-                account.driverKind,
+                account,
                 accessMode,
                 await store.getHarnessCatalog(environmentId, account.id),
                 moved !== null,
@@ -236,7 +250,15 @@ export class ThreadService {
       const pages = content.filter((part) => part.type === "browser-page");
       const result = await commands.startThread({
         ...request,
-        ...(inItsPlace ? { message: { ...request.message, inItsPlace } } : {}),
+        ...(inItsPlace || notPicked
+          ? {
+              message: {
+                ...request.message,
+                ...(inItsPlace ? { inItsPlace } : {}),
+                ...(notPicked ? { notPicked } : {}),
+              },
+            }
+          : {}),
         ...(creation ? { creation } : {}),
         ...(pages.length
           ? {
@@ -293,7 +315,7 @@ export class ThreadService {
     actor: ThreadActor,
     command: Pick<
       Command<"thread.start">,
-      "environmentId" | "execution" | "folder" | "parentThreadId"
+      "environmentId" | "execution" | "folder" | "parentThreadId" | "picked"
     >,
   ) {
     const { store, runners } = this.options;
@@ -313,6 +335,9 @@ export class ThreadService {
         code: "not_found",
         message: "The computer chosen for this work no longer exists",
       });
+    // Under a company a task may start on what the Home puts first there, or uses while the
+    // person's own choice may not run. That is not their choice, and the app says so.
+    const notPicked = command.picked === false && store.company.current !== null;
     const selection =
       command.execution ?? (await newTaskSelection(store, actor.userId, environmentId));
     if (!selection)
@@ -359,11 +384,11 @@ export class ThreadService {
         code: "conflict",
         message: "The selected AI engine is not available where this work will run",
       });
-    return { environmentId, selection, accessMode, account };
+    return { environmentId, selection, accessMode, account, notPicked };
   }
   /** Opens a task with no message yet, as released apps do before they send the first one. */
   async create(userId: UserId, command: Command<"thread.create">) {
-    const { store, commands, runners } = this.options;
+    const { store, commands } = this.options;
     const actor = { kind: "person", userId } as const;
     const parent = command.parentThreadId
       ? await this.assertTarget(actor, command.parentThreadId)
@@ -391,14 +416,11 @@ export class ThreadService {
       ...(command.folder ? { folder: command.folder } : {}),
       ...(command.parentThreadId ? { parentThreadId: command.parentThreadId } : {}),
     });
-    assertAccessModeEnforceable(runners, environmentId, account.driverKind, accessMode);
+    const check = await this.executionCheck(modelSelection);
+    const catalog = await store.getHarnessCatalog(environmentId, account.id);
     const created = await commands.createThread({
       ...input,
-      modelSelection: assertModelSelectionAvailable(
-        (await store.getHarnessCatalog(environmentId, account.id)) ?? undefined,
-        modelSelection,
-        await store.getAllowedModels(),
-      ).modelSelection,
+      modelSelection: check(environmentId, account, accessMode, catalog).modelSelection,
     });
     return { ...created, type: command.type };
   }
@@ -406,14 +428,22 @@ export class ThreadService {
     selection: ModelSelection,
     carried = false,
   ): Promise<NonNullable<EnqueueThreadInputRequest["validateExecution"]>> {
-    const allowed = await this.options.store.getAllowedModels();
-    return (environmentId, driver, mode, catalog, movedAlong = false) => ({
-      accessModes: assertAccessModeEnforceable(this.options.runners, environmentId, driver, mode),
+    const { store, runners } = this.options;
+    const access = await store.getModelAccess();
+    return (environmentId, account, mode, catalog, movedAlong = false) => ({
+      accessModes: assertAccessModeEnforceable(
+        runners,
+        environmentId,
+        account.driverKind,
+        mode,
+        store.company.policy,
+      ),
       modelSelection: carried
         ? selection
         : movedAlong && catalog?.status !== "ready"
-          ? allowedModelSelection(selection, allowed)
-          : assertModelSelectionAvailable(catalog ?? undefined, selection, allowed).modelSelection,
+          ? allowedModelSelection(selection, access(account))
+          : assertModelSelectionAvailable(catalog ?? undefined, selection, access(account))
+              .modelSelection,
     });
   }
   private attachmentCheck(
@@ -527,11 +557,12 @@ export class ThreadService {
       thread.environmentId,
       harness.driverKind,
       thread.accessMode,
+      this.options.store.company.policy,
     );
     const available = assertModelSelectionAvailable(
       (await this.options.store.getHarnessCatalog(thread.environmentId, harness.id)) ?? undefined,
       command.modelSelection,
-      await this.options.store.getAllowedModels(),
+      (await this.options.store.getModelAccess())(harness),
     );
     const updated = await this.options.commands.updateThreadExecutionSelection({
       ...(actor.kind === "person"
@@ -920,18 +951,26 @@ interface AvailableModelSelection {
  * a mode the engine does support. Silence (an away work location, a driver that
  * cannot run) is not a declaration, so nothing is refused on it: that Thread is
  * already blocked from running by the checks that care about reachability.
+ *
+ * Answers with the modes work may have there, the company's ceiling included.
  */
 export function assertAccessModeEnforceable(
   runners: Pick<RunnerRegistry, "harnessAccessModes">,
   environmentId: EnvironmentId,
   driverKind: HarnessId,
   accessMode: ThreadAccessMode,
+  company: CompanyPolicy | null,
 ): readonly ThreadAccessMode[] {
   const advertised = runners.harnessAccessModes(environmentId, driverKind);
-  if (!advertised || advertised.includes(accessMode)) return advertised ?? [];
+  const ceiling = company?.access ?? null;
+  const offered = (advertised ?? []).filter(
+    (mode) => !ceiling || threadAccessModeAtMost(mode, ceiling),
+  );
+  if (enforceableAccessMode(advertised, accessMode, ceiling)) return offered;
+  if (company && !offered.length) throw notAllowedByCompany(notAllowedBy(company));
   throw new OpensteerError({
     code: "bad_request",
-    message: `${harnessDriverLabel(driverKind)} cannot enforce the ${accessMode} access mode. Available modes: ${advertised.join(", ")}`,
+    message: `${harnessDriverLabel(driverKind)} cannot enforce the ${accessMode} access mode. Available modes: ${offered.join(", ")}`,
   });
 }
 
@@ -940,16 +979,16 @@ export function assertAccessModeEnforceable(
  * as the Host stores it: under the id and native id the catalog gives it.
  */
 /** What can be said of a selection before its account has said which models it has. */
-function allowedModelSelection(selection: ModelSelection, allowed: AllowedModels | undefined) {
-  const refusal = modelAccessReason(allowed, selection);
-  if (refusal) throw new OpensteerError({ code: "conflict", message: refusal });
+function allowedModelSelection(selection: ModelSelection, access: ModelAccess) {
+  const answer = usable({ ...access, model: selection });
+  if (!answer.ok) throw new OpensteerError({ code: "conflict", message: answer.reason });
   return storedModelSelection(selection, undefined);
 }
 
 export function assertModelSelectionAvailable(
   catalog: HarnessInstanceCatalog | undefined,
   selection: ModelSelection,
-  allowed: AllowedModels | undefined,
+  access: ModelAccess,
 ): AvailableModelSelection {
   if (!catalog) {
     throw new OpensteerError({
@@ -965,7 +1004,7 @@ export function assertModelSelectionAvailable(
       retryable: isRetryableHarnessCatalogStatus(catalog.status),
     });
   }
-  const match = matchModelSelection(catalog.models, selection, "new", allowed);
+  const match = matchModelSelection(catalog.models, selection, "new", access);
   if (match.kind === "model-unavailable")
     throw new OpensteerError({ code: "conflict", message: match.reason });
   if (match.kind === "option-unavailable") {

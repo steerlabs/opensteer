@@ -1,3 +1,4 @@
+import { ofNoCompany } from "@opensteer/database/test-support/company";
 import { createId } from "@opensteer/core";
 import { agentHomeFilesCapability } from "@opensteer/protocol";
 import { sql } from "kysely";
@@ -35,7 +36,7 @@ import { initializePersonalState } from "./personal-state.js";
 it("invalidates Personal settings resources once when the hosting computer first makes personal settings ready", async () => {
   const directory = await realpath(await mkdtemp(join(tmpdir(), "personal-state-notice-")));
   const clone = await cloneTestDatabase("host");
-  const database = createDatabase({ connectionString: clone.url });
+  const database = ofNoCompany(createDatabase({ connectionString: clone.url }));
   try {
     const config = { agentHome: join(directory, "agent-home") };
     const personal = await seedPersonalFixture(database, config.agentHome);
@@ -118,7 +119,7 @@ it("invalidates Personal settings resources once when the hosting computer first
 
 it("finds the temporary computers in the same read as the hosting computer, with or without a Home yet", async () => {
   const clone = await cloneTestDatabase("host");
-  const database = createDatabase({ connectionString: clone.url });
+  const database = ofNoCompany(createDatabase({ connectionString: clone.url }));
   try {
     const personal = await seedPersonalFixture(database, "/configured-home");
     const store = new OpensteerStore(database);
@@ -202,7 +203,7 @@ it("finds the temporary computers in the same read as the hosting computer, with
 
 it("initializes Home from the hosting report and refuses a later path change", async () => {
   const clone = await cloneTestDatabase("host");
-  const database = createDatabase({ connectionString: clone.url });
+  const database = ofNoCompany(createDatabase({ connectionString: clone.url }));
   try {
     const personal = await seedPersonalFixture(database, "/configured-home");
     await database.deleteFrom("personalSettings").execute();
@@ -241,7 +242,7 @@ it("initializes Home from the hosting report and refuses a later path change", a
 
 it("tells the owner a Home still waiting for Agent home is not ready, and no one else anything new", async () => {
   const clone = await cloneTestDatabase("host");
-  const database = createDatabase({ connectionString: clone.url });
+  const database = ofNoCompany(createDatabase({ connectionString: clone.url }));
   try {
     const personal = await seedPersonalFixture(database, "/configured-home");
     await database.deleteFrom("personalSettings").execute();
@@ -291,7 +292,7 @@ it("tells the owner a Home still waiting for Agent home is not ready, and no one
 it("runs no PostgreSQL queries from idle queue and execution owners for five minutes", async () => {
   const clone = await cloneTestDatabase("host");
   const pool = new Pool({ connectionString: clone.url, idleTimeoutMillis: 0 });
-  const database = createDatabase({ connectionString: clone.url }, pool);
+  const database = ofNoCompany(createDatabase({ connectionString: clone.url }, pool));
   const store = new OpensteerStore(database);
   const channelStore = new ChannelStore(database);
   const failureStore = new AutomationFailureStore(database);

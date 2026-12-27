@@ -93,7 +93,7 @@ const server = (
   ...overrides,
 });
 const pluginServerView = (value: PluginServerView, hereId: string | null = null, chosen = 1) =>
-  view(value, machines, hereId, chosen);
+  view(value, machines, hereId, { chosenVersion: chosen });
 
 describe("pluginServerView", () => {
   it("shows each computer with its state, its own reason and its controls", () => {
@@ -131,6 +131,23 @@ describe("pluginServerView", () => {
     });
   });
 
+  it("only stops and removes one the Home lets nothing of run", () => {
+    const screen = view(
+      server([
+        place(studioId, "Studio Mac"),
+        place(laptopId, "MacBook Pro", { state: "stopped", desiredState: "stopped" }),
+      ]),
+      machines,
+      null,
+      { chosenVersion: 1, refused: "Not allowed by Acme." },
+    );
+    expect(screen.rows.map(({ canRemove, controls }) => ({ canRemove, ...controls }))).toEqual([
+      { canRemove: true, start: false, stop: true },
+      { canRemove: true, start: false, stop: false },
+    ]);
+    expect(screen).toMatchObject({ placement: null, secrets: false });
+  });
+
   it("puts a Mac app on any Mac, there or not, the one the person is at first", () => {
     const app = {
       kind: "app",
@@ -163,7 +180,7 @@ describe("pluginServerView", () => {
     const both = server([place(studioId, "Studio Mac"), place(laptopId, "MacBook Pro")], {
       kind: "app",
     });
-    expect(view(both, off, null, 1).rows.map(({ status }) => status)).toEqual([
+    expect(view(both, off, null, { chosenVersion: 1 }).rows.map(({ status }) => status)).toEqual([
       { label: "No access", tone: "muted" },
       { label: "Ready", tone: "ok" },
     ]);

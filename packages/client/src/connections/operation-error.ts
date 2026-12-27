@@ -27,6 +27,11 @@ export interface ClientFailure {
   readonly reason: string;
   readonly retryable: boolean;
   readonly outcomeUnknown?: true;
+  /**
+   * The Home's own sentence for what a company doesn't allow. Its reasons (`company-…`) name no
+   * company and need no words here: every place that shows a failure says this one as it is.
+   */
+  readonly said?: string;
 }
 export interface ClientFailureOptions extends ErrorOptions {
   readonly code?: string;
@@ -162,6 +167,10 @@ export function classifyClientFailure(error: unknown): ClientFailure {
             httpStatus >= 500 &&
             ["internal", "unexpected"].includes(code) &&
             reason === code))));
+  const said =
+    kind === "rejection" && provenance === "host" && reason.startsWith("company-")
+      ? stringField(error, "message")?.trim()
+      : undefined;
   return {
     classification: retryable ? "transient" : "blocked",
     kind,
@@ -170,6 +179,7 @@ export function classifyClientFailure(error: unknown): ClientFailure {
     reason,
     retryable,
     ...(outcomeUnknown ? { outcomeUnknown: true } : {}),
+    ...(said ? { said } : {}),
   };
 }
 

@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   engineAccessMode,
   executionChangeLabel,
+  homeAccessMode,
   keptPick,
   lastOutboxExecution,
   messageExecution,
@@ -48,6 +49,24 @@ describe("the mode an engine would run in", () => {
     );
     expect(engineAccessMode("approval-required", { accessModes: ["full-access"] })).toBeNull();
     expect(engineAccessMode("approval-required", { accessModes: null })).toBe("approval-required");
+  });
+
+  it("is the next stricter one under a limit of the Home's, as the Home runs it", () => {
+    const limited = (
+      accessModes: readonly ThreadAccessMode[],
+      modes: readonly ThreadAccessMode[] = ["full-access"],
+    ) => ({ accessModes, withheldAccessModes: { modes, reason: "Not allowed by Acme." } });
+    const three = ["approval-required", "auto-accept-edits", "auto"] as const;
+    expect(engineAccessMode("full-access", limited(three))).toBe("auto");
+    expect(engineAccessMode("approval-required", limited(three))).toBe("approval-required");
+    // Asked for Auto, which this engine never had.
+    expect(engineAccessMode("auto", limited(["approval-required", "auto-accept-edits"]))).toBe(
+      "auto-accept-edits",
+    );
+    expect(engineAccessMode("approval-required", limited(["auto"]))).toBeNull();
+    // An existing task keeps its mode and shows the one it runs in; without a limit, its own.
+    expect(homeAccessMode("full-access", limited(three))).toBe("auto");
+    expect(homeAccessMode("full-access", { accessModes: ["auto"] })).toBe("full-access");
   });
 });
 

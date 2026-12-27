@@ -32,6 +32,8 @@ export const WaitingInputViewSchema = z.object({
     execution: MessageExecutionViewSchema.optional(),
     /** What else holds it back: work left running on the engine it would replace. */
     waitsFor: z.enum(["background-work"]).optional().catch(undefined),
+    /** Why it waits, in the Home's words: the company allows no agent here that it waits for. */
+    waitingReason: z.string().optional(),
   }),
   canEdit: z.boolean(),
   canCancel: z.boolean(),

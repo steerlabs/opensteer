@@ -27,7 +27,7 @@ it.each([
     const requestId = createId("request");
     const act = vi.fn();
     const tools = new CommandTools({
-      database: {} as never,
+      database: { getExecutor: () => ({ adapter: {} }) } as never,
       registry: {} as never,
       administration: {} as never,
       requests: () => undefined,

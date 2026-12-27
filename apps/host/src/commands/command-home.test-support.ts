@@ -23,11 +23,13 @@ export interface CommandHomeOptions {
   readonly engine?: Parameters<typeof connectCallerMachine>[1]["engine"];
   readonly webDistribution?: HostConfig["webDistribution"];
   readonly homeFilesTransport?: HomeFilesTransport;
+  /** More of what the Host starts with. */
+  readonly start?: Parameters<typeof startPrivateMachineHost>[1];
 }
 
 export async function commandHome(
   close: (() => Promise<unknown>)[],
-  { engine, webDistribution, homeFilesTransport }: CommandHomeOptions = {},
+  { engine, webDistribution, homeFilesTransport, start }: CommandHomeOptions = {},
 ) {
   const database = await cloneTestDatabase("host");
   close.unshift(async () => database.drop?.());
@@ -35,6 +37,7 @@ export async function commandHome(
     logger: false,
     ...(homeFilesTransport ? { homeFilesTransport } : {}),
     ...(webDistribution ? { webDistribution } : {}),
+    ...start,
   });
   close.unshift(() => host.close());
   const machine = await connectCallerMachine(host, {

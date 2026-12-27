@@ -1,7 +1,10 @@
+import { renewConnectionWatches } from "./trigger-store.js";
+import { assertRaisedWithinCeiling } from "./access-ceiling.js";
 import {
   closeLostConnectionProposals,
   pendingConnectionProposals,
 } from "./command-proposal-reach.js";
+import { chatRefusals } from "./plugin-company.js";
 import { personalOwner, requirePersonalOwner } from "./personal-settings-store.js";
 import { withPersonalTransaction } from "./personal-transaction.js";
 import { activePersonalMutation, commitPersonalMutation } from "./personal-mutation.js";
@@ -24,6 +27,7 @@ import {
   isAgentGrantCoveringResource,
   minThreadAccessMode,
   threadAccessModeAtMost,
+  type ThreadAccessMode,
   type AgentGrant,
   type AgentGrantCoveringResource,
   type UserId,
@@ -1159,7 +1163,7 @@ export class AgentConnectionStore {
     const rows = await this.database
       .selectFrom("agentConnections")
       .selectAll()
-      .select(connectionState(now).as("connectionState"))
+      .select(connectionState(this.database, now).as("connectionState"))
       .where("userId", "=", userId)
       .$if(options.ids !== undefined, (query) => query.where("id", "in", options.ids!))
       // An approval the agent never finished is not a connection: it is never listed.
@@ -1189,9 +1193,10 @@ export class AgentConnectionStore {
         // is not live.
         const active =
           chat || row.principalKind === "plugin"
-            ? chatState === "live"
+            ? chatState === "live" || (!chat && chatState === "waiting")
             : connectionActive(row, now);
-        if (chat && chatState === "waiting") return view(row, "paused");
+        if (chat && (chatState === "waiting" || (active && facts.get(row.id)?.refused)))
+          return view(row, "paused");
         if (active && row.cleanupRequestedAt === null) return view(row, "active");
         const attempts = await connectionAttempts(this.database, row.id);
         const outstanding = outstandingAttempts(attempts);
@@ -1249,13 +1254,7 @@ export class AgentConnectionStore {
             .set({
               grantRevision: child.grantRevision + 1,
               ...(result.narrowed
-                ? {
-                    cleanupReason: "narrowed" as const,
-                    cleanupRequestedAt: now,
-                    cleanupMinimumGrantRevision: child.grantRevision + 1,
-                    cleanupMaximumMode: result.connection.accessMode,
-                    cleanupCompletedAt: null,
-                  }
+                ? narrowedTo(child.grantRevision + 1, result.connection.accessMode, now)
                 : {}),
             })
             .where("id", "=", child.id)
@@ -1276,7 +1275,7 @@ export class AgentConnectionStore {
     const found = await tx
       .selectFrom("agentConnections")
       .selectAll()
-      .select(connectionState(this.now()).as("connectionState"))
+      .select(connectionState(tx, this.now()).as("connectionState"))
       .where("id", "=", input.connectionId)
       .where("userId", "=", userId)
       .forNoKeyUpdate()
@@ -1313,6 +1312,7 @@ export class AgentConnectionStore {
     if (current.bridgeAccountId !== null && current.bridgeSenders !== null)
       assertBridgeGrant(current.bridgeSenders, current.bridgeConversationId !== null, grant);
     const accessMode = input.accessMode ?? current.accessMode;
+    assertRaisedWithinCeiling(tx, current.accessMode, accessMode);
     assertConnectionMode(current.bridgeAccountId === null ? "agent" : "chat", accessMode);
     // What each grant covers now, read together: removing or replacing a covering resource
     // withdraws what it covered, and replacing named things with one that covers them does not.
@@ -1337,15 +1337,7 @@ export class AgentConnectionStore {
         accessMode,
         grant: jsonValue(grant),
         grantRevision: current.grantRevision + Number(changed),
-        ...(narrowed
-          ? {
-              cleanupReason: "narrowed" as const,
-              cleanupRequestedAt: this.now(),
-              cleanupMinimumGrantRevision: current.grantRevision + 1,
-              cleanupMaximumMode: accessMode,
-              cleanupCompletedAt: null,
-            }
-          : {}),
+        ...(narrowed ? narrowedTo(current.grantRevision + 1, accessMode, this.now()) : {}),
       })
       .where("id", "=", current.id)
       .returningAll()
@@ -1396,6 +1388,38 @@ export class AgentConnectionStore {
       );
       return true;
     });
+  }
+  /**
+   * What every other agent and chat has under way ends, as under a grant narrowed to nothing: the
+   * company allows none of them now (`agentsHeld`). Their grants stay as the person gave them, and
+   * what they queued waits. A watch starts anew once they may work again.
+   */
+  async endAllWork(): Promise<void> {
+    const connections = await this.database
+      .selectFrom("agentConnections")
+      .select("id")
+      .where("revokedAt", "is", null)
+      .where("principalKind", "!=", "plugin")
+      .orderBy("id")
+      .execute();
+    for (const { id } of connections)
+      await commitPersonalMutation(this.database, async (tx, mutation) => {
+        const family = (await lockConnectionFamily(tx, id)).filter((row) => row.revokedAt === null);
+        for (const row of family)
+          await tx
+            .updateTable("agentConnections")
+            .set({
+              grantRevision: row.grantRevision + 1,
+              ...narrowedTo(row.grantRevision + 1, row.accessMode, this.now()),
+            })
+            .where("id", "=", row.id)
+            .execute();
+        await renewConnectionWatches(
+          tx,
+          family.map((row) => row.id),
+        );
+        mutation.react({ type: "agentGrantChanged" });
+      });
   }
   /** Takes an ended connection off the list; an active one must be disconnected first. */
   async remove(userId: UserId, id: string): Promise<void> {
@@ -1451,6 +1475,14 @@ export class AgentConnectionStore {
     });
   }
 }
+/** The cleanup that ends work admitted below this revision, or above this mode at it. */
+const narrowedTo = (revision: number, accessMode: ThreadAccessMode, now: Date) => ({
+  cleanupReason: "narrowed" as const,
+  cleanupRequestedAt: now,
+  cleanupMinimumGrantRevision: revision,
+  cleanupMaximumMode: accessMode,
+  cleanupCompletedAt: null,
+});
 /** What a person reads about a chat beside its row: where, who "me" is, why it is paused or ended. */
 interface ChatFacts {
   readonly accountName: string;
@@ -1458,6 +1490,8 @@ interface ChatFacts {
   readonly channelConnectionId: string;
   readonly me: { readonly displayName: string; readonly externalUserId: string } | null;
   readonly pausedBy: "you" | "needs-attention";
+  /** The plugin it goes through may run nothing now, so it holds what it receives. */
+  readonly refused: boolean;
   readonly pauseDetail: string | null;
   /** What becomes of a message sent while it is paused, from its transport; never promised. */
   readonly pausedMessages: "kept" | "lost";
@@ -1492,6 +1526,7 @@ async function chatFacts(
       "channelAccounts.status as accountStatus",
       "channelAccounts.connectionId",
       "channelConnections.statusDetail",
+      "channelConnections.pluginInstallationId",
       chatEndReason().as("endReason"),
       sql<string | null>`(select me.display_name from channel_identities me
         where me.account_id = channel_accounts.id and me.status = 'linked'
@@ -1506,6 +1541,18 @@ async function chatFacts(
     ])
     .where("agentConnections.id", "in", chatIds)
     .execute();
+  const refusals = await chatRefusals(database, rows);
+  // What it needs, if that is why it is paused. One the person paused is theirs to resume.
+  const attention = ({
+    accountStatus,
+    pluginInstallationId,
+    statusDetail,
+  }: (typeof rows)[number]) => {
+    const refused = refusals.get(pluginInstallationId);
+    return accountStatus === "needs-attention" || (refused && accountStatus !== "paused")
+      ? ({ pausedBy: "needs-attention", pauseDetail: refused ?? statusDetail } as const)
+      : ({ pausedBy: "you", pauseDetail: null } as const);
+  };
   // Each chat's most recent tasks, newest first.
   const tasks = await database
     .selectFrom("threads")
@@ -1541,8 +1588,8 @@ async function chatFacts(
           row.meName !== null && row.meId !== null
             ? { displayName: row.meName.slice(0, 160), externalUserId: row.meId }
             : null,
-        pausedBy: row.accountStatus === "needs-attention" ? "needs-attention" : "you",
-        pauseDetail: row.accountStatus === "needs-attention" ? row.statusDetail : null,
+        ...attention(row),
+        refused: refusals.has(row.pluginInstallationId),
         pausedMessages:
           channelProviderCatalog.find((entry) => entry.provider === row.provider)?.pausedMessages ??
           "lost",

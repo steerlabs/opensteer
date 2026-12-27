@@ -1,4 +1,5 @@
 import { expect } from "vitest";
+import { putCompanyInForce } from "./company.test-support.js";
 import { seedPersonalFixture } from "./personal-fixture.test-support.js";
 import { HarnessInstanceCatalogSchema } from "@opensteer/protocol";
 import { createId, HarnessIdSchema } from "@opensteer/core";
@@ -24,6 +25,18 @@ describeStore("AI setup", (it) => {
     await finish();
     expect(await revision()).toEqual(first);
     expect((await findPersonalSettings(database))?.aiSetup).toBe("done");
+  });
+  it("asks nobody whose company gives the only AI accounts, and asks again once it does not", async ({
+    storeFixture: { database },
+  }) => {
+    await seedPersonalFixture(database, "/tmp/ai-company");
+    const asked = async () => (await findPersonalSettings(database))?.aiSetup;
+    putCompanyInForce(database, { name: "Acme" });
+    expect(await asked()).toBe("due");
+    putCompanyInForce(database, { name: "Acme", limits: { companyOnly: ["accounts"] } });
+    expect(await asked()).toBe("done");
+    putCompanyInForce(database, null);
+    expect(await asked()).toBe("due");
   });
   it("finishes only on a runnable accepted capture, even with concurrent captures and a later sign-out", async ({
     storeFixture: { database, store },

@@ -5,6 +5,7 @@ import { idleTaskWork, TaskWorkSchema, type ThreadId } from "@opensteer/core";
 import { expect } from "vitest";
 import { withPersonalReadTransaction } from "./personal-transaction.js";
 import { readTaskWork } from "./task-work.js";
+import { ofNoCompany } from "./company.test-support.js";
 import { createDatabase } from "./connection.js";
 import { createStoreFixture } from "./store.integration.test-support.js";
 import { ownTestDatabaseProducer } from "./test-database.test-support.js";
@@ -17,9 +18,7 @@ export async function createPersonalStateFixture(suffix: string) {
       fixture.database,
     );
     const { database } = await ownTestDatabaseProducer(fixture.databaseUrl, async () => {
-      const database = createDatabase<DatabaseSchema>({
-        connectionString: fixture.databaseUrl,
-      });
+      const database = ofNoCompany(createDatabase({ connectionString: fixture.databaseUrl }));
       return { database, close: () => database.destroy() };
     });
     const attempt = await database

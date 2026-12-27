@@ -14,6 +14,9 @@ export const databaseLockOrder = [
   "client_sync_state",
   // A work claim reads this Home's main-computer row shared before the work it claims.
   "main_computer",
+  // The same claim reads its company's row shared next, and a company's new rules commit under it,
+  // before the accounts, plugins and work they take away.
+  "company_connection",
   "browser_tab_opens",
   // The 0029 fence occupies the same rank before the offline rename.
   "deployment_event_state",

@@ -4,6 +4,7 @@ import { normalizeThreadFolder, type TaskGroupView } from "@opensteer/core";
 import {
   assertMessageLogin,
   blockedChoiceReason,
+  companyRefuses,
   enqueueDraft,
   localRow,
   managerStart,
@@ -49,6 +50,7 @@ import { homeChoice } from "../workspace/navigation.js";
 import { SheetHandle } from "../workspace/sheet-handle.js";
 import { useWorkspace } from "../workspace/workspace-context.js";
 import { useComposerContext } from "../workspace/composer-context.js";
+import { CompanyHeldNotice } from "../company/company-lazy.js";
 import { MainComputerHeldNotice } from "../devices/main-computer-card.js";
 import { HomeAsks, useHomeAsks } from "../asks-in-place.js";
 import { AddDeviceCards } from "./add-device-cards.js";
@@ -185,6 +187,7 @@ function HomeDraft(props: HomeDraftProps) {
         <ComposerNoticeArea>
           <HomeAsks />
           <MainComputerHeldNotice />
+          <CompanyHeldNotice />
           <NewTaskComposer
             {...props}
             onSuggestionApplied={(key) =>
@@ -217,6 +220,7 @@ function HomeDraft(props: HomeDraftProps) {
       needsAccount={
         snapshot.loadedResources.includes("harness") &&
         snapshot.harnesses.length === 0 &&
+        companyRefuses(snapshot.company, "accounts") === null &&
         !cloudComputerStarting(snapshot)
       }
       onConnectAccount={() => void navigate("/settings/ai")}
@@ -418,6 +422,7 @@ function NewTaskComposer({
           folder,
           groupId: group?.id,
           manager,
+          picked: execution.picked,
           selection: startingSelection,
         },
       ),

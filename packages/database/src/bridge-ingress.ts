@@ -10,7 +10,7 @@ import {
 import { sha256Base64Url } from "@opensteer/core/crypto";
 import { OpensteerError, type ThreadId, type UserId } from "@opensteer/core";
 import { sql, type Kysely, type Transaction } from "kysely";
-import { channelSourceAllows, enqueueChannelConversationStatus } from "./channel-deliveries.js";
+import { channelSource, enqueueChannelConversationStatus } from "./channel-deliveries.js";
 import { admitBridgeSender } from "./bridge-admission.js";
 import { chatAccountState } from "./connection-liveness.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
@@ -164,7 +164,9 @@ export async function decideBridgeIngress(
     const parsed = NormalizedChannelEventSchema.safeParse(ingress.event);
     if (!parsed.success) return ignore("The message could not be read");
     const event = parsed.data;
-    if (!(await channelSourceAllows(tx, ingress.accountId, false)))
+    const source = await channelSource(tx, ingress.accountId, false);
+    if (source === "waiting") return giveBack();
+    if (source === "ended")
       return ignore("The computer's app connection no longer allows this channel");
     const text = chatMessageText(event);
 

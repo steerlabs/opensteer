@@ -1,5 +1,7 @@
-import { sql, type RawBuilder } from "kysely";
-import type { BridgeEndedBy } from "./schema.js";
+import { sql, type Kysely, type RawBuilder } from "kysely";
+import { notAllowedBy } from "@opensteer/core";
+import { companyOf } from "./company.js";
+import type { BridgeEndedBy, DatabaseSchema } from "./schema.js";
 
 /**
  * Where a connection stands, from one statement, for every query that reads an
@@ -13,7 +15,8 @@ import type { BridgeEndedBy } from "./schema.js";
  *   Runner removed, or its own driver detached).
  * - `waiting`: a chat that has not ended, whose account is paused (or needs attention) or whose
  *   channel is paused, including a Mac whose Messages is refused or read-only or whose device is off. It holds what it receives and makes, and acts on none of it, until it is
- *   back.
+ *   back. So does every connected agent and chat while the company lets no other agent work here
+ *   (`agentsHeld`), and what a plugin does for one.
  * - `live`: otherwise.
  */
 export type ConnectionState = "live" | "waiting" | "ended";
@@ -122,24 +125,47 @@ export function activePluginBinding(): RawBuilder<boolean> {
 }
 
 export function connectionState(
+  database: Kysely<DatabaseSchema>,
   now: Date = new Date(),
+  parentLive?: RawBuilder<boolean>,
+): RawBuilder<ConnectionState> {
+  return stateSql(agentsHeld(database) !== null, now, parentLive);
+}
+
+/** Why no other agent and no chat works here now; null when the company allows them. */
+export function agentsHeld(database: Kysely<DatabaseSchema>): string | null {
+  const { policy } = companyOf(database);
+  return policy?.only.has("agents") ? notAllowedBy(policy) : null;
+}
+
+/** `held`: nothing but a plugin's own connection is live, and what would be waits. */
+function stateSql(
+  held: boolean,
+  now: Date,
   parentLive: RawBuilder<boolean> = sql<boolean>`exists (
     select 1 from agent_connections parent
     where parent.id = agent_connections.parent_connection_id
       and parent.user_id = agent_connections.user_id and ${liveMcpParent(now)})`,
 ): RawBuilder<ConnectionState> {
+  const live = held ? sql`'waiting'` : sql`'live'`;
+  const chat = chatAccountState(chatAccount);
+  const itsOwn = sql`agent_connections.parent_connection_id is null`;
+  const forAnother = held
+    ? sql`when ${activePluginBinding()} and not (${itsOwn}) and ${parentLive} then 'waiting'
+      `
+    : sql``;
   return sql<ConnectionState>`(case
     when agent_connections.revoked_at is not null then 'ended'
     when agent_connections.principal_kind = 'plugin' then (case
-      when ${activePluginBinding()} and (agent_connections.parent_connection_id is null or ${parentLive})
+      ${forAnother}when ${activePluginBinding()} and (${itsOwn} or ${parentLive})
         then 'live' else 'ended' end)
     when agent_connections.bridge_account_id is null then (case
       when agent_connections.connected_at is not null
-        and agent_connections.expires_at > ${now}::timestamptz then 'live'
+        and agent_connections.expires_at > ${now}::timestamptz then ${live}
       else 'ended' end)
     when not ${chatHoldsTasks} then 'ended'
     when not ${chatOwnerHolds} then 'ended'
-    else ${chatAccountState(chatAccount)} end)`;
+    ${held ? sql`when ${chat} = 'ended' then 'ended' else 'waiting'` : sql`else ${chat}`} end)`;
 }
 
 /**
@@ -157,24 +183,41 @@ export function chatEndReason(): RawBuilder<BridgeEndedBy | null> {
 }
 
 /** The connection carries authority now. */
-export function liveConnection(now: Date = new Date()): RawBuilder<boolean> {
-  return sql<boolean>`(${connectionState(now)} = 'live')`;
+export function liveConnection(
+  database: Kysely<DatabaseSchema>,
+  now: Date = new Date(),
+): RawBuilder<boolean> {
+  return sql<boolean>`(${connectionState(database, now)} = 'live')`;
+}
+
+/** It waits: a chat its account or computer holds, or whatever the company holds. */
+export function connectionWaits(database: Kysely<DatabaseSchema>): RawBuilder<boolean> {
+  const waits = sql<boolean>`${connectionState(database)} = 'waiting'`;
+  return agentsHeld(database)
+    ? waits
+    : sql<boolean>`agent_connections.bridge_account_id is not null
+      and ${waits}`;
+}
+
+/** It has no authority and never will again, which no company's limit makes so. */
+export function connectionEnded(now: Date = new Date()): RawBuilder<boolean> {
+  return sql<boolean>`${stateSql(false, now)} = 'ended'`;
 }
 
 /** A chat that has not ended: it may take what it is sent, and hold it while it waits. */
 export function chatNotEnded(now: Date = new Date()): RawBuilder<boolean> {
-  return sql<boolean>`(${connectionState(now)} <> 'ended')`;
+  return sql<boolean>`(${stateSql(false, now)} <> 'ended')`;
 }
 
 /** A chat that has ended and is not yet revoked: the Disconnect worker revokes it. */
 export function chatEndedUnrevoked(now: Date = new Date()): RawBuilder<boolean> {
   return sql<boolean>`(agent_connections.bridge_account_id is not null
-    and agent_connections.revoked_at is null and ${connectionState(now)} = 'ended')`;
+    and agent_connections.revoked_at is null and ${connectionEnded(now)})`;
 }
 
 export function pluginEndedUnrevoked(now: Date = new Date()): RawBuilder<boolean> {
   return sql<boolean>`(agent_connections.principal_kind = 'plugin'
-    and agent_connections.revoked_at is null and ${connectionState(now)} = 'ended')`;
+    and agent_connections.revoked_at is null and ${connectionEnded(now)})`;
 }
 
 /** An unexpired MCP connection, or any bridge: what expiry maintenance may look at. */

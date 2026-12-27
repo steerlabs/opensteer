@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { sql } from "kysely";
-import { publishTestPlugin } from "./plugin-publication.test-support.js";
+import { runOnMessages } from "./messages-chat.test-support.js";
 
 import {
   channelProviderCatalog,
@@ -423,40 +422,7 @@ describeStore("a chat is live, waiting or ended, and every layer reads which", (
     const { database, store } = storeFixture;
     // The chat's transport runs on the person's Mac, through its Messages app at read and send.
     const deviceId = await store.requireSelfDeviceId(fixture.runnerId);
-    const { pluginId: sourceId } = await publishTestPlugin(database, {
-      ownerId: fixture.userId,
-      computerId: fixture.runnerId,
-      name: "Messages",
-      publishKey: "messages",
-      pageSource: null,
-      server: {
-        kind: "app",
-        platforms: ["macos"],
-        permissions: [],
-        tools: [],
-        launch: {
-          type: "mac-app",
-          bundleId: "com.opensteer.plugin.apple-messages",
-          name: "Messages",
-          build: 1,
-          sha256: "a".repeat(64),
-          size: 100,
-          url: "https://catalog.opensteer.com/blobs/" + "a".repeat(64) + ".zip",
-        },
-      },
-    });
-    await sql`update plugins set source=jsonb_build_object('origin','catalog','id','apple-messages','installed',jsonb_build_object('version',1,'digest','fixture')) where id=${sourceId}`.execute(
-      database,
-    );
-    await database
-      .updateTable("channelConnections")
-      .set({
-        transportKind: "computer",
-        runnerId: fixture.runnerId,
-        pluginInstallationId: sourceId,
-      })
-      .where("id", "=", configured.connection.id)
-      .execute();
+    await runOnMessages(database, fixture, configured.connection.id);
     const connections = new AgentConnectionStore(database);
     const listed = async () =>
       (await connections.list(fixture.userId, { includeRevoked: true })).find(

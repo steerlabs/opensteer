@@ -1,3 +1,4 @@
+import { ofNoCompany } from "../packages/database/src/company.test-support.js";
 import { savePluginRule } from "../packages/database/src/plugin-agent-store.test-support.js";
 /**
  * A workflow run goes on under whoever started it, as they stand now: every step is admitted
@@ -27,6 +28,7 @@ import {
   createDatabase,
   OpensteerStore,
   PluginAgentStore,
+  PluginStore,
   recordWorkflowStart,
   requirePersonalOwner,
   scheduleRequestsDecided,
@@ -113,7 +115,7 @@ let installedHome: { readonly database: TestDatabase; readonly directory: string
 let installedPlugin: string;
 
 function openHome(url: string, directory: string) {
-  database = createDatabase({ connectionString: url });
+  database = ofNoCompany(createDatabase({ connectionString: url }));
   store = new OpensteerStore(database);
   authority = new PluginAuthority({
     store,
@@ -214,6 +216,7 @@ beforeEach(async (testContext) => {
   // Only the commands this file sends reach the owner API; the rest of it is not exercised.
   const ownerApi: Partial<PluginOwnerApiOptions> = {
     service,
+    plugins: new PluginStore(database),
     settings: new PluginAgentStore(database),
     assertOwner: (user) => requirePersonalOwner(database, user),
     accountLinked: async () => {},

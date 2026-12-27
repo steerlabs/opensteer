@@ -58,6 +58,9 @@ const keptByHome = [
   "public.channel_connections",
   "public.channel_ingress_events",
   "public.commands",
+  // Its key at the company, and what the company gave. One the company no longer knows leads to
+  // "Join again"; without the row the Home would forget the company's rules.
+  "public.company_connection",
   "public.credential_access_audit",
   "public.credential_vault_canaries",
   "public.credentials",

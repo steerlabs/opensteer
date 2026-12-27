@@ -2,7 +2,11 @@ import type { AgentConnection, AgentConnectionListing } from "@opensteer/protoco
 import { agentPlaceParts, namedAgent, type NamedAgent } from "./agent-work.js";
 import { workWords } from "./agent-work-copy.js";
 import { workTrace } from "./agent-work-trace.js";
-import { connectedAgentConnected, connectedAgentPhase } from "./connected-agent-view.js";
+import {
+  connectedAgentConnected,
+  connectedAgentPhase,
+  type HeldConnection,
+} from "./connected-agent-view.js";
 import type { ConnectedAgentUpdateResult, ConnectedAgentsClient } from "./connected-agents.js";
 import type { ConnectedAgentNow } from "./connected-agents-now.js";
 import { named, plainSentence, type SentencePart } from "./sentence-parts.js";
@@ -156,7 +160,7 @@ export async function renameConnectedAgent(
 
 /**
  * `working`: the Home says it acts now. `asking`: it waits on the person. `stopped`: the person
- * stopped it; it can do nothing until they resume it. `failed`: its latest step failed and
+ * stopped it, or the Home refuses it (`HeldConnection`), so it can do nothing. `failed`: its latest step failed and
  * nothing of it runs. `quiet`: anything else.
  */
 export type ConnectedAgentRosterState = "working" | "asking" | "stopped" | "failed" | "quiet";
@@ -171,7 +175,7 @@ export interface ConnectedAgentRosterLine {
   readonly distinction: string | null;
   readonly state: ConnectedAgentRosterState;
   /**
-   * What it does now or asks; stopped, that it is; quiet or failed, its latest step ("Couldn’t
+   * What it does now or asks; stopped, that it is or why; quiet or failed, its latest step ("Couldn’t
    * use Helium"). Null when nothing is known.
    */
   readonly headline: string | null;
@@ -213,7 +217,7 @@ export function rosterConnections<Connection extends AgentConnection>(
  */
 export function connectedAgentRoster(input: {
   /** As the Home lists them, each with its newest step (`latestOperation`). */
-  readonly connections: readonly AgentConnectionListing[];
+  readonly connections: readonly HeldConnection<AgentConnectionListing>[];
   /** What each agent does now, as the Home says (`connectedAgentsNow`). */
   readonly now: readonly ConnectedAgentNow[];
   readonly revoked?: ReadonlySet<string>;
@@ -234,7 +238,8 @@ export function connectedAgentRoster(input: {
       distinction: distinctions.get(connection.id) ?? null,
       connection,
     };
-    const live = connection.stoppedAt
+    const stopped = connection.refused ?? (connection.stoppedAt ? workWords("work.stopped") : null);
+    const live = stopped
       ? undefined
       : input.now.find((entry) => entry.connectionId === connection.id && entry.state !== "quiet");
     if (live) {
@@ -264,8 +269,8 @@ export function connectedAgentRoster(input: {
       placeParts: stretch?.place.parts ?? [],
       lastUsedAt: latestOf(connection.lastUsedAt, step?.at),
     };
-    if (connection.stoppedAt) {
-      const headlineParts = [workWords("work.stopped")];
+    if (stopped) {
+      const headlineParts = [stopped];
       return {
         ...base,
         ...where,

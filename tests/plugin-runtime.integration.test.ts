@@ -1,3 +1,4 @@
+import { ofNoCompany } from "../packages/database/src/company.test-support.js";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { copyFile, cp, mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
@@ -184,7 +185,7 @@ test.skipIf(process.platform === "win32")(
       payload: { kind: "local-machine-owner", token: config.identity.localOwnerClaimToken },
     });
     expect(claimed.statusCode, claimed.body).toBe(200);
-    const database = createDatabase({ connectionString: clone.url });
+    const database = ofNoCompany(createDatabase({ connectionString: clone.url }));
     context.onTestFinished(() => database.destroy());
     const deployment = await database
       .selectFrom("deployments")

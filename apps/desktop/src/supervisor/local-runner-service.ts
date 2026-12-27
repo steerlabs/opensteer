@@ -82,7 +82,7 @@ import {
 } from "./device-membership.js";
 import type { DesktopConfiguration } from "../config.js";
 import { DesktopHostApiError, hostApiData } from "../connections/desktop-host-api.js";
-import { computerName } from "./computer-name.js";
+import { computerName } from "@opensteer/shared/computerName";
 import type { PersonalLocalBrowserHandle } from "./personal-local-runtime.js";
 import {
   RunnerWorkerActivityMessageSchema,
@@ -277,6 +277,8 @@ export interface LocalRunnerServiceDependencies {
   readonly userEnvironment?: PersonalUserEnvironmentPort;
   /** The menu bar's Stop: closed, no Runner launches here, whoever asks. */
   readonly agentsStoppedSince?: () => string | null;
+  /** Throws, in one sentence, where IT keeps this computer off a Deployment (`CompanyAttachRule`). */
+  readonly assertMayAttach?: (deploymentId: DeploymentId) => Promise<void>;
   readonly assertStartAllowed?: (deploymentId: DeploymentId) => void;
   readonly confirmShutdown?: typeof confirmRunnerShutdown;
   readonly onUncontainedBoot?: (mode: string) => void;
@@ -429,6 +431,9 @@ export class LocalRunnerService {
   #reconcileTail: Promise<void> = Promise.resolve();
   #shuttingDown = false;
   readonly #agentsStoppedSince: (() => string | null) | undefined;
+  readonly #assertMayAttach: (deploymentId: DeploymentId) => Promise<void>;
+  /** Enabled here, and waiting for their Opensteer to say which company it belongs to. */
+  readonly #attachWaits = new Set<DeploymentId>();
   readonly #confirmShutdown: typeof confirmRunnerShutdown;
   readonly #assertStartAllowed: LocalRunnerServiceDependencies["assertStartAllowed"];
   readonly #onUncontainedBoot: LocalRunnerServiceDependencies["onUncontainedBoot"];
@@ -483,6 +488,7 @@ export class LocalRunnerService {
     this.#targets = dependencies.targets;
     this.#userEnvironment = dependencies.userEnvironment ?? new NativePersonalUserEnvironment();
     this.#agentsStoppedSince = dependencies.agentsStoppedSince;
+    this.#assertMayAttach = dependencies.assertMayAttach ?? (async () => undefined);
     this.#confirmShutdown = dependencies.confirmShutdown ?? confirmRunnerShutdown;
     this.#assertStartAllowed = dependencies.assertStartAllowed;
     this.#onUncontainedBoot = dependencies.onUncontainedBoot;
@@ -611,6 +617,7 @@ export class LocalRunnerService {
     const slot = this.#slot(parsed.deploymentId);
     const generation = slot.intentGeneration;
     const target = await this.#targets.resolve(parsed.deploymentId);
+    await this.#assertMayAttach(parsed.deploymentId);
     const assertCurrent = () => {
       if (
         this.#shuttingDown ||
@@ -768,6 +775,7 @@ export class LocalRunnerService {
       this.#assertCurrentIntent(slot, intentGeneration);
       const target = await this.#targets.resolve(parsed.deploymentId);
       if (target.source.kind === "account") this.#assertAccountSource(target.source);
+      await this.#assertMayAttach(parsed.deploymentId);
       slot.waiting = false;
       this.#assertCurrentIntent(slot, intentGeneration);
       // Membership is durable before the worker exists. A crash between the
@@ -1033,6 +1041,7 @@ export class LocalRunnerService {
     if (this.#shuttingDown || !this.#hostApiFor) return;
     const deploymentId = DeploymentIdSchema.parse(deploymentIdInput);
     if (this.#fenced.has(deploymentId)) return;
+    if (this.#attachWaits.delete(deploymentId)) await this.reconcile();
     // Never re-enter while an attempt is already in flight (e.g. if a 401
     // recovery fired during our own sessions.list / bind call).
     if (this.#bindings.has(deploymentId)) return;
@@ -2060,6 +2069,19 @@ export class LocalRunnerService {
           await this.#stop(slot);
           slot.state = "failed";
           slot.detail = "This Opensteer changed. Add this Mac again.";
+          this.#emit();
+          return;
+        }
+        // Added before IT tied this computer to a company, or the Opensteer left that company:
+        // its agents stop here, and it is asked again once this app has a session there.
+        this.#attachWaits.delete(deploymentId);
+        try {
+          await this.#assertMayAttach(deploymentId);
+        } catch (error) {
+          this.#attachWaits.add(deploymentId);
+          await this.#stop(slot);
+          slot.state = "failed";
+          slot.detail = safeDetail(error);
           this.#emit();
           return;
         }

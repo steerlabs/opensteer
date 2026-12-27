@@ -1,5 +1,6 @@
 import { workflowStarterRefusedMessage } from "./plugin-execution.js";
 export { workflowStarterRefusedMessage } from "./plugin-execution.js";
+import { modeWithinCeiling } from "./access-ceiling.js";
 import {
   OpensteerError,
   minThreadAccessMode,
@@ -18,6 +19,7 @@ import {
   type AuthoritySubject,
   type ExecutionAuthority,
 } from "./resource-access.js";
+import { companyRefusal } from "./plugin-company.js";
 import type { DatabaseSchema } from "./schema.js";
 
 type Db = Kysely<DatabaseSchema>;
@@ -199,6 +201,7 @@ export function admitWorkflowStep(
     });
     if (!execution || authorizeTarget(execution, target(pluginId)) !== "read-write")
       return starterChanged;
+    if ((await companyRefusal(tx, pluginId)) !== null) return starterChanged;
     // The rule can change after the engine's earlier settings read. Name the rule
     // that actually stopped this step, using the same query that refuses it.
     const off = await pluginsOff(tx, ownerId)
@@ -236,5 +239,5 @@ export async function currentTaskMode(
     .where("id", "=", threadId)
     .where("createdBy", "=", ownerId)
     .executeTakeFirst();
-  return thread?.accessMode ?? null;
+  return thread ? modeWithinCeiling(tx, thread.accessMode) : null;
 }

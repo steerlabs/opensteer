@@ -1109,6 +1109,11 @@ span.ai-bar__checked {
   list-style: none;
 }
 
+/* The company's words make lines long: they are cut short, never wider than the list. */
+.ai-group__accounts--company {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .ai-group__accounts > .ai-row {
   gap: var(--space-10);
   min-height: 36px;

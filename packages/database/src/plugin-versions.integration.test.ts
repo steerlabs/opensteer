@@ -1,3 +1,4 @@
+import { ofNoCompany } from "./company.test-support.js";
 import { createIntegrationId } from "@opensteer/integration-core/ids";
 import { sql } from "kysely";
 import { createId } from "@opensteer/core";
@@ -39,8 +40,8 @@ async function withStore(
   }) => Promise<void>,
 ) {
   const clone = await cloneTestDatabase("host");
-  const seed = createDatabase<DatabaseSchema>({ connectionString: clone.url });
-  const database = createDatabase<DatabaseSchema>({ connectionString: clone.url });
+  const seed = ofNoCompany(createDatabase({ connectionString: clone.url }));
+  const database = ofNoCompany(createDatabase({ connectionString: clone.url }));
   installPersonalMutationHooks(database, {
     wake() {},
     onFailure(error) {
@@ -504,8 +505,8 @@ it("preserves a hosted deployment and its links while rolling back the local ver
 
 it("tells the Host a removed plugin's connection ended, in the commit that hides it", async () => {
   const clone = await cloneTestDatabase("host");
-  const seed = createDatabase<DatabaseSchema>({ connectionString: clone.url });
-  const database = createDatabase<DatabaseSchema>({ connectionString: clone.url });
+  const seed = ofNoCompany(createDatabase({ connectionString: clone.url }));
+  const database = ofNoCompany(createDatabase({ connectionString: clone.url }));
   const reactions: PersonalCommitReaction[] = [];
   installPersonalMutationHooks(database, {
     wake() {},

@@ -26,6 +26,7 @@ const harness = vi.hoisted(() => ({
   open: null as unknown as (input: PluginConnectInput) => void,
 }));
 vi.mock("../app-shell.js", () => ({
+  useOptionalShell: () => null,
   useShell: () => ({
     desktopBridge: null,
     hostClient: harness.client,

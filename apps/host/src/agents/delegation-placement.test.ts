@@ -1,12 +1,19 @@
+import { withoutCompany } from "@opensteer/database/test-support/company";
+import { standInModelAccess } from "@opensteer/database/test-support/model-access";
 import {
   AllowedModelsSchema,
   createId,
   DelegationModelChoiceSchema,
   HarnessIdSchema,
   ModelSelectionSchema,
+  parseCompanyRules,
   type Thread,
 } from "@opensteer/core";
-import type { HarnessInstanceRecord, OpensteerStore } from "@opensteer/database";
+import {
+  companyInForce,
+  type HarnessInstanceRecord,
+  type OpensteerStore,
+} from "@opensteer/database";
 import { HarnessInstanceCatalogSchema, type HarnessInstanceCatalog } from "@opensteer/protocol";
 import { describe, expect, it, vi } from "vitest";
 import { delegationPlacement } from "./delegation-placement.js";
@@ -19,6 +26,107 @@ const modelSelection = ModelSelectionSchema.parse({
     effort: "low",
   },
   providerId: "openai",
+});
+describe("delegationPlacement between the person's AI accounts and their company's", () => {
+  const environment = { id: environmentId, name: "This Mac" };
+  /** One account of each owner, the other's offering the wanted model too, or alone. */
+  const accounts = (ownModels: string, givenModels: string) => {
+    const own = harness("My ChatGPT", { id: parentHarnessId, isDefault: true });
+    const given = harness("Acme AI", { providedBy: "ai" });
+    const company = withoutCompany();
+    const parsed = parseCompanyRules({
+      revision: "r1",
+      files: {
+        "settings.json": JSON.stringify({
+          name: "Acme",
+          accounts: {
+            ai: { name: "Acme AI", engine: "native", source: "native", secret: "acme-ai" },
+          },
+        }),
+      },
+    });
+    if (!parsed.ok) throw new Error(parsed.problem);
+    company.set(companyInForce({ rules: parsed.rules, secrets: new Map([["acme-ai", "sk-1"]]) }));
+    const store: Parameters<typeof delegationPlacement>[0] = {
+      ...placementStore(
+        [own, given],
+        new Map([
+          [own.id, catalog(own.id, ownModels)],
+          [given.id, catalog(given.id, givenModels)],
+        ]),
+      ),
+      ...standInModelAccess(null, company, [own, given]),
+      getHarnessInstance: async (id) => [own, given].find((account) => account.id === id) ?? null,
+    };
+    const on = (account: HarnessInstanceRecord) => ({ ...thread(), harnessInstanceId: account.id });
+    const wanted = (modelId: string) =>
+      DelegationModelChoiceSchema.parse({ providerId: "openai", modelId });
+    return { given, on, own, store, wanted };
+  };
+
+  it("hands work on only to accounts of the chat's own owner, both ways round", async () => {
+    const { given, on, own, store, wanted } = accounts("gpt-5.6-sol", "gpt-5.6-sol");
+    for (const chat of [own, given])
+      expect(
+        await delegationPlacement(store, {
+          environment,
+          existingThread: null,
+          model: wanted("gpt-5.6-sol"),
+          parent: on(chat),
+        }),
+      ).toMatchObject({ harnessInstanceId: chat.id });
+  });
+
+  it("answers as if nobody offered a model that only the other owner's account has", async () => {
+    const { given, on, own, store, wanted } = accounts("gpt-5.6-sol", "gpt-6-luna");
+    const answer = async (chat: HarnessInstanceRecord, modelId: string) =>
+      JSON.stringify(
+        await delegationPlacement(store, {
+          environment,
+          existingThread: null,
+          model: wanted(modelId),
+          parent: on(chat),
+        }).catch((error: Error) => error.message),
+      ).replaceAll(modelId, "the model");
+    for (const [chat, other, onlyTheirs] of [
+      [own, given, "gpt-6-luna"],
+      [given, own, "gpt-5.6-sol"],
+    ] as const) {
+      const said = await answer(chat, onlyTheirs);
+      expect(said).toBe(await answer(chat, "gpt-nobody-has"));
+      expect(said).not.toContain(other.id);
+      expect(said).not.toContain(other.name);
+    }
+  });
+
+  it("refuses an account, and a task on one, of the other owner, and says who may do it", async () => {
+    const { given, on, own, store } = accounts("gpt-5.6-sol", "gpt-5.6-sol");
+    const words = {
+      [given.id]:
+        "Acme AI is from Acme, and this work is on an AI account that is the person's own. Only the person can take it from one to the other.",
+      [own.id]:
+        "My ChatGPT is the person's own, and this work is on an AI account from Acme. Only the person can take it from one to the other.",
+    };
+    for (const [chat, other] of [
+      [own, given],
+      [given, own],
+    ] as const) {
+      const from = { environment, parent: on(chat) };
+      await expect(
+        delegationPlacement(store, {
+          ...from,
+          existingThread: null,
+          harnessInstanceId: other.id,
+        }),
+      ).rejects.toMatchObject({ code: "bad_request", message: words[other.id] });
+      await expect(
+        delegationPlacement(store, { ...from, existingThread: on(other) }),
+      ).rejects.toMatchObject({ message: words[other.id] });
+      expect(await delegationPlacement(store, { ...from, existingThread: on(chat) })).toMatchObject(
+        { harnessInstanceId: chat.id },
+      );
+    }
+  });
 });
 describe("delegationPlacement on another machine", () => {
   it("prefers a working account over a refused default, and honors an explicit retry", async () => {
@@ -213,8 +321,12 @@ describe("delegationPlacement on another machine", () => {
       harnessInstanceId: target.id,
       modelSelection,
     });
-    store.getAllowedModels = async () =>
-      AllowedModelsSchema.parse([{ providerId: "openai", modelId: "gpt-5.6-mini" }]);
+    Object.assign(
+      store,
+      standInModelAccess(
+        AllowedModelsSchema.parse([{ providerId: "openai", modelId: "gpt-5.6-mini" }]),
+      ),
+    );
     await expect(place(store, environment, thread())).rejects.toThrow(
       /does not offer openai\/gpt-5\.6-sol \(This model is disabled in AI settings\.\)/u,
     );
@@ -438,10 +550,15 @@ function placementStore(
   catalogs: ReadonlyMap<HarnessInstanceRecord["id"], HarnessInstanceCatalog>,
 ): Pick<
   OpensteerStore,
-  "getAllowedModels" | "getHarnessCatalog" | "getHarnessInstance" | "listHarnessInstances"
+  | "accountOwnerRefusal"
+  | "companyModelRefusal"
+  | "getModelAccess"
+  | "getHarnessCatalog"
+  | "getHarnessInstance"
+  | "listHarnessInstances"
 > {
   return {
-    getAllowedModels: async () => undefined,
+    ...standInModelAccess(),
     getHarnessCatalog: vi.fn(async (_environmentId, harnessInstanceId) => {
       return catalogs.get(harnessInstanceId) ?? null;
     }),
@@ -462,6 +579,7 @@ function harness(
   options: {
     readonly id?: HarnessInstanceRecord["id"];
     readonly isDefault?: boolean;
+    readonly providedBy?: string;
     readonly sourceId?: string;
   } = {},
 ): HarnessInstanceRecord {
@@ -473,6 +591,7 @@ function harness(
     id: options.id ?? createId("harnessInstance"),
     isDefault: options.isDefault ?? false,
     name,
+    providedBy: options.providedBy ?? null,
     removedAt: null,
     runtimeRevision: 1,
     sourceId: options.sourceId ?? "native",

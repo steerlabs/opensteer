@@ -136,6 +136,8 @@ async function fixture(
   };
   let member = true;
   const ended = new Set<string>();
+  /** The person's other devices: whether they may come here, and which logins are theirs. */
+  const devices = { allowed: true, remote: new Set<string>() };
   const gateways = new Set<PluginPageGateway>();
   // The page of a plugin whose server part is running, answered through the real tunnel request.
   const pages: Pick<PluginPages, "page" | "respond" | "connect"> = {
@@ -170,7 +172,11 @@ async function fixture(
   const makeGateway = () => {
     const made = new PluginPageGateway({
       pages,
-      identity: { isSessionCurrent: async (sessionId) => !ended.has(sessionId) },
+      identity: {
+        isSessionCurrent: async (sessionId, _user, expected) =>
+          !ended.has(sessionId) && !(expected?.remote === false && devices.remote.has(sessionId)),
+      },
+      devicesAllowed: () => devices.allowed,
       signingKey,
       canonicalOrigin: networked?.canonical ?? "http://127.0.0.1:1234",
       deploymentId,
@@ -235,6 +241,7 @@ async function fixture(
     seen,
     logs,
     ended,
+    devices,
     hostRoute,
     completed,
     hostPort: hostAddress.port,
@@ -1158,3 +1165,44 @@ it.each([undefined, "null", "https://sibling.test", origin])(
     }
   },
 );
+
+it("ends a page open on another device at once when none may come here, and keeps this one's", async () => {
+  const f = await fixture();
+  try {
+    const open = async (login: typeof session) => {
+      const url = new URL(f.entry(login));
+      const cookie = cookieOf(await f.inject(url.pathname + url.search));
+      const headers = { host: authority, cookie };
+      const stream = request({ host: "127.0.0.1", port: f.hostPort, path: "/events", headers });
+      stream.on("error", () => undefined);
+      const responded = deadline(once(stream, "response") as Promise<[IncomingMessage]>);
+      stream.end();
+      const [events] = await responded;
+      events.on("error", () => undefined).resume();
+      const socket = new WebSocket(`ws://127.0.0.1:${f.hostPort}/socket`, {
+        headers: { ...headers, origin },
+      });
+      await deadline(once(socket, "open"));
+      return { cookie, events, socket };
+    };
+    const phone = await open(session);
+    const here = await open(secondSession);
+    f.devices.remote.add(session.id);
+    const ended = Promise.all([
+      new Promise((resolve) => phone.events.once("close", resolve)),
+      once(phone.socket, "close"),
+    ]);
+    f.devices.allowed = false;
+    for (const { id } of [session, secondSession]) f.gateway.recheck(id);
+    await deadline(ended);
+    expect((await f.inject("/api", phone.cookie)).statusCode).toBe(403);
+    expect((await f.inject("/api", here.cookie)).statusCode).toBe(200);
+    expect(here.events.destroyed).toBe(false);
+    expect(here.socket.readyState).toBe(WebSocket.OPEN);
+    f.devices.allowed = true;
+    expect((await f.inject("/api", phone.cookie)).statusCode).toBe(200);
+    here.socket.terminate();
+  } finally {
+    await f.close();
+  }
+});

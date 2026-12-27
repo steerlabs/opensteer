@@ -1,3 +1,4 @@
+import { ofNoCompany } from "@opensteer/database/test-support/company";
 import {
   opensteer_automation_list,
   opensteer_automation_read,
@@ -120,11 +121,13 @@ type Evidence = {
 };
 const evidence: Evidence[] = [];
 integration.sequential("Trigger authority through real Host services and PostgreSQL", () => {
-  const database = createDatabase({
-    applicationName,
-    connectionString: databaseUrl ?? "postgres://unconfigured",
-    maxConnections: 6,
-  });
+  const database = ofNoCompany(
+    createDatabase({
+      applicationName,
+      connectionString: databaseUrl ?? "postgres://unconfigured",
+      maxConnections: 6,
+    }),
+  );
   const store = new OpensteerStore(database);
   const triggerStore = new TriggerStore(database);
   const runClaims = new Map<string, RunToolScope>();

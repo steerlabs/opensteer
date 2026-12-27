@@ -1,3 +1,4 @@
+import { ofNoCompany } from "./company.test-support.js";
 import { admitCommand, connectionGrantsAsHeld, grantedInstallation } from "./resource-access.js";
 import { decideInstallation, installationOnDevice } from "./plugin-rule-store.js";
 import { stillReaches, storedProposal } from "./command-proposal-reach.js";
@@ -86,7 +87,7 @@ it.each(["0046", "0.1.808", "fresh", "the last release's Home, with its data in 
   "moves a Mac, choices and bundled tools after upgrading %s",
   async (release) => {
     const clone = await cloneTestDatabase("host");
-    const db = createDatabase({ connectionString: clone.url });
+    const db = ofNoCompany(createDatabase({ connectionString: clone.url }));
     try {
       if (release === "0046" || release === "0.1.808") await loadReleasedHome(clone.url, release);
       else await sql.raw(emptyPublicSchema()).execute(db);
@@ -489,7 +490,7 @@ it.each([
   "gives a Mac that never had Calendar, and one it is added to later, the migrated choice: %s",
   async (_name, before, after) => {
     const clone = await cloneTestDatabase("host");
-    const db = createDatabase({ connectionString: clone.url });
+    const db = ofNoCompany(createDatabase({ connectionString: clone.url }));
     try {
       await sql.raw(emptyPublicSchema()).execute(db);
       await migrateToLatest(db, beforePluginCutover);
@@ -588,7 +589,7 @@ it.each([
 
 it("keeps the choices, and an agent's exception, of a row that names only its Runner", async () => {
   const clone = await cloneTestDatabase("host");
-  const db = createDatabase({ connectionString: clone.url });
+  const db = ofNoCompany(createDatabase({ connectionString: clone.url }));
   try {
     await sql.raw(emptyPublicSchema()).execute(db);
     await migrateToLatest(db, beforePluginCutover);
@@ -670,7 +671,7 @@ it("keeps the choices, and an agent's exception, of a row that names only its Ru
 
 it("leaves a chat anyone may speak in only its tasks and plugins", async () => {
   const clone = await cloneTestDatabase("host");
-  const db = createDatabase({ connectionString: clone.url });
+  const db = ofNoCompany(createDatabase({ connectionString: clone.url }));
   try {
     await sql.raw(emptyPublicSchema()).execute(db);
     await migrateToLatest(db, beforePluginCutover);
@@ -760,7 +761,7 @@ it("leaves a chat anyone may speak in only its tasks and plugins", async () => {
 
 it("starts a Home that holds a grant it cannot read, a switch twice and an old credential record", async () => {
   const clone = await cloneTestDatabase("host");
-  const db = createDatabase({ connectionString: clone.url });
+  const db = ofNoCompany(createDatabase({ connectionString: clone.url }));
   try {
     await sql.raw(emptyPublicSchema()).execute(db);
     await migrateToLatest(db, beforePluginCutover);
@@ -862,7 +863,7 @@ it("starts a Home that holds a grant it cannot read, a switch twice and an old c
 
 it("marks a waiting question that a call opened, and ends one about a plugin that is another now", async () => {
   const clone = await cloneTestDatabase("host");
-  const db = createDatabase({ connectionString: clone.url });
+  const db = ofNoCompany(createDatabase({ connectionString: clone.url }));
   try {
     await sql.raw(emptyPublicSchema()).execute(db);
     await migrateToLatest(db, beforePluginCutover);
@@ -991,7 +992,7 @@ async function seedChatAccount(db: Kysely<DatabaseSchema>, userId: string) {
 
 it("records what the catalog had installed, and who wrote the version that runs since", async () => {
   const clone = await cloneTestDatabase("host");
-  const db = createDatabase({ connectionString: clone.url });
+  const db = ofNoCompany(createDatabase({ connectionString: clone.url }));
   try {
     await sql.raw(emptyPublicSchema()).execute(db);
     await migrateToLatest(db, beforePluginCutover);

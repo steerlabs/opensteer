@@ -34,7 +34,8 @@ type Answer = { status: number; body: string };
  * authenticate it in `HostAuthenticator.authenticateSession`, whose refusal `auth.origin.test.ts`
  * walks; every other takes a machine's token (a Runner, a bridge, `/internal/v1/media`, an app
  * tunnel, the shell, a connection drain, the desktop supervisor's hello). The Host's boundary
- * only closes refused ones. A new file here is a socket to sort before this test passes again.
+ * only closes refused ones, and the gate of a moved Home or a company, which stands before them
+ * all, opens none. A new file here is a socket to sort before this test passes again.
  */
 const socketSources = [
   "apps/host/src/access/personal-remote-administration-routes.ts",
@@ -47,6 +48,7 @@ const socketSources = [
   "apps/host/src/server/browser-source-registration.ts",
   "apps/host/src/server/connection-drain.ts",
   "apps/host/src/server/host-http-boundary.ts",
+  "apps/host/src/server/refusing-gate.ts",
   "apps/host/src/server/runner-ingress.ts",
   "apps/host/src/shell/shell-routes.ts",
 ];

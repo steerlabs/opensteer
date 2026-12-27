@@ -67,6 +67,33 @@ describe("signed-in MCP connection consent", () => {
     ).toBe("Grok Verified");
   });
 
+  it("lets an agent only be denied while the company takes none, and says so", async () => {
+    host = new MockHostClient({
+      latencyMs: 0,
+      connectionConsent: {
+        requestId: "r".repeat(43),
+        clientName: "Grok",
+        redirectUri: "https://example.agent/callback",
+        resource: "https://host.example/internal/v1/mcp",
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      },
+    });
+    host.mockCompany("limited");
+    const container = document.body.appendChild(document.createElement("div"));
+    root = createRoot(container);
+    await act(async () =>
+      root!.render(
+        <MemoryRouter>
+          <McpAuthorization client={host!} requestId={"r".repeat(43)} />
+        </MemoryRouter>,
+      ),
+    );
+    await typeCode(container, "482913");
+    expect(container.querySelector(".inline-failure")?.textContent).toBe("Not allowed by Acme.");
+    expect(button(container, "Allow").disabled).toBe(true);
+    expect(button(container, "Deny").disabled).toBe(false);
+  });
+
   it.each([390, 1440])("shows both verified origins at %d px", async (width) => {
     const { identity, identityAtConsent } = mockConnectedAgents("seeded").connections.find(
       ({ label }) => label === "Errand",

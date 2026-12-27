@@ -15,7 +15,11 @@ import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings
  * title sits under the sheet's header and its last row scrolls into reach at every text size.
  */
 export function addDeviceGuideSections(input: {
+  /** The company lets nobody add one: said in place of how to. */
+  readonly refused?: string | null;
   readonly mac: {
+    /** The company lets nobody add a computer, nor a phone's screen for agents. */
+    readonly refused?: string | null;
     /** The Opensteer account's site, when this Opensteer has one: it links to the Mac app. */
     readonly portalOrigin: string | null;
     /** Opensteer's own HTTPS address when it is reached there, with no account site. */
@@ -23,32 +27,45 @@ export function addDeviceGuideSections(input: {
     readonly onShareLink: (link: string) => void;
   };
 }): readonly NativeSettingsSection[] {
+  if (input.refused)
+    return [
+      { key: "refused", title: "", rows: [{ key: "refused", kind: "text", label: input.refused }] },
+    ];
+  const { refused: macRefused } = input.mac;
   return [
-    { key: "mac", title: deviceWords("add.mac"), rows: macRows(input.mac) },
+    {
+      key: "mac",
+      title: deviceWords("add.mac"),
+      rows: macRefused ? [{ key: "refused", kind: "text", label: macRefused }] : macRows(input.mac),
+    },
     {
       key: "add-phone",
       title: deviceWords("add.phone"),
       rows: [{ key: "instructions", kind: "text", label: deviceWords("add.phone.steps") }],
     },
-    {
-      key: "phone-screen",
-      title: "Screen control",
-      rows: [
-        {
-          key: "iphone-screen",
-          kind: "text",
-          label: deviceWords("add.phone.iphoneScreen"),
-          detail: deviceWords("add.phone.iphoneScreenDetail"),
-        },
-        {
-          key: "android-screen",
-          kind: "text",
-          label: deviceWords("add.phone.agentPhone"),
-          detail: deviceWords("add.phone.agentPhoneDetail"),
-        },
-        { key: "on-computer", kind: "text", label: deviceWords("add.phone.onMac") },
-      ],
-    },
+    ...(macRefused
+      ? []
+      : [
+          {
+            key: "phone-screen",
+            title: "Screen control",
+            rows: [
+              {
+                key: "iphone-screen",
+                kind: "text",
+                label: deviceWords("add.phone.iphoneScreen"),
+                detail: deviceWords("add.phone.iphoneScreenDetail"),
+              },
+              {
+                key: "android-screen",
+                kind: "text",
+                label: deviceWords("add.phone.agentPhone"),
+                detail: deviceWords("add.phone.agentPhoneDetail"),
+              },
+              { key: "on-computer", kind: "text", label: deviceWords("add.phone.onMac") },
+            ],
+          } satisfies NativeSettingsSection,
+        ]),
   ];
 }
 

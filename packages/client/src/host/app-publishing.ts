@@ -17,6 +17,8 @@ export interface AppShareView {
   readonly link: string | null;
   /** Why it cannot be shared from here now; null when it can. */
   readonly blocker: AppHostedBlocker | null;
+  /** Why the Home lets nothing of it run, so it publishes nothing either; a link can still go. */
+  readonly refused: string | null;
   /**
    * The shared link's state: the first version on its way (`starting`), serving (`live`), a new
    * version on its way while the last one serves (`updating`), or the newest version failed.
@@ -28,7 +30,7 @@ export interface AppShareView {
 
 export function appShareView(
   plugin: Pick<InstalledPluginView, "share" | "hosted"> & {
-    readonly plugin: Pick<InstalledPluginView["plugin"], "version">;
+    readonly plugin: Pick<InstalledPluginView["plugin"], "refused" | "version">;
   },
 ): AppShareView {
   const { share, hosted } = plugin;
@@ -47,6 +49,7 @@ export function appShareView(
     shared,
     link: entry?.link ?? null,
     blocker,
+    refused: plugin.plugin.refused ?? null,
     status: shared ? sharedStatus(hosted, failed) : "private",
     failure:
       shared && failed && !hosted?.operation

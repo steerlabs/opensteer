@@ -201,6 +201,15 @@ describe("one connected agent on the phone", () => {
     expect(state.page, "loading bars that never end").toBeNull();
   });
 
+  it("says that the company refuses it, and still disconnects it", async () => {
+    const client = await open(grok);
+    expect(section("status")).toBeUndefined();
+    await act(async () => client.mockCompany("limited"));
+    expect(status()).toMatchObject({ label: "Not allowed by Acme.", tone: "neutral" });
+    const rows = state.page!.sections.flatMap((each) => each.rows);
+    expect(rows.some(({ label }) => label.startsWith("Disconnect"))).toBe(true);
+  });
+
   it("opens its one thread from Activity, and keeps no Now or Earlier of its own", async () => {
     const client = new MockHostClient({ ...mockConnectedAgents("seeded"), latencyMs: 0 });
     client.mockAgentWork();

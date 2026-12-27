@@ -20,6 +20,7 @@ import { personActor, type CommandProposal, type PersonActor } from "../commands
 import { dispatchCommand, type CommandDoor } from "../commands/dispatch.js";
 import type { CommandRequestService } from "../commands/requests.js";
 import type { UiBuildService } from "../ui/ui-build-service.js";
+import type { CompanyService } from "../company/company-service.js";
 import { createCommandRegistry, type CoreCommand } from "../commands/registry.js";
 
 export function createHostApiHandlers(
@@ -112,8 +113,10 @@ export function createHostApiHandlers(
   commandRequests: CommandRequestService | undefined,
   secretDigestKey: Buffer,
   ui: UiBuildService | undefined,
+  limits: NonNullable<CommandDoor["company"]>,
   sealedHome?: CommandDoor["sealedHome"],
   access?: import("../commands/registry.js").AccessCommand,
+  company?: Pick<CompanyService, "answer" | "command" | "closed" | "refusal">,
   attempts?: CommandDoor["attempts"],
 ): Omit<
   HostApiHandlers,
@@ -127,8 +130,10 @@ export function createHostApiHandlers(
   | `team.${string}`
 > {
   const door: CommandDoor = {
+    company: limits,
     ...(attempts ? { attempts } : {}),
     ...(sealedHome ? { sealedHome } : {}),
+    ...(company ? { companyGate: company } : {}),
     registry: createCommandRegistry({
       access,
       ...(commandRequests
@@ -158,6 +163,7 @@ export function createHostApiHandlers(
       pluginOAuth,
       secretDigestKey,
       ui,
+      company,
     }),
     ...(commandRequests
       ? {
@@ -174,6 +180,16 @@ export function createHostApiHandlers(
       if (!ui)
         throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
       return rpcSuccess(await ui.get(requireSession(context).user.id));
+    },
+    "company.get": async (_input, context) => {
+      requireSession(context);
+      return rpcSuccess(
+        (await company?.answer(context.surface)) ?? {
+          company: null,
+          joining: null,
+          finishOn: null,
+        },
+      );
     },
     ...pluginOAuthHandlers(pluginOAuth),
     "computer.app.windows": async (input, context) => {

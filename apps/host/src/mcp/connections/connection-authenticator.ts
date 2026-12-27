@@ -6,8 +6,9 @@ import {
   type UserId,
 } from "@opensteer/core";
 import type { AgentConnectionRoute } from "@opensteer/protocol";
-import type { AgentConnectionStore } from "@opensteer/database";
+import type { AgentConnectionStore, Company } from "@opensteer/database";
 import { createHash } from "node:crypto";
+import { assertCompanyAllows } from "../../company/company-limits.js";
 
 export const connectionCredentialPrefix = "ost_mcp_";
 /** A refresh token's prefix: never a bearer, only ever exchanged at the token endpoint. */
@@ -38,13 +39,18 @@ export interface AuthenticatedConnection {
 /** No session cache: an MCP session ID never substitutes for a live bearer check. */
 export class ConnectionAuthenticator {
   readonly store: Pick<AgentConnectionStore, "authenticate">;
+  readonly #company: Pick<Company, "policy">;
   readonly #onFirstUse?: ((userId: UserId) => void) | undefined;
   constructor(
     store: Pick<AgentConnectionStore, "authenticate">,
-    options?: { readonly onFirstUse?: ((userId: UserId) => void) | undefined },
+    options: {
+      readonly company: Pick<Company, "policy">;
+      readonly onFirstUse?: ((userId: UserId) => void) | undefined;
+    },
   ) {
     this.store = store;
-    this.#onFirstUse = options?.onFirstUse;
+    this.#company = options.company;
+    this.#onFirstUse = options.onFirstUse;
   }
 
   async authenticate(
@@ -55,6 +61,8 @@ export class ConnectionAuthenticator {
     const connection = await this.store.authenticate(credentialHash(bearer), resource);
     // Only an MCP connection signs in, and every one of them expires.
     if (!connection?.expiresAt) throw invalidConnection();
+    // Told only to an agent that is connected. It works again when the limit goes.
+    assertCompanyAllows(this.#company.policy, "agents");
     // The store always reads these from the row; a connection without them is refused, never
     // read as everything.
     // Its grant as the Home holds it now: what a device it covers holds there (`grantAsHeld`).

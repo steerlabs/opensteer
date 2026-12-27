@@ -7,9 +7,18 @@ import { runAccount } from "./run-attempts.js";
 import { executionDate } from "./personal-transaction.js";
 import { finishAiSetup, requirePersonalOwner } from "./personal-settings-store.js";
 import {
+  managedByCompany,
+  accountAnswer,
+  accountOwnerStays,
+  accountRefusal,
+  companyAccountSays,
   applyModelAccess,
   modelAccessCovers,
+  sameAccountOwner,
+  usable,
   type AllowedModels,
+  type ModelAccess,
+  type ModelSelection,
   type HarnessAccentColor,
   type HarnessId,
   type EnvironmentId,
@@ -17,6 +26,7 @@ import {
   type HarnessInstanceStateKind,
   type UserId,
   OpensteerError,
+  raisedBeforeEffect,
   HarnessInstanceIdSchema,
   createId,
   nonTerminalRunStatuses,
@@ -35,6 +45,8 @@ import {
 } from "@opensteer/protocol";
 import { type Kysely, type Transaction, sql } from "kysely";
 import { type DatabaseSchema } from "./schema.js";
+import { assertRaisedWithinCeiling } from "./access-ceiling.js";
+import { choicesWithinLimits, companyOf, wholeCompanyOf } from "./company.js";
 import { executionEnvironmentAdmitted } from "./resource-access.js";
 import {
   lockCommandIdempotency,
@@ -67,6 +79,8 @@ export interface HarnessInstanceRecord {
    */
   readonly isDefault: boolean;
   readonly name: string;
+  /** The company's key of an account it gave; null for the person's own. */
+  readonly providedBy: string | null;
   /** When this profile was retired. Null is the only live value. */
   readonly removedAt: Date | null;
   readonly runtimeRevision: number;
@@ -93,6 +107,8 @@ export interface CreateHarnessInstanceInput extends Partial<AccountOrigin> {
   readonly id?: HarnessInstanceId;
   readonly idempotency?: { readonly key: string; readonly requestedBy: UserId };
   readonly name: string;
+  /** Only `provided-accounts.ts` names one: the company's key of the account it gives. */
+  readonly providedBy?: string;
   /**
    * One of the sources the engine declares; the caller has already checked it.
    * Legacy internal callers omit this and retain the original first-party
@@ -128,6 +144,7 @@ const harnessInstanceColumns = [
   "id",
   "isDefault",
   "name",
+  "providedBy",
   "removedAt",
   "runtimeRevision",
   "sourceId",
@@ -135,7 +152,7 @@ const harnessInstanceColumns = [
   "wasSignedInAs",
 ] as const;
 
-const harnessListColumns = [
+export const harnessListColumns = [
   ...harnessInstanceColumns,
   sql<boolean>`auth_refused_at is not null`.as("reportedSignedOut"),
 ] as const;
@@ -290,6 +307,7 @@ export async function createHarnessInstance(
         id,
         isDefault: (input.enabled ?? true) && !existingDefault,
         name: input.name,
+        ...(input.providedBy === undefined ? {} : { providedBy: input.providedBy }),
         runtimeRevision: 1,
         sourceId: input.sourceId ?? input.driverKind,
         stateKind: input.stateKind,
@@ -389,6 +407,8 @@ export async function listAgentHarnessInstancesForUser(
     readonly afterId?: HarnessInstanceId;
     readonly id?: HarnessInstanceId;
     readonly limit?: number;
+    /** The account of the chat that asks: only those of its owner are for it. */
+    readonly sameOwnerAs?: HarnessInstanceId | undefined;
   } = {},
 ): Promise<readonly HarnessInstanceRecord[]> {
   let query = database
@@ -403,6 +423,12 @@ export async function listAgentHarnessInstancesForUser(
     query = query.where("harnessInstances.environmentId", "=", options.environmentId);
   if (options.afterId) query = query.where("harnessInstances.id", ">", options.afterId);
   if (options.id) query = query.where("harnessInstances.id", "=", options.id);
+  if (options.sameOwnerAs && companyOf(database).current)
+    query = query.where(
+      sql<boolean>`(harness_instances.provided_by is null) = (
+        select asking.provided_by is null from harness_instances asking
+        where asking.id = ${options.sameOwnerAs})`,
+    );
   return query.execute();
 }
 
@@ -440,6 +466,15 @@ async function lockHarnessSiblings(
     .execute();
 }
 
+/** Refuses to edit, sign out of or remove an account the company gave. */
+export function assertPersonsOwnAccount(
+  database: Kysely<DatabaseSchema>,
+  { providedBy }: Pick<HarnessInstanceRecord, "providedBy">,
+): void {
+  if (providedBy === null) return;
+  throw managedByCompany(companyAccountSays.managed(companyOf(database).policy));
+}
+
 export async function updateHarnessInstance(
   database: Kysely<DatabaseSchema>,
   input: {
@@ -451,6 +486,10 @@ export async function updateHarnessInstance(
     readonly extraModels?: readonly HarnessModelDescriptor[];
     readonly id: HarnessInstanceId;
     readonly name?: string;
+    /** The company itself changes the account it gave (`company-accounts.ts`). */
+    readonly byCompany?: true;
+    /** Its AI service, which only the company changes on an account that exists. */
+    readonly sourceId?: string;
   },
 ): Promise<HarnessInstanceRecord> {
   return commitPersonalMutation(database, (transaction, mutation) =>
@@ -490,6 +529,14 @@ export async function updateHarnessInstance(
       if (current.removedAt) {
         throw new OpensteerError({ code: "not_found", message: "AI engine not found" });
       }
+      // Its switch is the person's, as on any account.
+      if (
+        !input.byCompany &&
+        [input.accentColor, input.config, input.extraModels, input.name, input.sourceId].some(
+          (change) => change !== undefined,
+        )
+      )
+        assertPersonsOwnAccount(transaction, current);
       if (
         input.expectedRuntimeRevision !== undefined &&
         current.runtimeRevision !== input.expectedRuntimeRevision
@@ -501,7 +548,8 @@ export async function updateHarnessInstance(
         });
       }
       const configChanged =
-        input.config !== undefined && !isDeepStrictEqual(current.config, input.config);
+        (input.config !== undefined && !isDeepStrictEqual(current.config, input.config)) ||
+        (input.sourceId !== undefined && input.sourceId !== current.sourceId);
       // Turning a profile off retires it from desired state, and the Runner's
       // reconciliation closes its shared adapter — which ends every session on
       // it. So the refusal and the write have to be one decision: a caller that
@@ -517,7 +565,11 @@ export async function updateHarnessInstance(
       // letting them race: either the binding commits first and this query sees
       // its non-terminal run, or this commits first and the binding is refused.
       if ((input.enabled === false && current.enabled) || configChanged) {
-        if (await hasActiveRunForHarness(transaction, current.environmentId, input.id)) {
+        const inUse = input.byCompany
+          ? // The company's change makes new work wait, so only what a computer has counts.
+            await hasWorkUnderWay(transaction, input.id)
+          : await hasActiveRunForHarness(transaction, current.environmentId, input.id);
+        if (inUse) {
           throw new OpensteerError({
             code: "conflict",
             message:
@@ -548,8 +600,12 @@ export async function updateHarnessInstance(
         .set({
           ...(input.accentColor === undefined ? {} : { accentColor: input.accentColor }),
           ...(configChanged
-            ? { config: jsonValue(input.config), runtimeRevision: currentRevision + 1 }
+            ? {
+                ...(input.config === undefined ? {} : { config: jsonValue(input.config) }),
+                runtimeRevision: currentRevision + 1,
+              }
             : {}),
+          ...(input.sourceId === undefined ? {} : { sourceId: input.sourceId }),
           ...(input.enabled === undefined ? {} : { enabled: input.enabled }),
           ...(input.extraModels === undefined ? {} : { extraModels: jsonValue(input.extraModels) }),
           ...(disablingDefault ? { isDefault: false } : {}),
@@ -686,6 +742,8 @@ export async function removeHarnessInstance(
   database: Kysely<DatabaseSchema>,
   environmentId: EnvironmentId,
   harnessInstanceId: HarnessInstanceId,
+  /** The company takes back what it gave, whatever tasks still have it chosen. */
+  byCompany = false,
 ): Promise<HarnessInstanceRecord> {
   return commitPersonalMutation(database, async (transaction, mutation) => {
     // Pair with profile creation's environment lock. A concurrent removal
@@ -710,12 +768,15 @@ export async function removeHarnessInstance(
       .executeTakeFirst();
     if (!current) throw new OpensteerError({ code: "not_found", message: "AI engine not found" });
     if (current.removedAt) return current;
-    const liveThread = await transaction
-      .selectFrom("threads")
-      .select("id")
-      .where("harnessInstanceId", "=", harnessInstanceId)
-      .where("status", "!=", "archived")
-      .executeTakeFirst();
+    if (!byCompany) assertPersonsOwnAccount(transaction, current);
+    const liveThread = byCompany
+      ? undefined
+      : await transaction
+          .selectFrom("threads")
+          .select("id")
+          .where("harnessInstanceId", "=", harnessInstanceId)
+          .where("status", "!=", "archived")
+          .executeTakeFirst();
     if (liveThread) {
       throw new OpensteerError({
         code: "conflict",
@@ -836,6 +897,7 @@ export async function recordHarnessCatalogs(
         "removedAt",
         "runtimeRevision",
         "authRefusedAt",
+        "providedBy",
       ])
       .$if(Boolean(due), (q) => q.select("extraModels"))
       .where(
@@ -960,7 +1022,17 @@ export async function recordHarnessCatalogs(
         catalog = snapshot;
         if (input.inspectedAt !== undefined) proofAt = input.inspectedAt - signInAgeMs;
       }
-      const refusedAt = harnessesById.get(catalog.harnessInstanceId)?.authRefusedAt;
+      const harness = harnessesById.get(catalog.harnessInstanceId);
+      // The engine passes on what the company's gateway answered, which may repeat the key.
+      if (harness?.providedBy) {
+        const given = wholeCompanyOf(transaction).current?.rules?.accounts.get(harness.providedBy);
+        const name = given?.name ?? "This AI account";
+        catalog =
+          catalog.status === "ready" && input.retention?.get(catalog.harnessInstanceId)?.retained
+            ? { ...catalog, detail: companyAccountSays.unreachable(name) }
+            : accountAnswer({ ...harness, name }, catalog);
+      }
+      const refusedAt = harness?.authRefusedAt;
       if (refusedAt && proofAt !== undefined && refusedAt.getTime() < proofAt) {
         await transaction
           .updateTable("harnessInstances")
@@ -1146,18 +1218,111 @@ export async function discardHarnessCatalog(
 
 // Personal settings is a singleton. Read limits in the same snapshot as the catalog.
 const modelLimits = sql<AllowedModels | null>`(select execution_preferences->'allowedModels' from personal_settings where singleton_key='personal')`;
-export async function getAllowedModels(database: Kysely<DatabaseSchema>) {
-  const row = await database
+
+type LimitedAccount = Pick<HarnessInstanceRecord, "providedBy">;
+/** What `usable` asks about but the model, for any account of this Home. */
+export type AccountModelAccess = (account: LimitedAccount) => ModelAccess;
+
+/** Every limit in force now, read once for all the accounts a caller has at hand. */
+export async function getModelAccess(
+  database: Kysely<DatabaseSchema>,
+): Promise<AccountModelAccess> {
+  const { allowedModels } = await database
     .selectNoFrom(modelLimits.as("allowedModels"))
     .executeTakeFirstOrThrow();
-  return row.allowedModels ?? undefined;
+  return modelAccess(database, allowedModels);
+}
+
+function modelAccess(
+  database: Kysely<DatabaseSchema>,
+  allowed: AllowedModels | null,
+): AccountModelAccess {
+  const company = wholeCompanyOf(database);
+  return ({ providedBy }) => ({
+    account: company.account(providedBy),
+    allowed,
+    policy: company.policy,
+  });
+}
+
+/**
+ * Why the company does not let an account run a model that a task already has, for work that goes
+ * on with it unasked; null when it does. A Home without a company reads nothing.
+ */
+export async function companyModelRefusal(
+  database: Kysely<DatabaseSchema>,
+  id: HarnessInstanceId,
+  model: Pick<ModelSelection, "providerId" | "modelId">,
+): Promise<string | null> {
+  const company = companyOf(database);
+  if (!company.current) return null;
+  const account = await database
+    .selectFrom("harnessInstances")
+    .select("providedBy")
+    .where("id", "=", id)
+    .executeTakeFirst();
+  if (!account) return null;
+  const answer = usable({ ...modelAccess(database, null)(account), model });
+  return answer.ok ? null : answer.reason;
+}
+
+/**
+ * Why an agent may not take work of a chat on the account `from` to the account `to`; null when it
+ * may. A Home without a company reads nothing.
+ */
+export async function accountOwnerRefusal(
+  database: Kysely<DatabaseSchema>,
+  from: HarnessInstanceId,
+  to: HarnessInstanceId,
+): Promise<string | null> {
+  const company = companyOf(database);
+  if (!company.current || from === to) return null;
+  const rows = await database
+    .selectFrom("harnessInstances")
+    .select(["id", "name", "providedBy"])
+    .where("id", "in", [from, to])
+    .execute();
+  const [its, other] = [from, to].map((id) => rows.find((row) => row.id === id));
+  return its && other && !sameAccountOwner(its, other)
+    ? accountOwnerStays(other, company.policy)
+    : null;
+}
+/**
+ * The same, asked wherever an account is put on a chat for an agent, before it is written: only the
+ * person takes a chat, or what an agent starts for it, to an account of the other owner.
+ */
+export async function assertAccountOwnerStays(
+  transaction: Transaction<DatabaseSchema>,
+  chat: { readonly harnessInstanceId: HarnessInstanceId },
+  account: HarnessInstanceId,
+): Promise<void> {
+  const refusal = await accountOwnerRefusal(transaction, chat.harnessInstanceId, account);
+  if (refusal)
+    throw raisedBeforeEffect(new OpensteerError({ code: "forbidden", message: refusal }));
 }
 
 function projectedCatalog<
-  T extends { catalog: HarnessInstanceCatalog; allowedModels: AllowedModels | null },
->({ allowedModels, ...row }: T) {
-  return { ...row, catalog: applyModelAccess(row.catalog, allowedModels ?? undefined) };
+  T extends {
+    catalog: HarnessInstanceCatalog;
+    allowedModels: AllowedModels | null;
+  } & Partial<LimitedAccount>,
+>(database: Kysely<DatabaseSchema>, { allowedModels, providedBy = null, ...row }: T) {
+  const access = modelAccess(database, allowedModels)({ providedBy });
+  // Without models it says why itself, and not that its engine asks for a sign-in.
+  const refusal = accountRefusal(access.account, access.policy);
+  const catalog =
+    refusal !== null && row.catalog.status !== "ready"
+      ? { ...row.catalog, detail: refusal }
+      : row.catalog;
+  return { ...row, catalog: applyModelAccess(catalog, access) };
 }
+
+/** Whose account a catalog is of, read with it; without a company every one is the person's own. */
+const catalogAccount = (database: Kysely<DatabaseSchema>, row: "harness_catalogs" | "p") =>
+  companyOf(database).current &&
+  sql<
+    string | null
+  >`(select provided_by from harness_instances where id = ${sql.raw(row)}.harness_instance_id)`;
 
 /**
  * One `harness_catalogs` row as everyone reads it: what the engine listed, then the person's extra
@@ -1187,6 +1352,7 @@ export async function listHarnessCatalogs(
   harnessInstanceIds?: readonly HarnessInstanceId[],
 ): Promise<readonly HarnessCatalogRecord[]> {
   if (environmentIds.length === 0 || harnessInstanceIds?.length === 0) return [];
+  const account = catalogAccount(database, "harness_catalogs");
   let query = database
     .selectFrom("harnessCatalogs")
     .select([
@@ -1197,10 +1363,11 @@ export async function listHarnessCatalogs(
       "lastReadyAt",
       "retained",
       modelLimits.as("allowedModels"),
+      ...(account ? [account.as("providedBy")] : []),
     ])
     .where("environmentId", "in", environmentIds);
   if (harnessInstanceIds) query = query.where("harnessInstanceId", "in", harnessInstanceIds);
-  return (await query.execute()).map(projectedCatalog);
+  return (await query.execute()).map((row) => projectedCatalog(database, row));
 }
 
 /**
@@ -1218,10 +1385,12 @@ export async function readHarnessCatalogModelPage(
   },
 ) {
   const [environment, harness, model] = input.after ?? ["", "", 0];
+  const account = catalogAccount(tx, "p");
   const { rows } = await sql<{
     environmentId: EnvironmentId;
     harnessInstanceId: HarnessInstanceId;
     allowedModels: AllowedModels | null;
+    providedBy?: string | null;
     ordinal: number;
     capturedAt: Date;
     lastReadyAt: Date | null;
@@ -1269,7 +1438,7 @@ export async function readHarnessCatalogModelPage(
         where (c.environment_id, c.harness_instance_id) in
           (select environment_id, harness_instance_id from candidates)
       )
-      select p.environment_id, p.harness_instance_id, p.ordinal, c.captured_at, c.last_ready_at, c.retained,
+      select p.environment_id, p.harness_instance_id, p.ordinal, c.captured_at, c.last_ready_at, c.retained,${account ? sql` ${account} as provided_by,` : sql``}
         case when p.opens and p.skipped = 0 then ${modelLimits} end as allowed_models,
         case when p.opens then c.header end as header,
         case when c.listed then case when p.ordinal = 1 then c.commands else '{}'::jsonb end
@@ -1282,9 +1451,46 @@ export async function readHarnessCatalogModelPage(
     `.execute(tx);
   const allowedModels = rows[0]?.allowedModels ?? null;
   let header: object | null = null;
-  return rows.map(({ header: opening, ...row }) => {
+  const page = rows.map(({ header: opening, ...row }) => {
     header = opening ?? header;
-    return projectedCatalog({ ...row, allowedModels, catalog: { ...header, ...row.catalog } });
+    const catalog = { ...header, ...row.catalog };
+    return {
+      ...projectedCatalog(tx, { ...row, allowedModels, catalog }),
+      providedBy: row.providedBy,
+    };
+  });
+  // A page holds a part of a catalog, and which model an account with a company's list starts on
+  // is read from the whole.
+  const listed = page.filter(
+    ({ providedBy }) => wholeCompanyOf(tx).account(providedBy ?? null).models,
+  );
+  const whole = listed.length
+    ? await listHarnessCatalogs(
+        tx,
+        [...new Set(listed.map(({ environmentId }) => environmentId))],
+        [...new Set(listed.map(({ harnessInstanceId }) => harnessInstanceId))],
+      )
+    : [];
+  const starts = new Map(
+    whole.map(({ catalog, harnessInstanceId }) => [
+      harnessInstanceId,
+      catalog.models.find((candidate) => candidate.isDefault),
+    ]),
+  );
+  return page.map(({ providedBy: _providedBy, ...row }) => {
+    const { catalog } = row;
+    if (catalog.status !== "ready" || !starts.has(row.harnessInstanceId)) return row;
+    const start = starts.get(row.harnessInstanceId);
+    return {
+      ...row,
+      catalog: {
+        ...catalog,
+        models: catalog.models.map((listed) => ({
+          ...listed,
+          isDefault: listed.modelId === start?.modelId && listed.providerId === start?.providerId,
+        })),
+      },
+    };
   });
 }
 
@@ -1293,16 +1499,18 @@ export async function getHarnessCatalog(
   environmentId: EnvironmentId,
   harnessInstanceId: HarnessInstanceId,
 ): Promise<HarnessInstanceCatalog | null> {
+  const account = catalogAccount(database, "harness_catalogs");
   const row = await database
     .selectFrom("harnessCatalogs")
     .select([
       catalogWithExtraModels("harness_catalogs").as("catalog"),
       modelLimits.as("allowedModels"),
+      ...(account ? [account.as("providedBy")] : []),
     ])
     .where("environmentId", "=", environmentId)
     .where("harnessInstanceId", "=", harnessInstanceId)
     .executeTakeFirst();
-  return row ? projectedCatalog(row).catalog : null;
+  return row ? projectedCatalog(database, row).catalog : null;
 }
 
 /**
@@ -1324,7 +1532,7 @@ export async function getExecutionPreferences(
     .where("ownerId", "=", userId)
     .executeTakeFirst();
   return row
-    ? ExecutionPreferencesSchema.parse(row.executionPreferences)
+    ? choicesWithinLimits(database, ExecutionPreferencesSchema.parse(row.executionPreferences))
     : emptyExecutionPreferences;
 }
 
@@ -1360,6 +1568,9 @@ export async function rememberExecutionChoice(
       .executeTakeFirstOrThrow();
     return administrationCommand(transaction, administration, async () => {
       const current = ExecutionPreferencesSchema.parse(existing.executionPreferences);
+      // A message carries the mode its task has; only a change of the setting itself is refused.
+      if (administration && choice.accessMode !== undefined)
+        assertRaisedWithinCeiling(transaction, current.accessMode, choice.accessMode);
       // Raising the mode new tasks start in lifts a gate the person set: the store says which.
       if (choice.accessMode !== undefined || choice.allowedModels !== undefined) {
         const widerMode =
@@ -1401,6 +1612,22 @@ export async function rememberExecutionChoice(
       return merged;
     });
   });
+}
+
+/** Whether its computer has work of an account. A Run not sent yet starts on what is there then. */
+export async function hasWorkUnderWay(
+  database: Kysely<DatabaseSchema>,
+  id: HarnessInstanceId,
+): Promise<boolean> {
+  const run = await database
+    .selectFrom("runs")
+    .select("id")
+    .where("harnessInstanceId", "=", id)
+    .where("bindingGeneration", "is not", null)
+    .where("status", "in", nonTerminalRunStatuses)
+    .limit(1)
+    .executeTakeFirst();
+  return run !== undefined;
 }
 
 /**

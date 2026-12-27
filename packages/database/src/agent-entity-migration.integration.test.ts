@@ -1,3 +1,4 @@
+import { ofNoCompany } from "./company.test-support.js";
 import { randomUUID } from "node:crypto";
 import { AgentConnectionIdSchema, createId } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
@@ -23,7 +24,9 @@ let database: Kysely<DatabaseSchema>;
 beforeAll(async () => {
   beforeAgentEntity = await cloneTestDatabase("host");
   const template = templateDatabasePool(beforeAgentEntity.url);
-  const db = createDatabase({ connectionString: beforeAgentEntity.url }, template.pool);
+  const db = ofNoCompany(
+    createDatabase({ connectionString: beforeAgentEntity.url }, template.pool),
+  );
   try {
     await sql.raw(emptyPublicSchema()).execute(db);
     await migrateToLatest(db, {
@@ -46,7 +49,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   clone = await cloneTestDatabase("host", { fromSnapshotOf: beforeAgentEntity });
-  database = createDatabase({ connectionString: clone.url });
+  database = ofNoCompany(createDatabase({ connectionString: clone.url }));
 });
 
 afterEach(async () => {

@@ -11,7 +11,9 @@ import {
   createDatabase,
   managedWorkspaceEnrollmentPrefix,
   personalComputerGrant,
+  removeProvidedAccount,
 } from "@opensteer/database";
+import { ofNoCompany, putCompanyInForce } from "@opensteer/database/test-support/company";
 import {
   describeStore,
   enrollTestRunner,
@@ -39,7 +41,12 @@ async function home(f: StoreFixture) {
     runnerKind: "local",
     tokenSuffix: "laptop",
   });
-  const account = async (environmentId: EnvironmentId, name: string) => {
+  const account = async (
+    environmentId: EnvironmentId,
+    name: string,
+    providedBy?: string,
+    signedIn = true,
+  ) => {
     const made = await store.createHarnessInstance({
       config: {},
       driverKind,
@@ -47,8 +54,9 @@ async function home(f: StoreFixture) {
       name,
       sourceId,
       stateKind: "isolated",
+      ...(providedBy ? { providedBy } : {}),
     });
-    await f.recordReadyHarnessCatalog(environmentId, made);
+    if (signedIn) await f.recordReadyHarnessCatalog(environmentId, made);
     return made;
   };
   await f.recordReadyHarnessCatalog(task.environmentId, task.harnessInstance);
@@ -85,6 +93,7 @@ async function home(f: StoreFixture) {
     connectedBoot: () => null,
     accountsKnown: () => accountsKnown,
     onAccountAdded: () => undefined,
+    companyAccounts: async () => undefined,
     onTakenOver: () => undefined,
     onError: (error) => {
       throw error;
@@ -180,7 +189,9 @@ async function home(f: StoreFixture) {
       await sql`insert into deployment_adoption_in_progress (archive_id) values (${`arc_${randomUUID()}`})`.execute(
         database,
       );
-      const adopting = createDatabase({ connectionString: f.databaseUrl, maxConnections: 2 });
+      const adopting = ofNoCompany(
+        createDatabase({ connectionString: f.databaseUrl, maxConnections: 2 }),
+      );
       try {
         await completeDeploymentAdoption(
           adopting,
@@ -342,6 +353,82 @@ describeStore("what a person wrote before the main computer changed, and sent af
       reason: "folder-left-in-cloud",
       retryable: false,
     });
+  });
+
+  it("keeps the company's AI and the person's own apart, and to the company's limits", async ({
+    storeFixture: f,
+  }) => {
+    const h = await home(f);
+    /** The rules in force: what of `ai` the company gives, and what it limits. */
+    const rules = (ai: object | null, limits: object = {}) =>
+      putCompanyInForce(
+        f.database,
+        {
+          name: "Acme",
+          accounts: ai
+            ? { ai: { name: "Work", engine: "native", source: "openai", secret: "ai", ...ai } }
+            : {},
+          limits,
+        },
+        { secrets: { ai: "sk-acme" } },
+      );
+    rules({});
+    // Two of one name, engine and provider, that only their owner tells apart.
+    const own = await h.account(h.task.environmentId, "Work");
+    const given = await h.account(h.task.environmentId, "Work", "ai");
+    await h.switchToLaptop({ cloud: true });
+    const counterpart = await h.takeOver();
+    const waitsOn = async (sent: { readonly message: { readonly id: string } }) =>
+      (
+        await f.database
+          .selectFrom("threadInputs")
+          .select("execution")
+          .where("messageId", "=", sent.message.id as never)
+          .executeTakeFirstOrThrow()
+      ).execution?.harnessInstanceId;
+
+    // The company gives the laptop its own once it has its lease. Until then nothing else is it.
+    for (const send of [h.reply, h.start])
+      await expect(send("too early", given.id)).rejects.toMatchObject({ retryable: true });
+    const here = await h.account(h.laptop.environmentId, "Work", "ai", false);
+    // Then the one on the former computer goes, and what was written for it still arrives.
+    await removeProvidedAccount(f.database, h.task.environmentId, given.id);
+    expect(await waitsOn(await h.reply("the company's", given.id))).toBe(here.id);
+    expect(await waitsOn(await h.reply("my own", own.id))).toBe(counterpart(own.id));
+    expect((await h.start("the company's task", given.id)).thread.harnessInstanceId).toBe(here.id);
+    expect((await h.start("my own task", own.id)).thread.harnessInstanceId).toBe(
+      counterpart(own.id),
+    );
+
+    // A limit holds for the one put in its place, as if the person had picked that one. It is said
+    // at once, also before anybody or the company has signed in there: that would change nothing.
+    for (const signedIn of [false, true]) {
+      if (signedIn)
+        for (const id of [here.id, counterpart(own.id)])
+          await f.recordReadyHarnessCatalog(
+            h.laptop.environmentId,
+            (await f.store.getHarnessInstance(id))!,
+          );
+      rules({}, { companyOnly: ["accounts"] });
+      for (const send of [h.reply, h.start]) {
+        await expect(send("own, not allowed", own.id)).rejects.toThrow("Not allowed by Acme.");
+        expect(await send(`allowed ${send.name} ${signedIn}`, given.id)).toMatchObject({
+          wasDuplicate: false,
+        });
+      }
+      rules({ models: { another: {} } });
+      for (const send of [h.reply, h.start])
+        await expect(send("not this model", given.id)).rejects.toThrow("Not allowed by Acme.");
+    }
+
+    // It gives none any more: that is final, and the person's own never takes its place.
+    rules(null);
+    await removeProvidedAccount(f.database, h.laptop.environmentId, here.id);
+    for (const send of [h.reply, h.start])
+      await expect(send("no more", given.id)).rejects.toMatchObject({
+        reason: "ai-not-on-main-computer",
+        retryable: false,
+      });
   });
 
   it("a new task stays on the computer the person can still choose", async ({

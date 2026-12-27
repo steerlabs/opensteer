@@ -39,6 +39,11 @@ export type McpSourceAccess =
       readonly accounts?: AccountScope;
     }
   | { readonly kind: "public"; readonly offersOAuth?: { readonly discover: string } }
+  /**
+   * One bearer token for the whole app, as its one shared account (`server`, with the field
+   * `token`): every call uses it, and tools take the server's own input.
+   */
+  | { readonly kind: "bearer" }
   /** Known sign-in methods by name, such as API keys in a header or query parameter. */
   | { readonly kind: "methods"; readonly methods: Readonly<Record<string, GeneratedAuthMethod>> };
 
@@ -77,7 +82,15 @@ export const generateMcpSource = (
       options.tools !== undefined
     )
       return yield* mcpAppSource({ name, url, methods: {}, ...options });
-    const oauth = access.kind === "oauth" ? { discover: access.discover } : access.offersOAuth;
+    const oauth =
+      access.kind === "oauth"
+        ? { discover: access.discover }
+        : access.kind === "public"
+          ? access.offersOAuth
+          : undefined;
+    const bearer = access.kind === "bearer";
+    // The field that holds the token, and the name of the one account that does.
+    const [field, shared] = bearer ? ["token", "server"] : ["access_token", "service"];
     const serialize = (value: unknown) => JSON.stringify(value, null, 2);
     const approvalRule = `
     // Ask before running tools the server marks destructive. Edit this rule to change which tools need approval.
@@ -104,19 +117,19 @@ export default defineApp({}, async ({ signal, cache }) => ({
   }),${approvalRule}),
 }))
 `
-        : access.accounts === "app"
+        : access.kind === "bearer" || access.accounts === "app"
           ? `import { defineApp, toolAnnotations, withApprovals } from "apps"
 import { mcpRouter } from "apps/mcp"
 import { always } from "apps/operations/approval"
 import { headers, provider, url } from "./provider.ts"
 
 // One service account for the whole app: its managers link it for everyone, and every call uses it.
-export default defineApp({ app: { accounts: { service: provider } } }, async ({ app, signal, cache }) => ({
+export default defineApp({ app: { accounts: { ${shared}: provider } } }, async ({ app, signal, cache }) => ({
   tools: withApprovals(await mcpRouter({
     url,
-    account: app.accounts.service,
+    account: app.accounts.${shared},
     cache,
-    headers: headers(app.accounts.service),
+    headers: headers(app.accounts.${shared}),
     signal,
   }),${approvalRule}),
 }))
@@ -140,29 +153,29 @@ export default defineApp({ user: { accounts: { service: provider.many() } } }, a
   }),${approvalRule}), { signal }),
 }))
 `;
-    const host = oauth ? yield* credentialHost(url) : undefined;
+    const host = oauth || bearer ? yield* credentialHost(url) : undefined;
     return {
       files: yield* sourceFiles([
         { path: "index.ts", content: index },
-        ...(oauth
+        ...(host !== undefined
           ? [
               {
                 path: "provider.ts",
-                content: `import { defineProvider, oauth2 } from "apps"
+                content: `import { defineProvider, ${bearer ? "object, secrets, string" : "oauth2"} } from "apps"
 import { mcpHealth } from "apps/mcp"
 
 export const url = ${serialize(url)}
 
 /** The headers that send an account's token to the server. */
-export const headers = (account: { fields: { access_token: string } }) => ({
-  Authorization: "Bearer " + account.fields.access_token,
+export const headers = (account: { fields: { ${field}: string } }) => ({
+  Authorization: "Bearer " + account.fields.${field},
 })
 
 export const provider = defineProvider({
   name: ${serialize(name)},
   hosts: [${serialize(host)}],
   auth: {
-    oauth: oauth2(${serialize(oauth)})
+    ${bearer ? 'token: secrets({ label: "Access token", fields: object({ token: string({ minLength: 1 }) }) })' : `oauth: oauth2(${serialize(oauth)})`}
   },
   // Check an account by connecting to the server with it and listing its tools.
   health: (check) => mcpHealth(check, { url, headers: headers(check.account) }),

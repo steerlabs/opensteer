@@ -1,5 +1,5 @@
 import { hostsDeployment, isPhoneMachine, isServiceMachine } from "@opensteer/client/computers";
-import { unwrapRpcResult } from "@opensteer/client/host";
+import { companyRefuses, unwrapRpcResult } from "@opensteer/client/host";
 import type { AuthSessionSummary } from "@opensteer/core";
 import type { MachineSummary } from "@opensteer/protocol";
 import { useEffect, useState } from "react";
@@ -49,12 +49,19 @@ const cards: Readonly<Record<Kind, { icon: IconName; title: string; detail: stri
 export function AddDeviceCards() {
   const { hostClient, snapshot } = useShell();
   const held = useSignInInvitePending();
-  const offered = snapshot.identityConfig?.portalOrigin != null && !held;
+  const refused = {
+    mac: companyRefuses(snapshot.company, "computers"),
+    phone: companyRefuses(snapshot.company, "phones"),
+  };
+  const offered =
+    snapshot.identityConfig?.portalOrigin != null && !held && !(refused.mac && refused.phone);
   const sessions = useSessions(offered && !snapshot.machines.some(isPhoneMachine));
   const offers = offered ? addDeviceOffers({ machines: snapshot.machines, sessions }) : [];
   // A phone that signs in while the card shows ends it; Devices only says so on its next read.
   const newPhone = useNewPhoneSignIn(hostClient, offers.includes("phone"));
-  const shown = offers.filter((kind) => kind !== "phone" || newPhone === null);
+  const shown = offers.filter(
+    (kind) => refused[kind] === null && (kind !== "phone" || newPhone === null),
+  );
   const [adding, setAdding] = useState<Kind | null>(null);
   const homeName =
     snapshot.machines.find(hostsDeployment)?.name ??

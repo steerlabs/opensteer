@@ -9,6 +9,7 @@ import {
 } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
 import { expect, it } from "vitest";
+import { ofNoCompany } from "./company.test-support.js";
 import { createDatabase } from "./connection.js";
 import { memoryPassesEndMigrationName } from "./memory-passes-end-migration.js";
 import {
@@ -40,7 +41,7 @@ const before = {
 
 it("ends the memory passes of a Home, whatever they were doing, and keeps the rest of it", async () => {
   const clone = await cloneTestDatabase("host");
-  const db = createDatabase({ connectionString: clone.url });
+  const db = ofNoCompany(createDatabase({ connectionString: clone.url }));
   try {
     await sql.raw(emptyPublicSchema()).execute(db);
     await migrateToLatest(db, before);

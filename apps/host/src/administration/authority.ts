@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { OpensteerError, type RunnerId, type UserId } from "@opensteer/core";
+import { givenAccount, OpensteerError, type RunnerId, type UserId } from "@opensteer/core";
 import {
   machineIsManagedBy,
   type HarnessInstanceRecord,
@@ -11,6 +11,7 @@ export function harnessView(harness: HarnessInstanceRecord) {
     .object({ models: HarnessModelSettingsMapSchema.optional() })
     .safeParse(harness.config);
   return {
+    ...givenAccount(harness),
     ...(harness.accentColor ? { accentColor: harness.accentColor } : {}),
     ...(modelConfig.success && modelConfig.data.models
       ? { modelSettings: modelConfig.data.models }

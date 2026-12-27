@@ -1,4 +1,9 @@
-import { createId, OpensteerError, type AuthenticatedSession } from "@opensteer/core";
+import {
+  companyPolicy,
+  createId,
+  OpensteerError,
+  type AuthenticatedSession,
+} from "@opensteer/core";
 import { describe, expect, it, vi } from "vitest";
 import {
   HostAuthenticator,
@@ -38,6 +43,35 @@ describe("HostAuthenticator authorization chain", () => {
       ),
     ).resolves.toMatchObject({ credentialKind: "personal-remote-header" });
     expect(fixture.personalRemote.authenticateRemoteSession).not.toHaveBeenCalled();
+  });
+
+  it("keeps the person's other devices out of a desktop Home while its company says so", async () => {
+    const company = {
+      policy: companyPolicy({ limits: { access: null, companyOnly: ["computers"] } }, "Acme"),
+    };
+    const headers = { authorization: `PersonalRemote ${headerCredential}` };
+    const refused = { code: "forbidden", message: "Not allowed by Acme." };
+    const desktop = authenticatorFixture({ company });
+    await expect(desktop.authenticator.authenticateSessionContext(headers)).rejects.toMatchObject(
+      refused,
+    );
+    // One already in gets no further answer either.
+    const remote = {
+      credentialKind: "personal-remote-header",
+      session: testSession(),
+      surface: "personal-remote",
+    } as const;
+    await expect(desktop.authenticator.revalidateSession(headers, remote)).rejects.toMatchObject(
+      refused,
+    );
+    // On this computer the person works as before, and a Home in the cloud has no other way in.
+    await expect(
+      desktop.authenticator.authenticateSessionContext({ origin: publicUrl.origin }),
+    ).resolves.toMatchObject({ surface: "canonical" });
+    const cloud = authenticatorFixture({ company, publicUrl: new URL("https://home.example.com") });
+    await expect(cloud.authenticator.authenticateSessionContext(headers)).resolves.toMatchObject({
+      surface: "personal-remote",
+    });
   });
 
   it("refuses an authorization it cannot read instead of falling through to cookies", async () => {
@@ -152,7 +186,9 @@ describe("HostAuthenticator authorization chain", () => {
   });
 });
 
-function authenticatorFixture() {
+function authenticatorFixture(
+  options: Partial<ConstructorParameters<typeof HostAuthenticator>[0]> = {},
+) {
   const identity = identityFixture();
   const personalRemote = {
     authenticateRemoteCredential: vi.fn<
@@ -163,7 +199,7 @@ function authenticatorFixture() {
     >(async () => null),
   };
   return {
-    authenticator: new HostAuthenticator({ identity, personalRemote, publicUrl }),
+    authenticator: new HostAuthenticator({ identity, personalRemote, publicUrl, ...options }),
     identity,
     personalRemote,
   };

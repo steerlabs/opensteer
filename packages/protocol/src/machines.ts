@@ -210,6 +210,11 @@ export const MachineSummarySchema = z.object({
    */
   signInRequired: z.literal(true).optional(),
   /**
+   * Why the Home lets this device in no more, as a finished sentence: its own connection, the app
+   * on a phone, or the computer a phone's screen comes through. Absent while it may come.
+   */
+  refused: z.string().min(1).max(500).optional(),
+  /**
    * The Home started a moment ago and this device had no time to come back, so whether it is awake
    * isn't known: nothing may be said of it. Absent once it connects, or the moment has passed.
    */

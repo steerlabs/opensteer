@@ -4,7 +4,10 @@ import {
   integrationAuthorizationBrowserReturn,
   IntegrationAuthorizationAttemptIdSchema,
 } from "@opensteer/integration-core";
-import type { IntegrationAuthAttemptFailureReason } from "@opensteer/integration-core/ports";
+import type {
+  IntegrationAuthAttemptFailureReason,
+  IntegrationAuthAttemptFlow,
+} from "@opensteer/integration-core/ports";
 import { OpensteerError, type DeploymentId } from "@opensteer/core";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { unversionedRoute } from "../server/unversioned-route.js";
@@ -49,14 +52,9 @@ export function registerIntegrationAuthorizationRoutes(
       // binding cookie set here, so it launches on that callback's origin and is
       // refused before the provider elsewhere. Its ticket is spent either way: a
       // launch from another origin could never have completed it.
-      if (returnsToHost(launched.authorizationUrl, options.authenticator.publicOrigin)) {
+      const returnsHere = returnsToHost(launched, options.authenticator.publicOrigin);
+      if (returnsHere) {
         options.authenticator.requireCanonicalSurface(request.headers);
-      }
-      const returnsHere = returnsToHost(
-        launched.authorizationUrl,
-        options.authenticator.publicOrigin,
-      );
-      if (returnsHere)
         writeCookies(
           reply,
           authorizationBindingCookie(
@@ -65,6 +63,7 @@ export function registerIntegrationAuthorizationRoutes(
             new URL(options.authenticator.publicOrigin).protocol === "https:",
           ),
         );
+      }
       return reply
         .header("cache-control", "no-store")
         .header("pragma", "no-cache")
@@ -75,11 +74,18 @@ export function registerIntegrationAuthorizationRoutes(
   );
 }
 
+interface ResultPage {
+  readonly title: string;
+  readonly detail: string;
+}
+
 interface OAuthCallbackOutcome {
   readonly failureReason?: IntegrationAuthAttemptFailureReason;
   readonly returnPath: string;
   readonly status: "completed" | "denied" | "failed";
   readonly surface: "desktop" | "native" | "web";
+  /** What the page says where it ends in the browser; absent, the words for a connected account. */
+  readonly page?: ResultPage;
 }
 
 /**
@@ -103,8 +109,12 @@ export function registerOAuthCallbackRoute<Id, Prepared>(
     readonly identify: (state: string) => Promise<unknown>;
     readonly path: string;
     readonly prepare: (request: FastifyRequest) => Prepared;
+    /** What the page says of a sign-in that is over, unknown, or another browser's. */
+    readonly over?: ResultPage;
   },
 ): void {
+  const fail = (reply: FastifyReply) =>
+    failIntegrationAuthorizationBrowser(reply, null, options.over);
   // The provider redirects the person's browser here.
   app.get(
     options.path,
@@ -117,17 +127,17 @@ export function registerOAuthCallbackRoute<Id, Prepared>(
       try {
         state = callbackState(parameters);
       } catch {
-        return failIntegrationAuthorizationBrowser(reply);
+        return fail(reply);
       }
       const parsedId = options.attemptIdSchema.safeParse(await options.identify(state));
-      if (!parsedId.success) return failIntegrationAuthorizationBrowser(reply);
+      if (!parsedId.success) return fail(reply);
       const attemptId = parsedId.data;
       const browserBinding = readIntegrationAuthorizationBinding(
         request.headers.cookie,
         String(attemptId),
         new URL(options.authenticator.publicOrigin).protocol === "https:",
       );
-      if (!browserBinding) return failIntegrationAuthorizationBrowser(reply);
+      if (!browserBinding) return fail(reply);
       try {
         const result = await options.handle({
           attemptId,
@@ -150,6 +160,7 @@ export function registerOAuthCallbackRoute<Id, Prepared>(
           returnPath: result.returnPath,
           status: result.status,
           surface: result.surface,
+          ...(result.page ? { page: result.page } : {}),
         });
       } catch {
         request.log.warn({ attemptId }, "Sign-in callback failed");
@@ -158,7 +169,7 @@ export function registerOAuthCallbackRoute<Id, Prepared>(
           String(attemptId),
           options.authenticator.publicOrigin,
         );
-        return failIntegrationAuthorizationBrowser(reply);
+        return fail(reply);
       }
     },
   );
@@ -204,6 +215,7 @@ export function finishIntegrationAuthorizationBrowser(
     readonly returnPath: string;
     readonly status: "completed" | "denied" | "failed";
     readonly surface: "desktop" | "native" | "web";
+    readonly page?: ResultPage;
   },
 ) {
   clearIntegrationAuthorizationBinding(reply, input.attemptId, input.publicOrigin);
@@ -237,6 +249,7 @@ export function finishIntegrationAuthorizationBrowser(
       resultPage(
         completed,
         input.failureReason === "provider-identity-already-connected" ? input.failureReason : null,
+        input.page,
       ),
     );
 }
@@ -244,6 +257,7 @@ export function finishIntegrationAuthorizationBrowser(
 export function failIntegrationAuthorizationBrowser(
   reply: FastifyReply,
   failureCode: "provider-identity-already-connected" | null = null,
+  page?: ResultPage,
 ) {
   return reply
     .code(400)
@@ -252,7 +266,7 @@ export function failIntegrationAuthorizationBrowser(
     .header("content-type", "text/html; charset=utf-8")
     .header("referrer-policy", "no-referrer")
     .header("x-content-type-options", "nosniff")
-    .send(resultPage(false, failureCode));
+    .send(resultPage(false, failureCode, page));
 }
 
 /** The one opaque state value that locates an attempt; provider extensions are read later. */
@@ -264,8 +278,13 @@ function callbackState(parameters: URLSearchParams): string {
 }
 
 /** Whether the stored authorization sends the browser back to this Host's own origin. */
-function returnsToHost(authorizationUrl: string, publicOrigin: string): boolean {
-  const redirect = new URL(authorizationUrl).searchParams.get("redirect_uri");
+function returnsToHost(
+  launched: { readonly authorizationUrl: string; readonly flow: IntegrationAuthAttemptFlow },
+  publicOrigin: string,
+): boolean {
+  const redirect = new URL(launched.authorizationUrl).searchParams.get(
+    launched.flow === "company" ? "return" : "redirect_uri",
+  );
   if (redirect === null) return false;
   try {
     return new URL(redirect).origin === new URL(publicOrigin).origin;
@@ -295,22 +314,24 @@ function authorizationBindingCookieName(attemptId: string, secure: boolean): str
 function resultPage(
   completed: boolean,
   failureCode: "provider-identity-already-connected" | null = null,
+  page?: ResultPage,
 ): string {
-  const title = completed ? "Connected" : "Not connected";
+  const title = page?.title ?? (completed ? "Connected" : "Not connected");
   return renderBrowserPage({
     body: statusPageBody(
       completed
         ? {
-            detail: "Go back to Opensteer. You can close this tab.",
+            detail: page?.detail ?? "Go back to Opensteer. You can close this tab.",
             mark: "check",
             title,
             tone: "ok",
           }
         : {
             detail:
-              failureCode === "provider-identity-already-connected"
+              page?.detail ??
+              (failureCode === "provider-identity-already-connected"
                 ? "This account is already connected by another user. Ask them to disconnect it, or go back to Opensteer and connect with your own provider app."
-                : "Go back to Opensteer to see why or try again. You can close this tab.",
+                : "Go back to Opensteer to see why or try again. You can close this tab."),
             mark: "alert",
             title,
             tone: "warn",

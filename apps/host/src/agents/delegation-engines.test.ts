@@ -24,6 +24,7 @@ describe("AI account model discovery", () => {
     config: {},
     runtimeRevision: 1,
     stateKind: "isolated",
+    providedBy: null,
     removedAt: null,
   });
   const models = Array.from({ length: 50 }, (_, index) => ({

@@ -18,7 +18,11 @@ import {
   type AuthenticatedSession,
   type AuthSessionId,
 } from "@opensteer/core";
-import { requestSettlementActor, type DatabaseSchema } from "@opensteer/database";
+import {
+  assertAccountStays,
+  requestSettlementActor,
+  type DatabaseSchema,
+} from "@opensteer/database";
 import {
   LeasedAccountHostSessionGrantClaimsSchema,
   AccountLinkGenerationSchema,
@@ -865,6 +869,8 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     afterResponse?: (effect: () => void) => void,
   ): Promise<void> {
     await requirePersonalAdministrator(this.#database, caller.session);
+    // The first step of an unlink, so nothing has ended yet where the link must stay.
+    await assertAccountStays(this.#database);
     const ended = await this.#database.transaction().execute(async (transaction) => {
       await lockRemoteAccess(transaction);
       return await revokeRemoteSessions(transaction, caller.session, { routeKind: "connect" });
@@ -896,6 +902,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
         .where("singletonKey", "=", "opensteer-account")
         .forNoKeyUpdate()
         .executeTakeFirst();
+      await assertAccountStays(transaction);
       await requestSettlementActor(transaction, caller.session.user.id, caller.session.id);
       await transaction.deleteFrom("personalAccountLinkKeys").execute();
       return stored

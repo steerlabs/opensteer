@@ -1,6 +1,11 @@
 import type { HostApiCommandInput, HostApiCommandOutput, McpServer } from "@opensteer/protocol";
 import { describe, expect, it, vi } from "vitest";
-import { mcpServersOf, mcpServersSummary, offersMcpServers } from "./mcp-servers.js";
+import {
+  mcpServersNote,
+  mcpServersOf,
+  mcpServersSummary,
+  offersMcpServers,
+} from "./mcp-servers.js";
 
 const server = (title: string, status: McpServer["status"], extra: Partial<McpServer> = {}) =>
   ({ name: title, status, title, ...extra }) satisfies McpServer;
@@ -74,6 +79,30 @@ describe("an account's MCP servers", () => {
     expect(offersMcpServers(environment(["ambient"]), account("ambient"))).toBe(true);
     expect(offersMcpServers(environment(["ambient"]), account("isolated"))).toBe(false);
     expect(offersMcpServers(environment(), account("ambient"))).toBe(false);
+  });
+
+  it("offers no list for an account of the company's, nor for one it rules out", () => {
+    const environment = {
+      connected: true,
+      harnessDrivers: [{ driverKind: "claude", mcpServers: ["ambient", "isolated"] }],
+    } as unknown as Parameters<typeof offersMcpServers>[0];
+    const account = { driverKind: "claude", enabled: true, stateKind: "isolated" } as Parameters<
+      typeof offersMcpServers
+    >[1];
+    expect(offersMcpServers(environment, account)).toBe(true);
+    // Nothing in it is the person's, and nothing runs on what the company rules out.
+    for (const more of [{ company: { required: true } }, { refused: "Not allowed by Acme." }])
+      expect(offersMcpServers(environment, { ...account, ...more })).toBe(false);
+  });
+
+  it("says why no more can be turned on where the company allows only its own plugins", () => {
+    const servers = [server("Linear", "on")];
+    expect(mcpServersNote("Claude", servers, null)).toBe(
+      "From your Claude setup on this computer. A change applies from each task’s next message.",
+    );
+    expect(mcpServersNote("Claude", servers, "Not allowed by Acme.")).toBe(
+      "From your Claude setup on this computer. No more can be turned on here. Not allowed by Acme.",
+    );
   });
 
   it("starts the servers only when someone looks, and not again right after", async () => {

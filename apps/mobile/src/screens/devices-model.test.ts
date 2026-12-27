@@ -191,6 +191,25 @@ describe("Devices on the phone", () => {
     ).toEqual(["Alex's iPhone"]);
   });
 
+  it("says why the Home lets a device in no more, a computer or a phone", () => {
+    const sections = deviceListSections({
+      ...common,
+      here: { state: "none" },
+      machines: machines.map((each) =>
+        each.id === laptop || each.id === phone
+          ? { ...each, refused: "Not allowed by Acme." }
+          : each,
+      ),
+      noun: "iPhone",
+      sessions: [],
+    });
+    const says = flat(sections).flatMap(({ rows }) => rows);
+    expect(says.filter((row) => row.includes("Not allowed"))).toEqual([
+      "Alex's iPhone — Not allowed by Acme.",
+      "MacBook Pro (2) — Not allowed by Acme.",
+    ]);
+  });
+
   it("lists this phone once as This device when its app joined the phone its screen control made", () => {
     const pixelApp = "rnr_77777777-7777-4777-8777-777777777777";
     const helper = {

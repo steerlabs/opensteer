@@ -1,4 +1,5 @@
 import { messagesHeld } from "./connection-liveness.js";
+import { chatRefusals } from "./plugin-company.js";
 import { stripRefs } from "@opensteer/shared/stripRefs";
 import { placeContentLabel } from "@opensteer/core";
 import {
@@ -22,12 +23,13 @@ import { jsonValue, type ChannelLinks } from "./store-primitives.js";
  * iMessage of the Mac's `apple-messages` at read and write — so it runs only
  * while that connection is live, can still send, and sits on the same
  * computer for the same owner. Any other channel has no source to lose.
+ * `waiting`: only the company keeps its plugin from running, for now.
  */
-export async function channelSourceAllows(
+export async function channelSource(
   transaction: Transaction<DatabaseSchema>,
   accountId: ChannelAccountId,
   lock = true,
-): Promise<boolean> {
+): Promise<"allowed" | "ended" | "waiting"> {
   const query = transaction
     .selectFrom("channelAccounts")
     .innerJoin("channelConnections", "channelConnections.id", "channelAccounts.connectionId")
@@ -37,7 +39,7 @@ export async function channelSourceAllows(
     const row = await query
       .select(["channelConnections.id", "runnerId", "pluginInstallationId"])
       .executeTakeFirst();
-    if (!row) return false;
+    if (!row) return "ended";
     if (row.runnerId && row.pluginInstallationId)
       await transaction
         .selectFrom("devices")
@@ -62,7 +64,7 @@ export async function channelSourceAllows(
         .where("installationId", "=", row.pluginInstallationId)
         .forShare("plugins")
         .executeTakeFirst();
-      if (!source) return false;
+      if (!source) return "ended";
       await transaction
         .selectFrom("pluginServers")
         .select("installationId")
@@ -71,12 +73,14 @@ export async function channelSourceAllows(
         .executeTakeFirst();
     }
   }
-  return !!(await query
-    .select("channelConnections.id")
+  const channel = await query
+    .select("channelConnections.pluginInstallationId")
     .where(
       sql<boolean>`(channel_connections.transport_kind <> 'computer' or ${messagesHeld("channel_connections")})`,
     )
-    .executeTakeFirst());
+    .executeTakeFirst();
+  if (!channel) return "ended";
+  return (await chatRefusals(transaction, [channel])).size ? "waiting" : "allowed";
 }
 
 /** Take the channel and account locks before the plugin and placement locks. */

@@ -459,7 +459,9 @@ function PointComposer({
       const id = await active.send(
         session.picks,
         body.trim(),
-        threadId ? { threadId } : { selection: selection!, accessMode: execution.accessMode },
+        threadId
+          ? { threadId }
+          : { selection: selection!, accessMode: execution.accessMode, picked: execution.picked },
       );
       if (!threadId) rememberFreePick(hostClient, selection!);
       if (

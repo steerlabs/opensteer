@@ -157,6 +157,7 @@ const museSources = [
     modelSettings: true,
     quota: "windows",
     sourceId: museSourceId,
+    unattended: { methodId: museApiKeyMethodId },
     stateKinds: ["ambient", "isolated"],
   },
 ] as const satisfies readonly HarnessSourceDescriptor[];

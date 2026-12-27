@@ -1,6 +1,7 @@
 import { accountOriginMigrationName } from "./account-origin-migration.js";
 import { randomUUID } from "node:crypto";
 import { chatTasksMigrationName } from "./chat-tasks-migration.js";
+import { companyConnectionMigrationName } from "./company-connection-migration.js";
 import { onePluginMigrationName } from "./one-plugin-migration.js";
 import {
   IdentifierNode,
@@ -241,6 +242,7 @@ const fixtureSchemaMigrations = new Set<string>([
   accountOriginMigrationName,
   chatTasksMigrationName,
   retainedChangeBytesMigrationName,
+  companyConnectionMigrationName,
 ]);
 
 export async function initializePluginHistory(

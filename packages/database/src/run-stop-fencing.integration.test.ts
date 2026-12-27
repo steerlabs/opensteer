@@ -1,3 +1,4 @@
+import { ofNoCompany } from "./company.test-support.js";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { jsonValue } from "./store-primitives.js";
 import { personalFixtureOwner } from "./personal-run-fixture.test-support.js";
@@ -70,11 +71,13 @@ integration.sequential("Run stop fencing", () => {
     const clone = await cloneTestDatabase("host");
     const databaseUrl = clone.url;
     const { database } = await ownTestDatabaseProducer(databaseUrl, async () => {
-      const database = createDatabase({
-        applicationName: "opensteer-run-stop-fencing-test",
-        connectionString: databaseUrl,
-        maxConnections: 4,
-      });
+      const database = ofNoCompany(
+        createDatabase({
+          applicationName: "opensteer-run-stop-fencing-test",
+          connectionString: databaseUrl,
+          maxConnections: 4,
+        }),
+      );
       return {
         database,
         close: () => database.destroy(),

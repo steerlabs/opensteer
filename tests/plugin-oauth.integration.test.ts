@@ -1,3 +1,4 @@
+import { ofNoCompany } from "../packages/database/src/company.test-support.js";
 import { afterAll, beforeAll, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { pluginCommands } from "./plugin-command.test-support.js";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -23,6 +24,7 @@ import {
   recordLeaseRenewed,
   sealMainComputer,
   unsealMainComputer,
+  writeCompanyConnection,
 } from "../packages/database/src/index.js";
 import {
   cloneTestDatabase,
@@ -404,7 +406,7 @@ beforeAll(async () => {
   providerOrigin = `https://127.0.0.1:${address.port}`;
   const clone = await cloneTestDatabase("host");
   const cp = await cloneTestDatabase("controlPlane");
-  database = createDatabase({ connectionString: clone.url });
+  database = ofNoCompany(createDatabase({ connectionString: clone.url }));
   control = createControlPlaneDatabase({ connectionString: cp.url });
   await ownTestDatabaseProducer(clone.url, async () => ({ close: () => database.destroy() }));
   await ownTestDatabaseProducer(cp.url, async () => ({ close: () => control.destroy() }));
@@ -1530,6 +1532,7 @@ test("only the computer that may work now renews a sign-in, and a move sees one 
   onTestFinished(async () => {
     beforeRefresh = undefined;
     finish.resolve();
+    await database.deleteFrom("companyConnection").execute();
     await database.deleteFrom("mainComputer").execute();
   });
   // Every token has run out when it arrives, so each use renews.
@@ -1569,15 +1572,27 @@ test("only the computer that may work now renews a sign-in, and a move sees one 
     renewedAt: new Date(),
   });
   await refused();
+  // Nor does it while its company holds all new work, whatever else would let it.
+  await writeCompanyConnection(
+    database,
+    {
+      source: "server",
+      server: "https://acme.example",
+      heldBecause: "Acme has sent no rules yet.",
+    },
+    new Date(),
+  );
+  await unsealMainComputer(database, transferId);
+  await refused();
 
   beforeRefresh = async () => {
     entered.resolve();
     await deadline(finish.promise, "The renewal was never released");
   };
   renewedFor = 3600;
-  await unsealMainComputer(database, transferId);
+  await writeCompanyConnection(database, null, new Date());
   const under = use();
-  await deadline(entered.promise, "The renewal did not begin after the move ended");
+  await deadline(entered.promise, "The renewal did not begin once nothing held it");
   await seal();
   expect(await pluginRenewalsUnderWay(database)).toBe(1);
   finish.resolve();
@@ -1966,7 +1981,7 @@ test("a key the service refuses is told before it is saved, and an account goes 
     { timeout: 10_000, interval: 100 },
   );
   expect((await installedPluginSources(database, [target.plugin]))[0]?.accounts).toEqual([
-    { accountId: account.id, label: "me@example.test" },
+    { accountId: account.id, label: "me@example.test", requirement: target.requirement },
   ]);
 });
 

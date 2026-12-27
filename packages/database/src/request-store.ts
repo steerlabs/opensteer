@@ -2114,7 +2114,7 @@ export class RequestStore {
         .selectFrom("agentConnections")
         .select("id")
         .where("id", "=", input.originatingConnectionId)
-        .where(liveConnection())
+        .where(liveConnection(tx))
         .where("stoppedAt", "is", null)
         .where("grantRevision", "=", input.grantRevision)
         .forShare()
@@ -3638,7 +3638,7 @@ export async function lockActiveDurableRequestAuthority(
       .where("agentWork.activeAt", "is not", null)
       .where("agentConnections.stoppedAt", "is", null)
       .whereRef("agentConnections.grantRevision", "=", "agentOperations.grantRevision")
-      .where(liveConnection())
+      .where(liveConnection(transaction))
       .forShare("agentConnections")
       .executeTakeFirst();
     if (!live)

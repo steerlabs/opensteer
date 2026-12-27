@@ -51,6 +51,7 @@ import {
 import {
   PluginCommandResultSchema,
   type BrowserSourcesState,
+  type CompanyState,
   type UiState,
   type hostApi,
   type HostBootstrapHarness,
@@ -176,6 +177,7 @@ export class CommandTools {
   readonly #reads: () => Partial<OwnerStateReads> | undefined;
   readonly #secretDigestKey: Buffer;
   readonly #counted: AgentCommandDoor["counted"];
+  readonly #company: () => CompanyState | null;
   readonly #scope: AgentCommandDoor["scope"];
   constructor(options: {
     /** The person's read handlers, as the Host registered them. */
@@ -189,6 +191,8 @@ export class CommandTools {
     readonly secretDigestKey: Buffer;
     /** Counts an agent's command for the seal's drain (`SealedHome.count`). */
     readonly counted?: AgentCommandDoor["counted"];
+    /** The company this Home works for, as the person's apps read it. */
+    readonly company?: () => CompanyState | null;
     /** What the caller holds; read from the database by default. */
     readonly scope?: AgentCommandDoor["scope"];
   }) {
@@ -202,6 +206,7 @@ export class CommandTools {
     this.#reads = options.reads ?? (() => undefined);
     this.#secretDigestKey = options.secretDigestKey;
     this.#counted = options.counted;
+    this.#company = options.company ?? (() => null);
   }
 
   async reconcileRequest(id: RequestId) {
@@ -516,15 +521,19 @@ export class CommandTools {
       case "ui":
         if (scope === "selected") throw refuseArea();
         return { area: input.area, view: await read(reads?.ui) };
-      case "settings":
+      case "settings": {
         if (scope === "selected") throw refuseArea();
+        // Part of the settings, as in the apps: a Home without a company says nothing of one.
+        const company = this.#company();
         return {
           area: input.area,
           view: {
+            ...(company ? { company } : {}),
             ...(await this.#administration.settingsView(caller)),
             skills: await new PluginSettingsStore(this.#database).skills(caller.userId),
           },
         };
+      }
       case "sessions": {
         if (scope === "selected") throw refuseArea();
         const sessions =

@@ -19,6 +19,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { putCompanyInForce } from "../packages/database/src/company.test-support.js";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "../apps/host/src/browser/browser-watch-e2e.test-support.js";
@@ -738,6 +739,7 @@ integration("a second agent on the person's computer", () => {
       expect(JSON.stringify(shared)).not.toContain(otherProfile.id);
       const authenticated = await new ConnectionAuthenticator(
         new AgentConnectionStore(home.host.store.database),
+        { company: home.host.store.company },
       ).authenticate(self.bearer);
       const unscoped = await home.host.tabs.list(
         {
@@ -1326,4 +1328,61 @@ integration("a second agent on the person's computer", () => {
     for (const value of [...secrets, ...theirs(a, work.a, profileA, alice)])
       expect(receivedByB.includes(value), `B received ${value}`).toBe(false);
   });
+
+  it("while the company allows no other agents, closes B's socket and refuses its calls, and takes it back after", async () => {
+    const { database } = home.host.store;
+    const closedB = new Promise<void>((resolve) => browserB!.once("disconnected", () => resolve()));
+    const script = async () =>
+      text(
+        await b.call("browser_use", {
+          reason: "Look",
+          code: 'const page = await newPage("about:blank"); print(await page.evaluate(() => 6 * 7));',
+        }),
+      );
+    expect(await script()).toContain("42");
+    /** B signs in anew, as its client does when a connection of its ended. */
+    const signsIn = async () => {
+      const answer = await fetch(new URL(agentConnectionMcpPath, home.hostOrigin), {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${b.bearer}`,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: {
+            capabilities: {},
+            clientInfo: { name: "B", version: "1" },
+            protocolVersion: "2025-06-18",
+          },
+        }),
+      });
+      return [answer.status, await answer.text()] as const;
+    };
+    expect((await signsIn())[0]).toBe(200);
+    putCompanyInForce(database, { name: "Acme", limits: { companyOnly: ["agents"] } });
+    await closedB;
+    const [status, said] = await signsIn();
+    expect(status).not.toBe(200);
+    expect(said).toContain("Not allowed by Acme.");
+    // It is no Disconnect: the agent stays among the person's, and works again with the limit gone.
+    const listed = ok(await home.api["connections.list"]({ includeRevoked: true }));
+    expect(listed.connections.map(({ id }) => id)).toContain(b.connectionId);
+    putCompanyInForce(database, null);
+    expect((await signsIn())[0]).toBe(200);
+    // With the bearer it has, in this Home as it runs, its browser works as before: by a script
+    // and by a connection of its own.
+    expect(await script()).toContain("42");
+    const attached = structured(await b.call("browser_connect", { reason: "Look again" }));
+    expect(attached).toMatchObject({ status: "completed" });
+    const anew = await chromium.connectOverCDP(
+      String(attached.endpoint),
+      attached.mode === "session" ? { noDefaults: true } : {},
+    );
+    clients.push(anew);
+    expect(anew.contexts()[0]!.pages().length).toBeGreaterThan(0);
+  }, 180_000);
 });

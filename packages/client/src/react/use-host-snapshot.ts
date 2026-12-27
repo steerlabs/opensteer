@@ -74,6 +74,13 @@ export function useHostSelector<Selection>(
   return useSnapshotSelector(source, selector, isEqual);
 }
 
+const selectCompany = (snapshot: HostSnapshot) => snapshot.company ?? null;
+
+/** The company this Home works for, or null. Its times are as of the last change. */
+export function useCompany(client: HostClient) {
+  return useHostSelector(client, selectCompany);
+}
+
 const idleSubscribe = () => () => undefined;
 
 /**

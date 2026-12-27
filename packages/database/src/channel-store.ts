@@ -1,4 +1,5 @@
 import { messagesSourceOn, messagesHeld } from "./connection-liveness.js";
+import { assertPluginAllowed, chatRefusals, refusedChatAccounts } from "./plugin-company.js";
 import { outsideName } from "@opensteer/shared/outsideName";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import {
@@ -8,7 +9,12 @@ import {
 import { jsonValue } from "./store-primitives.js";
 import { storableJson } from "./storable-json.js";
 import { deliveryLeaseDeadline, openDeliveryProbe } from "./delivery-claim-reads.js";
-import { chatAccountState, connectionState, liveConnection } from "./connection-liveness.js";
+import {
+  agentsHeld,
+  chatAccountState,
+  connectionState,
+  liveConnection,
+} from "./connection-liveness.js";
 import { noticeDeadChatMessage } from "./bridge-ingress.js";
 import { createHash, randomBytes } from "node:crypto";
 import {
@@ -50,10 +56,7 @@ import type { ChannelAccountTable, DatabaseSchema, ChannelConnectionTable } from
 import { assertPersonalOwner } from "./private-resource-owner.js";
 import { defaultPluginRules, installationRule } from "./plugin-rule-store.js";
 
-import {
-  channelSourceAllows,
-  revokeChannelConnectionsInTransaction,
-} from "./channel-deliveries.js";
+import { channelSource, revokeChannelConnectionsInTransaction } from "./channel-deliveries.js";
 import type {} from "./run-grants.js";
 import {
   assertHomeMayStartWork,
@@ -137,18 +140,22 @@ const atIngressLaneHead = sql<boolean>`not exists (
  * function. It waits while a chat on its account is waiting, or, on an account that is itself
  * waiting, while a code to link "me" there is live (a code is redeemed only on a connected
  * account). When every chat on the account has ended and no code waits, it is decided now, and
- * ignored with the rest.
+ * ignored with the rest. So does one on an account whose plugin the company keeps from running.
  */
-function ingressWaiting() {
+function ingressWaiting(
+  database: Kysely<DatabaseSchema>,
+  refused: Awaited<ReturnType<typeof refusedChatAccounts>>,
+) {
+  const kept = refused.length ? sql` or claimable.account_id = any(${refused}::text[])` : sql``;
   return sql<boolean>`(exists (
       select 1 from agent_connections
       where agent_connections.bridge_account_id = claimable.account_id
         and agent_connections.revoked_at is null
-        and ${connectionState()} = 'waiting')
+        and ${connectionState(database)} = 'waiting')
     or (${chatAccountState(sql.ref("claimable.account_id"))} = 'waiting' and exists (
       select 1 from bridge_link_codes held_code
       where held_code.account_id = claimable.account_id
-        and held_code.consumed_at is null and held_code.expires_at > now())))`;
+        and held_code.consumed_at is null and held_code.expires_at > now()))${kept})`;
 }
 const retentionMs = 7 * 24 * 60 * 60 * 1_000;
 const deliveryAttemptCeiling = 20;
@@ -233,6 +240,7 @@ export class ChannelStore {
           .orderBy("accountId")
           .execute()
       : [];
+    const refusals = await chatRefusals(this.#database, connections);
     return ChannelDashboardSchema.parse({
       // Routes and approvals are gone: what a chat may do is its connection, listed with the
       // connected agents. The rows the previous image wrote are never read again.
@@ -243,6 +251,7 @@ export class ChannelStore {
         integrationConnectionFromRow(
           connection,
           connection.runnerId !== null && connectedRunnerIds.includes(connection.runnerId),
+          refusals.get(connection.pluginInstallationId),
         ),
       ),
       deliveriesNeedingAttention: safeCount(attention.count),
@@ -581,7 +590,7 @@ export class ChannelStore {
     readonly ownerUserId: UserId;
     readonly transportKind: ChannelTransportKind;
   } | null> {
-    const row = await this.#database
+    const channel = await this.#database
       .selectFrom("channelConnections")
       .innerJoin("channelAccounts", "channelAccounts.connectionId", "channelConnections.id")
       .select([
@@ -589,6 +598,7 @@ export class ChannelStore {
         "channelAccounts.id as accountId",
         "channelConnections.credentialId",
         "channelConnections.ownerUserId",
+        "channelConnections.pluginInstallationId",
         "channelConnections.transportKind",
       ])
       .where("channelConnections.id", "=", input.connectionId)
@@ -601,7 +611,8 @@ export class ChannelStore {
       // One that needs attention is tried again, so it is found as `assignedRuntimeConnections` does.
       .where("channelAccounts.status", "not in", ["paused", "revoked"])
       .executeTakeFirst();
-    if (!row) return null;
+    if (!channel || (await chatRefusals(this.#database, [channel])).size) return null;
+    const { pluginInstallationId: _plugin, ...row } = channel;
     const transportKind = ChannelTransportKindSchema.parse(row.transportKind);
     if (row.credentialId === null && transportKind !== "computer") return null;
     return { ...row, transportKind };
@@ -869,12 +880,22 @@ export class ChannelStore {
     });
   }
 
+  /**
+   * The company lets no chat work here now. Messages to and from one wait, as they do while its
+   * account is paused, and go on when the limit goes.
+   */
+  #notAllowed(): boolean {
+    return agentsHeld(this.#database) !== null;
+  }
+
   // Ingress times are the Host's: stamped and claimed with it, so "due now" is the Host's now.
   // A drain pass gives the one time it claimed at, so "due" means the same thing
   // to the claim and to this answer: an exhausted row nobody could take is due
   // exactly at that time, never a moment later because this read ran later.
   async nextIngressDeadline(asOf: Date): Promise<Date | null> {
+    if (this.#notAllowed()) return null;
     const now = asOf;
+    const refused = await refusedChatAccounts(this.#database);
     const row = await this.#database
       .selectFrom("channelIngressEvents as claimable")
       .select(
@@ -891,7 +912,7 @@ export class ChannelStore {
             eb("status", "=", "pending"),
             eb.or([
               eb("attempts", ">=", ingressAttemptCeiling),
-              eb.and([atIngressLaneHead, eb.not(ingressWaiting())]),
+              eb.and([atIngressLaneHead, eb.not(ingressWaiting(this.#database, refused))]),
             ]),
           ]),
         ]),
@@ -905,8 +926,10 @@ export class ChannelStore {
     asOf: Date = new Date(),
     leaseMs = 30_000,
   ): Promise<ClaimedIngress | null> {
+    if (this.#notAllowed()) return null;
     // Eligibility is judged at the caller's time; a lease starts when it is taken.
     const now = asOf;
+    const refused = await refusedChatAccounts(this.#database);
     const candidate = await this.#database
       .selectFrom("channelIngressEvents as claimable")
       .select("id")
@@ -916,7 +939,11 @@ export class ChannelStore {
           eb.and([
             eb("status", "=", "pending"),
             eb.or([
-              eb.and([eb("nextAttemptAt", "<=", now), atIngressLaneHead, eb.not(ingressWaiting())]),
+              eb.and([
+                eb("nextAttemptAt", "<=", now),
+                atIngressLaneHead,
+                eb.not(ingressWaiting(this.#database, refused)),
+              ]),
               eb("attempts", ">=", ingressAttemptCeiling),
             ]),
           ]),
@@ -1000,7 +1027,7 @@ export class ChannelStore {
         .where("claimable.status", "=", "pending")
         .where("claimable.nextAttemptAt", "<=", now)
         .where(atIngressLaneHead)
-        .where((eb) => eb.not(ingressWaiting()))
+        .where((eb) => eb.not(ingressWaiting(transaction, refused)))
         .orderBy("claimable.receivedAt", "asc")
         .orderBy("claimable.id", "asc")
         .limit(1)
@@ -1151,7 +1178,10 @@ export class ChannelStore {
     readonly nextDue: Date | null;
     readonly runnerIds: readonly RunnerId[];
   }> {
-    const rows = await claimableDeliveries(this.#database)
+    const rows = await claimableDeliveries(
+      this.#database,
+      await refusedChatAccounts(this.#database),
+    )
       .select([
         "channelConnections.runnerId",
         sql<boolean>`bool_or(bridge_deliveries.next_attempt_at <= statement_timestamp())`.as("due"),
@@ -1176,6 +1206,7 @@ export class ChannelStore {
    * out may have happened: it becomes `unknown` and is never handed out again.
    */
   async claimDelivery(workerId: string, leaseMs = 30_000): Promise<ClaimedDeliveryRecord | null> {
+    if (this.#notAllowed()) return null;
     // Skip the global personal mutation lock and write transaction when no non-terminal
     // deliveries exist, avoiding contention on `client_sync_state` during idle or empty polls.
     const candidate = await openDeliveryProbe(this.#database).executeTakeFirst();
@@ -1186,7 +1217,8 @@ export class ChannelStore {
       if (await homeWorkHeldAtClaim(transaction)) return null;
       const now = new Date();
       await settleExpiredDeliveryClaims(transaction, now);
-      const row = await claimableDeliveries(transaction)
+      const refused = await refusedChatAccounts(transaction);
+      const row = await claimableDeliveries(transaction, refused)
         .select([
           "bridgeDeliveries.accountId",
           "bridgeDeliveries.attempts",
@@ -1302,15 +1334,17 @@ export class ChannelStore {
       // Disconnect holds this row for update: once it commits, nothing more starts.
       const bridge = await transaction
         .selectFrom("agentConnections")
-        .select(connectionState().as("state"))
+        .select(connectionState(transaction).as("state"))
         .where("id", "=", delivery.bridgeId)
         .forShare("agentConnections")
         .executeTakeFirst();
-      const allowed =
-        bridge?.state === "live" && (await channelSourceAllows(transaction, delivery.accountId));
-      if (!allowed) {
+      const source =
+        bridge?.state === "live"
+          ? await channelSource(transaction, delivery.accountId)
+          : (bridge?.state ?? "ended");
+      if (source !== "allowed") {
         // Waiting keeps it for when the chat is back; only an end cancels it, known unsent.
-        const ended = bridge?.state !== "waiting";
+        const ended = source === "ended";
         const withdrawn = await transaction
           .updateTable("bridgeDeliveries")
           .set({
@@ -1400,7 +1434,10 @@ export class ChannelStore {
  * Every delivery that a claim may hand out once its time comes: the earliest unsent part of its
  * conversation, while the bridge is live and its account connected.
  */
-function claimableDeliveries(database: Kysely<DatabaseSchema>) {
+function claimableDeliveries(
+  database: Kysely<DatabaseSchema>,
+  refused: Awaited<ReturnType<typeof refusedChatAccounts>>,
+) {
   return (
     database
       .selectFrom("bridgeDeliveries")
@@ -1409,6 +1446,9 @@ function claimableDeliveries(database: Kysely<DatabaseSchema>) {
       .innerJoin("channelAccounts", "channelAccounts.id", "bridgeDeliveries.accountId")
       .innerJoin("channelConnections", "channelConnections.id", "channelAccounts.connectionId")
       .where("bridgeDeliveries.status", "in", ["pending", "retryable-failed"])
+      .$if(refused.length > 0, (query) =>
+        query.where("bridgeDeliveries.accountId", "not in", refused),
+      )
       // One conversation is one lane: its earliest unsent part, only while nothing in it is
       // in flight, so a reply split into parts arrives whole and in order.
       .where(
@@ -1425,7 +1465,7 @@ function claimableDeliveries(database: Kysely<DatabaseSchema>) {
             )
         )`,
       )
-      .where(liveConnection())
+      .where(liveConnection(database))
       .where("channelAccounts.status", "=", "connected")
       .where("channelConnections.status", "=", "connected")
   );
@@ -1495,7 +1535,7 @@ async function requireComputerChannelSource(
     ? await transaction
         .selectFrom("pluginServers")
         .innerJoin("plugins", "plugins.id", "pluginServers.pluginId")
-        .select("installationId")
+        .select(["installationId", "pluginId"])
         .where("plugins.ownerId", "=", input.createdBy)
         .where("computerId", "=", input.runnerId)
         .where("installationId", "=", input.pluginInstallationId)
@@ -1509,6 +1549,7 @@ async function requireComputerChannelSource(
       message: `${manifest?.label ?? "This channel"} needs its app on this computer, allowed to read and send.`,
     });
   }
+  await assertPluginAllowed(transaction, source.pluginId);
 }
 
 export async function upsertChannelIdentity(
@@ -1585,9 +1626,13 @@ function channelAccountFromRow(row: Selectable<ChannelAccountTable>): ChannelAcc
 function integrationConnectionFromRow(
   row: Selectable<ChannelConnectionTable>,
   runtimeConnected = true,
+  /** Why the plugin it goes through may run nothing now, in words. */
+  refused?: string,
 ) {
   const runtimeOffline =
     !runtimeConnected && (row.status === "connected" || row.status === "pending");
+  // One the person paused stays paused. Of every other one this is what keeps it from working.
+  const stopped = refused !== undefined && row.status !== "paused" && row.status !== "revoked";
   return IntegrationConnectionSchema.parse({
     capabilities: row.capabilities,
     connectionMethod: row.connectionMethod,
@@ -1598,9 +1643,15 @@ function integrationConnectionFromRow(
     id: row.id,
     ownerUserId: row.ownerUserId,
     provider: row.provider,
-    status: runtimeOffline ? "pending" : row.status,
-    statusDetail: runtimeOffline ? "Messaging service is reconnecting" : row.statusDetail,
-    statusReason: runtimeOffline ? "transport" : row.statusReason,
+    ...(stopped
+      ? { status: "needs-attention", statusDetail: refused, statusReason: "permissions" }
+      : runtimeOffline
+        ? {
+            status: "pending",
+            statusDetail: "Messaging service is reconnecting",
+            statusReason: "transport",
+          }
+        : { status: row.status, statusDetail: row.statusDetail, statusReason: row.statusReason }),
     transportKind: row.transportKind,
     updatedAt: row.updatedAt.toISOString(),
   });

@@ -1,3 +1,4 @@
+import { ofNoCompany } from "./company.test-support.js";
 import { personalFixtureOwner } from "./personal-run-fixture.test-support.js";
 
 import {
@@ -72,11 +73,13 @@ integration.sequential("conversation delivery", () => {
     const clone = await cloneTestDatabase("host");
     const databaseUrl = clone.url;
     const { database } = await ownTestDatabaseProducer(databaseUrl, async () => {
-      const database = createDatabase({
-        applicationName: "opensteer-conversation-delivery-test",
-        connectionString: databaseUrl,
-        maxConnections: 6,
-      });
+      const database = ofNoCompany(
+        createDatabase({
+          applicationName: "opensteer-conversation-delivery-test",
+          connectionString: databaseUrl,
+          maxConnections: 6,
+        }),
+      );
       return {
         database,
         close: () => database.destroy(),

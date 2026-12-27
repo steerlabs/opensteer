@@ -389,6 +389,7 @@ function WaitingStatus(props: {
   const about = [
     switchesTo,
     item.waitsForBackgroundWork ? "after background work ends" : null,
+    item.waitingReason,
   ].filter(Boolean);
   if (item.lease.kind === "other")
     return (

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, rename, rm as remove, utimes, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   maximumPluginPackageFiles,
   retryPluginFileOperation,
@@ -9,7 +10,13 @@ import {
   writePluginSnapshot,
 } from "@opensteer/agent-plugins";
 import type { HarnessSkill } from "@opensteer/harness";
-import { hostInternalRoutePaths, hostRoute, type RunPluginsPlan } from "@opensteer/protocol";
+import { OpensteerError } from "@opensteer/core";
+import {
+  companySkillsPackageId,
+  hostInternalRoutePaths,
+  hostRoute,
+  type RunPluginsPlan,
+} from "@opensteer/protocol";
 import type { HostTransport } from "@opensteer/runner-client";
 import { readBoundedResponse } from "@opensteer/shared/boundedJson";
 import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
@@ -287,6 +294,34 @@ async function pruneUnreferenced(stateDirectory: string, now: number): Promise<v
     if (!processAlive(launch)) await rm(join(launches, launch), { recursive: true, force: true });
 }
 
+const requiredPackageWaitMs = 60_000;
+
+/** Waits for a package a Run never starts without, or fails the Run and says why. */
+async function requirePackage(
+  root: string,
+  digest: string,
+  request: () => void,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  const until = Date.now() + requiredPackageWaitMs;
+  let retryAt = 0;
+  for (let retryMs = 1_000; !(await isCachedPackage(root, digest));) {
+    if (Date.now() >= until)
+      throw new OpensteerError({
+        code: "harness_error",
+        message:
+          "Your company's skills haven't reached this computer. Check its connection and try again.",
+        retryable: true,
+      });
+    if (Date.now() >= retryAt) {
+      request();
+      retryAt = Date.now() + retryMs;
+      retryMs = Math.min(retryMs * 2, 15_000);
+    }
+    await delay(100, undefined, { signal });
+  }
+}
+
 export async function resolveCachedRunPlugins(input: {
   readonly plan: RunPluginsPlan;
   readonly stateDirectory: string;
@@ -303,6 +338,15 @@ export async function resolveCachedRunPlugins(input: {
   signal?.throwIfAborted();
   if (!plan.versions.length)
     return { digest: "[]", directories: [], missing: [], skills: [], release: async () => {} };
+
+  for (const version of plan.versions)
+    if (version.pluginId === companySkillsPackageId && /^[a-f0-9]{64}$/u.test(version.digest))
+      await requirePackage(
+        join(stateDirectory, "plugins", version.digest),
+        version.digest,
+        () => input.onMissing?.(version),
+        signal,
+      );
 
   const skills: HarnessSkill[] = [];
   const directories = new Set<string>();

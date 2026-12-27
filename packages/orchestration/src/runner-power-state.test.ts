@@ -150,8 +150,10 @@ describe("RunnerRegistry asleep state machine", () => {
           authorize: async () => undefined,
           onEvent: async (_identity, event) => event.ordinal,
         },
+        mayWake: () => mayWake,
         now: () => clock,
       });
+    let mayWake = true;
     const registry = newRegistry();
     const restarted = newRegistry();
     const engine = HarnessIdSchema.parse("codex");
@@ -219,6 +221,11 @@ describe("RunnerRegistry asleep state machine", () => {
         expect(home.isRunnerAsleep(mac)).toBe(true);
         expect(home.wakesForWork(mac)).toBe(false);
         expect(offers(home, macComputer)).toEqual(nothing);
+        // One that would be turned away is offered nothing it could never do.
+        mayWake = false;
+        expect(home.isRunnerAsleep(cloud)).toBe(true);
+        expect(offers(home, cloudComputer)).toEqual(nothing);
+        mayWake = true;
       }
 
       clock += 5 * runnerMaxAsleepDurationMs;

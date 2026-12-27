@@ -36,6 +36,9 @@ export interface PiSourceRow {
   readonly stateKinds: readonly HarnessInstanceStateKind[];
 }
 
+export const piApiKeySetupMethodId = "pi-api-key";
+export const piDeviceCodeSetupMethodId = "pi-device-code";
+
 /** The source a user-typed base URL is driven through, and its `models.json` provider id. */
 export const piCompatibleSourceId = "openai-compatible";
 export const piCompatibleProviderId = "opensteer";
@@ -290,6 +293,9 @@ export const piSources: readonly HarnessSourceDescriptor[] = piSourceTable.map((
   quota: "none" as const,
   sourceId: row.sourceId,
   stateKinds: row.stateKinds,
+  ...(row.credentials.includes("api-key")
+    ? { unattended: { methodId: piApiKeySetupMethodId } }
+    : {}),
 }));
 
 export function piSourceRow(sourceId: string): PiSourceRow {
@@ -299,9 +305,6 @@ export function piSourceRow(sourceId: string): PiSourceRow {
   }
   return row;
 }
-
-export const piApiKeySetupMethodId = "pi-api-key";
-export const piDeviceCodeSetupMethodId = "pi-device-code";
 
 /**
  * What an account of this source can be set up with. Both kinds write into the
