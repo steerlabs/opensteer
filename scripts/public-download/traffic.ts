@@ -25,7 +25,6 @@ export async function captureTraffic(out: string) {
     "Guest must have no encrypted DNS configuration profile",
   );
   run("sudo", ["dscacheutil", "-flushcache"]);
-  run("sudo", ["killall", "-HUP", "mDNSResponder"]);
   const children: ChildProcess[] = [];
   const captureLogs = { en0: "", lo0: "" };
   // Parse only after clean shutdown, so buffered pcap writes retain every packet
@@ -56,14 +55,13 @@ export async function captureTraffic(out: string) {
   }
   await delay(1500);
   assert(
-    children.every((c) => c.exitCode === null),
+    children.every((c) => c.exitCode === null && c.signalCode === null),
     "Packet capture must start before launch",
   );
   return async (since = 0) => {
     for (const child of children) {
-      if (child.exitCode !== null) continue;
+      if (child.exitCode !== null || child.signalCode !== null) continue;
       const ended = new Promise<void>((resolve) => child.once("close", () => resolve()));
-      spawnSync("sudo", ["pkill", "-INT", "-P", String(child.pid)]);
       child.kill("SIGINT");
       await ended;
     }
