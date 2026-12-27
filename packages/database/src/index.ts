@@ -109,7 +109,7 @@ export * from "./administration-command.js";
 export * from "./personal-desktop-update-store.js";
 
 export * from "./agent-thread-history.js";
-export { changeTaskHistory, wakeTaskReminders } from "./task-history.js";
+export { changeTaskHistory, wakeTaskReminders, unusedReplyFolders } from "./task-history.js";
 export {
   encodeThreadHistoryCursor,
   isThreadHistoryCursor,

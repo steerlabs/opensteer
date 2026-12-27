@@ -1,3 +1,4 @@
+import { publicFork } from "./thread-row-mappers.js";
 import { sql } from "kysely";
 import { nextExecution, queuedExecutions } from "./thread-inbox.js";
 import type {
@@ -214,7 +215,7 @@ export async function detailThreadValue(
     thread: view,
     endedOrigin,
     ...(next ? { nextExecution: next } : {}),
-    ...(row.forkedFrom ? { forkedFrom: row.forkedFrom } : {}),
+    ...(row.forkedFrom ? { forkedFrom: publicFork(row.forkedFrom) } : {}),
     ...openTaskView(row),
   };
 }

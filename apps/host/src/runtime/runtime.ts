@@ -54,6 +54,7 @@ import {
 } from "@opensteer/database/personal-mutation";
 import {
   wakeTaskReminders,
+  unusedReplyFolders,
   createRunFinishDrain,
   shownDeviceThings,
   parseAgentWorkBinding,
@@ -2543,7 +2544,7 @@ export async function createHostRuntime(
       agentHome: async () => (await personalExecution()).options.agentHome,
       transport: options.homeFilesTransport ?? {
         relay: runFileRelay,
-        requestHomeFile: (runnerId, request, signal) =>
+        requestHomeFile: (runnerId, request, signal, onBound) =>
           requiredService(runnerRegistry, "Runner registry").requestHomeFile(
             runnerId,
             request,
@@ -2561,6 +2562,7 @@ export async function createHostRuntime(
                   binding,
                   connectionSignal,
                 );
+              onBound?.(binding, connectionSignal);
             },
           ),
       },
@@ -6250,8 +6252,15 @@ export async function createHostRuntime(
         if (owner) await publisher.finishRemovals(owner);
         await servers.resume();
       });
+    const collectReplies = async () => {
+      const { computerId, path } = await files.options.agentHome();
+      const keys = await files.cleanReplies(computerId, []);
+      const unused = await unusedReplyFolders(database, path, keys);
+      if (unused.length) await files.cleanReplies(computerId, unused);
+    };
     const attachmentGcTimer = setInterval(
       () => {
+        void collectReplies().catch(() => {}); // Offline computers are checked again next hour.
         void browser.pruneHistory();
         void hosting
           .drainCleanups()

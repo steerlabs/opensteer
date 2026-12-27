@@ -861,7 +861,15 @@ export interface ThreadTable {
   forkAfterMessageId: Generated<MessageId | null>;
   markedUnreadAt: Generated<Date | null>;
   snoozedUntil: Generated<Date | null>;
-  forkedFrom: Generated<{ threadId: ThreadId; title: string } | null>;
+  forkedFrom: Generated<{
+    threadId: ThreadId;
+    title: string;
+    messageId?: MessageId;
+    copyMessageId?: MessageId;
+    original?: { threadId: ThreadId; messageId: MessageId };
+    savedId?: string;
+    chatOnly?: string;
+  } | null>;
   askedAt: Timestamp;
   doneAt: Generated<Date | null>;
   /** Set only while Done, when the Host moved the task there because nothing touched it. */
