@@ -145,6 +145,7 @@ it("checks whether another login joined a device before signing it out", async (
     signOutDeviceSession(dependencies as never, { userId: owner, sessionId: id }, other);
   await expect(signOut(caller)).rejects.toMatchObject({
     code: "conflict",
+    reason: "device-sign-out",
     message: expect.stringContaining("Devices"),
   });
   await expect(signOut(null)).rejects.toMatchObject({ code: "conflict" });

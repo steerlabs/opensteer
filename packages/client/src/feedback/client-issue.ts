@@ -6,6 +6,8 @@ import {
   type ClientFailure,
 } from "../connections/operation-error.js";
 
+export const deviceSignOutHint = "To sign out this device, remove it in Devices.";
+
 export type ClientIssueCode =
   | "connection"
   | "sign-in"
@@ -108,6 +110,14 @@ export function clientIssueFromFailure(
   if (failure.reason === "queue-full") return { code: "queue-full" };
   if (failure.code === "unauthorized") return { code: "sign-in" };
   if (failure.reason === companyGateReason) return { code: "company" };
+  if (failure.code === "conflict" && failure.reason === "device-sign-out")
+    return {
+      code: "rejected",
+      reason: failure.reason,
+      action: context.label,
+      retryable: false,
+      said: deviceSignOutHint,
+    };
   if (failure.said)
     return {
       code: "rejected",

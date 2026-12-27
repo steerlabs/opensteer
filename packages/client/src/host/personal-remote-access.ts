@@ -1,5 +1,5 @@
 import { homeFailureText } from "./failure-text.js";
-import { clientIssue, presentClientIssue } from "../feedback/client-issue.js";
+import { clientIssue, presentClientIssue, deviceSignOutHint } from "../feedback/client-issue.js";
 import { mutationIdempotencyKey, unwrapRpcResult } from "./host-session-client.js";
 import { HostClientRequestError, type HostClient } from "./client.js";
 import { hostsDeployment } from "../computers/computers.js";
@@ -36,11 +36,19 @@ export async function removeHostSession(
   const { sessions } = unwrapRpcResult(await client.rpc["sessions.list"]({}));
   const login = sessions.find((session) => session.id === sessionId);
   if (!login) return;
-  if (!isSeparateSignIn(login, client.getSnapshot().machines.find(hostsDeployment)?.id))
+  const device = client.getSnapshot().machines.find((entry) => entry.id === login.deviceId);
+  if (login.leftBehind || (login.deviceId && (!device || device.leftBehind)))
     throw new HostClientRequestError({
       code: "conflict",
       status: 409,
-      message: "To sign out this device, remove it in Devices.",
+      message: "Couldn’t check this sign-in.",
+    });
+  if (!isSeparateSignIn(login, device && hostsDeployment(device) ? device.id : undefined))
+    throw new HostClientRequestError({
+      code: "conflict",
+      status: 409,
+      reason: "device-sign-out",
+      message: deviceSignOutHint,
     });
   await client.dispatch({
     type: "session.revoke",
