@@ -1,7 +1,15 @@
 import { HostClientRequestError, type HostClient, type HostSnapshot } from "./client.js";
 import { assignmentPresentation } from "./assignment-presentation.js";
 import { hostSnapshotStore } from "./host-snapshot-store.js";
-import { heldThread, taskCanBeDone } from "./task-list.js";
+import { listAutomations } from "./list-automations.js";
+import { familyAutomations } from "./task-family.js";
+import {
+  heldThread,
+  taskCanBeDone,
+  taskDoneQuestion,
+  taskUnderWay,
+  type TaskDoneQuestion,
+} from "./task-list.js";
 import { threadStopTarget } from "./thread-activity.js";
 import { taskWorkView } from "./task-work-view.js";
 
@@ -20,6 +28,74 @@ export interface ActionReview {
   readonly cancel: () => void;
   /** Single use, including a retained callback after dismissal or a state change. */
   readonly confirm: () => Promise<boolean>;
+}
+
+const checkingDone = new WeakMap<HostClient, { pending: Set<string>; latest: string }>();
+
+/**
+ * A list row may never have been opened. Read its queue and automations on the tap and again
+ * on acceptance. Only the latest tap can put up a question, even if the Home answers out of order.
+ */
+export function checkTaskDone(
+  client: HostClient,
+  threadId: string,
+  review: ActionReview,
+  ready: (question: TaskDoneQuestion | null, accept: () => Promise<void>) => void,
+): Promise<void> {
+  async function check(accepted?: string) {
+    const pending = checkingDone.get(client)?.pending ?? new Set<string>();
+    if (!review.current()) return;
+    checkingDone.set(client, { pending, latest: threadId });
+    if (pending.has(threadId)) return;
+    pending.add(threadId);
+    const [queue, family] = await Promise.allSettled([
+      client.rpc["thread.inputQueue.get"]({ threadId }),
+      listAutomations(client, threadId),
+    ]);
+    pending.delete(threadId);
+    if (!review.current()) return;
+    const snapshot = client.getSnapshot();
+    const thread = heldThread(snapshot, threadId);
+    if (!thread) return;
+    const runQueue =
+      client.getThreadTranscript(threadId)?.getSnapshot().runQueue ?? snapshot.runQueue;
+    const messages =
+      queue.status === "fulfilled" && queue.value.ok && queue.value.data.threadId === threadId
+        ? queue.value.data.items
+        : null;
+    const automations =
+      family.status === "fulfilled" ? familyAutomations(family.value, threadId) : null;
+    // Compare what would be lost, not the wording, the order of the queue or unrelated edits.
+    const scope = JSON.stringify([
+      taskUnderWay(thread),
+      threadStopTarget({ thread, runQueue })?.id,
+      thread.work.tasks.working,
+      thread.work.tasks.needsYou,
+      thread.work.tasks.stalled,
+      thread.pendingRequests,
+      messages?.map(({ message }) => message.id).sort(),
+      automations
+        ?.filter((item) => !item.paused && !item.ended && (thread.chat || item.taskId === null))
+        .map((item) => item.id)
+        .sort(),
+      thread.chat
+        ? automations
+            ?.filter((item) => !item.ended && item.taskId !== null)
+            .map((item) => item.taskId)
+            .sort()
+        : null,
+    ]);
+    const question =
+      accepted === scope
+        ? null
+        : taskDoneQuestion(thread, {
+            queued: messages === null ? null : messages.length > 0,
+            automations,
+          });
+    if (question && checkingDone.get(client)?.latest !== threadId) return;
+    ready(question, () => check(scope));
+  }
+  return check();
 }
 
 /** A review authorizes exactly the consequence shown, never whatever action replaces it. */
@@ -134,7 +210,7 @@ function actionState(
       const thread = heldThread(snapshot, action.threadId);
       if (thread === null || !taskCanBeDone(thread) || (thread.doneAt !== null) === action.done)
         return null;
-      // A chat works on its own, and ending it means the same whether or not it is at work.
+      // A chat can start work on its own. The Done check asks again if that changes the loss.
       return thread.chat
         ? JSON.stringify([viewer, action])
         : JSON.stringify([

@@ -114,9 +114,39 @@ it("asks before a chat ends, whether or not it is at work", () => {
     chat: false,
     doneAt: null,
     status: "idle" as const,
+    pendingRequests: 0,
     work: { phase: "none" as const, subagents: 0, commands: 0, tasks: quiet },
   };
   expect(taskDoneQuestion(idle)).toBeNull();
+  expect(taskDoneQuestion({ ...idle, pendingRequests: 1 })?.detail).toContain("pending requests");
+  expect(
+    taskDoneQuestion({ ...idle, work: { ...idle.work, tasks: { ...quiet, stalled: 1 } } })?.detail,
+  ).toMatch(/assignments.*messages.*automations/i);
+  expect(
+    taskDoneQuestion(
+      { ...idle, chat: true },
+      {
+        queued: false,
+        automations: [
+          {
+            id: "paused",
+            kind: "schedule",
+            name: "Paused",
+            taskId: "separate",
+            nextFireAt: null,
+            paused: true,
+            ended: false,
+          },
+        ],
+      },
+    )?.detail,
+  ).toMatch(/automation tasks.*queued messages.*requests/iu);
+  const stopped = taskDoneQuestion({
+    ...idle,
+    work: { ...idle.work, tasks: { ...quiet, stalled: 1 } },
+  });
+  expect(stopped?.keep).toBe("Cancel");
+  expect(stopped?.title).not.toContain("Stop and");
   expect(taskDoneQuestion({ ...idle, chat: true, title: "Ada" })).toMatchObject({
     title: "Turn off Ada?",
     confirm: "Turn off",

@@ -14,7 +14,7 @@ import {
   sameTaskRow,
   taskAfter,
   taskDoneLabel,
-  taskDoneQuestion,
+  checkTaskDone,
   taskList,
   taskMark,
   taskRowLabel,
@@ -836,19 +836,24 @@ export function setTaskDone(
       if (done) advance?.(next);
     });
   };
-  const question = thread && taskDoneQuestion(thread);
-  if (review === null || !question) return confirm();
-  Alert.alert(
-    question.title,
-    question.detail,
-    [
-      { text: question.keep, style: "cancel", onPress: review.cancel },
-      // Nothing of a chat is lost by it.
-      { text: question.confirm, style: thread.chat ? "default" : "destructive", onPress: confirm },
-    ],
-    // Android dismisses only what says it can be, by Back or a tap outside.
-    { cancelable: true, onDismiss: review.cancel },
-  );
+  if (!review || !thread) return confirm();
+  void checkTaskDone(hostClient, threadId, review, (question, accept) => {
+    if (!question) return confirm();
+    Alert.alert(
+      question.title,
+      question.detail,
+      [
+        { text: question.keep, style: "cancel", onPress: review.cancel },
+        {
+          text: question.confirm,
+          style: thread.chat ? "default" : "destructive",
+          onPress: accept,
+        },
+      ],
+      // Android dismisses only what says it can be, by Back or a tap outside.
+      { cancelable: true, onDismiss: review.cancel },
+    );
+  });
 }
 
 const styles = StyleSheet.create({

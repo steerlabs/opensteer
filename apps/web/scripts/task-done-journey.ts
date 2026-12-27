@@ -20,6 +20,8 @@ const directory = process.env.OPENSTEER_TASK_DONE_EVIDENCE_DIR
   : await mkdtemp("/tmp/opensteer-task-done-evidence-");
 const running = "thr_b21e07d4-9c3a-4f62-8e1d-73a5c0f4d912";
 const unread = "thr_1d6c4f8a-e29b-47d1-b5a3-9f02c8e6d17a";
+/** The question names the task it is about. */
+const stopAndMarkDone = /^Stop and mark “.+” Done\?$/u;
 const { checks, check, abort } = journeyChecks();
 const screenshots: string[] = [];
 await mkdir(directory, { recursive: true });
@@ -192,7 +194,7 @@ try {
   });
   await step(page, "02-sidebar-done-asks-first", async () => {
     await sidebarDone(page, running);
-    const dialog = page.getByRole("dialog", { name: "Stop and mark Done?", exact: true });
+    const dialog = page.getByRole("dialog", { name: stopAndMarkDone });
     await dialog.waitFor();
     await dialog.getByRole("button", { name: "Keep working", exact: true }).waitFor();
     await dialog.getByRole("button", { name: "Mark Done", exact: true }).waitFor();
@@ -206,9 +208,7 @@ try {
   });
   await step(page, "03-keep-working-preserves-working", async () => {
     await page.getByRole("button", { name: "Keep working", exact: true }).click();
-    await page
-      .getByRole("dialog", { name: "Stop and mark Done?", exact: true })
-      .waitFor({ state: "hidden" });
+    await page.getByRole("dialog", { name: stopAndMarkDone }).waitFor({ state: "hidden" });
     await groupRow(page, "working", running).waitFor();
     const observed = await state(page, running);
     expectThat(
@@ -221,7 +221,7 @@ try {
   await step(page, "04-confirm-done-leaves-working", async () => {
     await sidebarDone(page, running);
     await page
-      .getByRole("dialog", { name: "Stop and mark Done?", exact: true })
+      .getByRole("dialog", { name: stopAndMarkDone })
       .getByRole("button", { name: "Mark Done", exact: true })
       .click();
     await groupRow(page, "working", running).waitFor({ state: "hidden" });
@@ -345,7 +345,7 @@ try {
     await page.waitForURL(
       (url) => url.pathname.startsWith("/tasks/thr_") && !url.pathname.endsWith(unread),
     );
-    const confirmations = await page.getByText("Stop and mark Done?", { exact: true }).count();
+    const confirmations = await page.getByText(/mark “.+” Done\?/iu).count();
     const observed = await state(page, unread);
     const opened = new URL(page.url()).pathname;
     expectThat(

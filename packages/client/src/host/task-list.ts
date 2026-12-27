@@ -19,6 +19,7 @@ import {
   type TaskListState,
   type TaskGroupPlacement,
   type TaskPlacement,
+  type ThreadAutomation,
   type ThreadSummary,
   type WaitingRequestView,
 } from "./client.js";
@@ -311,31 +312,66 @@ export interface TaskDoneQuestion {
   readonly confirm: string;
 }
 
-/**
- * What the person confirms before a task moves to Done, in the same words on every surface: what
- * stops with one under way, and always for a chat, which works on its own while it stands.
- */
+/** Only a chat also stops automations running in their own tasks. Null means the read failed. */
 export function taskDoneQuestion(
-  thread: Pick<ThreadSummary, "chat" | "doneAt" | "status" | "title" | "work">,
+  thread: Pick<ThreadSummary, "chat" | "doneAt" | "pendingRequests" | "status" | "title" | "work">,
+  {
+    queued,
+    automations,
+  }: {
+    queued: boolean | null;
+    automations: readonly ThreadAutomation[] | null;
+  } = { queued: false, automations: [] },
 ): TaskDoneQuestion | null {
   if (thread.doneAt !== null) return null;
+  const working = taskUnderWay(thread);
+  const detail: string[] = [];
+  if (working) detail.push("Its work stops.");
+  const { tasks } = thread.work;
+  if (tasks.working || tasks.needsYou || tasks.stalled)
+    detail.push(
+      "Open assignments end. Their queued messages and requests are canceled and their automations pause.",
+    );
+  if (thread.pendingRequests > 0) detail.push("This closes pending requests.");
+  // A chat can also own an automation on an earlier assignment, absent from its list.
   if (thread.chat)
-    return {
-      title: `Turn off ${thread.title}?`,
-      detail:
-        "It stops working and pauses its schedule. Nothing is deleted, and you can bring it back from Done.",
-      keep: "Cancel",
-      confirm: "Turn off",
-    };
-  return taskUnderWay(thread)
-    ? {
-        title: "Stop and mark Done?",
-        detail:
-          "This stops its work and the tasks it handed out, and pauses its schedules. Automations running in their own tasks keep going.",
-        keep: "Keep working",
-        confirm: "Mark Done",
-      }
-    : null;
+    detail.push(
+      "Any automation tasks for this chat stop. Their queued messages and requests are canceled and their automations pause.",
+    );
+  const active = automations?.filter((item) => !item.paused && !item.ended);
+  const here = active?.some((item) => item.taskId === null);
+  const elsewhere = active?.some((item) => item.taskId !== null);
+  const changes: string[] = [];
+  if (queued) changes.push("cancels queued messages");
+  if (thread.chat && elsewhere)
+    changes.push("pauses its automations, including those in other tasks");
+  else if (here)
+    changes.push(
+      thread.chat ? "pauses automations in this chat" : "pauses automations in this task",
+    );
+  if (changes.length) {
+    detail.push(`This ${changes.join(" and ")}.`);
+    if (changes.length === 2)
+      detail.push("Reopening won’t send the messages or restart the automations.");
+    else detail.push(queued ? "Reopening won’t send them." : "Reopening won’t restart them.");
+  }
+  const unchecked: string[] = [];
+  if (queued === null) unchecked.push("queued messages");
+  if (automations === null) unchecked.push("automations");
+  if (unchecked.length) detail.push(`Couldn’t check for ${unchecked.join(" or ")}.`);
+  if (!detail.length) return null;
+  if (!thread.chat && elsewhere)
+    detail.push("Independent automations can still report here and reopen this task.");
+  return {
+    title: thread.chat
+      ? `Turn off ${thread.title}?`
+      : working
+        ? `Stop and mark “${thread.title}” Done?`
+        : `Mark “${thread.title}” Done?`,
+    detail: detail.join(" "),
+    keep: working && !thread.chat ? "Keep working" : "Cancel",
+    confirm: thread.chat ? "Turn off" : "Mark Done",
+  };
 }
 
 function arrange(

@@ -11,6 +11,7 @@ import {
   taskMark,
   taskRowLabel,
   taskUnderWay,
+  unwrapRpcResult,
   type TaskRow,
 } from "@opensteer/client/host";
 import { MockHostClient, MockPersonalHost } from "@opensteer/client/mock";
@@ -712,6 +713,124 @@ it("hears the task after the one marked Done once the Host agrees, whatever its 
   }
 });
 
+it.each([
+  { queued: true, automations: false },
+  { queued: false, automations: true },
+  { queued: true, automations: true },
+  { queued: false, automations: false },
+])(
+  "checks what Done would cancel or pause before the task has been opened %j",
+  async ({ queued, automations }) => {
+    const { Alert } = await import("react-native");
+    const alert = vi.mocked(Alert.alert).mockReset();
+    const mock = new MockHostClient({
+      latencyMs: 0,
+      automations: automations ? "seeded" : "absent",
+    });
+    await mock.load();
+    const { id } = mock
+      .getSnapshot()
+      .threads.find((item) => item.listed && item.status === "running")!;
+    if (queued)
+      await mock.dispatch({
+        type: "thread.sendMessage",
+        threadId: id,
+        delivery: "queue",
+        content: [{ type: "text", text: "Compare the other estimate too" }],
+        idempotencyKey: "second-estimate",
+      });
+    // Stop leaves the queue paused even when it is empty.
+    await mock.stopRun(id);
+    const host = new MockPersonalHost(mock);
+    const client = new HttpHostClient({
+      baseUrl: "http://scoped-host",
+      capabilities: [],
+      webSocketFactory: host.connect,
+      fetch: host.fetch,
+    });
+    try {
+      await client.load();
+      // The Home can answer both questions without opening the task or reading its history.
+      const queue = unwrapRpcResult(await client.rpc["thread.inputQueue.get"]({ threadId: id }));
+      const family = unwrapRpcResult(await client.rpc["triggers.list"]({ anchorThreadId: id }));
+      expect(queue.items).toHaveLength(queued ? 1 : 0);
+      expect(
+        family.triggers.some((item) => item.anchorThreadId === id && item.status === "active"),
+      ).toBe(automations);
+      const task = heldThread(client.getSnapshot(), id)!;
+      expect(taskUnderWay(task)).toBe(false);
+      expect(task.inputQueuePaused).toBe(true);
+      expect(client.getThreadTranscript(id)).toBeUndefined();
+      expect(client.getSnapshot().threadAutomations[id]).toBeUndefined();
+      const done = vi.spyOn(client, "setTaskDone").mockResolvedValue(undefined);
+      setTaskDone(client, id, true);
+      // A second tap while the Home is answering must not put up a second alert.
+      setTaskDone(client, id, true);
+      await vi.waitFor(() => expect(alert.mock.calls.length + done.mock.calls.length).toBe(1));
+      if (queued || automations || task.pendingRequests > 0) {
+        expect(alert.mock.calls[0]![1]).toContain("pending requests");
+        expect(done).not.toHaveBeenCalled();
+        const [, detail, buttons] = alert.mock.calls[0]!;
+        expect(/cancel.*(?:queued|waiting) message/iu.test(detail!)).toBe(queued);
+        expect(/paus.*automation/iu.test(detail!)).toBe(automations);
+        if (queued || automations)
+          expect(detail).toMatch(/reopen.*(?:won['’]t|doesn['’]t|will not|does not)/iu);
+        buttons!.find(({ text }) => text === "Mark Done")!.onPress!();
+      }
+      await vi.waitFor(() => expect(done).toHaveBeenCalledExactlyOnceWith(id, true));
+      expect(client.getThreadTranscript(id)).toBeUndefined();
+    } finally {
+      client.dispose();
+      host.dispose();
+    }
+  },
+);
+
+it("checks for a new automation before accepting a phone alert", async () => {
+  const { Alert } = await import("react-native");
+  const alert = vi.mocked(Alert.alert).mockReset();
+  const client = new MockHostClient({ latencyMs: 0, automations: "absent" });
+  clients.push(client);
+  await client.load();
+  const { id } = client
+    .getSnapshot()
+    .threads.find((item) => item.listed && item.status === "running")!;
+  const done = vi.spyOn(client, "setTaskDone");
+  await act(async () => setTaskDone(client, id, true));
+  expect(alert.mock.calls[0]![1]).not.toMatch(/automation/iu);
+  await client.dispatch({
+    type: "trigger.create",
+    idempotencyKey: "new-watch",
+    input: {
+      anchorThreadId: id,
+      name: "Price watch",
+      source: { kind: "watch" },
+      script: { interpreter: null, text: "void 0" },
+    },
+  });
+  const accept = () =>
+    alert.mock.calls.at(-1)![2]!.find(({ text }) => text === "Mark Done")!.onPress!();
+  await act(async () => accept());
+  expect(done).not.toHaveBeenCalled();
+  expect(alert).toHaveBeenCalledTimes(2);
+  expect(alert.mock.calls[1]![1]).toMatch(/paus.*automation/iu);
+  await act(async () => accept());
+  expect(done).toHaveBeenCalledExactlyOnceWith(id, true);
+});
+
+it("limits Done to open assignments when a task has delegated work", async () => {
+  const { Alert } = await import("react-native");
+  const alert = vi.mocked(Alert.alert).mockReset();
+  const client = new MockHostClient({ latencyMs: 0, taskWork: "seeded" });
+  clients.push(client);
+  await client.load();
+  const task = taskList(client.getSnapshot()).open.find(
+    ({ title }) => title === "Plan the launch",
+  )!;
+  await act(async () => setTaskDone(client, task.threadId, true));
+  expect(alert.mock.calls[0]![1]).toMatch(/open assignments/iu);
+});
+
 it("asks before a chat ends, whether or not it is at work, and an ordinary idle task goes at once", async () => {
   const { Alert } = await import("react-native");
   const alert = vi.mocked(Alert.alert);
@@ -727,8 +846,10 @@ it("asks before a chat ends, whether or not it is at work, and an ordinary idle 
     idempotencyKey: "chat",
   });
   await client.renameThread(chat!.threadId, "Ada");
+  await client.setTaskDone(plain!.threadId, true);
+  await client.setTaskDone(plain!.threadId, false);
   const done = vi.spyOn(client, "setTaskDone");
-  const end = () => {
+  const end = async () => {
     alert.mockReset();
     // Its menu's action, as a screen reader's is.
     render(
@@ -748,7 +869,7 @@ it("asks before a chat ends, whether or not it is at work, and an ordinary idle 
     expect(() => button("Mark Done")).toThrow();
     // It stands over the list for good, so it is never put away until later.
     expect(() => button("Remind me…")).toThrow();
-    act(() => button("Turn off…").click());
+    await act(async () => button("Turn off…").click());
     expect(alert).toHaveBeenCalledOnce();
     const [title, , buttons, options] = alert.mock.calls[0]!;
     expect(title).toBe("Turn off Ada?");
@@ -758,12 +879,13 @@ it("asks before a chat ends, whether or not it is at work, and an ordinary idle 
     return { confirm: confirm.onPress!, options: options! };
   };
   // Android's Back or a tap outside cancels, and the answer it was for ends nothing any more.
-  const dismissed = end();
+  const dismissed = await end();
   expect(dismissed.options.cancelable).toBe(true);
   dismissed.options.onDismiss!();
   await act(async () => dismissed.confirm());
   expect(done).not.toHaveBeenCalled();
-  await act(async () => end().confirm());
+  const accepted = await end();
+  await act(async () => accepted.confirm());
   await vi.waitFor(() => expect(done).toHaveBeenCalledExactlyOnceWith(chat!.threadId, true));
 
   alert.mockReset();
