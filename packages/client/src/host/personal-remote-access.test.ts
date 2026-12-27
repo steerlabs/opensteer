@@ -31,10 +31,14 @@ it("shows persisted pending administration in the shared client and stops observ
     const own = unwrapRpcResult(await host.rpc["sessions.list"]({})).sessions.find(
       (session) => session.current,
     )!;
-    await removeHostSession(host, own.id);
+    await expect(removeHostSession(host, own.id)).rejects.toThrow(/Devices/);
+    const browser = unwrapRpcResult(await host.rpc["sessions.list"]({})).sessions.find(
+      (session) => !session.deviceId,
+    )!;
+    await removeHostSession(host, browser.id);
     expect(
       unwrapRpcResult(await host.rpc["sessions.list"]({})).sessions.map((session) => session.id),
-    ).not.toContain(own.id);
+    ).not.toContain(browser.id);
   } finally {
     stop();
     host.dispose();

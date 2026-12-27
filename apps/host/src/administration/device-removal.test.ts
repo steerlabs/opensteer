@@ -2,7 +2,10 @@ import { createId, type AuthSessionId } from "@opensteer/core";
 import { RealtimeHub } from "@opensteer/orchestration";
 import type { HostToClientMessage } from "@opensteer/protocol";
 import { expect, it, vi } from "vitest";
-import { finishDeviceRemoval } from "./device-removal.js";
+import { finishDeviceRemoval, signOutDeviceSession } from "./device-removal.js";
+
+const deviceSignedOutWith = vi.hoisted(() => vi.fn());
+vi.mock("@opensteer/database", () => ({ deviceSignedOutWith }));
 
 const bumped = vi.hoisted(() => [] as string[]);
 vi.mock("@opensteer/database/personal-mutation", () => ({
@@ -126,4 +129,29 @@ it("lets go of every runner the removal signed out: a phone's app and its screen
     [app, "revoked"],
     [helper, "revoked"],
   ]);
+});
+
+it("checks whether another login joined a device before signing it out", async () => {
+  const owner = createId("user");
+  const caller = createId("authSession");
+  const other = createId("authSession");
+  const revokeDeviceSession = vi.fn(async () => ({ endedSessionIds: [other] }));
+  deviceSignedOutWith.mockResolvedValue({ runnerId: createId("runner") });
+  const dependencies = {
+    store: { database: {}, revokeDeviceSession },
+    authenticator: { identity: { announceSessionsEnded: vi.fn() } },
+  };
+  const signOut = (id: AuthSessionId | null) =>
+    signOutDeviceSession(dependencies as never, { userId: owner, sessionId: id }, other);
+  await expect(signOut(caller)).rejects.toMatchObject({
+    code: "conflict",
+    message: expect.stringContaining("Devices"),
+  });
+  await expect(signOut(null)).rejects.toMatchObject({ code: "conflict" });
+  expect(revokeDeviceSession).not.toHaveBeenCalled();
+  // A main computer's login can end without removing that computer.
+  deviceSignedOutWith.mockResolvedValue(null);
+  await signOut(caller);
+  await signOut(other);
+  expect(revokeDeviceSession).toHaveBeenCalledTimes(2);
 });
