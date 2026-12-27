@@ -214,8 +214,9 @@ describeStore("a connected agent's reads stay within their statement budgets", (
     // first settled or timed-out wait snapshot and on task read. A task's taskId names no kind of
     // work: a connected agent's direct work is in no task, so no snapshot reads the task's worker.
     // A task whose own row says that it cannot be compacted is read without asking further.
+    // Discover returns only a cursor for the tasks, so they aren't counted (17 -> 16).
     expect({ ...counts, discoverQueries }).toEqual({
-      discover: 17,
+      discover: 16,
       childWaitSettled: 73,
       childWaitTimedOut: 73,
       taskRead: 29,
