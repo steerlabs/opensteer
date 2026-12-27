@@ -1,5 +1,6 @@
 import {
   messageDeliveryActions,
+  messageDeliveryStatus,
   type MessageDeliveryAction,
   type MessageDeliveryPhase,
 } from "@opensteer/client/host";
@@ -11,9 +12,6 @@ const defaultCopy = {
   edit: "Edit",
   remove: "Remove local copy",
   retry: "Send again",
-  sending: "Sending…",
-  restoring: "Returning to draft",
-  waiting: "Waiting to send",
 };
 
 /** How long a message being sent on a good connection says nothing at all. */
@@ -42,7 +40,7 @@ export const MessageDelivery = memo(function MessageDelivery(props: {
   /** What a waiting message says instead of "Waiting to send", such as while the main computer is asleep. */
   readonly waiting?: string | null | undefined;
 }) {
-  const copy = props.waiting ? { ...defaultCopy, waiting: props.waiting } : defaultCopy;
+  const copy = defaultCopy;
   const quiet = useQuietMoment(props.phase === "sending" ? props.since : null, quietMs);
   const dimmed = props.phase === "waiting" || (props.phase === "sending" && !quiet);
   const onAction = props.onAction;
@@ -52,16 +50,7 @@ export const MessageDelivery = memo(function MessageDelivery(props: {
     onAction === undefined || (props.phase !== "rejected" && props.phase !== "restoring")
       ? []
       : messageDeliveryActions(props.phase, props.attempted, props.unconfirmed === true);
-  const status =
-    props.phase === "rejected" || props.phase === "restoring"
-      ? props.phase
-      : !props.showStatus || props.phase === "delivered"
-        ? null
-        : props.phase === "waiting"
-          ? "waiting"
-          : quiet
-            ? null
-            : "sending";
+  const status = messageDeliveryStatus(props, quiet);
   return (
     <div
       className={[
@@ -75,10 +64,10 @@ export const MessageDelivery = memo(function MessageDelivery(props: {
       {props.children}
       {status === null ? null : (
         <div className="delivery__status" key={status} role="status">
-          {status === "rejected" ? (
-            <span className="delivery__reason">{props.rejection ?? null}</span>
+          {props.phase === "rejected" ? (
+            <span className="delivery__reason">{status}</span>
           ) : (
-            <span>{copy[status]}</span>
+            <span>{status}</span>
           )}
           {actions.length === 0 || onAction === undefined ? null : (
             <span className="delivery__actions">
