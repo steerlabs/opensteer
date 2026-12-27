@@ -383,7 +383,7 @@ test("Account cookie stage is pinned in the rendered ConfigMap and validated bef
     const result = release({ configText: "", env: { OPENSTEER_ACCOUNT_COOKIE_STAGE: stage } });
     assert.equal(result.status, 0, result.output);
     if (result.rendered)
-      assert.ok(result.applied.includes("OPENSTEER_ACCOUNT_COOKIE_STAGE: " + (stage || "prepare")));
+      assert.ok(result.applied.includes("OPENSTEER_ACCOUNT_COOKIE_STAGE: " + (stage || "move")));
   }
   refused({ env: { OPENSTEER_ACCOUNT_COOKIE_STAGE: "unknown" } });
 });
