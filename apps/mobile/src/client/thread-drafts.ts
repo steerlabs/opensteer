@@ -323,8 +323,8 @@ export interface ThreadDraftStore {
     scope: ClientScope,
     entry: StoredMessage,
     isCurrent?: () => boolean,
-    /** The computer the message's task runs on, which its pick is for. */
-    taskEnvironmentId?: string,
+    /** The computer the message was written for, which its pick is for. */
+    environmentId?: string,
   ): Promise<"restored" | "occupied">;
   /** A stable external-store snapshot for every mounted view of these drafts. */
   getVersion(): number;
@@ -1042,7 +1042,7 @@ export function createThreadDraftStore(options: {
         });
       },
     },
-    async restoreMessage(scope, entry, isCurrent, taskEnvironmentId) {
+    async restoreMessage(scope, entry, isCurrent, environmentId) {
       let outcome: "restored" | "occupied" = "occupied";
       await mutate((nextDrafts) => {
         outcome = "occupied";
@@ -1115,7 +1115,7 @@ export function createThreadDraftStore(options: {
                 }
               : undefined),
           recoveredSendKeys,
-          pick: held?.pick ?? sentPick(command, taskEnvironmentId),
+          pick: held?.pick ?? sentPick(command, environmentId),
           workspaceTarget: held?.workspaceTarget,
         });
         outcome = "restored";
@@ -1429,9 +1429,8 @@ function nothingKept(fields: DraftFields): boolean {
   return draftEmpty(fields) && !fields.recoveredSendKeys?.length && !fields.pick;
 }
 
-/** The pick a message carried, as a draft holds it: its computer is the task's, or the start's. */
-function sentPick(command: StoredCommand, taskEnvironmentId: string | undefined) {
-  const environmentId = command.type === "thread.start" ? command.environmentId : taskEnvironmentId;
+/** The pick a message carried, as a draft holds it. */
+function sentPick(command: StoredCommand, environmentId: string | undefined) {
   if (!command.execution || !environmentId) return undefined;
   const { accessMode, harnessInstanceId, modelSelection } = command.execution;
   return DraftPickSchema.parse({

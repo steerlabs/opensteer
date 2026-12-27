@@ -9,7 +9,7 @@ import {
   nameConnectionFromHost,
   realtimeIdleProbeDeadlineMs,
   realtimeIdleProbeMs,
-  heldThread,
+  writtenForComputer,
   type MessageOutboxStorage,
 } from "@opensteer/client/host";
 import {
@@ -2381,9 +2381,7 @@ export class MobileClient {
             scope,
             entry,
             isCurrent,
-            entry.command.type === "thread.sendMessage"
-              ? heldThread(hostClient.getSnapshot(), entry.command.threadId)?.environmentId
-              : undefined,
+            writtenForComputer(entry.command, hostClient.getSnapshot()),
           ),
       },
       ...(this.#connection ? { session: { connection: this.#connection } } : {}),
