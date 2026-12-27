@@ -1,9 +1,19 @@
-import { createContext, useContext, useEffect, useMemo, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 import type { DesktopUpdatesBridge, OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
+import { desktopUpdateRestartWarning } from "@opensteer/client/settings";
 import { feedbackActions } from "@opensteer/client/feedback";
 import { desktopBridge } from "../desktop/desktop-bridge.js";
 import {
   desktopAppUpdateRemedy,
+  switchBetaAndUpdateLabel,
   type DesktopAppUpdateCommand,
 } from "../desktop/app-update-model.js";
 import {
@@ -14,6 +24,7 @@ import {
   switchDesktopToBetaAndInstall,
   useDesktopUpdateActivity,
 } from "../desktop/update-store.js";
+import { Dialog } from "./dialog.js";
 import { ConnectionGate, type ConnectionGateButton } from "./connection-gate.js";
 
 type AppUpdateHost =
@@ -52,12 +63,83 @@ export function useDesktopUpdatesBridge(): DesktopUpdatesBridge | null {
   return desktopBridge()?.updates ?? null;
 }
 
+/** Only a confirmed manual restart can install, including when switching to Beta. */
+export function useLocalUpdateCommand(
+  bridge: DesktopUpdatesBridge | null,
+  Question = UpdateRestartQuestion,
+) {
+  const [confirming, setConfirming] = useState<{ version: string | null; beta: boolean } | null>(
+    null,
+  );
+  // The connection pill stays mounted between interruptions. Leave its old question behind.
+  if (!bridge && confirming) setConfirming(null);
+  const run = (mode: Exclude<DesktopAppUpdateCommand, "open-download">, version: string | null) => {
+    if (!bridge) return;
+    if (mode === "install" || mode === "switch-beta-install")
+      setConfirming({ version, beta: mode === "switch-beta-install" });
+    else void runDesktopUpdate(mode, bridge).catch(() => undefined);
+  };
+  if (!bridge || !confirming) return { run, dialog: null };
+  const confirm = () => {
+    setConfirming(null);
+    const install = confirming.beta
+      ? switchDesktopToBetaAndInstall(bridge)
+      : runDesktopUpdate("install", bridge);
+    void install.catch(() => undefined);
+  };
+  return {
+    run,
+    dialog: <Question {...confirming} onCancel={() => setConfirming(null)} onConfirm={confirm} />,
+  };
+}
+
+export function UpdateRestartQuestion({
+  beta = false,
+  onCancel,
+  onConfirm,
+  children,
+}: {
+  readonly version: string | null;
+  readonly beta?: boolean;
+  readonly onCancel: () => void;
+  readonly onConfirm: () => void;
+  readonly children?: ReactNode;
+}) {
+  const titleId = useId();
+  return (
+    <Dialog
+      footer={
+        <>
+          <button autoFocus className="btn btn--ghost" onClick={onCancel} type="button">
+            Cancel
+          </button>
+          <button className="btn btn--primary" onClick={onConfirm} type="button">
+            {beta ? switchBetaAndUpdateLabel : "Restart"}
+          </button>
+        </>
+      }
+      labelledBy={titleId}
+      narrow={!children}
+      onClose={onCancel}
+      title={
+        beta
+          ? "Switch to Beta and restart Opensteer if an update is available?"
+          : "Install the update and restart Opensteer?"
+      }
+    >
+      <p>{desktopUpdateRestartWarning}</p>
+      {children}
+    </Dialog>
+  );
+}
+
 export interface ResolvedAppUpdate {
   /**
    * A browser's page comes from the Opensteer it opens, so it is never out of date with it for
    * long: reloading brings the version that Opensteer runs. Words for it say so, not "Update".
    */
   readonly reloads: boolean;
+  readonly dialog?: ReactNode;
   readonly primary: ConnectionGateButton | null;
   readonly fallback: { readonly label: string; readonly onPress: () => void } | null;
   readonly detail: string | null;
@@ -85,6 +167,7 @@ export function useAppUpdate(
   const updates = host.kind === "desktop" ? (host.bridge?.updates ?? null) : null;
   const openExternal = host.kind === "desktop" ? (host.bridge?.openExternalUrl ?? null) : null;
   const activity = useDesktopUpdateActivity(updates);
+  const command = useLocalUpdateCommand(active ? updates : null);
 
   useEffect(() => {
     if (!active || host.kind !== "desktop" || !updates) return;
@@ -133,29 +216,15 @@ export function useAppUpdate(
     };
   }
 
-  const runCommand = (command: DesktopAppUpdateCommand) => {
-    switch (command) {
-      case "check":
-        void runDesktopUpdate("check", updates).catch(() => undefined);
-        return;
-      case "stage":
-        void runDesktopUpdate("stage", updates).catch(() => undefined);
-        return;
-      case "install":
-        void runDesktopUpdate("install", updates).catch(() => undefined);
-        return;
-      case "switch-beta-install":
-        void switchDesktopToBetaAndInstall(updates).catch(() => undefined);
-        return;
-      case "open-download":
-        openDesktopDownloadPage(openExternal);
-        return;
-    }
+  const runCommand = (mode: DesktopAppUpdateCommand) => {
+    if (mode === "open-download") openDesktopDownloadPage(openExternal);
+    else command.run(mode, activity.state?.availableVersion ?? null);
   };
 
   const remedy = desktopAppUpdateRemedy(activity);
   return {
     reloads: false,
+    dialog: command.dialog,
     primary: {
       label: remedy.primary.label,
       busy: remedy.primary.busy,
@@ -177,21 +246,22 @@ export function useAppUpdate(
 export function AppUpdateAside({
   detail,
   fallback,
-}: {
-  readonly detail: string | null;
-  readonly fallback: { readonly label: string; readonly onPress: () => void } | null;
-}) {
-  if (!detail && !fallback) return null;
+  dialog,
+}: Pick<ResolvedAppUpdate, "detail" | "fallback" | "dialog">) {
+  if (!detail && !fallback) return dialog ?? null;
   return (
-    <p className="asleep-moment">
-      {detail ? <span>{detail}</span> : null}
-      {detail && fallback ? " " : null}
-      {fallback ? (
-        <button className="link-btn" onClick={fallback.onPress} type="button">
-          {fallback.label}
-        </button>
-      ) : null}
-    </p>
+    <>
+      {dialog}
+      <p className="asleep-moment">
+        {detail ? <span>{detail}</span> : null}
+        {detail && fallback ? " " : null}
+        {fallback ? (
+          <button className="link-btn" onClick={fallback.onPress} type="button">
+            {fallback.label}
+          </button>
+        ) : null}
+      </p>
+    </>
   );
 }
 
@@ -210,6 +280,7 @@ export function AppUpdateAction({
   const busy = update.primary.busy === true;
   return (
     <div className="app-update-action">
+      {update.dialog}
       {showDetail && update.detail ? <p>{update.detail}</p> : null}
       <div className="app-update-action__buttons">
         <button
@@ -250,7 +321,7 @@ export function AppUpdateGate({
   const update = useAppUpdate({ active: true, desktopOnly: true });
   return (
     <ConnectionGate
-      aside={<AppUpdateAside detail={update.detail} fallback={update.fallback} />}
+      aside={<AppUpdateAside {...update} />}
       detail={detail}
       primary={update.primary}
       scope="app"

@@ -15,7 +15,7 @@
 #
 # It prints every path, port and identity before it starts, refuses to start when one of them
 # meets the installed app's, stops everything it started (by PID and start time) when the app
-# ends (Quit Completely in its menu bar menu; Quit alone keeps it running there) or you press
+# ends (choose Quit in its menu bar menu) or you press
 # Ctrl-C here, and then checks the installed app's callback scheme is unchanged.
 # `scripts/desktop-trial-remove.sh` lists, then removes, what a trial created.
 #
@@ -237,8 +237,7 @@ Opensteer trial
   Your own agents   use your real Claude Code, Codex, ... sign-ins, as the installed app does
 
   Nothing above is the installed Opensteer's ($installed_data, ~/Opensteer).
-  To stop everything this started: Quit Completely in the app's menu bar menu (Quit alone
-  keeps it running there), or press Ctrl-C here.
+  To stop everything this started, choose Quit in the app's menu bar menu or press Ctrl-C here.
 
 EOF
 

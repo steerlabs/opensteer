@@ -76,6 +76,29 @@ it("resolves the owning app window and reports its native full-screen state", ()
   expect(isDesktopWindowFullScreen(null)).toBe(false);
 });
 
+it("handles Quit from the window but leaves the system logout shortcut alone", async () => {
+  const quit = vi.fn();
+  const factory = new ElectronWindowFactory(
+    { mode: "production" } as unknown as DesktopConfiguration,
+    { bridgeToken: "token", preloadPath: "/preload.cjs", quit },
+  );
+  const main = factory.create(() => undefined, { show: true });
+  await main.loaded;
+  const event = { preventDefault: vi.fn() };
+  const input = {
+    type: "keyDown",
+    key: "q",
+    meta: process.platform === "darwin",
+    control: process.platform !== "darwin",
+    alt: false,
+  };
+  main.window.webContents.emit("before-input-event", event, { ...input, shift: true });
+  expect(quit).not.toHaveBeenCalled();
+  main.window.webContents.emit("before-input-event", event, { ...input, shift: false });
+  expect(quit).toHaveBeenCalledOnce();
+  expect(event.preventDefault).toHaveBeenCalledOnce();
+});
+
 it("shows a foreground window before its page loads and keeps a login launch hidden", async () => {
   let finishLoading!: () => void;
   pageLoad.next = new Promise((resolve) => {

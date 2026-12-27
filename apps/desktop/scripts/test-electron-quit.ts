@@ -427,16 +427,19 @@ try {
     );
     writeFileSync(path.join(root, `${trial}.before.json`), JSON.stringify(before, null, 2));
     if (trial === "background" || trial === "quit-completely") {
-      // Cmd+Q puts the app away: nothing stops, and the Home keeps answering.
+      // Closing the window leaves the Home running.
       child.kill("SIGUSR1");
       const backgroundDeadline = Date.now() + 10_000;
       while (!rows(trial).some(({ event }) => event === "test.backgrounded")) {
-        assert(alive(child.pid), `${trial} exited on Cmd+Q; see ${output}`);
+        assert(alive(child.pid), `${trial} exited when the window closed; see ${output}`);
         assert(
           !rows(trial).some(({ event }) => event === "test.failed"),
           JSON.stringify(rows(trial)),
         );
-        assert(Date.now() < backgroundDeadline, `${trial} did not keep serving after Cmd+Q`);
+        assert(
+          Date.now() < backgroundDeadline,
+          `${trial} did not keep serving after the window closed`,
+        );
         await delay(50);
       }
       assert(!rows(trial).some(({ event }) => event === "desktop.shutdown.started"));
@@ -445,7 +448,7 @@ try {
       assert.deepEqual(
         before.filter(({ pid }) => !alive(pid)),
         [],
-        "Cmd+Q stopped part of the stack",
+        "Closing the window stopped part of the stack",
       );
       progress(`${trial}:backgrounded`);
     }
