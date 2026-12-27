@@ -23,6 +23,7 @@ import type { ThreadViewSource } from "./scoped-thread-reader.js";
  */
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import {
+  forTheMainComputer,
   isOutboxCommand,
   messageDraftParts,
   outboxLane,
@@ -1100,13 +1101,14 @@ export function initializeMessageOutbox(
         !detail?.inputQueue?.items.length
       );
     },
-    prepare: (command) => {
-      const origin = command.origin ?? client.messageOrigin?.();
+    prepare: (written) => {
+      const { environments, taskIdAvailable } = client.getSnapshot();
+      const origin = written.origin ?? client.messageOrigin?.();
       return {
-        ...command,
+        ...(written.type === "thread.start" ? forTheMainComputer(written, environments) : written),
         ...(origin ? { origin } : {}),
-        ...(command.type === "thread.start" && client.getSnapshot().taskIdAvailable
-          ? { threadId: startedTaskId(command.idempotencyKey) }
+        ...(written.type === "thread.start" && taskIdAvailable
+          ? { threadId: startedTaskId(written.idempotencyKey) }
           : {}),
       };
     },

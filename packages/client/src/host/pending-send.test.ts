@@ -3,12 +3,15 @@ import { createId } from "@opensteer/core";
 import { createBrowserSessionId, hostApi } from "@opensteer/protocol";
 import { describe, expect, it } from "vitest";
 import {
+  forTheMainComputer,
   messageDraftParts,
   browserPagePart,
   startedTaskId,
   type PendingSendCommand,
   type PendingSendScope,
+  type PendingStartCommand,
 } from "./pending-send.js";
+import type { HostSnapshot } from "./client.js";
 
 const scope: PendingSendScope = {
   deploymentId: "deployment-test",
@@ -91,4 +94,32 @@ it("recovers all place parts in order and retains the exact pending submission",
     attachments: [],
     places: content.filter((part) => part.type !== "text"),
   });
+});
+
+it("names the computer of a new task only where that is another one than the main computer", () => {
+  const start = (environmentId?: string) =>
+    hostApi["commands.dispatch"].payload.parse({
+      type: "thread.start",
+      idempotencyKey: "start-1",
+      content: [{ type: "text", text: "Go" }],
+      ...(environmentId ? { environmentId } : {}),
+      execution: {
+        accessMode: "full-access",
+        harnessInstanceId: createId("harnessInstance"),
+        modelSelection: { providerId: "openai", modelId: "gpt", options: {} },
+      },
+    }) as PendingStartCommand;
+  const [main, mac] = [createId("environment"), createId("environment")];
+  const environments = [
+    { id: main, kind: "main" },
+    { id: mac, kind: "local" },
+  ] as unknown as HostSnapshot["environments"];
+  const forMain = start(main);
+  const { environmentId: _main, ...unnamed } = forMain;
+  expect(forTheMainComputer(forMain, environments)).toEqual(unnamed);
+  for (const command of [start(mac), start(createId("environment")), start()])
+    expect(forTheMainComputer(command, environments)).toBe(command);
+  // Without an AI account nothing else would say where it was written for.
+  const { execution: _execution, ...bare } = forMain;
+  expect(forTheMainComputer(bare, environments)).toBe(bare);
 });

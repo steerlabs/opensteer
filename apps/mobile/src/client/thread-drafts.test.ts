@@ -248,7 +248,9 @@ describe("createThreadDraftStore", () => {
     await reopened.load();
     expect(reopened.readDraft(deploymentId, userId, key)).toBeNull();
     privateFiles.failWrites = false;
-    await expect(reopened.restoreMessage(scope, refused)).resolves.toBe("restored");
+    await expect(
+      reopened.restoreMessage(scope, refused, undefined, pick.selection.environmentId),
+    ).resolves.toBe("restored");
     expect(reopened.readDraft(deploymentId, userId, key)).toMatchObject({
       pick,
       places: [page],
@@ -257,7 +259,9 @@ describe("createThreadDraftStore", () => {
     // Told twice, it is there once, and the pick made since is the one that stands.
     const next = { ...pick, accessMode: "auto" as const };
     await reopened.writePick(deploymentId, userId, key, next, pick);
-    await expect(reopened.restoreMessage(scope, refused)).resolves.toBe("restored");
+    await expect(
+      reopened.restoreMessage(scope, refused, undefined, pick.selection.environmentId),
+    ).resolves.toBe("restored");
     expect(reopened.readDraft(deploymentId, userId, key)).toMatchObject({
       pick: next,
       text: referenced,

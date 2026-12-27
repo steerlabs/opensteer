@@ -90,12 +90,16 @@ it("offers a manager, and one Send starts it as a chat in its own folder", async
   });
   await click(send());
   await until("Send never asked for one", () => expect(started).toHaveBeenCalledOnce());
-  const home = client.getSnapshot().environments.find(({ kind }) => kind === "main");
-  expect(started.mock.calls[0]![0]).toMatchObject({
+  const { environments, harnesses } = client.getSnapshot();
+  const [command] = started.mock.calls[0]!;
+  expect(command).toMatchObject({
     ...managerStart,
     content: [{ type: "text", text: managerWords.hello }],
-    environmentId: home!.id,
   });
+  // No computer named is the main one.
+  expect(command).not.toHaveProperty("environmentId");
+  const on = harnesses.find(({ id }) => id === command.execution?.harnessInstanceId);
+  expect(environments.find(({ id }) => id === on?.environmentId)?.kind).toBe("main");
   expect(started.mock.calls[0]![0].groupId).toBeUndefined();
   // Until the Home answers it stands for the one on its way, and offers no other.
   expect(offer()?.textContent).toContain(managerWords.sending);
