@@ -802,6 +802,12 @@ export class HostedBrowser {
     for (const task of this.#pending.values()) if (task.command.t === "new-tab") return true;
     return false;
   }
+  /** The address of a pending launch, shown honestly in the toolbar before the browser lists tabs. */
+  get openingUrl(): string | undefined {
+    for (const task of this.#pending.values())
+      if (task.command.t === "new-tab") return task.command.url;
+    return undefined;
+  }
   reorder(tabIds: readonly TabId[]) {
     for (const tabId of tabIds) {
       const id = this.guest(tabId);
@@ -911,6 +917,7 @@ export class HostedBrowser {
       const done = () => {
         clearTimeout(job.timer);
         this.#pending.delete(command.requestId);
+        if (command.t === "new-tab") this.patch({});
       };
       const fail = (error: Error) => {
         done();
@@ -928,6 +935,7 @@ export class HostedBrowser {
       };
       if (command.t !== "new-tab") waitForReply(job);
       this.#pending.set(command.requestId, job);
+      if (command.t === "new-tab") this.patch({});
       this.flush();
     });
     return answer.finally(finish);

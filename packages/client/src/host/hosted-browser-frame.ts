@@ -92,6 +92,9 @@ type Reason = Extract<HostedBrowserEvent, { t: "open" }>["reason"] | "initial" |
 const minute = 60_000;
 const handshakeMs = 10_000;
 const admissionMs = 90_000;
+const heldTicketMs = 45_000;
+const waitingPauseMs = 150;
+const waitingHeldMs = 1_000;
 
 /** One visible presentation. A pinned Watch cannot be promoted to an interactive open. */
 export class HostedBrowserFrame {
@@ -103,7 +106,10 @@ export class HostedBrowserFrame {
   #host: HostedFrameHost | undefined;
   #request: AbortController | undefined;
   #retry: ReturnType<typeof setTimeout> | undefined;
+  #heldUrl: { readonly url: URL; readonly expiresAt: number; readonly started: number } | undefined;
+  #heldTimer: ReturnType<typeof setTimeout> | undefined;
   #pause = 1000;
+  #waitingSince: number | undefined;
   #heartbeat: ReturnType<typeof setTimeout> | undefined;
   #admission: ReturnType<typeof setTimeout> | undefined;
   #startup: ReturnType<typeof setTimeout> | undefined;
@@ -171,10 +177,34 @@ export class HostedBrowserFrame {
       if (this.#host === host) this.detach();
     };
   }
-  private cancel() {
-    this.#pause = 1000;
+  private clearHeld() {
+    clearTimeout(this.#heldTimer);
+    this.#heldTimer = undefined;
+    this.#heldUrl = undefined;
+  }
+  private holdUrl(url: URL, started: number) {
+    this.clearHeld();
+    const now = Date.now();
+    const expiresAt = Math.min(now + heldTicketMs, started + minute);
+    const ttl = expiresAt - now;
+    if (ttl <= 0) return;
+    this.#heldUrl = { url, expiresAt, started };
+    this.#heldTimer = setTimeout(() => {
+      this.clearHeld();
+    }, ttl);
+    if (typeof this.#heldTimer === "object" && "unref" in this.#heldTimer) {
+      (this.#heldTimer as { unref(): void }).unref();
+    }
+  }
+  private pauseRetry() {
     clearTimeout(this.#retry);
     this.#retry = undefined;
+  }
+  private cancel() {
+    this.#pause = 1000;
+    this.#waitingSince = undefined;
+    this.clearHeld();
+    this.pauseRetry();
     this.#request?.abort();
     this.#request = undefined;
   }
@@ -207,6 +237,7 @@ export class HostedBrowserFrame {
       this.#releaseScreen ??= this.screenHold?.();
   }
   private unload() {
+    this.clearHeld();
     if (this.#permit?.id && this.#host?.passkeys)
       void this.#host.passkeys.cancel({ frameId: this.#permit.id }).catch(() => undefined);
     this.stopVideo();
@@ -262,7 +293,8 @@ export class HostedBrowserFrame {
         this.#startup = undefined;
       }
       this.stopVideo();
-      this.cancel();
+      if (this.watch) this.cancel();
+      else this.pauseRetry();
       // Before ready the sleeping document polls independently. It cannot
       // observe a panel hidden by its parent or receive a visibility message.
       if (this.watch && this.#origin && !this.#ready) {
@@ -277,6 +309,17 @@ export class HostedBrowserFrame {
     if (this.#remaining !== undefined && this.#startup === undefined)
       this.startDeadline(this.#remaining);
     if (changed) this.presence();
+    if (!this.watch && this.#heldUrl && !this.#request) {
+      const held = this.#heldUrl;
+      this.clearHeld();
+      if (Date.now() < held.expiresAt) {
+        const request = (this.#request = new AbortController());
+        void this.admitUrl(held.url, held.started, request).finally(() => {
+          if (this.#request === request) this.#request = undefined;
+        });
+        return;
+      }
+    }
     if (this.#reason && !this.#request && !this.#retry) void this.open();
   }
   private stopHeartbeat() {
@@ -394,7 +437,14 @@ export class HostedBrowserFrame {
     }, minute);
     try {
       const answer = await this.#home.open(this.#input, request.signal);
-      if (this.#request !== request || request.signal.aborted || !this.#visible) return;
+      if (
+        this.#request !== request ||
+        request.signal.aborted ||
+        this.#terminal ||
+        this.#host !== host ||
+        (this.watch && !this.#visible)
+      )
+        return;
       if ("signedOut" in answer || "closed" in answer) {
         this.signOut("closed" in answer);
         return;
@@ -408,7 +458,16 @@ export class HostedBrowserFrame {
         if (answer.waiting === "full") {
           // Room comes when somebody else is done, so this wait has no end of its own.
           this.stopAdmission();
-          this.again("capacity", 5000);
+          this.again("capacity", 5000, false);
+        } else if (!this.watch) {
+          const now = Date.now();
+          this.#waitingSince ??= started;
+          const withinFirstMinute = now - this.#waitingSince < minute;
+          if (withinFirstMinute && now - started >= waitingHeldMs) {
+            this.again("waiting", waitingPauseMs, false);
+          } else {
+            this.again("waiting");
+          }
         } else this.again("waiting");
         return;
       }
@@ -426,66 +485,11 @@ export class HostedBrowserFrame {
         !(url.protocol === "https:" || (url.protocol === "http:" && url.hostname === "127.0.0.1"))
       )
         throw new Error();
-      if (url.origin === this.#origin) {
-        if (this.#reason === "startup") {
-          this.stopAdmission();
-          this.#reason = undefined;
-          this.#phase("offline");
-          return;
-        }
-        if (this.#reason === "unreachable") {
-          this.again("offline");
-          return;
-        }
-      }
-      // Change only the file at the end of the door's run directory.
-      if (!url.pathname.endsWith("/browser.html"))
-        url.pathname = url.pathname.replace(/[^/]*$/u, "browser.html");
-      for (const key of ["parent", "tab", "pin", "entry", "resumeTab"])
-        url.searchParams.delete(key);
-      if (host.parent) url.searchParams.set("parent", host.parent);
-      if (this.#resume) url.searchParams.set("tab", this.#resume);
-      if (this.watch) url.searchParams.set("pin", "1");
-      const permit = await host.permit?.(url.origin);
-      const passkeysAvailable =
-        !this.watch && permit?.id && host.passkeys
-          ? await host.passkeys.available().catch(() => false)
-          : false;
-      if (
-        this.#request !== request ||
-        request.signal.aborted ||
-        !this.#visible ||
-        Date.now() - started >= minute
-      ) {
-        permit?.release();
-        if (this.#request === request) this.again("offline");
+      if (!this.#visible) {
+        if (!this.watch) this.holdUrl(url, started);
         return;
       }
-      this.#reason = undefined;
-      this.#pause = 1000;
-      if (this.#origin) this.unload();
-      this.#permit = permit;
-      this.#passkeysAvailable = passkeysAvailable;
-      const generation = ++this.#generation;
-      this.#origin = url.origin;
-      this.#phase("connecting");
-      this.startDeadline();
-      this.#request = undefined;
-      host.load(
-        url.href,
-        (value) => {
-          if (generation !== this.#generation || this.#terminal) return;
-          const parsed = HostedBrowserEventSchema.safeParse(value);
-          if (parsed.success) this.receive(parsed.data);
-        },
-        () => {
-          if (generation === this.#generation && this.#connected && this.#reason === "unreachable")
-            this.recovered();
-        },
-        () => {
-          if (generation === this.#generation && !this.#terminal) this.terminated();
-        },
-      );
+      await this.admitUrl(url, started, request);
     } catch (error) {
       if (!request.signal.aborted && this.#host === host) {
         if (!this.watch) {
@@ -521,6 +525,82 @@ export class HostedBrowserFrame {
       if (this.#request === request) this.#request = undefined;
     }
   }
+  private async admitUrl(source: URL, started: number, request: AbortController) {
+    const host = this.#host;
+    if (!host || this.#terminal) return;
+    const url = new URL(source.href);
+    if (url.origin === this.#origin) {
+      if (this.#reason === "startup") {
+        this.stopAdmission();
+        this.#reason = undefined;
+        this.#phase("offline");
+        return;
+      }
+      if (this.#reason === "unreachable") {
+        this.again("offline");
+        return;
+      }
+    }
+    // Change only the file at the end of the door's run directory.
+    if (!url.pathname.endsWith("/browser.html"))
+      url.pathname = url.pathname.replace(/[^/]*$/u, "browser.html");
+    for (const key of ["parent", "tab", "pin", "entry", "resumeTab"]) url.searchParams.delete(key);
+    if (host.parent) url.searchParams.set("parent", host.parent);
+    if (this.#resume) url.searchParams.set("tab", this.#resume);
+    if (this.watch) url.searchParams.set("pin", "1");
+    const passkeysCheck =
+      !this.watch && host.passkeys
+        ? host.passkeys.available().catch(() => false)
+        : Promise.resolve(false);
+    const [permit, available] = await Promise.all([host.permit?.(url.origin), passkeysCheck]);
+    const passkeysAvailable = Boolean(!this.watch && permit?.id && available);
+    if (
+      this.#terminal ||
+      this.#host !== host ||
+      this.#request !== request ||
+      request.signal.aborted
+    ) {
+      permit?.release();
+      return;
+    }
+    if (!this.#visible) {
+      permit?.release();
+      if (!this.watch && Date.now() - started < heldTicketMs) this.holdUrl(source, started);
+      return;
+    }
+    if (Date.now() - started >= minute) {
+      permit?.release();
+      this.again("offline");
+      return;
+    }
+    this.clearHeld();
+    this.#reason = undefined;
+    this.#pause = 1000;
+    this.#waitingSince = undefined;
+    if (this.#origin) this.unload();
+    this.#permit = permit;
+    this.#passkeysAvailable = passkeysAvailable;
+    const generation = ++this.#generation;
+    this.#origin = url.origin;
+    this.#phase("connecting");
+    this.startDeadline();
+    if (request && this.#request === request) this.#request = undefined;
+    host.load(
+      url.href,
+      (value) => {
+        if (generation !== this.#generation || this.#terminal) return;
+        const parsed = HostedBrowserEventSchema.safeParse(value);
+        if (parsed.success) this.receive(parsed.data);
+      },
+      () => {
+        if (generation === this.#generation && this.#connected && this.#reason === "unreachable")
+          this.recovered();
+      },
+      () => {
+        if (generation === this.#generation && !this.#terminal) this.terminated();
+      },
+    );
+  }
   private stopDeadline() {
     clearTimeout(this.#startup);
     this.#startup = undefined;
@@ -550,10 +630,10 @@ export class HostedBrowserFrame {
       this.reopen("startup");
     }, remaining);
   }
-  private again(phase: HostedPhase, pause = this.#pause) {
+  private again(phase: HostedPhase, pause = this.#pause, grow = true) {
     this.#phase(phase);
     if (!this.#visible || this.#terminal) return;
-    if (this.#resume && !this.watch) this.#pause = Math.min(pause * 2, 5000);
+    if (grow && this.#resume && !this.watch) this.#pause = Math.min(pause * 2, 5000);
     clearTimeout(this.#retry);
     this.#retry = setTimeout(() => {
       void this.open();
