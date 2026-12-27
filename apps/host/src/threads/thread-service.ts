@@ -11,6 +11,7 @@ import {
   provisionalThreadTitle,
   isAbsoluteThreadFolder,
   isPlaceContentPart,
+  modelAccessReason,
   OpensteerError,
   type UserId,
   type EnvironmentId,
@@ -408,9 +409,10 @@ export class ThreadService {
     const allowed = await this.options.store.getAllowedModels();
     return (environmentId, driver, mode, catalog, movedAlong = false) => ({
       accessModes: assertAccessModeEnforceable(this.options.runners, environmentId, driver, mode),
-      modelSelection:
-        carried || (movedAlong && catalog?.status !== "ready")
-          ? selection
+      modelSelection: carried
+        ? selection
+        : movedAlong && catalog?.status !== "ready"
+          ? allowedModelSelection(selection, allowed)
           : assertModelSelectionAvailable(catalog ?? undefined, selection, allowed).modelSelection,
     });
   }
@@ -937,6 +939,13 @@ export function assertAccessModeEnforceable(
  * Admits a choice just made against this account's catalog, and hands it back
  * as the Host stores it: under the id and native id the catalog gives it.
  */
+/** What can be said of a selection before its account has said which models it has. */
+function allowedModelSelection(selection: ModelSelection, allowed: AllowedModels | undefined) {
+  const refusal = modelAccessReason(allowed, selection);
+  if (refusal) throw new OpensteerError({ code: "conflict", message: refusal });
+  return storedModelSelection(selection, undefined);
+}
+
 export function assertModelSelectionAvailable(
   catalog: HarnessInstanceCatalog | undefined,
   selection: ModelSelection,

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   createId,
+  ModelSelectionSchema,
   type EnvironmentId,
   type HarnessInstanceId,
   type RunnerId,
@@ -115,13 +116,21 @@ async function home(f: StoreFixture) {
       accountsKnown = known;
     },
     /** A reply the person picked an account for, as their device sends it. */
-    reply: (idempotencyKey: string, harnessInstanceId: HarnessInstanceId) =>
+    reply: (
+      idempotencyKey: string,
+      harnessInstanceId: HarnessInstanceId,
+      picked: Partial<typeof testModelSelection> = {},
+    ) =>
       threads.sendMessage(person, {
         type: "thread.sendMessage",
         delivery: "queue",
         threadId: task.threadId,
         content: [{ type: "text", text: idempotencyKey }],
-        execution: { harnessInstanceId, modelSelection: testModelSelection },
+        // A device has no say in what an engine itself calls the model.
+        execution: {
+          harnessInstanceId,
+          modelSelection: { ...testModelSelection, nativeModelId: "another-model", ...picked },
+        },
         idempotencyKey,
       }),
     start: (idempotencyKey: string, harnessInstanceId: HarnessInstanceId, folder?: string) =>
@@ -274,6 +283,34 @@ describeStore("what a person wrote before the main computer changed, and sent af
       code: "conflict",
       reason: "ai-not-on-main-computer",
       retryable: false,
+    });
+  });
+
+  it("a reply's model is checked as far as its account can say, and never less than that", async ({
+    storeFixture: f,
+  }) => {
+    const h = await home(f);
+    const work = await h.account(h.task.environmentId, "Work");
+    await h.switchToLaptop({ cloud: false });
+    const counterpart = await h.takeOver();
+    const elsewhere = {
+      providerId: ModelSelectionSchema.shape.providerId.parse("elsewhere"),
+    };
+    // Before its sign-in the account has named no model, and the person's own list holds already.
+    await h.reply("before the sign-in", work.id, elsewhere);
+    await f.store.rememberExecutionChoice(h.task.userId, {
+      allowedModels: [elsewhere],
+    });
+    await expect(h.reply("not allowed", work.id)).rejects.toMatchObject({
+      message: "This model is disabled in AI settings.",
+    });
+    await f.store.rememberExecutionChoice(h.task.userId, { allowedModels: null });
+    // Once the person has signed in, it is checked like any other reply.
+    const signedIn = await f.store.getHarnessInstance(counterpart(work.id));
+    await f.recordReadyHarnessCatalog(h.laptop.environmentId, signedIn!);
+    await h.reply("after the sign-in", work.id);
+    await expect(h.reply("no such model", work.id, elsewhere)).rejects.toMatchObject({
+      message: "This account has no elsewhere models",
     });
   });
 
