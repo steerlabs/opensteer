@@ -2606,9 +2606,17 @@ mv "$OPENSTEER_HOME_DIR/current/common.proof.sh" "$OPENSTEER_HOME_DIR/current/co
   await check(
     "restart preserves claim and the owner session over HTTPS",
     async () => {
-      const oldOwner = container("host");
+      const host = container("host");
+      const started = () => docker(["inspect", "--format", "{{.State.StartedAt}}", host]);
+      const before = started();
+      const gateway = container("gateway");
+      const runner = container("runner");
       vm("load_compose; compose stop host; operator maintain");
-      assert.notEqual(container("host"), oldOwner);
+      // Maintenance preserves the Host's logs and replaces what joined its old network.
+      assert.equal(container("host"), host);
+      assert.notEqual(started(), before);
+      assert.notEqual(container("gateway"), gateway);
+      assert.notEqual(container("runner"), runner);
       const pid = docker(["inspect", "--format", "{{.State.Pid}}", container("host")]);
       assertFirewall(pid);
       assert.equal(expectStatus(await rpc(api, "auth.config"), 200).data.setupState, "complete");
