@@ -13,7 +13,7 @@ import type { ThreadMessagePage } from "@opensteer/protocol";
 import { sql, type Kysely } from "kysely";
 import { z } from "zod";
 import type { DatabaseSchema } from "./schema.js";
-import { messageMatches, messageExcerpt } from "./message-search-index.js";
+import { messageMatches, messageExcerpt, originalMessageText } from "./message-search-index.js";
 import { keptMessageSql, messageViewFromRow } from "./thread-row-mappers.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
 import { boundedSerializedPrefix, serializedArrayBytes } from "./message-window.js";
@@ -219,10 +219,7 @@ export function searchTaskMessages(
             .limit(1)
             .select([
               "messages.id as messageId",
-              sql<string>`coalesce(left((
-                select string_agg(part->>'text', ' ') from jsonb_array_elements(messages.content) part
-                where part->>'type'='text'
-              ), 320), '')`.as("excerpt"),
+              sql<string>`left(${originalMessageText}, 320)`.as("excerpt"),
             ])
             .as("newest"),
         (join) => join.onTrue(),
