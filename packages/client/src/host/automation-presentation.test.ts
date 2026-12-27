@@ -61,6 +61,42 @@ describe("placing automations", () => {
     ]);
   });
 
+  it("does not blame a pause that happened after the reminder failed", () => {
+    const reminder = automation({
+      latestOccurrence: {
+        status: "failed",
+        createdAt: at(0, 10),
+        completedAt: at(0, 10, 1),
+      } as NonNullable<TriggerSummary["latestOccurrence"]>,
+      nextFireAt: null,
+      source: { kind: "schedule", schedule: { at: at(0, 10), kind: "at" } },
+      status: "paused",
+      updatedAt: at(0, 11),
+    });
+    expect(placeAutomation(reminder, now).group).toBe("attention");
+    const warning = sectionAutomations([reminder], now)[0]?.items[0]?.problem;
+    expect(warning).toMatch(/Paused.*time has passed/);
+    expect(warning).not.toContain("while it was paused");
+    const bySystem = { ...reminder, pauseReason: "Its computer was removed." };
+    const systemWarning = sectionAutomations([bySystem], now)[0]?.items[0]?.problem;
+    expect(systemWarning).toMatch(/Paused by Opensteer.*time has passed/);
+    expect(systemWarning).toContain(bySystem.pauseReason);
+  });
+
+  it("distinguishes a freshly queued run from one that started or is still waiting", () => {
+    const queued = {
+      status: "pending",
+      createdAt: at(0, 16, 31),
+    } as NonNullable<TriggerSummary["latestOccurrence"]>;
+    const running = { ...queued, status: "running" as const };
+    expect(latestRun(running, now)?.text).toBe("Running now");
+    expect(runOutcome(running as never, null, null, now)).toBe("Running now");
+    expect(latestRun(queued, now + 60_000)?.text).toBe("Waiting for its computer");
+    expect(runOutcome(queued as never, null, null, now + 60_000)).toBe("Waiting for its computer");
+    expect.soft(latestRun(queued, now)?.text).toBe("Queued");
+    expect(runOutcome(queued as never, null, null, now)).toBe("Queued");
+  });
+
   it("places and describes unknown firing outcomes without claiming failure", () => {
     const unknownOccurrence = {
       completedAt: at(0, 16, 20),

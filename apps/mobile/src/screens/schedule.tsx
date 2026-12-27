@@ -1,20 +1,33 @@
 import type { ActionOutcome } from "@opensteer/client/actions";
 import {
   agentRequestQuestion,
+  automationPauseNotice,
   describeEvent,
   describeRepeating,
   formatFullMoment,
   formatMoment,
+  inactiveWatchDescription,
   mutationIdempotencyKey,
+  placeAutomation,
+  reminderNeedsRepair,
+  reminderTimeHelp,
+  reminderTimePassed,
   schedulesClient,
+  showRunNow,
   threadInDirectory,
   watchState,
+  watchStopUnconfirmed,
   type HostClient,
   type HostSnapshot,
   type ScheduleDetail,
 } from "@opensteer/client/host";
 import { feedbackActions } from "@opensteer/client/feedback";
-import { useAsksWithoutRow, useHostSelector, useSchedule } from "@opensteer/client/react";
+import {
+  useAsksWithoutRow,
+  useHostSelector,
+  useMinuteClock,
+  useSchedule,
+} from "@opensteer/client/react";
 import { isRecord } from "@opensteer/shared/isRecord";
 import {
   StackActions,
@@ -77,8 +90,7 @@ export type ScheduleScreenProps = StaticScreenProps<ScheduleDestination>;
 /**
  * One schedule: whether it is on, the thread it runs in, when it runs, and
  * what each recent run did. Pause, Resume and Run now are asked of the Host
- * and settle only on what the Host then says, never on the tap alone; pausing
- * stops future runs, not one already going.
+ * and settle only on what the Host then says, never on the tap alone.
  */
 export function ScheduleScreen(props: ScheduleScreenProps): ReactNode {
   const { deploymentId, triggerId } = props.route.params;
@@ -121,12 +133,12 @@ type ScheduleAction = "pause" | "resume" | "run";
 const scheduleDone: Record<ScheduleAction, string> = {
   pause: "paused",
   resume: "resumed",
-  run: "started",
+  run: "queued",
 };
 const scheduleHappened: Record<ScheduleAction, string> = {
   pause: "this schedule was paused",
   resume: "this schedule was resumed",
-  run: "this schedule started",
+  run: "the run was queued",
 };
 
 function ScheduleView(props: {
@@ -141,6 +153,7 @@ function ScheduleView(props: {
   const foreground = useAppForeground();
   const state = useSchedule(hostClient, triggerId, focused && foreground);
   const detail = useShownSchedule(state);
+  const now = useMinuteClock(focused && foreground);
   const [pending, setPending] = useState<ScheduleAction | null>(null);
   const [answer, setAnswer] = useState<{
     readonly action: ScheduleAction;
@@ -248,6 +261,7 @@ function ScheduleView(props: {
               <ScheduleBody
                 detail={detail}
                 line={line}
+                now={now}
                 onDismissLine={() => setAnswer(null)}
                 hostClient={hostClient}
                 onAct={act}
@@ -264,6 +278,7 @@ function ScheduleView(props: {
 
 function ScheduleBody(props: {
   readonly detail: ScheduleDetail;
+  readonly now: number;
   readonly line: ActionLineValue | null;
   readonly onDismissLine: () => void;
   readonly hostClient: HostClient;
@@ -271,31 +286,39 @@ function ScheduleBody(props: {
   readonly onOpenThread: (threadId: string, at?: ThreadPlace) => void;
   readonly pending: ScheduleAction | null;
 }): ReactNode {
-  const { detail, pending } = props;
+  const { detail, now, pending } = props;
   const { item, definition } = detail;
   const source = definition.revision.source;
-  const now = Date.now();
   const watch =
     item.kind === "watch" && definition.activation !== null
       ? watchState(definition.activation.observed, definition.activation.contactLostAt, now)
       : null;
+  const activeWatchText = item.status === "active" ? watch?.text : null;
   const status = [
     item.statusWord,
-    item.status === "active" ? watch?.text : null,
+    activeWatchText,
     definition.createdByThreadTitle === null
       ? null
       : `created by ${definition.createdByThreadTitle}`,
   ]
     .filter((part) => part !== null && part !== undefined)
     .join(" · ");
-  // A watch's last error matters while it is struggling, not once it runs again.
+  const needsRepair = reminderNeedsRepair(definition);
+  const timeHelp = needsRepair ? null : reminderTimeHelp(item, now, "mobile");
+  // A watch's last error matters while it is struggling.
   const problem =
-    item.status === "paused"
-      ? item.pauseReason
-      : (item.waitingReason ??
-        (watch?.tone === "warn" ? (definition.activation?.lastError ?? null) : null));
+    item.status === "paused" || timeHelp
+      ? placeAutomation(item, now).problem
+      : item.status === "archived" && watch
+        ? watchStopUnconfirmed(definition.activation) && definition.activation?.lastError
+          ? `Last error · ${definition.activation.lastError}`
+          : null
+        : (item.waitingReason ??
+          (watch?.tone === "warn" ? (definition.activation?.lastError ?? null) : null));
   const changeable = item.status !== "archived";
-  const canRun = item.kind !== "watch";
+  const canResume = item.status === "paused" && !needsRepair && !reminderTimePassed(source, now);
+  const canRun = showRunNow(source);
+  const pauseNotice = automationPauseNotice(item);
   // What it asks in a task of its own, which no row of the task list says.
   const asks = useAsksWithoutRow(props.hostClient).filter(
     ({ request }) => request.originatingThreadId === item.anchor.threadId,
@@ -306,9 +329,9 @@ function ScheduleBody(props: {
     <View style={styles.body}>
       <View accessible accessibilityLabel={status} style={styles.status}>
         <StatusDot
-          live={watch?.text === "Watching"}
+          live={activeWatchText === "Watching"}
           tone={
-            item.waitingReason
+            item.waitingReason || timeHelp
               ? "amber"
               : item.status === "active"
                 ? "green"
@@ -324,6 +347,7 @@ function ScheduleBody(props: {
       {problem === null ? null : (
         <AppText role="secondary" style={styles.problem}>
           {problem}
+          {timeHelp ? ` ${timeHelp}` : null}
         </AppText>
       )}
 
@@ -361,11 +385,11 @@ function ScheduleBody(props: {
           <AppText numberOfLines={2} role="bodyMedium">
             Runs in {item.anchor.title}
           </AppText>
-          <AppText role="caption" tone="muted">
-            {item.anchor.visible
-              ? "Each run posts its result there"
-              : "That task isn’t available to you"}
-          </AppText>
+          {item.anchor.visible ? null : (
+            <AppText role="caption" tone="muted">
+              That task isn’t available to you
+            </AppText>
+          )}
         </View>
         {item.anchor.visible ? (
           <Symbol name="chevron.right" size={13} tint={color.mutedDim} />
@@ -380,7 +404,9 @@ function ScheduleBody(props: {
               ? source.schedule.kind === "cron"
                 ? describeRepeating(source.schedule)
                 : formatFullMoment(source.schedule.at)
-              : describeEvent(source.kind, null)
+              : source.kind === "watch" && item.status !== "active"
+                ? inactiveWatchDescription(definition.activation)
+                : describeEvent(source.kind, null)
           }
         />
         {source.kind === "schedule" && source.schedule.kind === "cron" ? (
@@ -391,10 +417,10 @@ function ScheduleBody(props: {
         )}
       </View>
 
-      {changeable ? (
+      {changeable && (item.status === "active" || canResume || props.line !== null) ? (
         <View style={styles.actionsBlock}>
           <View style={styles.actions}>
-            {item.status === "paused" ? (
+            {canResume ? (
               <ActionButton
                 busy={pending === "resume"}
                 disabled={pending !== null && pending !== "resume"}
@@ -402,15 +428,16 @@ function ScheduleBody(props: {
                 label="Resume"
                 onPress={() => props.onAct("resume")}
               />
-            ) : (
+            ) : item.status === "active" ? (
               <ActionButton
                 busy={pending === "pause"}
                 disabled={pending !== null && pending !== "pause"}
+                hint={pauseNotice}
                 icon="pause"
                 label="Pause"
                 onPress={() => props.onAct("pause")}
               />
-            )}
+            ) : null}
             {canRun ? (
               <ActionButton
                 busy={pending === "run"}
@@ -421,6 +448,11 @@ function ScheduleBody(props: {
               />
             ) : null}
           </View>
+          {pauseNotice ? (
+            <AppText role="caption" tone="muted">
+              {pauseNotice}
+            </AppText>
+          ) : null}
           {props.line === null ? null : (
             <ActionLine
               line={props.line}
@@ -437,35 +469,37 @@ function ScheduleBody(props: {
         triggerId={item.id}
         unreadable={definition.secretsUnreadable === true}
       />
-      <View style={styles.runs}>
-        <ScheduleGroupHead title="Recent runs" />
-        {detail.occurrences.length === 0 ? (
-          <AppText role="secondary" style={styles.none} tone="muted">
-            It hasn’t run yet.
-          </AppText>
-        ) : (
-          <View>
-            {detail.occurrences.map((run, index) => (
-              <RunRow
-                first={index === 0}
-                key={run.occurrence.id}
-                last={index === detail.occurrences.length - 1}
-                now={now}
-                onOpen={(threadId, messageId) =>
-                  props.onOpenThread(threadId, messageId === undefined ? {} : { messageId })
-                }
-                reachable={reachable}
-                run={run}
-              />
-            ))}
-          </View>
-        )}
-        {definition.downstreamRunsTruncated ? (
-          <AppText role="caption" style={styles.note} tone="muted">
-            Replies to older runs aren’t listed.
-          </AppText>
-        ) : null}
-      </View>
+      {item.kind !== "watch" ? (
+        <View style={styles.runs}>
+          <ScheduleGroupHead title="Recent runs" />
+          {detail.occurrences.length === 0 ? (
+            <AppText role="secondary" style={styles.none} tone="muted">
+              It hasn’t run yet.
+            </AppText>
+          ) : (
+            <View>
+              {detail.occurrences.map((run, index) => (
+                <RunRow
+                  first={index === 0}
+                  key={run.occurrence.id}
+                  last={index === detail.occurrences.length - 1}
+                  now={now}
+                  onOpen={(threadId, messageId) =>
+                    props.onOpenThread(threadId, messageId === undefined ? {} : { messageId })
+                  }
+                  reachable={reachable}
+                  run={run}
+                />
+              ))}
+            </View>
+          )}
+          {definition.downstreamRunsTruncated ? (
+            <AppText role="caption" style={styles.note} tone="muted">
+              Replies to older runs aren’t listed.
+            </AppText>
+          ) : null}
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -517,6 +551,7 @@ function Fact(props: {
 function ActionButton(props: {
   readonly busy: boolean;
   readonly disabled: boolean;
+  readonly hint?: string | undefined;
   readonly icon: SFSymbolName;
   readonly label: string;
   readonly onPress: () => void;
@@ -524,6 +559,7 @@ function ActionButton(props: {
   const off = props.disabled || props.busy;
   return (
     <Pressable
+      accessibilityHint={props.hint}
       accessibilityLabel={props.label}
       accessibilityRole="button"
       accessibilityState={{ busy: props.busy, disabled: off }}

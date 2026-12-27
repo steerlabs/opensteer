@@ -50,6 +50,7 @@ export function AutomationEditorPage() {
   const editing = state.data?.definition ?? null;
   useWorkspaceView(editing && { screen: "automation-editor", focusedId: editing.trigger.id });
   const loadError = editing ? null : state.error;
+  const archived = editing?.trigger.status === "archived";
   const navigate = useAreaNavigate();
   const onSaved = useReturn(useSettingsOpen() ? null : triggerId, () =>
     navigate(automationPath(triggerId)),
@@ -65,7 +66,15 @@ export function AutomationEditorPage() {
     <div className="page">
       <PageTopbar onOpenNavigation={openMobileNavigation} title="Edit code" />
       <div className="page__inner">
-        <PageHeader back={back} description="Changes apply from its next run." title="Edit code" />
+        <PageHeader
+          back={back}
+          description={
+            archived
+              ? "You can’t edit the code of an archived automation."
+              : "Changes apply from its next run."
+          }
+          title="Edit code"
+        />
         {loadError ? (
           <InlineFailure>
             <span>{loadError}</span>
@@ -83,10 +92,7 @@ export function AutomationEditorPage() {
             <LoadingRows label="Loading automation" />
           </div>
         ) : null}
-        {editing?.trigger.status === "archived" ? (
-          <p className="card__empty">This automation was deleted, so it can’t be changed.</p>
-        ) : null}
-        {editing && editing.trigger.status !== "archived" ? (
+        {editing && !archived ? (
           <EditorForm editing={editing} key={editing.revision.id} onSaved={onSaved} />
         ) : null}
       </div>
