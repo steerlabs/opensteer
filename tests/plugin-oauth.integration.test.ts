@@ -16,9 +16,13 @@ import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "../packages/acce
 import { HostInstanceIdSchema, type RequestId } from "../packages/core/src/index.js";
 import {
   createDatabase,
+  ensureMainComputerRow,
   OpensteerStore,
   PluginAgentStore,
   IntegrationAuthAttemptStore,
+  recordLeaseRenewed,
+  sealMainComputer,
+  unsealMainComputer,
 } from "../packages/database/src/index.js";
 import {
   cloneTestDatabase,
@@ -48,7 +52,10 @@ import { PluginOAuthService } from "../apps/host/src/plugins/plugin-oauth-servic
 import { PluginOAuthStore } from "../apps/host/src/plugins/plugin-oauth-store.js";
 import { registerPluginOAuthRoutes } from "../apps/host/src/plugins/plugin-oauth-routes.js";
 import { EngineHome } from "../apps/host/src/plugins/plugin-publish.test-support.js";
-import { installedPluginSources } from "../apps/host/src/plugins/engine-storage.js";
+import {
+  installedPluginSources,
+  pluginRenewalsUnderWay,
+} from "../apps/host/src/plugins/engine-storage.js";
 import { PluginService } from "../apps/host/src/plugins/plugin-service.js";
 import { PluginAuthority } from "../apps/host/src/plugins/plugin-authority.js";
 import { PluginExecutions } from "../apps/host/src/plugins/plugin-executions.js";
@@ -1513,6 +1520,73 @@ test("a service linked before a move renews on the computer that has the Openste
     // Every token has run out when it arrives, so the engine may have renewed once more by itself.
     expect(providerRefreshes).toBeGreaterThan(asked);
   }
+});
+
+test("only the computer that may work now renews a sign-in, and a move sees one that is under way", async () => {
+  const transferId = `trf_${randomUUID()}`;
+  const seal = () => sealMainComputer(database, { transferId, at: new Date() });
+  const entered = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  onTestFinished(async () => {
+    beforeRefresh = undefined;
+    finish.resolve();
+    await database.deleteFrom("mainComputer").execute();
+  });
+  // Every token has run out when it arrives, so each use renews.
+  renewedFor = 0;
+  const { account, use } = await linkExpired();
+  expect(await use()).toMatchObject({ ok: true });
+  const grant = async () =>
+    (
+      await sql<{ encrypted: Buffer; status: string }>`
+        select encrypted, status from plugin_engine.plugin_engine_oauth_grants
+        where id = ${account}`.execute(database)
+    ).rows[0]!;
+  const ended = () =>
+    vi.waitFor(async () => expect(await pluginRenewalsUnderWay(database)).toBe(0), {
+      interval: 100,
+      timeout: 20_000,
+    });
+
+  // A computer that has just started has no lease yet: Opensteer may run on another one by now.
+  await ensureMainComputerRow(database);
+  await ended();
+  const [asked, saved] = [providerRefreshes, await grant()];
+  const refused = async () => {
+    expect(await use()).toMatchObject({
+      ok: false,
+      error: { response: { code: "OAuthRenewalFailed" } },
+    });
+    expect(providerRefreshes).toBe(asked);
+    // The sign-in is as it was, so it goes on wherever Opensteer runs next.
+    expect(await grant()).toEqual(saved);
+  };
+  expect(saved.status).toMatch(/^ready_/u);
+  await refused();
+  await seal();
+  await recordLeaseRenewed(database, {
+    leaseUntil: new Date(Date.now() + 600_000),
+    renewedAt: new Date(),
+  });
+  await refused();
+
+  beforeRefresh = async () => {
+    entered.resolve();
+    await deadline(finish.promise, "The renewal was never released");
+  };
+  renewedFor = 3600;
+  await unsealMainComputer(database, transferId);
+  const under = use();
+  await deadline(entered.promise, "The renewal did not begin after the move ended");
+  await seal();
+  expect(await pluginRenewalsUnderWay(database)).toBe(1);
+  finish.resolve();
+  expect(await under).toMatchObject({ ok: true });
+  await ended();
+  expect(providerRefreshes).toBe(asked + 1);
+  // A token that still holds is used while Opensteer moves.
+  expect(await use()).toMatchObject({ ok: true });
+  expect(providerRefreshes).toBe(asked + 1);
 });
 
 test("a saved request gives way only once it is past its time, and is removed only as itself", async () => {

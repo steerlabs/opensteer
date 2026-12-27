@@ -7,6 +7,8 @@ export interface MainComputerSealPorts {
   readonly inFlight: () => Promise<HomeWorkInFlight>;
   /** Changes admitted before the seal that have not finished, by name (`SealedHome.holders`). */
   readonly changesRunning?: () => readonly string[];
+  /** Renewals of saved sign-ins begun before the seal that have not been saved yet. */
+  readonly renewalsUnderWay?: () => Promise<number>;
   /**
    * Told right after the seal mark commits (true) and after it is lifted (false), so every way in
    * that asks `SealedHome` sees the seal before the drain counts what got in before it.
@@ -44,7 +46,11 @@ export class SealStillInFlight extends OpensteerError {
 }
 
 /** Everything under way, by name. */
-function named(work: HomeWorkInFlight, changes: readonly string[]): readonly string[] {
+function named(
+  work: HomeWorkInFlight,
+  changes: readonly string[],
+  renewals: number,
+): readonly string[] {
   return [
     ...work.runs.map(({ runId }) => `run ${runId}`),
     ...(
@@ -53,6 +59,7 @@ function named(work: HomeWorkInFlight, changes: readonly string[]): readonly str
         ["dispatched commands", work.dispatchedCommands],
         ["open operations", work.openOperations],
         ["active deliveries", work.activeDeliveries],
+        ["sign-in renewals", renewals],
       ] as const
     ).flatMap(([what, count]) => (count > 0 ? [`${count} ${what}`] : [])),
     ...changes,
@@ -102,7 +109,11 @@ export class MainComputerSeal {
   }
 
   async #underWay(): Promise<readonly string[]> {
-    return named(await this.#ports.inFlight(), this.#ports.changesRunning?.() ?? []);
+    return named(
+      await this.#ports.inFlight(),
+      this.#ports.changesRunning?.() ?? [],
+      (await this.#ports.renewalsUnderWay?.()) ?? 0,
+    );
   }
 
   /** Only the mark: whatever the seal settled stays settled. */
