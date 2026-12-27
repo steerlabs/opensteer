@@ -96,7 +96,7 @@ describe("signing this phone out of the account", () => {
     const [title, detail, buttons] = alert.mock.calls[0] as [string, string, Button[]];
     expect(title).toBe("Sign out of Opensteer on this iPhone?");
     expect(detail).toBe(
-      "This iPhone is removed from Work. Browser profiles kept on this iPhone for it are deleted. Your agents keep running on Work.",
+      "When Work receives the sign-out request, this iPhone is removed. Browser profiles kept on this iPhone for it are deleted. You may need to restart the app to finish deleting them. Your agents keep running on Work.",
     );
     expect(buttons.map((button) => [button.text, button.style])).toEqual([
       ["Cancel", "cancel"],
@@ -122,11 +122,11 @@ describe("signing this phone out of the account", () => {
     const words = (removal: Removal, agents: Parameters<typeof phoneAgentsWords>[0] = null) =>
       accountSignOutWords(removal, agents, "iPhone")?.detail;
     expect(words({ ...work, screen: true }, { computer: "Work", running: false })).toBe(
-      "This iPhone stays in Work with screen control only. Browser profiles kept on this iPhone for it are deleted. Your agents stay on Work.",
+      "When Work receives the sign-out request, this iPhone stays listed with screen control only. Browser profiles kept on this iPhone for it are deleted. You may need to restart the app to finish deleting them. Your agents stay on Work.",
     );
     // Its list of devices not read yet: true either way.
     expect(words(work, { computer: "Work", cloud: true, running: true })).toBe(
-      "The Opensteer app on this iPhone signs out of Work. If screen control is set up there, the iPhone stays with screen control only. Browser profiles kept on this iPhone for it are deleted. Your agents keep running on your Cloud Computer.",
+      "When Work receives the sign-out request, this iPhone stays listed only if screen control is set up. Browser profiles kept on this iPhone for it are deleted. You may need to restart the app to finish deleting them. Your agents keep running on your Cloud Computer.",
     );
     expect(accountSignOutWords(null, studio, "iPhone")).toBeNull();
   });
@@ -169,7 +169,7 @@ describe("signing this phone out of the account", () => {
     expect(client.signOutAccount).toHaveBeenCalledWith({});
   });
 
-  it("says the same on Android, whose leave deletes the browser profiles kept for it too", async () => {
+  it("warns that Android may need an app restart to finish local profile deletion", async () => {
     platform.OS = "android";
     vi.resetModules();
     try {
@@ -181,7 +181,7 @@ describe("signing this phone out of the account", () => {
       expect(words).toEqual({
         title: "Sign out of Opensteer on this phone?",
         detail:
-          "This phone is removed from Work. Browser profiles kept on this phone for it are deleted. Your agents keep running on Work.",
+          "When Work receives the sign-out request, this phone is removed. Browser profiles kept on this phone for it are deleted. You may need to restart the app to finish deleting them. Your agents keep running on Work.",
         cancel: "Cancel",
         confirm: "Sign out",
         destructive: true,
@@ -201,17 +201,17 @@ describe("signing this phone out of one Opensteer", () => {
     expect(leaves({ screen: true })).toEqual({
       title: "Sign out of Work on this iPhone?",
       detail:
-        "This iPhone stays in Work with screen control only. Browser profiles kept on this iPhone for it are deleted. Your agents keep running on Studio Mac.",
+        "When Work receives the sign-out request, this iPhone stays listed with screen control only. Browser profiles kept on this iPhone for it are deleted. You may need to restart the app to finish deleting them. Your agents keep running on Studio Mac.",
       cancel: "Cancel",
       confirm: "Sign out",
       destructive: true,
     });
     expect(leaves({ screen: false }).detail).toBe(
-      "This iPhone is removed from Work. Browser profiles kept on this iPhone for it are deleted. Your agents keep running on Studio Mac.",
+      "When Work receives the sign-out request, this iPhone is removed. Browser profiles kept on this iPhone for it are deleted. You may need to restart the app to finish deleting them. Your agents keep running on Studio Mac.",
     );
     // Not read yet: it says what is true either way.
     expect(leaves({}).detail).toBe(
-      "The Opensteer app on this iPhone signs out of Work. If screen control is set up there, the iPhone stays with screen control only. Browser profiles kept on this iPhone for it are deleted. Your agents keep running on Studio Mac.",
+      "When Work receives the sign-out request, this iPhone stays listed only if screen control is set up. Browser profiles kept on this iPhone for it are deleted. You may need to restart the app to finish deleting them. Your agents keep running on Studio Mac.",
     );
   });
 
@@ -271,20 +271,26 @@ describe("this phone among an Opensteer's devices", () => {
     expect(thisPhoneThere(null, "dep_work", home([phone([self, screen])]))).toBeNull();
   });
 
-  it("keeps an iPhone whose screen control is set up while its Mac is away, as its leave does", () => {
-    // Set up through a Mac that is detached right now: not attached, but still its screen.
-    const away = {
-      ...phone([self, { ...screen, attached: false }]),
-      phoneDisplay: {
-        setup: { location: "driver-mac" },
-        drivers: [{ attached: false, runnerId: "rnr_mac" }],
-      },
-    } as unknown as MachineSummary;
-    expect(screenControlAttached(away)).toBe(false);
-    const there = thisPhoneThere(enrolled, "dep_work", home([away]));
-    expect(there).toEqual({ screen: true });
-    expect(phoneLeavesWords({ name: "Work", phone: there, agents: null }, "iPhone").detail).toBe(
-      "This iPhone stays in Work with screen control only. Browser profiles kept on this iPhone for it are deleted.",
-    );
-  });
+  it.each([true, false])(
+    "distinguishes an offline Mac from a detached one at iPhone sign-out (attached %s)",
+    (attached) => {
+      const away = {
+        ...phone([self, { ...screen, attached }]),
+        phoneDisplay: {
+          setup: { location: "driver-mac" },
+          drivers: [{ attached, online: false, runnerId: "rnr_mac" }],
+        },
+      } as unknown as MachineSummary;
+      expect(screenControlAttached(away)).toBe(attached);
+      const there = thisPhoneThere(enrolled, "dep_work", home([away]));
+      expect(there).toEqual({ screen: attached });
+      const { detail } = phoneLeavesWords({ name: "Work", phone: there, agents: null }, "iPhone");
+      expect(detail).toContain(
+        attached
+          ? "When Work receives the sign-out request, this iPhone stays listed with screen control only."
+          : "When Work receives the sign-out request, this iPhone is removed.",
+      );
+      expect(detail).toContain("restart the app");
+    },
+  );
 });

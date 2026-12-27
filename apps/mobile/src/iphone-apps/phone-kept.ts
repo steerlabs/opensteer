@@ -1,15 +1,16 @@
 import type { MachineSummary } from "@opensteer/protocol";
 
 /**
- * Whether a Home keeps this phone, with screen control only, when its app signs out: one whose
- * listed drivers include screen control, whether or not that screen is attached right now.
- * Undefined until that Home's list says, and then the words say it is not known.
+ * Only an attached screen driver keeps the phone listed when its app leaves.
+ * Its computer can be offline. The Home can also show a detached driver as history.
  */
 export function phoneKeepsScreen(
   machines: readonly MachineSummary[] | undefined,
   runnerId: string | null | undefined,
 ): boolean | undefined {
-  return listedPhone(machines ?? [], runnerId)?.drivers?.some((driver) => driver.role === "screen");
+  return listedPhone(machines ?? [], runnerId)?.drivers?.some(
+    (driver) => driver.role === "screen" && driver.attached && driver.runnerId !== runnerId,
+  );
 }
 
 /** This phone in a Home's list, by the runner it enrolled as; undefined before it enrolled. */

@@ -1,3 +1,8 @@
+import {
+  computerRemovalWorkIn,
+  desktopProfileRemoval,
+  macRemovalErases,
+} from "@opensteer/client/computers";
 import { discardAllStagedFiles } from "../attachments/use-staged-attachments.js";
 import { composerDrafts } from "../composer-drafts.js";
 import { forgetSavedState } from "../../host/personal-checkpoint-storage.js";
@@ -109,6 +114,14 @@ export async function clearLocalDraftsAndSetup(): Promise<void> {
   await Promise.all([composerDrafts.clearAll().catch(() => {}), forgetSavedState()]);
 }
 
+function draftWarning(where: "app" | "browser"): DialogFact {
+  return {
+    icon: "trash",
+    text: `You may lose unsent drafts and their attachments in this ${where}.`,
+    danger: true,
+  };
+}
+
 /**
  * Sign-out stopped this computer's Opensteer and the account's session is gone; what is left is
  * telling the account's Opensteer this computer left. Until that is done nothing else shows, so a
@@ -169,11 +182,8 @@ const signOutQuestions = {
 } as const satisfies Record<SignOutKind, { question: DialogQuestion; title: string }>;
 
 /**
- * Signing out stops Opensteer on this computer only, and says what that means before anything
- * happens. On the computer the agents run on, they pause until the same account signs in here
- * again, and nothing is deleted. On another computer, it leaves the account's Opensteer, which
- * keeps running, and what Opensteer kept for it here (browser profiles, saved passwords) is
- * deleted: the one part drawn in red. Once signed out, the plain welcome follows.
+ * This computer can host one Opensteer and be a device of others at the same time.
+ * Signing out pauses the first and removes this computer from the others it joined by account.
  */
 export function SignOutDialog({
   bridge = null,
@@ -183,7 +193,7 @@ export function SignOutDialog({
   snapshot = null,
 }: {
   readonly bridge?: PreviewBridge | null;
-  /** The name of the computer the agents run on, when known, for "keep running on …". */
+  /** The name of the account's main computer, when known. */
   readonly mainName?: string | null;
   readonly onClose: () => void;
   readonly onConfirm: () => Promise<void>;
@@ -267,23 +277,44 @@ export function SignOutDialog({
     void clearLocalDraftsAndSetup();
     onClose();
   };
-  const where = mainName ?? "your other computer";
-  // Leaving an Opensteer deletes what it kept here, whichever kind of sign-out this is.
   const deletes = leaves.length > 0;
-  const deleted: DialogFact = {
-    danger: true,
-    icon: "trash",
-    text: "Opensteer’s browser profiles and saved passwords on this computer are deleted.",
-  };
+  const removal: DialogFact[] = [];
+  if (deletes) {
+    const names = new Intl.ListFormat("en").format(
+      leaves.map(({ deploymentId, name }) =>
+        deploymentId === main?.elsewhere?.deploymentId ? (mainName ?? name) : name,
+      ),
+    );
+    const profiles =
+      leaves.length === 1
+        ? "You lose the browser profiles kept here for that Opensteer."
+        : "You lose the browser profiles kept here for those Opensteers.";
+    removal.push(
+      { icon: "alert-circle", text: computerRemovalWorkIn(names), danger: true },
+      { icon: "trash", text: `${profiles} ${desktopProfileRemoval}`, danger: true },
+    );
+    if (navigator.platform.startsWith("Mac"))
+      removal.push({ icon: "alert-circle", text: macRemovalErases, danger: true });
+  }
   const facts: readonly DialogFact[] =
     kind === "pause"
       ? [
-          { icon: "pause", text: "They pause until you sign in here again." },
-          { icon: "folder", text: "Tasks and files stay on this computer." },
-          ...(deletes ? [deleted] : []),
+          {
+            icon: "pause",
+            text: deletes
+              ? `Agents in ${main?.hereName ?? "the Opensteer on this computer"} pause until you sign in here again.`
+              : "They pause until you sign in here again.",
+          },
+          {
+            icon: "folder",
+            text: deletes
+              ? "Its tasks and files stay on this computer."
+              : "Tasks and files stay on this computer.",
+          },
+          ...removal,
         ]
       : kind === "remove"
-        ? [{ icon: "check-circle", text: `Your agents keep running on ${where}.` }, deleted]
+        ? removal
         : [
             {
               icon: "user",
@@ -295,7 +326,6 @@ export function SignOutDialog({
                 "You can sign in again at any time."
               ),
             },
-            { icon: "folder", text: "Nothing on this computer is deleted." },
           ];
   const asked = signOutQuestions[kind];
   return (
@@ -332,7 +362,7 @@ export function SignOutDialog({
       question={asked.question}
       title={<span id={titleId}>{asked.title}</span>}
     >
-      <DialogFacts facts={facts} />
+      <DialogFacts facts={[...facts, draftWarning("app")]} />
       {inventory.state === "loading" && canCheck ? (
         <span className="visually-hidden" role="status">
           Checking what signing out changes…
@@ -360,11 +390,7 @@ export function SignOutDialog({
   );
 }
 
-/**
- * Signing out of a browser ends this browser's session with Opensteer and nothing else: the
- * agents keep running where they run, and the phone and computers stay signed in, so nothing
- * here is red. The owner of the dialog does the signing out, and says when it didn't finish.
- */
+/** Signing out ends this browser’s session. Other devices stay signed in. */
 export function BrowserSignOutDialog({
   failed,
   onClose,
@@ -401,6 +427,7 @@ export function BrowserSignOutDialog({
             ? [{ icon: "check", text: `Your agents keep running on ${where}.` } as const]
             : []),
           { icon: "check", text: "Your phone and computers stay signed in." },
+          draftWarning("browser"),
         ]}
       />
       <ErrorNotice message={failed ? "Signing out didn’t finish. Try again." : null} />

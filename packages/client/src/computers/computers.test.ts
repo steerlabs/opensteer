@@ -74,7 +74,8 @@ it("limits Linux removal advice to the exact managed Runner, even after a rename
   expect(deviceRemovalImpact(computer, [], [disabled])).toContain("incur charges");
 
   const ordinary = machine({ name: "Linux workspace" });
-  const unchanged = "Browser profiles kept on it are deleted.";
+  const unchanged =
+    "Opensteer removes any browser profiles kept on it. Local copies and saved sign-ins may remain.";
   expect(deviceRemovalImpact(ordinary, [], [])).toBe(unchanged);
   expect(deviceRemovalImpact(ordinary, [], [{ ...environment, runnerId: "another" }])).toBe(
     unchanged,
