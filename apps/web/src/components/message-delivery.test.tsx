@@ -115,3 +115,26 @@ it.each([true, false])(
     expect(body.textContent).not.toContain("Waiting to send");
   },
 );
+
+it("keeps the row, its buttons and the focus when only its words change", () => {
+  const show = (reason: string, phase: "rejected" | "restoring" = "rejected") =>
+    render(
+      <MessageDelivery
+        attempted
+        onAction={() => undefined}
+        phase={phase}
+        rejection={reason}
+        showStatus
+        since={0}
+      >
+        <p>Book the table</p>
+      </MessageDelivery>,
+    ).querySelector<HTMLElement>("[role=status]")!;
+  const row = show("Not sent. Message is too long.");
+  const button = row.querySelector("button")!;
+  button.focus();
+  expect(show("Not sent. Studio Mac is asleep.")).toBe(row);
+  expect(row.textContent).toContain("Studio Mac is asleep.");
+  expect(document.activeElement).toBe(button);
+  expect(show("", "restoring")).not.toBe(row);
+});
