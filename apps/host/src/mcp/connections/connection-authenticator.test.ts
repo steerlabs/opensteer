@@ -253,6 +253,39 @@ describe("stateless MCP registration", () => {
     });
   });
 
+  it("closes answered consent for review while the starting browser can still finish", async () => {
+    const server = oauth();
+    const owner = createId("user");
+    const redirect = "https://client.example/cb";
+    const started = await server.authorize(
+      origin,
+      {
+        client_id: server.register({ client_name: "Example", redirect_uris: [redirect] }).client_id,
+        redirect_uri: redirect,
+        response_type: "code",
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+      },
+      address,
+    );
+    const requestId = new URL(started.location, origin).searchParams.get("request")!;
+    await server.decide(
+      {
+        type: "connection.authorize",
+        requestId,
+        decision: { kind: "deny" },
+        idempotencyKey: "deny",
+      },
+      owner,
+      createId("authSession"),
+    );
+    await expect(server.consent(requestId, owner)).rejects.toMatchObject({
+      code: "not_found",
+      reason: "consent-answered",
+    });
+    expect(server.complete(requestId, origin, started.browser)).toContain("access_denied");
+  });
+
   it("survives a Host restart without a client registry and binds registration to its Deployment", async () => {
     const registered = oauth().register({
       client_name: "Example",

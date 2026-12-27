@@ -617,6 +617,43 @@ describe("agent consent on the phone", () => {
         expect("disabled" in candidate ? candidate.disabled : false).toBe(false);
   });
 
+  it.each(["open", "review"])("shows an answered request as closed on %s", async (when) => {
+    const client = consentHost();
+    const get = client.rpc["connections.authorization.get"];
+    const answered = new HostClientRequestError({
+      code: "not_found",
+      reason: "consent-answered",
+      message: "Already answered",
+      status: 404,
+    });
+    const read = vi.fn(get);
+    if (when === "review") {
+      read.mockImplementationOnce(get);
+      vi.spyOn(client, "dispatch").mockImplementation(async (command) => {
+        if (command.type === "browser.profile.create")
+          return {
+            type: "browser.profile.create",
+            profile: { id: created, name: "Grok", homeRunnerId: macMini },
+          } as never;
+        throw new HostClientRequestError({
+          code: "conflict",
+          reason: "consent-verification-changed",
+          message: "Review again",
+          status: 409,
+        });
+      });
+    }
+    read.mockRejectedValueOnce(answered);
+    Object.defineProperty(client.rpc, "connections.authorization.get", {
+      value: read,
+      configurable: true,
+    });
+    await open(client);
+    if (when === "review") await allow();
+    expect(state.form).toMatchObject({ kind: "failed", title: "Already answered", onRetry: null });
+    expect(state.openURL).not.toHaveBeenCalled();
+  });
+
   it("says when the request was already answered on another device", async () => {
     const client = consentHost();
     vi.spyOn(client, "dispatch").mockImplementation(async (command) => {

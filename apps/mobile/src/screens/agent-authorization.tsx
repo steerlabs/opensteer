@@ -9,6 +9,7 @@ import {
   phoneSentence,
   workWords,
   agentSignInFacts,
+  agentConsentReadFailure,
   agentWords,
   answerAgentConnection,
   signInAgentPart,
@@ -30,7 +31,7 @@ import {
 } from "@opensteer/client/host";
 import { useAgentSignIns, useConnectedAgents, useHostSelector } from "@opensteer/client/react";
 import type { ThreadAccessMode } from "@opensteer/core";
-import type { AgentConnectionConsent } from "@opensteer/protocol";
+import { agentConnectionConsentRefusals, type AgentConnectionConsent } from "@opensteer/protocol";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AgentAuthorizationForm } from "./agent-authorization-form.js";
@@ -121,11 +122,7 @@ function AgentAuthorization(props: {
       })
       .catch((failure: unknown) => {
         if (controller.signal.aborted) return;
-        setLoad(
-          classifyClientFailure(failure).code === "not_found"
-            ? { kind: "expired" }
-            : { kind: "failed" },
-        );
+        setLoad(agentConsentReadFailure(failure));
       });
     return () => controller.abort();
   }, [attempt, host, requestId]);
@@ -212,7 +209,9 @@ function AgentAuthorization(props: {
       }
       setBusy(null);
       const classified = classifyClientFailure(failure);
-      if (classified.said) setError(classified.said);
+      if (classified.reason === agentConnectionConsentRefusals.answered)
+        setLoad({ kind: "answered" });
+      else if (classified.said) setError(classified.said);
       else if (classified.code === "conflict") setLoad({ kind: "answered" });
       else if (classified.code === "not_found")
         setLoad(approve && wrongCodes.current > 0 ? { kind: "ended" } : { kind: "expired" });
@@ -243,11 +242,7 @@ function AgentAuthorization(props: {
       setChanged(true);
     } catch (failure) {
       if (!mounted.current) return;
-      setLoad(
-        classifyClientFailure(failure).code === "not_found"
-          ? { kind: "expired" }
-          : { kind: "failed" },
-      );
+      setLoad(agentConsentReadFailure(failure));
     }
     setBusy(null);
   }

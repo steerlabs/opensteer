@@ -7130,7 +7130,14 @@ class MockHostState {
     );
     for (const listener of this.connectionsListeners) listener();
   }
-  connectionConsent(requestId: string) {
+  connectionConsent(requestId: string, retry = false) {
+    if (!retry && this.connectionDecision?.requestId === requestId)
+      throw new HostClientRequestError({
+        code: "not_found",
+        reason: agentConnectionConsentRefusals.answered,
+        message: "This agent connection request was already answered.",
+        status: 404,
+      });
     const signIn = this.#signIns.get(requestId);
     const consent =
       this.pendingConnectionConsent?.requestId === requestId || !signIn
@@ -7151,7 +7158,7 @@ class MockHostState {
       this.pendingConnectionConsent = this.#consentChange;
       this.#consentChange = null;
     }
-    const consent = this.connectionConsent(command.requestId);
+    const consent = this.connectionConsent(command.requestId, true);
     if (
       command.decision.kind === "approve" &&
       consent.verificationSnapshot &&
