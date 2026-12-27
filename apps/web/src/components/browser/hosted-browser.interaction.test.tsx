@@ -934,3 +934,33 @@ it.each(["choice", "field", "passive"])(
     );
   },
 );
+
+it("shows the known address in the toolbar at once while the browser is still opening", async () => {
+  const { page, open, browser } = await hostedWorkspace();
+  open.mockResolvedValue({ ok: true, data: { waiting: "opening" } });
+  // Re-opening an existing tab: place already knows its URL before tabs list returns.
+  await act(async () => receive({ t: "open", reason: "session" }));
+  await settle(50);
+  expect(element(".browser-stage .place-state").textContent).toBe("Opening your browser…");
+  expect(element<HTMLInputElement>('[aria-label="Search or enter address"]', page).value).toBe(
+    "https://example.org/read",
+  );
+  // Pending address has not been loaded or verified yet: never show a security indicator.
+  expect(
+    page.querySelector('[aria-label="Not secure"], [aria-label="Page unavailable"]'),
+  ).toBeNull();
+  // Pending new-tab launch also exposes its openingUrl before tabs arrive, without security state.
+  let created!: Promise<unknown>;
+  await act(async () => {
+    created = browser.create("http://example.org/second");
+  });
+  expect(browser.openingUrl).toBe("http://example.org/second");
+  expect(
+    page.querySelector('[aria-label="Not secure"], [aria-label="Page unavailable"]'),
+  ).toBeNull();
+  await act(async () => {
+    browser.cancel();
+    await expect(created).rejects.toThrow();
+  });
+  expect(browser.openingUrl).toBeUndefined();
+});
