@@ -320,6 +320,30 @@ integration("Cloud Computer website pages", () => {
     },
   );
 
+  it("opens a computer that was set up before its buyer came back, only from its own checkout", async () => {
+    const person = await signIn();
+    const requestId = randomUUID();
+    await complete(person.id, requestId);
+    const [computer] = await cloud.listForAccount(person.id);
+    await heardHome(computer!.id, person.id);
+    expect((await cloud.listForAccount(person.id))[0]?.status).toBe("ready");
+    const path = `/cloud-computer?checkout=${requestId}`;
+    const back = await page(path, person);
+    expect(back.status).toBe(303);
+    expect(back.headers.get("location")).toBe("/");
+    // Its own page stays, and so does whoever comes with another receipt.
+    for (const stays of ["/cloud-computer", `/cloud-computer?checkout=${randomUUID()}`])
+      expect((await page(stays, person)).status).toBe(200);
+    expect((await page(path, await signIn())).status).toBe(200);
+    // Paying again for a computer one has never chooses where one goes.
+    await database
+      .updateTable("cloudComputerCheckouts")
+      .set({ targetComputerId: computer!.id })
+      .where("requestId", "=", requestId)
+      .execute();
+    expect((await page(path, person)).status).toBe(200);
+  });
+
   it("returns a stale checkout to the offer page when new placements close", async () => {
     const person = await signIn();
     const path = "/cloud-computer/checkout";

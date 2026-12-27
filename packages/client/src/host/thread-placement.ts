@@ -297,14 +297,15 @@ export function wakingWords({
     : `Waking ${name}.`;
 }
 
-/** What the Home rules out stays so once its computer is back: it says why, never when. */
+/** What is ruled out or turned off stays so once its computer is back: it says why, never when. */
 function placementOption(
   environment: EnvironmentSummary,
   harness: HarnessSummary,
   localRunner: LocalRunnerIdentity | null,
 ): ThreadPlacementOption {
   const { returning, ...option } = placementState(environment, harness, localRunner);
-  return returning === undefined || option.withheld ? option : { ...option, returning };
+  const waits = !option.withheld && option.availability !== "disabled";
+  return returning === undefined || !waits ? option : { ...option, returning };
 }
 
 function placementState(

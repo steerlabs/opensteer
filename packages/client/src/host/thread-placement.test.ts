@@ -278,6 +278,11 @@ describe("Thread placement", () => {
       expect(account).toMatchObject({ available: false, detail: reason, withheld: true });
       expect(account).not.toHaveProperty("returning");
     }
+    // Turned off by the person: waiting for the computer changes nothing about it.
+    const [off] = threadPlacementOptions([away(ready, true)], [{ ...codex!, enabled: false }]);
+    expect(off).toMatchObject({ available: false, availability: "disabled" });
+    expect(off).not.toHaveProperty("returning");
+    expect(accountNote(off!)).toBe("Turned off");
     const [restarting] = threadPlacementOptions([away(ready, false)], [codex!]);
     expect(restarting?.returning).toBe("Restarting, about 2 min");
   });

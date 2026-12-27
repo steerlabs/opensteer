@@ -294,18 +294,18 @@ export function registerCloudComputerPortal(
       const computers = await store.listForAccount(account);
       const current = currentComputer(computers);
       if (store.salesClosed && computers.length === 0) return unavailable(reply);
-      if (
-        current?.status === "preparing" &&
-        current.id === input.setupId &&
-        !current.adoptsDeploymentId
-      ) {
+      const setUpNow =
+        current && current.id === input.setupId && !current.adoptsDeploymentId ? current : null;
+      // Set up before its buyer came back: the same front door opens it at once.
+      if (setUpNow?.status === "ready" && !setUpNow.deletion) return reply.redirect("/", 303);
+      if (setUpNow?.status === "preparing") {
         // The front door follows a fresh setup through to the workspace. Leave
         // ordinary status checks on the management page.
         void reply.header("refresh", `${cloudComputerPreparingRefreshSeconds}; url=/`);
         return sendBrowserPage(reply, {
           body: cloudComputerSetupBody({
             account: pageAccount(session),
-            computer: current,
+            computer: setUpNow,
             portalHost: portalOrigin.host,
           }),
           fonts,
