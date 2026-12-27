@@ -75,6 +75,7 @@ export interface MainComputerChangePorts {
     MoveCopies,
     | "agentHome"
     | "asked"
+    | "asks"
     | "begin"
     | "caughtUp"
     | "completed"
@@ -127,7 +128,7 @@ interface StoredChange {
   readonly fraction: number;
   /** About how many minutes the files still take, while that is measured (`TimeLeft`). */
   readonly minutesLeft?: number | undefined;
-  /** The other Mac has asked for nothing yet: its person has to do something there. */
+  /** The other Mac asks for nothing, or no longer: its person has to do something there. */
   readonly waitsForTarget?: true | undefined;
   /** When it was pressed, or its copying ahead began. Its name too: Stop says which one it ends. */
   readonly startedAt: string;
@@ -149,6 +150,8 @@ interface StoredChange {
   readonly failure?: "disk-full" | "write-failed" | "archive-refused";
   /** With it: the Cloud Computer said that its Opensteer is older than this one's data. */
   readonly cloudComputerIsOlder?: true;
+  /** With it: the other computer asked for nothing for a day. */
+  readonly targetSilent?: true;
 }
 
 /** The step a move is at, and as such the one of files that go ahead. */
@@ -205,6 +208,10 @@ const progressEveryMs = 1_000;
 const firstPartsAskedMs = 15 * 60_000;
 /** A Mac that can asks for its first part within seconds of the press. */
 const macAsksMs = 10_000;
+/** One part of the files may take a slow line minutes. A Mac silent for longer sleeps, or can't ask. */
+const macSilentMs = 15 * 60_000;
+/** Whoever asks for nothing for a day is gone. A night's sleep ends no move. */
+const targetGoneMs = 24 * 60 * 60_000;
 /**
  * How long agents may stay paused for the last of the copies. Then they go on, the copying too, and
  * the pause is tried again.
@@ -763,14 +770,17 @@ export class MainComputerChange {
             staysHere(
               copied === "too-old"
                 ? "Your Cloud Computer has an older Opensteer, which can't read this one's data"
-                : "Your Cloud Computer never fetched Opensteer's files",
+                : copied === "silent"
+                  ? "The other computer has asked for nothing for a day"
+                  : "Your Cloud Computer never fetched Opensteer's files",
             ),
           );
-          await this.#endAfterFailure(
-            change,
-            "write-failed",
-            copied === "too-old" && change.target.kind === "cloud-computer",
-          );
+          await this.#endAfterFailure(change, "write-failed", {
+            ...(copied === "too-old" && change.target.kind === "cloud-computer"
+              ? { cloudComputerIsOlder: true }
+              : {}),
+            ...(copied === "silent" ? { targetSilent: true } : {}),
+          });
           return;
         }
         if (change.ahead) {
@@ -967,10 +977,11 @@ export class MainComputerChange {
   async #untilCopied(
     change: StoredChange,
     signal: AbortSignal,
-  ): Promise<"copied" | "never-asked" | "too-old" | "pause"> {
+  ): Promise<"copied" | "never-asked" | "silent" | "too-old" | "pause"> {
     const copies = this.#ports.copies!;
     copies.begin();
     const since = this.#now();
+    let [asks, heardAt] = [copies.asks, since];
     // One that has files of this move did ask, before this Home last started.
     const late = (ms: number) => !copies.asked && change.fraction === 0 && this.#now() - since > ms;
     const cloud = change.target.kind === "cloud-computer";
@@ -984,7 +995,10 @@ export class MainComputerChange {
       if (copies.caughtUp) return "copied";
       if (change.ahead && (await this.#ports.copyPause?.())) return "pause";
       if (cloud && late(firstPartsAskedMs)) return "never-asked";
-      const waits = !cloud && late(macAsksMs);
+      if (copies.asks !== asks) [asks, heardAt] = [copies.asks, this.#now()];
+      const silentMs = this.#now() - heardAt;
+      if (silentMs > targetGoneMs) return "silent";
+      const waits = !cloud && (late(macAsksMs) || silentMs > macSilentMs);
       if (waits !== waited) {
         waited = waits;
         await this.#transition(change, { waitsForTarget: waits || undefined });
@@ -1025,7 +1039,7 @@ export class MainComputerChange {
   async #endAfterFailure(
     from: StoredChange,
     failure: NonNullable<StoredChange["failure"]>,
-    cloudComputerIsOlder = false,
+    why: Pick<StoredChange, "cloudComputerIsOlder" | "targetSilent"> = {},
   ): Promise<void> {
     await this.#exclusive(async () => {
       const current = await this.#read();
@@ -1034,7 +1048,7 @@ export class MainComputerChange {
         ...current,
         step: "cancelling",
         failure,
-        ...(cloudComputerIsOlder ? { cloudComputerIsOlder } : {}),
+        ...why,
       });
     });
   }
@@ -1083,6 +1097,7 @@ export class MainComputerChange {
                 reason: current.failure,
                 at: new Date(this.#now()).toISOString(),
                 ...(current.cloudComputerIsOlder ? { cloudComputerIsOlder: true } : {}),
+                ...(current.targetSilent ? { targetSilent: true } : {}),
               }
             : undefined,
         );

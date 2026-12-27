@@ -491,7 +491,7 @@ export const MainComputerStatusSchema = z.object({
         whileWorking: z.literal(true).optional(),
         /** About how many minutes the files still take; only while that is measured. */
         minutesLeft: z.int().positive().optional(),
-        /** The other Mac has asked for no file yet: its person has to sign in on it first. */
+        /** The other Mac asks for no file, or no longer: its person has to look at it. */
         waitsForTarget: z.literal(true).optional(),
       }),
       z.object({ step: z.literal("waiting-for-other-computer") }),
@@ -538,6 +538,8 @@ export const MainComputerStatusSchema = z.object({
       at: z.iso.datetime(),
       /** The Cloud Computer said that its Opensteer is older than this one's data. */
       cloudComputerIsOlder: z.literal(true).optional(),
+      /** The other computer asked for nothing for a day. */
+      targetSilent: z.literal(true).optional(),
     })
     .optional(),
 });

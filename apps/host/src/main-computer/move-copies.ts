@@ -146,6 +146,8 @@ export class MoveCopies {
   readonly #over = new Set<string>();
   /** What was served before is no longer read, or written to. */
   #closing: Promise<void> = Promise.resolve();
+  /** How often a target has asked for a part of any move: whoever is waited for is heard by it. */
+  #asks = 0;
   /** The move whose target said that it cannot read this Home's database. */
   #tooOldFor: string | undefined;
   /** The move whose target said that it goes on with the Runs that are cut off here. */
@@ -193,6 +195,11 @@ export class MoveCopies {
   /** Whether every copy's target has asked for a part of this move since this start. */
   get asked(): boolean {
     return transferCopyNames.every((name) => this.#move?.asked.has(name));
+  }
+
+  /** Grows with every part that a target asks for. */
+  get asks(): number {
+    return this.#asks;
   }
 
   /** Copying begins, or goes on after a pause that was lifted: `caughtUp` starts over. */
@@ -267,6 +274,7 @@ export class MoveCopies {
       void this.close();
       move = this.#move = new ServedMove(offer.transferId);
     }
+    this.#asks += 1;
     move.asked.add(name);
     move.askedAgain.add(name);
     // Whoever asks waits a little after this answer, as it never does after "making".

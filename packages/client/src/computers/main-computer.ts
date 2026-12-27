@@ -39,6 +39,8 @@ export const mainComputerCopy = {
   "switch.stopping": "Stopping…",
   "switch.full": "Couldn’t switch. Free up space on {computer}.",
   "switch.failed": "Couldn’t switch. Everything is still on {computer}.",
+  "switch.silent":
+    "Couldn’t switch. The other computer stopped answering. Everything is still on {computer}.",
   "switch.olderCloud":
     "Everything is still on {computer}. Try switching again after your Cloud Computer updates automatically.",
   "switch.resting": "Switching to {target}.",
@@ -322,6 +324,7 @@ export function mainComputerStayedLine(
   if (!status?.stayed) return null;
   if (status.stayed.cloudComputerIsOlder)
     return mainComputerWords("switch.olderCloud", { computer });
+  if (status.stayed.targetSilent) return mainComputerWords("switch.silent", { computer });
   return status.stayed.reason === "disk-full"
     ? mainComputerWords("switch.full", { computer })
     : mainComputerWords("switch.failed", { computer });

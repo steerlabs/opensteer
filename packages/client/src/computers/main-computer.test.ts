@@ -211,6 +211,21 @@ describe("the computer Opensteer can switch to", () => {
     ).toBe(
       "Everything is still on MacBook Pro. Try switching again after your Cloud Computer updates automatically.",
     );
+    expect(
+      mainComputerStayedLine(
+        {
+          ...status("ok"),
+          stayed: {
+            reason: "write-failed",
+            at: "2026-12-26T01:00:00.000Z",
+            targetSilent: true,
+          },
+        },
+        "MacBook Pro",
+      ),
+    ).toBe(
+      "Couldn’t switch. The other computer stopped answering. Everything is still on MacBook Pro.",
+    );
   });
 });
 
