@@ -9,6 +9,8 @@ export interface MainComputerSealPorts {
   readonly changesRunning?: () => readonly string[];
   /** Renewals of saved sign-ins begun before the seal that have not been saved yet. */
   readonly renewalsUnderWay?: () => Promise<number>;
+  /** Managed webhook setup or removal claimed before the seal and still under way. */
+  readonly webhookChangesUnderWay?: () => Promise<number>;
   /**
    * Told right after the seal mark commits (true) and after it is lifted (false), so every way in
    * that asks `SealedHome` sees the seal before the drain counts what got in before it.
@@ -50,6 +52,7 @@ function named(
   work: HomeWorkInFlight,
   changes: readonly string[],
   renewals: number,
+  webhookChanges: number,
 ): readonly string[] {
   return [
     ...work.runs.map(({ runId }) => `run ${runId}`),
@@ -60,6 +63,7 @@ function named(
         ["open operations", work.openOperations],
         ["active deliveries", work.activeDeliveries],
         ["sign-in renewals", renewals],
+        ["webhook changes", webhookChanges],
       ] as const
     ).flatMap(([what, count]) => (count > 0 ? [`${count} ${what}`] : [])),
     ...changes,
@@ -113,6 +117,7 @@ export class MainComputerSeal {
       await this.#ports.inFlight(),
       this.#ports.changesRunning?.() ?? [],
       (await this.#ports.renewalsUnderWay?.()) ?? 0,
+      (await this.#ports.webhookChangesUnderWay?.()) ?? 0,
     );
   }
 

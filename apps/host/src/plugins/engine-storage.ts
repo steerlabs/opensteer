@@ -5,7 +5,7 @@ import type { SqlClient } from "effect/sql";
 import type { ReactiveStore } from "@opensteer/plugin-engine-reactivity";
 import { z } from "zod";
 import pg from "pg";
-import { sql, type Kysely, type Transaction } from "kysely";
+import { sql, type Kysely, type RawBuilder, type Transaction } from "kysely";
 import type { DatabaseSchema } from "@opensteer/database";
 import {
   PluginResourceCategorySchema,
@@ -76,22 +76,43 @@ export async function engineDemand(
   });
 }
 
+/** The engine may never have started on this Home, or may still be creating its tables. */
+async function pluginClaimsUnderWay(
+  database: Kysely<DatabaseSchema>,
+  table: string,
+  active: RawBuilder<boolean>,
+): Promise<number> {
+  const exists = await sql<{ present: boolean }>`
+    select to_regclass(${table}) is not null as present`.execute(database);
+  if (!exists.rows[0]?.present) return 0;
+  const { rows } = await sql<{ count: number }>`
+    select count(*)::int as count from ${sql.table(table)} where ${active}`.execute(database);
+  return rows[0]?.count ?? 0;
+}
+
 /**
  * Renewals of saved sign-ins the engine has under way. A move waits for them, so that the snapshot
  * has what they got. One not confirmed for the engine's `renewalLease` ended with its process.
  */
-export async function pluginRenewalsUnderWay(database: Kysely<DatabaseSchema>): Promise<number> {
-  const grants = "plugin_engine.plugin_engine_oauth_grants";
-  const exists = await sql<{ present: boolean }>`
-    select to_regclass(${grants}) is not null as present`.execute(database);
-  if (!exists.rows[0]?.present) return 0;
-  const { rows } = await sql<{ count: number }>`
-    select count(*)::int as count from ${sql.table(grants)}
-    where starts_with(status, 'refresh_')
-      and updated_at > (clock_timestamp() at time zone 'UTC') - interval '20 seconds'`.execute(
+export function pluginRenewalsUnderWay(database: Kysely<DatabaseSchema>): Promise<number> {
+  return pluginClaimsUnderWay(
     database,
+    "plugin_engine.plugin_engine_oauth_grants",
+    sql<boolean>`starts_with(status, 'refresh_')
+      and updated_at > (clock_timestamp() at time zone 'UTC') - interval '20 seconds'`,
   );
-  return rows[0]?.count ?? 0;
+}
+
+/**
+ * A switch waits for managed setup and removal through their lease. A source without a worker
+ * also has a lease_until, but it only says when the source joined the queue or should retry.
+ */
+export function pluginWebhookChangesUnderWay(database: Kysely<DatabaseSchema>): Promise<number> {
+  return pluginClaimsUnderWay(
+    database,
+    "plugin_engine.plugin_engine_webhook_sources",
+    sql<boolean>`lease is not null and lease_until > (clock_timestamp() at time zone 'UTC')`,
+  );
 }
 
 /** What each active plugin declares as its icons. */
@@ -516,6 +537,7 @@ const engineStorageColumns = {
     "id",
     "status",
     "failure",
+    "lease",
     "lease_until",
     "reconciled_deployment",
   ],

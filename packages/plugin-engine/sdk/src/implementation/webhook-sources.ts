@@ -194,42 +194,88 @@ export const makeWebhookSources = (
         ),
       );
 
-  const reconcile = (
-    input: { readonly app: AppId; readonly account: AccountId },
-    automatic = false,
-  ) =>
+  /**
+   * A source that failed on its accounts waits while they still cannot be used: an account must
+   * reconnect, or a plain requirement has no linked account. A lost link can change the source itself.
+   */
+  const waiting = (row: StoredSource) =>
+    accountsOf(row).pipe(
+      Effect.flatMap((accounts) => resources.accountNeedingReconnect({ app: row.app, accounts })),
+      Effect.map((account) => account !== undefined),
+      Effect.catchIf(Schema.is(AccountRequired), () => Effect.succeed(true)),
+      Effect.catch(() => Effect.succeed(false)),
+      Effect.provideService(CurrentActor, row.actor ?? undefined),
+    );
+
+  // A waiting retry backs off without claiming the source. Linking again or replacing the
+  // credentials wakes it immediately, so only defer the exact retry we just checked.
+  const deferRetry = (tx: Query, row: StoredSource) =>
+    Effect.gen(function* () {
+      if (
+        row.status === "pending" ||
+        row.failure !== "accounts" ||
+        row.lease !== null ||
+        !(yield* waiting(row))
+      )
+        return false;
+      const time = yield* now;
+      yield* query(() =>
+        tx.updateMany("webhookSources", {
+          where: (b) =>
+            b.and(
+              b("id", "=", row.id),
+              b("revision", "=", row.revision),
+              b("lease", "is", null),
+              b("leaseUntil", "=", row.leaseUntil),
+            ),
+          set: {
+            leaseUntil: new Date(time + retryDelay(row.retries + 1)),
+            retries: row.retries + 1,
+          },
+        }),
+      );
+      return true;
+    });
+
+  const reconcile = (input: StoredSource) =>
     Effect.gen(function* () {
       const token = yield* crypto.random.uuidV4();
       return yield* Effect.acquireUseRelease(
         transaction(db, (tx) =>
           Effect.gen(function* () {
+            // The Home locks its work state first, before the app or any retry can change.
+            if (
+              lifecycle?.webhookSourceReconciling &&
+              !(yield* lifecycle.webhookSourceReconciling())
+            )
+              return;
+            if (yield* deferRetry(tx, input)) return;
             const app = yield* lockApp(tx, { app: input.app });
             const current = yield* find(input);
-            if (current === undefined) return { app, current, claimed: false };
             const time = yield* now;
             if (
-              (current.lease !== null && current.leaseUntil.getTime() > time) ||
-              (automatic && current.status !== "pending" && current.leaseUntil.getTime() > time) ||
+              current === undefined ||
+              ((current.lease !== null || current.status !== "pending") &&
+                current.leaseUntil.getTime() > time) ||
               (current.status === "ready" && current.reconciledVersion === app.activeVersion)
             )
-              return { app, current, claimed: false };
+              return;
             yield* query(() =>
               tx.updateMany("webhookSources", {
                 where: (b) => b("id", "=", current.id),
                 set: { lease: token, leaseUntil: new Date(time + 120_000) },
               }),
             );
-            return { app, current, claimed: true };
+            return { app, current };
           }),
         ),
         (claim) =>
           Effect.gen(function* () {
-            const { app, current } = claim;
-            if (current === undefined) return undefined;
-            if (!claim.claimed) {
+            if (claim === undefined) {
               yield* Effect.annotateCurrentSpan("pluginEngine.webhooks.source.claimed", false);
-              return yield* view(current);
+              return false;
             }
+            const { app, current } = claim;
             const removing = current.status === "removing";
             let failure: WebhookSource["failure"] = null;
             let status: WebhookSource["status"] = removing ? "removing" : "ready";
@@ -430,10 +476,10 @@ export const makeWebhookSources = (
                 : { "pluginEngine.webhooks.source.failure": result.failure }),
               ...(served === undefined ? {} : { "pluginEngine.webhooks.source.served": served }),
             });
-            return result;
+            return true;
           }),
         (claim, exit) =>
-          !claim.claimed || claim.current === undefined || Exit.isSuccess(exit)
+          claim === undefined || Exit.isSuccess(exit)
             ? Effect.void
             : transaction(db, (tx) =>
                 Effect.gen(function* () {
@@ -462,22 +508,9 @@ export const makeWebhookSources = (
         attributes: {
           "pluginEngine.app.id": input.app,
           "pluginEngine.account.id": input.account,
-          "pluginEngine.webhooks.automatic": automatic,
+          "pluginEngine.webhooks.automatic": true,
         },
       }),
-    );
-
-  /**
-   * A source that failed on its accounts waits while they still cannot be used: an account must
-   * reconnect, or a plain requirement has no linked account. Checking reads stored state only.
-   */
-  const waiting = (row: StoredSource) =>
-    accountsOf(row).pipe(
-      Effect.flatMap((accounts) => resources.accountNeedingReconnect({ app: row.app, accounts })),
-      Effect.map((account) => account !== undefined),
-      Effect.catchIf(Schema.is(AccountRequired), () => Effect.succeed(true)),
-      Effect.catch(() => Effect.succeed(false)),
-      Effect.provideService(CurrentActor, row.actor ?? undefined),
     );
 
   return {
@@ -670,39 +703,10 @@ export const makeWebhookSources = (
                   ),
                 ),
               );
-        // A source that failed on its accounts cannot succeed while one must reconnect or a
-        // requirement needs a choice. Wait instead, checking stored state once per retry delay,
-        // which doubles with each check that finds it still waiting. New credentials for the
-        // source's account (`resumeWaitingSources`) and linking again end the wait at once.
-        const ready = yield* Effect.filter(retries, (row) =>
-          row.failure !== "accounts" || row.lease !== null
-            ? Effect.succeed(true)
-            : waiting(row).pipe(
-                Effect.flatMap((wait) =>
-                  !wait
-                    ? Effect.succeed(true)
-                    : query(() =>
-                        db.updateMany("webhookSources", {
-                          where: (b) =>
-                            b.and(
-                              b("id", "=", row.id),
-                              b("lease", "is", null),
-                              b("leaseUntil", "=", row.leaseUntil),
-                            ),
-                          set: {
-                            leaseUntil: new Date(time.getTime() + retryDelay(row.retries + 1)),
-                            retries: row.retries + 1,
-                          },
-                        }),
-                      ).pipe(Effect.as(false)),
-                ),
-              ),
-        );
         const reconciled = yield* Effect.forEach(
-          [...intent, ...ready],
+          [...intent, ...retries],
           (row) =>
-            reconcile({ app: row.app, account: row.account }, true).pipe(
-              Effect.as(true),
+            reconcile(row).pipe(
               Effect.catch(() =>
                 Effect.logError("Webhook source reconciliation failed").pipe(Effect.as(false)),
               ),
@@ -710,7 +714,7 @@ export const makeWebhookSources = (
           { concurrency: 4 },
         );
         // A full batch of saved intent may have left more behind. Continue while it makes
-        // progress; a batch whose intent all failed waits for the host's next wake.
+        // progress. A held Home leaves even a full batch for the next wake.
         return intent.length >= limit && reconciled.slice(0, intent.length).some(Boolean);
       }),
     nextWake: Effect.gen(function* () {

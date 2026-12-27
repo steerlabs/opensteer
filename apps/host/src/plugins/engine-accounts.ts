@@ -957,6 +957,15 @@ export function engineAccounts(options: {
         );
       return pinned;
     });
+  // Take the Home's shared lock before any engine lock in the claim transaction. A switch
+  // then sees every sign-in renewal and webhook change that started before the seal.
+  const mayStartWork = () =>
+    storage(
+      engineHomeTransaction(
+        sql,
+        async (database, stores) => !(await stores.homeWorkHeldAtClaim(database)),
+      ),
+    );
   const hooks: ResourceLifecycle = {
     userLinks: ({ app, subject, schedule }) =>
       subject !== owner
@@ -1199,15 +1208,8 @@ export function engineAccounts(options: {
         const plugins = yield* RemovingAccount;
         plugins?.push(...affected);
       }),
-    // A renewal can replace the saved sign-in at the service too. Only the computer that may work
-    // now does that: none while it is sealed for a move, has moved, or waits for its lease.
-    accountRenewing: () =>
-      storage(
-        engineHomeTransaction(
-          sql,
-          async (database, stores) => !(await stores.homeWorkHeldAtClaim(database)),
-        ),
-      ),
+    accountRenewing: mayStartWork,
+    webhookSourceReconciling: mayStartWork,
     // Hold the same dispatch fence as disconnect until the SDK's settlement transaction ends.
     accountAuthorizationLost: ({ id }) => fence(id).pipe(Effect.andThen(purge(id)), Effect.asVoid),
     oauthClientCreated: (client) => rememberCreation("oauth-client", client),
