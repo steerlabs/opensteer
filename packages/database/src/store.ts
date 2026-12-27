@@ -1618,6 +1618,7 @@ export class OpensteerStore {
     readonly changedSince?: Date;
     readonly done?: boolean;
     readonly hasPendingRequests?: boolean;
+    readonly omitTotal?: boolean;
     readonly omitPendingRequests?: boolean;
     readonly connectionAuthority?: Extract<
       import("./thread-caller.js").ThreadCallerAuthority,

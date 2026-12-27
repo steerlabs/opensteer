@@ -852,10 +852,13 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
       // authority has ended, so no result is written, and nothing of a sign-in.
       const ended = await waitingLogin.result;
       // Its receipt alone, in either order: completed (its result withheld) when its own wake came
-      // first, unknown or refused when the stop did; never a result, and nothing of a sign-in.
-      expect(["completed", "unknown", "refused"]).toContain(
-        (ended.structuredContent as { status?: string }).status,
-      );
+      // first, unknown or refused when the stop did, the changed access alone when neither was
+      // written in time; never a result, and nothing of a sign-in.
+      const receipt = ended.structuredContent as { status?: string; error?: { code: string } };
+      expect(
+        ["completed", "unknown", "refused", "access_changed"],
+        JSON.stringify(ended),
+      ).toContain(receipt.status ?? receipt.error?.code);
       expect(JSON.stringify(ended)).not.toMatch(/loginRef|loginStatus|summary|password/iu);
       const approvals = authority.commands.filter(({ type }) => type === "login.approve").length;
       expect(

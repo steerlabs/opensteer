@@ -1,29 +1,18 @@
 import { quitCompletelyConfirmation, type QuitConfirmation } from "./background-mode.js";
 import type { ShutdownLog } from "./desktop-shutdown.js";
 
-export interface QuitActions {
-  readonly hide: () => void;
-  readonly completely: () => void;
-}
-
-/**
- * Where the app menu's Quit and Quit Completely go, from the moment Electron
- * is ready. Before the menu bar app exists, Quit only puts windows away and
- * the window that opens later stays hidden; it never reaches the full
- * shutdown. Termination macOS starts and SIGTERM never come through here.
- */
+/** All user-initiated Quit commands, including the app menu during startup. */
 export class DesktopQuitRouting {
   readonly #shutdown: {
     readonly requested: boolean;
     readonly signal: AbortSignal;
     request(reason: string): void;
   };
-  readonly #hideWindows: () => void;
   readonly #log: ShutdownLog;
   readonly #confirm: (confirmation: QuitConfirmation, signal: AbortSignal) => Promise<boolean>;
-  #earlyQuestion: Promise<void> | null = null;
-  #mode: { quitRequested(): void; quitCompletely(): Promise<boolean> } | null = null;
-  #quitBeforeStart = false;
+  readonly #tellFailed: () => Promise<unknown>;
+  #quitting: Promise<void> | null = null;
+  #mode: { quitCompletely(): Promise<boolean> } | null = null;
 
   constructor(options: {
     readonly shutdown: {
@@ -31,73 +20,69 @@ export class DesktopQuitRouting {
       readonly signal: AbortSignal;
       request(reason: string): void;
     };
-    readonly hideWindows: () => void;
     readonly log: ShutdownLog;
     readonly confirm: (confirmation: QuitConfirmation, signal: AbortSignal) => Promise<boolean>;
+    /** Says that Opensteer didn't quit and is still running. */
+    readonly tellFailed: () => Promise<unknown>;
   }) {
     this.#shutdown = options.shutdown;
-    this.#hideWindows = options.hideWindows;
     this.#log = options.log;
     this.#confirm = options.confirm;
+    this.#tellFailed = options.tellFailed;
   }
 
-  readonly actions: QuitActions = {
-    hide: () => {
-      if (this.#shutdown.requested) return;
-      if (this.#mode) {
-        this.#mode.quitRequested();
-        return;
-      }
-      this.#quitBeforeStart = true;
-      this.#hideWindows();
-    },
-    completely: () => {
-      if (this.#shutdown.requested) return;
-      if (!this.#mode) {
-        const confirmation = quitCompletelyConfirmation({
-          known: false,
-          hostsHome: false,
-          deviceHomes: [],
-          lines: [],
-        });
-        if (confirmation && !this.#earlyQuestion)
-          this.#earlyQuestion = this.#confirm(confirmation, this.#shutdown.signal)
-            .then((accepted) => {
-              if (accepted && !this.#shutdown.requested) this.#shutdown.request("quit-completely");
-            })
-            .catch(() => undefined)
-            .finally(() => {
-              this.#earlyQuestion = null;
-            });
-        return;
-      }
-      void this.#mode.quitCompletely().catch((error: unknown) =>
-        this.#log("desktop.quit-completely.failed", {
-          message: error instanceof Error ? error.message : "failed",
-        }),
-      );
-    },
+  /** For a menu item or a key. `quitSettled` logs and tells what goes wrong, and never rejects. */
+  readonly quit = (): void => {
+    void this.quitSettled();
   };
 
-  /** Cmd+Q arrived while the app was still starting: open in the menu bar. */
-  get quitBeforeStart(): boolean {
-    return this.#quitBeforeStart;
+  /** The same for a caller that waits for the answer. A second Quit joins the first question. */
+  readonly quitSettled = (): Promise<void> => {
+    this.#quitting ??= this.#quit().finally(() => {
+      this.#quitting = null;
+    });
+    return this.#quitting;
+  };
+
+  async #quit(): Promise<void> {
+    if (this.#shutdown.requested) return;
+    try {
+      if (this.#mode) {
+        await this.#mode.quitCompletely();
+        return;
+      }
+      const confirmation = quitCompletelyConfirmation({
+        known: false,
+        hostsHome: false,
+        deviceHomes: [],
+        lines: [],
+      });
+      const accepted =
+        confirmation === null || (await this.#confirm(confirmation, this.#shutdown.signal));
+      if (accepted && !this.#shutdown.requested) this.#shutdown.request("quit-completely");
+    } catch (error) {
+      // A question the shutdown dismissed is answered by the shutdown.
+      if (this.#shutdown.requested) return;
+      this.#failed("desktop.quit-completely.failed", error);
+      // Not waited for: while this message is open, the next Quit has to work.
+      void this.#tellFailed().catch((untold: unknown) =>
+        this.#failed("desktop.quit-completely.failure-untold", untold),
+      );
+    }
   }
 
-  /** Opened again since: the last of the two is what the person wants. */
-  openedBeforeStart(): void {
-    this.#quitBeforeStart = false;
+  #failed(event: string, error: unknown): void {
+    this.#log(event, { message: error instanceof Error ? error.message : "failed" });
   }
 
-  attach(mode: { quitRequested(): void; quitCompletely(): Promise<boolean> }): void {
+  attach(mode: { quitCompletely(): Promise<boolean> }): void {
     this.#mode = mode;
   }
 
-  /** Replaces Electron's default menu, whose Quit would run the full shutdown, at ready. */
   installAtReady(
     application: { once(event: "ready", listener: () => void): unknown },
-    install: (actions: QuitActions) => void,
+    install: (quit: () => void) => void,
   ): void {
-    application.once("ready", () => install(this.actions));
+    application.once("ready", () => install(this.quit));
   }
 }

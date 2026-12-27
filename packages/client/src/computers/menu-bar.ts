@@ -92,6 +92,7 @@ export const MenuBarStatusSchema = z.strictObject({
   thisMac: z
     .strictObject({
       deploymentId: z.string().min(1).max(255),
+      homeName: Text.optional(),
       /** The Device these switches belong to; a change is written to it alone. */
       machineId: z.string().min(1).max(255),
       editable: z.boolean(),
@@ -257,7 +258,7 @@ export function menuBarStatus(input: MenuBarInput): MenuBarStatus {
         : null,
     noHome: homes.length ? null : menuBarWords("menubar.noHome", {}, input.platform),
     rightNow: menuBarRightNow(input),
-    thisMac,
+    thisMac: thisMac ? { ...thisMac, homeName: homeNames(input).get(thisMac.deploymentId) } : null,
     thisMacNote:
       homes.length && (!thisMac || !thisMac.editable)
         ? menuBarWords("menubar.thisMac.unreadable", {}, input.platform)

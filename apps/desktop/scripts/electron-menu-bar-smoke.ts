@@ -41,7 +41,7 @@ import { desktopWebPreferences } from "../src/app/electron-window.js";
 import { DesktopLocalStop, localStopFileStore } from "../src/app/local-stop.js";
 import { DesktopMenuBar, menuBarGlyph, type MenuBarIcon } from "../src/app/menu-bar.js";
 import { DesktopMenuBarService } from "../src/app/menu-bar-service.js";
-import { DesktopQuitRouting, type QuitActions } from "../src/app/quit-routing.js";
+import { DesktopQuitRouting } from "../src/app/quit-routing.js";
 import { parentedQuitQuestion, quitQuestionParentOptions } from "../src/app/quit-question.js";
 import { AgentBrowserGate } from "../src/browser/agent-browser-gate.js";
 import { createDesktopHostApi } from "../src/connections/desktop-host-api.js";
@@ -83,19 +83,17 @@ const shutdown = new DesktopShutdown({
     for (const window of BrowserWindow.getAllWindows()) window.hide();
   },
 });
+let earlyAsked = false;
 const quitRouting = new DesktopQuitRouting({
   shutdown,
-  confirm: parentedQuitQuestion({
-    focus: () => app.focus({ steal: true }),
-    createParent: () => new BrowserWindow(quitQuestionParentOptions(app.getName())),
-    showMessageBox: (parent, options) => dialog.showMessageBox(parent as BrowserWindow, options),
-  }),
-  hideWindows: () => {
-    for (const window of BrowserWindow.getAllWindows()) window.hide();
+  confirm: async () => {
+    earlyAsked = true;
+    return false;
   },
+  tellFailed: async () => log("test.failed", { error: "Quit failed" }),
   log,
 });
-const installQuitMenu = (quit: QuitActions) =>
+const installQuitMenu = (quit: () => void) =>
   Menu.setApplicationMenu(createDesktopApplicationMenu({ quit, workspaceContents: () => null }));
 quitRouting.installAtReady(app, installQuitMenu);
 const menuItem = (id: string) => {
@@ -1209,7 +1207,7 @@ async function homeStop(): Promise<void> {
 }
 
 /**
- * Quit Opensteer Completely's question, as a sheet on its own parent, open
+ * Quit Opensteer's question, as a sheet on its own parent, open
  * when macOS logs out (SIGUSR2 stands for the system's shutdown notice) or a
  * SIGTERM arrives: the question goes away unanswered and the app shuts down.
  */
@@ -1217,7 +1215,6 @@ async function quitQuestion(): Promise<void> {
   app.setActivationPolicy("accessory");
   const background = new DesktopBackgroundMode({
     shutdown,
-    window: { hide: () => undefined },
     notice: {
       seen: async () => true,
       markSeen: async () => undefined,
@@ -1234,27 +1231,23 @@ async function quitQuestion(): Promise<void> {
   });
   quitRouting.attach(background);
   if (trial === "quit-logout") process.once("SIGUSR2", () => powerMonitor.emit("shutdown"));
-  process.once("SIGUSR1", () => menuItem("quit-completely").click());
+  process.once("SIGUSR1", () => menuItem("quit").click());
   clearTimeout(watchdog);
   log("test.ready");
 }
 
-/**
- * Cmd+Q while the app is still starting puts its windows away and never runs
- * the full shutdown; once started it keeps serving from the menu bar.
- */
+/** Cancelling Quit during startup leaves the window open. */
 async function earlyQuit(): Promise<void> {
   const window = new BrowserWindow({ show: true, width: 480, height: 320 });
   await window.loadURL("data:text/html,<title>Starting</title><p>Starting…</p>");
   log("test.starting");
-  await waitFor("Cmd+Q during startup", () => quitRouting.quitBeforeStart, 30_000);
+  await waitFor("Cmd+Q during startup", () => earlyAsked, 30_000);
   assert(!shutdown.requested, "Cmd+Q during startup ran the full shutdown");
-  assert(!window.isVisible(), "Cmd+Q during startup left the window showing");
-  held("quit-during-startup-puts-windows-away");
+  assert(window.isVisible(), "Cancel hid the startup window");
+  held("quit-during-startup-asks-first");
   // Startup finishes: the menu bar app takes over and stays.
   const background = new DesktopBackgroundMode({
     shutdown,
-    window: { hide: () => window.hide() },
     notice: { seen: async () => true, markSeen: async () => undefined, show: () => undefined },
     work: async () => ({ known: true, hostsHome: false, deviceHomes: [], lines: [] }),
     confirm: async () => false,
@@ -1279,7 +1272,6 @@ async function dock(): Promise<void> {
   assert(appDock, "No Dock on this platform");
   const background = new DesktopBackgroundMode({
     shutdown,
-    window: { hide: () => window.hide() },
     dock: {
       hide: () => appDock.hide(),
       show: () => appDock.show(),

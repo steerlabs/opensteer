@@ -119,10 +119,12 @@ it("offers stage, progress, install, and settings actions through the unified up
   const callsBeforeRestart = bridge.update.mock.calls.length;
   await act(async () => button().click());
   const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
-  expect(dialog()?.textContent).toContain("Install update 0.1.397 and restart Opensteer?");
-  expect(dialog()?.textContent).toContain(
-    "Running tasks will pause and continue after the restart.",
-  );
+  // Restart checks the feed again and can install a newer release.
+  expect(dialog()?.textContent).toContain("Install the update and restart Opensteer?");
+  expect(dialog()?.textContent).not.toContain("0.1.397");
+  expect(dialog()?.textContent).toContain("Finish sign-ins first.");
+  expect(dialog()?.textContent).toMatch(/check .*before repeating/i);
+  expect(dialog()?.textContent).not.toContain("will pause and continue");
   const dialogButton = (label: string) =>
     [...dialog()!.querySelectorAll<HTMLButtonElement>("button")].find(
       (candidate) => candidate.textContent === label,

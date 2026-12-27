@@ -3,7 +3,7 @@ import {
   runPasswordsGrantPolicyJourney,
   stopPasswordsPolicyBroker,
 } from "./passwords-grant-policy-journey.js";
-import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -30,6 +30,7 @@ import {
   ComputerUseBridgeServer,
   ComputerUseSessionOwnership,
 } from "../../src/computer-use/computer-use-bridge-server.js";
+import { computerUseHelperPids, requireIdleComputerUseGuest } from "../journey-isolation.js";
 import { ComputerUseService } from "../../src/computer-use/computer-use-service.js";
 import {
   computerUseFrameReader,
@@ -91,6 +92,7 @@ const digest = (value: string) => createHash("sha256").update(value).digest("hex
 
 /** VM-only: real signed helper, real AppKit fields, actual background input. */
 export async function runPasswordsMacJourney(): Promise<void> {
+  requireIdleComputerUseGuest();
   const evidence = new PasswordsJourneyEvidence(
     "mac",
     command,
@@ -108,8 +110,6 @@ export async function runPasswordsMacJourney(): Promise<void> {
   );
   const nativeOutput = path.join(scratch, "predicates");
   await mkdir(nativeOutput);
-  const helperBefore = await helperPids();
-  nativeHelperBefore = helperBefore;
   let fixture: ChildProcess | undefined;
   let service: ComputerUseService | undefined;
   let client: ComputerUseBridgeClient | undefined;
@@ -243,7 +243,7 @@ export async function runPasswordsMacJourney(): Promise<void> {
         .parse(await request("passwords.capabilities", {}));
       assert.equal(capabilities.receiver, null);
       await authorize();
-      assert.deepEqual(await helperPids(), helperBefore, "sign-in starts no native helper");
+      assert.deepEqual(computerUseHelperPids(), [], "sign-in starts no native helper");
     });
     await evidence.run("v4-reapproval-one-time-v5", async () => {
       await runPasswordsGrantPolicyJourney(evidence, fields);
@@ -269,7 +269,7 @@ export async function runPasswordsMacJourney(): Promise<void> {
       [nativeOutput, digest(fields.username), digest(fields.password), digest(fields.code)],
       { stdio: ["ignore", "pipe", "pipe"] },
     );
-    nativeFixturePid = fixture.pid;
+    nativeFixture = fixture;
     fixture.stdout?.on("data", (bytes: Buffer) => {
       evidence.scan("fixture-stdout", bytes);
       traffic.push({ fixtureStdout: bytes.toString() });
@@ -285,6 +285,7 @@ export async function runPasswordsMacJourney(): Promise<void> {
       ),
     );
     assert.equal((await state()).active, false, "fixture starts in the background");
+    requireIdleComputerUseGuest();
     const resolved = ComputerUseResolveAppResultSchema.parse(
       await request("app.resolve", { app: bundle }),
     );
@@ -628,10 +629,8 @@ export async function runPasswordsMacJourney(): Promise<void> {
     await evidence.run("receiver-restart", async () => {
       client!.close();
       // What quitting the app runs (`computerUseShutdownStep`): the helper is
-      // asked to exit, and none of the helpers serving this app — including one
-      // already running when the journey began — remains within a few
-      // seconds, without anything here stopping it.
-      const serving = await helperPids();
+      // asked to exit. Observe it leaving without sending it a signal.
+      const serving = computerUseHelperPids();
       assert(serving.length > 0, "a helper serves this app before it quits");
       // A watched window is a second socket of this same app: the helper must
       // not take it for another app and stay.
@@ -656,10 +655,10 @@ export async function runPasswordsMacJourney(): Promise<void> {
       const quitting = performance.now();
       await service!.stop();
       const exitDeadline = Date.now() + 5_000;
-      let remaining = (await helperPids()).filter((pid) => serving.includes(pid));
+      let remaining = computerUseHelperPids().filter((pid) => serving.includes(pid));
       while (remaining.length > 0 && Date.now() < exitDeadline) {
         await new Promise((resolve) => setTimeout(resolve, 50));
-        remaining = (await helperPids()).filter((pid) => serving.includes(pid));
+        remaining = computerUseHelperPids().filter((pid) => serving.includes(pid));
       }
       await evidence.write("helper-exit-on-quit.json", {
         serving,
@@ -676,6 +675,7 @@ export async function runPasswordsMacJourney(): Promise<void> {
       });
       assert.deepEqual(remaining, [], "no helper of this app remains after it quits");
       await watchingClosed;
+      requireIdleComputerUseGuest();
       service = new ComputerUseService({
         appBundleId: "com.opensteer.passwords-acceptance",
         appVersion: "1",
@@ -713,21 +713,15 @@ export async function runPasswordsMacJourney(): Promise<void> {
       async () => service?.stop(),
       async () => authority.close(),
       async () => {
-        if (fixture && fixture.exitCode === null) {
+        if (fixture && fixture.exitCode === null && fixture.signalCode === null) {
           const exited = once(fixture, "exit");
           fixture.kill("SIGTERM");
           await exited;
         }
       },
       async () => {
-        for (const pid of (await helperPids()).filter((pid) => !helperBefore.includes(pid))) {
-          try {
-            process.kill(pid, "SIGTERM");
-          } catch {
-            /* Already stopped. */
-          }
-        }
-        await until(async () => (await helperPids()).every((pid) => helperBefore.includes(pid)));
+        // Launch Services can share a helper with another app. Only observe its exit.
+        await until(async () => computerUseHelperPids().length === 0);
       },
       async () => rm(bundle, { recursive: true, force: true }),
     ]) {
@@ -743,7 +737,7 @@ export async function runPasswordsMacJourney(): Promise<void> {
     await evidence.write("broker-metadata.json", brokerCalls);
     await evidence.finish();
     await rm(scratch, { recursive: true, force: true });
-    nativeFixturePid = undefined;
+    nativeFixture = undefined;
     assert.deepEqual(cleanupErrors, [], "all native journey resources stop");
   }
 }
@@ -756,45 +750,11 @@ async function until(predicate: () => Promise<boolean>): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
 }
-async function helperPids(): Promise<number[]> {
-  const result = await run("pgrep", [
-    "-f",
-    "Opensteer Computer Use.app/Contents/MacOS/Opensteer Computer Use",
-  ]).catch(() => ({ stdout: "" }));
-  return result.stdout
-    .trim()
-    .split(/\s+/u)
-    .filter(Boolean)
-    .map(Number)
-    .sort((a, b) => a - b);
-}
 
-let nativeHelperBefore: number[] | undefined;
-let nativeFixturePid: number | undefined;
-/** Synchronous last resort for the smoke watchdog, which exits Electron immediately. */
+let nativeFixture: ChildProcess | undefined;
+/** The watchdog may stop the fixture we spawned. Launch Services owns the helper. */
 export function stopPasswordsMacProcesses(): void {
   stopPasswordsPolicyBroker();
-  const owned = new Set<number>();
-  if (nativeFixturePid) owned.add(nativeFixturePid);
-  if (nativeHelperBefore) {
-    let stdout = "";
-    try {
-      stdout = execFileSync(
-        "pgrep",
-        ["-f", "Opensteer Computer Use.app/Contents/MacOS/Opensteer Computer Use"],
-        { encoding: "utf8" },
-      );
-    } catch {
-      /* No helper remains. */
-    }
-    for (const value of stdout.trim().split(/\s+/u).filter(Boolean).map(Number))
-      if (!nativeHelperBefore.includes(value)) owned.add(value);
-  }
-  for (const pid of owned)
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch {
-      /* Already stopped. */
-    }
-  nativeFixturePid = undefined;
+  nativeFixture?.kill("SIGKILL");
+  nativeFixture = undefined;
 }

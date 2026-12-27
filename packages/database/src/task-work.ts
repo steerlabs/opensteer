@@ -22,6 +22,22 @@ export function readTaskWork(tx: PersonalMutationTransaction, threadIds: readonl
   return readWork(tx, threadIds, [], alwaysVisible);
 }
 
+/** These roots came from the same task page, which already carries each queue's state. */
+export function readListedTaskWork(
+  tx: PersonalMutationTransaction,
+  tasks: readonly { readonly id: ThreadId; readonly inputQueuePaused: boolean }[],
+) {
+  const paused = new Set(tasks.filter((task) => task.inputQueuePaused).map((task) => task.id));
+  return readWork(
+    tx,
+    tasks.map((task) => task.id),
+    [],
+    alwaysVisible,
+    undefined,
+    paused,
+  );
+}
+
 /** Resolve the caller's visible set on each edge, without scanning all tasks in their Home. */
 export async function readAgentTaskWork(
   tx: PersonalMutationTransaction,
@@ -90,6 +106,7 @@ async function readWork(
   subtreeIds: readonly ThreadId[],
   visible: (id: string) => RawBuilder<boolean>,
   asking = sql<boolean>`t.pending_request_count > 0`,
+  paused?: ReadonlySet<ThreadId>,
 ): Promise<Map<ThreadId, TaskWork>> {
   if (!threadIds.length && !subtreeIds.length) return new Map();
   const query = sql<WorkRow>`
@@ -151,11 +168,11 @@ async function readWork(
       left join activity a on a.parent_id = d.parent_thread_id and a.child_id = d.child_thread_id
       group by d.parent_thread_id
     )
-    select roots.id, t.input_queue_paused as "inputQueuePaused", r.status, r.phase,
+    select roots.id, ${paused ? sql`null` : sql`t.input_queue_paused`} as "inputQueuePaused", r.status, r.phase,
       r.holds_completion as "holdsCompletion", r.stopping,
       n.subagents, n.commands, coalesce(c.classifications, '{}'::text[]) as children
     from roots
-    left join threads t on t.id = roots.id
+    ${paused ? sql`` : sql`left join threads t on t.id = roots.id`}
     left join children c on c.parent_thread_id = roots.id
     left join lateral (
       select r.id, r.status, r.phase, ${runHoldsCompletion("r")} as holds_completion,
@@ -190,7 +207,7 @@ async function readWork(
                 stopping: row.stopping === true,
               }
             : null,
-        inputQueuePaused: row.inputQueuePaused === true,
+        inputQueuePaused: paused?.has(row.id) ?? row.inputQueuePaused === true,
         liveNodes: { subagents: row.subagents, commands: row.commands },
         children: row.children,
       }),

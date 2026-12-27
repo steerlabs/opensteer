@@ -1154,7 +1154,8 @@ export class TriggerStore {
       ? query.where((eb) =>
           eb.or([
             eb.and([
-              eb("triggers.anchorThreadId", "=", familyOf),
+              // Both family branches can use the task indexes before joining automations.
+              eb("threads.id", "=", familyOf),
               eb("triggers.status", "!=", "archived"),
             ]),
             eb.and([
