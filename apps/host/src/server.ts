@@ -511,7 +511,7 @@ export interface HostServerDependencies {
   /** The sealed archive of the move this Home is sealed for, once written. */
   /** A move's copies, and what of them is offered (`registerMoveCopies`). */
   readonly moveCopies?: {
-    readonly copies: Pick<MoveCopies, "heard" | "heardItContinuesRuns" | "next">;
+    readonly copies: Pick<MoveCopies, "heard" | "heardItContinuesRuns" | "heardSameName" | "next">;
     readonly offered: (transferId: string) => Promise<MoveCopyOffer | null>;
   };
   readonly transferArchive?: (

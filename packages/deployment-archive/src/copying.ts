@@ -1,7 +1,17 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream, constants as fsConstants } from "node:fs";
-import { lstat, mkdir, open, readFile, readdir, rename, rm } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import {
+  lstat,
+  mkdir,
+  open,
+  readFile,
+  readdir,
+  realpath,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createGunzip, createGzip } from "node:zlib";
@@ -72,6 +82,28 @@ export class CopyLostError extends Error {
     super("The copy's target is not where this copy left it");
     this.name = "CopyLostError";
   }
+}
+
+/**
+ * This disk has something else under a name that the copy brings: most Macs take `Notes.md` and
+ * `notes.md`, or two ways to write é, for one name. Neither may take the other's place.
+ */
+export class SameNameError extends Error {
+  /** Both paths inside their tree: the one that comes, and the one that is there. */
+  readonly paths: readonly [string, string];
+  constructor(comes: string, there: string) {
+    super("Two names of this copy are one name on this computer's disk");
+    this.name = "SameNameError";
+    this.paths = [comes, there];
+  }
+}
+
+/**
+ * Alike for all names that some disk takes for one, and for a few more: it only says what to send
+ * first. Whether two are one is for the target's own disk to say (`SameNameError`).
+ */
+export function nameKey(name: string): string {
+  return name.normalize("NFD").toLowerCase().toUpperCase().normalize("NFC");
 }
 
 const defaultPartBytes = 64 * 1024 * 1024;
@@ -192,6 +224,8 @@ interface Look {
   atEntryEnd: boolean;
   bytes: number;
   missed: ChangedWhileReadError | undefined;
+  /** By folder, the names the target had when this look first asked. */
+  hadIn?: ReadonlyMap<string, readonly string[]>;
 }
 
 export interface TreeCopySenderOptions extends CopyIdentity {
@@ -235,6 +269,7 @@ export class TreeCopySender {
   #restUntil = { ahead: 0, waiting: 0 };
   #sentBytes = 0;
   #heldBytes = 0;
+  #totalBytes: number | null = null;
 
   private constructor(options: TreeCopySenderOptions) {
     this.#options = options;
@@ -281,6 +316,11 @@ export class TreeCopySender {
   /** The bytes of the files the target has said are whole on its disk. */
   get heldBytes(): number {
     return this.#heldBytes;
+  }
+
+  /** The bytes of all the files the copy brings, once a first look has counted them. */
+  get totalBytes(): number | null {
+    return this.#totalBytes;
   }
 
   /**
@@ -554,6 +594,8 @@ export class TreeCopySender {
     const seen = new Set<string>();
     /** Folders and files another look has to go into. */
     const passedOver: string[] = [];
+    /** What went ahead in this look: a change since then is for the next one. */
+    const ahead = new Set<string>();
     const look: Omit<Look, "entries"> = {
       seal,
       startedAt: Date.now(),
@@ -563,9 +605,10 @@ export class TreeCopySender {
       missed: undefined,
     };
     const watch: TreeLook = {
+      listed: (folder, names) => this.#respelled(look, folder, names),
       has: (entry, print) => {
         seen.add(entry);
-        return this.#sent.get(entry) === print;
+        return ahead.has(entry) || this.#sent.get(entry) === print;
       },
       before: (entry, print) => {
         const had = this.#sent.get(entry);
@@ -582,7 +625,7 @@ export class TreeCopySender {
         seen.add(entry);
       },
     };
-    return Object.assign(look, { entries: this.#entries(look, watch, seen, passedOver) });
+    return Object.assign(look, { entries: this.#entries(look, watch, ahead, seen, passedOver) });
   }
 
   #record(entry: string, print: string | null): void {
@@ -590,26 +633,106 @@ export class TreeCopySender {
     this.#remember([[entry, print]]);
   }
 
-  async *#entries(
+  /**
+   * What is gone and came back in another spelling goes before the new one: a target's disk may take
+   * both for one name, and removed afterwards the new one would be gone.
+   */
+  *#respelled(
     look: Omit<Look, "entries">,
-    watch: TreeLook,
-    seen: ReadonlySet<string>,
-    passedOver: readonly string[],
-  ): AsyncGenerator<Buffer> {
-    for (const tree of this.#options.trees) {
-      if (tree.optional && !(await lstat(tree.directory).catch(absent))) continue;
-      yield* treeEntries(tree, this.#spool, this.#report, watch);
-    }
-    // What is gone, by its topmost name; nothing below a name that was passed over.
-    const gone = new Set<string>();
-    for (const entry of this.#sent.keys())
-      if (!seen.has(entry) && !passedOver.some((prefix) => entry.startsWith(prefix)))
-        gone.add(entry);
+    folder: string,
+    names: readonly string[],
+  ): Generator<Buffer> {
+    const came = names.filter((name) => !this.#sent.has(`${folder}/${name}`));
+    if (came.length === 0) return;
+    const had = (look.hadIn ??= byFolder(this.#sent.keys())).get(folder);
+    if (!had) return;
+    const [now, keys] = [new Set(names), new Set(came.map(nameKey))];
+    const old = had.filter((name) => !now.has(name) && keys.has(nameKey(name)));
+    if (old.length === 0) return;
+    const gone = old.map((name) => `${folder}/${name}`);
+    yield* this.#removed(
+      look,
+      new Set(
+        [...this.#sent.keys()].filter((entry) =>
+          gone.some((top) => entry === top || entry.startsWith(`${top}/`)),
+        ),
+      ),
+    );
+  }
+
+  /** Says that these are gone, by their topmost names. */
+  *#removed(look: Omit<Look, "entries">, gone: ReadonlySet<string>): Generator<Buffer> {
     if (gone.size === 0) return;
     yield* removal([...gone].filter((entry) => !gone.has(entry.slice(0, entry.lastIndexOf("/")))));
     look.atEntryEnd = true;
     for (const entry of gone) this.#record(entry, null);
   }
+
+  async *#trees(watch: TreeLook): AsyncGenerator<Buffer> {
+    for (const tree of this.#options.trees) {
+      if (tree.optional && !(await lstat(tree.directory).catch(absent))) continue;
+      yield* treeEntries(tree, this.#spool, this.#report, watch);
+    }
+  }
+
+  /**
+   * The first look counts what there is. The folders go ahead in it, and names that some disk takes
+   * for one: a target that can't have both says so at once, not after hours of copying.
+   */
+  async *#goAhead(watch: TreeLook, ahead: Set<string>): AsyncGenerator<Buffer> {
+    const alike = new Set<string>();
+    let bytes = 0;
+    yield* this.#trees({
+      ...watch,
+      *listed(folder, names) {
+        yield* watch.listed(folder, names);
+        const first = new Map<string, string>();
+        for (const name of names) {
+          const other = first.get(nameKey(name));
+          if (other === undefined) first.set(nameKey(name), name);
+          else alike.add(`${folder}/${other}`).add(`${folder}/${name}`);
+        }
+      },
+      has: (entry, print) => {
+        bytes += printedBytes(print);
+        return (print[0] !== "d" && !alike.has(entry)) || watch.has(entry, print);
+      },
+      given: (entry, print) => {
+        watch.given(entry, print);
+        ahead.add(entry);
+      },
+    });
+    this.#totalBytes = bytes;
+  }
+
+  async *#entries(
+    look: Omit<Look, "entries">,
+    watch: TreeLook,
+    ahead: Set<string>,
+    seen: ReadonlySet<string>,
+    passedOver: readonly string[],
+  ): AsyncGenerator<Buffer> {
+    // Under a seal somebody waits: then one look over everything has to do.
+    if (this.#totalBytes === null && look.seal === null) yield* this.#goAhead(watch, ahead);
+    yield* this.#trees(watch);
+    // What is gone, by its topmost name; nothing below a name that was passed over.
+    const gone = new Set<string>();
+    for (const entry of this.#sent.keys())
+      if (!seen.has(entry) && !passedOver.some((prefix) => entry.startsWith(prefix)))
+        gone.add(entry);
+    yield* this.#removed(look, gone);
+  }
+}
+
+function byFolder(entries: Iterable<string>): Map<string, string[]> {
+  const folders = new Map<string, string[]>();
+  for (const entry of entries) {
+    const end = entry.lastIndexOf("/");
+    const names = folders.get(entry.slice(0, end));
+    if (names) names.push(entry.slice(end + 1));
+    else folders.set(entry.slice(0, end), [entry.slice(end + 1)]);
+  }
+  return folders;
 }
 
 /** The size of the file a print is of; 0 for anything else. */
@@ -872,7 +995,12 @@ export class TreeCopyReceiver {
   async #place(reader: BlockReader): Promise<PlacedPart> {
     const folders = new Set<string>();
     const touched = new Set<string>();
-    const links: { readonly path: string; readonly target: string; readonly tree: string }[] = [];
+    const links: {
+      readonly path: string;
+      readonly inTree: string;
+      readonly target: string;
+      readonly tree: string;
+    }[] = [];
     const modes: ArchiveDirectoryMode[] = [];
     const writing = new Set<Promise<void>>();
     let failed: unknown;
@@ -898,6 +1026,7 @@ export class TreeCopyReceiver {
         }
         const { root, directory, segments } = this.#locate(entry.path);
         const path = join(directory, ...segments);
+        const inTree = segments.join("/");
         if (segments.length > 0) {
           if (!(await isInFolders(directory, segments, folders)))
             throw new ArchiveFormatError(`${entry.path} is not in a folder of this copy`);
@@ -905,7 +1034,9 @@ export class TreeCopyReceiver {
         }
         if (entry.type === "Directory") {
           await mkdir(path, { mode: 0o700 }).catch(async (error: NodeJS.ErrnoException) => {
-            if (error.code !== "EEXIST" || !(await lstat(path)).isDirectory()) throw error;
+            if (error.code !== "EEXIST") throw error;
+            await this.#refuseAnother(path, inTree);
+            if (!(await lstat(path)).isDirectory()) throw error;
           });
           folders.add(path);
           touched.add(path);
@@ -915,15 +1046,15 @@ export class TreeCopyReceiver {
         if (segments.length === 0) throw new ArchiveFormatError("A tree root cannot be a file");
         if (entry.type === "SymbolicLink") {
           if (root !== linkedTree) throw new ArchiveFormatError(`${entry.path} is a link`);
-          links.push({ path, target: entry.linkpath!, tree: directory });
+          links.push({ path, inTree, target: entry.linkpath!, tree: directory });
           continue;
         }
         if (entry.size > inMemoryFileBytes) {
-          await this.#write(path, entry, reader.body(entry.size).chunks);
+          await this.#write(path, inTree, entry, reader.body(entry.size).chunks);
         } else {
           const bytes = await reader.read(entry.size);
           await settle(writers - 1);
-          const write = this.#write(path, entry, [bytes]).catch((error: unknown) => {
+          const write = this.#write(path, inTree, entry, [bytes]).catch((error: unknown) => {
             failed ??= error;
           });
           writing.add(write);
@@ -939,7 +1070,8 @@ export class TreeCopyReceiver {
       await Promise.allSettled(writing);
     }
     // Links last: nothing in a part is written through one it brought.
-    for (const { path, target, tree } of links) {
+    for (const { path, inTree, target, tree } of links) {
+      await this.#refuseAnother(path, inTree);
       const arriving = join(this.#arriving, randomUUID());
       await makeLink(target, arriving, tree, path);
       await rename(arriving, path);
@@ -972,15 +1104,32 @@ export class TreeCopyReceiver {
     await syncDirectory(dirname(gone));
   }
 
+  /** Refuses to go on where what is at `path` has another name than the one it is to get. */
+  async #refuseAnother(path: string, inTree: string): Promise<void> {
+    const there = await storedName(path);
+    const name = basename(path);
+    if (there === null || there === name) return;
+    // The old Mac format writes é its own way: there it is the same name if it makes that of it.
+    const folder = join(this.#arriving, randomUUID());
+    await mkdir(folder, { mode: 0o700 });
+    await writeFile(join(folder, name), "", { flag: "wx", mode: 0o600 });
+    const [made] = await readdir(folder);
+    await rm(folder, { recursive: true });
+    if (made !== there)
+      throw new SameNameError(inTree, [...inTree.split("/").slice(0, -1), there].join("/"));
+  }
+
   async #write(
     path: string,
+    inTree: string,
     entry: TarEntry,
     body: AsyncIterable<Buffer> | Iterable<Buffer>,
   ): Promise<void> {
     const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | noFollowFlag();
     let arriving: string | undefined;
-    const handle = await open(path, flags, 0o600).catch((error: NodeJS.ErrnoException) => {
+    const handle = await open(path, flags, 0o600).catch(async (error: NodeJS.ErrnoException) => {
       if (error.code !== "EEXIST") throw error;
+      await this.#refuseAnother(path, inTree);
       // A new version is written aside and takes the old one's place whole.
       arriving = join(this.#arriving, randomUUID());
       return open(arriving, flags, 0o600);
@@ -1000,6 +1149,22 @@ export class TreeCopyReceiver {
 function absent(error: NodeJS.ErrnoException): null {
   if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
   throw error;
+}
+
+/** The name of what is at `path` as its folder has it; null where nothing is. */
+async function storedName(path: string): Promise<string | null> {
+  const there = await lstat(path, { bigint: true }).catch(absent);
+  if (!there) return null;
+  if (!there.isSymbolicLink()) return basename(await realpath(path));
+  // Asked for a link's own name, the system answers with what it leads to.
+  const folder = dirname(path);
+  const names = await readdir(folder);
+  if (names.includes(basename(path))) return basename(path);
+  for (const name of names) {
+    const one = await lstat(join(folder, name), { bigint: true }).catch(absent);
+    if (one?.ino === there.ino) return name;
+  }
+  throw new Error("A link here went away while its name was read");
 }
 
 /** Whether every folder above an entry is a real one, not a link that leads elsewhere. */
@@ -1045,27 +1210,6 @@ function isEnd(value: unknown): value is { final: boolean } {
   return typeof (value as { final?: unknown } | null)?.final === "boolean";
 }
 
-/** The bytes of the files a copy of these trees brings: a look that reads nothing. */
-export async function treesBytes(trees: TreeCopySenderOptions["trees"]): Promise<number> {
-  let bytes = 0;
-  const look: TreeLook = {
-    has: (_entry, print) => {
-      bytes += printedBytes(print);
-      return true;
-    },
-    before: () => undefined,
-    given: () => undefined,
-    missed: () => undefined,
-  };
-  const report = { skipped: [], left: [], files: 0, bytes: 0 };
-  for (const tree of trees) {
-    if (tree.optional && !(await lstat(tree.directory).catch(absent))) continue;
-    // Nothing is yielded: every entry counts as there already.
-    for await (const _ of treeEntries(tree, "", report, look));
-  }
-  return bytes;
-}
-
 /** How far a copy is, as its source knows it. */
 export interface CopyProgress {
   readonly caughtUp: boolean;
@@ -1088,7 +1232,6 @@ export class ServedCopy {
   readonly #sender: TreeCopySender;
   readonly #withinMs: number;
   readonly #answers = new Map<string, Promise<NextPart>>();
-  #totalBytes: number | null = null;
 
   private constructor(sender: TreeCopySender, withinMs: number) {
     this.#sender = sender;
@@ -1099,19 +1242,12 @@ export class ServedCopy {
     options: TreeCopySenderOptions & { readonly answerWithinMs: number },
   ): Promise<ServedCopy> {
     const { answerWithinMs, ...sender } = options;
-    const copy = new ServedCopy(await TreeCopySender.open(sender), answerWithinMs);
-    void treesBytes(options.trees).then(
-      (bytes) => {
-        copy.#totalBytes = bytes;
-      },
-      () => undefined,
-    );
-    return copy;
+    return new ServedCopy(await TreeCopySender.open(sender), answerWithinMs);
   }
 
   get progress(): CopyProgress {
-    const { caughtUp, completed, heldBytes, looks, sentBytes } = this.#sender;
-    return { caughtUp, completed, heldBytes, looks, sentBytes, totalBytes: this.#totalBytes };
+    const { caughtUp, completed, heldBytes, looks, sentBytes, totalBytes } = this.#sender;
+    return { caughtUp, completed, heldBytes, looks, sentBytes, totalBytes };
   }
 
   async next(position: CopyPosition, state: CopyState): Promise<NextPart | "making"> {

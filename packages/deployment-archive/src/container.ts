@@ -413,6 +413,8 @@ async function openDirectory(
 
 /** One look over a tree already copied once (`copying.ts`): which of its entries still have to go. */
 export interface TreeLook {
+  /** What a folder holds now, before any of it is looked at; and what goes before all of that. */
+  listed(folder: string, names: readonly string[]): Iterable<Buffer>;
   /** Whether the target already has this entry as it is; `print` says what it is and its version. */
   has(entry: string, print: string): boolean;
   /** What goes before an entry that takes the place of another kind of thing. */
@@ -551,6 +553,7 @@ async function* walk(
     throw entryError(logical, error);
   }
   if (!(await stillInPlace(directory))) throw moved(logical);
+  if (context.look) yield* context.look.listed(logical, names);
   const locked = names.some((name) => lockfiles.has(name));
   for (const name of names.sort()) {
     const path = entryPath(directory, name);

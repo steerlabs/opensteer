@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import type { CopyPosition, TreeCopyReceiver } from "./copying.js";
+import { SameNameError, nameKey, type CopyPosition, type TreeCopyReceiver } from "./copying.js";
 
 /** What the source says, in `copyAnswerHeader`: that it sends a part, or why there is none. */
 export type CopyAnswer = "part" | "last-part" | "making" | "unchanged" | "complete" | "start-over";
@@ -20,6 +20,37 @@ export const copyMigrationHeader = "x-opensteer-latest-migration";
  * that says nothing they end at the source, as a Stop ends them: it could not go on with them.
  */
 export const copyContinuesRunsHeader = "x-opensteer-continues-runs";
+
+/**
+ * Said by a target whose disk takes two names of the copy for one: which two. The source ends the
+ * move, and its person renames one. To an earlier source it means nothing: there the copy stands
+ * still until somebody stops the move, and nothing is lost.
+ */
+export const copySameNameHeader = "x-opensteer-same-name";
+export const sameNameHeader = ({ paths }: Pick<SameNameError, "paths">): string =>
+  paths.map((path) => Buffer.from(path).toString("base64url")).join(".");
+/**
+ * The two paths in `sameNameHeader`, for a person to read. It is the other computer's word: null
+ * unless they are two names in one folder that some disk may take for one, and show as they are.
+ */
+export function sameNamesIn(header: string): [string, string] | null {
+  const said = /^([\w-]{1,6000})\.([\w-]{1,6000})$/u.exec(header);
+  if (!said) return null;
+  const [one, other] = [said[1]!, said[2]!].map((path) =>
+    Buffer.from(path, "base64url").toString(),
+  ) as [string, string];
+  const plain = [one, other].every(
+    (path) =>
+      !/[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/u.test(path) &&
+      path.split("/").every((name) => !["", ".", ".."].includes(name)),
+  );
+  return plain &&
+    one !== other &&
+    dirname(one) === dirname(other) &&
+    nameKey(one) === nameKey(other)
+    ? [one, other]
+    : null;
+}
 
 /** The query that asks for the part after `position`. */
 export const copyQuery = (position: CopyPosition) =>
@@ -121,9 +152,29 @@ export async function receiveCopy(options: ReceiveCopyOptions): Promise<void> {
         throw new Error("The copy ended without its last part");
       } else if (answer !== "making") await delay(pause(failures), undefined, { signal });
     }
+  } catch (error) {
+    // Unheard, it is said again: whoever runs this again meets the same two names.
+    if (error instanceof SameNameError) await tellSameName(options, error, signal).catch(() => {});
+    throw error;
   } finally {
     await applying;
   }
+}
+
+async function tellSameName(
+  { url, downloadToken, receiver, fetch: request = fetch }: ReceiveCopyOptions,
+  names: SameNameError,
+  signal: AbortSignal,
+): Promise<void> {
+  const response = await request(`${url}?${copyQuery(receiver.position)}`, {
+    redirect: "manual",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(silentMs)]),
+    headers: {
+      authorization: `Bearer ${downloadToken}`,
+      [copySameNameHeader]: sameNameHeader(names),
+    },
+  });
+  await response.body?.cancel();
 }
 
 /** Brings the next part here whole and as the source has it; anything else is no answer. */

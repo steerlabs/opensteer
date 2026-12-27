@@ -540,6 +540,11 @@ export const MainComputerStatusSchema = z.object({
       cloudComputerIsOlder: z.literal(true).optional(),
       /** The other computer asked for nothing for a day. */
       targetSilent: z.literal(true).optional(),
+      /**
+       * Two files or folders, by their paths in Agent home, whose names are one name on the other
+       * computer's disk, as `Notes.md` and `notes.md` are on most Macs: one has to be renamed.
+       */
+      sameName: z.tuple([z.string().max(4_500), z.string().max(4_500)]).optional(),
     })
     .optional(),
 });
