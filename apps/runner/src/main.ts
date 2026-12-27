@@ -184,6 +184,8 @@ export async function runRunnerDaemon(
     readonly onRevoked?: () => void;
     /** Opensteer was restored from a backup and waits for this computer's owner to sign in on it. */
     readonly onSignInRequired?: () => void;
+    /** Opensteer keeps refusing this computer's saved identity, and never said it was removed. */
+    readonly onNotRecognized?: () => void;
     /** Pushed by the Home when a task needs an action physically on this device. */
     readonly browserExit?: {
       control: (control: import("@opensteer/protocol").ExitControl) => void;
@@ -418,6 +420,7 @@ export async function runRunnerDaemon(
       },
       ...(options.onRevoked ? { onRevoked: options.onRevoked } : {}),
       ...(options.onSignInRequired ? { onSignInRequired: options.onSignInRequired } : {}),
+      ...(options.onNotRecognized ? { onNotRecognized: options.onNotRecognized } : {}),
       ...(options.browserExit ? { browserExit: options.browserExit } : {}),
       pluginSync,
       runtimeVersion,

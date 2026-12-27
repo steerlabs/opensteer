@@ -11,7 +11,7 @@ import { ControlPlaneAccountIdSchema } from "@opensteer/control-plane-protocol";
 import { runnerShutdownProofTimeoutMs } from "@opensteer/runner";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { readMemberships, writeMemberships } from "./device-membership.js";
-import type { DeploymentConnectionSource } from "@opensteer/client/connections";
+import { HostTransportError, type DeploymentConnectionSource } from "@opensteer/client/connections";
 import { generateKeyPairSync } from "node:crypto";
 import {
   signTestDiscoveryEnvelope,
@@ -1442,6 +1442,438 @@ describe("LocalRunnerService", () => {
       await stopped;
       running.service.dispose();
     }
+  });
+
+  /** Added after the copy an Opensteer was restored from: that Opensteer has never heard of it. */
+  async function addedAfterTheCopy(
+    options: {
+      readonly sessionEnds?: string;
+      /** While its Runner stops, before this Mac counts as not added. */
+      readonly whileStopping?: (service: LocalRunnerService, id: DeploymentId) => Promise<unknown>;
+    } = {},
+  ) {
+    const directory = await temporaryDirectory();
+    const targets = mutableTargetAuthority();
+    const target = targets.add("https://restored-without-it.opensteer.test");
+    const passwords = fakePasswords();
+    const session: FakeSession = {
+      id: createId("authSession"),
+      deviceId: null,
+      expiresAt: options.sessionEnds ?? "2099-01-01T00:00:00.000Z",
+      absoluteExpiresAt: "2099-01-01T00:00:00.000Z",
+    };
+    const running = fixture(await configuration(directory), targets, undefined, undefined, {
+      currentSession: async () => session,
+      passwords,
+    });
+    const start = running.service.start(startInput(target.deploymentId));
+    await eventually(() => running.children.length === 1);
+    const child = childAt(running.children, 0);
+    connect(child);
+    await start;
+    await running.service.bindDeviceSession(target.deploymentId);
+    const before = readTestIdentity(child.dataDirectory)!;
+    const profile = path.join(child.dataDirectory, "kept-by-this-mac");
+    await writeFile(profile, "a sign-in");
+    const ending = running.service.sessionLost(target.deploymentId);
+    await eventually(() => hasStopMessage(child));
+    child.emit("exit", 0);
+    await ending;
+    await eventually(() => running.children.length === 2);
+    const confirming = childAt(running.children, 1);
+    confirming.emit("message", { type: "runner.worker.not-recognized" });
+    await eventually(() => hasStopMessage(confirming));
+    const meanwhile = options.whileStopping?.(running.service, target.deploymentId);
+    confirming.emit("exit", 0);
+    await meanwhile;
+    await eventually(
+      async () =>
+        (await running.service.status(target.deploymentId)).membership?.sessionState !==
+        "confirming",
+    );
+    const file = path.join(directory, "runner", "desktop-runner.json");
+    return {
+      before,
+      passwords,
+      profile,
+      row: async () => (await readMemberships(file)).runners[target.deploymentId]!,
+      running,
+      stop: async () => {
+        const stopped = running.service.shutdown();
+        running.children.forEach((each) => each.kill());
+        await stopped;
+        running.service.dispose();
+      },
+      target,
+    };
+  }
+
+  it("is added again with the key and everything it holds, where a restored Host never heard of it", async () => {
+    const mac = await addedAfterTheCopy();
+    const { deploymentId } = mac.target;
+    const { service, children } = mac.running;
+    try {
+      // The page opens on the person's own sign-in and offers to add this Mac.
+      expect((await service.status(deploymentId)).membership).toMatchObject({
+        state: "active",
+        enrolled: false,
+        runnerId: null,
+        sessionState: "ready",
+      });
+      await expect(service.assertSessionAllowed(deploymentId)).resolves.toBeUndefined();
+
+      const prepared = await service.prepareDeviceSetup({ deploymentId, runnerName: "Studio Mac" });
+      expect(prepared.runnerId).toBe(mac.before.runnerId);
+      const receipt = {
+        type: "runner.enrollment.createLocal" as const,
+        token: "r".repeat(64),
+        enrollmentId: "added-again",
+        expiresAt: "2099-01-01T00:00:00.000Z",
+      };
+      await service.observeHostCommand(
+        deploymentId,
+        {
+          type: receipt.type,
+          allowedModules: ["shell"],
+          name: "Studio Mac",
+          idempotencyKey: "again",
+          preparedIdentity: prepared,
+        },
+        receipt,
+      );
+      const adding = service.setUpDevice({
+        deploymentId,
+        enrollmentToken: receipt.token,
+        runnerName: "Studio Mac",
+      });
+      await eventually(() => children.length === 3);
+      connect(childAt(children, 2));
+      expect((await adding).membership).toMatchObject({
+        state: "active",
+        enrolled: true,
+        runnerId: mac.before.runnerId,
+      });
+
+      expect(readTestIdentity(childAt(children, 2).dataDirectory)).toEqual(mac.before);
+      await expect(readFile(mac.profile, "utf8")).resolves.toBe("a sign-in");
+      expect(mac.passwords.eraseVault).not.toHaveBeenCalled();
+      expect(await mac.row()).toMatchObject({ state: "active", erasePending: false });
+    } finally {
+      await mac.stop();
+    }
+  });
+
+  it("still asks its person to sign in first where that was due and it isn't recognized", async () => {
+    const mac = await addedAfterTheCopy({ sessionEnds: "2020-01-01T00:00:00.000Z" });
+    const { deploymentId } = mac.target;
+    const { service } = mac.running;
+    try {
+      expect((await service.status(deploymentId)).membership).toMatchObject({
+        state: "active",
+        enrolled: false,
+        sessionState: "sign-in-again",
+      });
+      await expect(service.assertSessionAllowed(deploymentId)).rejects.toThrow();
+      const input = { deploymentId, runnerName: "Studio Mac" };
+      await expect(service.prepareDeviceSetup(input)).rejects.toThrow("sign-in");
+
+      // Their sign-in opens the page, which then offers to add this Mac.
+      expect((await service.setUpDevice(input)).membership).toMatchObject({
+        enrolled: false,
+        sessionState: "ready",
+      });
+      expect((await service.prepareDeviceSetup(input)).runnerId).toBe(mac.before.runnerId);
+    } finally {
+      await mac.stop();
+    }
+  });
+
+  /** Its Runner hears it first; only then does the page lose its session there. */
+  async function refusedBeforeTheSessionIsLost(sessionEnds: string) {
+    const targets = mutableTargetAuthority();
+    const target = targets.add("https://restored-runner-first.opensteer.test");
+    const session: FakeSession = {
+      id: createId("authSession"),
+      deviceId: null,
+      expiresAt: sessionEnds,
+      absoluteExpiresAt: "2099-01-01T00:00:00.000Z",
+    };
+    const running = fixture(
+      await configuration(await temporaryDirectory()),
+      targets,
+      undefined,
+      undefined,
+      { currentSession: async () => session },
+    );
+    const start = running.service.start(startInput(target.deploymentId));
+    await eventually(() => running.children.length === 1);
+    const child = childAt(running.children, 0);
+    connect(child);
+    await start;
+    await running.service.bindDeviceSession(target.deploymentId);
+    return {
+      child,
+      deploymentId: target.deploymentId,
+      refuse: async () => {
+        child.emit("message", { type: "runner.worker.not-recognized" });
+        await eventually(() => hasStopMessage(child));
+        child.emit("exit", 0);
+        await eventually(
+          async () =>
+            (await running.service.status(target.deploymentId)).membership?.enrolled === false,
+        );
+      },
+      service: running.service,
+      stop: async () => {
+        const stopped = running.service.shutdown();
+        running.children.forEach((each) => each.kill());
+        await stopped;
+        running.service.dispose();
+      },
+    };
+  }
+
+  it.each([
+    { session: "still valid here", ends: "2099-01-01T00:00:00.000Z", shows: "ready" },
+    { session: "over", ends: "2020-01-01T00:00:00.000Z", shows: "sign-in-again" },
+  ] as const)(
+    "can be added again where the page loses its session after the Runner wasn't recognized, a session $session",
+    async ({ ends, shows }) => {
+      const mac = await refusedBeforeTheSessionIsLost(ends);
+      const input = { deploymentId: mac.deploymentId, runnerName: "Studio Mac" };
+      try {
+        await mac.refuse();
+        await mac.service.sessionLost(mac.deploymentId);
+        expect((await mac.service.status(mac.deploymentId)).membership).toMatchObject({
+          enrolled: false,
+          sessionState: shows,
+        });
+        if (shows === "sign-in-again") {
+          await expect(mac.service.assertSessionAllowed(mac.deploymentId)).rejects.toThrow();
+          await mac.service.setUpDevice(input);
+        }
+        await expect(mac.service.assertSessionAllowed(mac.deploymentId)).resolves.toBeUndefined();
+        await expect(mac.service.prepareDeviceSetup(input)).resolves.toMatchObject({
+          runnerId: readTestIdentity(mac.child.dataDirectory)!.runnerId,
+        });
+      } finally {
+        await mac.stop();
+      }
+    },
+  );
+
+  it("can be added again where both happen at once", async () => {
+    const mac = await refusedBeforeTheSessionIsLost("2099-01-01T00:00:00.000Z");
+    try {
+      const asked = Promise.withResolvers<void>();
+      const answer = Promise.withResolvers<boolean>();
+      const losing = mac.service.sessionLost(mac.deploymentId, {
+        runsElsewhere: () => {
+          asked.resolve();
+          return answer.promise;
+        },
+      });
+      await asked.promise;
+      mac.child.emit("message", { type: "runner.worker.not-recognized" });
+      answer.resolve(false);
+      await eventually(() => hasStopMessage(mac.child));
+      mac.child.emit("exit", 0);
+      await losing;
+      await eventually(
+        async () =>
+          (await mac.service.status(mac.deploymentId)).membership?.sessionState === "ready",
+      );
+      await expect(
+        mac.service.prepareDeviceSetup({
+          deploymentId: mac.deploymentId,
+          runnerName: "Studio Mac",
+        }),
+      ).resolves.toBeDefined();
+    } finally {
+      await mac.stop();
+    }
+  });
+
+  it("stays removed where the removal comes while it finds out it isn't recognized", async () => {
+    const mac = await addedAfterTheCopy({
+      whileStopping: async (service, id) => service.markRemoved(id),
+    });
+    const { deploymentId } = mac.target;
+    const { service } = mac.running;
+    try {
+      const status = await service.status(deploymentId);
+      expect(status.membership).toMatchObject({ state: "removed" });
+      expect(status.runner.detail).not.toContain("nothing here was deleted");
+      await expect(service.assertSessionAllowed(deploymentId)).rejects.toThrow("was removed");
+      expect(mac.passwords.erased).toEqual(["vault-a"]);
+
+      // Set up again, it is a new device: nothing of the old mark is left on it.
+      await service.setUpDevice({ deploymentId, runnerName: "Studio Mac" });
+      const added = service.start(startInput(deploymentId));
+      await eventually(() => mac.running.children.length === 3);
+      connect(childAt(mac.running.children, 2));
+      expect((await added).membership).toMatchObject({ state: "active", enrolled: true });
+    } finally {
+      await mac.stop();
+    }
+  });
+
+  it("waits for its person where it isn't recognized, and asks once more when they try again", async () => {
+    const mac = await addedAfterTheCopy();
+    const { deploymentId } = mac.target;
+    const { service, children } = mac.running;
+    try {
+      await service.reconcile();
+      await service.wakeDeployment(deploymentId);
+      expect(children).toHaveLength(2);
+
+      // Its Opensteer may have been put right meanwhile: then it is a device there as before.
+      await service.retryDeviceConnection({ deploymentId });
+      await eventually(() => children.length === 3);
+      connect(childAt(children, 2));
+      await eventually(
+        async () => (await service.status(deploymentId)).membership?.enrolled === true,
+      );
+      expect(mac.passwords.eraseVault).not.toHaveBeenCalled();
+    } finally {
+      await mac.stop();
+    }
+  });
+
+  describe("while the Host is still starting after a restore", () => {
+    const missing = {
+      code: "not_found",
+      message: "This feature isn’t available on the computer your agents run on.",
+      reason: "unsupported",
+      retryable: false,
+    };
+    const unreachable = {
+      code: "internal",
+      message: "This Opensteer could not be reached.",
+      reason: "transport-unreachable",
+      retryable: true,
+    };
+
+    /** A device whose Runner the restored Host refuses. `answers` are what the Host says to each bind. */
+    async function restored(answers: (typeof missing | Error)[]) {
+      const targets = mutableTargetAuthority();
+      const target = targets.add("https://restored-starting.opensteer.test");
+      let refusing = false;
+      const fresh = (): FakeSession => ({
+        id: createId("authSession"),
+        deviceId: null,
+        expiresAt: "2099-01-01T00:00:00.000Z",
+        absoluteExpiresAt: "2099-01-01T00:00:00.000Z",
+      });
+      let session = fresh();
+      const running = fixture(
+        await configuration(await temporaryDirectory()),
+        targets,
+        undefined,
+        undefined,
+        {
+          bindReply: async () => {
+            const answer = refusing ? answers.shift() : undefined;
+            if (answer instanceof Error) throw answer;
+            return answer;
+          },
+          bindRetryDelaysMs: [1, 1],
+          clearDeploymentSession: async () => {
+            session = fresh();
+          },
+          currentSession: async () => session,
+        },
+      );
+      const start = running.service.start(startInput(target.deploymentId));
+      await eventually(() => running.children.length === 1);
+      const child = childAt(running.children, 0);
+      connect(child);
+      await start;
+      await running.service.bindDeviceSession(target.deploymentId);
+      const bound = running.host.binds.length;
+      refusing = true;
+      const seen = new Set<string | undefined>();
+      const state = async () => {
+        const now = (await running.service.status(target.deploymentId)).membership?.sessionState;
+        seen.add(now);
+        return now;
+      };
+      return {
+        attempts: () => running.host.binds.length - bound,
+        close: async () => {
+          const stopped = running.service.shutdown();
+          running.children.forEach((one) => one.kill());
+          await stopped;
+          running.service.dispose();
+        },
+        refuse: () => child.emit("message", { type: "runner.worker.sign-in-required" }),
+        seen,
+        state,
+      };
+    }
+
+    it("comes back by itself once the Host answers, and asks nobody", async () => {
+      const device = await restored([missing, unreachable]);
+      try {
+        device.refuse();
+        await eventually(async () => {
+          await device.state();
+          return device.attempts() === 3;
+        });
+        await eventually(async () => (await device.state()) === "ready");
+        expect(device.seen).not.toContain("sign-in-again");
+      } finally {
+        await device.close();
+      }
+    });
+
+    it("tries again with each refusal of its Runner, however long the Host takes", async () => {
+      const device = await restored(Array.from({ length: 7 }, () => missing));
+      try {
+        for (const attempts of [3, 6]) {
+          device.refuse();
+          await eventually(async () => {
+            await device.state();
+            return device.attempts() === attempts;
+          });
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+        device.refuse();
+        await eventually(() => device.attempts() === 8);
+        expect(await device.state()).toBe("ready");
+        expect(device.seen).not.toContain("sign-in-again");
+      } finally {
+        await device.close();
+      }
+    });
+
+    it("takes a route that changed under a try for no answer at all", async () => {
+      const device = await restored([new HostTransportError("deployment-changed")]);
+      try {
+        device.refuse();
+        await eventually(async () => {
+          await device.state();
+          return device.attempts() === 2;
+        });
+        expect(await device.state()).toBe("ready");
+        expect(device.seen).not.toContain("sign-in-again");
+      } finally {
+        await device.close();
+      }
+    });
+
+    it("asks the person at once when the Host says no", async () => {
+      const device = await restored([
+        { ...missing, code: "forbidden", message: "Device session binding refused" },
+      ]);
+      try {
+        device.refuse();
+        await eventually(async () => (await device.state()) === "sign-in-again");
+        expect(device.attempts()).toBe(1);
+      } finally {
+        await device.close();
+      }
+    });
   });
 
   describe("when Opensteer switches to another computer", () => {

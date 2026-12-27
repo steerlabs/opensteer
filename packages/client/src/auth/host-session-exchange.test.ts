@@ -214,6 +214,34 @@ describe("HostSessionExchange", () => {
     }
   });
 
+  it("takes a 404 without the Host's own words for a Host that is not there yet", async () => {
+    const resolved = resolve(remoteConnection("connect", 7));
+    const refusal = { ok: false, error: { code: "not_found", message: "Gone", retryable: false } };
+
+    // As a route answers while the computer behind it is still coming up.
+    const starting = exchangeFixture();
+    starting.probeStatus.current = 404;
+    starting.probeBody.current = "App not found";
+    await expect(starting.exchange.probe(resolved)).rejects.toMatchObject({
+      outcome: "unavailable",
+    });
+    starting.exchangeStatus.current = 404;
+    starting.exchangeBody.current = "App not found";
+    await expect(starting.exchange.establish(resolved)).rejects.toMatchObject({
+      outcome: "unavailable",
+    });
+
+    const refused = exchangeFixture();
+    refused.probeStatus.current = 404;
+    refused.probeBody.current = refusal;
+    await expect(refused.exchange.probe(resolved)).resolves.toBe("blocked");
+    refused.exchangeStatus.current = 404;
+    refused.exchangeBody.current = refusal;
+    await expect(refused.exchange.establish(resolved)).rejects.toMatchObject({
+      outcome: "blocked",
+    });
+  });
+
   it("classifies a refused exchange by what the operator would have to change", async () => {
     const account = exchangeFixture();
     account.exchangeStatus.current = 403;
@@ -322,6 +350,13 @@ describe("HostSessionExchange", () => {
   });
 });
 
+/** What the Host refuses with, or the text a route to it answers with. */
+function refusalOf(body: unknown, status: number): Response {
+  return typeof body === "string"
+    ? new Response(body, { status, headers: { "content-type": "text/plain" } })
+    : Response.json(body, { status });
+}
+
 function exchangeFixture(application: NativeOAuthApplication = "desktop") {
   const account = new OneUseGrantAccount();
   const requests: { deploymentId: string; init: RequestInit; url: string }[] = [];
@@ -345,13 +380,13 @@ function exchangeFixture(application: NativeOAuthApplication = "desktop") {
       if (url.endsWith("/v1/auth/session")) {
         if (probeFailure.current) throw probeFailure.current;
         if (probeBody.current !== null) {
-          return Response.json(probeBody.current, { status: probeStatus.current });
+          return refusalOf(probeBody.current, probeStatus.current);
         }
         return new Response(null, { status: probeStatus.current });
       }
       await exchangeGate.current;
       if (exchangeStatus.current !== 200) {
-        return Response.json(exchangeBody.current ?? {}, { status: exchangeStatus.current });
+        return refusalOf(exchangeBody.current ?? {}, exchangeStatus.current);
       }
       return Response.json(sessionExchangeResponse(deliveryOverride.current ?? delivery));
     }),

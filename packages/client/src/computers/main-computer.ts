@@ -170,7 +170,7 @@ export function mainComputerPaused(
     return {
       restoreId: status.restoreId,
       title: "Restored from a backup",
-      detail: `${status.restoredFrom ? `This backup is from about ${backupTime(status.restoredFrom)}. Anything newer is missing. ` : ""}Resume starts queued tasks, future schedules and new messages. Review queued tasks first. Agents and devices must reconnect separately.`,
+      detail: `${status.restoredFrom ? `This backup is from about ${backupTime(status.restoredFrom)}. Anything newer is missing. ` : ""}Resume starts queued tasks, future schedules and new messages. Review queued tasks first. Connect your agents and the Chrome extension again.`,
     };
   return {
     title: mainComputerWords("paused.title"),

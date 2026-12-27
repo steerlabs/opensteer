@@ -140,6 +140,8 @@ const maxRestartAttempts = 5;
 const notEnrolledDetail = "This Mac isn’t one of this Opensteer’s devices.";
 const neverEnrolledDetail = "This Mac isn’t connected to this Opensteer yet.";
 const revokedDetail = "This Mac was removed from this Opensteer’s devices.";
+const notRecognizedDetail =
+  "This Opensteer doesn’t know this Mac. Add it again; nothing here was deleted.";
 const keptPasswordsDetail =
   "The passwords saved on it were kept. Delete them in Opensteer Passwords if you no longer want them.";
 const stoppedDetail = "This device connection is stopped on this Mac.";
@@ -173,6 +175,11 @@ const WorkerMessageSchema = z.discriminatedUnion("type", [
    * restored from a backup). The Runner keeps trying; this app binds a session with its key.
    */
   z.strictObject({ type: z.literal("runner.worker.sign-in-required") }),
+  /**
+   * The Host keeps refusing this Runner's saved identity and never said it was removed: it was
+   * restored from a copy older than this Mac's joining. Nothing here is erased for it.
+   */
+  z.strictObject({ type: z.literal("runner.worker.not-recognized") }),
   /** Told to stop during a renewal of a sign-in, the Runner lets that finish first. */
   z.strictObject({ type: z.literal("runner.worker.finishing-sign-in") }),
   z.strictObject({
@@ -346,6 +353,14 @@ interface RunnerSlot {
   stopPromise: Promise<void> | undefined;
 }
 
+/** Without a session bound to this Mac that still runs, only its person's sign-in makes a new one. */
+function sessionIsOver({ boundSession }: DeviceMembership, now: number): boolean {
+  return (
+    !boundSession ||
+    Math.min(Date.parse(boundSession.expiresAt), Date.parse(boundSession.absoluteExpiresAt)) <= now
+  );
+}
+
 export class LocalRunnerService {
   readonly #log: ShutdownLog;
   readonly #assertAccountSource: NonNullable<LocalRunnerServiceDependencies["assertAccountSource"]>;
@@ -400,6 +415,13 @@ export class LocalRunnerService {
   readonly #signingIn = new Set<DeploymentId>();
   /** Signing in again after a restore: the Host refusing the old session is expected meanwhile. */
   readonly #signingInAgain = new Map<DeploymentId, Promise<void>>();
+  /**
+   * Whose Host doesn't know this Mac's identity (`runner.worker.not-recognized`). It counts as not
+   * added there, its Runner waits, and its key, browser profiles and passwords stay: the person
+   * adds it again with that same key. Forgotten when it is started again, and when this app quits,
+   * so a Host that knows it after all has it back.
+   */
+  readonly #notRecognized = new Set<DeploymentId>();
   /** One session-loss transition per Deployment at a time; overlapping reports join it. */
   readonly #sessionLosses = new Map<DeploymentId, Promise<void>>();
   readonly #profileErasure: DesktopBrowserProfileErasure;
@@ -559,6 +581,7 @@ export class LocalRunnerService {
         slot.environmentId = identity.environmentId;
       }
     }
+    if (this.#notRecognized.has(deploymentId)) slot.enrolled = false;
     const computer = await this.#computerName();
     const status = localExecutionStatus(deploymentId, this.#runnerSnapshot(slot), {
       computerName: computer,
@@ -576,7 +599,10 @@ export class LocalRunnerService {
       ...status,
       membership: {
         state: stored?.state === "active" && slot.waiting ? "waiting" : (stored?.state ?? "none"),
-        runnerId: stored?.runnerId ?? slot.runnerId,
+        // That Opensteer has no such device, so this Mac is none there until it is added again.
+        runnerId: this.#notRecognized.has(deploymentId)
+          ? null
+          : (stored?.runnerId ?? slot.runnerId),
         generation: stored?.generation ?? 0,
         leaveUnconfirmed: stored?.state === "leaving" || (stored?.legacyLeaves.length ?? 0) > 0,
         ...(slot.passwordsKept ? { passwordsKept: true } : {}),
@@ -768,6 +794,7 @@ export class LocalRunnerService {
     if (this.#fenced.has(parsed.deploymentId) || (membership && membership.state !== "active"))
       throw new Error("This Mac was removed. Add it again to use it with this Opensteer.");
     this.#cancelRestart(parsed.deploymentId);
+    this.#notRecognized.delete(parsed.deploymentId);
     const slot = this.#slot(parsed.deploymentId);
     const intentGeneration = this.#enableIntent(slot);
     try {
@@ -1065,6 +1092,7 @@ export class LocalRunnerService {
   }
 
   async #isEnrolled(deploymentId: DeploymentId): Promise<boolean> {
+    if (this.#notRecognized.has(deploymentId)) return false;
     if (this.#runners.get(deploymentId)?.enrolled) return true;
     const descriptor = await this.#inspectIdentity(this.#deploymentDataDirectory(deploymentId));
     return descriptor?.enrolled === true;
@@ -1266,15 +1294,15 @@ export class LocalRunnerService {
     await this.assertSessionAllowed(deploymentId);
     const target = await this.#targets.resolve(deploymentId);
     if (!hostFollows(membership, target))
-      throw new Error("This Opensteer changed. Add this Mac again.");
+      throw new DeviceSignInNeededError("This Opensteer changed. Add this Mac again.");
     assertCurrent();
     const host = this.#hostApi(deploymentId, target.hostUrl);
     const currentSession = async () =>
       hostApiData(await host["sessions.list"]({})).sessions.find((candidate) => candidate.current);
     const session = await currentSession();
-    if (!session) throw new Error("This Mac is not signed in to this Opensteer.");
+    if (!session) throw new DeviceSignInNeededError("This Mac is not signed in to this Opensteer.");
     if (session.deviceId && session.deviceId !== runnerId)
-      throw new Error("This sign-in already belongs to another device.");
+      throw new DeviceSignInNeededError("This sign-in already belongs to another device.");
     assertCurrent();
     if (session.deviceId !== runnerId && !options.submit) return "unbound";
     const outcome = session.deviceId === runnerId ? "already-bound" : "bound";
@@ -1608,6 +1636,12 @@ export class LocalRunnerService {
       if (await stillSignedIn?.().catch(() => false)) return;
     }
     if (await runsElsewhere?.()) return;
+    if (this.#notRecognized.has(deploymentId)) {
+      // No Runner could confirm this Mac there. As on one never added, the session is made anew by
+      // the account signed in here; one that ran out is its person's to make, as everywhere.
+      if (sessionIsOver(row, this.#now())) await this.#requireSignIn(deploymentId, row.generation);
+      return;
+    }
     this.#clearBindState(deploymentId);
     if (this.#awaitingSession.has(deploymentId)) {
       await this.#requireSignIn(deploymentId, row.generation);
@@ -1623,12 +1657,7 @@ export class LocalRunnerService {
           ...preference.runners,
           [deploymentId]: {
             ...current,
-            needsSignIn:
-              !current.boundSession ||
-              Math.min(
-                Date.parse(current.boundSession.expiresAt),
-                Date.parse(current.boundSession.absoluteExpiresAt),
-              ) <= this.#now(),
+            needsSignIn: sessionIsOver(current, this.#now()),
             confirmingSession: true,
           },
         },
@@ -1728,11 +1757,23 @@ export class LocalRunnerService {
     if (!currentIntent()) return;
     await this.#allowDeployment(deploymentId);
     if (!currentIntent()) return;
-    try {
-      await this.bindDeviceSession(deploymentId);
-    } catch {
-      if (currentIntent()) await this.#requireSignIn(deploymentId, row.generation);
-      return;
+    for (let retry = 0; ; retry += 1) {
+      try {
+        await this.bindDeviceSession(deploymentId);
+        break;
+      } catch (error: unknown) {
+        if (!currentIntent()) return;
+        if (needsPersonToSignIn(error)) {
+          await this.#requireSignIn(deploymentId, row.generation);
+          return;
+        }
+        // The Host may only just be starting. After these few tries its Runner goes on asking,
+        // ever more slowly, and each time the Host refuses it this begins again.
+        const delayMs = this.#bindRetryDelaysMs[retry];
+        if (delayMs === undefined) return;
+        await new Promise<void>((resolve) => setTimeout(resolve, delayMs).unref());
+        if (!currentIntent()) return;
+      }
     }
     if (!currentIntent()) return;
     if (slot.child) this.#postWake(slot.child);
@@ -1775,8 +1816,53 @@ export class LocalRunnerService {
       return;
     }
     this.#cancelRestart(id);
+    this.#notRecognized.delete(id);
     await this.#stop(slot);
     void this.reconcile();
+  }
+
+  /**
+   * The Host has no such device, which it says of one added after the copy it was restored from.
+   * The membership stays active with everything this Mac holds there, and a confirmation under way
+   * is settled. A sign-in that was due stays due. Without one, or after it, the page opens and
+   * offers to add this Mac, which joins with the same key (`prepareDeviceSetup`).
+   */
+  async #waitToBeAddedAgain(deploymentId: DeploymentId, slot: RunnerSlot): Promise<void> {
+    this.#notRecognized.add(deploymentId);
+    const generation = slot.intentGeneration;
+    // A removal, or a new start, meanwhile says what holds here instead.
+    const superseded = () =>
+      this.#shuttingDown ||
+      this.#fenced.has(deploymentId) ||
+      slot.intentGeneration !== generation ||
+      !this.#notRecognized.has(deploymentId);
+    this.#awaitingSession.delete(deploymentId);
+    this.#switched.delete(deploymentId);
+    this.#clearBindState(deploymentId);
+    // A session loss under way began a confirmation without knowing this: it is settled below.
+    await this.#sessionLosses.get(deploymentId)?.catch(() => undefined);
+    if (superseded()) return;
+    await this.#mutatePreference((preference) => {
+      const row = preference.runners[deploymentId];
+      if (row?.state !== "active" || !row.confirmingSession) return preference;
+      return {
+        ...preference,
+        runners: {
+          ...preference.runners,
+          [deploymentId]: { ...row, confirmingSession: false },
+        },
+      };
+    });
+    await this.#stop(slot);
+    if (superseded()) return;
+    slot.enrolled = false;
+    slot.detail = notRecognizedDetail;
+    this.#log("desktop.device.not-recognized", { deploymentId });
+    await this.#sessionCleanups.get(deploymentId);
+    const row = (await readMemberships(this.#preferencePath)).runners[deploymentId];
+    if (superseded()) return;
+    if (row?.state === "active" && !row.needsSignIn) await this.#allowDeployment(deploymentId);
+    this.#emit();
   }
 
   async markRemoved(deploymentIdInput: string): Promise<void> {
@@ -2041,7 +2127,7 @@ export class LocalRunnerService {
           if (current) await this.#finishObligation(deploymentId);
           return;
         }
-        if (this.#fenced.has(deploymentId)) return;
+        if (this.#fenced.has(deploymentId) || this.#notRecognized.has(deploymentId)) return;
         const slot = this.#slot(deploymentId);
         const intentGeneration = this.#enableIntent(slot);
         let target: DesktopLocalRunnerTarget;
@@ -2613,6 +2699,15 @@ export class LocalRunnerService {
                     return;
                   void this.#signInAgain(target.deploymentId);
                   break;
+                case "runner.worker.not-recognized":
+                  if (slot.child !== child || !this.#intentIsCurrent(slot, intentGeneration))
+                    return;
+                  // In this order for the reason a removal has (above).
+                  this.#disableIntent(slot);
+                  this.#cancelRestart(target.deploymentId);
+                  if (settleStartup()) rejectPromise(new Error(notRecognizedDetail));
+                  await this.#waitToBeAddedAgain(target.deploymentId, slot);
+                  break;
                 case "runner.worker.failed":
                   fail(new Error(parsed.data.message));
                   break;
@@ -3158,6 +3253,7 @@ export class LocalRunnerService {
   }
 
   #fence(deploymentId: DeploymentId): void {
+    this.#notRecognized.delete(deploymentId);
     if (this.#fenced.has(deploymentId)) return;
     this.#fenced.add(deploymentId);
     this.#bindings.delete(deploymentId);
@@ -3723,6 +3819,21 @@ function connectionStopProblem(count: number): string {
 
 const defaultBindRetryDelaysMs: readonly number[] = [1_000, 3_000, 10_000];
 const autoBindCooldownMs = 2_000;
+
+/** What only the person can mend, by signing in or adding this Mac again. */
+class DeviceSignInNeededError extends Error {}
+
+/**
+ * Whether the person has to sign in again: this Mac knows it, or the Host or the account said no.
+ * Any other failure, like a Host that is still starting or a route that just changed, says nothing.
+ */
+function needsPersonToSignIn(error: unknown): boolean {
+  return (
+    error instanceof DeviceSignInNeededError ||
+    (error instanceof DesktopHostApiError &&
+      (error.code === "unauthorized" || error.code === "forbidden"))
+  );
+}
 
 function isRetryableBindError(error: unknown): boolean {
   if (error instanceof DesktopHostApiError) return error.retryable;

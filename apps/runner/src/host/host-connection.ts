@@ -214,12 +214,20 @@ class RunnerIdentityRevokedError extends Error {
 /** The Host said no while connecting. Whether that is final is in the close. */
 class HostRefusedError extends Error {
   readonly reason: string | undefined;
-  constructor(message: string, reason: string | undefined) {
+  /** Refused for its saved identity alone, with no credential in hand to join anew with. */
+  readonly unrecognized: boolean;
+  constructor(message: string, reason: string | undefined, unrecognized: boolean) {
     super(message);
     this.name = "HostRefusedError";
     this.reason = reason;
+    this.unrecognized = unrecognized;
   }
 }
+
+/** The Host's one refusal for an identity it can't confirm: unknown to it, or wrongly signed. */
+const authenticationFailedMessage = "Runner authentication failed";
+/** One such refusal can be a proof that came too late. This many in a row are the Host's answer. */
+const refusalsUntilNotRecognized = 3;
 
 /** Opensteer was restored from a backup: its owner signs in on this computer again first. */
 const signInRequiredReason = "runner-sign-in-required";
@@ -378,6 +386,12 @@ export interface ReconnectingHostConnectionOptions {
    * restore). The Runner keeps trying; it is let in once a session is bound with its key.
    */
   readonly onSignInRequired?: () => Promise<void> | void;
+  /**
+   * Called while the Host keeps refusing this saved identity without a reason, as one restored from
+   * a copy older than this computer does. That is no word of a removal (`onRevoked`): the Runner
+   * keeps trying, and only an enrollment can join it again.
+   */
+  readonly onNotRecognized?: () => Promise<void> | void;
   readonly browserExit?: {
     control: (control: import("@opensteer/protocol").ExitControl) => void;
     listen: (
@@ -433,6 +447,7 @@ export class ReconnectingHostConnection {
   readonly #onDisconnected: ReconnectingHostConnectionOptions["onDisconnected"];
   readonly #onRevoked: ReconnectingHostConnectionOptions["onRevoked"];
   readonly #onSignInRequired: ReconnectingHostConnectionOptions["onSignInRequired"];
+  readonly #onNotRecognized: ReconnectingHostConnectionOptions["onNotRecognized"];
   readonly #browserExit: ReconnectingHostConnectionOptions["browserExit"];
   #lastReportedDeviceFacts: DeviceFacts | undefined;
   readonly #runtimeVersion: string;
@@ -570,6 +585,7 @@ export class ReconnectingHostConnection {
     this.#onDisconnected = options.onDisconnected;
     this.#onRevoked = options.onRevoked;
     this.#onSignInRequired = options.onSignInRequired;
+    this.#onNotRecognized = options.onNotRecognized;
     this.#browserExit = options.browserExit;
     this.#runtimeVersion = options.runtimeVersion;
     this.#shellModule = options.shellModule;
@@ -636,6 +652,7 @@ export class ReconnectingHostConnection {
   async run(signal: AbortSignal): Promise<void> {
     let failures = 0;
     let reportedUnenrollable = false;
+    let unrecognized = 0;
     while (!signal.aborted) {
       if (this.#asleep) {
         // The timer only keeps the process alive.
@@ -646,6 +663,7 @@ export class ReconnectingHostConnection {
       try {
         await this.#connectOnce(signal, session);
         failures = 0;
+        unrecognized = 0;
         reportedUnenrollable = false;
       } catch (error) {
         if (signal.aborted) break;
@@ -670,6 +688,14 @@ export class ReconnectingHostConnection {
         if (error instanceof HostRefusedError && error.reason === signInRequiredReason)
           await Promise.resolve(this.#onSignInRequired?.()).catch((cause: unknown) =>
             this.#logger.error("Asking for this computer's sign-in failed", {
+              error: safeErrorMessage(cause),
+            }),
+          );
+        unrecognized =
+          error instanceof HostRefusedError && error.unrecognized ? unrecognized + 1 : 0;
+        if (unrecognized >= refusalsUntilNotRecognized)
+          await Promise.resolve(this.#onNotRecognized?.()).catch((cause: unknown) =>
+            this.#logger.error("Saying that this computer isn't recognized failed", {
               error: safeErrorMessage(cause),
             }),
           );
@@ -1253,6 +1279,10 @@ export class ReconnectingHostConnection {
       throw new HostRefusedError(
         `Host rejected Runner authentication: ${response.error.message}`,
         response.error.reason,
+        proof.type === "runner.authenticate" &&
+          this.#enrollmentCredential === undefined &&
+          response.error.reason === undefined &&
+          response.error.message === authenticationFailedMessage,
       );
     }
     if (response.type !== "host.welcome") {
