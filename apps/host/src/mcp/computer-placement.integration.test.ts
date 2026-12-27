@@ -1067,6 +1067,15 @@ describeStore("computerId placement and live facts", (it) => {
         } as unknown as AdministrationDependencies,
         vi.fn(),
       ),
+      async () => ({
+        runnerId: cloud.runnerId,
+        environmentId: cloud.environmentId,
+        workspaceReturn: {
+          reason: "waking",
+          expectedAt: "2026-12-26T12:00:15.000Z",
+          expiresAt: "2026-12-26T12:04:00.000Z",
+        },
+      }),
     );
     const runCaller = (agentConnection?: {
       grant: AgentGrant;
@@ -1120,6 +1129,23 @@ describeStore("computerId placement and live facts", (it) => {
         asleep: true,
         asleepSince: now.toISOString(),
       });
+    expect(listed.computers.filter((row) => "workspaceReturn" in row)).toMatchObject([
+      { computerId: cloud.deviceId, workspaceReturn: { reason: "waking" } },
+    ]);
+    const limited = await admin.computer_list({
+      caller: runCaller({
+        bridgeSenders: null,
+        grant: {
+          scope: "selected",
+          tasks: true,
+          resources: [{ kind: "device", deviceId: cloud.deviceId }],
+        },
+      }),
+      input: {},
+      operationKey: "limited",
+    });
+    expect(limited.computers).toHaveLength(1);
+    expect(limited.computers[0]).not.toHaveProperty("workspaceReturn");
     // A selected grant naming the laptop whole may run tasks there; it is told of no other.
     expect(
       await canRunTasks(

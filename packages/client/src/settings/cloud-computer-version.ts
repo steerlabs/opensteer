@@ -62,7 +62,8 @@ function runningVersion(
               day: "numeric",
               ...(at.getFullYear() !== now.getFullYear() && { year: "numeric" }),
             });
-    return { title, detail: `Updated ${day}` };
+    const time = at.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+    return { title, detail: `Updated ${day}, ${time}` };
   }
   if (last.fromVersion !== current.version) return versionOnly;
   // This can also mean the operator deliberately went back to the previous release.

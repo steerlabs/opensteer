@@ -4,6 +4,8 @@ import {
   CloudComputerIdSchema,
   managedWorkspaceCheckPath,
   managedWorkspaceWakePath,
+  managedWorkspaceStatusPath,
+  workspacePowerHeader,
   WorkspaceWakeSchema,
   managedWorkspaceEnrollmentPath,
   WorkspacePermitCheckSchema,
@@ -26,6 +28,7 @@ import {
   type OpensteerStore,
   type PendingCommandRow,
 } from "@opensteer/database";
+import type { WorkspaceReturn } from "@opensteer/protocol";
 import type { RunnerRegistry } from "@opensteer/orchestration";
 import { readBoundedJson } from "@opensteer/shared/boundedJson";
 import type { FastifyInstance } from "fastify";
@@ -77,16 +80,18 @@ type WakeOptions = Pick<
   "accountOrigin" | "cloudComputerId" | "generation" | "oidc" | "authority" | "fetch"
 >;
 
-function wakeTransport(options: WakeOptions & { readonly startsAnew?: () => void }) {
+function workspaceTransport(options: WakeOptions) {
   const transport =
     options.fetch ??
     createPublicHttpsFetch({ maxRequestBytes: 2048, maxResponseBytes: 1024, timeoutMs: 10000 });
-  const url = new URL(
-    managedWorkspaceWakePath(CloudComputerIdSchema.parse(options.cloudComputerId)),
-    options.accountOrigin,
-  );
+  const id = CloudComputerIdSchema.parse(options.cloudComputerId);
   const { clientId, clientSecret } = options.oidc;
-  return async (key: string | undefined, signal: AbortSignal) => {
+  return async (
+    key: string | undefined,
+    signal: AbortSignal,
+    path: typeof managedWorkspaceWakePath,
+  ) => {
+    const url = new URL(path(id), options.accountOrigin);
     if (signal.aborted || !key?.startsWith(enrollmentPrefix)) return;
     const body = WorkspaceWakeSchema.safeParse({
       requestId: key.slice(enrollmentPrefix.length),
@@ -108,6 +113,21 @@ function wakeTransport(options: WakeOptions & { readonly startsAnew?: () => void
     // The pinned transport only accepts manual redirects. Never follow a
     // redirect or treat a move to another origin as an accepted wake.
     if (response.status >= 300 && response.status < 400) throw new Error("Account redirected");
+    return response;
+  };
+}
+
+function wakeTransport(
+  options: WakeOptions & {
+    readonly startsAnew?: () => void;
+    readonly waking?: (anew: boolean) => void;
+  },
+) {
+  const post = workspaceTransport(options);
+  return async (key: string | undefined, signal: AbortSignal) => {
+    const response = await post(key, signal, managedWorkspaceWakePath);
+    if (!response) return;
+    if (response.status === 204) options.waking?.(response.headers.has(workspaceStartsAnewHeader));
     if (response.status === 204 && response.headers.has(workspaceStartsAnewHeader))
       options.startsAnew?.();
     return response.status;
@@ -261,6 +281,10 @@ function workspaceEnrollments(database: Database, mainEnvironment?: EnvironmentI
     .whereRef("runners.ownerUserId", "=", "runnerEnrollments.ownerUserId");
 }
 
+// The observed cold restarts took about two minutes. Give a slow one that long again.
+const expiryMs = 4 * 60_000;
+const quietMs = 5_000;
+
 export function managedWorkspaceComputer(
   options: WakeOptions & {
     readonly database: Database;
@@ -274,6 +298,8 @@ export function managedWorkspaceComputer(
     readonly mayWake?: () => boolean;
     /** The computer is off, not asleep, until it connects again. */
     readonly refused: () => void;
+    readonly changed?: () => void;
+    readonly waking?: (anew: boolean) => void;
     /** It slept, and comes back without what was open. */
     readonly startsAnew: () => void;
   },
@@ -281,7 +307,13 @@ export function managedWorkspaceComputer(
   const transport = wakeTransport(options);
   const send: typeof transport = async (key, signal) => {
     const status = await transport(key, signal);
-    if (status !== undefined && refusesWake(status)) options.refused();
+    if (status !== undefined && refusesWake(status)) {
+      if (departures.size) {
+        departures.clear();
+        options.changed?.();
+      }
+      options.refused();
+    }
     return status;
   };
   const { runners, mayWake = () => true } = options;
@@ -294,6 +326,7 @@ export function managedWorkspaceComputer(
       .select([
         "executionEnvironments.id as environmentId",
         "runners.id as runnerId",
+        "runners.connectionGeneration",
         "runnerEnrollments.requestFingerprint",
         executionEnvironmentAdmitted(environment, ownerId).as("admitted"),
         environmentAgentsOff(environment).as("agentsOff"),
@@ -340,6 +373,7 @@ export function managedWorkspaceComputer(
     return {
       environmentId: row.environmentId,
       runnerId: row.runnerId,
+      generation: Number(row.connectionGeneration),
       idempotencyKey: row.idempotencyKey,
       enabled,
       canWake,
@@ -367,8 +401,100 @@ export function managedWorkspaceComputer(
     });
   }
 
+  // A planned stop alone can also mean the person turned the machine off. Only ask
+  // Account for a departing, approved workspace. Never wait on it in a database read.
+  const post = workspaceTransport(options);
+  type Connection = { runnerId: RunnerId; connectionGeneration: number };
+  type Departure = {
+    generation: number;
+    since: number;
+    reason: Exclude<WorkspaceReturn["reason"], "checking">;
+    confirmed?: boolean;
+  };
+  const departures = new Map<RunnerId, Departure>();
+  function expectBack({ runnerId, connectionGeneration }: Connection, reason: Departure["reason"]) {
+    const prior = departures.get(runnerId);
+    // Repeated wake requests must never move the estimate or the deadline.
+    if (prior && prior.generation >= connectionGeneration) {
+      if (
+        prior.generation === connectionGeneration &&
+        prior.reason === "waking" &&
+        reason === "starting"
+      )
+        prior.reason = reason;
+      return;
+    }
+    const stop: Departure = { generation: connectionGeneration, reason, since: Date.now() };
+    if (reason === "waking" || reason === "starting") stop.confirmed = true;
+    departures.set(runnerId, stop);
+    for (const ms of [quietMs, expiryMs]) {
+      setTimeout(() => {
+        if (departures.get(runnerId) !== stop) return;
+        // An accepted wake can be repeated every 30 seconds. Keep its original
+        // timestamp until attachment or refusal, even after we stop showing it.
+        if (ms === expiryMs && stop.reason !== "waking" && stop.reason !== "starting")
+          departures.delete(runnerId);
+        if (!runners.isRunnerConnected(runnerId)) options.changed?.();
+      }, ms).unref();
+    }
+  }
+  function returning(
+    row: NonNullable<Awaited<ReturnType<typeof target>>>,
+  ): WorkspaceReturn | undefined {
+    const stop = departures.get(row.runnerId);
+    if (
+      !row.canWake ||
+      !stop ||
+      stop.generation !== row.generation ||
+      Date.now() >= stop.since + expiryMs
+    )
+      return;
+    if (stop.confirmed === undefined) {
+      stop.confirmed = false;
+      void post(row.idempotencyKey, AbortSignal.timeout(quietMs), managedWorkspaceStatusPath)
+        .catch(() => undefined)
+        .then((response) => {
+          if (departures.get(row.runnerId) !== stop) return;
+          const power = response?.status === 204 && response.headers.get(workspacePowerHeader);
+          if (power === "running" || power === "starting") stop.confirmed = true;
+          else departures.delete(row.runnerId);
+          options.changed?.();
+        });
+    }
+    return {
+      reason: stop.confirmed ? stop.reason : "checking",
+      expectedAt: new Date(
+        stop.since + (stop.reason === "waking" ? 15_000 : 120_000),
+      ).toISOString(),
+      expiresAt: new Date(stop.since + expiryMs).toISOString(),
+      ...(!stop.confirmed || Date.now() < stop.since + quietMs ? { quiet: true as const } : {}),
+    };
+  }
+
   let watchCooldown = 0;
   return {
+    attached({ runnerId, connectionGeneration }: Connection) {
+      const prior = departures.get(runnerId);
+      if (prior && prior.generation < connectionGeneration) departures.delete(runnerId);
+    },
+    close() {
+      departures.clear();
+    },
+    stopping(connection: Connection, updating: boolean) {
+      expectBack(connection, updating ? "updating" : "restarting");
+    },
+    waking(connection: Connection, anew: boolean) {
+      expectBack(connection, anew ? "starting" : "waking");
+    },
+    /** Read this fact on demand only while a managed computer is expected back. */
+    async workspaceFor(ownerId: UserId) {
+      if (!departures.size) return;
+      const row = await target(options.database, ownerId, "identify");
+      if (!row) return;
+      const workspaceReturn = returning(row);
+      if (!workspaceReturn) return;
+      return { runnerId: row.runnerId, environmentId: row.environmentId, workspaceReturn };
+    },
     // Watches have no dispatch queue. The watch service repeats this read
     // on changes, on reconnection and after the time it returns.
     async wakeWatch(
@@ -432,11 +558,19 @@ export function managedWorkspaceComputer(
     // warning even when Agents is off. Only an offline, enabled device can wake.
     async identify(database: Database, ownerId: UserId) {
       const row = await target(database, ownerId, "identify");
-      return row && { environmentId: row.environmentId, canWake: row.canWake };
+      if (!row) return;
+      const workspaceReturn = returning(row);
+      return {
+        environmentId: row.environmentId,
+        canWake: row.canWake,
+        ...(workspaceReturn ? { workspaceReturn } : {}),
+      };
     },
     request,
   };
 }
+
+export type WorkspaceFor = ReturnType<typeof managedWorkspaceComputer>["workspaceFor"];
 
 function denied(): never {
   throw new OpensteerError({

@@ -404,6 +404,7 @@ export class PersonalResources {
         !this.#dependencies.runners.isRunnerConnected(environment.runnerId);
       // Asleep, and woken by the Home for a task: it offers what it last said it does.
       const asleep = canWake && this.#dependencies.runners.takesWork(environment.id);
+      const workspaceReturn = canWake && identity.workspaceReturn;
       const agents = this.#dependencies.runners.offeredAgents(environment.id);
       const toolFailure = runner && runnerAgentToolsFailure([...runner.capabilities]);
       const canRelayVoice = runner?.capabilities.includes("voice-run-v1");
@@ -429,6 +430,7 @@ export class PersonalResources {
         }),
         status: runner ? "connected" : "disconnected",
         ...(managedWorkspace ? { managedWorkspace: true as const } : {}),
+        ...(workspaceReturn ? { workspaceReturn } : {}),
         ...(environment.runnerId && this.#dependencies.runners.startsAnew(environment.runnerId)
           ? { startsAnew: true as const }
           : {}),

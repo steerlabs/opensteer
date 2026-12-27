@@ -112,6 +112,25 @@ describe("new Thread access ceilings", () => {
       secretDigestKey: Buffer.alloc(32, 0x33),
     });
     expect(door).not.toBeNull();
+    const restarting = new ThreadService({
+      ...service.options,
+      runners: { ...service.options.runners, takesWork: () => false },
+      workspaceFor: async () => ({
+        environmentId: command.environmentId,
+        runnerId: createId("runner"),
+        workspaceReturn: {
+          reason: "restarting",
+          expectedAt: "2026-12-26T12:02:00.000Z",
+          expiresAt: "2026-12-26T12:04:00.000Z",
+        },
+      }),
+    });
+    await expect(restarting.start(actor, command, undefined, door!)).rejects.toMatchObject({
+      code: "conflict",
+      message: expect.stringMatching(/Restarting.*Expected back.*12:02:00/),
+      retryable: true,
+    });
+    expect(startThread).not.toHaveBeenCalled();
     expect((await service.start(actor, command, undefined, door!)).thread).toEqual(thread);
     expect(startThread).toHaveBeenCalledWith(
       expect.objectContaining({

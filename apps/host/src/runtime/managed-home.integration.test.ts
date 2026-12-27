@@ -839,6 +839,35 @@ it.each([true, false])(
           expect.objectContaining({ type: "run.execute", threadId: taskId, environmentId }),
         );
         await expect.poll(() => wakes.length, { timeout: 10_000 }).toBe(1);
+        const waiting = await careful("opensteer_state", { area: "devices" });
+        expect(waiting.structuredContent).toMatchObject({
+          view: {
+            machines: [
+              {
+                workspaceReturn: {
+                  reason: "waking",
+                  expectedAt: expect.any(String),
+                  expiresAt: expect.any(String),
+                },
+              },
+            ],
+          },
+        });
+        const sent = await careful("opensteer_task_send", {
+          taskId,
+          message: "Check again later",
+          delivery: "queue",
+        });
+        expect(sent.structuredContent).toMatchObject({
+          workspaceReturn: { reason: "waking", expectedAt: expect.any(String) },
+          next: expect.stringMatching(/Waking.*Expected back.*opensteer_task_wait/),
+        });
+        const reply = await careful("opensteer_task_wait", { taskId, timeoutMs: 100 });
+        expect(reply.structuredContent).toMatchObject({
+          status: "timed_out",
+          workspaceReturn: { reason: "waking", expectedAt: expect.any(String) },
+          next: expect.stringMatching(/Waking.*Expected back.*opensteer_task_wait/),
+        });
       }
       const turn = await host.store.enqueueThreadInput({
         threadId: thread.id,

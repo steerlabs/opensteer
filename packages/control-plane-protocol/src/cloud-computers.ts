@@ -736,6 +736,10 @@ export const managedWorkspaceHeader = "x-opensteer-workspace-version";
 export const managedWorkspaceEnrollmentPath = "/v1/managed-home/workspace";
 export const managedWorkspaceCheckPath = (id: CloudComputerId) =>
   `/v1/cloud-computers/${id}/workspace/check`;
+/** A read only. In particular this path must never fall back to a wake at an older Account. */
+export const managedWorkspaceStatusPath = (id: CloudComputerId) =>
+  `/v1/cloud-computers/${id}/workspace/status`;
+export const workspacePowerHeader = "x-opensteer-workspace-power";
 export const managedWorkspaceWakePath = (id: CloudComputerId) =>
   `/v1/cloud-computers/${id}/workspace/wake`;
 export const WorkspaceWakeSchema = z.strictObject({

@@ -106,6 +106,7 @@ describe("threadStartWait", () => {
   interface State {
     connected?: boolean;
     wakes?: true;
+    workspaceReturn?: "restarting";
     agentsStoppedSince?: string | null;
     filesArriving?: true;
     executeTasks?: boolean;
@@ -115,6 +116,7 @@ describe("threadStartWait", () => {
   const environment = (state: State) =>
     ({
       capabilities: [],
+      workspaceReturn: state.workspaceReturn && { reason: state.workspaceReturn },
       connected: state.connected ?? true,
       harnessAuthenticationAllowed: true,
       harnessCatalogs: state.account ? [{ harnessInstanceId: "hin_1", status: state.account }] : [],
@@ -186,6 +188,16 @@ describe("threadStartWait", () => {
     expect(wait(null, { account: "authentication-required" })?.label).toBe(
       "Waiting: sign in to OpenCode. This starts by itself after that.",
     );
+  });
+  it("keeps an interrupted task waiting for the same computer", () => {
+    expect(wait(null, { connected: false, workspaceReturn: "restarting" })).toEqual({
+      kind: "computer-starting",
+      label: "Sends when it's back.",
+    });
+    expect(
+      wait("previous-stop-unconfirmed", { connected: false, workspaceReturn: "restarting" })?.kind,
+    ).toBe("stop-unconfirmed");
+    expect(wait(null, { connected: true, workspaceReturn: "restarting" })).toBeNull();
   });
   it("says that queued work wakes a sleeping Cloud Computer", () => {
     expect(wait(null, { connected: false, wakes: true })?.label).toBe(

@@ -10,6 +10,7 @@ import {
   managerStart,
   managerWords,
   placementForSelection,
+  quietReturn,
   startHeldBack,
   startUnderWay,
   writtenForChat,
@@ -41,7 +42,7 @@ import { ExecutionControls, useModelPickerActions } from "../execution-controls.
 import { useNewTaskExecution } from "../use-new-task-execution.js";
 import { UsageNotice } from "../usage-notice.js";
 import { SignInInvite } from "../sign-in-invite.js";
-import { cloudComputerStarting } from "@opensteer/client/computers";
+import { cloudComputerStarting, mainComputerNotice } from "@opensteer/client/computers";
 import { hostMessageOutbox, rememberFreePick } from "@opensteer/client/host";
 import { presentClientIssue } from "@opensteer/client/feedback";
 import { ActionNotDone } from "../use-action.js";
@@ -525,7 +526,17 @@ function NewTaskComposer({
           disabled={!canCreateThread}
           draftKey={draftKey}
           workspaceTarget={target}
-          footerExtras={<ExecutionControls {...settings} {...pickerActions} />}
+          footerExtras={
+            <ExecutionControls
+              {...settings}
+              {...pickerActions}
+              placements={
+                mainComputerNotice(snapshot)
+                  ? settings.placements.map(quietReturn)
+                  : settings.placements
+              }
+            />
+          }
           inputRef={inputRef}
           key={editorVersion}
           onReloadDraft={() => {

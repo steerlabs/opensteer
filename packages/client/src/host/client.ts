@@ -73,6 +73,7 @@ import type {
   HostApiClient,
   HostApiCommandOutput,
   HostEnvironmentStatus,
+  WorkspaceReturn,
   MachineSummary,
   TaskList,
   OwnerWindowInfo,
@@ -156,6 +157,7 @@ export interface EnvironmentSummary {
   runnerId: string | null;
   status: EnvironmentStatus;
   managedWorkspace?: true | undefined;
+  workspaceReturn?: WorkspaceReturn | undefined;
   /** Asleep, and its memory cannot be woken: it comes back without what was open. */
   startsAnew?: true | undefined;
 

@@ -1,4 +1,4 @@
-import { MachineSummarySchema } from "./machines.js";
+import { MachineSummarySchema, WorkspaceReturnSchema } from "./machines.js";
 import { HostedBrowserBootstrapSchema } from "./browser.js";
 import { TabBootstrapSchema } from "./tabs.js";
 import {
@@ -50,6 +50,8 @@ export const HostBootstrapEnvironmentSchema = z.object({
   status: HostEnvironmentStatusSchema,
   /** Owner-approved workspace identity for drafts. Never permission to wake or run it. */
   managedWorkspace: z.literal(true).optional(),
+  /** Why this computer is expected back. Display only, never permission to send work. */
+  workspaceReturn: WorkspaceReturnSchema.optional(),
   /** Asleep, and its memory cannot be woken: it comes back without what was open. */
   startsAnew: z.literal(true).optional(),
   can: z.object({

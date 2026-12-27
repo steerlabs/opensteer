@@ -3694,7 +3694,12 @@ export async function createHostRuntime(
           }
           if (changed) void runnerChanged(true);
         },
-        onPlannedStop: async (identity) => {
+        onPlannedStop: async (identity, updating) => {
+          if (
+            identity.runnerKind === (config.managedHome?.personalLinux ? "main" : "local") &&
+            !runners.isRunnerSleeping(identity.runnerId)
+          )
+            managedWorkspace?.stopping(identity, updating);
           // Same deadline as the sleep record. The Runner stays connected until this
           // answers (for at most two seconds), so the Runs it stops resume as restarts.
           await withDatabaseOperationSignal(
@@ -4114,6 +4119,7 @@ export async function createHostRuntime(
             : { browserCdp: null, mcp: null, reason: "Token renewal is unavailable." },
         onAttached: runnerAttachedReaction(
           (identity) => {
+            managedWorkspace?.attached(identity);
             liveText.followReaders();
             void sendBackgroundWorkStops(database, runners).catch(reportMutationFailure);
             wakeExecutionCoordinator();
@@ -4910,6 +4916,11 @@ export async function createHostRuntime(
             runners,
             reread: () => wakeExecutionCoordinator(),
             mayWake,
+            changed: () => runnerChanged(),
+            waking: (anew) => {
+              for (const sleep of runners.sleepingWorkspaces())
+                managedWorkspace?.waking(sleep, anew);
+            },
             refused: () => {
               for (const { runnerId, generation } of runners.wakeRefused())
                 void store
@@ -5152,6 +5163,7 @@ export async function createHostRuntime(
     });
 
     const threadService = new ThreadService({
+      ...(managedWorkspace ? { workspaceFor: managedWorkspace.workspaceFor } : {}),
       store,
       requestResponseVault: integrationVault,
       commands,
@@ -5396,6 +5408,7 @@ export async function createHostRuntime(
       new AdministrationService(administrationServices, (id) =>
         administrationCatalogs?.schedule(id),
       ),
+      managedWorkspace?.workspaceFor,
     );
     // Only taking authority away, so the Home's own removal needs no command (AGENTS.md rule 2).
     removeTemporaryComputer = async (runnerId, connectionGeneration) =>
@@ -6828,6 +6841,7 @@ export async function createHostRuntime(
         });
         // First: a removal under way uses the hubs closed below.
         leaseKeeper?.close();
+        managedWorkspace?.close();
         deviceAskReconciler?.close();
         await step("company", () => company.close());
         managedClaimer?.close();

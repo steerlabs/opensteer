@@ -1,3 +1,4 @@
+import { workspaceReturnLabel } from "@opensteer/protocol";
 import type { EnvironmentSummary, HarnessSummary, ThreadSummary } from "./client.js";
 import { accountDisplayName, addressBefore } from "./account-name.js";
 import type { WithheldAccessModes } from "./access-modes.js";
@@ -36,6 +37,12 @@ type ThreadPlacementAvailability =
   | "authentication-required"
   | "unavailable";
 
+/** The Switch already explains the pause above the message box. Keep the
+ * computer's availability and silence its estimate without falling back to Offline. */
+export function quietReturn<T extends { readonly returning?: string }>(item: T): T {
+  return item.returning ? { ...item, returning: "" } : item;
+}
+
 /**
  * One account of one AI engine on one work location, and whether a Thread can
  * run there right now. Three names travel with it: `engineName` is the engine
@@ -56,6 +63,8 @@ export interface ThreadPlacementOption {
   readonly accountName: string;
   readonly available: boolean;
   readonly availability: ThreadPlacementAvailability;
+  /** Empty during a brief interruption, absent on a genuine disconnect. */
+  readonly returning?: string;
   /** ISO timestamp when this account's catalog was last observed by the Host, if ever. */
   readonly capturedAt?: string | null | undefined;
   /** The Home rules it out, for the reason in `detail`: checking again changes nothing. */
@@ -288,7 +297,18 @@ export function wakingWords({
     : `Waking ${name}.`;
 }
 
+/** What is ruled out or turned off stays so once its computer is back: it says why, never when. */
 function placementOption(
+  environment: EnvironmentSummary,
+  harness: HarnessSummary,
+  localRunner: LocalRunnerIdentity | null,
+): ThreadPlacementOption {
+  const { returning, ...option } = placementState(environment, harness, localRunner);
+  const waits = !option.withheld && option.availability !== "disabled";
+  return returning === undefined || !waits ? option : { ...option, returning };
+}
+
+function placementState(
   environment: EnvironmentSummary,
   harness: HarnessSummary,
   localRunner: LocalRunnerIdentity | null,
@@ -313,7 +333,12 @@ function placementOption(
       : [];
   const withheld =
     advertised?.readiness === "unavailable" ? undefined : advertised?.withheldAccessModes;
+  const returning =
+    !environment.connected && environment.workspaceReturn
+      ? workspaceReturnLabel(environment.workspaceReturn)
+      : undefined;
   const base = {
+    ...(returning !== undefined ? { returning } : {}),
     accentColor: harness.accentColor ?? null,
     accessModes:
       advertised && advertised.readiness !== "unavailable" ? advertised.accessModes : null,
@@ -381,7 +406,7 @@ function placementOption(
       ...base,
       availability: "disconnected",
       available: false,
-      detail: "This work location is not connected",
+      detail: returning ?? "This work location is not connected",
       models: [],
       modelSelection: unavailableSelection,
     };

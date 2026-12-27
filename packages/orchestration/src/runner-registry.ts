@@ -37,6 +37,7 @@ import {
   releasedRunnerDeviceFactsCapability,
   runnerDeviceFactsCapability,
   runnerPlannedStopCapability,
+  runnerUpdateStopCapability,
   runnerPowerStateCapability,
   runnerAgentStopCapability,
   runnerRestartingCloseCode,
@@ -414,7 +415,7 @@ export interface RunnerRegistryHooks {
    * loses are then a planned restart, not a crash. The Runner stays connected
    * until this is recorded, so it is awaited on the message lane.
    */
-  onPlannedStop?(identity: RunnerIdentity): Promise<void>;
+  onPlannedStop?(identity: RunnerIdentity, updating: boolean): Promise<void>;
   /**
    * A module said what it can actually do. Readiness never comes from a
    * heartbeat, so this is the only way a module becomes routable.
@@ -1044,7 +1045,12 @@ export class RunnerRegistry {
           ? { acceptsPowerState: true as const }
           : {}),
         ...(identity.capabilities.includes(runnerPlannedStopCapability) && this.#hooks.onPlannedStop
-          ? { acceptsPlannedStop: true as const }
+          ? {
+              acceptsPlannedStop: true as const,
+              ...(identity.capabilities.includes(runnerUpdateStopCapability)
+                ? { acceptsUpdateStop: true as const }
+                : {}),
+            }
           : {}),
         ...(this.#hooks.onBrowserExit && identity.capabilities.includes("browser-exit-v1")
           ? { acceptsBrowserExit: true as const }
@@ -1288,6 +1294,13 @@ export class RunnerRegistry {
     );
     for (const { runnerId } of off) this.#asleep.delete(runnerId);
     return off;
+  }
+
+  /** The sleeping connections to which Account's answer applies. */
+  sleepingWorkspaces() {
+    return [...this.#asleep].flatMap(([runnerId, { generation, wakeable }]) =>
+      wakeable ? [{ runnerId, connectionGeneration: generation }] : [],
+    );
   }
 
   /** The computer the Home wakes comes back without what was open. Whether that is news. */
@@ -3647,9 +3660,13 @@ export class RunnerRegistry {
         if (!connection.identity.capabilities.includes(runnerPlannedStopCapability)) break;
         // Without the record a lost Run still resumes; it only counts toward the
         // crash limit. Either way the Runner hears back and goes on stopping.
-        await this.#runHook(() => this.#hooks.onPlannedStop?.(connection.identity)).catch(
-          () => undefined,
-        );
+        await this.#runHook(() =>
+          this.#hooks.onPlannedStop?.(
+            connection.identity,
+            message.updating === true &&
+              connection.identity.capabilities.includes(runnerUpdateStopCapability),
+          ),
+        ).catch(() => undefined);
         await connection.peer.send({
           ...connection.identity.fence,
           requestId: message.requestId,

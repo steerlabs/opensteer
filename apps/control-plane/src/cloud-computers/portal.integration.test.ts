@@ -252,7 +252,7 @@ integration("Cloud Computer website pages", () => {
       (await page(`/cloud-computer?checkout=${requestId}`, await signIn())).body,
     ).not.toContain(paidNotice);
     expect(preparing.status).toBe(200);
-    expect(preparing.headers.get("refresh")).toBe(String(cloudComputerPreparingRefreshSeconds));
+    expect(preparing.headers.get("refresh")).toBe(`${cloudComputerPreparingRefreshSeconds}; url=/`);
     expect(preparing.body).toContain("Setting up your Cloud Computer");
     // The website's front door follows the same setup, and opens Opensteer once it's on.
     const front = await page("/", person);
@@ -272,6 +272,76 @@ integration("Cloud Computer website pages", () => {
     expect((await page(`/cloud-computer?checkout=${requestId}`, person)).body).toContain(
       paidNotice,
     );
+  });
+
+  it("follows a return ahead of the webhook only for the person who checked out", async () => {
+    const person = await signIn();
+    const requestId = randomUUID();
+    await cloud.checkout(person.id, requestId);
+    const path = `/cloud-computer?checkout=${requestId}`;
+    const pending = await page(path, person);
+    // Back to the same form and Pay again must reach only that checkout.
+    const again = await post("/cloud-computer/checkout", person, { requestId });
+    expect(again.headers.get("location")).toBe(checkoutUrl);
+    expect(stripe.checkout).toHaveBeenCalledTimes(1);
+    expect(pending.headers.get("refresh")).toBe(String(cloudComputerPreparingRefreshSeconds));
+    expect(pending.body).toContain("Checking your payment");
+    expect(pending.body).not.toContain(cloudWords("cloud.web.checkout.paid"));
+    expect(pending.body).not.toContain('href="/cloud-computer/checkout"');
+    const foreign = await page(path, await signIn());
+    expect(foreign.headers.get("refresh")).toBeNull();
+    expect(foreign.body).not.toContain("Checking your payment");
+    const cancelled = await page("/cloud-computer", person);
+    expect(cancelled.headers.get("refresh")).toBeNull();
+    expect(cancelled.body).toContain('href="/cloud-computer/checkout"');
+    await database
+      .updateTable("cloudComputerCheckouts")
+      .set({ status: "expired" })
+      .where("requestId", "=", requestId)
+      .execute();
+    expect((await page(path, person)).headers.get("refresh")).toBeNull();
+  });
+
+  it.each([false, true])(
+    "only sends a new setup on to Opensteer (moving from a Mac %s)",
+    async (moving) => {
+      const person = await signIn();
+      if (moving) await insertMacDeployment(database, person.id);
+      const requestId = randomUUID();
+      await complete(person.id, requestId);
+      const setup = await page(`/cloud-computer?checkout=${requestId}`, person);
+      expect(setup.headers.get("refresh")).toBe(moving ? "5" : "5; url=/");
+      expect(setup.body.includes(escapeHtml("Opensteer opens here when it’s ready."))).toBe(
+        !moving,
+      );
+      const settings = await page("/cloud-computer", person);
+      expect(settings.headers.get("refresh")).toBe("5");
+      expect(settings.body).not.toContain(escapeHtml("Opensteer opens here when it’s ready."));
+    },
+  );
+
+  it("opens a computer that was set up before its buyer came back, only from its own checkout", async () => {
+    const person = await signIn();
+    const requestId = randomUUID();
+    await complete(person.id, requestId);
+    const [computer] = await cloud.listForAccount(person.id);
+    await heardHome(computer!.id, person.id);
+    expect((await cloud.listForAccount(person.id))[0]?.status).toBe("ready");
+    const path = `/cloud-computer?checkout=${requestId}`;
+    const back = await page(path, person);
+    expect(back.status).toBe(303);
+    expect(back.headers.get("location")).toBe("/");
+    // Its own page stays, and so does whoever comes with another receipt.
+    for (const stays of ["/cloud-computer", `/cloud-computer?checkout=${randomUUID()}`])
+      expect((await page(stays, person)).status).toBe(200);
+    expect((await page(path, await signIn())).status).toBe(200);
+    // Paying again for a computer one has never chooses where one goes.
+    await database
+      .updateTable("cloudComputerCheckouts")
+      .set({ targetComputerId: computer!.id })
+      .where("requestId", "=", requestId)
+      .execute();
+    expect((await page(path, person)).status).toBe(200);
   });
 
   it("returns a stale checkout to the offer page when new placements close", async () => {

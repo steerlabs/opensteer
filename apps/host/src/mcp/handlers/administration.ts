@@ -1,3 +1,4 @@
+import type { WorkspaceFor } from "../../identity/managed-workspace.js";
 import { ownerProfileView } from "../../administration/owner-profile.js";
 import { DefaultsReadOutputSchema } from "@opensteer/agent-tools/outputs";
 import { projectDeviceDrivers, projectMachines } from "../../runtime/machines.js";
@@ -39,7 +40,9 @@ export type AdministrationHandlers = Pick<AgentToolHandlers, AdministrationToolN
 
 export class AdministrationToolHandlers {
   readonly service: AdministrationService;
-  constructor(service: AdministrationService) {
+  readonly #workspaceFor: WorkspaceFor | undefined;
+  constructor(service: AdministrationService, workspaceFor?: WorkspaceFor) {
+    this.#workspaceFor = workspaceFor;
     this.service = service;
   }
   /** What the caller's connection lineage is lent now, read once for the call. */
@@ -137,6 +140,7 @@ export class AdministrationToolHandlers {
       }
       scoped = { ...page, devices, nextCursor: null };
     }
+    const workspace = !grantedDevices && (await this.#workspaceFor?.(caller.userId));
     const pageDeviceIds = new Set(scoped.devices.map((device) => device.id));
     const runnerIds = [
       ...new Set(
@@ -318,6 +322,9 @@ export class AdministrationToolHandlers {
             online: summary?.status === "online",
             asleep: Boolean(summary?.asleepSince),
             ...(summary?.asleepSince ? { asleepSince: summary.asleepSince } : {}),
+            ...(workspace && workspace.runnerId === self?.runnerId && summary?.status === "offline"
+              ? { workspaceReturn: workspace.workspaceReturn }
+              : {}),
             ...(hasReportedDeviceFacts(device.facts) ? { facts: device.facts } : {}),
             ...(live ? { live } : {}),
             hosting: environmentId !== undefined,

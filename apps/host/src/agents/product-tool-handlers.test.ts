@@ -717,11 +717,12 @@ describe("Product tool handlers", () => {
     const delegateThread = vi.fn(async () => {
       throw new Error("Queued there");
     });
-    const delegate = (absent: { asleep: boolean }) =>
+    const delegate = (absent: { asleep: boolean; restarting?: true }) =>
       makeService({
         commands: { delegateThread, enqueueThreadInput: vi.fn() },
         disconnectedEnvironmentId: environmentId,
         disconnectedIsWoken: absent.asleep,
+        restarting: !!absent.restarting,
         messages: [],
         threads: [thread(currentThreadId, nativeHarnessId, "Owner task")],
       }).service.handle("run-token", {
@@ -731,6 +732,9 @@ describe("Product tool handlers", () => {
         type: "thread.delegate",
       });
     await expect(delegate({ asleep: false })).rejects.toThrow("Selected computer is not connected");
+    await expect(delegate({ asleep: false, restarting: true })).rejects.toThrow(
+      "Restarting, about 2 min",
+    );
     expect(delegateThread).not.toHaveBeenCalled();
     await expect(delegate({ asleep: true })).rejects.toThrow("Queued there");
     expect(delegateThread).toHaveBeenCalledOnce();
@@ -1105,6 +1109,7 @@ function makeService(options: {
   disconnectedEnvironmentId?: EnvironmentId;
   /** That one sleeps, and its Home wakes it for work. */
   disconnectedIsWoken?: boolean;
+  restarting?: boolean;
   disabledHarnessId?: HarnessInstanceId;
   environments?: readonly EnvironmentId[];
   existingDelegation?: {
@@ -1532,6 +1537,19 @@ function makeService(options: {
       commands,
       isEnvironmentConnected: (id) =>
         environments.includes(id) && id !== options.disconnectedEnvironmentId,
+      ...(options.restarting
+        ? {
+            workspaceFor: async () => ({
+              environmentId,
+              runnerId: createId("runner"),
+              workspaceReturn: {
+                reason: "restarting" as const,
+                expectedAt: "2026-12-26T12:02:00.000Z",
+                expiresAt: "2026-12-26T12:04:00.000Z",
+              },
+            }),
+          }
+        : {}),
       takesWork: (id) =>
         environments.includes(id) &&
         (id !== options.disconnectedEnvironmentId || options.disconnectedIsWoken === true),

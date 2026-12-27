@@ -140,6 +140,7 @@ export function threadStopTarget(input: ThreadStopTargetInput): RunQueueEntry | 
 export type ThreadStartWaitKind =
   | "stop-unconfirmed"
   | "computer-offline"
+  | "computer-starting"
   | "computer-waking"
   | "agents-stopped"
   | "files-arriving"
@@ -179,6 +180,12 @@ export function threadStartWait(
         : "Waiting: Opensteer couldn’t confirm the last Run stopped on that device.",
     };
   }
+  if (environment?.workspaceReturn && !environment.connected && !environment.startsAnew)
+    return {
+      kind: "computer-starting",
+      label:
+        environment.workspaceReturn.reason === "checking" ? "Queued." : "Sends when it's back.",
+    };
   if (environment && !environment.connected)
     return environmentWakesForTask(environment)
       ? {

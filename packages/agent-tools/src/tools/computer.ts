@@ -1,5 +1,5 @@
 import { DeviceFactsSchema, DeviceIdSchema } from "@opensteer/core";
-import { LiveMachineFactsSchema } from "@opensteer/protocol";
+import { LiveMachineFactsSchema, WorkspaceReturnSchema } from "@opensteer/protocol";
 import { z } from "zod";
 import { defineAgentTool } from "../registry.js";
 import { CursorSchema } from "./inputs.js";
@@ -39,6 +39,7 @@ export const computer_list = defineAgentTool({
         kind: z.string(),
         online: z.boolean(),
         asleep: z.boolean().optional(),
+        workspaceReturn: WorkspaceReturnSchema.optional(),
         facts: DeviceFactsSchema.nullable().optional(),
         live: LiveMachineFactsSchema.optional(),
         visibility: z.literal("limited").optional(),

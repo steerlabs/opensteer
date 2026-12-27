@@ -64,6 +64,7 @@ function linkedComputer() {
   // client, fixes its lifetime and signs a different issuance transcript.
   const row = {
     admitted: true,
+    connectionGeneration: "7",
     agentsOff: false,
     environmentId,
     idempotencyKey,
@@ -89,7 +90,9 @@ function linkedComputer() {
   const mayWake = vi.fn(() => true);
   const refused = vi.fn();
   const startsAnew = vi.fn();
+  const changed = vi.fn();
   const computer = managedWorkspaceComputer({
+    changed,
     ...options,
     database,
     fetch,
@@ -106,6 +109,7 @@ function linkedComputer() {
   });
   return {
     attached,
+    changed,
     computer,
     database,
     fetch,
@@ -119,6 +123,81 @@ function linkedComputer() {
     fingerprint,
   };
 }
+
+it.each([
+  ["running", false, "restarting"],
+  ["starting", false, "restarting"],
+  ["running", true, "updating"],
+  ["stopped", false, undefined],
+  [null, false, undefined],
+] as const)(
+  "checks a planned stop against Account once, never waking it (%s, updating %s)",
+  async (power, updating, expected) => {
+    const { computer, database, fetch, owner, row, fingerprint, changed } = linkedComputer();
+    row.requestFingerprint = fingerprint(300);
+    const read = () => computer.identify(database, owner);
+    expect((await read())?.workspaceReturn).toBeUndefined();
+    expect(fetch).not.toHaveBeenCalled();
+    computer.stopping({ runnerId: row.runnerId, connectionGeneration: 7 }, updating);
+    fetch.mockImplementationOnce(async () => {
+      if (!power) throw new Error("Account unreachable");
+      return new Response(null, { status: 204, headers: { "x-opensteer-workspace-power": power } });
+    });
+    expect((await read())?.workspaceReturn?.reason).toBe("checking");
+    await setImmediate();
+    expect((await read())?.workspaceReturn?.reason).toBe(expected);
+    expect(String(fetch.mock.calls[0]?.[0])).toMatch(/\/workspace\/status$/u);
+    expect(changed).toHaveBeenCalledOnce();
+    if (expected) {
+      expect((await read())?.workspaceReturn).toMatchObject({
+        quiet: true,
+        expectedAt: new Date(Date.now() + 120_000).toISOString(),
+        expiresAt: new Date(Date.now() + 240_000).toISOString(),
+      });
+    }
+    await vi.advanceTimersByTimeAsync(125_000);
+    expect((await read())?.workspaceReturn?.quiet).toBeUndefined();
+    expect((await read())?.workspaceReturn?.reason).toBe(expected);
+    row.connectionGeneration = "8";
+    expect((await read())?.workspaceReturn).toBeUndefined();
+    row.connectionGeneration = "7";
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect((await read())?.workspaceReturn).toBeUndefined();
+    expect(fetch).toHaveBeenCalledOnce();
+    if (expected) expect(changed).toHaveBeenCalledTimes(3);
+  },
+);
+
+it("measures the wake from the first acceptance, including a later cold start", async () => {
+  const { computer, database, owner, row, fingerprint, fetch } = linkedComputer();
+  row.requestFingerprint = fingerprint(300);
+  const read = async () => (await computer.identify(database, owner))?.workspaceReturn;
+  const connection = { runnerId: row.runnerId, connectionGeneration: 7 };
+  computer.waking(connection, false);
+  const wake = await read();
+  expect(wake).toMatchObject({
+    quiet: true,
+    reason: "waking",
+    expectedAt: new Date(Date.now() + 15000).toISOString(),
+  });
+  await vi.advanceTimersByTimeAsync(5000);
+  expect((await read())?.quiet).toBeUndefined();
+  computer.waking(connection, true);
+  expect(await read()).toMatchObject({ reason: "starting", expiresAt: wake?.expiresAt });
+  await vi.advanceTimersByTimeAsync(240_000);
+  computer.waking(connection, true);
+  expect(await read()).toBeUndefined();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("a refused wake clears the expected return of a machine manually stopped in the meantime", async () => {
+  const { computer, database, owner, row, fingerprint, signal, fetch } = linkedComputer();
+  row.requestFingerprint = fingerprint(300);
+  computer.waking({ runnerId: row.runnerId, connectionGeneration: 7 }, false);
+  fetch.mockResolvedValueOnce(new Response(null, { status: 409 }));
+  await expect(computer.request(owner, environmentId, signal.signal)).rejects.toThrow();
+  expect((await computer.identify(database, owner))?.workspaceReturn).toBeUndefined();
+});
 
 it("only offers the approved enrollment and sends a single wake on the owner's request", async () => {
   const { computer, database, fetch, refused, reread, signal, owner, row, fingerprint } =

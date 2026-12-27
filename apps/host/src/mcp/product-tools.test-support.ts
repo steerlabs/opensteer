@@ -229,6 +229,7 @@ import type { TriggerControlTokenService } from "../triggers/trigger-control-ser
 import type { WatchControlTokenService } from "../triggers/watch-capability.js";
 type ProductOptions = ConstructorParameters<typeof ProductToolHandlers>[0];
 type TestOptions = Partial<ProductOptions> & {
+  readonly workspaceFor?: ThreadService["options"]["workspaceFor"];
   readonly store: ProductOptions["store"];
   readonly tokens: Pick<
     RunToolTokenService | TriggerControlTokenService | WatchControlTokenService,
@@ -268,6 +269,7 @@ export class ProductToolsTestClient {
     const product = new ProductToolHandlers({
       deploymentId: createId("deployment"),
       threads: new ThreadService({
+        ...(options.workspaceFor ? { workspaceFor: options.workspaceFor } : {}),
         store: options.store,
         commands,
         runners: {

@@ -17,6 +17,7 @@ import {
   WorkspacePermitReceiptSchema,
   WorkspaceWakeSchema,
   workspaceStartsAnewHeader,
+  workspacePowerHeader,
   managedWorkspaceHeader,
   accountCloudComputerCheckoutPath,
   accountCloudComputersPath,
@@ -577,25 +578,39 @@ export function registerCloudComputerRoutes(
     }
     if (store.workspaces.wake) {
       const wakeLimit = new BootRateLimit();
-      app.post(`${provisionerPath}/workspace/wake`, { bodyLimit: 2048 }, async (request, reply) => {
-        privateResponse(reply);
-        const { id } = params.parse(request.params);
-        if (!wakeLimit.allow(id, request))
-          return reply
-            .code(429)
-            .header("retry-after", "60")
-            .send({ error: { code: "rate_limited", message: "Too many workspace requests" } });
-        const input = WorkspaceWakeSchema.safeParse(request.body);
-        if (!input.success)
-          throw new ControlPlaneError("bad_request", "Invalid workspace wake request.");
-        const { startsAnew } = await store.wakeWorkspace(
-          id,
-          request.headers.authorization,
-          input.data,
+      for (const action of ["status", "wake"] as const)
+        app.post(
+          `${provisionerPath}/workspace/${action}`,
+          { bodyLimit: 2048 },
+          async (request, reply) => {
+            privateResponse(reply);
+            const { id } = params.parse(request.params);
+            if (!wakeLimit.allow(id, request))
+              return reply
+                .code(429)
+                .header("retry-after", "60")
+                .send({ error: { code: "rate_limited", message: "Too many workspace requests" } });
+            const input = WorkspaceWakeSchema.safeParse(request.body);
+            if (!input.success)
+              throw new ControlPlaneError("bad_request", "Invalid workspace wake request.");
+            if (action === "status") {
+              const power = await store.workspacePower(
+                id,
+                request.headers.authorization,
+                input.data,
+              );
+              if (power) reply.header(workspacePowerHeader, power);
+              return reply.code(204).send();
+            }
+            const { startsAnew } = await store.wakeWorkspace(
+              id,
+              request.headers.authorization,
+              input.data,
+            );
+            if (startsAnew) reply.header(workspaceStartsAnewHeader, "1");
+            return reply.code(204).send();
+          },
         );
-        if (startsAnew) reply.header(workspaceStartsAnewHeader, "1");
-        return reply.code(204).send();
-      });
     }
     if (store.workspaces.verifyPermit) {
       const checkLimit = new BootRateLimit();

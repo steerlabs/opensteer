@@ -128,6 +128,7 @@ const FlowSchema = z.strictObject({
   verifier: z.string().min(43).max(128),
 });
 const TokenResponseSchema = z.object({ id_token: z.string().min(1) }).passthrough();
+const StateQuerySchema = z.object({ deploymentId: DeploymentIdSchema.optional() });
 const PersonalConnectParamsSchema = z.strictObject({
   deploymentId: DeploymentIdSchema,
 });
@@ -320,6 +321,9 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
     if ("cant" in reach) {
       const stopped = computers?.find((computer) => computer.deploymentId === entry.id);
       return sendCantOpen(reply, signedIn(session), {
+        ...(reach.cant === "unreachable" || reach.cant === "not-responding"
+          ? { retry: { deploymentId: entry.id, nonce: randomBytes(18).toString("base64url") } }
+          : {}),
         ...(stopped && (stopped.status === "suspended" || stopped.status === "needs_attention")
           ? { cloudReason: cloudComputerReason(stopped) }
           : {}),
@@ -343,6 +347,9 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
   ): string {
     return sendBrowserPage(reply, {
       body: cantOpenBody({ account, accountHref: portalAccountPath, cloudHref, ...input }),
+      ...(input.retry
+        ? { policy: browserPagePolicyWithScript(input.retry.nonce, ["connect-src 'self'"]) }
+        : {}),
       fonts,
       title: "Opensteer can’t open · Opensteer",
     });
@@ -690,11 +697,23 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
       app.get(statePath, async (request, reply) => {
         guard(request);
         void reply.header("cache-control", "no-store");
+        const { deploymentId } = StateQuerySchema.parse(request.query);
         const session = await readSession(request, reply);
-        if (!session) return { ready: false };
+        if (!session) return deploymentId ? { opening: "stop" } : { ready: false };
         const { destination } = await destinationFor(
           ControlPlaneAccountIdSchema.parse(session.accountId),
         );
+        // Unlike a new installation, a tab returning after a switch waits only for its
+        // own Opensteer. A different sign-in, another computer or a chooser must not open it.
+        if (deploymentId) {
+          if (!("opensteer" in destination) || destination.opensteer.entry.id !== deploymentId)
+            return { opening: "stop" };
+          const { reach } = destination.opensteer;
+          if ("open" in reach) return { opening: "open" };
+          return {
+            opening: reach.cant === "paused" || reach.cant === "cloud-stopped" ? "stop" : "waiting",
+          };
+        }
         // Their Cloud Computer is being made: `/` follows that from here on.
         return { ready: destination.kind === "cloud-setup" || destinationReady(destination) };
       });

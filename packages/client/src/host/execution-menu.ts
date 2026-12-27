@@ -694,8 +694,10 @@ const availabilityNotes: Readonly<Record<ThreadPlacementOption["availability"], 
 };
 
 /** A word or two on why an account can't run, as the pill and the menu say it. */
-export function accountNote(placement: Pick<ThreadPlacementOption, "availability">): string | null {
-  return availabilityNotes[placement.availability] ?? null;
+export function accountNote(
+  placement: Pick<ThreadPlacementOption, "availability" | "returning">,
+): string | null {
+  return placement.returning ?? availabilityNotes[placement.availability] ?? null;
 }
 
 /** The note of the account the engine's status comes from. */

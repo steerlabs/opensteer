@@ -23,7 +23,9 @@ import {
   cloudComputerCheckoutPortalPath,
   cloudComputerLandingBody,
   cloudComputerPortalPath,
+  cloudComputerPaymentBody,
   cloudComputerRefusal,
+  cloudComputerSetupBody,
   cloudComputerUnavailableBody,
   cloudComputerWorkspaceAnchor,
   cloudComputerWorkspacePortalPath,
@@ -94,14 +96,24 @@ export function registerCloudComputerPortal(
     if (!cloudComputers) return unavailable(reply);
     const session = await readSession(request, reply);
     const checkout = CheckoutQuerySchema.safeParse(request.query ?? {});
-    const completed =
-      session &&
-      checkout.success &&
-      checkout.data.checkout &&
-      (await cloudComputers.checkoutCompleted(accountOf(session), checkout.data.checkout));
+    const purchase =
+      session && checkout.success && checkout.data.checkout
+        ? await cloudComputers.checkoutStatus(accountOf(session), checkout.data.checkout)
+        : undefined;
+    if (session && purchase?.status === "open") {
+      // Follow the same checkout until the Account has a result. Reloading this GET
+      // neither starts another purchase nor treats a return from Stripe as proof.
+      void reply.header("refresh", String(cloudComputerPreparingRefreshSeconds));
+      return sendBrowserPage(reply, {
+        body: cloudComputerPaymentBody(pageAccount(session)),
+        fonts,
+        title: titles,
+      });
+    }
     return renderLanding(reply, cloudComputers, session, {
       refusal: null,
-      notice: completed ? cloudWords("cloud.web.checkout.paid") : null,
+      setupId: purchase?.status === "completed" ? purchase.setupId : null,
+      notice: purchase?.status === "completed" ? cloudWords("cloud.web.checkout.paid") : null,
     });
   });
 
@@ -262,7 +274,11 @@ export function registerCloudComputerPortal(
     reply: FastifyReply,
     store: CloudComputerStore,
     session: PortalSession | undefined,
-    input: { readonly refusal: CloudComputerRefusal | null; readonly notice: string | null },
+    input: {
+      readonly refusal: CloudComputerRefusal | null;
+      readonly notice: string | null;
+      readonly setupId?: string | null;
+    },
   ): Promise<string | FastifyReply> {
     let state: CloudComputerLanding;
     if (!session) {
@@ -278,6 +294,24 @@ export function registerCloudComputerPortal(
       const computers = await store.listForAccount(account);
       const current = currentComputer(computers);
       if (store.salesClosed && computers.length === 0) return unavailable(reply);
+      const setUpNow =
+        current && current.id === input.setupId && !current.adoptsDeploymentId ? current : null;
+      // Set up before its buyer came back: the same front door opens it at once.
+      if (setUpNow?.status === "ready" && !setUpNow.deletion) return reply.redirect("/", 303);
+      if (setUpNow?.status === "preparing") {
+        // The front door follows a fresh setup through to the workspace. Leave
+        // ordinary status checks on the management page.
+        void reply.header("refresh", `${cloudComputerPreparingRefreshSeconds}; url=/`);
+        return sendBrowserPage(reply, {
+          body: cloudComputerSetupBody({
+            account: pageAccount(session),
+            computer: setUpNow,
+            portalHost: portalOrigin.host,
+          }),
+          fonts,
+          title: titles,
+        });
+      }
       state = current
         ? {
             kind: "computer",

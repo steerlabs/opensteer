@@ -54,7 +54,7 @@ import { activityItem, messageItem, taskItem, boundedThreadItems } from "../thre
 import { productToolOutput } from "../tool-output.js";
 import { stripRefs } from "@opensteer/shared/stripRefs";
 import { isDeepStrictEqual } from "node:util";
-import { assertTaskFolderAccess, ThreadService } from "../../threads/thread-service.js";
+import { assertTaskFolderAccess, ThreadService, returnHint } from "../../threads/thread-service.js";
 import {
   threadWaitEnding,
   ThreadWaitService,
@@ -70,6 +70,8 @@ import {
 import {
   admitExecution,
   admitExecutionComputer,
+  admittedExecutionComputers,
+  effectiveConnectionGrant,
   chatWaitingError,
   commandNotFoundMessage,
   commandSubject,
@@ -1792,6 +1794,11 @@ export class ProductToolHandlers {
         });
       if (!thread) throw hiddenTarget("Task is unavailable");
       return {
+        ...(input.mode !== "wait" &&
+        !delivered.wasDuplicate &&
+        delivered.input.state !== "cancelled"
+          ? await this.#queuedReply(caller, thread.environmentId)
+          : {}),
         initialMessageId: delivered.message.id,
         disposition:
           delivered.input.state === "cancelled"
@@ -1885,8 +1892,16 @@ export class ProductToolHandlers {
           });
         }
         // `prepareDelegation` admitted the computer before reading anything about it.
-        if (!this.#takesWork(environment.id))
+        if (!this.#takesWork(environment.id)) {
+          const notice = await this.#threads.returning(claims.requestedBy, environment.id);
+          if (notice) {
+            throw conflict(
+              `${returnHint(notice)} Wait until the computer reconnects before trying again.`,
+              true,
+            );
+          }
           throw conflict("Selected computer is not connected", true);
+        }
         const harness = await this.#store.getHarnessInstance(delegateInput.harnessInstanceId);
         if (!harness?.enabled)
           throw badRequest("Selected AI account is disabled or unavailable", chooseExecutionNext);
@@ -2108,6 +2123,9 @@ export class ProductToolHandlers {
         ),
     );
     return {
+      ...(delivered.disposition === "pending" || delivered.disposition === "run-queued"
+        ? await this.#queuedReply(caller, thread.environmentId)
+        : {}),
       ...(delivered.disposition === "pending"
         ? { paused: delivered.inputQueuePaused ?? thread.inputQueuePaused }
         : {}),
@@ -2506,12 +2524,18 @@ export class ProductToolHandlers {
             })
           : connectedTask;
       const work = await this.#readTaskWork(caller, [threadId]);
+      const workspaceReturn =
+        result.status === "offline" || result.status === "timed_out"
+          ? await this.#returning(caller, target.environmentId)
+          : undefined;
+      const keepWaiting = `To keep waiting, call ${input.delegationId ? "opensteer_delegation_wait" : "opensteer_task_wait"}.`;
       // Oldest first, so the last item is where the next wait resumes.
       const items = boundedThreadItems(
         result.messages.map((message) => messageItem(message, 20_000)),
       );
       return {
         status: result.status,
+        ...(workspaceReturn ? { workspaceReturn } : {}),
         work: work.get(threadId) ?? idleTaskWork,
         ...(task ? { task: taskItem(task.assignment, task.result) } : {}),
         ...(result.run
@@ -2547,23 +2571,29 @@ export class ProductToolHandlers {
               ? {
                   next: [
                     waitTimedOutText,
-                    this.#isEnvironmentConnected(target.environmentId)
-                      ? await this.#taskStartHint(target, result.run?.status)
-                      : "The computer was asleep. It was asked to wake and is not connected yet.",
+                    workspaceReturn
+                      ? returnHint(workspaceReturn)
+                      : this.#isEnvironmentConnected(target.environmentId)
+                        ? await this.#taskStartHint(target, result.run?.status)
+                        : "The computer was asleep. It was asked to wake and is not connected yet.",
                     ...(waitId && caller.kind === "run"
                       ? [
                           "With nothing else to do, end your reply: the result comes back to you by itself.",
                         ]
                       : []),
                     // By name: after a delegation that waited, "again" could start the work twice.
-                    `To keep waiting, call ${input.delegationId ? "opensteer_delegation_wait" : "opensteer_task_wait"}.`,
+                    keepWaiting,
                   ]
                     .filter(Boolean)
                     .join(" "),
                 }
-              : assignment && task
-                ? { next: "The delegated reply, when collected here, is in task.result." }
-                : {}),
+              : workspaceReturn
+                ? {
+                    next: `${returnHint(workspaceReturn)} Wait for the computer to reconnect. ${keepWaiting}`,
+                  }
+                : assignment && task
+                  ? { next: "The delegated reply, when collected here, is in task.result." }
+                  : {}),
         hasMore: result.hasMore === true || items.length < result.messages.length,
       };
     } finally {
@@ -2574,6 +2604,35 @@ export class ProductToolHandlers {
       }
     }
   }
+  // Being able to read a task need not mean holding the computer that runs it.
+  async #returning(caller: AgentCaller, environmentId: EnvironmentId) {
+    if (this.#isEnvironmentConnected(environmentId)) return;
+    const notice = await this.#threads.returning(caller.userId, environmentId);
+    if (!notice) return;
+    const lineage = callerLineage(caller);
+    if (!lineage) return notice;
+    const grant = effectiveConnectionGrant(lineage.grant, caller.agentConnection?.bridgeSenders);
+    if (grant.scope === "selected") {
+      if (!grant.tasks) return;
+      const held = await admittedExecutionComputers(this.#store.database, caller.userId, grant, [
+        environmentId,
+      ]);
+      if (!held.has(environmentId)) return;
+    }
+    return notice;
+  }
+
+  async #queuedReply(caller: AgentCaller, environmentId: EnvironmentId) {
+    // A failed status read after delivery must never obscure its receipt.
+    const workspaceReturn = await this.#returning(caller, environmentId).catch(() => undefined);
+    return workspaceReturn
+      ? {
+          workspaceReturn,
+          next: `${returnHint(workspaceReturn)} Already queued. Use opensteer_task_wait to follow it.`,
+        }
+      : {};
+  }
+
   /** The newest task on `threadId` that this very caller assigned, if it assigned one. */
   async #assignedTask(caller: AgentCaller, threadId: Thread["id"]) {
     if (caller.kind === "connection") return undefined;

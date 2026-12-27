@@ -276,6 +276,7 @@ export function useWorkspaceWake(
         ? `Your Cloud Computer was shut down. ${workspaceSettings} Choose Start computer.`
         : `Linux was stopped manually. ${workspaceSettings} Choose Start Linux.`,
     };
+  if (computer.returning !== undefined) return { sends, waking: true, message: computer.returning };
   if (current?.phase === "waiting" || (!current && sends && waking))
     return {
       sends,

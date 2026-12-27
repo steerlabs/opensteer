@@ -29,6 +29,7 @@ export function ComposerPills(props: {
   readonly blockedReason?: string | null | undefined;
   /** A word or two on what the account is missing, such as "Sign in". */
   readonly missing?: string | null | undefined;
+  readonly returning?: string | undefined;
   readonly disabledReason: string | null;
   readonly driverKind?: string | undefined;
   readonly engineName: string;
@@ -47,20 +48,23 @@ export function ComposerPills(props: {
   const level = props.model ? reasoningLevel(props.model, props.modelOptions) : null;
   const label = `${props.engineName} · ${props.modelLabel}`;
   const fullLabel = `AI: ${label}${reasoningLabel === null ? "" : ` · ${reasoningLabel}`}`;
-  const accountBlockedReason = props.pending === true ? null : (props.blockedReason ?? null);
+  const accountBlockedReason =
+    props.pending === true || props.returning !== undefined ? null : (props.blockedReason ?? null);
   const independentBlockedReason =
     props.model?.unavailableReason ?? accessModeUnavailableReason(props.accessMode, props);
   const blockedReason = accountBlockedReason ?? independentBlockedReason;
   const blocked = blockedReason !== null;
   const summary =
+    props.returning ||
     [reasoningLabel, blocked ? (props.missing ?? "Unavailable") : null]
       .filter(Boolean)
-      .join(" · ") || null;
+      .join(" · ") ||
+    null;
   // The model and its effort read as one phrase, "GPT-6.1 Terra Extra high".
   // Short of room the effort gives way to its bars first; only the model alone
   // is ever shortened.
   const fit = useFittedForm(
-    [[props.modelLabel, summary], [props.modelLabel]].map((words) =>
+    [[props.modelLabel, summary], [props.returning || props.modelLabel]].map((words) =>
       words.filter(Boolean).join(" "),
     ),
   );
@@ -75,7 +79,7 @@ export function ComposerPills(props: {
         ]
           .filter(Boolean)
           .join(". ")}
-        accessibilityLabel={fullLabel}
+        accessibilityLabel={props.returning ? `${fullLabel} · ${props.returning}` : fullLabel}
         accessibilityRole="button"
         accessibilityState={{ disabled: props.disabledReason !== null }}
         onPress={() => {
@@ -98,8 +102,8 @@ export function ComposerPills(props: {
             onLayout={fit.onText}
             style={[styles.name, blocked && styles.blocked]}
           >
-            {props.modelLabel}
-            {fit.form !== props.modelLabel && summary ? (
+            {props.returning && fit.form === props.returning ? props.returning : props.modelLabel}
+            {fit.form !== props.modelLabel && fit.form !== props.returning && summary ? (
               <Text style={styles.summary}> {summary}</Text>
             ) : null}
           </Text>

@@ -371,15 +371,23 @@ export class CloudComputerStore {
     }
   }
 
-  async checkoutCompleted(accountId: ControlPlaneAccountId, requestId: string): Promise<boolean> {
-    const completed = await this.#db
-      .selectFrom("cloudComputerCheckouts")
-      .select("requestId")
-      .where("accountId", "=", accountId)
-      .where("requestId", "=", requestId)
-      .where("status", "=", "completed")
+  async checkoutStatus(accountId: ControlPlaneAccountId, requestId: string) {
+    // Only the computer this checkout first set up can open after it. An old
+    // receipt, renewal or move never chooses a destination for the person.
+    return this.#db
+      .selectFrom("cloudComputerCheckouts as purchase")
+      .leftJoin("cloudComputers as computer", (join) =>
+        join
+          .onRef("purchase.stripeSessionId", "=", "computer.stripeCheckoutId")
+          .onRef("purchase.accountId", "=", "computer.accountId")
+          .on("purchase.targetComputerId", "is", null)
+          .on("purchase.adoptDeploymentId", "is", null)
+          .on("computer.adoptDeploymentId", "is", null),
+      )
+      .select(["purchase.status", "computer.id as setupId"])
+      .where("purchase.accountId", "=", accountId)
+      .where("purchase.requestId", "=", requestId)
       .executeTakeFirst();
-    return Boolean(completed);
   }
 
   async checkout(
@@ -3736,6 +3744,19 @@ export class CloudComputerStore {
     if (row.personalLinux && !(await homeMayStartWork(tx, { computerId: id, now: this.#now() })))
       throw new ControlPlaneError("unavailable", "This Home is starting. Try again shortly.");
     return { subject: row.accountId, generation: row.generation, personalLinux: row.personalLinux };
+  }
+
+  /** Only a positive power observation, never keys, addresses, workers or a wake. */
+  async workspacePower(
+    id: CloudComputerId,
+    authorization: string | undefined,
+    input: WorkspaceWake,
+  ) {
+    await this.#db.transaction().execute((tx) => this.#workspaceHome(tx, id, authorization, input));
+    const workspace = (await this.#options.workspaces?.views([id]))?.get(id);
+    return workspace?.state === "running" || workspace?.state === "starting"
+      ? workspace.state
+      : undefined;
   }
 
   async wakeWorkspace(

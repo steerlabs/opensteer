@@ -391,6 +391,7 @@ export const opensteer_task_create = defineAgentTool({
   output: opensteer_task_delegate.output
     .extend({
       ...TaskDecisionFields,
+      workspaceReturn: ThreadWaitOutputSchema.shape.workspaceReturn,
       initialMessageId: MessageIdSchema.optional(),
       disposition: z.enum(["cancelled", "pending", "steering", "run-queued"]).optional(),
     })

@@ -5,6 +5,8 @@ import {
   cloudComputerDeleteConfirmation,
   cloudComputerReadinessDeadline,
   managedWorkspaceWakePath,
+  managedWorkspaceStatusPath,
+  workspacePowerHeader,
   workspaceStartsAnewHeader,
   type CloudComputerId,
   type LinuxWorkspace,
@@ -21,7 +23,11 @@ integration("Account without a workspace provider", () => {
   const f = cloudComputerFixture();
   it("leaves the wake and owner workspace routes unregistered", async () => {
     const { id } = await f.buy();
-    for (const url of [managedWorkspaceWakePath(id), accountCloudComputerWorkspacePath(id)]) {
+    for (const url of [
+      managedWorkspaceWakePath(id),
+      managedWorkspaceStatusPath(id),
+      accountCloudComputerWorkspacePath(id),
+    ]) {
       expect((await f.http({ method: "POST", url, payload: {} })).statusCode).toBe(404);
     }
   });
@@ -129,10 +135,10 @@ integration("optional Linux workspaces", () => {
     expect((await requestAs(account, "POST", path, authorize)).statusCode).toBe(200);
     const { clientId, clientSecret } = boot.managedHome!.oidc;
     const requestId = "5f486a40-b9c0-4423-a772-67b2573179c4";
-    const request = (generation = computer.generation) =>
+    const request = (generation = computer.generation, url = managedWorkspaceWakePath(id)) =>
       f.http({
         method: "POST",
-        url: managedWorkspaceWakePath(id),
+        url,
         headers: {
           authorization: "Basic " + Buffer.from(clientId + ":" + clientSecret).toString("base64"),
         },
@@ -157,6 +163,18 @@ integration("optional Linux workspaces", () => {
     expect((await request()).statusCode).toBe(503);
     expect(wake).not.toHaveBeenCalled();
     expect((await report((await getDesired(id))!)).json()).toEqual({ recorded: true });
+    const status = managedWorkspaceStatusPath(id);
+    expect((await request(computer.generation + 1, status)).statusCode).toBe(403);
+    for (const power of ["running", "starting", "stopped", "failed"] as const) {
+      views.mockResolvedValueOnce(new Map([[id, { ...state, state: power }]]));
+      const result = await request(computer.generation, status);
+      expect(result.statusCode).toBe(204);
+      expect(result.headers[workspacePowerHeader]).toBe(
+        power === "running" || power === "starting" ? power : undefined,
+      );
+      expect(result.body).toBe("");
+    }
+    expect(wake).not.toHaveBeenCalled();
     const accepted = await request();
     expect(accepted.statusCode).toBe(204);
     expect(accepted.headers).not.toHaveProperty(workspaceStartsAnewHeader);

@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { ThreadAccessModeSchema, type ThreadAccessMode } from "@opensteer/core";
 import { HarnessInstanceCatalogSchema } from "@opensteer/protocol";
+import { accountNote } from "./execution-menu.js";
 import type { EnvironmentSummary, HarnessSummary } from "./client.js";
 import {
   compatibleThreadPlacements,
+  quietReturn,
   defaultThreadPlacement,
   resolveThreadPlacement,
   threadPlacementOptions,
@@ -174,6 +176,115 @@ describe("Thread placement", () => {
       const options = threadPlacementOptions([computer], [{ ...harnesses[0]!, name: name! }]);
       expect(options[0]?.accountName).toBe(expected);
     }
+  });
+
+  it.each([
+    ["restarting", "Restarting, about 2 min"],
+    ["checking", "Checking…"],
+    ["updating", "Updating, about 2 min"],
+    ["starting", "Starting, about 2 min"],
+    ["waking", "Waking, about 15 sec"],
+    [undefined, "Offline"],
+  ] as const)("keeps the selected model unavailable but explains %s", (workspaceReturn, label) => {
+    const computer = environment("environment-main", "main", "Cloud Computer", []);
+    const [account] = threadPlacementOptions(
+      [
+        {
+          ...computer,
+          managedWorkspace: true,
+          workspaceReturn: workspaceReturn && {
+            reason: workspaceReturn,
+            expectedAt: "2026-12-26T12:02:00.000Z",
+            expiresAt: "2026-12-26T12:04:00.000Z",
+          },
+          connected: false,
+          status: "disconnected",
+          can: { executeTasks: false, wakeWorkspace: true },
+        },
+      ],
+      harnesses,
+    );
+    expect(account?.available).toBe(false);
+    expect(accountNote(account!)).toBe(label);
+    const held = quietReturn(account!);
+    expect(accountNote(held)).toBe(workspaceReturn ? "" : "Offline");
+    expect(held.available).toBe(false);
+    expect(accountNote(account!)).toBe(label);
+  });
+
+  it("says why the Home rules an account out, not when its computer is back", () => {
+    const reason = "Your company allows other AI services only.";
+    const away = (computer: EnvironmentSummary, executeTasks: boolean): EnvironmentSummary => ({
+      ...computer,
+      workspaceReturn: {
+        reason: "restarting",
+        expectedAt: "2026-12-26T12:02:00.000Z",
+        expiresAt: "2026-12-26T12:04:00.000Z",
+      },
+      connected: false,
+      status: "disconnected",
+      can: { executeTasks, wakeWorkspace: true },
+    });
+    const ready = environment("environment-main", "main", "Cloud Computer", [
+      { driverKind: "codex", readiness: "configured" },
+    ]);
+    const [codex] = harnesses.filter(
+      ({ driverKind, environmentId }) =>
+        driverKind === "codex" && environmentId === "environment-main",
+    );
+    const ruledOut = [
+      threadPlacementOptions([away(ready, false)], [{ ...codex!, refused: reason }]),
+      threadPlacementOptions(
+        [
+          away(
+            {
+              ...ready,
+              harnessDrivers: [
+                { driverKind: "codex", readiness: "unavailable", reason, withheld: true },
+              ],
+            },
+            true,
+          ),
+        ],
+        [codex!],
+      ),
+      threadPlacementOptions(
+        [
+          away(
+            {
+              ...ready,
+              harnessCatalogs: ready.harnessCatalogs.map(
+                (catalog) =>
+                  ({
+                    ...catalog,
+                    models:
+                      catalog.status === "ready"
+                        ? catalog.models.map((model) => ({
+                            ...model,
+                            unavailableReason: reason,
+                            withheld: true,
+                          }))
+                        : [],
+                  }) as never,
+              ),
+            },
+            true,
+          ),
+        ],
+        [codex!],
+      ),
+    ];
+    for (const [account] of ruledOut) {
+      expect(account).toMatchObject({ available: false, detail: reason, withheld: true });
+      expect(account).not.toHaveProperty("returning");
+    }
+    // Turned off by the person: waiting for the computer changes nothing about it.
+    const [off] = threadPlacementOptions([away(ready, true)], [{ ...codex!, enabled: false }]);
+    expect(off).toMatchObject({ available: false, availability: "disabled" });
+    expect(off).not.toHaveProperty("returning");
+    expect(accountNote(off!)).toBe("Turned off");
+    const [restarting] = threadPlacementOptions([away(ready, false)], [codex!]);
+    expect(restarting?.returning).toBe("Restarting, about 2 min");
   });
 
   it("offers the accounts of a computer that sleeps only where a task wakes it, and no sign-in there", () => {

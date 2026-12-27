@@ -1658,10 +1658,14 @@ export type RunnerPowerSleeping = z.infer<typeof RunnerPowerSleepingSchema>;
  */
 export const runnerPlannedStopCapability = "runner-planned-stop-v1" as const;
 
+/** A stop for a Runner update, only when both peers understand the reason. */
+export const runnerUpdateStopCapability = "runner-update-stop-v1" as const;
+
 export const RunnerStoppingSchema = z.strictObject({
   ...fencedMessageBase,
   requestId: CorrelationIdSchema,
   type: z.literal("runner.stopping"),
+  updating: z.literal(true).optional(),
 });
 export type RunnerStopping = z.infer<typeof RunnerStoppingSchema>;
 
@@ -3021,6 +3025,7 @@ export const HostToRunnerMessageSchema = z.discriminatedUnion("type", [
     acceptsPowerState: z.literal(true).optional(),
     /** The Home records `runner.stopping` and answers `host.stopping.recorded`. */
     acceptsPlannedStop: z.literal(true).optional(),
+    acceptsUpdateStop: z.literal(true).optional(),
     acceptsBrowserExit: z.literal(true).optional(),
     /** The Home understands `runner.device.facts` and may send `host.device.look`. */
     acceptsDeviceFacts: z.literal(true).optional(),
