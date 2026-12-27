@@ -997,7 +997,7 @@ async function main(): Promise<void> {
   if (
     receivedSignal === "SIGTERM" &&
     process.exitCode === undefined &&
-    (process.platform === "linux" || (process.platform === "darwin" && receipt))
+    (process.platform === "linux" || process.platform === "darwin")
   ) {
     // Work has drained, any requested proof is on disk and the lock is released.
     // An aborted catalog fetch can still hold a socket or a native DNS lookup.
