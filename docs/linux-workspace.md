@@ -423,9 +423,9 @@ doesn't start here. A refusal shows the current choices when available.
 If a connection drops during the command, check what happened before trying
 again. The command may already have changed something elsewhere.
 
-After an ordinary run, one temporary computer stays for up to five minutes
-so your next command can start at once. A command with a memory request
-releases its computer when done.
+After an ordinary run its temporary computer stays for about two minutes, so
+your next commands can start at once. Of several that worked together, each
+stays. A command with a memory request releases its computer when done.
 
 On a new Cloud Computer this is on. Turn it off or on in **Settings → Account →
 Cloud Computer** with **Extra computers for heavy work**. While it is off,
