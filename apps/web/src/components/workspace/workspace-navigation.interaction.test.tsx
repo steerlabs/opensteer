@@ -1022,6 +1022,13 @@ describe("narrow screens", () => {
       expect(home()).toContain("thread--sheet-closed");
     });
 
+    it("opens the composer over the current page when starting an automation", async () => {
+      await mount((source) => `/automations${tabSearch(pageTab(source))}`, { width: 390 });
+      await click(element(".automations-head .btn"));
+      await until("New task stayed folded", () => expect(home()).toContain("thread--sheet-open"));
+      expect(placeParams(history.at(-1)!.search)).toBe(placeParams(tabSearch(pageTab())));
+    });
+
     it("brings New task forward when it is chosen, and the page when a page is", async () => {
       const kept = { note: "what the page saved" };
       await mount(
