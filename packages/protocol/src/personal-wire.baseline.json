@@ -58346,6 +58346,28 @@
       }
      ]
     },
+    "groupedNextBefore": {
+     "anyOf": [
+      {
+       "type": "string",
+       "maxLength": 4096
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "ungroupedNextBefore": {
+     "anyOf": [
+      {
+       "type": "string",
+       "maxLength": 4096
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "taskCounts": {
      "type": "object",
      "properties": {
@@ -144328,6 +144350,28 @@
          }
         },
         "nextBefore": {
+         "anyOf": [
+          {
+           "type": "string",
+           "maxLength": 4096
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "groupedNextBefore": {
+         "anyOf": [
+          {
+           "type": "string",
+           "maxLength": 4096
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "ungroupedNextBefore": {
          "anyOf": [
           {
            "type": "string",

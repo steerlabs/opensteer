@@ -586,6 +586,10 @@ export const PersonalShellSnapshotSchema = z.object({
   /** The newest settled open tasks; `nextBefore` pages the rest with `tasks.page`. */
   recentTaskIds: z.array(ThreadIdSchema).max(personalShellSettledTasks),
   nextBefore: z.string().max(4096).nullable(),
+  /** Settled tasks in groups beyond the initial list. Older Homes only have the ordinary cursor. */
+  groupedNextBefore: z.string().max(4096).nullable().optional(),
+  /** Show more continues past the group members already listed. */
+  ungroupedNextBefore: z.string().max(4096).nullable().optional(),
   /** Bounded counts: each window counts at most 10,000 (draw more as "10,000+"). */
   taskCounts: z.object({ active: z.int().nonnegative(), open: z.int().nonnegative() }),
   /**

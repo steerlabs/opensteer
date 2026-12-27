@@ -17,7 +17,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createDatabase } from "./connection.js";
 import { seedPersonalFixture } from "./personal-fixture.test-support.js";
 import { readPersonalSettings } from "./personal-settings-store.js";
-import { readPersonalTaskPage } from "./personal-task-store.js";
+import { readPersonalShellSnapshot } from "./snapshot-store.js";
+import { decodeTaskCursor, encodeTaskCursor, readPersonalTaskPage } from "./personal-task-store.js";
 import { listQuietTasks } from "./quiet-tasks.js";
 import { threadPathLinks } from "./store-primitives.js";
 import { setThreadDone } from "./task-done.js";
@@ -185,6 +186,46 @@ async function fixture() {
     userId,
   };
 }
+
+it("pages just the group members past the Home's first settled tasks", async () => {
+  const { database, userId, make, group, file } = await fixture();
+  const sales = await group("Sales");
+  const first = await make("Older");
+  const second = await make("Newer");
+  for (let i = 0; i < 28; i++) await make(`Loose ${i}`);
+  const shell = async () => {
+    const cut = await readPersonalShellSnapshot(database, { viewerId: userId });
+    if (cut.kind !== "snapshot") throw new Error("Expected a shell snapshot");
+    return cut.snapshot;
+  };
+  expect((await shell()).groupedNextBefore).toBeNull();
+  await file(first, sales);
+  await file(second, sales);
+  const cut = await shell();
+  expect(cut.nextBefore).not.toBeNull();
+  const page = (cursor: string) =>
+    readPersonalTaskPage(database, {
+      viewerId: userId,
+      window: "recent",
+      limit: 1,
+      before: decodeTaskCursor(cursor, "recent"),
+    });
+  let loose = await page(cut.ungroupedNextBefore!);
+  const rest = loose.tasks.map((t) => t.id);
+  while (loose.nextBefore) {
+    loose = await page(encodeTaskCursor(loose.nextBefore));
+    rest.push(...loose.tasks.map((t) => t.id));
+  }
+  expect(rest).not.toContain(first);
+  expect(rest).not.toContain(second);
+  expect(rest.length).toBeGreaterThan(0);
+  const a = await page(cut.groupedNextBefore!);
+  expect(a.tasks.map(({ id }) => id)).toEqual([second]);
+  const b = await page(encodeTaskCursor(a.nextBefore!));
+  expect(b.tasks.map(({ id }) => id)).toEqual([first]);
+  expect(b.hasMore).toBe(false);
+  expect((await page(cut.nextBefore!)).tasks[0]?.groupId).toBeNull();
+});
 
 it("keeps a person's groups in their order, one to a name", async () => {
   const { database, group, move, names, userId } = await fixture();
