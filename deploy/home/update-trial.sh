@@ -38,9 +38,8 @@ remove_trial_objects() {
 }
 
 room_for_trial() {
-  local root space used free size available need
-  # Both limits, plus 384 MiB for the live Home. Leave room for the restored
-  # database, its indexes and WAL on Docker's disk, even after pulling images.
+  local root space used free size available need images image_device volume_device image_free
+  # Both limits, plus 384 MiB for the live Home.
   if [[ ${OPENSTEER_HOME_STOPPED_TRIAL:-false} != true || ${1:-} == stopped ]]; then
     available=$(awk '/^MemAvailable:/ {print int($2 / 1024)}' /proc/meminfo) &&
       [[ $available =~ ^[0-9]+$ ]] || return 1
@@ -52,23 +51,42 @@ room_for_trial() {
       return 1
     fi
   fi
-  root=$(docker info --format '{{.DockerRootDir}}') &&
-    space=$(df -Pm -- "$root" | awk 'NR == 2 { print $3, $4 }') && read -r used free <<< "$space" &&
+  # The trial-data volume shares the live database's disk. On a Cloud Computer
+  # volumes is a bind mount from the data disk, separate from Docker's images.
+  # The rollback dump is made after removing the trial. room_for_release checks
+  # it separately at home_dir before the switch.
+  root=$(docker info --format '{{.DockerRootDir}}') && [[ $root == /* ]] &&
+    space=$(df -Pm -- "$root/volumes" | awk 'NR == 2 { print $3, $4 }') && read -r used free <<< "$space" &&
     size=$(postgres_tool psql -XAtc 'select pg_database_size(current_database())') &&
     [[ $size =~ ^[0-9]+$ && $used =~ ^[0-9]+$ && $free =~ ^[0-9]+$ ]] ||
     { echo 'Could not check disk space for the temporary database.' >&2; return 1; }
-  # Only request growth for a shortfall. The extra space stays on the disk
-  # after the trial. A repeat check before the pull includes the images.
   if [[ ${1:-} == stopped ]]; then
     # Five minutes plus one per GiB, at most fifteen minutes in all.
     trial_seconds=$((300 + 60 * ((size + 1073741823) / 1073741824)))
     if ((trial_seconds > 900)); then trial_seconds=900; fi
   fi
+  # The restored database, indexes and WAL coexist with pulled images.
   need=$((512 + size / 524288))
-  if [[ ${1:-} == before-pull ]]; then need=$((need + $(release_image_mib))); fi
-  ((free >= need)) && return 0
-  echo "The temporary database needs about $need MiB free. Docker has $free MiB." >&2
-  request_update_space "$((used + need))"
+  if [[ ${1:-} == before-pull ]]; then
+    images=$(release_image_mib) && [[ $images =~ ^[0-9]+$ ]] &&
+      image_device=$(stat -Lc %d -- "$root") && volume_device=$(stat -Lc %d -- "$root/volumes") &&
+      [[ $image_device =~ ^[0-9]+$ && $volume_device =~ ^[0-9]+$ ]] ||
+      { echo "Could not identify Docker's disks." >&2; return 1; }
+    if [[ $image_device == "$volume_device" ]]; then
+      need=$((need + images))
+    else
+      image_free=$(df -Pm -- "$root" | awk 'NR == 2 { print $4 }') && [[ $image_free =~ ^[0-9]+$ ]] ||
+        { echo "Could not check disk space for the images." >&2; return 1; }
+    fi
+  fi
+  if ((free < need)); then
+    echo "The trial needs about $need MiB free on the database disk. It has $free MiB." >&2
+    request_update_space "$((used + need))"
+  elif [[ -n ${image_free:-} ]] && ((image_free < images)); then
+    echo "Docker's image disk has $image_free MiB free. The images take about $images." >&2
+  else
+    return 0
+  fi
   wait_reason=disk
   return 1
 }
