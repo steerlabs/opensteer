@@ -206,6 +206,41 @@ describe("composer connection transitions", () => {
     expect(stop).toHaveBeenCalledOnce();
   });
 
+  it("keeps a second Stop press or a held Enter from resuming queued work", async () => {
+    const node = document.body.appendChild(document.createElement("div"));
+    root = createRoot(node);
+    const stop = vi.fn(async () => undefined);
+    const resume = vi.fn(async () => undefined);
+    const props = { onSend: vi.fn(), onStop: stop, placeholder: "Reply…" };
+    act(() => root.render(<Composer {...props} running />));
+    const first = node.querySelector<HTMLButtonElement>(".composer__stop")!;
+    first.focus();
+    await act(async () => first.click());
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      act(() => root.render(<Composer {...props} onResume={resume} />));
+      const next = node.querySelector<HTMLButtonElement>(".composer__resume")!;
+      await act(async () => next.click());
+      expect(stop).toHaveBeenCalledOnce();
+      expect(resume).not.toHaveBeenCalled();
+      expect(next).not.toBe(first);
+      const enter = (repeat: boolean) =>
+        act(async () => {
+          composerField(node).dispatchEvent(
+            new KeyboardEvent("keydown", { key: "Enter", repeat, bubbles: true }),
+          );
+        });
+      await enter(false);
+      act(() => void vi.advanceTimersByTime(600));
+      await enter(true);
+      expect(resume).not.toHaveBeenCalled();
+      await enter(false);
+      expect(resume).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("brings the last message back with Up in an empty field only", async () => {
     const node = document.createElement("div");
     document.body.append(node);

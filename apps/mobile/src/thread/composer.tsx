@@ -27,6 +27,7 @@ import {
   useHostSelector,
   useMainComputerAway,
   useModelName,
+  useResumeDelay,
   useTaskExecution,
 } from "@opensteer/client/react";
 import { VoiceDock, VoiceMic } from "../voice/controls.js";
@@ -401,6 +402,9 @@ export const Composer = memo(function Composer(props: {
   const resting = room.compact && !view.expanded;
   // While dictating, Send is in the dictation bar and Stop keeps its place here.
   const showStop = view.stopBesideSend || (dictating && props.running && !readOnly);
+  const delayResume = useResumeDelay(
+    showStop || view.action === "stop" ? "stop" : view.action === "resume" ? "resume" : undefined,
+  );
   // A narrow reply lane gives up the microphone before Stop or Send.
   const showMic = !dictating && !voiceOn && (!resting || room.fits(showStop ? 3 : 2));
   const canSend = view.canSend || (dictating && !disabled && !sending && staged.settled);
@@ -921,8 +925,9 @@ export const Composer = memo(function Composer(props: {
                               />
                             ) : view.action === "resume" ? (
                               <ComposerAction
+                                key="resume"
                                 busy={resumeAction.running}
-                                disabled={disabled || away !== null}
+                                disabled={delayResume || disabled || away !== null}
                                 kind="resume"
                                 label="Resume"
                                 onPress={() => void resumeAction.run()}
