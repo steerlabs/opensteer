@@ -26,6 +26,7 @@ import { startOfDay } from "./automation-presentation.js";
 import { threadStartWait } from "./thread-activity.js";
 import { mergeTaskEntries, taskOrderKeyOf } from "./task-entries.js";
 import { chatTimeLabel, managerWords } from "./personal-manager.js";
+import { placeList } from "./places.js";
 import { conversationSurfaces, type SurfaceItem } from "./surfaces.js";
 import { formatRelativeTime } from "./thread-list-model.js";
 import { hasUnseenRunFailure, isThreadUnread } from "./thread-unread.js";
@@ -144,6 +145,7 @@ export interface TaskList {
   readonly running: number;
   /** Whether the Host holds more of these tasks than this client has read. */
   readonly hasMore: boolean;
+  readonly hasMoreGroups?: boolean;
 }
 
 /** Everything a task list is drawn from, and nothing else. */
@@ -189,8 +191,64 @@ export interface TaskListOptions {
   readonly previous?: Pick<TaskList, "open"> | null | undefined;
 }
 
-// The tab store belongs to the client and stays the same across its snapshot publications.
-const taskRows = new WeakMap<TaskListSource["tabs"], ReadonlyMap<string, TaskRow>>();
+interface DrawnRow {
+  readonly entry: TaskEntry;
+  readonly held: ThreadSummary;
+  readonly placement: TaskPlacement | undefined;
+  readonly visited: string | undefined;
+  readonly row: TaskRow;
+}
+
+type DrawnList = Pick<TaskListSource, "assignments" | "taskGroups"> & {
+  readonly places: ReturnType<typeof placeList>;
+  readonly rows: Map<string, DrawnRow>;
+};
+
+// The tab store belongs to the client. Keep only its latest open and Done rows.
+const taskRows = new WeakMap<TaskListSource["tabs"], { open?: DrawnList; done?: DrawnList }>();
+
+function rowsFor(
+  snapshot: TaskListSource,
+  list: "open" | "done",
+  groups: Pick<ReadonlySet<string>, "has">,
+) {
+  const { tabs, assignments, taskGroups } = snapshot;
+  const places = placeList(snapshot);
+  const shown = taskRows.get(tabs) ?? {};
+  const previous = shown[list];
+  const rows = new Map<string, DrawnRow>();
+  shown[list] = { assignments, places, taskGroups, rows };
+  taskRows.set(tabs, shown);
+  const heldById = new Map(snapshot.threads.map((thread) => [thread.id, thread]));
+  return (entry: TaskEntry, asks: readonly WaitingRequest[]) => {
+    const id = entry.thread.id;
+    const held = heldById.get(id) ?? entry.thread;
+    const placement = snapshot.taskPlacements?.get(id);
+    const visited = snapshot.threadVisits[id];
+    const prior = previous?.rows.get(id);
+    // Asking and waiting labels also follow the live Requests, Runs and account state.
+    if (
+      prior &&
+      prior.entry === entry &&
+      prior.held === held &&
+      prior.placement === placement &&
+      prior.visited === visited &&
+      previous?.taskGroups === taskGroups &&
+      asks.length === 0 &&
+      prior.row.tone !== "asking" &&
+      prior.row.tone !== "waiting" &&
+      (prior.row.tone !== "working" ||
+        (previous?.assignments === assignments && previous.places === places))
+    ) {
+      rows.set(id, prior);
+      return prior.row;
+    }
+    const next = rowOf(snapshot, entry, held, asks, groups);
+    const row = prior && sameTaskRow(prior.row, next) ? prior.row : next;
+    rows.set(id, { entry, held, placement, visited, row });
+    return row;
+  };
+}
 
 export function taskList(snapshot: TaskListSource, options: TaskListOptions = {}): TaskList {
   return arrange(
@@ -367,17 +425,13 @@ function arrange(
   const chats: TaskRow[] = [];
   const snoozed: TaskRow[] = [];
   const { openThreadId, previous } = options;
-  const previousRows = taskRows.get(snapshot.tabs);
-  const nextRows = new Map<string, TaskRow>();
+  const draw = rowsFor(snapshot, "open", groups);
   const holdOpen =
     openThreadId != null &&
     previous?.open.some(({ threadId, done }) => done && threadId === openThreadId) === true;
   let running = 0;
   for (const entry of entries) {
-    const next = rowOf(snapshot, entry, asks.get(entry.thread.id) ?? [], groups);
-    const held = previousRows?.get(next.threadId);
-    const row = held && sameTaskRow(held, next) ? held : next;
-    nextRows.set(row.threadId, row);
+    const row = draw(entry, asks.get(entry.thread.id) ?? []);
     if (entry.thread.chat && !row.done) {
       chats.push(row);
       continue;
@@ -396,7 +450,6 @@ function arrange(
     section.push({ kind: "task", id: row.threadId, row });
     orderKeys.set(row.threadId, taskOrderKeyOf(entry.thread));
   }
-  taskRows.set(snapshot.tabs, nextRows);
   for (const { id, name, orderKey, ...group } of snapshot.taskGroups ?? []) {
     const isPinned = placements?.get(id)?.pinned ?? group.pinned ?? false;
     const item = { id, name, pinned: isPinned, rows: [] };
@@ -432,6 +485,7 @@ function arrange(
     done,
     running,
     hasMore: tasks?.window.hasMore ?? false,
+    hasMoreGroups: tasks?.hasMoreGroups ?? tasks?.window.hasMore ?? false,
   };
 }
 
@@ -540,10 +594,16 @@ export function taskPlacementNow(list: Arranged, threadId: string): TaskPlacemen
  * Where moving a task one step up (-1) or down (1) its own section puts it, past any Done row
  * between; null at the section's end.
  */
-export function taskStep(list: Arranged, threadId: string, step: -1 | 1): TaskPlacement | null {
+export function taskStep(
+  list: Arranged & { readonly hasMore?: boolean },
+  threadId: string,
+  step: -1 | 1,
+): TaskPlacement | null {
   const now = standing(list, threadId);
   const after = now ? stepAmong(now.ids, threadId, step) : undefined;
-  return now && after !== undefined ? now.below(after) : null;
+  return now && after !== undefined
+    ? { ...now.below(after), ...(list.hasMore ? { step } : {}) }
+    : null;
 }
 
 /**
@@ -551,13 +611,13 @@ export function taskStep(list: Arranged, threadId: string, step: -1 | 1): TaskPl
  * stands in; null at that section's end.
  */
 export function taskGroupStep(
-  list: Pick<TaskList, "pinned" | "items" | "groups">,
+  list: Pick<TaskList, "pinned" | "items" | "groups"> & { readonly hasMore?: boolean },
   groupId: string,
   step: -1 | 1,
 ): TaskGroupPlacement | null {
   const pinned = list.groups.find(({ id }) => id === groupId)?.pinned === true;
   const after = stepAmong(openItemIds(pinned ? list.pinned : list.items), groupId, step);
-  return after === undefined ? null : { pinned, after };
+  return after === undefined ? null : { pinned, after, ...(list.hasMore ? { step } : {}) };
 }
 
 /**
@@ -606,13 +666,13 @@ function attributedRequests(
 function rowOf(
   snapshot: TaskListSource,
   entry: TaskEntry,
+  held: ThreadSummary,
   asks: readonly WaitingRequest[],
   groups: Pick<ReadonlySet<string>, "has">,
 ): TaskRow {
   const { thread } = entry;
   const pending = snapshot.taskPlacements?.get(thread.id);
   const groupId = (pending?.groupId === undefined ? thread.groupId : pending.groupId) ?? null;
-  const held = snapshot.threads.find(({ id }) => id === thread.id) ?? thread;
   const originConnectionId = thread.originConnectionId ?? held.originConnectionId;
   const work = taskWorkView(thread);
   const rawFailureCode = entry.failureCode ?? thread.failureCode ?? null;
@@ -1100,9 +1160,10 @@ export function doneTaskList(snapshot: TaskListSource, deploymentId?: string): D
   const list = snapshot.doneTasks[deploymentId ?? mainDoneTasks];
   if (!list) return null;
   const groups = new Set<string>(snapshot.taskGroups?.map(({ id }) => id));
+  const draw = rowsFor(snapshot, "done", groups);
   const rows = list.entries
     .filter(({ thread }) => thread.listed && thread.doneAt !== null)
-    .map((entry) => rowOf(snapshot, entry, [], groups))
+    .map((entry) => draw(entry, []))
     .filter((row) => row.done && !row.unread)
     // Pages merge in asked order; Done reads newest Done first.
     .sort(

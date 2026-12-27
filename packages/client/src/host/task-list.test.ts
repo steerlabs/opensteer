@@ -66,6 +66,30 @@ const pending = Object.values(base.requests)
   .flat()
   .find((request) => request.status === "pending")!;
 
+it("builds just the changed working row when a reply arrives", () => {
+  const source = snapshot(Array.from({ length: 60 }, (_, i) => entry(i, "Work", "running", 2, 1)));
+  const tasks = source.tasks!;
+  let reads = 0;
+  const entries = tasks.entries.map(({ thread, ...rest }) => ({
+    ...rest,
+    thread: {
+      ...thread,
+      get work() {
+        reads++;
+        return thread.work;
+      },
+    },
+  }));
+  const draw = () => taskList({ ...source, tasks: { ...tasks, entries: [...entries] } });
+  expect(draw().running).toBe(60);
+  reads = 0;
+  const first = entries[0]!;
+  entries[0] = { ...first, thread: { ...first.thread, title: "Changed" } };
+  const next = draw();
+  expect(next.open.filter((row) => row.title === "Changed")).toHaveLength(1);
+  expect(reads).toBeLessThanOrEqual(6);
+});
+
 it("says stopped only for an interrupted run with no newer work", () => {
   const task = entry(1, "Review", "idle", 1, 1);
   const current = (change: Partial<ThreadSummary>) =>
@@ -481,15 +505,21 @@ describe("taskList", () => {
         usedBy: [{ taskId: ThreadIdSchema.parse(threadId(1)) }],
       }),
     ]);
-    const list = taskList(
-      snapshot(
-        [entry(1, "Flight award alerts", "running", 1, 0), entry(2, "Finished", "idle", 2, 1)],
-        { tabs },
-      ),
+    const source = snapshot(
+      [entry(1, "Flight award alerts", "running", 1, 0), entry(2, "Finished", "idle", 2, 1)],
+      { tabs },
     );
+    const list = taskList(source);
     expect(list.open[0]!.place).toBe("united.com");
     expect(list.open[0]!.line).toBe("On www.united.com");
     expect(list.open[1]!.place).toBeNull();
+    tabs.replaceRows(
+      [...tabs.rows.values()].map((tab) => ({ ...tab, url: "https://example.org" })),
+      true,
+    );
+    expect(taskList(source).open[0]!.place).toBe("example.org");
+    tabs.replaceRows([], true);
+    expect(taskList(source).open[0]!.place).toBeNull();
   });
 
   it("deduplicates history and active entries using the freshest thread", () => {
@@ -1355,6 +1385,11 @@ describe("arranging the list", () => {
     expect(taskStep(list, "b", -1)).toEqual({ ...recent, after: "a" });
     expect(taskStep(list, "a", 1)).toEqual({ ...recent, after: "sales" });
     expect(taskStep(list, "b", 1)).toEqual({ ...recent, after: "c" });
+    expect(taskStep({ ...list, hasMore: true }, "b", 1)).toEqual({
+      ...recent,
+      after: "c",
+      step: 1,
+    });
     expect(taskStep(list, "c", 1)).toEqual({ ...recent, after: "empty" });
     expect(taskStep(list, "a", -1)).toBeNull();
     expect(taskStep(list, "p1", 1)).toEqual({ pinned: true, after: "ops" });
@@ -1387,6 +1422,11 @@ describe("arranging the list", () => {
     expect(taskGroupStep(list, "sales", -1)).toEqual({ pinned: false, after: null });
     expect(taskGroupStep(list, "sales", 1)).toEqual({ pinned: false, after: "b" });
     expect(taskGroupStep(list, "empty", -1)).toEqual({ pinned: false, after: "b" });
+    expect(taskGroupStep({ ...list, hasMore: true }, "empty", -1)).toEqual({
+      pinned: false,
+      after: "b",
+      step: -1,
+    });
     expect(taskGroupStep(list, "empty", 1)).toBeNull();
     expect(taskGroupStep({ ...list, items: [salesItem!, a!] }, "sales", -1)).toBeNull();
     expect(taskGroupStep(list, "gone", 1)).toBeNull();

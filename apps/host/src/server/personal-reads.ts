@@ -472,11 +472,12 @@ export function createPersonalReads(
       const viewerId = requireSession(context).user.id;
       const window = input.done ? "done" : input.active ? "active" : "recent";
       const result = await withPersonalSyncRead(database, async (tx) => {
+        const before = input.before ? decodeTaskCursor(input.before, window) : undefined;
         const page = await readPersonalTaskPage(tx, {
           viewerId,
           window,
           ...(input.limit ? { limit: input.limit } : {}),
-          ...(input.before ? { before: decodeTaskCursor(input.before, window) } : {}),
+          ...(before ? { before } : {}),
         });
         const threads = await readTaskPageThreads(
           tx,
@@ -520,7 +521,7 @@ export function createPersonalReads(
           }
           byteCount += bytes;
           tasks.push(entry);
-          last = taskBoundaryAt(window, task);
+          last = taskBoundaryAt(window, task, before);
         }
         const hasMore = page.hasMore || tasks.length < page.tasks.length;
         return {
