@@ -268,6 +268,7 @@ export const cloudComputerCopy = {
   "cloud.left.reason": "Opensteer moved to another computer.",
   "cloud.left.kept": `It’s kept until {date}. Restart the subscription before then and Opensteer moves back to it, with its browser and files as you left them. After that it’s deleted with its disk and snapshots, and nothing on it can be brought back. ${linuxErasure}`,
   "cloud.left.kept.app": `It’s kept until {date}. After that it’s deleted with its disk and snapshots, and nothing on it can be brought back. ${linuxErasure}`,
+  "cloud.left.kept.given": `It’s kept until {date}. Resume it before then and Opensteer can move back to it, with its browser and files as you left them. After that it’s deleted with its disk and snapshots, and nothing on it can be brought back. ${linuxErasure}`,
   // An operator gave it, and nobody pays for it.
   "cloud.given": "Opensteer gave you this Cloud Computer. There is nothing to pay.",
   "cloud.given.ended": "Opensteer ended this Cloud Computer.",
@@ -454,6 +455,7 @@ export function cloudComputerPriceLine(
 /** The day a computer that is off for its billing is deleted, or null while it has none. */
 export function cloudComputerLapseSentence(
   computer: {
+    readonly canReturn?: true | undefined;
     readonly given?: true | undefined;
     readonly lapseDeletesAt?: string | undefined;
     readonly left?: true | undefined;
@@ -461,6 +463,8 @@ export function cloudComputerLapseSentence(
   day: (iso: string) => string,
 ): string | null {
   if (!computer.lapseDeletesAt) return null;
+  if (computer.canReturn)
+    return cloudWords("cloud.left.kept.given", { date: day(computer.lapseDeletesAt) });
   const words = computer.left ? "cloud.left.kept" : "cloud.lapse.deletes";
   // A given one has no subscription to restart, so only the day and what is lost.
   return cloudWords(computer.given ? `${words}.app` : words, {

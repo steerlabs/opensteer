@@ -715,6 +715,30 @@ describe("what the Account reports about a Cloud Computer", () => {
     );
   });
 
+  it("lets its person resume a given one that Opensteer left, but not one that was taken back", () => {
+    const given = {
+      id,
+      egress: "assigned",
+      status: "suspended",
+      reason: "Opensteer moved to another computer.",
+      reasonCode: "cloud-computer-billing-problem",
+      given: true,
+      left: true,
+      lapseDeletesAt: "2027-01-08T12:00:00.000Z",
+    } as const;
+    const left = cloudComputerDetail({ ...given, canReturn: true }, "en-US");
+    expect(left.canResume).toBe(true);
+    expect(left.lapse).toBe(
+      "It’s kept until Jan 8, 2027. Resume it before then and Opensteer can move back to it, with its browser and files as you left them. After that it’s deleted with its disk and snapshots, and nothing on it can be brought back. If you have a Linux workspace, its files, installed software and workers are deleted too.",
+    );
+    // An operator holds it, or an earlier Account doesn't know how.
+    const held = cloudComputerDetail(given, "en-US");
+    expect(held.canResume).toBe(false);
+    expect(held.lapse).not.toContain("Resume");
+    const { left: _, ...ended } = given;
+    expect(cloudComputerDetail(ended, "en-US").canResume).toBe(false);
+  });
+
   it("shows the real setup steps, or nothing more than the honest one when there are none", () => {
     expect(cloudComputerDetail({ id, egress: "pending", status: "preparing" }).steps).toBeNull();
     expect(

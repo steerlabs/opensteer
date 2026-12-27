@@ -90,6 +90,11 @@ describe("Cloud Computer website pages", () => {
     expect(given).toContain("It’s kept until");
     for (const absent of ["$29", "/cloud-computer/billing", "Restart", "/cloud-computer/resume"])
       expect(given).not.toContain(absent);
+    // Opensteer left it, and nobody took it back: the words say Resume, and the button is there.
+    const returns = body({ given: true, canReturn: true });
+    expect(returns).toContain("Resume it before then");
+    expect(returns).toContain('action="/cloud-computer/resume"');
+    expect(returns).not.toContain("$29");
   });
 
   it("offers one computer, requires consent for Ubuntu and keeps legacy checkout unchanged", () => {
