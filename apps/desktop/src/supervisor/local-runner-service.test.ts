@@ -1881,7 +1881,7 @@ describe("LocalRunnerService", () => {
      * A Mac that is a device of an Opensteer of the account, signed in and bound there. `answers`
      * are what the computer it switched to says to each bind before it takes one.
      */
-    async function device(answers: Error[] = []) {
+    async function device(answers: Error[] = [], bindRetryDelaysMs = [5, 5]) {
       const directory = await temporaryDirectory();
       const targets = mutableTargetAuthority();
       const account = {
@@ -1904,7 +1904,7 @@ describe("LocalRunnerService", () => {
           if (answer) throw answer;
           return undefined;
         },
-        bindRetryDelaysMs: [5, 5],
+        bindRetryDelaysMs,
         clearDeploymentSession: async () => {
           cleared += 1;
           session = fresh();
@@ -2007,6 +2007,56 @@ describe("LocalRunnerService", () => {
         expect(seen).not.toContain("sign-in-again");
         expect(seen).not.toContain("confirming");
         expect(hasStopMessage(there)).toBe(false);
+      } finally {
+        await close();
+      }
+    });
+
+    /** It has switched, and the first try to sign in there failed. The next one is a minute away. */
+    async function waitingForTheNextTry() {
+      const mac = await device([new HostTransportError("unreachable")], [60_000]);
+      mac.switched();
+      await eventually(() => hasStopMessage(mac.child));
+      mac.child.emit("exit", 0);
+      await eventually(() => mac.running.children.length === 2);
+      const there = childAt(mac.running.children, 1);
+      connect(there);
+      await eventually(() => mac.running.host.binds.length === 2);
+      await mac.connected();
+      return { ...mac, there };
+    }
+
+    it("hears of a loss again once the person's own try has signed it in", async () => {
+      const { close, deploymentId, lose, running, state, there } = await waitingForTheNextTry();
+      try {
+        await running.service.retryDeviceConnection({ deploymentId });
+        expect(running.host.binds).toHaveLength(3);
+        await eventually(async () => (await state()) === "ready");
+        await lose(there);
+        expect(await state()).not.toBe("ready");
+        expect(running.host.binds).toHaveLength(3);
+      } finally {
+        await close();
+      }
+    });
+
+    it("hears of a loss again once it was removed and added anew", async () => {
+      const { close, deploymentId, lose, running, state, there } = await waitingForTheNextTry();
+      try {
+        const removed = running.service.markRemoved(deploymentId);
+        await eventually(() => hasStopMessage(there));
+        there.emit("exit", 0);
+        await removed;
+        await running.service.setUpDevice({ deploymentId, runnerName: "Studio Mac" });
+        const added = running.service.start(startInput(deploymentId));
+        await eventually(() => running.children.length === 3);
+        const anew = childAt(running.children, 2);
+        connect(anew);
+        await added;
+        await running.service.bindDeviceSession(deploymentId);
+        await eventually(async () => (await state()) === "ready");
+        await lose(anew);
+        expect(await state()).not.toBe("ready");
       } finally {
         await close();
       }
