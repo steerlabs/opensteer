@@ -1653,6 +1653,67 @@ test("a service linked before a move renews on the computer that has the Openste
   }
 });
 
+test.each(["renewal", "removal"] as const)(
+  "a service is removed while its renewal is being saved, and neither waits for the other (%s first)",
+  async (first) => {
+    renewedFor = 0;
+    const { account, use, disconnect } = await linkExpired();
+    expect(await use()).toMatchObject({ ok: true });
+    const answered = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    onTestFinished(() => {
+      beforeRefreshResult = undefined;
+      finish.resolve();
+    });
+    beforeRefreshResult = async () => {
+      beforeRefreshResult = undefined;
+      answered.resolve();
+      await deadline(finish.promise, "The renewal was never released");
+    };
+    const renewing = use();
+    await deadline(answered.promise, "The renewal did not begin");
+    const save = () => finish.resolve();
+    let removing: Promise<void> | undefined;
+    const remove = () => {
+      removing = disconnect();
+      removing.catch(() => undefined);
+    };
+    // Both reach the grant while the test holds it, so each has taken what it locks before.
+    await database.transaction().execute(async (tx) => {
+      const waiting = (count: number) =>
+        vi.waitFor(
+          async () => {
+            // Inside a transaction PostgreSQL shows the activity it saw first until told otherwise.
+            await sql`select pg_stat_clear_snapshot()`.execute(tx);
+            const { rows } = await sql<{ count: number }>`
+              select count(*)::int as count from pg_stat_activity
+              where datname = current_database() and wait_event_type = 'Lock'
+                and pid <> pg_backend_pid()`.execute(tx);
+            expect(rows[0]!.count).toBeGreaterThanOrEqual(count);
+          },
+          { interval: 20, timeout: 10_000 },
+        );
+      await withLockOrderMode("off", () =>
+        sql`select id from plugin_engine.plugin_engine_oauth_grants
+          where id = ${account} for update`.execute(tx),
+      );
+      const [one, other] = first === "renewal" ? [save, remove] : [remove, save];
+      one();
+      await waiting(1);
+      other();
+      await waiting(2);
+    });
+    await renewing;
+    await removing;
+    const left = await sql`
+      select id from plugin_engine.plugin_engine_accounts where id = ${account}
+      union all select id from plugin_engine.plugin_engine_oauth_grants where id = ${account}`.execute(
+      database,
+    );
+    expect(left.rows).toEqual([]);
+  },
+);
+
 test("only the computer that may work now renews a sign-in, and a move sees one that is under way", async () => {
   const transferId = `trf_${randomUUID()}`;
   const seal = () => sealMainComputer(database, { transferId, at: new Date() });

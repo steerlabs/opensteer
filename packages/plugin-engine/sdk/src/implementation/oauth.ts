@@ -3133,6 +3133,14 @@ export const makeOAuth = (
           const ready = `ready_${yield* nextId}`;
           const committed = yield* transaction(db, (tx) =>
             Effect.gen(function* () {
+              // Account removal and reconnect lock the account before its grant. The same order here
+              // lets them wait for this renewal, or it for them, never each for the other.
+              yield* query(() =>
+                tx.updateMany("accounts", {
+                  where: (b) => b("id", "=", account.id),
+                  set: { createdAt: account.createdAt },
+                }),
+              );
               const saved = yield* query(() =>
                 tx.findFirst("accounts", { where: (b) => b("id", "=", account.id) }),
               );
