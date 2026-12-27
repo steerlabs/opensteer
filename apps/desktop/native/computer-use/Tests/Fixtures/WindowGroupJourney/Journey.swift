@@ -134,7 +134,7 @@ func require(_ condition: Bool, _ message: String) throws {
 @MainActor func launchFixture(_ app: URL, arguments: [String] = []) async throws -> NSRunningApplication {
   let config = NSWorkspace.OpenConfiguration()
   config.activates = false
-  config.createsNewApplicationInstance = ProcessInfo.processInfo.environment["OPENSTEER_JOURNEY_APPS"] != nil
+  config.createsNewApplicationInstance = true
   config.arguments = arguments
   let running = try await NSWorkspace.shared.openApplication(at: app, configuration: config)
   OwnedApps.launched.append((running, app.path))

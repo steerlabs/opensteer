@@ -64,12 +64,20 @@ work=$(mktemp -d "$HOME/Applications/opensteer-safari-front.XXXXXX")
 server_pid=''
 cleanup() {
   status=$?
-  if [[ -n "$server_pid" ]]; then kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; fi
+  trap - EXIT INT TERM
+  if [[ -n "$server_pid" ]]; then
+    if [[ "$(ps -o ppid= -p "$server_pid" 2>/dev/null | tr -d ' ')" == "$$" ]]; then
+      kill "$server_pid" 2>/dev/null || true
+    fi
+    wait "$server_pid" 2>/dev/null || true
+  fi
   rm -rf "$work"
   defaults delete com.opensteer.safari-front-stand-in >/dev/null 2>&1 || true
   exit "$status"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 # The image's screen-capture approval is renewed past this job, so macOS's reminder prompt
 # does not take the front app in the middle of a case (as test-macos-journeys.sh does).
 bash ../../scripts/test-vm/screen-capture-approval.sh
@@ -135,16 +143,8 @@ run_journey() {
   OPENSTEER_SAFARI_FRONT_BUILD="$name" \
   OPENSTEER_SAFARI_FRONT_CASES="$cases" \
   OPENSTEER_SAFARI_FRONT_DEADLINE="$deadline" \
-  OPENSTEER_SAFARI_FRONT_OWNED="$dir/owned-pids.txt" \
     "$binary" "$dir" && status=0 || status=$?
   echo "$status" > "$dir/exit-code.txt"
-  # A journey that ended without quitting its apps: they are stopped here by their PIDs.
-  if [[ -f "$dir/owned-pids.txt" ]]; then
-    while IFS= read -r pid; do
-      [[ -n "$pid" ]] && kill "$pid" 2>/dev/null && echo "stopped leftover app $pid" || true
-    done < "$dir/owned-pids.txt"
-    sleep 2
-  fi
   echo "$name finished with $status at $((SECONDS - began)) s"
 }
 # The suite has 30 minutes: the churn case stops early, and says so, past this.

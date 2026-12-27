@@ -198,10 +198,10 @@ export async function startJourneyPostgres(input: {
       return `${server}/${name}`;
     },
     stop: async () => {
-      // By its PID, and wait for it: a fast shutdown, as pg_ctl's "fast" mode sends.
-      if (child.exitCode !== null) return;
+      // Fast shutdown of this child, as pg_ctl's "fast" mode sends.
+      if (child.exitCode !== null || child.signalCode !== null) return;
       const exited = new Promise((resolve) => child.once("exit", resolve));
-      process.kill(pid, "SIGINT");
+      child.kill("SIGINT");
       await exited;
     },
   };

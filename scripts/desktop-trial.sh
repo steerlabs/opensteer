@@ -250,80 +250,101 @@ pid=$!
 # From here on nothing may end this script before it has stopped what it started: no errexit, and
 # an exit for any reason ends the app and sweeps (`finish`).
 set +e
-started=$(started_at "$pid")
+# Take both fields from one row. The app could already have exited.
+started=$(ps -o ppid=,lstart= -p "$pid" 2>/dev/null | awk -v owner="$$" '
+  $1 == owner { $1 = ""; sub(/^ +/, ""); print }
+')
 printf '%s\n%s\n' "$pid" "$started" >"$state/running"
 processes="$state/processes.txt"
-: >"$processes"
+recorded=("$pid $started")
+say "$pid $started" >"$processes"
 say "Started the trial app, PID $pid; its log is $log."
+
+same_process() {
+  [ -n "$2" ] && [ "$(started_at "$1")" = "$2" ]
+}
 
 stopping=0
 stop() {
   [ "$stopping" = 0 ] || return 0
   stopping=$(date +%s)
-  kill -TERM "$pid" 2>/dev/null || true
+  same_process "$pid" "$started" && kill -TERM "$pid" 2>/dev/null || true
 }
 trap stop INT TERM HUP
 finished=0
 trap '[ "$finished" = 1 ] || { stop; finish; }' EXIT
 
-# Every process the trial started: the app's descendants, and anything running from the trial
-# folder or the runtime (a process its parent left behind no longer descends from the app).
+# Record descendants from one snapshot while our child is still their ancestor.
+# A shared runtime or data path says nothing about who started a process.
 remember() {
-  local queue="$pid" next="" child line
-  while [ -n "$queue" ]; do
-    next=""
-    for child in $queue; do
-      next="$next $(pgrep -P "$child" 2>/dev/null | tr '\n' ' ' || true)"
-      line="$child $(started_at "$child")"
-      grep -qxF "$line" "$processes" 2>/dev/null || [ "$line" = "$child " ] || say "$line" >>"$processes"
-    done
-    queue=$(printf '%s' "$next" | xargs)
-  done
-  ps -axo pid=,ppid=,command= | while read -r child parent command; do
-    [ "$parent" = 1 ] || continue
-    case "$command" in "$resources/"* | *" $data/"* | *"=$data/"*) ;; *) continue ;; esac
-    line="$child $(started_at "$child")"
-    grep -qxF "$line" "$processes" 2>/dev/null || [ "$line" = "$child " ] || say "$line" >>"$processes"
-  done
+  local line
+  while read -r line; do
+    grep -qxF "$line" "$processes" && continue
+    recorded+=("$line")
+    say "$line" >>"$processes"
+  done < <(ps -axo pid=,ppid=,lstart= | awk -v app="$pid" -v owner="$$" -v start="$started" '
+    {
+      id = $1
+      parent[id] = $2
+      $1 = $2 = ""
+      sub(/^ +/, "")
+      stamp[id] = $0
+    }
+    END {
+      if (parent[app] != owner || !start || stamp[app] != start) exit
+      owned[app] = 1
+      do {
+        added = 0
+        for (id in parent) {
+          if (id in owned || !(parent[id] in owned)) continue
+          owned[id] = 1
+          print id, stamp[id]
+          added = 1
+        }
+      } while (added)
+    }')
 }
 
 # Ends the app if it still runs, then every process it started, by PID and only while that PID
 # is still the process that was recorded (same start time).
 finish() {
   trap - INT TERM HUP
-  local waited=0 child now lstart
-  while kill -0 "$pid" 2>/dev/null && [ "$waited" -lt 120 ]; do sleep 1; waited=$((waited + 1)); done
-  if kill -0 "$pid" 2>/dev/null; then
+  local waited=0 child line lstart
+  while same_process "$pid" "$started" && [ "$waited" -lt 120 ]; do sleep 1; waited=$((waited + 1)); done
+  if same_process "$pid" "$started"; then
     say "The trial app did not finish quitting; ending PID $pid."
     kill -KILL "$pid" 2>/dev/null
   fi
   wait "$pid" 2>/dev/null
   say "The trial app (PID $pid) has quit; stopping what it left running…"
-  remember
-  left=()
-  while read -r child lstart; do
-    [ -n "$child" ] || continue
-    now=$(started_at "$child")
-    if [ -n "$now" ] && [ "$now" = "$lstart" ]; then left+=("$child"); fi
-  done <"$processes"
+  local left=()
+  for line in "${recorded[@]}"; do
+    read -r child lstart <<<"$line"
+    if same_process "$child" "$lstart"; then
+      kill -TERM "$child" 2>/dev/null || true
+      left+=("$line")
+    fi
+  done
   if [ ${#left[@]} -gt 0 ]; then
-    say "  still running: ${left[*]}; asking them to stop"
-    kill -TERM "${left[@]}" 2>/dev/null || true
     for _ in 1 2 3 4 5 6 7 8 9 10; do
-      alive=()
-      for child in "${left[@]}"; do kill -0 "$child" 2>/dev/null && alive+=("$child"); done
-      [ ${#alive[@]} -eq 0 ] && break
+      local alive=0
+      for line in "${left[@]}"; do
+        read -r child lstart <<<"$line"
+        if same_process "$child" "$lstart"; then alive=1; break; fi
+      done
+      [ "$alive" = 1 ] || break
       sleep 1
     done
-    for child in "${left[@]}"; do
-      if kill -0 "$child" 2>/dev/null; then
+    for line in "${left[@]}"; do
+      read -r child lstart <<<"$line"
+      if same_process "$child" "$lstart"; then
         say "  PID $child did not stop; ending it"
         kill -KILL "$child" 2>/dev/null || true
       fi
     done
   fi
   rm -f "$state/running" "$state/ready"
-  say "  every process the trial started has ended ($(wc -l <"$processes" | tr -d ' ') recorded in $processes)."
+  say "  finished cleanup of the recorded processes ($(wc -l <"$processes" | tr -d ' ') recorded in $processes)."
   finished=1
 }
 
@@ -331,7 +352,7 @@ root_argument=""
 [ "$root" = "$HOME/Opensteer Trial" ] || root_argument=" --root '$root'"
 ready=0
 say "Waiting for the app. On its first screen, press \"Start Opensteer on this Mac\"."
-while kill -0 "$pid" 2>/dev/null; do
+while same_process "$pid" "$started"; do
   remember
   if [ "$ready" = 0 ] && [ -f "$manifest" ]; then
     host_port=$(json_field "$manifest" hostPort)
@@ -358,7 +379,7 @@ EOF
   # An app that has not finished quitting two minutes after being asked to is ended.
   if [ "$stopping" != 0 ] && [ $(($(date +%s) - stopping)) -gt 120 ]; then
     say "The trial app did not finish quitting; ending PID $pid."
-    kill -KILL "$pid" 2>/dev/null || true
+    same_process "$pid" "$started" && kill -KILL "$pid" 2>/dev/null || true
   fi
   sleep 2 &
   wait $! 2>/dev/null || true
