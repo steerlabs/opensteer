@@ -4284,7 +4284,7 @@ const minutesBefore = (minutes: number) =>
 describe("task lists from the shell and its pages", () => {
   it("drops a late page and its Request count after the viewer changes", async () => {
     let reader = session;
-    const row = { ...task, status: "idle", pendingRequestCount: 4, chat: true };
+    const row = { ...task, status: "idle" as const, pendingRequestCount: 4, chat: true };
     const host = scriptedHost({ tasks: [row], session: () => reader });
     const waiting = Promise.withResolvers<Response>();
     const started = Promise.withResolvers<void>();

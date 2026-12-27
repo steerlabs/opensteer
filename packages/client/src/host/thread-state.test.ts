@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { createId, idleTaskWork, SequenceSchema } from "@opensteer/core";
+import { createId, idleTaskWork, ModelSelectionSchema, SequenceSchema } from "@opensteer/core";
 import { MockHostClient } from "../mock/mock-host-client.js";
 import { reviewHostAction } from "./action-review.js";
 import { withThreadState } from "./optimistic-command-patches.js";
@@ -247,10 +247,54 @@ it("warns on Mac Done after the phone turns a previously opened task into a chat
   }
 });
 
+function taskFixture(): ThreadSummary {
+  const at = "2026-01-01T00:00:00.000Z";
+  return {
+    id: createId("thread"),
+    title: "Trip",
+    purpose: "task",
+    status: "idle",
+    doneAt: null,
+    doneReason: null,
+    icon: null,
+    color: null,
+    lastVisitedAt: null,
+    latestRunCompletedAt: null,
+    askedAt: at,
+    createdAt: at,
+    updatedAt: at,
+    environmentId: createId("environment"),
+    harnessInstanceId: createId("harnessInstance"),
+    providerSessionId: null,
+    accessMode: "approval-required",
+    continuationIdentity: null,
+    modelSelection: ModelSelectionSchema.parse({
+      providerId: "unknown",
+      modelId: "unknown",
+      options: {},
+    }),
+    harnessLabel: "",
+    runnerLabel: "",
+    modelLabel: "",
+    inputQueuePaused: false,
+    parentThreadId: null,
+    pendingRequests: 0,
+    work: idleTaskWork,
+    listed: true,
+    unread: false,
+  };
+}
+
 it("preserves omitted facts and applies explicit clears to the detail and page", () => {
   const state = new ThreadStateProjection();
-  const original = {
-    id: createId("thread"),
+  const olderHome: ThreadSummary = {
+    ...taskFixture(),
+    status: "failed",
+    title: "Travel",
+    pendingRequests: 1,
+  };
+  const original: ThreadSummary = {
+    ...olderHome,
     title: "Trip",
     icon: "plane",
     color: "blue",
@@ -258,24 +302,11 @@ it("preserves omitted facts and applies explicit clears to the detail and page",
     pinned: true,
     groupId: "travel",
     chat: true,
-    doneAt: null,
-    doneReason: null,
-    status: "failed",
     failureCode: "provider_error",
     retry: { attempt: 1, message: "Retrying", status: "retrying" },
-    work: idleTaskWork,
     pendingRequests: 3,
-    updatedAt: "2026-01-01T00:00:00.000Z",
-  } as ThreadSummary;
+  };
   state.reconcile(original, SequenceSchema.parse("1"));
-  const olderHome = {
-    id: original.id,
-    title: "Travel",
-    work: idleTaskWork,
-    status: "failed",
-    pendingRequests: 1,
-    updatedAt: original.updatedAt,
-  } as ThreadSummary;
   const page = state.reconcile(olderHome, SequenceSchema.parse("2"), undefined, {});
   expect(page).toMatchObject({ ...original, title: "Travel", pendingRequests: 1 });
   const clear = {
@@ -318,14 +349,7 @@ it("preserves omitted facts and applies explicit clears to the detail and page",
 it.each([true, false])("fills equal-revision gaps with the compact row first %s", (first) => {
   const state = new ThreadStateProjection();
   const revision = SequenceSchema.parse("2");
-  const base = {
-    id: createId("thread"),
-    title: "Trip",
-    status: "idle",
-    updatedAt: "2026-01-01T00:00:00.000Z",
-    pendingRequests: 0,
-    work: idleTaskWork,
-  } as ThreadSummary;
+  const base = taskFixture();
   const row = () => state.reconcile({ ...base, chat: true }, revision, undefined, {});
   const reply = () => state.reconcile({ ...base, folder: "travel" }, revision);
   const order = first ? [row, reply] : [reply, row];
@@ -335,13 +359,7 @@ it.each([true, false])("fills equal-revision gaps with the compact row first %s"
 
 it("keeps a held task's work sequence when more than 128 other tasks leave the list", () => {
   const state = new ThreadStateProjection();
-  const row = {
-    id: createId("thread"),
-    status: "idle",
-    updatedAt: "2026-01-01T00:00:00.000Z",
-    pendingRequests: 0,
-    work: { ...idleTaskWork, commands: 1 },
-  } as ThreadSummary;
+  const row = { ...taskFixture(), work: { ...idleTaskWork, commands: 1 } };
   const cut = SequenceSchema.parse("2");
   state.reconcile(row, cut, undefined, {}, cut);
   for (let n = 0; n < 130; n++) state.reconcile({ ...row, id: createId("thread") }, cut);
@@ -354,14 +372,8 @@ it("keeps a held task's work sequence when more than 128 other tasks leave the l
 
 it("does not carry a quiet reason over a Done time from a Home without reasons", () => {
   const state = new ThreadStateProjection();
-  const row = {
-    id: createId("thread"),
-    doneAt: "2026-01-01T00:00:00.000Z",
-    status: "idle",
-    updatedAt: "2026-01-01T00:00:00.000Z",
-    work: idleTaskWork,
-    pendingRequests: 0,
-  } as ThreadSummary;
+  const { doneReason: _reason, ...older } = taskFixture();
+  const row = { ...older, doneAt: "2026-01-01T00:00:00.000Z" };
   state.reconcile({ ...row, doneReason: "quiet" }, SequenceSchema.parse("1"));
-  expect(state.reconcile(row, SequenceSchema.parse("2")).doneReason).toBeNull();
+  expect(state.reconcile(row as ThreadSummary, SequenceSchema.parse("2")).doneReason).toBeNull();
 });
