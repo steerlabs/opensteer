@@ -328,6 +328,8 @@ interface RunnerSlot {
   /** Exact cleanup proof retained after a bridge leaves the service map. */
   computerUseDrain: ComputerUseWorkerCleanup | undefined;
   cleanupWait: AbortController | undefined;
+  /** Ends the wait between two tries to sign in again (`#signInAgainNow`), while there is one. */
+  endSignInWait: ((why: "bound" | "now") => void) | undefined;
   /** Every computer-use shutdown asked for so far, chained; never dropped. */
   computerUseShutdown: Promise<void> | undefined;
   /** The exit of {@link RunnerSlot.child}, resolved by its exit event alone. */
@@ -413,8 +415,14 @@ export class LocalRunnerService {
   readonly #switched = new Map<DeploymentId, number>();
   /** The person pressed Sign in there, and no session has been made since. */
   readonly #signingIn = new Set<DeploymentId>();
-  /** Signing in again after a restore: the Host refusing the old session is expected meanwhile. */
-  readonly #signingInAgain = new Map<DeploymentId, Promise<void>>();
+  /**
+   * Signing in again after a restore: the Host refusing the old session is expected meanwhile. One
+   * begun under an earlier intent no longer counts, wherever it has got to.
+   */
+  readonly #signingInAgain = new Map<
+    DeploymentId,
+    { readonly generation: number; readonly attempt: Promise<void> }
+  >();
   /**
    * Whose Host doesn't know this Mac's identity (`runner.worker.not-recognized`). It counts as not
    * added there, its Runner waits, and its key, browser profiles and passwords stay: the person
@@ -1169,6 +1177,7 @@ export class LocalRunnerService {
       .then((outcome) => {
         if (outcome === "unbound") throw new Error("This Mac's sign-in was not bound.");
         this.#cancelBindRetry(deploymentId);
+        this.#slot(deploymentId).endSignInWait?.("bound");
         if (this.#bindFailures.delete(deploymentId)) this.#emit();
         return outcome;
       })
@@ -1624,7 +1633,7 @@ export class LocalRunnerService {
     { holdsSession, stillSignedIn, runsElsewhere }: SessionChecks,
   ): Promise<void> {
     // The Host already said it keeps this device and wants a new sign-in, which is under way.
-    if (this.#signingInAgain.has(deploymentId)) return;
+    if (this.#signingInAgainNow(deploymentId)) return;
     const row = (await readMemberships(this.#preferencePath)).runners[deploymentId];
     if (row?.state !== "active" || !row.runnerId || row.confirmingSession) return;
     // Already fenced and waiting for sign-in: there is nothing to confirm.
@@ -1702,8 +1711,9 @@ export class LocalRunnerService {
    * again. A device whose removal reached this Mac has no membership or key left to do this with.
    */
   #signInAgain(deploymentId: DeploymentId): Promise<void> {
-    const pending = this.#signingInAgain.get(deploymentId);
+    const pending = this.#signingInAgainNow(deploymentId);
     if (pending) return pending;
+    const generation = this.#slot(deploymentId).intentGeneration;
     const attempt = this.#signInAgainNow(deploymentId)
       .catch((error: unknown) =>
         this.#log("desktop.device.sign-in-again-failed", {
@@ -1712,11 +1722,19 @@ export class LocalRunnerService {
         }),
       )
       .finally(() => {
-        if (this.#signingInAgain.get(deploymentId) === attempt)
+        if (this.#signingInAgain.get(deploymentId)?.attempt === attempt)
           this.#signingInAgain.delete(deploymentId);
       });
-    this.#signingInAgain.set(deploymentId, attempt);
+    this.#signingInAgain.set(deploymentId, { generation, attempt });
     return attempt;
+  }
+
+  #signingInAgainNow(deploymentId: DeploymentId): Promise<void> | undefined {
+    const pending = this.#signingInAgain.get(deploymentId);
+    if (!pending) return undefined;
+    return pending.generation === this.#slot(deploymentId).intentGeneration
+      ? pending.attempt
+      : undefined;
   }
 
   async #signInAgainNow(deploymentId: DeploymentId): Promise<void> {
@@ -1776,8 +1794,16 @@ export class LocalRunnerService {
             longestBindRetryDelayMs,
             (given.at(-1) ?? 1_000) * 2 ** (retry - given.length + 1),
           );
-        await new Promise<void>((resolve) => setTimeout(resolve, delayMs).unref());
+        const wait = Promise.withResolvers<"bound" | "now">();
+        const timer = setTimeout(() => wait.resolve("now"), delayMs);
+        timer.unref();
+        slot.endSignInWait = wait.resolve;
+        const why = await wait.promise;
+        clearTimeout(timer);
+        if (slot.endSignInWait === wait.resolve) slot.endSignInWait = undefined;
         if (!currentIntent()) return;
+        // Meanwhile it was signed in there another way, as by "Try again".
+        if (why === "bound") break;
       }
     }
     if (!currentIntent()) return;
@@ -1798,7 +1824,7 @@ export class LocalRunnerService {
       !row.confirmingSession &&
       !row.needsSignIn &&
       !this.#fenced.has(id) &&
-      (this.#bindFailures.has(id) || !row.boundSession) &&
+      (this.#bindFailures.has(id) || !row.boundSession || slot.endSignInWait !== undefined) &&
       (await this.#isEnrolled(id));
     if (shouldRebind && !this.#shuttingDown && !this.#fenced.has(id)) {
       this.#lastAutoBindAt.delete(id);
@@ -3147,6 +3173,7 @@ export class LocalRunnerService {
       computerUseSlotId: undefined,
       computerUseDrain: undefined,
       cleanupWait: undefined,
+      endSignInWait: undefined,
       detail: notEnrolledDetail,
       passwordsKept: false,
       desiredEnabled: false,
@@ -3245,6 +3272,7 @@ export class LocalRunnerService {
     slot.cleanupWait?.abort();
     slot.desiredEnabled = false;
     slot.intentGeneration += 1;
+    slot.endSignInWait?.("now");
   }
 
   #intentIsCurrent(slot: RunnerSlot, generation: number): boolean {
