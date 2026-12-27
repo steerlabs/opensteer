@@ -83,6 +83,7 @@ export interface MainComputerChangePorts {
     | "confirmed"
     | "fraction"
     | "reach"
+    | "sameName"
     | "tooOld"
   >;
   readonly deploymentId: DeploymentId;
@@ -153,6 +154,8 @@ interface StoredChange {
   readonly cloudComputerIsOlder?: true;
   /** With it: the other computer asked for nothing for a day. */
   readonly targetSilent?: true;
+  /** With it: two files or folders in Agent home whose names are one on the other computer. */
+  readonly sameName?: readonly [string, string];
 }
 
 /** The step a move is at, and as such the one of files that go ahead. */
@@ -767,13 +770,16 @@ export class MainComputerChange {
         if (copied !== "copied") {
           // Nothing paused yet, and nothing does: all of it in the archive would keep the agents
           // waiting for as long as it travels, for a computer that may not work at all.
+          const same = this.#ports.copies!.sameName(change.transferId!);
           this.#ports.onError?.(
             staysHere(
               copied === "too-old"
                 ? "Your Cloud Computer has an older Opensteer, which can't read this one's data"
                 : copied === "silent"
                   ? "The other computer has asked for nothing for a day"
-                  : "Your Cloud Computer never fetched Opensteer's files",
+                  : copied === "same-name"
+                    ? `Two names in ${same?.copy === "host" ? "Opensteer's own files" : "Agent home"} are one name on the other computer`
+                    : "Your Cloud Computer never fetched Opensteer's files",
             ),
           );
           await this.#endAfterFailure(change, "write-failed", {
@@ -781,6 +787,10 @@ export class MainComputerChange {
               ? { cloudComputerIsOlder: true }
               : {}),
             ...(copied === "silent" ? { targetSilent: true } : {}),
+            // Nobody can rename one of Opensteer's own.
+            ...(copied === "same-name" && same?.copy === "agent-home" && same.paths
+              ? { sameName: same.paths }
+              : {}),
           });
           return;
         }
@@ -836,7 +846,9 @@ export class MainComputerChange {
         // The last of the copies and the database travel side by side. If the copies take too long,
         // everybody goes on working at once: the database is not waited for either.
         let tooLong = false;
-        const copied = change.copied ? this.#untilCompleted(writing.signal) : Promise.resolve(true);
+        const copied = change.copied
+          ? this.#untilCompleted(change.transferId!, writing.signal)
+          : Promise.resolve(true);
         copied.then(
           (completed) => {
             tooLong = !completed;
@@ -978,7 +990,7 @@ export class MainComputerChange {
   async #untilCopied(
     change: StoredChange,
     signal: AbortSignal,
-  ): Promise<"copied" | "never-asked" | "silent" | "too-old" | "pause"> {
+  ): Promise<"copied" | "never-asked" | "same-name" | "silent" | "too-old" | "pause"> {
     const copies = this.#ports.copies!;
     copies.begin();
     const since = this.#now();
@@ -994,6 +1006,7 @@ export class MainComputerChange {
     for (;;) {
       signal.throwIfAborted();
       if (copies.tooOld(change.transferId!)) return "too-old";
+      if (copies.sameName(change.transferId!)) return "same-name";
       if (copies.caughtUp) return "copied";
       if (change.ahead && (await this.#ports.copyPause?.())) return "pause";
       if (cloud && late(firstPartsAskedMs)) return "never-asked";
@@ -1025,13 +1038,17 @@ export class MainComputerChange {
     }
   }
 
-  /** Whether the target's computers hold everything under this seal before agents waited too long. */
-  async #untilCompleted(signal: AbortSignal): Promise<boolean> {
+  /**
+   * Whether the target's computers hold everything under this seal before agents waited too long.
+   * One that can't have two of the names never will.
+   */
+  async #untilCompleted(transferId: string, signal: AbortSignal): Promise<boolean> {
     const since = this.#now();
     for (;;) {
       signal.throwIfAborted();
       const seal = moveSeal(await this.#ports.state.read());
       if (seal !== null && this.#ports.copies?.completed(seal)) return true;
+      if (this.#ports.copies?.sameName(transferId)) return false;
       if (this.#now() - since > lastCopiesMs) return false;
       await this.#sleep(250);
     }
@@ -1044,7 +1061,7 @@ export class MainComputerChange {
   async #endAfterFailure(
     from: StoredChange,
     failure: NonNullable<StoredChange["failure"]>,
-    why: Pick<StoredChange, "cloudComputerIsOlder" | "targetSilent"> = {},
+    why: Pick<StoredChange, "cloudComputerIsOlder" | "sameName" | "targetSilent"> = {},
   ): Promise<void> {
     await this.#exclusive(async () => {
       const current = await this.#read();
@@ -1103,6 +1120,7 @@ export class MainComputerChange {
                 at: new Date(this.#now()).toISOString(),
                 ...(current.cloudComputerIsOlder ? { cloudComputerIsOlder: true } : {}),
                 ...(current.targetSilent ? { targetSilent: true } : {}),
+                ...(current.sameName ? { sameName: [...current.sameName] } : {}),
               }
             : undefined,
         );

@@ -9,10 +9,14 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   CopyEndedError,
   CopyLostError,
+  SameNameError,
   TreeCopyReceiver,
   TreeCopySender,
   copyAnswerHeader,
+  copySameNameHeader,
   receiveCopy,
+  sameNameHeader,
+  sameNamesIn,
   type ReceiveCopyOptions,
 } from "./index.js";
 
@@ -229,6 +233,54 @@ it("starts over when the source no longer knows where it was", async () => {
   await writeFile(join(home, "f3"), "newer");
   await receive();
   expect(await arrived()).toBe(true);
+});
+
+it("tells the source which two names its disk takes for one, each time it meets them", async () => {
+  const names = new SameNameError("notes/caf\u00e9.md", "notes/Caf\u00e9.md");
+  const heard: unknown[] = [];
+  server.prependListener("request", ({ headers }) => heard.push(headers[copySameNameHeader]));
+  for (const line of ["there", "gone"]) {
+    const refusing = await receiver();
+    refusing.apply = async () => {
+      if (line === "gone") server.closeAllConnections();
+      throw names;
+    };
+    await expect(receive({ receiver: refusing })).rejects.toBe(names);
+  }
+  const told = heard.filter((header) => header !== undefined);
+  expect(told.length).toBeGreaterThan(0);
+  expect(new Set(told.map((header) => JSON.stringify(sameNamesIn(String(header)))))).toEqual(
+    new Set([JSON.stringify(names.paths)]),
+  );
+});
+
+it("reads two names only from what says exactly that", () => {
+  const said = (...paths: [string, string]) => sameNameHeader({ paths });
+  for (const paths of [
+    ["a", "A"],
+    ["plans/caf\u00e9.md", "plans/cafe\u0301.md"],
+    // Joined into one picture by a character that isn't seen.
+    ["\u{1f468}\u200d\u{1f467} Us", "\u{1f468}\u200d\u{1f467} us"],
+  ] as [string, string][])
+    expect(sameNamesIn(said(...paths))).toEqual(paths);
+  for (const other of [
+    "",
+    "1",
+    "é.é",
+    `${said("a", "A")}.${said("a", "A")}`,
+    said("a", "a"),
+    said("a", "b"),
+    said("a/x", "A/x"),
+    said("a", "b/A"),
+    said("../a", "../A"),
+    said("/a", "/A"),
+    said("a/", "A/"),
+    said("a//b", "a//B"),
+    ...["\0", "\n", "\u0085", "\u2028", "\u200e", "\u061c", "\u202e", "\u2066"].map((unseen) =>
+      said(`a${unseen}b`, `A${unseen}b`),
+    ),
+  ])
+    expect(sameNamesIn(other), other).toBeNull();
 });
 
 it("ends when the source no longer offers the copy, or never did", async () => {
