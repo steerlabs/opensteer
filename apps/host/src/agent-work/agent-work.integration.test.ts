@@ -2879,7 +2879,7 @@ describeStore("a connected agent's direct work", (it) => {
           });
         if (reply === "lost" && status === "unknown") {
           const message =
-            "The browser did not confirm the outcome. The action may have happened. Observe the page before trying again.";
+            "The connection broke while this ran. The action may have happened. Check the page before trying again.";
           expect(receipt).toMatchObject({
             error: { code: "outcome-unknown", message },
             next: agentOperationEndingSentence("contact-lost"),
