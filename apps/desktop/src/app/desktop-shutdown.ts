@@ -40,7 +40,7 @@ export interface DesktopShutdownStep {
 
 /** One irreversible quit transition, installed before startup can launch children. */
 export class DesktopShutdown {
-  readonly #application: Pick<App, "on" | "exit">;
+  readonly #application: Pick<App, "on" | "once" | "exit">;
   readonly #log: ShutdownLog;
   readonly #steps: DesktopShutdownStep[] = [];
   readonly #startup = new AbortController();
@@ -61,7 +61,7 @@ export class DesktopShutdown {
   #settled = false;
 
   constructor(options: {
-    readonly application: Pick<App, "on" | "exit">;
+    readonly application: Pick<App, "on" | "once" | "exit">;
     readonly power: Pick<PowerMonitor, "on">;
     readonly log: ShutdownLog;
     readonly hideWindow?: () => void;
@@ -93,8 +93,16 @@ export class DesktopShutdown {
       event?.preventDefault();
       this.terminate("system-shutdown");
     });
-    process.on("SIGTERM", () => this.terminate("SIGTERM"));
-    process.on("SIGINT", () => this.terminate("SIGINT"));
+    for (const signal of ["SIGTERM", "SIGINT"] as const) {
+      const end = () => this.terminate(signal);
+      process.on(signal, end);
+      // Electron takes both signals for itself while it starts, and then treats them as a person's
+      // Quit. Listened for anew once it is ready, they are ours again.
+      options.application.once("ready", () => {
+        process.off(signal, end);
+        process.on(signal, end);
+      });
+    }
     const beforeExit = options.beforeExit;
     if (beforeExit) process.once("exit", () => beforeExit(this.#settled));
   }

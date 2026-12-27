@@ -40,7 +40,7 @@ function fixture(work: () => Promise<ActivitySnapshot> = async () => nothing, an
   const power = new EventEmitter();
   const log = vi.fn();
   const shutdown = new DesktopShutdown({
-    application: application as unknown as Pick<App, "on" | "exit">,
+    application: application as unknown as Pick<App, "on" | "once" | "exit">,
     power: power as unknown as Pick<PowerMonitor, "on">,
     log,
   });
