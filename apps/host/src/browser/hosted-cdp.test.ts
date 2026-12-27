@@ -3,9 +3,10 @@ import { EventEmitter } from "node:events";
 import { afterEach, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
-import { TabIdSchema } from "@opensteer/core";
+import { TabIdSchema, isRaisedBeforeEffect } from "@opensteer/core";
+import { isBrowserNotOpened } from "./browser-not-opened.js";
 import type { HostedCatalog } from "./hosted-catalog.js";
-import { HostedCdp } from "./hosted-cdp.js";
+import { BrowserConnectionLost, HostedCdp } from "./hosted-cdp.js";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -261,33 +262,39 @@ it("answers a pending write on explicit detach without saying the tab closed", a
   }
 });
 
-it("keeps an interrupted write unknown when the connection breaks, unlike a read", async () => {
-  const f = await fixture(false);
-  try {
-    const write = await f.send();
-    const read = await f.cdp.dispatch({
-      method: "Runtime.evaluate",
-      parameters: { expression: "document" },
-      sessionId: f.sessionId,
-    });
-    const answers = Promise.allSettled([write.result, read.result]);
-    f.socket.emit("close");
-    const [sent, observed] = await answers;
-    expect(sent).toMatchObject({ status: "rejected", reason: expect.any(OperationOutcomeUnknown) });
-    expect(sent).toMatchObject({
-      reason: {
-        message:
-          "The connection broke while this ran. The action may have happened. Check the page before trying again.",
-      },
-    });
-    expect(observed.status).toBe("rejected");
-    if (observed.status === "rejected")
-      expect(observed.reason).not.toBeInstanceOf(OperationOutcomeUnknown);
-    expect(f.held).toHaveLength(2);
-  } finally {
-    f.cdp.close();
-  }
-});
+it.each([1006, 1013])(
+  "keeps an interrupted write unknown when the connection breaks, unlike a read (code %i)",
+  async (code) => {
+    const f = await fixture(false);
+    try {
+      const write = await f.send();
+      const read = await f.cdp.dispatch({
+        method: "Runtime.evaluate",
+        parameters: { expression: "document" },
+        sessionId: f.sessionId,
+      });
+      const answers = Promise.allSettled([write.result, read.result]);
+      f.socket.emit("close", code);
+      const [sent, observed] = await answers;
+      expect(sent).toMatchObject({
+        status: "rejected",
+        reason: expect.any(OperationOutcomeUnknown),
+      });
+      expect(sent).toMatchObject({
+        reason: {
+          message:
+            "The connection broke while this ran. The action may have happened. Check the page before trying again.",
+        },
+      });
+      expect(observed.status).toBe("rejected");
+      if (observed.status === "rejected")
+        expect(observed.reason).not.toBeInstanceOf(OperationOutcomeUnknown);
+      expect(f.held).toHaveLength(2);
+    } finally {
+      f.cdp.close();
+    }
+  },
+);
 
 it.each(["targetInfoChanged", "targetDestroyed", "targetCrashed"])(
   "ends only outstanding input one second after %s",
@@ -589,4 +596,105 @@ it("asks no longer for a browser's address once its attachment is closed", async
   cdp.close();
   expect(asked[0]?.aborted).toBe(true);
   await refused;
+});
+
+/** A browser that lets the Home in at once and may still be asleep: nothing is answered by itself. */
+function letIn(options: { isolated?: boolean; authorize?: () => Promise<void> } = {}) {
+  const asked: { id: number; method: string }[] = [];
+  let socket = new EventEmitter();
+  const cdp = new HostedCdp({
+    standard: true,
+    grant: async () => "ws://example.test",
+    authorize: async () => {},
+    connect: () => {
+      socket = Object.assign(new EventEmitter(), {
+        readyState: WebSocket.OPEN,
+        bufferedAmount: 0,
+        terminate: () => {},
+        send: (frame: string) => void asked.push(JSON.parse(frame)),
+      });
+      return socket as unknown as WebSocket;
+    },
+    onEvent: () => {},
+    targets: async () => {},
+    ...options,
+  });
+  return {
+    cdp,
+    asked,
+    /** Waits for the Home's next question, and answers it. */
+    answer: async (nth: number, result: unknown) => {
+      await vi.waitFor(() => expect(asked).toHaveLength(nth));
+      socket.emit("message", JSON.stringify({ id: asked[nth - 1]!.id, result }));
+    },
+    end: async (nth: number, code: number) => {
+      await vi.waitFor(() => expect(asked).toHaveLength(nth));
+      socket.emit("close", code);
+    },
+  };
+}
+const failure = (work: Promise<unknown>) =>
+  work.then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+
+it.each([false, true])(
+  "says that nothing was done when a browser let the Home in and did not wake (isolated %s)",
+  async (isolated) => {
+    const f = letIn({ isolated });
+    const opening = failure(f.cdp.open());
+    await f.end(1, 1013);
+    const error = await opening;
+    expect(isBrowserNotOpened(error)).toBe(true);
+    expect(isRaisedBeforeEffect(error)).toBe(true);
+
+    // A command that waited for the browser hears the same, and was never sent.
+    const waiting = failure(f.cdp.request({ method: "Browser.getVersion" }));
+    await f.end(2, 1013);
+    expect(isBrowserNotOpened(await waiting)).toBe(true);
+    expect(f.asked.map(({ method }) => method)).not.toContain("Browser.getVersion");
+    f.cdp.close();
+  },
+);
+
+it("calls a connection lost that ended otherwise, or after the browser's first answer", async () => {
+  const otherwise = letIn();
+  const first = failure(otherwise.cdp.open());
+  await otherwise.end(1, 1006);
+  expect(await first).toBeInstanceOf(BrowserConnectionLost);
+
+  const answered = letIn();
+  const second = failure(answered.cdp.open());
+  await answered.answer(1, {});
+  await answered.end(2, 1013);
+  expect(await second).toBeInstanceOf(BrowserConnectionLost);
+});
+
+it("does not say that nothing was done once a browser has answered before", async () => {
+  const f = letIn();
+  const opened = f.cdp.open();
+  await f.answer(1, {});
+  await f.answer(2, { tabs: [] });
+  await opened;
+  await f.end(2, 1006);
+  const again = failure(f.cdp.open());
+  await f.end(3, 1013);
+  const error = await again;
+  expect(isBrowserNotOpened(error)).toBe(true);
+  expect(isRaisedBeforeEffect(error)).toBe(false);
+});
+
+it("tells whoever lost access while the browser did not wake of that only", async () => {
+  let allowed = true;
+  const f = letIn({
+    authorize: async () => {
+      if (!allowed) throw new Error("No access");
+    },
+  });
+  const opening = failure(f.cdp.open());
+  await vi.waitFor(() => expect(f.asked).toHaveLength(1));
+  allowed = false;
+  await f.end(1, 1013);
+  expect(await opening).toMatchObject({ message: "No access" });
 });

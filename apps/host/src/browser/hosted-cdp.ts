@@ -91,6 +91,9 @@ export interface ApplySitesCookiesResult {
   }[];
 }
 
+/** Closed with this code before a word: it let the Home in while it slept, and did not wake. */
+const didNotWake = 1013;
+
 const maxCloudCookieChunkCount = 500;
 const maxCloudCookieChunkBytes = 512 * 1_024;
 
@@ -191,6 +194,11 @@ export class HostedCdp {
   #closed = false;
   readonly #ending = new AbortController();
   #next = 0;
+  /**
+   * The browser said something, here or on a connection before this one. An agent's command is only
+   * sent once the browser has answered the Home's own first questions, so until then none was.
+   */
+  #heard = false;
   constructor(options: Options) {
     this.#options = options;
     this.#abandoned = options.abandonedContexts ?? new Set();
@@ -518,8 +526,10 @@ export class HostedCdp {
       }));
     // Discovery is always on. Destroyed and crashed events carry only the id.
     const parents = new Map<string, string>();
+    let heard = false;
     socket.on("message", (data) => {
       if (socket !== this.#socket) return;
+      this.#heard = heard = true;
       try {
         const msg = JSON.parse(data.toString());
         if (msg.id !== undefined) {
@@ -579,21 +589,36 @@ export class HostedCdp {
         this.#disconnect(socket);
       }
     });
-    await new Promise<void>((resolve, reject) => {
-      const end = () => {
+    let unopened = false;
+    const connected = new Promise<void>((resolve, reject) => {
+      let open = socket.readyState === WebSocket.OPEN;
+      const end = (code: unknown) => {
+        unopened ||= !open || (!heard && code === didNotWake);
         this.#disconnect(socket);
         reject(browserNotOpened(false));
       };
       socket.once("error", end);
       socket.once("close", end);
-      if (socket.readyState === WebSocket.OPEN) resolve();
-      else socket.once("open", () => resolve());
-    }).catch(async (error: unknown) => {
-      // As for the address: whoever lost access meanwhile hears of that only.
-      if (this.#closed) throw lost();
-      await options.authorize();
-      throw error;
+      const opened = () => {
+        open = true;
+        resolve();
+      };
+      if (open) opened();
+      else socket.once("open", opened);
     });
+    await connected
+      .then(() => this.#setUp(socket))
+      .catch(async (error: unknown) => {
+        if (!unopened) throw error;
+        // As for the address: whoever lost access meanwhile hears of that only.
+        if (this.#closed) throw lost();
+        await options.authorize();
+        throw browserNotOpened(false);
+      });
+  }
+  /** The Home's own first questions to a browser it has reached. */
+  async #setUp(socket: WebSocket) {
+    const options = this.#options;
     await this.#disposeAbandoned();
     let isolatedTarget: string | undefined;
     if (options.isolated) {
@@ -739,11 +764,11 @@ export class HostedCdp {
   }
   /**
    * Connects, and asks for nothing yet: if the browser does not open here, nothing was done. That
-   * holds as long as nothing was ever sent on this connection or one before it.
+   * holds as long as no browser ever answered on this connection or one before it.
    */
   async open() {
     await this.#ready().catch((error: unknown) => {
-      if (this.#next === 0 && isBrowserNotOpened(error)) raisedBeforeEffect(error);
+      if (!this.#heard && isBrowserNotOpened(error)) raisedBeforeEffect(error);
       throw error;
     });
   }
