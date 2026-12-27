@@ -115,15 +115,35 @@ export function conversationSurfaces(
   threadId: string,
 ): SurfaceItem[] {
   const threads = conversationThreadIds(snapshot, threadId);
-  return placeList(snapshot)
-    .filter((place) =>
-      place.tab.usedBy.some((holder) => {
-        const owner = tabWorkOwner(holder);
-        return owner.kind === "task" && threads.has(owner.threadId);
-      }),
-    )
-    .map(surfaceItem);
+  const places = placeList(snapshot);
+  const positions = taskTabPositions(places);
+  if (threads.size === 1)
+    return (positions.get(threadId) ?? []).map((i) => surfaceItem(places[i]!));
+  // A parent and its workers can share tabs. Merge in layout order.
+  const used = new Set<number>();
+  for (const id of threads) for (const i of positions.get(id) ?? []) used.add(i);
+  return [...used].sort((a, b) => a - b).map((i) => surfaceItem(places[i]!));
 }
+
+// The immutable list changes with the layout or any of its places. Index the occupants
+// once for the whole sidebar, even when every working task needs its own row.
+const positionsByList = new WeakMap<readonly PlaceItem[], Map<string, number[]>>();
+function taskTabPositions(places: readonly PlaceItem[]) {
+  const held = positionsByList.get(places);
+  if (held) return held;
+  const positions = new Map<string, number[]>();
+  places.forEach((place, i) => {
+    for (const { owner } of place.occupants) {
+      if (owner.kind !== "task") continue;
+      const list = positions.get(owner.threadId);
+      if (!list) positions.set(owner.threadId, [i]);
+      else if (list.at(-1) !== i) list.push(i);
+    }
+  });
+  positionsByList.set(places, positions);
+  return positions;
+}
+
 const surfaceItems = new WeakMap<PlaceItem, SurfaceItem>();
 function surfaceItem(place: PlaceItem): SurfaceItem {
   let item = surfaceItems.get(place);
