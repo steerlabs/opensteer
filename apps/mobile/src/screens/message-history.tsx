@@ -161,13 +161,6 @@ function History(props: {
             )}
           </Pressable>
         ) : null}
-        {failure !== null && rows === null ? (
-          <Pressable accessibilityRole="button" onPress={() => void load()} style={styles.more}>
-            <AppText role="secondaryMedium" tone="ember">
-              Try again
-            </AppText>
-          </Pressable>
-        ) : null}
       </View>
     </FitSheetList>
   );
