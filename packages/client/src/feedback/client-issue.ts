@@ -145,6 +145,10 @@ const rejectionReasons: Readonly<Record<string, string>> = {
   not_found: "It may have been deleted, or you don't have access.",
   "thread-not-found": "This task is no longer available.",
   "thread-closed": "This task is closed.",
+  "ai-not-on-main-computer":
+    "The AI chosen for it isn't on the computer your agents run on now. Edit it and choose another one.",
+  "folder-left-in-cloud":
+    "The folder chosen for it stayed on your Cloud Computer. Edit it and choose another one.",
   "draft-unverified": "The draft may have changed or been discarded. Edit to recover your message.",
   "browser-session-closed": "This tab is closed.",
   "browser-tab-closed": "This tab is closed.",

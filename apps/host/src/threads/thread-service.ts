@@ -11,6 +11,7 @@ import {
   provisionalThreadTitle,
   isAbsoluteThreadFolder,
   isPlaceContentPart,
+  modelAccessReason,
   OpensteerError,
   type UserId,
   type EnvironmentId,
@@ -27,7 +28,11 @@ import type {
   EnqueueThreadInputRequest,
   ThreadMutationAdmission,
 } from "@opensteer/database";
-import { earlierBootProvenContained } from "@opensteer/database";
+import {
+  earlierBootProvenContained,
+  requireAccountInPlace,
+  type AccountInPlace,
+} from "@opensteer/database";
 import type { CommandService, RunnerRegistry } from "@opensteer/orchestration";
 import type { BackgroundWorkOutput, HarnessInstanceCatalog } from "@opensteer/protocol";
 import {
@@ -42,6 +47,7 @@ import { isCommandAuthority, type CommandAuthority } from "../commands/dispatch.
 import { write as assertThreadAccess } from "../mcp/tool-access.js";
 import type { PlaceContextService } from "../computer-use/place-context-service.js";
 import type { BrowserService } from "../browser/browser-service.js";
+import type { FollowingWork } from "../main-computer/following-work.js";
 type ThreadActor =
   | {
       readonly kind: "person";
@@ -113,6 +119,8 @@ export class ThreadService {
     readonly placeContext: Pick<PlaceContextService, "assertIncludable">;
     readonly browser: Pick<BrowserService, "announceUsage" | "assertPagesIncludable">;
     readonly onIntegrationContinuation?: () => void;
+    /** What was the former main computer's when a person's message was written. */
+    readonly followingWork?: Pick<FollowingWork, "inPlaceOf" | "leftInCloud">;
   };
   constructor(options: ThreadService["options"]) {
     this.options = options;
@@ -173,11 +181,14 @@ export class ThreadService {
         },
       };
       let creation: Parameters<OpensteerStore["createThread"]>[0] | undefined;
+      let inItsPlace: AccountInPlace | null = null;
       if (!(await store.hasAcceptedThreadInput(actor.userId, command.idempotencyKey))) {
         const id = command.threadId ?? createId("thread");
+        const moved = await this.movedFromCloud(actor, command);
+        inItsPlace = moved && moved.inItsPlace;
         const { environmentId, selection, accessMode, account } = await this.placeNewTask(
           actor,
-          command,
+          moved ? { ...command, ...moved.place } : command,
         );
         if (!request.message.validateExecution)
           assertAccessModeEnforceable(runners, environmentId, account.driverKind, accessMode);
@@ -207,6 +218,7 @@ export class ThreadService {
                 account.driverKind,
                 accessMode,
                 await store.getHarnessCatalog(environmentId, account.id),
+                moved !== null,
               ).modelSelection
             : selection.modelSelection,
           ...(command.folder ? { folder: command.folder } : {}),
@@ -224,6 +236,7 @@ export class ThreadService {
       const pages = content.filter((part) => part.type === "browser-page");
       const result = await commands.startThread({
         ...request,
+        ...(inItsPlace ? { message: { ...request.message, inItsPlace } } : {}),
         ...(creation ? { creation } : {}),
         ...(pages.length
           ? {
@@ -239,6 +252,41 @@ export class ThreadService {
       const { thread, asOfSequence, input, message, run, wasDuplicate } = result;
       return { type: command.type, thread, asOfSequence, input, message, run, wasDuplicate };
     });
+  }
+  /**
+   * A new task that a person's device kept until Opensteer had left the Cloud Computer it was
+   * written for. Nothing starts there any more, so it goes to the main computer like the tasks that
+   * were there. Any other computer is one the person can still choose, and stays chosen.
+   */
+  private async movedFromCloud(actor: ThreadActor, command: Command<"thread.start">) {
+    const { followingWork, runners, store } = this.options;
+    const { execution, folder } = command;
+    if (actor.kind !== "person" || !followingWork || !execution) return null;
+    const environmentId =
+      command.environmentId ??
+      (await store.getHarnessInstance(execution.harnessInstanceId))?.environmentId;
+    if (
+      !environmentId ||
+      runners.takesWork(environmentId) ||
+      !(await followingWork.leftInCloud(actor.userId, environmentId))
+    )
+      return null;
+    if (folder && isAbsoluteThreadFolder(folder))
+      throw new OpensteerError({
+        code: "conflict",
+        reason: "folder-left-in-cloud",
+        message:
+          "The folder chosen for this task stayed on the Cloud Computer. Choose another one.",
+      });
+    const inItsPlace = await followingWork.inPlaceOf(execution.harnessInstanceId);
+    const harnessInstanceId = requireAccountInPlace(inItsPlace);
+    return {
+      inItsPlace,
+      place: {
+        environmentId: inItsPlace!.environmentId,
+        execution: { ...execution, harnessInstanceId },
+      },
+    };
   }
   /** Where a new task runs, on what and in which mode, refused where it could not. */
   private async placeNewTask(
@@ -359,11 +407,13 @@ export class ThreadService {
     carried = false,
   ): Promise<NonNullable<EnqueueThreadInputRequest["validateExecution"]>> {
     const allowed = await this.options.store.getAllowedModels();
-    return (environmentId, driver, mode, catalog) => ({
+    return (environmentId, driver, mode, catalog, movedAlong = false) => ({
       accessModes: assertAccessModeEnforceable(this.options.runners, environmentId, driver, mode),
       modelSelection: carried
         ? selection
-        : assertModelSelectionAvailable(catalog ?? undefined, selection, allowed).modelSelection,
+        : movedAlong && catalog?.status !== "ready"
+          ? allowedModelSelection(selection, allowed)
+          : assertModelSelectionAvailable(catalog ?? undefined, selection, allowed).modelSelection,
     });
   }
   private attachmentCheck(
@@ -400,9 +450,14 @@ export class ThreadService {
             threadId: thread.id,
           });
         }
+        const inItsPlace =
+          actor.kind === "person" &&
+          command.execution &&
+          (await this.options.followingWork?.inPlaceOf(command.execution.harnessInstanceId));
         const result = await this.sendInput(
           actor,
           {
+            ...(inItsPlace ? { inItsPlace } : {}),
             ...(command.quotedMessageId
               ? {
                   quotedMessageId: command.quotedMessageId,
@@ -884,6 +939,13 @@ export function assertAccessModeEnforceable(
  * Admits a choice just made against this account's catalog, and hands it back
  * as the Host stores it: under the id and native id the catalog gives it.
  */
+/** What can be said of a selection before its account has said which models it has. */
+function allowedModelSelection(selection: ModelSelection, allowed: AllowedModels | undefined) {
+  const refusal = modelAccessReason(allowed, selection);
+  if (refusal) throw new OpensteerError({ code: "conflict", message: refusal });
+  return storedModelSelection(selection, undefined);
+}
+
 export function assertModelSelectionAvailable(
   catalog: HarnessInstanceCatalog | undefined,
   selection: ModelSelection,

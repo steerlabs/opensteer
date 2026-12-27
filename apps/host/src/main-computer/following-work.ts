@@ -11,13 +11,16 @@ import {
 } from "@opensteer/core";
 import {
   accountLine,
+  accountsBeside,
   continueAtMainComputer,
   followedAccounts,
   knownAccounts,
+  leftCloudComputers,
   placeChoices,
   placeFollowingTasks,
   sameLine,
   type FollowedAccount,
+  type AccountInPlace,
   type AccountOrigin,
   type FollowingAccount,
   type HarnessInstanceRecord,
@@ -131,6 +134,31 @@ export class FollowingWork {
     await store.requests.withdrawEndedWaits();
   }
 
+  /**
+   * The main computer's account in the place of `named`, for what a person wrote before the main
+   * computer changed and their device sends only now. The same one that waiting work goes on with,
+   * but none is added for it. Null while Agent home is on its way to the main computer.
+   */
+  async inPlaceOf(named: HarnessInstanceId): Promise<AccountInPlace | null> {
+    const environmentId = await this.#mainEnvironment();
+    if (!environmentId) return null;
+    const beside = await accountsBeside(this.#options.store.database, named);
+    const former = beside.find(({ harnessInstanceId }) => harnessInstanceId === named);
+    if (former?.environmentId === environmentId) return { environmentId, harnessInstanceId: named };
+    const { counterparts } = await this.#matching.run(() => this.#match(environmentId, beside));
+    const found = counterparts.get(named);
+    if (found) return { environmentId, harnessInstanceId: found.id };
+    const settled = this.#options.accountsKnown(environmentId);
+    return { environmentId, harnessInstanceId: null, ...(settled ? {} : { unsettled: true }) };
+  }
+
+  /** Whether a place for tasks is on a Cloud Computer that Opensteer has left. */
+  async leftInCloud(ownerId: UserId, environmentId: EnvironmentId): Promise<boolean> {
+    const { store } = this.#options;
+    const runnerId = (await store.getEnvironment(environmentId))?.runnerId;
+    return !!runnerId && (await leftCloudComputers(store.database, ownerId)).has(runnerId);
+  }
+
   async #place(): Promise<void> {
     const { store } = this.#options;
     const followed = await followedAccounts(store.database);
@@ -190,12 +218,9 @@ export class FollowingWork {
     return this.#matching.run(() => this.#counterparts(environmentId, followed, moved));
   }
 
-  async #counterparts(
-    environmentId: EnvironmentId,
-    followed: readonly FollowedAccount[],
-    moved: boolean,
-  ): Promise<ReadonlyMap<HarnessInstanceId, FollowingAccount>> {
-    const { accountsKnown, onAccountAdded, store } = this.#options;
+  /** Which account takes whose place there, and what that was told from. */
+  async #match(environmentId: EnvironmentId, followed: readonly FollowedAccount[]) {
+    const { store } = this.#options;
     const computers = new Set([environmentId, ...followed.map((account) => account.environmentId)]);
     const [known, there, catalogs] = await Promise.all([
       knownAccounts(store.database),
@@ -207,6 +232,16 @@ export class FollowingWork {
         .find(({ harnessInstanceId }) => harnessInstanceId === id)
         ?.catalog.connections.find(({ status }) => status === "connected");
     const counterparts = counterpartAccounts({ environmentId, followed, known, signedInAs, there });
+    return { counterparts, known, signedInAs, there };
+  }
+
+  async #counterparts(
+    environmentId: EnvironmentId,
+    followed: readonly FollowedAccount[],
+    moved: boolean,
+  ): Promise<ReadonlyMap<HarnessInstanceId, FollowingAccount>> {
+    const { accountsKnown, onAccountAdded, store } = this.#options;
+    const { counterparts, known, signedInAs, there } = await this.#match(environmentId, followed);
     const accounts = new Map<HarnessInstanceId, FollowingAccount>();
     const origins = new Map<HarnessInstanceId, AccountOrigin>();
     const names = there.filter(({ removedAt }) => removedAt === null).map(({ name }) => name);

@@ -260,8 +260,21 @@ export type ThreadInputSource =
       readonly noticeId: string;
       readonly triggerId: TriggerId;
     };
+export interface AccountInPlace {
+  readonly environmentId: EnvironmentId;
+  /** Null where the main computer has none. */
+  readonly harnessInstanceId: HarnessInstanceId | null;
+  /** It may have one still: it hasn't said which accounts it has since it connected. */
+  readonly unsettled?: true;
+}
 export interface EnqueueThreadInputRequest {
   readonly execution?: MessageExecution;
+  /**
+   * The main computer's account in the place of the one `execution` names: a message can wait on
+   * the person's device while the main computer changes. It counts where the task is there by now,
+   * and never makes a message another one than was sent before.
+   */
+  readonly inItsPlace?: AccountInPlace;
   /** The first message of a new task, which carries its AI whether or not the person picked it. */
   readonly startsTask?: true;
   readonly validateExecution?: (
@@ -269,6 +282,12 @@ export interface EnqueueThreadInputRequest {
     driver: HarnessId,
     mode: ThreadAccessMode,
     catalog: import("@opensteer/protocol").HarnessInstanceCatalog | null,
+    /**
+     * It goes on with the account in the place of the one picked. Like work that moved along, it
+     * may wait for the person's sign-in there: until then the account doesn't say its models, and
+     * the Run's start checks them.
+     */
+    movedAlong?: boolean,
   ) => { modelSelection: ModelSelection; accessModes: readonly ThreadAccessMode[] };
   readonly compaction?: import("@opensteer/core").CompactionSendChoice;
   readonly maintenance?: import("@opensteer/core").RunMaintenance;
