@@ -24,3 +24,9 @@ func statModifiedUnixNano(stat unix.Stat_t) int64 {
 func statChangedUnixNano(stat unix.Stat_t) int64 {
 	return stat.Ctim.Sec*1_000_000_000 + stat.Ctim.Nsec
 }
+
+// A single clonefile call never falls back to copying an unmeasured tree.
+func cloneDirectory(source, target string) error {
+	const cloneACL = 0x0004 // CLONE_ACL in sys/clonefile.h
+	return unix.Clonefile(source, target, unix.CLONE_NOFOLLOW|cloneACL)
+}
