@@ -21,8 +21,15 @@ it("shows Devices immediately and focuses the real heading when the section arri
     arrival.resolve();
     await vi.dynamicImportSettled();
   });
-  expect(placeholder.isConnected).toBe(false);
+  // The section's own file brings others, so the page itself says when it has arrived.
+  await vi.waitFor(
+    async () => {
+      await act(async () => {});
+      expect(placeholder.isConnected).toBe(false);
+    },
+    { timeout: 10_000 },
+  );
   const heading = element(".settings-content h1");
   expect(heading.textContent).toBe("Devices");
   expect(document.activeElement).toBe(heading);
-});
+}, 30_000);

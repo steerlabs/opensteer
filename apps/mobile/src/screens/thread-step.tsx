@@ -25,8 +25,10 @@ import { useNodeWatch } from "../thread/node-watch.js";
 import { color, radius, space, touchTarget, type } from "../theme.js";
 import { useCopy } from "../ui/copy-mark.js";
 import { ActionLine } from "../ui/action-line.js";
+import { AddressSentence } from "../ui/address-text.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
 import { AppText, Notice, monoFontFamily } from "../ui/primitives.js";
+import { sentence } from "../ui/sentence-parts.js";
 import { Symbol } from "../ui/symbol.js";
 import { useContentInsets } from "../ui/pane.js";
 import { useGutter } from "../ui/screen.js";
@@ -149,7 +151,7 @@ function ToolDetail(props: {
       {body.output
         ? previewLinks(body.output).map((url) => (
             <Pressable key={url} accessibilityRole="link" onPress={() => preview.open(url)}>
-              <AppText>Open {url}</AppText>
+              <AddressSentence parts={sentence`Open ${url}`} />
             </Pressable>
           ))
         : null}

@@ -61,6 +61,7 @@ vi.mock("../browser/local-tabs.js", async (actual) => ({
   // Whether this phone's own browser is running; its tabs are still the mock Host's.
   useLocalBrowserRunner: () => phoneBrowser.runnerId,
 }));
+vi.mock("./task-preview.js", () => ({ TaskPreview: () => null }));
 vi.mock("../ui/copy-mark.js", () => ({ CopyMark: () => null }));
 vi.mock("../ui/primitives.js", () => ({ monoFontFamily: "Menlo" }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));

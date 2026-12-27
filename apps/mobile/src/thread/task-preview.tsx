@@ -1,9 +1,10 @@
 import { useState } from "react";
-import { Modal, Pressable, View } from "react-native";
+import { Pressable, View } from "react-native";
 import { WebView } from "react-native-webview";
 import { useTaskPreview } from "@opensteer/client/react";
 import { taskPreviewLink, type HostClient, type TaskPreviewLink } from "@opensteer/client/host";
-import { AppText } from "../ui/primitives.js";
+import { Modal } from "../ui/modal.js";
+import { AppText, DisplayTitle } from "../ui/primitives.js";
 import { color } from "../theme.js";
 import { useIsolationProps } from "./app-frame.js";
 
@@ -48,9 +49,9 @@ export function TaskPreview({
             style={{ flex: 1, justifyContent: "center", alignItems: "center", padding: 24, gap: 8 }}
           >
             {heading ? (
-              <AppText balanced role="displaySmall" style={{ textAlign: "center" }}>
+              <DisplayTitle size="small" style={{ textAlign: "center" }}>
                 {heading}
-              </AppText>
+              </DisplayTitle>
             ) : null}
             <AppText balanced tone="soft" style={{ textAlign: "center", maxWidth: 320 }}>
               {status}

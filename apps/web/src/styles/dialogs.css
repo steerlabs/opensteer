@@ -872,7 +872,7 @@ button.agent-row:hover,
   padding-inline: var(--space-10);
   font-size: var(--control-font);
   color: inherit;
-  background: var(--fill-control);
+  background: var(--fill-quiet);
   border: 1px solid var(--rim-sheet);
 }
 
