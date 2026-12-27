@@ -15,6 +15,8 @@ import { expect, it, vi, afterEach, onTestFinished } from "vitest";
 // @ts-expect-error Standalone JavaScript executable.
 import { CdpClient, createBrowserHarness, networkIdle } from "./cdp.mjs";
 // @ts-expect-error Standalone JavaScript executable.
+import { CdpProtocolError } from "./page.mjs";
+// @ts-expect-error Standalone JavaScript executable.
 import { createFacade } from "./browser-harness.mjs";
 
 class Client {
@@ -465,4 +467,113 @@ it("keeps the shared snapshot ahead of a click while another download waiter rem
   files.push({ id: "instant", name: "export", tabId: "page:42", size: 1, done: true });
   await vi.advanceTimersByTimeAsync(250);
   expect((await second).id).toBe("instant");
+});
+
+function pendingCommands() {
+  const socket = Object.assign(new EventTarget(), { send: vi.fn(), close: vi.fn() });
+  const receive = (message: unknown) =>
+    socket.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(message) }));
+  return { socket, receive, client: new CdpClient(socket) };
+}
+
+it.each(["error", "close"])(
+  "keeps the interrupted write unknown when a socket emits %s",
+  async (event) => {
+    const { client, socket } = pendingCommands();
+    const input = client.command("Input.insertText", { text: "a" }, "session");
+    const read = client.command("Runtime.evaluate", { expression: "document" }, "session");
+    const check = read.catch((error: unknown) => error);
+    socket.dispatchEvent(new Event(event));
+    await expect(input).rejects.toMatchObject({
+      reason: "outcome-unknown",
+      message:
+        "The connection broke while this ran. The action may have happened. Check the page before trying again.",
+    });
+    expect(await check).not.toMatchObject({ reason: "outcome-unknown" });
+    await expect(client.command("Input.insertText")).rejects.not.toMatchObject({
+      reason: "outcome-unknown",
+    });
+    expect(socket.send).toHaveBeenCalledTimes(2);
+  },
+);
+
+it.each([
+  ["target-suspended", "Resume this tab before using its new document."],
+  ["outcome-unknown", "The tab was closed while this ran. The action may have happened."],
+  [undefined, "CDP session detached."],
+] as const)(
+  "waits for the tab's status when its target disappears (%s)",
+  async (reason, message) => {
+    const { client, receive, socket } = pendingCommands();
+    const page = createBrowserHarness(client, "hbt:fixture:tab");
+    socket.send.mockImplementation((frame: string) => {
+      const { id, method } = JSON.parse(frame);
+      if (method === "Opensteer.resumeTab") receive({ id, result: { targetId: "one" } });
+      if (method === "Target.attachToTarget") receive({ id, result: { sessionId: "page" } });
+    });
+    await page.attach();
+    const pending = page.cdp("Input.insertText", { text: "a" }).catch((error: unknown) => error);
+    const other = client.command("Runtime.evaluate", {}, "other", "two");
+    receive({ method: "Target.targetDestroyed", params: { targetId: "one" } });
+    receive({ id: 4, result: { answer: 42 } });
+    await expect(other).resolves.toEqual({ answer: 42 });
+    receive({ id: 3, error: { code: -32000, reason, message } });
+    const answer = await pending;
+    expect(answer).toMatchObject({ reason: "outcome-unknown" });
+    expect(answer).not.toBeInstanceOf(CdpProtocolError);
+    if (reason === "target-suspended")
+      expect(answer).toMatchObject({
+        message: expect.stringMatching(/Resume.*may have happened/i),
+      });
+    else if (reason) expect(answer).toMatchObject({ message });
+    else expect(answer).toMatchObject({ message: expect.stringMatching(/may have happened/i) });
+    expect(socket.send).toHaveBeenCalledTimes(4);
+    client.close();
+  },
+);
+
+it("answers an ended target without a status or a reply, without guessing that it closed", async () => {
+  vi.useFakeTimers();
+  const { client, receive, socket } = pendingCommands();
+  const input = client.command("Input.insertText", { text: "a" }, "page", "one");
+  const read = client.command("Page.enable", {}, "page", "one");
+  const answers = Promise.allSettled([input, read]);
+  receive({ method: "Target.targetDestroyed", params: { targetId: "one" } });
+  await vi.advanceTimersByTimeAsync(1000);
+  const [writeResult, readResult] = await answers;
+  expect(writeResult).toMatchObject({
+    status: "rejected",
+    reason: { reason: "outcome-unknown", message: expect.stringMatching(/did not confirm/i) },
+  });
+  expect(readResult).toMatchObject({
+    status: "rejected",
+    reason: { message: expect.stringMatching(/did not confirm/i) },
+  });
+  expect(socket.send).toHaveBeenCalledTimes(2);
+  client.close();
+});
+
+it("keeps the answer when the target ends before the reply gets here", async () => {
+  const { client, receive } = pendingCommands();
+  const input = client.command("Input.insertText", { text: "a" }, "page", "one");
+  receive({ method: "Target.targetDestroyed", params: { targetId: "one" } });
+  receive({ id: 1, result: { received: true } });
+  await expect(input).resolves.toEqual({ received: true });
+  client.close();
+});
+
+it("keeps Home's unknown outcome distinct from a retryable CDP error", async () => {
+  const { client, receive, socket } = pendingCommands();
+  const input = client.command("Input.insertText", { text: "a" }, "session");
+  receive({
+    id: 1,
+    error: { code: -32000, reason: "outcome-unknown", message: "The page stopped answering." },
+  });
+  await expect(input).rejects.not.toBeInstanceOf(CdpProtocolError);
+  await expect(input).rejects.toMatchObject({
+    reason: "outcome-unknown",
+    message: "The page stopped answering.",
+  });
+  expect(socket.send).toHaveBeenCalledOnce();
+  client.close();
 });

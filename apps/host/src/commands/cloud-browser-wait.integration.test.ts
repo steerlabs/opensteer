@@ -199,7 +199,7 @@ describe("An agent and a cloud browser that does not open", () => {
       error: {
         code: "outcome-unknown",
         message:
-          "The browser did not confirm the outcome. The action may have happened. Observe the page before trying again.",
+          "The connection broke while this ran. The action may have happened. Check the page before trying again.",
       },
     });
     breaksAt = "Target.closeTarget";
@@ -211,7 +211,7 @@ describe("An agent and a cloud browser that does not open", () => {
     expect(await error(run, "tab_close", { tabId: desk!.id })).toEqual({
       ...unknown,
       message:
-        "The browser did not confirm the outcome. The action may have happened. Observe the page before trying again.",
+        "The connection broke while this ran. The action may have happened. Check the page before trying again.",
     });
   });
 

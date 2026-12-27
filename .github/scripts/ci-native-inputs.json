@@ -679,6 +679,7 @@
     "apps/host/src/visuals/tools.ts",
     "apps/host/src/voice/voice-handlers.ts",
     "apps/host/tsconfig.json",
+    "apps/runner/browser-harness/browser-command.mjs",
     "apps/runner/scripts/build-native-fs.ts",
     "apps/runner/src/agent/command-ledger.ts",
     "apps/runner/src/agent/opensteer-cli.ts",

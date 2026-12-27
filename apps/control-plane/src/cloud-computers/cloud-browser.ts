@@ -1,3 +1,4 @@
+import { HostedUpdateReplySchema, HostedUpdateRequestSchema } from "@opensteer/protocol/browser";
 import { desktopHomeUiDeploymentId, desktopHostRouteOrigin } from "@opensteer/protocol/desktop";
 import { activeGrant } from "./cloud-browser-grant.js";
 import {
@@ -85,15 +86,22 @@ export const controllerBodies = {
     })
     .refine((body) => (body.who !== undefined) !== (body.agentWho !== undefined))
     .refine((body) => body.agentWho === undefined || body.parent === undefined),
-  "/open": z.strictObject({
-    browser,
-    parent,
-    who,
-    login,
-    order,
-    watch: z.literal(true).optional(),
-    tab: z.string().optional(),
-  }),
+  "/open": z
+    .strictObject({
+      browser,
+      parent,
+      who,
+      login,
+      order,
+      watch: z.literal(true).optional(),
+      tab: z.string().optional(),
+      update: HostedUpdateRequestSchema.optional(),
+    })
+    .refine(
+      ({ update, watch, tab, parent, login }) =>
+        !update ||
+        (!watch && tab === undefined && parent === undefined && (!login || update === "follow")),
+    ),
   "/agent": z.strictObject({ browser, who: who.optional(), login, order }),
   "/end": z.strictObject({ browser, who: who.nullable(), order }),
   "/close": z.strictObject({ browser, allocation }),
@@ -137,11 +145,12 @@ const person = z.strictObject({
   expiresAt: z.iso.datetime(),
 });
 export const browserOpenInput = z.union([
-  person,
+  person.extend({ update: HostedUpdateRequestSchema.optional() }),
   person.extend({ watch: z.literal(true), tab: z.string().min(1).max(256) }),
 ]);
 type Person = z.infer<typeof browserOpenInput>;
 const response = z.object({
+  update: HostedUpdateReplySchema.optional(),
   url: z.string().optional(),
   // Null in every exit record that waits for nothing.
   waiting: z.string().nullish(),
@@ -169,6 +178,7 @@ type OpenAnswer =
   | typeof noExit
   | typeof signedOut
   | typeof closed
+  | { waiting: "update"; update: string }
   | { url: string }
   | { asleep: true };
 const decode = (reply: unknown): z.infer<typeof response> =>
@@ -740,6 +750,8 @@ export class CloudBrowsers {
     browserId?: string,
   ) {
     const watch = input && "watch" in input ? input : undefined;
+    const update = input && "update" in input ? input.update : undefined;
+    if (update && !browserId) return closed;
     const who = input ? this.options.who(input.deviceSessionId) : "agent";
     const current = await this.#current(this.db, deploymentId, browserId)
       .select("c.hostname")
@@ -814,7 +826,7 @@ export class CloudBrowsers {
             .where("id", "=", computerId)
             .forKeyShare()
             .executeTakeFirstOrThrow();
-        if (!current.exitDeviceId) candidate = await proxyFor(tx, !!watch);
+        if (!current.exitDeviceId) candidate = await proxyFor(tx, !!watch || !!update);
         if (stage === 0) await associate(tx);
       };
       const result = await operation.dispatch<OpenAnswer | undefined>(
@@ -839,6 +851,9 @@ export class CloudBrowsers {
             : { kind: "proxy", endpointId: endpointId!, country: country! };
           const changed = row.endpointId !== endpointId || row.country !== country;
           const needsExit = changed || row.appliedVersion !== row.exitVersion;
+          // A check must never take the first-open path, replace an exit or wake a profile.
+          if (update && (row.state !== "open" || !row.startAttempted || needsExit))
+            return { done: { waiting: "update", update: "none" } };
           // Even a sleeping browser can still hold the previous proxy. An operator
           // reassignment needs a conditional restart before it can use the new one.
           const replaceProxy = changed && row.endpointId !== null && !!proxy;
@@ -848,6 +863,10 @@ export class CloudBrowsers {
               .set({ startAttempted: true })
               .where("browser", "=", browser)
               .execute();
+          // Updates return status only. The page gets its own ticket on a separate open.
+          const view = update
+            ? { update, ...(update === "follow" && credentials) }
+            : { ...frame, ...credentials };
           const request: ControllerRequest = refreshVersion
             ? { path: "/exit/read", body: { browser } }
             : watch
@@ -873,7 +892,7 @@ export class CloudBrowsers {
                       },
                     }
                   : input
-                    ? { path: "/open", body: { browser, who, ...frame, ...credentials } }
+                    ? { path: "/open", body: { browser, who, ...view } }
                     : { path: "/agent", body: { browser, ...credentials } };
           let still: Awaited<ReturnType<typeof proxyFor>>;
           return {
@@ -909,6 +928,12 @@ export class CloudBrowsers {
               const answer = decode(reply);
               if (answer.stopped) return wait;
               if (answer.closed || answer.terminal) return closed;
+              if (update) {
+                // A ticket from an earlier controller is never proof of an update.
+                if (!answer.update || answer.url !== undefined || answer.waiting != null)
+                  return wait;
+                return { waiting: "update", update: answer.update };
+              }
               // Its version counts also while the exit it names waits for something.
               if (request.path === "/exit/read") {
                 if (answer.version !== undefined)

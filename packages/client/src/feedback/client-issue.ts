@@ -160,6 +160,7 @@ export const cloudBrowserMissingWords = "This Cloud Computer has no browser yet.
 export const unassignedCloudProfileWords =
   "This profile has no cloud browser. Delete it and create a new profile.";
 
+const outdatedBrowser = "This cloud browser needs an update. For now, sign in on the site.";
 const rejectionReasons: Readonly<Record<string, string>> = {
   "presence-required": "Sign in again to continue.",
   "request-changed": "This request changed. Review it before answering.",
@@ -185,7 +186,7 @@ const rejectionReasons: Readonly<Record<string, string>> = {
   "browser-capture-limit": "Too many pages are being watched.",
   "browser-input-owner-conflict": "Someone else is using this page.",
   "chrome-update-required": "Update the Opensteer extension in Chrome, then copy again.",
-  "cloud-browser-outdated": "This cloud browser needs an update. For now, sign in on the site.",
+  "cloud-browser-outdated": outdatedBrowser,
   "browser-profile-home-unavailable":
     "Check that the profile’s computer is online and Opensteer is open.",
   "browser-profile-unavailable":
@@ -483,7 +484,12 @@ export function presentClientIssue(issue: ClientIssue): ClientIssuePresentation 
     case "rejected": {
       if (issue.said) return result(issue.said);
       const reason = rejectionDetail(issue.reason);
-      if (reason && issue.reason === "cloud-browser-outdated") return result(reason);
+      if (
+        issue.reason === "cloud-browser-outdated" ||
+        issue.reason === "cloud-browser-outdated-source" ||
+        issue.reason === "cloud-browser-outdated-target"
+      )
+        return result(outdatedBrowser);
       return result(
         reason
           ? `Not ${issue.done ?? "changed"}. ${reason}`

@@ -271,6 +271,26 @@
       "path": "/agent", "status": 200,
       "body": {"order":"18","browser":"b1"},
       "answer": {"closed":true}
+    },
+    {
+      "path": "/open", "status": 200,
+      "body": {"order":"30","browser":"b3","who":"session-1","update":"check"},
+      "answer": {"update":"0123456789abcdef0123456789abcdef"}
+    },
+    {
+      "path": "/open", "status": 200,
+      "body": {"order":"31","browser":"b3","who":"session-1","update":"0123456789abcdef0123456789abcdef"},
+      "answer": {"update":"pending"}
+    },
+    {
+      "path": "/open", "status": 200,
+      "body": {"order":"32","browser":"b3","who":"session-1","update":"follow","login":{"proxy":"px1","username":"example","password":"dummy"}},
+      "answer": {"update":"opened"}
+    },
+    {
+      "path": "/open", "status": 400,
+      "body": {"order":"33","browser":"b3","who":"session-1","update":"check","watch":true,"tab":"t1"},
+      "answer": {"error":"bad request"}
     }
   ]
 }

@@ -18,6 +18,12 @@ Every `/first`, `/open` including Watch, `/agent` and `/end` requires `order`, a
 - HTTP 409 `{"stopped":true}` means the live door refused registration under an applicable stop. Discard the attempt. Recheck eligibility and pending ends before claiming again. Allocation conflict remains 409 `{"conflict":true}`. Closure stays permanent.
 - The URL contains a random one-use id registered at that live door for at most 60 seconds. A restart invalidates all ids. The door holds the order in memory for pending ids, sessions and sockets. The controller needs no durable stop record.
 
+## Browser updates
+
+Only a person can request an update on a named browser. Home forwards the current page origin when present. Account checks that origin on each request. The controller's `/open` with `update` returns status only, so Account omits `parent` on all three steps. The viewer makes a separate ordinary open for its own frame ticket.
+
+Send `check` for an offer. After explicit consent, send the exact offer once to request an idle close. Only after `pending` may the caller send `follow` to reopen. Of these three steps, only `follow` may carry the exit login. Never retry confirmation on an uncertain answer or use a viewer URL as evidence of an update.
+
 ## Agent grants
 
 When an agent goes first, send `agentWho` instead of `who` on `/first`, either `"agent"` or a grant scope. This provisions the disk without opening a viewer or starting the browser. After committing `{"provisioned":true}`, separately claim `/agent` with a new order.

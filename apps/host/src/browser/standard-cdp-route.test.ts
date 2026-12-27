@@ -1,4 +1,5 @@
 import websocket from "@fastify/websocket";
+import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import { createId } from "@opensteer/core";
 import { agentWorkBinding } from "@opensteer/database";
 import { createBrowserSessionId } from "@opensteer/protocol";
@@ -297,6 +298,19 @@ it("refuses a wire message above eight MiB before runtime handoff", async () => 
   );
   expect((await closed)[0]).toBe(1009);
   expect(f.send).not.toHaveBeenCalled();
+});
+
+it("tells a standard client when its write may have happened before the browser disconnected", async () => {
+  const f = await fixture();
+  const socket = await f.connect();
+  socket.send(JSON.stringify({ id: 1, method: "Input.insertText", params: { text: "a" } }));
+  await f.received.promise;
+  const closed = once(socket, "close");
+  f.runtime.abort(new OperationOutcomeUnknown("private details"));
+  const [code, reason] = await closed;
+  expect(code).toBe(1011);
+  expect(reason.toString()).toMatch(/connection broke.*may have happened/i);
+  expect(reason.toString()).not.toContain("private details");
 });
 
 it.each(["runtime", "client", "idle recheck", "event recheck", "expiry"] as const)(

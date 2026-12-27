@@ -11,6 +11,8 @@ import type { FastifyInstance } from "fastify";
 import { WebSocket, type RawData } from "ws";
 import { z } from "zod";
 import { unversionedRoute } from "../server/unversioned-route.js";
+import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
+import { connectionBrokeDuringCommand } from "../../../runner/browser-harness/browser-command.mjs";
 import { browserGrantKey, type AgentLiveWork } from "../agent-work/agent-live-work.js";
 import {
   cdpCommandRefusal,
@@ -242,6 +244,8 @@ function relayStandardCdp(
       }
       const ended = () => {
         if (attached.signal.reason === 1013) overload();
+        else if (attached.signal.reason instanceof OperationOutcomeUnknown)
+          end(1011, connectionBrokeDuringCommand);
         else end(1000, "Browser attachment ended");
       };
       attached.signal.addEventListener("abort", ended, { once: true });

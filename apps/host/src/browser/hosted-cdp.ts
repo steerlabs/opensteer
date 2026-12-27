@@ -7,6 +7,10 @@ import {
 } from "@opensteer/browser-runtime-core";
 import { browserCookiesFromCdp, type BrowserCookie } from "@opensteer/browser-profile/cookies";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
+import {
+  connectionBrokeDuringCommand,
+  browserCommandUnconfirmed,
+} from "../../../runner/browser-harness/browser-command.mjs";
 import { readsBrowserCommand } from "../browser-use/reads-browser-command.js";
 import { pinnedTabRefusal } from "../tabs/pinned-tabs.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -75,7 +79,7 @@ type Options = {
    * The browser ended an open connection. Pages and channels bound through it are gone: whoever
    * holds one binds again, and that asks for a new address.
    */
-  lost?: () => void;
+  lost?: (outcome?: OperationOutcomeUnknown) => void;
 };
 
 export interface ApplySitesCookiesResult {
@@ -121,10 +125,14 @@ const cdpCode = (error: unknown) =>
     : undefined;
 const lost = () =>
   new BrowserConnectionLost("Browser connection lost. Reattach to the page before continuing.");
-const unconfirmed = () =>
-  new OperationOutcomeUnknown(
-    "The browser did not confirm the outcome. The action may have happened. Observe the page before trying again.",
-  );
+const unconfirmed = () => new OperationOutcomeUnknown(browserCommandUnconfirmed);
+const tabClosedDuringCommand = "The tab was closed while this ran.";
+const tabClosedDuringWrite = `${tabClosedDuringCommand} The action may have happened.`;
+const detached = () =>
+  new OpensteerError({
+    code: "conflict",
+    message: "The browser did not confirm the tab's status. Check the tab before continuing.",
+  });
 const asChild = z.object({ parentId: z.string() });
 const asSession = z.object({ sessionId: z.string() });
 const asTarget = z.object({ targetId: z.string() });
@@ -141,8 +149,10 @@ const siteCookieTimeout = () =>
   });
 type Budget = { maxBytes: number; maxDepth: number; maxEntries: number };
 type Pending = PromiseWithResolvers<unknown> & {
+  sessionId: string | undefined;
+  target: string | undefined;
   mayHaveEffect: boolean;
-  inputTarget?: string;
+  input: boolean;
   departure?: NodeJS.Timeout;
 };
 type Listener = (method: string, params: CdpParameters) => void;
@@ -185,6 +195,26 @@ export class HostedCdp {
     this.#options = options;
     this.#abandoned = options.abandonedContexts ?? new Set();
   }
+  #endPending(matches: (call: Pending) => boolean, cause: "tab" | "connection" | "detach") {
+    let interrupted: OperationOutcomeUnknown | undefined;
+    for (const [id, call] of this.#pending) {
+      if (!matches(call)) continue;
+      this.#pending.delete(id);
+      if (call.mayHaveEffect) {
+        interrupted ??= new OperationOutcomeUnknown(
+          cause === "tab"
+            ? tabClosedDuringWrite
+            : cause === "connection"
+              ? connectionBrokeDuringCommand
+              : browserCommandUnconfirmed,
+        );
+        call.reject(interrupted);
+      } else if (cause === "tab")
+        call.reject(new OpensteerError({ code: "conflict", message: tabClosedDuringCommand }));
+      else call.reject(cause === "connection" ? lost() : detached());
+    }
+    return interrupted;
+  }
   #disconnect(socket: WebSocket) {
     if (socket !== this.#socket) return;
     this.#socket = undefined;
@@ -193,10 +223,7 @@ export class HostedCdp {
     if (this.#context) this.#abandoned.add(this.#context);
     this.#context = undefined;
     this.#opening = undefined;
-    for (const pending of this.#pending.values()) {
-      pending.reject(pending.mayHaveEffect ? unconfirmed() : lost());
-    }
-    this.#pending.clear();
+    const interrupted = this.#endPending(() => true, this.#closed ? "detach" : "connection");
     this.#staged.clear();
     this.#events.clear();
     this.#inventory = [];
@@ -208,7 +235,7 @@ export class HostedCdp {
     this.#router = undefined;
     void router?.close().catch(() => {});
     socket.terminate();
-    if (router && !this.#closed) this.#options.lost?.();
+    if (router && !this.#closed) this.#options.lost?.(interrupted);
   }
   close() {
     this.#closed = true;
@@ -248,12 +275,13 @@ export class HostedCdp {
     const frame = JSON.stringify({ id, method, params, sessionId });
     if (Buffer.byteLength(frame) + socket.bufferedAmount > standardCdpBufferedMaxBytes)
       throw lost();
-    const pending: Pending = { ...Promise.withResolvers<unknown>(), mayHaveEffect };
-    if (
-      attachedTarget &&
-      (method === "Input.dispatchKeyEvent" || method === "Input.dispatchMouseEvent")
-    )
-      pending.inputTarget = attachedTarget;
+    const pending: Pending = {
+      ...Promise.withResolvers<unknown>(),
+      mayHaveEffect,
+      sessionId,
+      target: attachedTarget,
+      input: method === "Input.dispatchKeyEvent" || method === "Input.dispatchMouseEvent",
+    };
     // Only a submitted command can be uncertain. Setup and inventory requests stay ordinary failures.
     this.#pending.set(id, pending);
     try {
@@ -268,10 +296,14 @@ export class HostedCdp {
   }
   // A renderer swap can strand the acknowledgement. A real reply often follows
   // the frame event, so give only the input already on its way a second to answer.
-  #frameLeft(target: string) {
+  #frameLeft(target: string, destroyed = false) {
     for (const pending of this.#pending.values()) {
-      if (pending.inputTarget !== target || pending.departure) continue;
-      pending.departure = setTimeout(() => pending.reject(unconfirmed()), 1000);
+      if ((!pending.input && !destroyed) || pending.target !== target || pending.departure)
+        continue;
+      pending.departure = setTimeout(
+        () => pending.reject(pending.mayHaveEffect ? unconfirmed() : detached()),
+        1000,
+      );
       pending.departure.unref();
     }
   }
@@ -291,7 +323,9 @@ export class HostedCdp {
       for (const targetId of this.#destroyed) {
         if (tabs.some((t) => t.targetId === targetId)) continue;
         const id = this.#left.get(targetId);
-        if (id !== undefined && !tabs.some((t) => t.id === id)) closed.push(id);
+        const gone = id !== undefined && !tabs.some((t) => t.id === id);
+        if (gone) closed.push(id);
+        this.#endPending((call) => call.target === targetId, gone ? "tab" : "detach");
         this.#left.delete(targetId);
         this.#destroyed.delete(targetId);
       }
@@ -323,7 +357,8 @@ export class HostedCdp {
     const owned = new Set(router.listOwnedTargets(this.#id));
     if (!this.#options.seed && !this.#options.script) {
       for (const tab of this.#inventory)
-        if (!owned.has(tab.targetId)) router.claimTarget(this.#id, tab.targetId);
+        if (!owned.has(tab.targetId) && !this.#destroyed.has(tab.targetId))
+          router.claimTarget(this.#id, tab.targetId);
       return;
     }
     // Only the guest registry in this browser context can extend a seed. Its
@@ -333,6 +368,7 @@ export class HostedCdp {
     const children = new Map<string, typeof previous>();
     const parents = [];
     for (const tab of this.#inventory) {
+      if (this.#destroyed.has(tab.targetId)) continue;
       if (owned.has(tab.targetId)) parents.push(tab);
       else if (tab.openerId && !known.has(tab.id)) {
         const siblings = children.get(tab.openerId) ?? [];
@@ -364,6 +400,7 @@ export class HostedCdp {
     }
     await this.#options.authorize();
     if (this.#closed || this.#socket !== socket) throw lost();
+    if (sessionId && !this.#events.has(sessionId)) throw lost();
     const command = this.#command.getStore();
     command?.signal?.throwIfAborted();
     if (method === "Target.getBrowserContexts") return { browserContextIds: [] };
@@ -396,6 +433,9 @@ export class HostedCdp {
    * more may come of it. So the list is looked at until it has lost the tab. */
   async #lookGone(targetId: string) {
     this.#destroyed.add(targetId);
+    // Give the tab list a chance to confirm a close, without stranding a
+    // command when the list never answers or the target is still listed.
+    this.#frameLeft(targetId, true);
     await this.#refresh();
     for (const until = Date.now() + 1_500; this.#destroyed.has(targetId) && Date.now() < until;) {
       await delay(50, undefined, { ref: false });
@@ -484,6 +524,16 @@ export class HostedCdp {
         const msg = JSON.parse(data.toString());
         if (msg.id !== undefined) {
           const pending = this.#pending.get(msg.id);
+          // A session error after its target ended cannot rule out an effect.
+          // Keep waiting for the tab list or the bounded fallback.
+          if (
+            msg.error &&
+            pending?.mayHaveEffect &&
+            pending.target &&
+            this.#destroyed.has(pending.target)
+          )
+            return;
+          this.#pending.delete(msg.id);
           if (msg.error) pending?.reject(cdpError(msg.error.code, msg.error.message));
           else pending?.resolve(msg.result);
           return;
@@ -594,6 +644,11 @@ export class HostedCdp {
           );
           return {
             send: (method, params) => this.#send(method, params, sessionId, targetId),
+            endPending: () => {
+              // A destroyed target awaits the stable tab's status in #refresh.
+              if (this.#socket === socket && !this.#destroyed.has(targetId))
+                this.#endPending((call) => call.sessionId === sessionId, "detach");
+            },
             onEvent: (listener) =>
               listen(sessionId, (method, params) => {
                 // When the client enabled Page, the channel identifies the page directly.
@@ -642,7 +697,24 @@ export class HostedCdp {
         this.#scriptId,
         target,
         this.#eventBudget,
-        options.onEvent,
+        (event) => {
+          // This last event closes the script's relay. Retire the target in
+          // the router immediately, but let its bounded replies settle first.
+          if (event.method === "Target.targetDestroyed" && event.parameters.targetId === target) {
+            const replies = [...this.#pending.values()]
+              .filter((call) => call.target === target)
+              .map((call) => call.promise);
+            if (replies.length) {
+              void Promise.allSettled(replies)
+                .then(() => {
+                  if (socket === this.#socket) options.onEvent(event);
+                })
+                .catch(() => this.#disconnect(socket));
+              return;
+            }
+          }
+          options.onEvent(event);
+        },
         { connection: !!options.connection },
       );
     } else router.onEvent(this.#id, options.onEvent);
@@ -750,8 +822,13 @@ export class HostedCdp {
       const t = this.#inventory.find((t) => t.targetId === targetId);
       if (t && !t.popup && catalog) this.#options.activity?.(catalog.id(t.id));
     };
-    return this.#command.run({ signal, written }, () => {
-      if (this.#standard) return this.#standard.send(command, activity);
+    let submitted = false;
+    const onWrite = () => {
+      submitted = true;
+      written();
+    };
+    return this.#command.run({ signal, written: onWrite }, () => {
+      if (this.#standard) return this.#standard.send(command, activity, () => submitted);
       return router.send(
         this.#id,
         {
@@ -1181,11 +1258,21 @@ export function hostedStandard(
       );
       void result.then(
         (value) => deliver({ id, sessionId, result: value }),
-        () =>
+        (error: unknown) =>
           deliver({
             id,
             sessionId,
-            error: { code: -32000, message: "Browser command refused or interrupted." },
+            error:
+              error instanceof OperationOutcomeUnknown
+                ? {
+                    code: -32000,
+                    reason: "outcome-unknown",
+                    message:
+                      error.message === tabClosedDuringWrite
+                        ? tabClosedDuringWrite
+                        : browserCommandUnconfirmed,
+                  }
+                : { code: -32000, message: "Browser command refused or interrupted." },
           }),
       );
     },
