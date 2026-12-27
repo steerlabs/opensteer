@@ -639,7 +639,15 @@ export class ConnectionOAuth {
 
   async consent(requestId: string, userId: UserId) {
     await this.store.requireOwner(userId);
-    return this.#view(requestId, this.#consent(requestId));
+    const pending = this.#consent(requestId);
+    // Keep the decision for completion and idempotent retries, but close the form immediately.
+    if (pending.decision)
+      throw new OpensteerError({
+        code: "not_found",
+        reason: agentConnectionConsentRefusals.answered,
+        message: "This agent connection request was already answered.",
+      });
+    return this.#view(requestId, pending);
   }
   /** Sign-ins waiting for the owner's answer, oldest first, without their codes. */
   async pending(userId: UserId): Promise<AgentConnectionPendingSignIn[]> {
