@@ -180,7 +180,7 @@ no Opensteer sign-in. [OpenSSH](https://man.openbsd.org/ssh_config) checks
 the pinned server key before login. Your terminal connects directly to Linux.
 
 The current shortcut uses `ProxyUseFdpass yes` on Mac and Linux. The helper
-waits for wake, then passes the connected socket to SSH and exits. This
+waits for wake, passes the connected socket to SSH and exits once SSH has it. This
 lets clients with short SSH handshake timeouts connect on the first try.
 If you have an older shortcut, replace both the helper and the matching
 configuration block to use this behavior.
