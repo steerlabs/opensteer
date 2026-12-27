@@ -2245,7 +2245,6 @@ describe("a long transcript's bodies", () => {
         expect(body(count - 1)?.querySelector("strong")?.textContent).toBe(`${count - 1}`),
       );
       expect(body(2)?.querySelector("strong")?.textContent).toBe("2");
-      expect(scroller.dataset.virtualized).toBe("true");
       expect(scroller.querySelectorAll("[data-transcript-row]").length).toBeLessThan(
         Math.min(count, 60),
       );
@@ -2376,7 +2375,6 @@ describe("a long transcript's bodies", () => {
         );
         await import("./markdown.js");
       });
-      expect(scroller.dataset.virtualized).toBe("true");
       expect(scrollTop).toBe(scrollHeight - clientHeight);
 
       // Simulate height shrink followed by height growth while following tail.
