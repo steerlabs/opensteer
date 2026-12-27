@@ -1,5 +1,12 @@
+import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import { Readable } from "node:stream";
-import { OpensteerError, appMaxBytes, type ComputerFolder, type RunnerId } from "@opensteer/core";
+import {
+  OpensteerError,
+  appMaxBytes,
+  type ComputerFolder,
+  type RunnerId,
+  type RunId,
+} from "@opensteer/core";
 import {
   FolderDirectoryPageSchema,
   FolderFileKeySchema,
@@ -14,6 +21,7 @@ import {
   type FolderDirectoryPage,
   type HomeFileRootKind,
   type RunnerHomeFileResult,
+  type ReplyFolderResult,
 } from "@opensteer/protocol";
 import { localFilesMaximumDirectoryOffset } from "@opensteer/shared/files/models";
 import { z } from "zod";
@@ -106,6 +114,54 @@ export class AgentHomeFiles {
       computerId: async () => (await options.agentHome()).computerId,
       transport: options.transport,
     });
+  }
+
+  async cleanReplies(runnerId: RunnerId, remove: string[]) {
+    const reply = await this.options.transport.requestHomeFile(
+      runnerId,
+      { type: "host.home-files.reply-clean", remove },
+      AbortSignal.any([AbortSignal.timeout(30000), this.#lifetime.signal]),
+    );
+    return reply.ok && reply.data?.kind === "reply-inventory" ? reply.data.keys : [];
+  }
+
+  async openReply(
+    {
+      runnerId,
+      runId,
+      bindingGeneration,
+    }: { runnerId: RunnerId; runId: RunId; bindingGeneration: number },
+    folder: string,
+    signal: AbortSignal,
+  ): Promise<ReplyFolderResult | { reason: "offline" | "unsupported" }> {
+    let sent = false;
+    try {
+      const reply = await this.options.transport.requestHomeFile(
+        runnerId,
+        {
+          type: "host.home-files.reply",
+          runId,
+          bindingGeneration,
+          folder,
+        },
+        AbortSignal.any([signal, this.#lifetime.signal]),
+        () => {
+          sent = true;
+        },
+      );
+      if (reply.ok && reply.data?.kind === "reply") return reply.data.result;
+    } catch (error) {
+      if (!sent && error instanceof OpensteerError) {
+        if (error.reason === "unsupported-runner") return { reason: "unsupported" };
+        if (error.code === "runner_offline") return { reason: "offline" };
+        if (error.code === "folder_unavailable") return { reason: "unavailable" };
+      }
+    }
+    // The destination may already exist. Never retry on another connection
+    // or claim the person received just a conversation.
+    throw new OperationOutcomeUnknown(
+      "The folder may have been copied, but the computer didn’t confirm it.",
+    );
   }
 
   async list(

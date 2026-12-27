@@ -1,3 +1,4 @@
+import type { ReplyFolders } from "./reply-folders.js";
 import { interfaceUpdates, updateInterface } from "./interface-update.js";
 import { createHash } from "node:crypto";
 import { appMaxBytes, isAbsoluteThreadFolder, normalizeThreadFolder } from "@opensteer/core";
@@ -235,6 +236,7 @@ export function createHttpHomeFilesTransferClient(
  * local root-pinned, no-follow native helper.
  */
 export class HomeFilesHandler {
+  readonly #replyFolders: ReplyFolders | undefined;
   readonly #helper: NativeFsHelper;
   readonly #dataDirectory: string;
   readonly #homeDirectory: string | undefined;
@@ -246,6 +248,7 @@ export class HomeFilesHandler {
   #agentHomePath: string | undefined;
 
   constructor(options: {
+    readonly replyFolders?: ReplyFolders | undefined;
     readonly dataDirectory: string;
     readonly helperBinary: string;
     readonly hostTransport?: HostTransport;
@@ -253,6 +256,7 @@ export class HomeFilesHandler {
     readonly homeDirectory?: string;
     readonly agentHomePath?: string;
   }) {
+    this.#replyFolders = options.replyFolders;
     this.#dataDirectory = options.dataDirectory;
     this.#homeDirectory = options.homeDirectory;
     this.#agentHomePath = options.agentHomePath;
@@ -295,6 +299,21 @@ export class HomeFilesHandler {
     signal.throwIfAborted();
     try {
       switch (request.type) {
+        case "host.home-files.reply-clean":
+          return {
+            kind: "reply-inventory",
+            keys: (await this.#replyFolders?.clean(this.#home(), request.remove, signal)) ?? [],
+          };
+        case "host.home-files.reply":
+          return {
+            kind: "reply",
+            result: (await this.#replyFolders?.open(
+              this.#home(),
+              request,
+              request.folder,
+              signal,
+            )) ?? { reason: "unavailable" },
+          };
         case "host.home-files.list":
           return await this.#list(request, signal);
         case "host.home-files.read":
