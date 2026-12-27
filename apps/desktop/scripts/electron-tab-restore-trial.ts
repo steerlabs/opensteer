@@ -99,12 +99,15 @@ export async function runTabRestoreTrial(input: {
       .find((contents) => contents.getURL() === `${fixture}${pathname}`);
   const wait = async (
     assertion: () => Promise<boolean> | boolean,
-    name: string,
+    name: string | (() => string),
     timeoutMs = 20_000,
   ) => {
     const deadline = Date.now() + timeoutMs;
     while (!(await assertion())) {
-      assert(Date.now() < deadline, `Timed out: ${name}`);
+      if (Date.now() >= deadline) {
+        await screenshot("stopped");
+        assert.fail(`Timed out: ${typeof name === "string" ? name : name()}`);
+      }
       await delay(25);
     }
   };
@@ -136,18 +139,25 @@ export async function runTabRestoreTrial(input: {
     );
     // A newly inserted/reordered row exists before RowMotion lands it. Native
     // hit testing must use the settled location, not an animation's first frame.
+    let hindrance = "";
     await wait(
-      async () =>
-        Boolean(
+      async () => {
+        hindrance = z.string().parse(
           await contents.executeJavaScript(`(() => {
             const nodes=[...document.querySelectorAll(${JSON.stringify(selector)})];
             const node=${options.text === undefined ? "nodes[0]" : `nodes.find(node=>node.textContent.trim()===${JSON.stringify(options.text)})`};
-            if (!node || node.closest('.side-list[data-moving]')) return false;
+            if (!node) return 'it is not there';
+            if (node.closest('.side-list[data-moving]')) return 'its list is still moving';
             const r=node.getBoundingClientRect();
-            return r.width>0 && r.height>0 && node.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+            const place=[r.x,r.y,r.width,r.height].map(Math.round).join(' ')+' of '+innerWidth+' '+innerHeight;
+            if (!(r.width>0 && r.height>0)) return 'it has no size: '+place;
+            const top=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+            return node.contains(top) ? '' : 'at '+place+' lies '+(top ? top.cloneNode().outerHTML : 'nothing');
           })()`),
-        ),
-      `click target ready: ${selector}`,
+        );
+        return hindrance === "";
+      },
+      () => `click target ready: ${selector}: ${hindrance}`,
     );
     const point = z.object({ x: z.number(), y: z.number(), sequence: z.number() }).parse(
       await contents.executeJavaScript(

@@ -155,6 +155,8 @@ async function run(): Promise<void> {
             height: 800,
             webPreferences: { partition: `persist:opensteer-host-${deploymentId}` },
           });
+          // macOS makes a new window no larger than its screen, and on a small one the sidebar folds away.
+          restoreWindow.setSize(1280, 800);
           shutdown.add({
             component: "restore-window",
             step: "destroy",
