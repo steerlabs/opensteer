@@ -1876,6 +1876,7 @@ fieldset.action-panel {
 
 .thread-find__result {
   display: flex;
+  flex-shrink: 0;
   flex-direction: column;
   gap: 2px;
   min-height: 44px;
