@@ -1505,11 +1505,20 @@ test.each(["activating", "relinked", "starting", "early"] as const)(
       database.updateTable("personalRemoteAccountLink").set({ state }).execute();
     if (during === "relinked") await link("r".repeat(43));
     else await setState("activating");
-    // The engine can renew in the background up to the moment the link changes.
-    // Count only requests after that change and compare against the grant it left in place.
+    // The engine can renew in the background up to the moment the link changes, and a request that
+    // left before it may still be on its way. Count only from when none holds the grant any more.
+    const settled = () =>
+      vi.waitFor(
+        async () => {
+          const now = await saved();
+          expect(now.status).not.toMatch(/^refresh_/u);
+          return now;
+        },
+        { interval: 100, timeout: 20_000 },
+      );
+    const before = await settled();
     const asked = providerRefreshes;
     try {
-      const before = await saved();
       if (during === "starting") {
         await restartEngine();
       }
@@ -1519,14 +1528,7 @@ test.each(["activating", "relinked", "starting", "early"] as const)(
       });
       expect(providerRefreshes).toBe(asked);
       // A renewal of the engine's own can hold the grant right now. It ends by itself and keeps it.
-      const after = await vi.waitFor(
-        async () => {
-          const now = await saved();
-          expect(now.status).not.toMatch(/^refresh_/u);
-          return now;
-        },
-        { interval: 100, timeout: 20_000 },
-      );
+      const after = await settled();
       expect(after.status).toMatch(/^ready_/u);
       expect(after.encrypted.equals(before.encrypted)).toBe(true);
       expect(after.credentials.equals(before.credentials)).toBe(true);
