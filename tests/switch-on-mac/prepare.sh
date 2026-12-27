@@ -50,7 +50,7 @@ CNF
 /usr/bin/openssl verify -CAfile ca.pem leaf.pem
 
 # A device's Runner trusts what its computer trusts, so this Mac has to trust the run's authority.
-sudo -n security authorizationdb write com.apple.trust-settings.admin allow >/dev/null 2>&1
+# Root may do this without a person at the screen; `authorizationdb write` is refused there.
 sudo -n security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain ca.pem
 security verify-cert -c leaf.pem -p ssl -n "account.$domain" 2>&1 | tail -1 || true
 

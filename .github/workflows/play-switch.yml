@@ -5,7 +5,7 @@ name: Switch on a Mac (trial)
 # left, without starting the app again? Built like `mac-journeys.yml`.
 on:
   push:
-    branches: ["try/switch-on-mac"]
+    branches: ["try/switch-on-mac", "ci-win/play/switch-2"]
   workflow_dispatch: null
 
 permissions:
