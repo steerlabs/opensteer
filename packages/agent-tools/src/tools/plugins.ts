@@ -261,6 +261,8 @@ export const opensteer_plugin_install = defineAgentTool({
   input: z.strictObject({ source: PluginInstallSourceSchema, deviceId: DeviceIdSchema.optional() }),
   output: opensteer_command.output,
 });
+const sharedPageUpdate =
+  "A shared plugin can publish a shareable page to existing links automatically. Links may still show the previous version. Cloud updates can erase data without persistent storage.";
 const publishCommand = PluginCommandSchema.options[0];
 export const opensteer_plugin_publish = defineAgentTool({
   name: "opensteer_plugin_publish",
@@ -268,8 +270,7 @@ export const opensteer_plugin_publish = defineAgentTool({
   access: "write",
   callers: ["run", "program"],
   capability: "apps",
-  description:
-    "Publish a sandbox, a page, a server, or a combination. Pass pluginId to publish a new version, with the expectedVersion your files were made from. Choose pageSource when several parts serve a page. Folders start at Agent home, not where you work. Read opensteer:plugins for PORT, persistent data and connection grants. A version with a page shows a card in this task. tab_open({ pluginId }) opens its page.",
+  description: `Publish a sandbox, page, server or combination. To update, pass pluginId and the expectedVersion your files came from. ${sharedPageUpdate} Choose pageSource if several parts serve a page. Folders start at Agent home. Read opensteer:plugins for PORT, persistent data and connection grants. Pages appear as cards in this task. tab_open({ pluginId }) opens the page.`,
   input: publishCommand.omit({ type: true, idempotencyKey: true }),
   output: opensteer_command.output,
 });
@@ -314,8 +315,7 @@ export const opensteer_plugin_activate = defineAgentTool({
   title: "Activate a plugin version",
   access: "settings",
   callers: ["run", "program"],
-  description:
-    "Activate a retained plugin version. This restores that version's code and page while keeping plugin storage. Provider credentials follow their linked account scopes.",
+  description: `Restore a saved version's code and page. Local data stays. ${sharedPageUpdate} Provider credentials follow their linked account scopes.`,
   input: z.strictObject({ pluginId: id, version: versionNumber }),
   output: opensteer_command.output,
 });
@@ -326,7 +326,7 @@ export const opensteer_plugin_remove = defineAgentTool({
   callers: ["run", "program"],
   destructive: true,
   description:
-    "Remove an installed plugin, close its page tabs and revoke its links. This stops its managed servers and disconnects its plugin connection.",
+    "Remove a plugin, close its tabs, revoke its links, stop managed servers and disconnect its plugin connection. Removal can delete managed data. Files may remain even after reconnecting.",
   input: z.strictObject({ pluginId: id }),
   output: opensteer_command.output,
 });
