@@ -760,9 +760,9 @@ export const makeOAuth = (
   const currentBrokerClient = (id: FirstPartyOAuthClientId, broker: BrokeredOAuthAttempt) =>
     Effect.gen(function* () {
       let clients = firstPartyClients();
-      // A Home can start before its Account link is active. Re-read an empty configuration
+      // Account may have offered other clients before this one was available. Recheck
       // on demand, never from the transaction that checks a result before committing it.
-      if (!clients.size && options?.broker?.loadClients) {
+      if (!clients.has(id) && options?.broker?.loadClients) {
         if ((yield* inTransaction) || !(yield* options.broker.loadClients())) return undefined;
         clients = firstPartyClients();
       }

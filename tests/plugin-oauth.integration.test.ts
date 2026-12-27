@@ -1245,6 +1245,39 @@ async function restartEngine() {
   await service.health({}, ownerContext);
 }
 
+test.each(["restored", "still missing"] as const)(
+  "a service missing from one Account listing is checked again on use (%s)",
+  async (state) => {
+    const { use } = await linkExpired();
+    expect(await use()).toMatchObject({ ok: true });
+    const full = broker.metadata();
+    const { fixture, ...others } = full.pluginProviders;
+    expect(fixture).toBeDefined();
+    expect(Object.keys(others)).not.toHaveLength(0);
+    const metadata = vi
+      .spyOn(broker, "metadata")
+      .mockReturnValue({ ...full, pluginProviders: others });
+    try {
+      await restartEngine();
+      expect(metadata).toHaveBeenCalledTimes(1);
+      metadata.mockClear();
+      if (state === "restored") metadata.mockReturnValue(full);
+      const calls = apiTokens.length;
+      const expected =
+        state === "restored"
+          ? { ok: true }
+          : { ok: false, error: { response: { code: "OAuthReconnectRequired" } } };
+      // Concurrent callers share the check, and a confirmed removal needs no immediate retry.
+      expect(await Promise.all([use(), use()])).toMatchObject([expected, expected]);
+      expect(await use()).toMatchObject(expected);
+      expect(metadata).toHaveBeenCalledTimes(1);
+      expect(apiTokens).toHaveLength(calls + (state === "restored" ? 3 : 0));
+    } finally {
+      metadata.mockRestore();
+    }
+  },
+);
+
 test("a slow answer from before activation cannot undo a concurrent renewal", async () => {
   const older = await linkExpired();
   expect(await older.use()).toMatchObject({ ok: true });

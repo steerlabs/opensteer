@@ -478,6 +478,12 @@ export async function startEngine(
             oauthConfiguration = configuration;
             return configuration;
           });
+        // One lookup checks every missing client. Share it briefly so a removed service
+        // does not poll Account on every use. An empty list during startup can retry at once.
+        const loadClients = configureOAuth(true).pipe(Effect.isSuccess);
+        const recheckClients = yield* Effect.cachedWithTTL(loadClients, (exit) =>
+          Exit.isSuccess(exit) && exit.value ? "30 seconds" : 0,
+        );
         const brokerCall = <K extends import("./engine-protocol.js").PluginBrokerOperation>(
           operation: K,
           input: import("./engine-protocol.js").PluginBrokerInput<K>,
@@ -512,7 +518,7 @@ export async function startEngine(
             );
           },
           broker: {
-            loadClients: () => configureOAuth(true).pipe(Effect.isSuccess),
+            loadClients: () => (oauthConfiguration.clients.length ? recheckClients : loadClients),
             start: (input) =>
               brokerCall("oauthStart", {
                 connection: input.connection,
