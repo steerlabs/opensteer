@@ -1,6 +1,15 @@
 import { macAppTarget } from "../mcp/device-things.test-support.js";
 import { describe, expect, it } from "vitest";
-import { directOperationCopy } from "./agent-work-service.js";
+import { agentOperationRefusal, directOperationCopy } from "./agent-work-service.js";
+
+it("a stopped operation says what ended without assuming the connection needs Resume", () => {
+  const refusal = agentOperationRefusal(
+    { by: "refused", reason: "stopped", message: "The person stopped this work." },
+    "stopped",
+  );
+  expect(refusal.next).toContain("Ask the person before starting again");
+  expect(refusal.next).not.toContain("Resume");
+});
 
 describe("directOperationCopy", () => {
   it("quotes and bidi-isolates the agent name in titles and summaries", () => {
