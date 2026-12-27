@@ -95,8 +95,21 @@ function AccountSettingsContent(props: {
       : settingsSessionRows(
           sessionsState.data.filter((session) => isSeparateSignIn(session, mainId)),
         );
+  const addedDevice = (session: AuthSessionSummary) =>
+    !session.leftBehind && !isSeparateSignIn(session, mainId);
+  const hasDevices = sessionsState.data?.some(addedDevice);
+  const manageDevices: NativeSettingsRow = {
+    key: "devices",
+    kind: "button",
+    label: "Manage devices",
+    opens: true,
+    onPress: () => {
+      if (selection.deploymentId)
+        navigation.navigate("SettingsDevices", { deploymentId: selection.deploymentId });
+    },
+  };
   const sessionsLine = settingsFooter(readLine(sessionsState, sessionsState.refresh));
-  const signOutDevice = useScreenAction(host, "session-sign-out", {
+  const signOutDevice = useScreenAction(host, `session-sign-out:${props.sessionId ?? "list"}`, {
     label: "sign out that device",
     done: "signed out",
     happened: "that device was signed out",
@@ -160,6 +173,11 @@ function AccountSettingsContent(props: {
       runAccount(signOut, "Sign-out didn’t finish. Try again while this phone is online."),
     );
 
+  const sessionEffect = (session: AuthSessionSummary) =>
+    session.deviceId && session.deviceId === mainId
+      ? "This ends only the selected sign-in. The computer stays in Devices."
+      : `This ends the sign-in to ${computer}.`;
+
   const signOutSession = (session: AuthSessionSummary) => {
     const signOut = () => {
       if (removing) return;
@@ -188,14 +206,10 @@ function AccountSettingsContent(props: {
       );
       return;
     }
-    Alert.alert(
-      `Sign out ${session.deviceLabel}?`,
-      `It will need to sign in again to open ${computer}.`,
-      [
-        { text: "Cancel", style: "cancel" },
-        { text: "Sign out", style: "destructive", onPress: signOut },
-      ],
-    );
+    Alert.alert(`Sign out ${session.deviceLabel}?`, sessionEffect(session), [
+      { text: "Cancel", style: "cancel" },
+      { text: "Sign out", style: "destructive", onPress: signOut },
+    ]);
   };
 
   const confirm = (title: string, detail: string, label: string, run: () => void) =>
@@ -236,6 +250,9 @@ function AccountSettingsContent(props: {
   const sections: NativeSettingsSection[] = [];
   if (props.sessionId !== undefined) {
     const session = sessions?.find((row) => row.id === props.sessionId);
+    const device = sessionsState.data?.find(
+      (item) => item.id === props.sessionId && addedDevice(item),
+    );
     sections.push(
       session === undefined
         ? {
@@ -244,11 +261,9 @@ function AccountSettingsContent(props: {
             rows: [
               sessions === null
                 ? { key: "missing", kind: "placeholder", label: "Not loaded yet" }
-                : {
-                    key: "missing",
-                    kind: "text",
-                    label: "This sign-in isn’t listed here. Check Devices.",
-                  },
+                : device
+                  ? { ...manageDevices, detail: `${device.deviceLabel} is signed in as a device.` }
+                  : { key: "missing", kind: "text", label: "This sign-in is no longer listed." },
             ],
             ...(sessionsLine ? { footer: sessionsLine } : {}),
           }
@@ -275,7 +290,7 @@ function AccountSettingsContent(props: {
               text: session.current
                 ? // It stays listed with Sign in, as the sign-out words say.
                   `Signing out here signs this ${thisPhoneNoun} out of ${computerName ?? "this computer"}. ${computer} stays in your list to sign in again.`
-                : `It will need to sign in again to open ${computer}.`,
+                : sessionEffect(session),
             },
           },
     );
@@ -374,7 +389,7 @@ function AccountSettingsContent(props: {
         },
       ],
     });
-  if (host && (sessions === null || sessions.length > 0))
+  if (host && (sessions === null || sessions.length > 0 || hasDevices))
     sections.push({
       key: "sessions",
       title: "Where you’re signed in",
@@ -387,7 +402,7 @@ function AccountSettingsContent(props: {
                 kind: "placeholder" as const,
                 label: "Not loaded yet",
               }))
-          : sessions.map(sessionRow),
+          : [...sessions.map(sessionRow), ...(hasDevices ? [manageDevices] : [])],
       ...(sessionsFooter ? { footer: sessionsFooter } : {}),
     });
   if (accountModel?.action?.kind === "sign-out")

@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { HostClientRequestError } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
 import { createId } from "@opensteer/core";
 import { act } from "react";
@@ -210,10 +211,20 @@ it("keeps another browser's sign-out confirmation through a re-read of the devic
   expect(window.localStorage.getItem("opensteer.signed-out-here")).toBeNull();
 });
 
-it("says in the confirmation when another browser's sign-out did not reach the Home, and stays where it is", async () => {
+it.each([
+  [new TypeError("Failed to fetch"), /sign/iu],
+  [
+    new HostClientRequestError({
+      code: "conflict",
+      status: 409,
+      reason: "device-sign-out",
+      message: "Device",
+    }),
+    /remove it in Devices/u,
+  ],
+] as const)("keeps guidance in the sign-out confirmation for %s", async (error, guidance) => {
   host = new MockHostClient({ latencyMs: 0, sessions: [thisWindow, otherWindow] });
-  // The Home cannot be reached: the request never gets an answer it can read.
-  vi.spyOn(host, "dispatch").mockRejectedValue(new TypeError("Failed to fetch"));
+  vi.spyOn(host, "dispatch").mockRejectedValue(error);
   const assign = vi.fn();
   vi.spyOn(window, "location", "get").mockReturnValue({
     ...window.location,
@@ -241,7 +252,7 @@ it("says in the confirmation when another browser's sign-out did not reach the H
   await act(async () => confirm.click());
   // The confirmation stays, and says it, in the place the person is looking.
   await vi.waitFor(() =>
-    expect(document.querySelector('.dialog [role="alert"]')?.textContent).toMatch(/sign/iu),
+    expect(document.querySelector('.dialog [role="alert"]')?.textContent).toMatch(guidance),
   );
   expect(assign).not.toHaveBeenCalled();
 });

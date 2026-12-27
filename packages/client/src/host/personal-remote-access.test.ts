@@ -31,7 +31,10 @@ it("shows persisted pending administration in the shared client and stops observ
     const own = unwrapRpcResult(await host.rpc["sessions.list"]({})).sessions.find(
       (session) => session.current,
     )!;
-    await expect(removeHostSession(host, own.id)).rejects.toThrow(/Devices/);
+    await expect(removeHostSession(host, own.id)).rejects.toMatchObject({
+      reason: "device-sign-out",
+      message: expect.stringContaining("Devices"),
+    });
     const browser = unwrapRpcResult(await host.rpc["sessions.list"]({})).sessions.find(
       (session) => !session.deviceId,
     )!;
@@ -41,6 +44,43 @@ it("shows persisted pending administration in the shared client and stops observ
     ).not.toContain(browser.id);
   } finally {
     stop();
+    host.dispose();
+  }
+});
+
+it.each(["unread", "left behind"])("omits device advice when the device is %s", async (state) => {
+  const host = new MockHostClient({ latencyMs: 0 });
+  try {
+    await host.load();
+    const sessions = unwrapRpcResult(await host.rpc["sessions.list"]({})).sessions;
+    const login = sessions.find((entry) => entry.deviceId)!;
+    const snapshot = host.getSnapshot();
+    const rpc = {
+      ...host.rpc,
+      "sessions.list": async () => ({
+        ok: true as const,
+        data: {
+          sessions: [
+            { ...login, ...(state === "left behind" ? { leftBehind: true as const } : {}) },
+          ],
+        },
+      }),
+    };
+    const dispatch = vi.fn(host.dispatch);
+    const attempt = removeHostSession(
+      {
+        rpc,
+        dispatch,
+        getSnapshot: () => (state === "unread" ? { ...snapshot, machines: [] } : snapshot),
+      },
+      login.id,
+    );
+    await expect(attempt).rejects.toMatchObject({
+      code: "conflict",
+      message: expect.not.stringContaining("Devices"),
+    });
+    expect(dispatch).not.toHaveBeenCalled();
+  } finally {
     host.dispose();
   }
 });
