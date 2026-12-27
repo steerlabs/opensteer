@@ -2452,7 +2452,7 @@ export async function createHostRuntime(
       agentHome: async () => (await personalExecution()).options.agentHome,
       transport: options.homeFilesTransport ?? {
         relay: runFileRelay,
-        requestHomeFile: (runnerId, request, signal) =>
+        requestHomeFile: (runnerId, request, signal, onBound) =>
           requiredService(runnerRegistry, "Runner registry").requestHomeFile(
             runnerId,
             request,
@@ -2470,6 +2470,7 @@ export async function createHostRuntime(
                   binding,
                   connectionSignal,
                 );
+              onBound?.(binding, connectionSignal);
             },
           ),
       },

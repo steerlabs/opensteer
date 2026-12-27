@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { threadExecutionAdmitted } from "./resource-access.js";
+import { environmentAgentsOff } from "./device-store.js";
 import { executionDate } from "./personal-transaction.js";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -5,10 +8,13 @@ import {
   nonTerminalRunStatuses,
   createId,
   OpensteerError,
+  type MessageId,
+  type RunnerId,
+  type RunId,
   type ThreadId,
   type UserId,
 } from "@opensteer/core";
-import type { HostApiCommand } from "@opensteer/protocol";
+import type { HostApiCommand, ReplyFolderResult } from "@opensteer/protocol";
 import { sql, type Kysely } from "kysely";
 import type { DatabaseSchema, ThreadRow } from "./schema.js";
 import { commitPersonalMutation, type PersonalMutationTransaction } from "./personal-mutation.js";
@@ -38,11 +44,184 @@ function missing(): never {
   });
 }
 
-export function changeTaskHistory(
+type Fork = Extract<HistoryCommand, { type: "thread.fork" }>;
+type ReplySource = { runnerId: RunnerId; runId: RunId; bindingGeneration: number };
+type OpenReply = (
+  source: ReplySource,
+  folder: string,
+) => Promise<ReplyFolderResult | { reason: "offline" | "unsupported" }>;
+const chatOnly = {
+  missing: "the files for this reply are no longer available.",
+  outside: "the task didn't use a subfolder of Agent home.",
+  size: "copying the files without cloning would exceed 128 MiB.",
+  budget: "the saved folder needed more than 2 GiB of private storage.",
+  timeout: "the computer could not save the folder within 30 seconds.",
+  git: "the Git folder was busy or shared.",
+  link: "a link could not be kept inside the folder.",
+  special: "the folder held a socket or another special file.",
+  disk: "there was no private storage on the same disk.",
+  full: "the disk was full.",
+  changed: "the folder changed during the copy.",
+  unavailable: "the computer could not copy the files.",
+  offline: "the computer is offline.",
+  unsupported: "this computer needs an update to copy reply folders.",
+} as const;
+
+// Only the personal command door reaches this read. Derive the attempt and computer
+// here, then read again under the source task lock before publishing the new task.
+async function readReply(
+  db: Kysely<DatabaseSchema>,
+  userId: UserId,
+  threadId: ThreadId,
+  at: { messageId: MessageId } | { sequence: string },
+) {
+  const row = await db
+    .selectFrom("threads")
+    .innerJoin("messages", "messages.threadId", "threads.id")
+    .innerJoin("transcriptItems as item", "item.messageId", "messages.id")
+    .innerJoin("executionEnvironments as env", "env.id", "threads.environmentId")
+    .innerJoin("personalSettings as home", "home.ownerId", "threads.createdBy")
+    .leftJoin("runs", (join) =>
+      join
+        .onRef("runs.id", "=", "messages.runId")
+        .onRef("runs.threadId", "=", "threads.id")
+        .onRef("runs.environmentId", "=", "env.id")
+        .onRef("runs.terminalReplyMessageId", "=", "messages.id")
+        .on("runs.status", "=", "completed")
+        .on("runs.requestedBy", "=", userId)
+        .on("runs.connectionId", "is", null),
+    )
+    .leftJoin("runAttempts as attempt", (join) =>
+      join
+        .onRef("attempt.runId", "=", "runs.id")
+        .onRef("attempt.bindingGeneration", "=", "runs.bindingGeneration")
+        .on("attempt.status", "=", "current")
+        .onRef("attempt.runnerId", "=", "env.runnerId")
+        .onRef("attempt.runnerId", "=", "home.agentHomeComputerId")
+        .onRef("attempt.agentHomePath", "=", "home.agentHomePath")
+        .on("home.agentHomeRebind", "=", false),
+    )
+    .select([
+      "threads.folder",
+      "threads.forkedFrom",
+      "messages.sequence",
+      "messages.runId as messageRunId",
+      "threads.environmentId",
+      "threads.harnessInstanceId",
+      "attempt.runId",
+      "attempt.runnerId",
+      "attempt.bindingGeneration",
+    ])
+    .where("threads.id", "=", threadId)
+    .where("threads.createdBy", "=", userId)
+    .where("threads.purpose", "=", "task")
+    .where("threads.removedAt", "is", null)
+    .where("threads.originConnectionId", "is", null)
+    .where((eb) =>
+      "messageId" in at
+        ? eb("messages.id", "=", at.messageId)
+        : eb("messages.sequence", "=", at.sequence),
+    )
+    .where("messages.kind", "=", "assistant")
+    .where("messages.published", "=", true)
+    .where("item.visible", "=", true)
+    .where(threadExecutionAdmitted(userId))
+    .where(sql<boolean>`not ${environmentAgentsOff(sql.ref("threads.environmentId"))}`)
+    .executeTakeFirst();
+  if (!row) return;
+  const lineage = await threadContextLineage(db, threadId, userId);
+  return lineage.personLineage && lineage.personalContext ? row : undefined;
+}
+
+async function replySource(db: Kysely<DatabaseSchema>, userId: UserId, command: Fork) {
+  const selected = (await readReply(db, userId, command.threadId, command)) ?? missing();
+  let original = selected;
+  // copyConversation keeps sequence numbers but deliberately drops Run IDs.
+  // Follow only those copied messages, checking visibility and authority at every hop.
+  const seen = new Set([command.threadId]);
+  while (!original.messageRunId && original.forkedFrom?.copyMessageId) {
+    const parent = original.forkedFrom.threadId;
+    if (seen.has(parent)) break;
+    seen.add(parent);
+    const prior = await readReply(db, userId, parent, { sequence: selected.sequence });
+    if (!prior || prior.environmentId !== selected.environmentId) break;
+    original = prior;
+  }
+  return {
+    ...selected,
+    originalFolder: original.folder,
+    runId: original.runId,
+    runnerId: original.runnerId,
+    bindingGeneration: original.bindingGeneration,
+  };
+}
+
+async function prepareFork(
+  db: Kysely<DatabaseSchema>,
+  userId: UserId,
+  command: Fork,
+  open?: OpenReply,
+) {
+  if (await findCommandByIdempotency(db, userId, command.idempotencyKey)) return null;
+  const source = await replySource(db, userId, command);
+  const { runId, runnerId, bindingGeneration } = source;
+  const name =
+    "try-" +
+    createHash("sha256")
+      .update(JSON.stringify([userId, command.threadId, command.messageId, command.idempotencyKey]))
+      .digest("hex")
+      .slice(0, 32);
+  const result = !source.originalFolder
+    ? { reason: "outside" as const }
+    : !runId || !runnerId || !bindingGeneration
+      ? { reason: "missing" as const }
+      : open
+        ? await open({ runId, runnerId, bindingGeneration }, name)
+        : { reason: "unsupported" as const };
+  return {
+    source,
+    folder: "savedId" in result ? name : null,
+    details: "savedId" in result ? result : { chatOnly: "Chat only: " + chatOnly[result.reason] },
+  };
+}
+
+// Personal mutations serialize on the Home's sync row, so even forks of
+// different siblings allocate distinct numbers. Deleted tries keep their number.
+async function forkDetails(
+  tx: PersonalMutationTransaction,
+  thread: ThreadRow,
+  messageId: MessageId,
+) {
+  const parent = thread.forkedFrom;
+  const familyId = parent?.familyId ?? thread.id;
+  const { number } = await tx
+    .selectFrom("threads")
+    .select(sql<number>`coalesce(max((forked_from->>'number')::int),1)+1`.as("number"))
+    .where("createdBy", "=", thread.createdBy)
+    .where(sql<boolean>`forked_from->>'familyId' = ${familyId}`)
+    .executeTakeFirstOrThrow();
+  const suffix = " · " + parent?.number;
+  const title =
+    parent?.number && thread.title.endsWith(suffix)
+      ? thread.title.slice(0, -suffix.length)
+      : thread.title;
+  return {
+    title: title.slice(0, 225) + " · " + number,
+    from: { familyId, number, messageId, copyMessageId: createId("message") },
+  };
+}
+
+export async function changeTaskHistory(
   database: Kysely<DatabaseSchema>,
   userId: UserId,
   command: HistoryCommand,
+  open?: OpenReply,
 ) {
+  // Never hold a database lock across a request to the Runner.
+  const fork =
+    command.type === "thread.fork" && command.withFiles
+      ? await prepareFork(database, userId, command, open)
+      : null;
   return commitPersonalMutation(database, async (tx, mutation) => {
     await requirePersonalOwner(tx, userId);
     const { type, idempotencyKey, ...payload } = command;
@@ -187,6 +366,13 @@ export function changeTaskHistory(
             .executeTakeFirst())
         )
           conflict("Wait for this reply to finish or stop it before forking.");
+        if (
+          command.type === "thread.fork" &&
+          command.withFiles &&
+          (!fork || !isDeepStrictEqual(fork.source, await replySource(tx, userId, command)))
+        )
+          missing();
+        const details = fork ? await forkDetails(tx, thread, target.id) : null;
         await insert({
           id: threadId,
           createdByPrincipalId: actorPrincipalId,
@@ -195,16 +381,28 @@ export function changeTaskHistory(
           purpose: "task",
           status: "idle",
           accessMode: thread.accessMode,
-          folder: thread.folder,
+          folder: fork ? fork.folder : thread.folder,
           modelSelection: jsonValue(thread.modelSelection),
-          title: thread.title.slice(0, 235) + " fork",
+          title: details?.title ?? thread.title.slice(0, 235) + " fork",
           titleSource: "chosen",
           icon: thread.icon,
           iconSource: thread.iconSource,
-          forkAfterMessageId: target.kind === "assistant" ? target.id : null,
-          forkedFrom: jsonValue({ threadId: thread.id, title: thread.title }),
+          forkAfterMessageId: !fork && target.kind === "assistant" ? target.id : null,
+          forkedFrom: jsonValue({
+            threadId: thread.id,
+            title: thread.title,
+            ...details?.from,
+            ...fork?.details,
+          }),
         });
-        await copyConversation(tx, thread, threadId, target.position, mutation.sequence);
+        await copyConversation(
+          tx,
+          thread,
+          threadId,
+          target.position,
+          mutation.sequence,
+          details?.from,
+        );
       }
     }
     await tx
@@ -238,9 +436,10 @@ async function copyConversation(
   threadId: ThreadId,
   position: string,
   revision: string,
+  anchor?: { messageId: MessageId; copyMessageId: MessageId },
 ) {
   await sql`insert into messages (id,thread_id,sequence,author,actor_principal_id,kind,content,created_at,published,phase,quote)
-    select 'msg_'||gen_random_uuid(), ${threadId}, messages.sequence, messages.author,messages.actor_principal_id,
+    select case when messages.id=${anchor?.messageId ?? null} then ${anchor?.copyMessageId ?? null} else 'msg_'||gen_random_uuid() end, ${threadId}, messages.sequence, messages.author,messages.actor_principal_id,
       messages.kind,messages.content,messages.created_at,true,messages.phase,messages.quote
     from messages join transcript_items item on item.message_id=messages.id
     where messages.thread_id=${source.id} and messages.published and ${keptMessageSql()}

@@ -13,7 +13,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { createId } from "@opensteer/core";
+import { createId, OpensteerError } from "@opensteer/core";
 import { agentInstructionsMaxBytes } from "@opensteer/protocol";
 import { expect, it, vi } from "vitest";
 import { withFolderPluginPackage } from "../plugins/folder-plugin-package.js";
@@ -436,3 +436,30 @@ function makeFiles(path: string) {
     transport,
   });
 }
+
+it("only reports offline before sending a reply folder request", async () => {
+  const files = makeFiles("/unused");
+  const source = { runnerId: createId("runner"), runId: createId("run"), bindingGeneration: 2 };
+  const folder = "try-" + "a".repeat(32);
+  const signal = new AbortController().signal;
+  const offline = new OpensteerError({ code: "runner_offline", message: "disconnected" });
+  const request = vi
+    .spyOn(files.options.transport, "requestHomeFile")
+    .mockRejectedValueOnce(offline)
+    .mockImplementationOnce(async (_id, _request, signal, bind) => {
+      bind?.({} as never, signal);
+      throw offline;
+    });
+  try {
+    await expect(files.openReply(source, folder, signal)).resolves.toEqual({ reason: "offline" });
+    await expect(files.openReply(source, folder, signal)).rejects.toThrow("didn’t confirm");
+    expect(request.mock.calls[1]?.[1]).toEqual({
+      type: "host.home-files.reply",
+      runId: source.runId,
+      bindingGeneration: 2,
+      folder,
+    });
+  } finally {
+    files.close();
+  }
+});

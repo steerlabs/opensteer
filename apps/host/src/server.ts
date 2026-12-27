@@ -2953,7 +2953,17 @@ export async function createHostServer(
       case "thread.rewind":
       case "thread.markUnread":
       case "thread.reminder":
-        return changeTaskHistory(dependencies.store.database, userId, command);
+        return changeTaskHistory(
+          dependencies.store.database,
+          userId,
+          command,
+          (source, folder) =>
+            dependencies.transcriptFiles?.access.options.home.openReply(
+              source,
+              folder,
+              context.signal,
+            ) ?? Promise.resolve({ reason: "unavailable" as const }),
+        );
       case "thread.visit": {
         const visit = await dependencies.store.notificationState.visit({
           threadId: command.threadId,
@@ -4436,6 +4446,7 @@ export function advertisedCapabilities(
     "task-id-v1",
     "automation-reschedule-v1",
     "file-pieces-v1",
+    "reply-folders-v1",
     "chat-tasks-v1",
     ...(dependencies.passkeys === true ? ["browser-passkeys-v1" as const] : []),
     "browser-sign-in-copy-status-v1",

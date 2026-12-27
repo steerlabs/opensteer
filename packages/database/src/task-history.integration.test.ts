@@ -4,7 +4,7 @@ import { recordBackgroundWork } from "./background-work-store.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { startPersonalQueuedRunFixture } from "./personal-run-fixture.test-support.js";
 import { detailThreadValue } from "./personal-snapshot-store.js";
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
 import { jsonValue } from "./store-primitives.js";
 import {
   describeStore,
@@ -15,6 +15,142 @@ import { changeTaskHistory, wakeTaskReminders } from "./task-history.js";
 import { searchTaskMessages } from "./thread-history.js";
 
 describeStore("task history", (it) => {
+  it("opens a reply once per key, never for a stranger, without replaying the Run", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.startRunFixture("another");
+    const { environmentId, runnerId, runnerBootId, threadId, runId, bindingGeneration, userId } =
+      task;
+    await f.database
+      .updateTable("threads")
+      .set({ folder: "scores" })
+      .where("id", "=", threadId)
+      .execute();
+    const messageId = createId("message");
+    const event = { environmentId, threadId, runId, bindingGeneration };
+    for (const next of [
+      pendingEvent({
+        ...event,
+        ordinal: 1,
+        type: "assistant.message",
+        data: { messageId, content: [{ type: "text", text: "Tests failed" }] },
+      }),
+      pendingEvent({
+        ...event,
+        ordinal: 2,
+        type: "run.completed",
+        data: { status: "completed", nativeTurnId: "checkpoint" },
+      }),
+    ])
+      await f.store.commitRunnerEvent({ environmentId, runnerId, runnerBootId, event: next });
+    const command = {
+      type: "thread.fork",
+      threadId,
+      messageId,
+      withFiles: true,
+      idempotencyKey: "another",
+    } as const;
+    const savedId = crypto.randomUUID();
+    const open = vi.fn(async (): Promise<{ savedId: string } | { reason: "missing" }> => ({
+      savedId,
+    }));
+    const fork = (who = userId) => changeTaskHistory(f.database, who, command, open);
+    await expect(fork(createId("user"))).rejects.toMatchObject({ code: "not_found" });
+    expect(open).not.toHaveBeenCalled();
+    const [a, b] = await Promise.all([fork(), fork()]);
+    expect(a).toEqual(b);
+    if (a.type !== "thread.fork") throw new Error("Expected fork");
+    const copy = await f.database
+      .selectFrom("threads")
+      .selectAll()
+      .where("id", "=", a.threadId)
+      .executeTakeFirstOrThrow();
+    expect(copy).toMatchObject({
+      status: "idle",
+      folder: expect.stringMatching(/^try-[a-f0-9]{32}$/u),
+      forkAfterMessageId: null,
+    });
+    expect(open).toHaveBeenCalledWith(
+      expect.objectContaining({ runnerId, runId, bindingGeneration }),
+      copy.folder,
+    );
+    expect(
+      await f.database.selectFrom("runs").select("id").where("threadId", "=", copy.id).execute(),
+    ).toEqual([]);
+    expect(
+      await f.database
+        .selectFrom("messages")
+        .select("kind")
+        .where("threadId", "=", copy.id)
+        .orderBy("sequence")
+        .execute(),
+    ).toEqual([{ kind: "input" }, { kind: "assistant" }]);
+    expect(
+      await f.database
+        .selectFrom("threads")
+        .select("folder")
+        .where("id", "=", threadId)
+        .executeTakeFirst(),
+    ).toEqual({ folder: "scores" });
+    expect(copy.title).toBe(task.thread.title + " · 2");
+    expect(copy.forkedFrom).toMatchObject({ threadId, messageId, savedId });
+    open.mockClear().mockResolvedValue({ reason: "missing" });
+    expect(await fork()).toEqual(a);
+    expect(open).not.toHaveBeenCalled();
+    const expired = await changeTaskHistory(
+      f.database,
+      userId,
+      { ...command, idempotencyKey: "expired" },
+      open,
+    );
+    if (expired.type !== "thread.fork") throw new Error("Expected fork");
+    expect(
+      await f.database
+        .selectFrom("threads")
+        .selectAll()
+        .where("id", "=", expired.threadId)
+        .executeTakeFirst(),
+    ).toMatchObject({
+      title: task.thread.title + " · 3",
+      folder: null,
+      forkAfterMessageId: null,
+      forkedFrom: { chatOnly: expect.stringContaining("no longer available") },
+    });
+    open.mockClear().mockResolvedValue({ savedId });
+    const fromCopy = await changeTaskHistory(
+      f.database,
+      userId,
+      {
+        ...command,
+        idempotencyKey: "another-copy",
+        threadId: copy.id,
+        messageId: copy.forkedFrom!.copyMessageId!,
+      },
+      open,
+    );
+    if (fromCopy.type !== "thread.fork") throw new Error("Expected fork");
+    expect(open).toHaveBeenCalledWith({ runnerId, runId, bindingGeneration }, expect.any(String));
+    expect(
+      await f.database
+        .selectFrom("threads")
+        .select(["title", "folder"])
+        .where("id", "=", fromCopy.threadId)
+        .executeTakeFirst(),
+    ).toEqual({ title: task.thread.title + " · 4", folder: expect.stringMatching(/^try-/u) });
+
+    // Authority changes while the Runner is opening the files. The transaction must
+    // read the source again instead of attaching the copy to a different task.
+    await expect(
+      changeTaskHistory(f.database, userId, { ...command, idempotencyKey: "moved" }, async () => {
+        await f.database
+          .updateTable("threads")
+          .set({ folder: "moved" })
+          .where("id", "=", threadId)
+          .execute();
+        return { savedId };
+      }),
+    ).rejects.toMatchObject({ code: "not_found" });
+  });
   it("forks only through the chosen message, once, without the original work", async ({
     storeFixture: f,
   }) => {
