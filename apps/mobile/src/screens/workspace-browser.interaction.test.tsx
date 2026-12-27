@@ -5388,6 +5388,14 @@ async function hostedPhonePage() {
   );
   source.browserPlacements.push({
     kind: "runner",
+    runnerId: studio.computerId,
+    label: "Studio",
+    runtimeId: null,
+    available: true,
+    environmentIds: [],
+  });
+  source.browserPlacements.push({
+    kind: "runner",
     runnerId: computerId,
     label: "Cloud",
     runtimeId: null,
