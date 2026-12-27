@@ -1,4 +1,5 @@
 import { observeResize } from "@opensteer/shared/resizeObserver";
+import { AttachmentIdSchema } from "@opensteer/core";
 import type { ShelfPiece, ShelfStatus } from "@opensteer/client/composer-shelf";
 import type { HostClient } from "@opensteer/client/host";
 import {
@@ -118,6 +119,10 @@ export function ComposerShelf({
 
   if (shelf.empty) return null;
   const shown = previewing === null ? null : pieces.find((piece) => piece.key === previewing);
+  const attachmentId =
+    shown?.kind === "file" && shown.source.part
+      ? AttachmentIdSchema.safeParse(shown.source.part.artifactId).data
+      : undefined;
   return (
     <div className="composer-shelf" data-density={shelf.density}>
       {shelf.reply ? (
@@ -197,10 +202,10 @@ export function ComposerShelf({
           status={shelf.status}
         />
       ) : null}
-      {shown?.kind === "file" && shown.source.part && hostClient ? (
+      {attachmentId && hostClient ? (
         <FileViewer
           client={hostClient}
-          input={{ source: { kind: "attachment", attachmentId: shown.source.part.artifactId } }}
+          input={{ source: { kind: "attachment", attachmentId } }}
           onClose={() => setPreviewing(null)}
           threadId={null}
         />

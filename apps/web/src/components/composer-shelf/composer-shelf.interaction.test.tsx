@@ -2,6 +2,7 @@
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createId } from "@opensteer/core";
 import type { HostClient } from "@opensteer/client/host";
 import type { StagedAttachment } from "../attachments/use-staged-attachments.js";
 import type { ComposerQuote } from "../composer.js";
@@ -254,7 +255,7 @@ describe("the composer's shelf", () => {
     const open = vi.fn(() => new Promise(() => {}));
     const part = {
       type: "artifact" as const,
-      artifactId: "att_outline",
+      artifactId: createId("attachment"),
       name: "outline.pdf",
       mediaType: "application/pdf",
       sizeBytes: 123,
