@@ -43,6 +43,7 @@ import {
   runOutput,
   scheduleStatusWord,
   showRunNow,
+  runControl,
   describeEvent,
   describeRepeating,
   formatFullMoment,
@@ -232,17 +233,8 @@ function AutomationView({
       return "Queued";
     });
 
-  const cancelRun = (occurrenceId: string) =>
-    act(async () => {
-      await client.dispatch({
-        idempotencyKey: mutationIdempotencyKey(`trigger-cancel:${trigger.id}`),
-        occurrenceId,
-        triggerId: trigger.id,
-        type: "trigger.cancel",
-      });
-      await refresh();
-      return "Canceled";
-    });
+  const cancelRun = (occurrence: TriggerOccurrence) =>
+    act(() => schedulesClient(client).endRun(occurrence));
 
   const archive = () =>
     act(async () => {
@@ -278,8 +270,11 @@ function AutomationView({
     });
 
   const canResume = trigger.status === "paused" && !elapsed && !needsRepair;
-  const pauseNotice = automationPauseNotice(trigger);
-  const canRun = showRunNow(summary.source);
+  const pauseNotice = automationPauseNotice(summary);
+  const canRun = showRunNow(summary.source, trigger.pauseReason);
+  const occupied = detail.occurrences.some(
+    ({ status }) => status === "running" || status === "pending",
+  );
 
   return (
     <>
@@ -314,35 +309,27 @@ function AutomationView({
               <Icon name="clock" /> Change time
             </button>
           ) : null}
-          {canResume ? (
-            <button
-              className={`btn btn--small${problem ? " btn--primary" : ""}`}
-              disabled={pending}
-              onClick={() => void setStatus("active")}
-              type="button"
-            >
-              Resume
-            </button>
-          ) : null}
           {canRun ? (
             <button
               className="btn btn--small"
-              disabled={pending}
+              disabled={pending || occupied}
               onClick={() => void runNow()}
               type="button"
             >
               Run now
             </button>
           ) : null}
-          {trigger.status === "active" ? (
+          {trigger.status === "active" || canResume ? (
             <button
               aria-describedby={pauseNotice ? "automation-pause-note" : undefined}
-              className="btn btn--small"
-              disabled={pending}
-              onClick={() => void setStatus("paused")}
+              aria-disabled={pending}
+              className={`btn btn--small${canResume && problem ? " btn--primary" : ""}`}
+              onClick={(event) => {
+                if (!pending && event.detail < 2) void setStatus(canResume ? "active" : "paused");
+              }}
               type="button"
             >
-              Pause
+              {canResume ? "Resume" : "Pause"}
             </button>
           ) : null}
           <button
@@ -518,7 +505,7 @@ function AutomationView({
           detail={detail}
           disabled={pending || archived}
           now={now}
-          onCancel={(occurrenceId) => void cancelRun(occurrenceId)}
+          onCancel={(occurrence) => void cancelRun(occurrence)}
         />
       )}
 
@@ -765,7 +752,7 @@ function RecentRuns({
   readonly detail: TriggerDetail;
   readonly disabled: boolean;
   readonly now: number;
-  readonly onCancel: (occurrenceId: string) => void;
+  readonly onCancel: (occurrence: TriggerOccurrence) => void;
 }) {
   return (
     <section aria-labelledby="automation-runs" className="automations-group">
@@ -814,10 +801,11 @@ function RunRow({
   readonly downstream: TriggerDetail["downstreamRuns"];
   readonly now: number;
   readonly occurrence: TriggerOccurrence;
-  readonly onCancel: (occurrenceId: string) => void;
+  readonly onCancel: (occurrence: TriggerOccurrence) => void;
 }) {
   const { snapshot } = useShell();
   const glyph = runGlyph[occurrence.status];
+  const control = runControl(occurrence);
   const reply = downstream[0];
   const error = triggerOccurrenceErrorMessage(occurrence.error);
   const output = runOutput(occurrence);
@@ -862,15 +850,14 @@ function RunRow({
           Open
         </AreaLink>
       ) : null}
-      {occurrence.status === "pending" ||
-      (occurrence.status === "running" && occurrence.contactLostAt) ? (
+      {control ? (
         <button
           className="btn btn--small"
           disabled={disabled}
-          onClick={() => onCancel(occurrence.id)}
+          onClick={() => onCancel(occurrence)}
           type="button"
         >
-          {occurrence.status === "running" ? "Mark unknown" : "Cancel"}
+          {control}
         </button>
       ) : null}
     </div>
