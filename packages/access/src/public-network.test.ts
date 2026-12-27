@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createPublicHttpsFetch } from "./public-fetch.js";
 import {
   connectInOrder,
   resolvePublicAddress,
@@ -8,6 +9,18 @@ import {
 
 const v6: ResolvedPublicAddress = { address: "2606:4700::6810:84e5", family: 6 };
 const v4: ResolvedPublicAddress = { address: "104.16.132.229", family: 4 };
+
+it("ends the wait for a public address when a request is cancelled", async () => {
+  const lookup = Promise.withResolvers<ResolvedPublicAddress>();
+  const stopping = new AbortController();
+  const read = createPublicHttpsFetch({ resolve: () => lookup.promise });
+  const result = read("https://catalog.invalid/", {
+    redirect: "manual",
+    signal: stopping.signal,
+  });
+  stopping.abort(new Error("closing"));
+  await expect(result).rejects.toThrow("closing");
+});
 
 describe("connecting to a name's public addresses in order (pool agent review G7)", () => {
   it("makes exactly one attempt, the first address, when it connects", async () => {
