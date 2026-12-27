@@ -122,6 +122,7 @@ const tokenRedirects: string[] = [];
 const tokenRequests: URLSearchParams[] = [];
 const registrations: string[] = [];
 const apiTokens: string[] = [];
+let refuseBearer: string | undefined;
 const unpinnedTokens: string[] = [];
 const errors: unknown[] = [];
 const createdRequests: CreatePluginOAuthAttemptRequest[] = [];
@@ -175,7 +176,7 @@ const source = (kind: Kind, extraSite = false) =>
   kind === "drive-picker"
     ? drivePickerSource
     : `
-import { defineApp, defineProvider, oauth2, object, query, router } from "apps";
+import { defineApp, defineProvider, oauth2, object, ProviderError, query, router } from "apps";
 const service = defineProvider({name: "OAuth fixture", hosts: ${JSON.stringify([
         fixtureApiHost,
         ...(kind.startsWith("managed") ? [] : [new URL(providerOrigin).host]),
@@ -185,6 +186,8 @@ export default defineApp({user: {accounts: {service}}}, {tools: router({
  probe: query({input: object({})}, async ctx => {
    const token = ctx.user.accounts.service.fields.access_token;
    const response = await ctx.fetch("${fixtureApiOrigin}/secret", {headers: {authorization: "Bearer " + token}});
+   if (response.status === 401)
+     throw new ProviderError({reason: "unauthorized", status: 401, accountId: ctx.user.accounts.service.id});
    let refused;
    try { const result = await ctx.fetch("${providerOrigin}/credential-leak", {headers: {authorization: "Bearer " + token}}); refused = await result.text(); } catch {refused = "blocked";}
    return {token, echo: await response.text(), refused};
@@ -632,6 +635,11 @@ beforeAll(async () => {
     }
     if (request.url !== "/secret") return false;
     apiTokens.push(String(request.headers.authorization));
+    if (refuseBearer && request.headers.authorization === refuseBearer) {
+      refuseBearer = undefined;
+      response.writeHead(401).end();
+      return true;
+    }
     response.setHeader("content-type", "text/plain");
     response.end(String(request.headers.authorization));
     return true;
@@ -1113,7 +1121,8 @@ async function linkExpired() {
   expiresIn = 0;
   const target = await install("managed");
   const started = await start(target);
-  const proof = await consent(await launch(started));
+  const launched = await launch(started);
+  const proof = await consent(launched);
   const linked = await oauth.returned(started.attemptId, proof!, personal.userId);
   expect(linked).toMatchObject({ status: "completed" });
   const account = linked.account!;
@@ -1130,6 +1139,7 @@ async function linkExpired() {
   const calls = { path: `${slug}.probe`, input: {} };
   return {
     account,
+    attemptId: launched.id,
     disconnect,
     use: async () => (await service.call({ calls }, ownerContext)).result?.execution?.value,
   };
@@ -1334,9 +1344,13 @@ async function expectInterruptedRenewal(
 ) {
   const { connection, redirectUri } = await oauth.prepare(await install("custom"), personal.userId);
   const rejected = rotateOnRefresh();
-  renewedFor = 0;
-  const { account, use } = await linkExpired();
+  const { account, attemptId, use } = await linkExpired();
+  // Keep the token valid through discovery, including any concurrent catalog reads.
+  // Only the tool that gets a 401 from the fixture API should start this renewal.
+  expect(await use()).toMatchObject({ ok: true });
+  const bearer = apiTokens.at(-1)!;
   const calls = apiTokens.length;
+  const expectedRefreshes = providerRefreshes + 1;
   const revoked = providerRevocations;
   const configuration = vi.spyOn(oauth, "configuration");
   const interrupt = async () => {
@@ -1346,23 +1360,34 @@ async function expectInterruptedRenewal(
       await service.oauthMethods({ connection, redirectUri, linked: true }, ownerContext);
     }
   };
-  // Listing a tool can renew in the background. Leave that token expired so the
-  // tool itself renews after discovery, and interrupt only that renewal.
-  const authorize = authority.authorize.bind(authority);
-  let expectedRefreshes: number | undefined;
-  const admission = vi.spyOn(authority, "authorize").mockImplementation((input, ...args) => {
-    if (input.operation === "callTool" && expectedRefreshes === undefined) {
-      expectedRefreshes = providerRefreshes + 1;
-      // Date only this answer in the past. The engine process has its own clock.
-      if (elapsed) vi.useFakeTimers({ toFake: ["Date"], now: Date.now() - elapsed });
-      renewedFor = lifetime;
-      if (when === "before request") beforeRefresh = interrupt;
-      else beforeRefreshResult = interrupt;
+  const renewals: string[] = [];
+  const broker = oauth.broker;
+  const requests = vi.spyOn(oauth, "broker").mockImplementation(async (operation, input) => {
+    let interruptThis = false;
+    if (operation === "oauthRefresh") {
+      const own = "attemptId" in input && input.attemptId === attemptId;
+      interruptThis = own && refuseBearer === undefined;
+      renewals.push(
+        !own
+          ? "other account"
+          : interruptThis
+            ? "linked account after 401"
+            : "linked account before 401",
+      );
     }
-    return authorize(input, ...args);
+    if (interruptThis && when === "before request") await interrupt();
+    const result = await broker(operation, input);
+    if (interruptThis && when === "before commit") await interrupt();
+    return result;
   });
   try {
-    expect(await use()).toMatchObject({
+    refuseBearer = bearer;
+    renewedFor = lifetime;
+    // Date only this answer in the past. The engine process has its own clock.
+    if (elapsed) vi.useFakeTimers({ toFake: ["Date"], now: Date.now() - elapsed });
+    const result = await use();
+    expect(renewals).toEqual(["linked account after 401"]);
+    expect(result, `Renewals: ${renewals.join(", ")}`).toMatchObject({
       ok: false,
       error: { response: { code: "OAuthRenewalFailed" } },
     });
@@ -1374,13 +1399,12 @@ async function expectInterruptedRenewal(
     const code = change === "client" ? "OAuthReconnectRequired" : "OAuthRenewalFailed";
     expect(await use()).toMatchObject({ ok: false, error: { response: { code } } });
     expect(providerRefreshes).toBe(expectedRefreshes);
-    expect(apiTokens).toHaveLength(calls);
+    expect(apiTokens).toHaveLength(calls + 1); // Only the refused request reached the API.
   } finally {
     vi.useRealTimers();
     renewedFor = 3600;
-    beforeRefresh = undefined;
-    beforeRefreshResult = undefined;
-    admission.mockRestore();
+    refuseBearer = undefined;
+    requests.mockRestore();
     configuration.mockRestore();
     await link();
   }
@@ -1388,7 +1412,7 @@ async function expectInterruptedRenewal(
   expect(rejected()).toBe(0);
   expect(providerRevocations).toBe(revoked);
   // After the new access token expires only the rotated refresh token can renew it.
-  expect(providerRefreshes).toBe(expectedRefreshes! + (elapsed >= lifetime * 1000 ? 1 : 0));
+  expect(providerRefreshes).toBe(expectedRefreshes + (elapsed >= lifetime * 1000 ? 1 : 0));
   expect(apiTokens.at(-1)).toBe(`Bearer rotated-${providerRefreshes}`);
 }
 
