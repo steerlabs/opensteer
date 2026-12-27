@@ -483,10 +483,8 @@ integration.sequential("automation failure notices", () => {
     expect((await detail(created.trigger.id, fixture.userId)).trigger.status).toBe("archived");
     await expect(listed(fixture)).resolves.toEqual([]);
   });
-  it("keeps a paused one-shot whose time has not come, even after a run by hand", async ({
-    storeFixture,
-  }) => {
-    const { createFixture, createOneShotTrigger, triggers, complete, fireManual, detail, listed } =
+  it("keeps a paused one-shot armed for its scheduled time only", async ({ storeFixture }) => {
+    const { createFixture, createOneShotTrigger, triggers, fireManual, detail, listed } =
       storeFixture;
     const fixture = await createFixture("one-shot-paused");
     const created = await createOneShotTrigger(fixture, "one-shot-paused");
@@ -496,7 +494,9 @@ integration.sequential("automation failure notices", () => {
       status: "paused",
       triggerId: created.trigger.id,
     });
-    await complete(fixture, await fireManual(fixture, created.trigger.id), "succeeded", "paused");
+    await expect(fireManual(fixture, created.trigger.id)).rejects.toMatchObject({
+      code: "conflict",
+    });
     expect((await detail(created.trigger.id, fixture.userId)).trigger.status).toBe("paused");
     await expect(listed(fixture)).resolves.toEqual([created.trigger.id]);
   });
@@ -879,15 +879,13 @@ integration.sequential("automation failure notices", () => {
 
     // 1. Paused mid-run
     const pausedTrigger = await createCronTrigger(fixture, "z6-paused");
-    const pausedRun = await start(
-      fixture,
-      await triggers.enqueueManual({
-        actorThreadId: null,
-        ownerId: fixture.userId,
-        triggerId: pausedTrigger.trigger.id,
-      }),
-      "boot-z6-1",
-    );
+    await database
+      .updateTable("triggers")
+      .set({ nextFireAt: new Date(Date.now() - 1000) })
+      .where("id", "=", pausedTrigger.trigger.id)
+      .execute();
+    const [scheduled] = (await triggers.claimDueSchedules(new Date())).occurrences;
+    const pausedRun = await start(fixture, scheduled!, "boot-z6-1");
     expect(
       await triggers.activeFiringCapabilityScope({
         executionGeneration: pausedRun.executionGeneration,

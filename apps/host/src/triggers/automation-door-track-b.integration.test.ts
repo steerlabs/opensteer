@@ -613,7 +613,30 @@ describeStore("Track B: automation commands through the one door (brief section 
       trigger: expect.objectContaining({ id: created.trigger.id, status: "paused" }),
     });
 
-    // Once paused, the still-running firing can no longer create automations.
+    // The person started this run. Pausing its clock leaves the same command standing.
+    await expect(
+      handlers.write({
+        caller: programCaller,
+        input: {
+          taskId: f.threadId,
+          name: "Child from manual run",
+          script: scriptInput,
+          source: scheduleSource,
+        },
+        operationKey: "firing-create-manual",
+      }),
+    ).resolves.toMatchObject({
+      trigger: expect.objectContaining({ name: "Child from manual run" }),
+    });
+    await database
+      .updateTable("triggers")
+      .set({
+        pausedBy: "system",
+        pauseReason: "Computer unavailable",
+      })
+      .where("id", "=", created.trigger.id)
+      .execute();
+    // A system pause ends that standing.
     await expect(
       handlers.write({
         caller: programCaller,
