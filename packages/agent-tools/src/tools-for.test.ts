@@ -1,5 +1,12 @@
 import { opensteerAgentSkillsFor } from "./skills.js";
-import { AgentGrantSchema, createId } from "@opensteer/core";
+import {
+  AgentGrantSchema,
+  createId,
+  everythingAgentGrant,
+  requestOperationCallsMaxLength,
+} from "@opensteer/core";
+import { connectionToolDescription } from "./connection-tools.js";
+import { computer_use, plugin_call, plugin_execute } from "./tools/index.js";
 import { expect, it } from "vitest";
 import { toolsFor } from "./tools-for.js";
 
@@ -26,6 +33,24 @@ it("offers discovery for both browser grants and reserves saved fills for profil
     "saved_login_request",
     "show_to_person",
   ]);
+});
+
+it.each(["run", "program"] as const)("describes only the hosted interface to a %s", (kind) => {
+  const offered = toolsFor({ kind, accessMode: "approval-required" });
+  for (const name of ["computer_use", "plugin_call", "plugin_execute"]) {
+    const tool = offered.find((entry) => entry.name === name)!;
+    expect(tool.description).not.toMatch(/connected agents|20,000|readOnly/iu);
+    expect(tool.description).toContain(name === "computer_use" ? "tab(tabId)" : "plugin_resume");
+  }
+});
+
+it("keeps the direct call limits and targets in the connected catalog", () => {
+  const describe = (tool: Parameters<typeof connectionToolDescription>[0]) =>
+    connectionToolDescription(tool, everythingAgentGrant);
+  expect(describe(computer_use)).toContain("Pass computerId");
+  expect(describe(computer_use)).toContain(requestOperationCallsMaxLength.toLocaleString("en-US"));
+  expect(describe(plugin_call)).toContain("one plugin");
+  expect(describe(plugin_execute)).toContain("one namespace");
 });
 
 it("offers no automation to work without the person's personal context", () => {
