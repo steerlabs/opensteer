@@ -3,6 +3,9 @@ import { ControlPlaneError } from "../server/errors.js";
 
 export const denyFraming = "frame-ancestors 'none'";
 
+/** An answer that is no page gets a policy of its own. A program that asks for it notices nothing. */
+const noPagePolicy = `sandbox; default-src 'none'; ${denyFraming}`;
+
 /**
  * The referrer policy of a page whose form posts to another site that checks where it came
  * from: an Opensteer's own address checks the handoff came from this site. A form post sends
@@ -16,11 +19,20 @@ export function secureBrowserResponse(reply: FastifyReply): void {
   // Same-origin form submissions need their Origin header for CSRF validation. A route that
   // chose its own policy keeps it.
   if (!reply.hasHeader("referrer-policy")) void reply.header("referrer-policy", "same-origin");
+  // `unload`: see `asksAgain` in pages.ts. One line each, as casa-readiness-check.mjs reads them.
+  // prettier-ignore
   void reply
     .header("strict-transport-security", "max-age=31536000; includeSubDomains")
-    .header("permissions-policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
+    .header("permissions-policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=(), unload=(self)")
     .header("x-content-type-options", "nosniff")
     .header("x-frame-options", "DENY");
+  const type = reply.getHeader("content-type");
+  const page = typeof type === "string" && type.startsWith("text/html");
+  // A redirect is never shown, and signing in goes over them.
+  if (!page && (reply.statusCode < 300 || reply.statusCode >= 400)) {
+    void reply.header("content-security-policy", noPagePolicy);
+    return;
+  }
   const policy = reply.getHeader("content-security-policy");
   if (
     typeof policy !== "string" ||

@@ -248,7 +248,10 @@ integration("Opensteer Account host", () => {
         const hinted = await enabled.inject({ method: "GET", url: "/sign-in?login_hint=google" });
         expect(hinted.statusCode).toBe(200);
         expect(hinted.body).toContain('action="/sign-in/google"');
-        expect(hinted.body).not.toContain("<script");
+        // Its only script is the one every page has, and that goes nowhere.
+        expect(hinted.body.match(/<script[^>]*>[^<]*/gu)).toEqual([
+          '<script>addEventListener("unload",()=>{})',
+        ]);
       } finally {
         await enabled.close();
       }
