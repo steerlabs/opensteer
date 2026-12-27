@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { sessionExchangePath } from "@opensteer/protocol";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { leaveToSignIn, returnToPlace, signInStands } from "./sign-in-stands.js";
 
 const website = "https://app.opensteer.test/auth/sign-in?silent=1";
@@ -28,17 +28,47 @@ it("goes by what the computer says of the sign-in this browser holds", async () 
   expect(home.mock.calls[0]?.[0]).toBe(new URL(sessionExchangePath, window.location.origin).href);
 });
 
-it("asks the person without an answer, and at an Opensteer that doesn't know the question", async () => {
-  home.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+it("asks the person at once at an Opensteer that says no, or doesn't know the question", async () => {
+  home.mockResolvedValueOnce(
+    Response.json(
+      { error: { code: "not_found", message: "Not found", retryable: false } },
+      { status: 404 },
+    ),
+  );
   expect(await signInStands()).toBe(false);
-  for (const response of [
-    new Response("<!doctype html>", { status: 200 }),
-    new Response(null, { status: 404 }),
-    new Response(null, { status: 503 }),
-  ]) {
-    home.mockResolvedValueOnce(response);
-    expect(await signInStands()).toBe(false);
-  }
+  expect(home).toHaveBeenCalledOnce();
+});
+
+describe("while the computer that answers is still starting", () => {
+  const nothingYet = [
+    async () => new Response("<!doctype html>", { status: 200 }),
+    async () => new Response(null, { status: 404 }),
+    async () => new Response("<!doctype html>", { status: 502 }),
+    async () => Promise.reject(new TypeError("Failed to fetch")),
+  ];
+
+  it("goes on asking, and goes by its answer", async () => {
+    vi.useFakeTimers();
+    for (const none of nothingYet) home.mockImplementationOnce(none);
+    home.mockImplementation(async () => Response.json({ stands: true }));
+    const stands = signInStands();
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(stands).resolves.toBe(true);
+    expect(home).toHaveBeenCalledTimes(nothingYet.length + 1);
+  });
+
+  it("asks the person after a minute without one", async () => {
+    vi.useFakeTimers();
+    home.mockImplementation(nothingYet[1]!);
+    let answer: boolean | undefined;
+    void signInStands().then((stands) => {
+      answer = stands;
+    });
+    await vi.advanceTimersByTimeAsync(50_000);
+    expect(answer).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(answer).toBe(false);
+  });
 });
 
 it("leaves once by itself, not in a circle", async () => {
