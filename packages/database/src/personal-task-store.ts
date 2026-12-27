@@ -22,7 +22,7 @@ import {
   threadVisitSelection,
 } from "./thread-row-mappers.js";
 
-import { readTaskWork } from "./task-work.js";
+import { readListedTaskWork } from "./task-work.js";
 import { outstandingDelegation } from "./work-predicates.js";
 
 export type TaskWindow = "recent" | "active" | "done";
@@ -267,6 +267,7 @@ export function countTaskWindowQuery(
 ) {
   const ids = taskWindowQuery(tx, { viewerId, window, limit: taskWindowCountCap })
     .clearSelect()
+    .clearOrderBy()
     .select("id");
   return sql<{ count: string }>`select count(*) from (${ids}) task_window`;
 }
@@ -275,7 +276,11 @@ async function countTaskWindow(
   tx: PersonalMutationTransaction,
   viewerId: UserId,
   window: TaskWindow,
+  candidates: number,
+  limit: number,
 ) {
+  // A page asks for one extra row. Count before the byte budget or selected task changes it.
+  if (candidates <= limit) return candidates;
   const { rows } = await countTaskWindowQuery(tx, viewerId, window).execute(tx);
   return Number(rows[0]!.count);
 }
@@ -307,10 +312,7 @@ export function readPersonalTaskPage(
     }
     const limit = Math.max(1, Math.min(input.limit ?? 25, 50));
     const rows = await taskWindow(tx, { ...input, limit: limit + 1 });
-    const work = await readTaskWork(
-      tx,
-      rows.map(({ id }) => id),
-    );
+    const work = await readListedTaskWork(tx, rows);
     const candidates = rows.map((row) => withWork(row, work));
     let bytes = 1024;
     const tasks: typeof candidates = [];
@@ -328,7 +330,9 @@ export function readPersonalTaskPage(
       // Counted when a list opens, not again on every continuation.
       ...(input.before
         ? {}
-        : { totalItems: await countTaskWindow(tx, input.viewerId, input.window) }),
+        : {
+            totalItems: await countTaskWindow(tx, input.viewerId, input.window, rows.length, limit),
+          }),
       nextBefore: hasMore && last ? taskBoundaryAt(input.window, last) : null,
     };
   });
@@ -423,10 +427,10 @@ export async function readInitialTaskWindows(
     window: "recent",
     limit: personalShellSettledTasks + 1,
   });
-  const work = await readTaskWork(tx, [
-    ...(selected ? [selected.id] : []),
-    ...active.map(({ id }) => id),
-    ...recent.map(({ id }) => id),
+  const work = await readListedTaskWork(tx, [
+    ...(selected ? [selected] : []),
+    ...active,
+    ...recent,
   ]);
   const first = selected ? withWork(selected, work) : undefined;
   const tasks = new Map<ThreadId, NonNullable<typeof first>>();
@@ -462,8 +466,20 @@ export async function readInitialTaskWindows(
         .execute()
     : [];
   // Each window's partial index answers a bounded count; a huge history costs a bounded scan.
-  const activeCount = await countTaskWindow(tx, input.viewerId, "active");
-  const settledCount = await countTaskWindow(tx, input.viewerId, "recent");
+  const activeCount = await countTaskWindow(
+    tx,
+    input.viewerId,
+    "active",
+    active.length,
+    maxActiveTasks,
+  );
+  const settledCount = await countTaskWindow(
+    tx,
+    input.viewerId,
+    "recent",
+    recent.length,
+    personalShellSettledTasks,
+  );
   return {
     tasks: [...tasks.values()],
     visits,
