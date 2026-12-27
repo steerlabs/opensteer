@@ -409,7 +409,7 @@ export class ThreadService {
     return (environmentId, driver, mode, catalog, movedAlong = false) => ({
       accessModes: assertAccessModeEnforceable(this.options.runners, environmentId, driver, mode),
       modelSelection:
-        carried || movedAlong
+        carried || (movedAlong && catalog?.status !== "ready")
           ? selection
           : assertModelSelectionAvailable(catalog ?? undefined, selection, allowed).modelSelection,
     });
