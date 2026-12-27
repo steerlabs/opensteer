@@ -750,6 +750,7 @@
     "apps/runner/src/runtime/execution-containment.ts",
     "apps/runner/src/runtime/execution-containment.windows.test.ts",
     "apps/runner/src/runtime/held-for-readers.ts",
+    "apps/runner/src/runtime/kept-units.ts",
     "apps/runner/src/runtime/live-progress.ts",
     "apps/runner/src/runtime/logger.ts",
     "apps/runner/src/runtime/memory-kills.ts",

@@ -374,7 +374,7 @@ describe("Machines projection", () => {
     expect(Object.keys(machine?.modules ?? {})).toEqual(["agents", "browser"]);
   });
 
-  it("lists a computer still being added, but none of the Home's own services", () => {
+  it("lists a computer still being added, but no service of the Home's, nor its main computer twice", () => {
     const pending = (name: string, fields: Partial<MachinePendingRunnerInput>) => ({
       deviceProfile: null,
       allowedModules: ["agents", "browser"] as const,
@@ -384,23 +384,48 @@ describe("Machines projection", () => {
       ownerKind: "user" as const,
       ...fields,
     });
-    const machines = projectMachines({
-      apps: new Map(),
-      access: new Map(),
-      deploymentOwnsMainComputer: true,
-      devices: [],
-      pendingRunners: [
-        pending("Laptop", {}),
-        pending("Main", { ownerKind: "deployment" }),
-        pending("Messaging service", {
-          allowedModules: ["integrations", "messaging"],
-          ownerKind: "deployment",
-        }),
-      ],
-      threadsByEnvironment: new Map(),
-      runners: [],
-    });
-    expect(machines.map(({ name }) => name)).toEqual(["Laptop", "Main"]);
+    const id = createId("runner");
+    const listed = (main?: { readonly removedAt: Date | null }) =>
+      projectMachines({
+        apps: new Map(),
+        access: new Map(),
+        deploymentOwnsMainComputer: true,
+        devices: main
+          ? [
+              {
+                device: {
+                  id: DeviceIdSchema.parse(id),
+                  kind: "home",
+                  platform: "linux",
+                  form: "server",
+                  name: "Cloud Computer",
+                  ownerKind: "deployment",
+                  removedAt: main.removedAt,
+                  accessPolicy: machineAccessPolicyDefault,
+                },
+                drivers: [],
+                selfRunnerId: null,
+                screenStatus: null,
+                screenConnected: false,
+                phoneAccess: null,
+              },
+            ]
+          : [],
+        pendingRunners: [
+          pending("Laptop", {}),
+          pending("Main", { ownerKind: "deployment" }),
+          pending("Messaging service", {
+            allowedModules: ["integrations", "messaging"],
+            ownerKind: "deployment",
+          }),
+        ],
+        threadsByEnvironment: new Map(),
+        runners: [],
+      }).map(({ name }) => name);
+    expect(listed()).toEqual(["Laptop", "Main"]);
+    // Its cloud gives it a new way in, as after a restore, and it connects as the one it was.
+    expect(listed({ removedAt: null })).toEqual(["Cloud Computer", "Laptop"]);
+    expect(listed({ removedAt: new Date("2026-08-12T19:00:00.000Z") })).toEqual(["Laptop", "Main"]);
   });
 
   it("exposes the grant on every row shape, whatever the computer advertises", () => {

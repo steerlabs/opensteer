@@ -7,10 +7,14 @@ description: Read before you change files in a git repository. Where to work bes
 
 ## Where to work
 
-Run `opensteer_task_list` before your first change. Another task may be at work in the same repository, even one that started this second.
+Run `opensteer_task_list` before your first change. Check for other jobs in this repository, even ones that just started.
 
-- **None is:** work in the project's folder itself, and make no worktree. The person's editor and dev server show that folder, and a change anywhere else looks to them like nothing happened.
-- **One is:** leave that folder as it is, its branch too, and work in a git worktree of your own beside it, such as `git worktree add ../shop-search -b search`. Tell the person where it is.
+Helpers on one job share the lead's folder and edit separate files. Only the lead commits.
+
+- If you lead the **only job**, use the project's folder so the person sees your changes in their editor and dev server.
+- If you lead a **separate job**, leave the project's folder and branch alone. Use your own git worktree beside it (`git worktree add ../shop-search -b search`). Tell the person where it is and pass its folder to helpers.
+
+Remove your own worktree once its changes are merged and nothing is unsaved.
 
 ## In the person's task list
 

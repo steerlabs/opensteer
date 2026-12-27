@@ -5077,7 +5077,107 @@ describe("RunnerRuntime", () => {
     },
   );
 
-  it("keeps an interrupted healthy shared session after proving that no task process remains", async () => {
+  it.each([
+    ["ends after two of five looks", ["unverifiable", "unverifiable", 1], 3, true],
+    ["is there in every look", ["unverifiable"], 5, false],
+  ] as const)(
+    "decides on another look when one stays open: what it could not read %s",
+    async (_when, answers, looks, kept) => {
+      const registry = new HarnessRegistry();
+      const environmentId = createId("environment");
+      const session = Object.assign(new FakeHarnessSession(), {
+        engineProcess: "own" as const,
+        releaseForReuse: async () => true,
+      });
+      const stop = vi.spyOn(session, "stop");
+      const driver = new FakeHarnessDriver("open-look-test", () => session);
+      driver.capabilities = { ...driver.capabilities, warmReuse: true };
+      registry.registerDriver(driver);
+      const containment = new ExecutionContainment({
+        bootId: "open-look",
+        dataDirectory: testPrivateStateRoot,
+        listProcesses: async () => [],
+      });
+      const liveRoots = vi.spyOn(containment, "liveRoots").mockResolvedValue(answers.at(-1)!);
+      for (const answer of answers.slice(0, -1)) liveRoots.mockResolvedValueOnce(answer);
+      const runtime = configuredRuntime({ environmentId, registry, containment });
+      const command = executeCommand(environmentId, driver.kind);
+      try {
+        await reconcile(registry, command);
+        await runtime.handleCommand(command, { send: async () => undefined });
+        await waitUntil(() => runtime.activeRunIds().length === 0);
+        expect(liveRoots).toHaveBeenCalledTimes(looks);
+        expect(stop).toHaveBeenCalledTimes(kept ? 0 : 1);
+      } finally {
+        await runtime.close();
+      }
+    },
+  );
+
+  it.each([
+    [true, "Stopped with the task."],
+    [false, "Stopped because the AI session ended."],
+  ])(
+    "tells a task what its agent detached and lost with the engine (kept after the Run: %s)",
+    async (kept, reason) => {
+      const registry = new HarnessRegistry();
+      const environmentId = createId("environment");
+      const driver = new FakeHarnessDriver("detached-test", () =>
+        Object.assign(new FakeHarnessSession(), {
+          engineProcess: "own" as const,
+          releaseForReuse: async () => kept,
+        }),
+      );
+      driver.capabilities = { ...driver.capabilities, warmReuse: true };
+      registry.registerDriver(driver);
+      const containment = new ExecutionContainment({
+        bootId: "detached-work",
+        dataDirectory: testPrivateStateRoot,
+        listProcesses: async () => [],
+      });
+      vi.spyOn(containment, "liveRoots").mockResolvedValue(1);
+      vi.spyOn(containment, "detached").mockResolvedValue([
+        { id: "detached:9@1", program: "build" },
+      ]);
+      const runtime = configuredRuntime({ environmentId, registry, containment });
+      runtime.setHostBackgroundWork(true);
+      const command = executeCommand(environmentId, driver.kind);
+      const messages: RunnerOperationalReport[] = [];
+      try {
+        await reconcile(registry, command);
+        await runtime.handleCommand(command, {
+          send: async (report) => void messages.push(report),
+        });
+        await waitUntil(
+          () => runtime.activeRunIds().length === 0 && hasEvent(messages, "run.completed"),
+        );
+        const items = [{ id: "detached:9@1", kind: "command", label: "build" }];
+        await waitUntil(() =>
+          messages.some((sent) => sent.type === "runner.background-work" && sent.items.length > 0),
+        );
+        expect(messages).toContainEqual(
+          expect.objectContaining({ type: "runner.background-work", items }),
+        );
+        const reports = () => messages.filter((sent) => sent.type === "runner.background-report");
+        if (kept) {
+          expect(reports()).toEqual([]);
+          await runtime.stopBackgroundWork(command.context.threadId, 1);
+        }
+        expect(reports()).toMatchObject([
+          {
+            runId: command.context.runId,
+            text: `${reason}\n- build`,
+            threadId: command.context.threadId,
+            wakes: false,
+          },
+        ]);
+      } finally {
+        await runtime.close();
+      }
+    },
+  );
+
+  async function runningSharedSession() {
     const registry = new HarnessRegistry();
     const environmentId = createId("environment");
     const held = new HeldHarnessSession();
@@ -5101,25 +5201,70 @@ describe("RunnerRuntime", () => {
     const runtime = configuredRuntime({ environmentId, registry, containment });
     const command = executeCommand(environmentId, driver.kind);
     const messages: RunnerOperationalReport[] = [];
-    try {
-      await reconcile(registry, command);
-      await runtime.handleCommand(command, { send: async (report) => void messages.push(report) });
-      await waitUntil(() => hasEvent(messages, "run.started"));
-      // Observe only the post-Run scan. It must see the session already parked,
-      // even if scanning the home would take longer than the stop grace.
-      let parkedAtScan: readonly string[] | undefined;
-      runtime.observeAgentHomeSkills(async () => {
-        parkedAtScan = runtime.parkedEngineScopes();
-      });
-      expect(runtime.stopRunLocally(command.context.runId)).toBe(true);
-      await waitUntil(() => runtime.activeRunIds().length === 0);
-      expect(parkedAtScan).toContainEqual(expect.stringMatching(/^warm-/u));
-      expect(runtime.parkedEngineScopes()).toContainEqual(expect.stringMatching(/^warm-/u));
-      expect(driver.context?.signal.aborted).toBe(false);
-    } finally {
+    onTestFinished(async () => {
       await runtime.close();
-    }
+    });
+    await reconcile(registry, command);
+    await runtime.handleCommand(command, { send: async (report) => void messages.push(report) });
+    await waitUntil(() => hasEvent(messages, "run.started"));
+    return { runtime, driver, containment, runId: command.context.runId, session };
+  }
+
+  it("keeps an interrupted healthy shared session after proving that no task process remains", async () => {
+    const { runtime, driver, runId } = await runningSharedSession();
+    // Observe only the post-Run scan. It must see the session already parked,
+    // even if scanning the home would take longer than the stop grace.
+    let parkedAtScan: readonly string[] | undefined;
+    runtime.observeAgentHomeSkills(async () => {
+      parkedAtScan = runtime.parkedEngineScopes();
+    });
+    expect(runtime.stopRunLocally(runId)).toBe(true);
+    await waitUntil(() => runtime.activeRunIds().length === 0);
+    expect(parkedAtScan).toContainEqual(expect.stringMatching(/^warm-/u));
+    expect(runtime.parkedEngineScopes()).toContainEqual(expect.stringMatching(/^warm-/u));
+    expect(driver.context?.signal.aborted).toBe(false);
   });
+
+  it.each([
+    { roots: 0, cleanup: "proven", keep: true },
+    { roots: 1, cleanup: "proven", keep: false },
+    { roots: "unverifiable", cleanup: "proven", keep: false },
+    { roots: 0, cleanup: "unknown", keep: false },
+    { roots: 0, cleanup: "unverifiable", keep: false },
+  ] as const)(
+    "checks both a late process count ($roots) and Stop cleanup ($cleanup) before reuse",
+    async ({ roots, cleanup, keep }) => {
+      const { runtime, containment, runId, session } = await runningSharedSession();
+      const stop = vi.spyOn(session, "stop");
+      const parked = () => runtime.parkedEngineScopes().some((scope) => scope.startsWith("warm-"));
+      const checking = deferred<void>();
+      const count = deferred<number | "unverifiable">();
+      const ended = deferred<"proven" | "unknown" | "unverifiable">();
+      vi.spyOn(containment, "liveRoots").mockImplementationOnce(() => {
+        checking.resolve();
+        return count.promise;
+      });
+      const terminate = vi.spyOn(containment, "terminate").mockReturnValueOnce(ended.promise);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        expect(runtime.stopRunLocally(runId)).toBe(true);
+        await checking.promise;
+        await vi.advanceTimersByTimeAsync(3300);
+        expect(terminate).toHaveBeenCalledOnce();
+        expect(parked()).toBe(false);
+        count.resolve(roots);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(parked()).toBe(false);
+      } finally {
+        vi.useRealTimers();
+        count.resolve(roots);
+        ended.resolve(cleanup);
+      }
+      await waitUntil(() => runtime.activeRunIds().length === 0);
+      expect(parked()).toBe(keep);
+      expect(stop).toHaveBeenCalledTimes(keep ? 0 : 1);
+    },
+  );
 
   it("starts agents' engines in line, and a person's Run at once and with more of the processor", async () => {
     const registry = new HarnessRegistry();
@@ -7492,6 +7637,7 @@ describe("RunnerRuntime", () => {
       OPENSTEER_AGENT_WORKSPACE: "/runner/runs/test/workspace",
       OPENSTEER_BROWSER_CDP_WS: driver.context?.environment.OPENSTEER_BROWSER_CDP_WS,
       OPENSTEER_BROWSER_HARNESS: testBrowserHarnessExecutable,
+      OPENSTEER_TASK: command.context.threadId,
       [executionScopeVariable]: expect.stringMatching(
         new RegExp(`\\.${command.context.runId}-${command.context.bindingGeneration}$`, "u"),
       ),

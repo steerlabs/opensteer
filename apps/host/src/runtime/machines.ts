@@ -968,11 +968,12 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
     });
   }
   // An Android screen enrollment becomes the screen of a phone, and one of the Home's own services
-  // (messaging) stays one: neither becomes a device (`upsertSelfDeviceInTransaction`).
+  // (messaging) stays one: neither becomes a device (`upsertSelfDeviceInTransaction`). The main
+  // computer comes back as the device it is, when a new enrollment lets it in again.
   const noDevice = new Set(
     input.pendingRunners.flatMap(({ allowedModules, deviceProfile, id, ownerKind }) =>
       deviceProfile === "android-screen" ||
-      (ownerKind === "deployment" && !allowedModules.includes("agents"))
+      (ownerKind === "deployment" && (main !== undefined || !allowedModules.includes("agents")))
         ? [id]
         : [],
     ),

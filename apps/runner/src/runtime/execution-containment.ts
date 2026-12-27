@@ -155,6 +155,50 @@ function sharedLister(list: ProcessLister): ProcessLister {
 
 type ProcessProbe = (pid: number) => "alive" | "gone" | "unknown";
 
+/** When Linux started a process, in clock ticks since the computer did. */
+const startOf = ({ identity }: ListedProcess) => Number(identity.slice(identity.indexOf("@") + 1));
+
+/** The arguments of each process that still runs. A Mac says them in one line, cut at the spaces. */
+async function processArguments(
+  pids: readonly number[],
+  platform: NodeJS.Platform,
+): Promise<ReadonlyMap<number, readonly string[]>> {
+  if (platform === "linux")
+    return new Map(
+      await Promise.all(
+        pids.map(async (pid) => {
+          const line = await readFile(`/proc/${pid}/cmdline`, "utf8").catch(() => "");
+          return [pid, line.split("\0")] as const;
+        }),
+      ),
+    );
+  if (platform !== "darwin") return new Map();
+  const { stdout } = await execFileAsync(
+    "/bin/ps",
+    ["-ww", "-o", "pid=,command=", "-p", pids.join(",")],
+    { signal: AbortSignal.timeout(2_000) },
+  );
+  return new Map(
+    [...stdout.matchAll(/^\s*(\d+) (.*)$/gmu)].map(([, pid, line]) => [
+      Number(pid),
+      line!.split(" "),
+    ]),
+  );
+}
+
+const interpreter = /^(?:ba|da|z|k|fi)?sh$|^(?:node|bun|deno|python|ruby|perl|php)[\d.]*$/u;
+
+/**
+ * What a process is called for people: its program, and the file of a script. Never another
+ * argument, which can hold a password or a token that nobody here knows to hide.
+ */
+function programName([command = "", script = ""]: readonly string[]): string {
+  const name = (file: string) => file.slice(file.lastIndexOf("/") + 1);
+  const program = name(command).replace(/^-/u, "");
+  const runsFile = interpreter.test(program) && /^[^-]/u.test(script);
+  return runsFile ? `${program} ${name(script)}` : program;
+}
+
 function normalizeInventory(result: readonly ListedProcess[] | ProcessInventory): {
   readonly processes: readonly ListedProcess[];
   readonly incomplete: boolean;
@@ -327,6 +371,8 @@ export class ExecutionContainment {
     "pid" | "environment"
   >[];
   readonly #readProcStat: (pid: number) => string;
+  readonly #platform: NodeJS.Platform;
+  readonly #arguments: typeof processArguments;
   readonly #selfPid: number;
   readonly #terminationGraceMs: number;
   readonly #cgroups: LinuxExecutionCgroups | null;
@@ -349,6 +395,7 @@ export class ExecutionContainment {
       "pid" | "environment"
     >[];
     readonly readProcStat?: (pid: number) => string;
+    readonly processArguments?: typeof processArguments;
     readonly selfPid?: number;
     readonly platform?: NodeJS.Platform;
     readonly terminationGraceMs?: number;
@@ -376,6 +423,8 @@ export class ExecutionContainment {
     this.#supervisedProcesses = options.supervisedProcesses ?? runningSupervisedProcesses;
     this.#readProcStat =
       options.readProcStat ?? ((pid) => readFileSync(`/proc/${pid}/stat`, "latin1"));
+    this.#platform = platform;
+    this.#arguments = options.processArguments ?? processArguments;
     this.#selfPid = options.selfPid ?? process.pid;
     this.#terminationGraceMs = options.terminationGraceMs ?? terminationGraceMs;
     this.#cgroups = options.cgroups ?? null;
@@ -561,9 +610,13 @@ export class ExecutionContainment {
    * the detached program lives until idle eviction, Stop, or retirement. Use
    * `liveProcessRoots()` (and `serviceCgroupOnlyContains()` for sleep) whenever
    * subreaper-adopted orphans must be counted separately.
+   *
+   * What a task leaves in the background can still be starting its commands: one born during the
+   * count belongs to a tree already counted. Alone, it is what an ended one left, never nothing.
    */
-  liveRoots(executionId: string): Promise<number | "unverifiable"> {
-    return this.#countRoots(executionId, false);
+  async liveRoots(executionId: string): Promise<number | "unverifiable"> {
+    const { newborn, roots } = await this.#roots(executionId, false);
+    return !roots || (newborn && !roots.length) ? "unverifiable" : roots.length;
   }
 
   /**
@@ -575,32 +628,70 @@ export class ExecutionContainment {
    * root. Used for audits that must see detached orphans rather than warm
    * engine parking.
    */
-  liveProcessRoots(executionId: string): Promise<number | "unverifiable"> {
-    return this.#countRoots(executionId, true);
+  async liveProcessRoots(executionId: string): Promise<number | "unverifiable"> {
+    const { newborn, roots } = await this.#roots(executionId, true);
+    return !roots || newborn ? "unverifiable" : roots.length;
   }
 
-  async #countRoots(
+  /**
+   * What `executionId` runs beside its engine: each process tree its agent detached, by the name
+   * of its program. The engine is its supervisor, or on Linux the first child of that supervisor, which
+   * adopts what is detached later. Undefined when the trees cannot be told apart.
+   */
+  async detached(
+    executionId: string,
+  ): Promise<readonly { readonly id: string; readonly program: string }[] | undefined> {
+    const { newborn, roots } = await this.#roots(executionId, true);
+    if (!roots || (newborn && !roots.length)) return;
+    const supervisors = [...this.#supervisorPids()];
+    const engines = new Set(supervisors);
+    for (const supervisor of supervisors) {
+      const [engine] = roots
+        .filter(({ ppid }) => ppid === supervisor)
+        .sort((left, right) => startOf(left) - startOf(right));
+      if (engine) engines.add(engine.pid);
+    }
+    const left = roots
+      .filter(({ pid }) => !engines.has(pid))
+      .sort((left, right) => left.pid - right.pid);
+    if (!left.length) return [];
+    const found = await this.#arguments(
+      left.map(({ pid }) => pid),
+      this.#platform,
+    );
+    return left.flatMap(({ identity, pid }) => {
+      const program = programName(found.get(pid) ?? []);
+      return program ? [{ id: `detached:${identity}`, program }] : [];
+    });
+  }
+
+  /**
+   * The process trees of `executionId`, or none where they cannot be verified. `newborn` says that
+   * its cgroup also holds a process that started during the listing.
+   */
+  async #roots(
     executionId: string,
     unwrapSubreaper: boolean,
-  ): Promise<number | "unverifiable"> {
+  ): Promise<{ readonly roots?: readonly ListedProcess[]; readonly newborn?: boolean }> {
     const list = this.#list;
-    if (!list) return "unverifiable";
+    if (!list) return {};
     const scope = this.scope(executionId);
     const matches = (candidate: string) => candidate === scope;
+    const before = this.#cgroups?.readProcs(this.#bootId, executionId);
     const scan = normalizeInventory(await list(executionScopeVariable));
-    if (scan.incomplete) return "unverifiable";
+    if (scan.incomplete) return {};
     const seeded = new Set<string>();
+    let newborn = false;
     if (this.#cgroups) {
       const cgroupPids = this.#cgroups.readProcs(this.#bootId, executionId);
-      if (cgroupPids === null) return "unverifiable";
-      if (cgroupPids.length > 0) {
-        const byPid = new Map(scan.processes.map((proc) => [proc.pid, proc]));
-        for (const pid of cgroupPids) {
-          if (pid === process.pid) continue;
-          const listed = byPid.get(pid);
-          if (!listed) return "unverifiable";
-          seeded.add(listed.identity);
-        }
+      if (!before || !cgroupPids) return {};
+      const byPid = new Map(scan.processes.map((proc) => [proc.pid, proc]));
+      for (const pid of cgroupPids) {
+        if (pid === process.pid) continue;
+        const listed = byPid.get(pid);
+        if (listed) seeded.add(listed.identity);
+        else if (before.includes(pid)) return {};
+        else newborn = true;
       }
     }
     const members = membersOf(scan.processes, matches, seeded);
@@ -609,7 +700,7 @@ export class ExecutionContainment {
       hasRelevantUnreadable(scan.processes, members, matches, seeded, roots) ||
       hasVanishedMemberCandidate(scan.vanishedPids, members, seeded, roots)
     ) {
-      return "unverifiable";
+      return {};
     }
     const pids = new Set(members.map(({ pid }) => pid));
     const unwrappedSupervisors = new Set<number>();
@@ -627,9 +718,12 @@ export class ExecutionContainment {
     const parentPids = new Set(
       members.filter(({ pid }) => !unwrappedSupervisors.has(pid)).map(({ pid }) => pid),
     );
-    return members.filter(
-      ({ pid, ppid }) => !unwrappedSupervisors.has(pid) && !parentPids.has(ppid),
-    ).length;
+    return {
+      newborn,
+      roots: members.filter(
+        ({ pid, ppid }) => !unwrappedSupervisors.has(pid) && !parentPids.has(ppid),
+      ),
+    };
   }
 
   /**

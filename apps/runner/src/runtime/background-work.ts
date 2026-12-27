@@ -23,6 +23,8 @@ interface Running extends BackgroundWorkItem {
   readonly since: number;
   readonly output: string;
   readonly lastActivity: number;
+  /** The agent detached it from its engine. It keeps nothing alive: its task only hears of its end. */
+  readonly detached?: true;
 }
 
 interface Session {
@@ -30,8 +32,15 @@ interface Session {
   runId: RunId;
   readonly running: Map<string, Running>;
   state: "live" | "stopping" | "retiring";
+  /** Its engine is ending: what runs now is what its task will hear of. */
+  ending?: true;
+  scrub: (text: string) => string;
   listener?: NodeJS.Timeout;
+  detachedCheck?: NodeJS.Timeout;
 }
+
+/** Whether the session's engine has to stay for what runs. */
+const holds = ({ running }: Session) => [...running.values()].some(({ detached }) => !detached);
 
 const listenerId = "runner:listener";
 const outputMaxBytes = 4096;
@@ -44,6 +53,8 @@ export class BackgroundWork {
   readonly #sessions = new Map<string, Session>();
   readonly #latest = new Map<ThreadId, Snapshot>();
   readonly #reports = new Map<string, Report>();
+  /** Those a later Runner tells again by itself. */
+  readonly #onDisk = new Set<string>();
   readonly #send: (report: Snapshot | Report) => Promise<void> | undefined;
   #sequence = 0;
   #retry: NodeJS.Timeout | undefined;
@@ -63,10 +74,13 @@ export class BackgroundWork {
       runId,
       running: new Map(),
       state: "live",
+      scrub,
     };
     this.#sessions.set(scope, session);
     session.runId = runId;
+    session.scrub = scrub;
     session.state = "live";
+    delete session.ending;
     return (event: HarnessBackgroundEvent) => {
       if (this.#sessions.get(scope) !== session || session.state !== "live") return;
       const previous = session.running.get(event.id);
@@ -88,15 +102,15 @@ export class BackgroundWork {
       session.running.delete(event.id);
       this.#publish(session);
       // A command can finish after spawning a server of its own.
-      if (probe && !session.running.size) {
+      if (probe && !holds(session)) {
         void probe()
           .then((port) => {
-            if (port && !session.running.size) this.listen(scope, port, probe);
+            if (port && !holds(session)) this.listen(scope, port, probe);
           })
           .catch(() => undefined);
       }
       if (event.wake && event.outcome !== "cancelled")
-        this.#report({
+        this.tell({
           reportId: event.wakeId ?? randomUUID(),
           threadId,
           runId: previous.runId,
@@ -127,7 +141,9 @@ export class BackgroundWork {
     this.#deliver(snapshot);
   }
 
-  #report(report: Omit<Report, "type">) {
+  /** Tells a task something of its work, until the Home has it. With `onDisk` a restart may come. */
+  tell(report: Omit<Report, "type">, onDisk = false) {
+    if (onDisk) this.#onDisk.add(report.reportId);
     const owed: Report = { ...report, type: "runner.background-report" };
     this.#reports.set(owed.reportId, owed);
     this.#deliver(owed);
@@ -181,8 +197,44 @@ export class BackgroundWork {
     follow(port);
   }
 
+  /**
+   * Lists what the agent detached from its engine (`nohup`, `&`, `tmux`) and follows it to its
+   * end. It can be ended with the engine at any time, and what is in the list its task hears of,
+   * also when this computer starts again. A look that finds no answer leaves the list as it was.
+   */
+  async follow(
+    scope: string,
+    look: () => Promise<readonly { readonly id: string; readonly program: string }[] | undefined>,
+  ): Promise<void> {
+    const session = this.#sessions.get(scope);
+    if (!session || session.ending) return;
+    const found = await look().catch(() => undefined);
+    // A look that began before its engine's end may come back when all has ended already.
+    if (this.#sessions.get(scope) !== session || session.ending) return;
+    if (found) {
+      const ids = new Set(found.map(({ id }) => id));
+      let ended = false;
+      for (const { id, detached } of session.running.values())
+        if (detached && !ids.has(id)) ended = session.running.delete(id);
+      if (ended) this.#publish(session);
+      for (const { id, program } of found)
+        this.#run(session, {
+          id,
+          kind: "command",
+          label: session.scrub(program).slice(0, 500),
+          output: "",
+          lastActivity: session.running.get(id)?.lastActivity ?? Date.now(),
+          detached: true,
+        });
+    }
+    clearTimeout(session.detachedCheck);
+    if (!found || [...session.running.values()].some(({ detached }) => detached))
+      session.detachedCheck = setTimeout(() => void this.follow(scope, look), 30_000).unref();
+  }
+
   running(scope: string) {
-    return !!this.#sessions.get(scope)?.running.size;
+    const session = this.#sessions.get(scope);
+    return !!session && holds(session);
   }
 
   /** The latest output of everything `threadId` has running. */
@@ -196,15 +248,18 @@ export class BackgroundWork {
 
   /** Even a silent server, or an answer waiting for acknowledgment, needs this process. */
   canRestart() {
-    for (const session of this.#sessions.values()) if (session.running.size) return false;
-    return this.#latest.size === 0 && this.#reports.size === 0;
+    for (const session of this.#sessions.values()) if (holds(session)) return false;
+    // Only what an agent detached is still listed then. It ends with this process, and is told so.
+    const told = [...this.#latest.values()].every(({ items }) => items.length > 0);
+    return told && [...this.#reports.keys()].every((id) => this.#onDisk.has(id));
   }
 
   /** Quiet work keeps its engine, but may let the computer sleep. */
   holdsComputer() {
     const cutoff = Date.now() - runBackgroundMaxMs;
     for (const { running } of this.#sessions.values())
-      for (const { lastActivity } of running.values()) if (lastActivity > cutoff) return true;
+      for (const { detached, lastActivity } of running.values())
+        if (!detached && lastActivity > cutoff) return true;
     return false;
   }
 
@@ -215,6 +270,7 @@ export class BackgroundWork {
 
   acknowledge(id: string) {
     this.#reports.delete(id);
+    this.#onDisk.delete(id);
     if (this.#reports.size) return;
     clearInterval(this.#retry);
     this.#retry = undefined;
@@ -240,7 +296,10 @@ export class BackgroundWork {
   /** An engine may report cancellation as it closes. The Runner knows why it closed. */
   retiring(scope: string) {
     const session = this.#sessions.get(scope);
-    if (session?.state === "live") session.state = "retiring";
+    if (!session) return;
+    if (session.state === "live") session.state = "retiring";
+    session.ending = true;
+    clearTimeout(session.detachedCheck);
   }
 
   /** The session ended, and what it had running with it, which its agent does not know. */
@@ -249,10 +308,11 @@ export class BackgroundWork {
     if (!session) return;
     this.#sessions.delete(scope);
     clearTimeout(session.listener);
+    clearTimeout(session.detachedCheck);
     const lost = [...session.running.values()];
     if (!lost.length) return;
     session.running.clear();
-    this.#report({
+    this.tell({
       reportId: randomUUID(),
       threadId: session.threadId,
       runId: lost[0]!.runId,
@@ -272,7 +332,10 @@ export class BackgroundWork {
   /** The Home finds what was lost by this boot's end, and tells the task. */
   close() {
     clearInterval(this.#retry);
-    for (const { listener } of this.#sessions.values()) clearTimeout(listener);
+    for (const { detachedCheck, listener } of this.#sessions.values()) {
+      clearTimeout(listener);
+      clearTimeout(detachedCheck);
+    }
     this.#sessions.clear();
     this.#latest.clear();
     this.#reports.clear();

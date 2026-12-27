@@ -102,6 +102,81 @@ it("tells the task what ended without it, and never claims an unproven end", () 
   }
 });
 
+it("lists what the agent detached, stays for none of it, and tells the task when it is ended", async () => {
+  const { tracker, lists, reports, publish } = setup();
+  publish({ type: "ended", id: "one", outcome: "completed" });
+  const build = { id: "a", program: "build private" };
+  const look = vi
+    .fn<() => Promise<{ id: string; program: string }[] | undefined>>()
+    .mockResolvedValue([build])
+    .mockResolvedValueOnce(undefined)
+    .mockResolvedValueOnce([build, { id: "b", program: "tmux" }])
+    .mockResolvedValueOnce(undefined)
+    .mockRejectedValueOnce(new Error("ps took too long"));
+  // No answer at first, as while a build starts: it looks again.
+  await tracker.follow("scope", look);
+  await vi.advanceTimersByTimeAsync(30_000);
+  const both = [
+    { id: "a", kind: "command", label: "build hidden" },
+    { id: "b", kind: "command", label: "tmux" },
+  ];
+  expect(lists().at(-1)).toMatchObject({ items: both });
+  expect(tracker.running("scope")).toBe(false);
+  expect(tracker.holdsComputer()).toBe(false);
+  expect(tracker.canRestart()).toBe(true);
+
+  // Two looks without an answer change nothing. The next one finds that one has ended by itself.
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(lists().at(-1)).toMatchObject({ items: both });
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(lists().at(-1)).toMatchObject({ items: [both[0]] });
+  expect(reports()).toEqual([]);
+
+  tracker.retire("scope", true, "Stopped to make room for another engine.");
+  expect(reports()).toMatchObject([
+    { text: "Stopped to make room for another engine.\n- build hidden", wakes: false },
+  ]);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(look).toHaveBeenCalledTimes(5);
+  tracker.close();
+});
+
+it("tells of all that ran when its engine began to end, whatever a late look finds", async () => {
+  const { tracker, lists, reports, publish } = setup();
+  publish({ type: "ended", id: "one", outcome: "completed" });
+  const build = { id: "a", program: "build" };
+  const look = vi.fn(async () => [build]);
+  await tracker.follow("scope", look);
+  // One look is on its way as the engine begins to end, and the next one is due soon after.
+  const late = Promise.withResolvers<never[]>();
+  const looking = tracker.follow("scope", () => late.promise);
+  tracker.retiring("scope");
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(look).toHaveBeenCalledOnce();
+  late.resolve([]);
+  await looking;
+  await tracker.follow("scope", async () => []);
+  expect(lists().at(-1)).toMatchObject({ items: [{ id: "a" }] });
+  tracker.retire("scope", true, "Stopped to make room for another engine.");
+  expect(reports()).toMatchObject([
+    { text: "Stopped to make room for another engine.\n- build", wakes: false },
+  ]);
+  tracker.close();
+});
+
+it("lets this Runner restart while only news that is on disk waits for the Home", async () => {
+  const { tracker, publish, binding } = setup();
+  publish({ type: "ended", id: "one", outcome: "completed" });
+  await vi.advanceTimersByTimeAsync(0);
+  const report = { ...binding, text: "gone", wakes: false };
+  tracker.tell({ ...report, reportId: "kept" }, true);
+  tracker.tell({ ...report, reportId: "only here" });
+  expect(tracker.canRestart()).toBe(false);
+  tracker.acknowledge("only here");
+  expect(tracker.canRestart()).toBe(true);
+  tracker.close();
+});
+
 it("continues the Run that started the work while another Run has the session", () => {
   const { tracker, reports, binding } = setup();
   const publish = tracker.bind("scope", { ...binding, runId: createId("run") }, String);

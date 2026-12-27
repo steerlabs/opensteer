@@ -150,6 +150,7 @@ import {
   type HostTransport,
   type ProviderContinuationIdentityProjector,
 } from "@opensteer/runner-client";
+import { KeptUnits, taskVariable } from "./kept-units.js";
 import { BackgroundWork } from "./background-work.js";
 import { CommandLedger, type CommandDecision } from "../agent/command-ledger.js";
 import {
@@ -181,6 +182,7 @@ import { EngineStarts } from "./engine-starts.js";
 import {
   ExecutionContainment,
   executionScopeVariable,
+  readMachineBootId,
   type TerminationProof,
   type RunnerShutdownProof,
 } from "./execution-containment.js";
@@ -554,7 +556,7 @@ interface ActiveRun {
   revoked?: boolean;
   /** An explicit Stop wins over an engine completion while this Run is still held. */
   interrupted?: true;
-  forcedStop?: true;
+  forcedStop?: Promise<TerminationProof>;
   parked?: true;
   readonly saturatedToolDeltaCallIds: Set<string>;
   readonly toolDeltaBytes: Map<string, number>;
@@ -774,6 +776,7 @@ export class RunnerRuntime {
       ? this.#connection?.send(report, { waitForDelivery: true })
       : undefined;
   });
+  readonly #keptUnits: KeptUnits | undefined;
   /** Shared engine scopes (`engine-<harnessInstanceId>`) prepared by this boot. */
   readonly #sharedEngineScopes = new Set<string>();
   readonly #pluginPackageLeases = new Map<string, () => Promise<void>>();
@@ -1054,6 +1057,14 @@ export class RunnerRuntime {
       this.#privateStateDirectory,
       options.automaticEngineUpdates,
     );
+    const machineBootId = process.platform === "linux" ? readMachineBootId() : undefined;
+    this.#keptUnits = machineBootId
+      ? new KeptUnits({
+          background: this.#background,
+          file: join(this.#privateStateDirectory, "kept-units.json"),
+          machineBootId,
+        })
+      : undefined;
     this.#voice = new VoiceCalls(join(this.#privateStateDirectory, "voice"));
     this.#modelServerHome = options.modelServerHome;
     this.#projectContinuationIdentity = options.projectContinuationIdentity;
@@ -3467,11 +3478,10 @@ export class RunnerRuntime {
       const halt = () => {
         const timer = setTimeout(() => {
           if (active.parked || this.#runs.get(active.command.context.runId) !== active) return;
-          active.forcedStop = true;
-          void this.#containment
+          active.forcedStop = this.#containment
             .terminate(active.containmentScope)
-            .catch(() => undefined)
-            .then(() => resolve());
+            .catch(() => "unknown" as const);
+          void active.forcedStop.then(() => resolve());
         }, this.#stopGraceMs);
         timer.unref?.();
       };
@@ -3744,6 +3754,7 @@ export class RunnerRuntime {
 
   acknowledgeBackgroundReport(id: string): void {
     this.#background.acknowledge(id);
+    void this.#keptUnits?.acknowledge(id);
   }
 
   readBackgroundWork(threadId: ThreadId) {
@@ -4767,6 +4778,7 @@ export class RunnerRuntime {
     ]);
     await this.#renewalsFinished();
     this.#background.close();
+    await this.#keptUnits?.close();
     await this.#sessions.stopAll();
     await this.#harnesses.close();
     for (const hold of this.#uncontainedThreads.values()) hold.cancel();
@@ -5587,6 +5599,7 @@ export class RunnerRuntime {
         OPENSTEER_AGENT_WORKSPACE: workingDirectory,
         OPENSTEER_BROWSER_CDP_WS: browserCdpUrl,
         OPENSTEER_BROWSER_HARNESS: this.#browserHarnessExecutable,
+        [taskVariable]: context.threadId,
       };
       const environment = Object.freeze({
         ...(launch?.environment ?? baseEnvironment),
@@ -5929,6 +5942,7 @@ export class RunnerRuntime {
         await settleBy(Promise.allSettled(active.steerTasks), Date.now() + executionStopGraceMs);
         // A refresh still on its way changes nothing once the execution is over.
         active.credentialLifetime.abort();
+        void this.#keptUnits?.look(context.threadId, context.runId);
         // A reusable session keeps its task work and loses this Run’s authority.
         const kept = warmEngine ? await this.#keepWarmEngine(active, warmEngine, terminal) : false;
         if (warmEngine && !kept) {
@@ -6101,7 +6115,6 @@ export class RunnerRuntime {
   ): Promise<boolean> {
     const stopped = active.interrupted && terminal?.type === "run.interrupted";
     const unsafe = () =>
-      active.forcedStop ||
       active.revoked ||
       active.shutdown ||
       (active.abort.signal.aborted && !stopped) ||
@@ -6109,6 +6122,7 @@ export class RunnerRuntime {
       !engine.credentialProxy.usable ||
       engine.session.usable === false;
     if (
+      active.forcedStop !== undefined ||
       unsafe() ||
       active.pendingRequestIds.size > 0 ||
       (!stopped &&
@@ -6118,13 +6132,16 @@ export class RunnerRuntime {
       return false;
     if ((await engine.session.releaseForReuse?.().catch(() => false)) !== true) return false;
     const expectedRoots = engine.session.engineProcess === "shared" ? 0 : 1;
-    const roots = await this.#containment.liveRoots(engine.scope).catch(() => -1);
+    let roots = await this.#containment.liveRoots(engine.scope).catch(() => -1);
+    // A command that ends while it is read leaves a look open. Work in the background starts and
+    // ends many, and an open look here would end all of it, so another one may decide.
+    for (let looks = 1; roots === "unverifiable" && !stopped && looks < 5; looks++) {
+      await sleep(40);
+      if (unsafe()) return false;
+      roots = await this.#containment.liveRoots(engine.scope).catch(() => -1);
+    }
     if (typeof roots !== "number" || roots < expectedRoots) return false;
-    if (
-      stopped &&
-      (roots !== expectedRoots || this.#background.running(engine.scope) || expectedRoots !== 0)
-    )
-      return false;
+    if (stopped && (expectedRoots !== 0 || roots !== 0)) return false;
     if (!stopped && roots > 0 && !this.#background.running(engine.scope)) {
       const listener = this.#hostKeepsBackgroundWork
         ? await this.#containment.listeningPort(engine.scope).catch(() => undefined)
@@ -6135,7 +6152,12 @@ export class RunnerRuntime {
         );
       else if (roots !== expectedRoots) return false;
     }
-    if (unsafe()) return false;
+    // A shared session can confirm Stop before the process check finishes.
+    // If grace expired during that check, the next Run must also wait for
+    // cleanup to prove it has finished with the scope it would reuse.
+    if (active.forcedStop !== undefined && (!stopped || (await active.forcedStop) !== "proven"))
+      return false;
+    if (unsafe() || (stopped && this.#background.running(engine.scope))) return false;
     active.parked = true;
     // From here the engine is the pool's: nothing this Run does reaches it.
     delete active.credentialProxy;
@@ -6143,6 +6165,7 @@ export class RunnerRuntime {
     engine.credentialProxy.suspend();
     engine.browserCdpRelay.suspend();
     engine.authority.credentials = undefined;
+    void this.#background.follow(engine.scope, () => this.#containment.detached(engine.scope));
     await this.#warm.put(engine, {
       required: this.#runMemory?.required(),
       othersRunning: [...this.#runs.keys()].some((runId) => runId !== active.command.context.runId),
@@ -6155,6 +6178,8 @@ export class RunnerRuntime {
     engine: WarmEngine,
     options?: { readonly holdThread?: boolean; readonly reason?: string },
   ): Promise<EngineSessionEndResult> {
+    // What the agent detached ends with its engine. Seen once more now, its task hears of it.
+    await this.#background.follow(engine.scope, () => this.#containment.detached(engine.scope));
     this.#background.retiring(engine.scope);
     const ended = await this.#endEngineSession({
       abortLifetime: () => engine.lifetime.abort(new Error("Warm engine retired")),

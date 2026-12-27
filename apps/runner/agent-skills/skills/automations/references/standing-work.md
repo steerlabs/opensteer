@@ -8,7 +8,8 @@ Keep the conversation where the person started it. Never send it `freshContext`.
 
 Split work where it can move independently. For example, one task can draft a customer's reply while another reproduces the bug. A third can check a change in signups. Keep one task responsible for each account, decision and file. A bill in the mail and the same bill in the accounts are one decision. Keep personal details out of work shared with others.
 
-- Delegate a job with an end. Give the helper the goal, the limits and where to leave the result. For code, use a separate worktree. Check important results against the source or a test.
+- Delegate a job with an end. Give the helper the goal, the limits and where to leave the result. Check important results against the source or a test.
+- Helpers on one job share the lead's folder and edit separate files. Only the lead commits. For separate jobs in one repository, use separate git worktrees. Remove your own worktree once its changes are merged and nothing is unsaved.
 - Give an area its own automation only when it needs to wake separately. Create it with `ownTask: true` directly from the asking task. For a personal manager, that means the chat itself. **Turn off** then stops the team and pauses those automations too. An ordinary task's Done leaves its separate automations running. Independent plugin schedules, other chats and automations created further down can outlive the manager.
 - Let the manager's own check wake the chat. Use that check to look at unfinished work and verify that expected events led to results. Compare the source and notes with `opensteer_automation_list` and `opensteer_automation_read`. A quiet source can be healthy. Respect pauses the person made.
 
