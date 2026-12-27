@@ -2268,6 +2268,7 @@ const ThreadView = memo(function ThreadView({
                 ) : (
                   <InputSurface
                     autoContext={false}
+                    autoFocus={!phone && nav.shouldFocusReply(nav.threadPath(thread.id))}
                     commands={
                       placementForSelection(executionPlacements, execution.selection)?.commands
                     }
