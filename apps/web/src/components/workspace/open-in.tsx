@@ -12,12 +12,14 @@ import {
   type StartPageProfileChoice,
 } from "@opensteer/client/host";
 import { useHostSelector } from "@opensteer/client/react";
+import { preconnectPage } from "../../media/media-viewer-registry.js";
 import { act, popUpFailure } from "../use-action.js";
 import { DeviceLabel } from "../computers/device-label.js";
 import { browserHere, useBrowserHere, useHereId } from "../computers/here.js";
 import { SurfaceSubmenuRow } from "../surface-submenu-row.js";
 import { usePopUps } from "../pop-up.js";
 import { ProfileAvatar, type BrowserPresentation } from "./identity.js";
+import { beginLocalPage } from "./navigation.js";
 import { useWorkspace } from "./workspace-context.js";
 
 const selectProfiles = (snapshot: HostSnapshot) => snapshot;
@@ -27,7 +29,8 @@ function sameProfiles(left: HostSnapshot, right: HostSnapshot): boolean {
     left.browserProfiles === right.browserProfiles &&
     left.browserPlacements === right.browserPlacements &&
     left.connection === right.connection &&
-    left.machines === right.machines
+    left.machines === right.machines &&
+    left.identityConfig === right.identityConfig
   );
 }
 
@@ -55,29 +58,44 @@ export function useOpenPageIn(hostClient: HostClient) {
         popUps.failed("This page’s address can’t be opened in another profile.");
         return;
       }
+      const snapshot = hostClient.getSnapshot();
+      let target: ReturnType<typeof pageOpenTarget>;
+      try {
+        target = pageOpenTarget(
+          openInputForIdentity(
+            snapshot,
+            browserHere(snapshot.machines, hereId, snapshot.deploymentId),
+            profile.identity,
+          ),
+          url,
+          snapshot.machines,
+        );
+      } catch (error: unknown) {
+        popUpFailure(popUps)(error);
+        return;
+      }
       const show = nav.beginPlaceOperation();
+      const local = beginLocalPage(hostClient, target, hereId);
+      if (local) {
+        show({ kind: "tab", tabId: local });
+        popUps.done(`Opened in ${profile.presentation.name} · the original stays`);
+        return;
+      }
+      const release = preconnectPage(hostClient, target, hereId);
       void act(
         hostClient,
         { label: "open this page", done: "opened", happened: "this page opened" },
-        () => {
-          const snapshot = hostClient.getSnapshot();
-          const target = pageOpenTarget(
-            openInputForIdentity(
-              snapshot,
-              browserHere(snapshot.machines, hereId, snapshot.deploymentId),
-              profile.identity,
-            ),
-            url,
-            snapshot.machines,
-          );
-          return workspaceBrowsers(hostClient).forTarget(target).openTab(target);
-        },
+        () => workspaceBrowsers(hostClient).forTarget(target).openTab(target),
       )
         .then((tab) => {
+          if (!show.standing()) release?.();
           show({ kind: "tab", tabId: tab.tabId });
           popUps.done(`Opened in ${profile.presentation.name} · the original stays`);
         })
-        .catch((error: unknown) => popUpFailure(popUps)(error));
+        .catch((error: unknown) => {
+          release?.();
+          popUpFailure(popUps)(error);
+        });
     },
     [hereId, hostClient, nav, popUps],
   );

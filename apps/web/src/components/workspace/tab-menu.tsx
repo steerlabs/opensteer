@@ -20,6 +20,7 @@ import {
   type TabTarget,
 } from "@opensteer/core";
 import type { TabOrganizeInput } from "@opensteer/protocol";
+import { preconnectPage } from "../../media/media-viewer-registry.js";
 import { act, popUpFailure } from "../use-action.js";
 import { DeviceLabel } from "../computers/device-label.js";
 import { useHereId } from "../computers/here.js";
@@ -29,6 +30,7 @@ import { SurfaceSubmenuRow } from "../surface-submenu-row.js";
 import { usePopUps } from "../pop-up.js";
 import { copyLink } from "./copy-link.js";
 import { ProfileAvatar, browserWords, type BrowserPresentation } from "./identity.js";
+import { beginLocalPage } from "./navigation.js";
 import { OpenInRow } from "./open-in.js";
 import { useTabCloser } from "./tab-closer.js";
 import { tabGroupStyle } from "./tab-group.js";
@@ -117,7 +119,23 @@ export function TabMenu({
           label: "Duplicate tab",
           onSelect: () => {
             if (!url) return;
+            const target = (
+              page.profile
+                ? { kind: "page", url, profileId: page.profile.profileId }
+                : {
+                    kind: "page",
+                    url,
+                    guest: true,
+                    computerId: page.computer.computerId,
+                  }
+            ) as TabTarget;
             const show = nav.beginPlaceOperation({ byPerson: true });
+            const local = beginLocalPage(hostClient, target, hereId);
+            if (local) {
+              show({ kind: "tab", tabId: local });
+              return;
+            }
+            const release = preconnectPage(hostClient, target, hereId);
             void act(
               hostClient,
               {
@@ -125,20 +143,17 @@ export function TabMenu({
                 done: "duplicated",
                 happened: "this tab was duplicated",
               },
-              () =>
-                workspaceBrowsers(hostClient)
-                  .forTab(tabId)
-                  .openTab(
-                    (page.profile
-                      ? { kind: "page", url, profileId: page.profile.profileId }
-                      : {
-                          kind: "page",
-                          url,
-                          guest: true,
-                          computerId: page.computer.computerId,
-                        }) as TabTarget,
-                  ),
-            ).then((opened) => show({ kind: "tab", tabId: opened.tabId }), failed);
+              () => workspaceBrowsers(hostClient).forTab(tabId).openTab(target),
+            ).then(
+              (opened) => {
+                if (!show.standing()) release?.();
+                show({ kind: "tab", tabId: opened.tabId });
+              },
+              (error: unknown) => {
+                release?.();
+                failed(error);
+              },
+            );
           },
         },
       ]
