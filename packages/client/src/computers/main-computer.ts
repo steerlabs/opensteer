@@ -50,9 +50,9 @@ export const mainComputerCopy = {
   "switch.update": "Update Opensteer on it to switch",
   "switch.leavesCloud": "Switch to {computer}?",
   "switch.leavesCloudDetail":
-    "Your task history moves to {computer}. Your Cloud Computer turns off and its subscription ends. Unused time isn’t refunded. After 30 days, its browser and any files left there are deleted.",
+    "Your task history moves to {computer}. Your Cloud Computer turns off and its subscription ends. Unused time isn’t refunded. Its browser with your sign-ins, and files outside your agents’ folder, stay there. You can’t use them until you come back to it: restart the subscription within 30 days. After that, they can be deleted.",
   "switch.leavesGivenCloudDetail":
-    "Your task history moves to {computer}. Your Cloud Computer turns off. After 30 days, its browser and any files left there are deleted.",
+    "Your task history moves to {computer}. Your Cloud Computer turns off. Its browser with your sign-ins, and files outside your agents’ folder, stay there. You can’t use them until you come back to it, and you can’t turn it on again yourself. Opensteer support can, within 30 days. After that, they can be deleted.",
   "starting.title": "Starting your Cloud Computer.",
   "continue.action": "Continue on {main}",
   "continue.detail": "It goes on there with its messages so far.",
