@@ -81,7 +81,8 @@ export function PluginServer({
       pluginId: plugin.id,
       deviceId,
     });
-  const removal = removing && pluginComputerRemoval(plugin.name, removing.place);
+  const removal =
+    removing && pluginComputerRemoval(plugin.name, removing.place, snapshot.machines, server.kind);
   return (
     <section aria-labelledby={headingId} className="settings-group">
       <h2 className="settings-group__title" id={headingId} ref={heading} tabIndex={-1}>
