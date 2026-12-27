@@ -336,6 +336,7 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
             executionPlacements={executionPlacements}
             taskComputer={taskComputer}
             thread={thread}
+            made={!!row}
             runQueue={transcript.runQueue}
             detailCurrent={transcript.synchronized}
             cuts={transcript.cuts ?? 0}
@@ -380,6 +381,8 @@ interface ThreadViewProps {
   inputQueueError?: unknown;
   entries: readonly TranscriptEntry[];
   detailCurrent?: boolean;
+  /** The Home has made this task; until then only this device knows it. */
+  made: boolean;
   /** Counts the snapshots installed for this conversation (a subscription's or a repair's). */
   cuts?: number;
   /** The subscription the transcript was read under: a reconnect's replay is another one. */
@@ -426,6 +429,7 @@ const ThreadView = memo(function ThreadView({
   requests,
   runQueue = noRuns,
   detailCurrent = true,
+  made,
   cuts = 0,
   generation = 0,
   restoredFrom,
@@ -2059,7 +2063,7 @@ const ThreadView = memo(function ThreadView({
                   <ComposerNotice about="away" title={taskComputer.detail} tone="waiting" />
                 ) : null}
                 {voiceThread || endedOriginMessage !== null ? null : (
-                  <ContinueOnMainNotice runQueue={runQueue} thread={thread} />
+                  <ContinueOnMainNotice made={made} runQueue={runQueue} thread={thread} />
                 )}
                 {voiceThread ? (
                   <VoiceStart

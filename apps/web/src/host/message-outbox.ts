@@ -4,7 +4,6 @@ import { hostApi } from "@opensteer/protocol";
 import {
   createMessageOutboxStorage,
   draftSendKey,
-  heldThread,
   initializeMessageOutbox,
   messageDraftParts,
   type DraftPick,
@@ -16,6 +15,7 @@ import {
   type SentExecution,
   type StoredMessage,
   startsManager,
+  writtenForComputer,
 } from "@opensteer/client/host";
 import type { ClientScope } from "@opensteer/client/connections";
 import {
@@ -61,7 +61,7 @@ export function initializeBrowserMessageOutbox(
                 drafts,
                 scope,
                 entry,
-                (threadId) => heldThread(client.getSnapshot(), threadId)?.environmentId,
+                writtenForComputer(entry.command, client.getSnapshot()),
               )
             : "occupied",
         ),
@@ -111,7 +111,7 @@ export function restoreComposerDraft(
   drafts: ComposerDraftStore,
   scope: ClientScope,
   entry: StoredMessage,
-  environmentOf: (threadId: string) => string | undefined,
+  environmentId: string | undefined,
 ): "restored" | "occupied" {
   const { command } = entry;
   const start = command.type === "thread.start";
@@ -129,9 +129,7 @@ export function restoreComposerDraft(
     draftSendKey(scope, start ? key : command.threadId, held.revision) === entry.localId;
   if (held?.quote && quotedMessageId && held.quote.messageId !== quotedMessageId) return "occupied";
   const parts = messageDraftParts(command.content);
-  const pick =
-    held?.pick ??
-    sentPick(command.execution, start ? command.environmentId : environmentOf(command.threadId));
+  const pick = held?.pick ?? sentPick(command.execution, environmentId);
   const above = (text: string) =>
     sameReply ? text : text.trim() ? `${parts.body}\n\n${text}` : parts.body;
   const places = sameReply ? [] : parts.places;

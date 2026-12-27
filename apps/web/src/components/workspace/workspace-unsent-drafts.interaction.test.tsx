@@ -176,6 +176,8 @@ describe("what a person has written and not sent", () => {
     const sent = () =>
       start.mock.calls.flatMap(([{ type }]) => (type.startsWith("thread.s") ? [type] : []));
     expect(sent()).toEqual(["thread.start"]);
+    // For the main computer, whichever that is once the Home hears of it.
+    expect(start.mock.calls[0]![0]).not.toHaveProperty("environmentId");
 
     await act(async () => made.resolve());
     await until("The reply never followed the task", () =>

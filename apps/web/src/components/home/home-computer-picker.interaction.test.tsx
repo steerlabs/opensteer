@@ -277,10 +277,11 @@ it("starts a sleeping Cloud Computer on a click in the box and sends the task at
   await click(send);
   await until("missing task", () => expect(create).toHaveBeenCalledTimes(1));
   expect(create.mock.calls[0]![0]).toMatchObject({
-    environmentId: main.id,
     execution: { harnessInstanceId: chosen.harnessInstanceId },
     picked: false,
   });
+  // No computer named is the main one.
+  expect(create.mock.calls[0]![0]).not.toHaveProperty("environmentId");
   expect(wake).toHaveBeenCalledOnce();
   // Opened by the person, the page itself does.
   press(true);
