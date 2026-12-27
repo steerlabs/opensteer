@@ -64,6 +64,7 @@ case "$*" in
     fi
     ;;
   "apply --dry-run=server -f -") cat > "$FAKE_DIR/asked"
+    cp "$FAKE_DIR/recorded" "$FAKE_DIR/recorded-when-asked" 2>/dev/null || true
     exit ${refused} ;;
   "apply -f -") cat > "$FAKE_DIR/applied"
     if [[ -f "$FAKE_DIR/live" ]]; then
@@ -125,6 +126,7 @@ esac
       stdout: result.stdout,
       stderr: result.stderr,
       asked: file("asked"),
+      recordedWhenAsked: file("recorded-when-asked"),
       applied: file("applied"),
       recorded: file("recorded"),
       calls: file("calls"),
@@ -152,21 +154,26 @@ test("rolls a descendant of the live source out with the pinned image and its re
       spec: { replicas: 2 },
     });
     assert.ok(result.calls.indexOf("set-last-applied") < result.calls.indexOf("apply -f -"));
+    // After a rollback kubectl's own record is of the release that failed. The question works out
+    // what to remove from the record of what is live, exactly as the apply after it.
+    assert.notEqual(result.recordedWhenAsked, "");
+    assert.equal(result.recordedWhenAsked, result.recorded);
+    assert.equal(result.asked, result.applied);
     assert.doesNotMatch(result.calls, /rollout undo/);
   } finally {
     f.cleanup();
   }
 });
 
-test("changes nothing when the cluster would refuse the rendered Account", () => {
+test("leaves the running Account alone when the cluster would refuse the new one", () => {
   const f = fixture({ refused: 1 });
   try {
     const result = f.run(f.newer, { live: f.older });
     assert.equal(result.status, 1);
     assert.equal(result.asked, `image: "${image}"\nrevision: "${f.newer}"\n`);
-    assert.match(result.stderr, /would refuse this Account\. Nothing was changed/);
+    assert.match(result.stderr, /would refuse this Account\. The running Account was not changed/);
     assert.equal(result.applied, "");
-    assert.doesNotMatch(result.calls, /set-last-applied|apply -f -|rollout/);
+    assert.doesNotMatch(result.calls, /apply -f -|rollout/);
   } finally {
     f.cleanup();
   }

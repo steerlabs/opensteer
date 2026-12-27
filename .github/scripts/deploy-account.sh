@@ -227,12 +227,6 @@ if [[ -n $extension ]] && ! jq -en --slurpfile checked "$work/checked.json" \
   exit 1
 fi
 if [[ -n $live ]]; then
-  # The cluster refuses some files that render well, such as a CPU request below its minimum. Ask it
-  # for the whole file while nothing has changed yet. A first install has no namespace to ask in.
-  if ! kube apply --dry-run=server -f - < "$rendered"; then
-    echo "The cluster would refuse this Account. Nothing was changed." >&2
-    exit 1
-  fi
   # A rollback restores the old pod spec without kubectl's record of it. Record what is live, or
   # this apply cannot remove fields a rollback brought back (such as retired secret files).
   jq '{apiVersion, kind, metadata: {name: .metadata.name, namespace: .metadata.namespace,
@@ -240,6 +234,14 @@ if [[ -n $live ]]; then
         ."kubectl.kubernetes.io/last-applied-configuration", ."deployment.kubernetes.io/revision"))},
       spec}' "$work/live.json" |
     kube apply set-last-applied --create-annotation=true -f -
+  # The cluster refuses some files that render well, such as a CPU request below its minimum. Ask it
+  # for the whole file while the running Account is still as it was. The question needs the record
+  # above, as the apply does: both work out from it what to remove. A first install has no
+  # namespace to ask in.
+  if ! kube apply --dry-run=server -f - < "$rendered"; then
+    echo "The cluster would refuse this Account. The running Account was not changed." >&2
+    exit 1
+  fi
 fi
 
 kube apply -f - < "$rendered"
