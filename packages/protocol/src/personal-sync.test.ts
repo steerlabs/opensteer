@@ -143,6 +143,8 @@ test("everything an app keeps of the shell is told to it when it changes", () =>
     tasks: "task",
     activeTaskIds: "task",
     activeNextBefore: "task",
+    groupedNextBefore: "task",
+    ungroupedNextBefore: "task",
     recentTaskIds: "task",
     nextBefore: "task",
     taskCounts: "task",
