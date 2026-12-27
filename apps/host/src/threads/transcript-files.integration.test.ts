@@ -121,6 +121,35 @@ async function fixture(computer?: { asleep: boolean; readonly wake: () => Promis
     throw e;
   }
 }
+it("wakes before opening a reply and reads the task again before sending anything", async () => {
+  const computer = {
+    asleep: true,
+    wake: vi.fn(async () => {
+      const asleep = computer.asleep;
+      computer.asleep = false;
+      return asleep;
+    }),
+  };
+  const f = await fixture(computer);
+  try {
+    const send = vi.spyOn(f.home.options.transport, "requestHomeFile");
+    let reads = 0;
+    await expect(
+      f.files.withAwakeHome(async (home) => {
+        if (++reads === 2) throw new Error("task moved while waking");
+        return home.openReply(
+          { runnerId: f.task.runnerId, runId: f.task.runId, bindingGeneration: 1 },
+          "Forks/try-" + "a".repeat(32),
+          AbortSignal.timeout(5000),
+        );
+      }),
+    ).rejects.toThrow("task moved while waking");
+    expect(computer.wake).toHaveBeenCalledOnce();
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    await f.close();
+  }
+});
 it("starts a sleeping computer for a file the person opens, never for the transcript that shows it", async () => {
   const computer = {
     asleep: true,

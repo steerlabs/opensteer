@@ -116,32 +116,19 @@ export class AgentHomeFiles {
     });
   }
 
-  async cleanReplies(runnerId: RunnerId, remove: string[]) {
-    const reply = await this.options.transport.requestHomeFile(
-      runnerId,
-      { type: "host.home-files.reply-clean", remove },
-      AbortSignal.any([AbortSignal.timeout(30000), this.#lifetime.signal]),
-    );
-    return reply.ok && reply.data?.kind === "reply-inventory" ? reply.data.keys : [];
-  }
-
   async openReply(
-    {
-      runnerId,
-      runId,
-      bindingGeneration,
-    }: { runnerId: RunnerId; runId: RunId; bindingGeneration: number },
+    source: { runnerId: RunnerId; runId: RunId; bindingGeneration: number },
     folder: string,
     signal: AbortSignal,
-  ): Promise<ReplyFolderResult | { reason: "offline" | "unsupported" }> {
+  ): Promise<ReplyFolderResult | { reason: "asleep" }> {
     let sent = false;
     try {
       const reply = await this.options.transport.requestHomeFile(
-        runnerId,
+        source.runnerId,
         {
           type: "host.home-files.reply",
-          runId,
-          bindingGeneration,
+          runId: source.runId,
+          bindingGeneration: source.bindingGeneration,
           folder,
         },
         AbortSignal.any([signal, this.#lifetime.signal]),
@@ -151,10 +138,10 @@ export class AgentHomeFiles {
       );
       if (reply.ok && reply.data?.kind === "reply") return reply.data.result;
     } catch (error) {
-      if (!sent && error instanceof OpensteerError) {
-        if (error.reason === "unsupported-runner") return { reason: "unsupported" };
-        if (error.code === "runner_offline") return { reason: "offline" };
-        if (error.code === "folder_unavailable") return { reason: "unavailable" };
+      if (!sent) {
+        if (!(error instanceof OpensteerError)) throw error;
+        if (error.reason === "device-asleep") return { reason: "asleep" };
+        return { reason: error.code === "runner_offline" ? "missing" : "unavailable" };
       }
     }
     // The destination may already exist. Never retry on another connection

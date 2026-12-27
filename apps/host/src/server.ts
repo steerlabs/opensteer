@@ -2989,21 +2989,12 @@ export async function createHostServer(
       case "thread.rewind":
       case "thread.markUnread":
       case "thread.reminder":
-        return changeTaskHistory(
-          dependencies.store.database,
-          userId,
-          command,
-          (source, folder) =>
-            dependencies.transcriptFiles?.access.options.home.openReply(
-              source,
-              folder,
-              context.signal,
-            ) ?? Promise.resolve({ reason: "unavailable" as const }),
-          async (runnerId, folder) => {
-            await dependencies.transcriptFiles?.access.options.home.cleanReplies(runnerId, [
-              folder,
-            ]);
-          },
+        if (!dependencies.transcriptFiles || command.type !== "thread.fork" || !command.withFiles)
+          return changeTaskHistory(dependencies.store.database, userId, command);
+        return dependencies.transcriptFiles.withAwakeHome((home) =>
+          changeTaskHistory(dependencies.store.database, userId, command, (source, folder) =>
+            home.openReply(source, folder, context.signal),
+          ),
         );
       case "thread.visit": {
         const visit = await dependencies.store.notificationState.visit({

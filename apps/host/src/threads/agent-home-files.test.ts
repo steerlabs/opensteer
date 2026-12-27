@@ -437,7 +437,7 @@ function makeFiles(path: string) {
   });
 }
 
-it("only reports offline before sending a reply folder request", async () => {
+it("distinguishes a clean refusal from losing the reply after sending", async () => {
   const files = makeFiles("/unused");
   const source = { runnerId: createId("runner"), runId: createId("run"), bindingGeneration: 2 };
   const folder = "Forks/try-" + "a".repeat(32);
@@ -445,15 +445,25 @@ it("only reports offline before sending a reply folder request", async () => {
   const offline = new OpensteerError({ code: "runner_offline", message: "disconnected" });
   const request = vi
     .spyOn(files.options.transport, "requestHomeFile")
+    .mockRejectedValueOnce(new DOMException("aborted before send", "AbortError"))
+    .mockRejectedValueOnce(new OpensteerError({ code: "forbidden", message: "moved" }))
+    .mockRejectedValueOnce(
+      new OpensteerError({ code: "runner_offline", reason: "device-asleep", message: "asleep" }),
+    )
     .mockRejectedValueOnce(offline)
     .mockImplementationOnce(async (_id, _request, signal, bind) => {
       bind?.({} as never, signal);
       throw offline;
     });
   try {
-    await expect(files.openReply(source, folder, signal)).resolves.toEqual({ reason: "offline" });
+    await expect(files.openReply(source, folder, signal)).rejects.toThrow("aborted before send");
+    await expect(files.openReply(source, folder, signal)).resolves.toEqual({
+      reason: "unavailable",
+    });
+    await expect(files.openReply(source, folder, signal)).resolves.toEqual({ reason: "asleep" });
+    await expect(files.openReply(source, folder, signal)).resolves.toEqual({ reason: "missing" });
     await expect(files.openReply(source, folder, signal)).rejects.toThrow("didn’t confirm");
-    expect(request.mock.calls[1]?.[1]).toEqual({
+    expect(request.mock.calls.at(-1)?.[1]).toEqual({
       type: "host.home-files.reply",
       runId: source.runId,
       bindingGeneration: 2,

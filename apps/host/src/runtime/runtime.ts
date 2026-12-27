@@ -54,7 +54,6 @@ import {
 } from "@opensteer/database/personal-mutation";
 import {
   wakeTaskReminders,
-  unusedReplyFolders,
   createRunFinishDrain,
   shownDeviceThings,
   parseAgentWorkBinding,
@@ -5680,14 +5679,24 @@ export async function createHostRuntime(
         longRequestHold(caller.claims.runId),
     };
     const transcriptFileServices = createTranscriptFileServices({
-      wake: async (runnerId, signal) =>
-        computerWakes.wakes(runnerId) &&
-        (await computerWakes.wake({
+      wake: async (runnerId, signal, reply) => {
+        const here = () =>
+          reply ? runners.isAgentHomeReady(runnerId) : runners.isRunnerConnected(runnerId);
+        if (!computerWakes.wakes(runnerId) || here()) return false;
+        const failure = await computerWakes.wake({
           runnerId,
           ownerId: (await personalSettings(database)).ownerId,
-          here: () => runners.isRunnerConnected(runnerId),
+          here,
           signal,
-        })) === null,
+        });
+        if (reply && failure)
+          throw new OpensteerError({
+            code: "runner_offline",
+            reason: "device-asleep",
+            message: failure,
+          });
+        return failure === null;
+      },
       authSecret: config.authSecret,
       dataDirectory,
       deploymentId: deployment.id,
@@ -6252,15 +6261,8 @@ export async function createHostRuntime(
         if (owner) await publisher.finishRemovals(owner);
         await servers.resume();
       });
-    const collectReplies = async () => {
-      const { computerId, path } = await files.options.agentHome();
-      const keys = await files.cleanReplies(computerId, []);
-      const unused = await unusedReplyFolders(database, path, keys);
-      if (unused.length) await files.cleanReplies(computerId, unused);
-    };
     const attachmentGcTimer = setInterval(
       () => {
-        void collectReplies().catch(() => {}); // Offline computers are checked again next hour.
         void browser.pruneHistory();
         void hosting
           .drainCleanups()
