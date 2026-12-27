@@ -47,7 +47,7 @@ export class AgentDirectoryCache {
   #lastAttempt: number | undefined;
 
   constructor(options: AgentDirectoryCacheOptions) {
-    this.#keys = new AccountJwksVerifier(options);
+    this.#keys = new AccountJwksVerifier({ ...options, signal: this.#abort.signal });
     this.#url = new URL(agentDirectoryPath, this.issuer);
     this.#storage = options.storage;
     this.#now = options.now ?? Date.now;
