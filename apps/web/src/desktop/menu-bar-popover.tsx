@@ -6,6 +6,7 @@ import {
   type MenuBarStatus,
   type OpensteerMenuBarBridge,
 } from "@opensteer/client/computers";
+import { useResumeDelay } from "@opensteer/client/react";
 import { Icon, type IconName } from "../components/icon.js";
 import { ProviderLogo } from "../components/provider-brand.js";
 
@@ -95,6 +96,7 @@ export function MenuBarPopover({ bridge }: { readonly bridge: OpensteerMenuBarBr
     };
   }, [bridge, showStatus]);
   const phase = status?.stop.phase ?? "running";
+  const delayResume = useResumeDelay(phase === "stopped" ? "resume" : "stop");
   const stopProblem = status?.stop.problem ?? stopFailure;
   const problemLine = stopProblem ? (
     <p className="menu-bar__failure" role="alert">
@@ -151,8 +153,10 @@ export function MenuBarPopover({ bridge }: { readonly bridge: OpensteerMenuBarBr
           ) : null}
           <button
             className="btn btn--primary menu-bar__resume"
-            disabled={stopping.has("resume")}
-            onClick={() => void stopAct("resume", () => bridge.resume())}
+            disabled={delayResume || stopping.has("resume")}
+            onClick={(event) => {
+              if (event.detail <= 1) void stopAct("resume", () => bridge.resume());
+            }}
             type="button"
           >
             {menuBarWords("menubar.resume")}

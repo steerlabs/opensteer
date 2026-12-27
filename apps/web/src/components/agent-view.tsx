@@ -369,6 +369,7 @@ function AgentDockBar({
         ) : null}
         {control ? (
           <button
+            key={control.kind}
             aria-label={agentActionLabel(
               control.kind === "stop" ? "work.stop" : "work.resume",
               dock.agent,
@@ -376,7 +377,9 @@ function AgentDockBar({
             )}
             className={`btn btn--small btn--ghost agent-dock__${control.kind}`}
             disabled={busy}
-            onClick={onControl}
+            onClick={(event) => {
+              if (control.kind !== "resume" || event.detail <= 1) onControl();
+            }}
             title={control.detail}
             type="button"
           >
