@@ -566,8 +566,10 @@ export function Composer({
         .transaction((store) => {
           // Two windows can open the same edit, even before it has an ID.
           // Compare the words inside the transaction that would replace them.
-          const held = store.read(draftKey)?.text ?? "";
-          if (held !== before.text && held !== shown.text) return "changed" as const;
+          const current = store.read(draftKey);
+          const held = current?.text ?? "";
+          if (store.changed(draftKey, current) || (held !== before.text && held !== shown.text))
+            return "changed" as const;
           if (!store.update(draftKey, change, editorEditId.current)) return false;
           editorEditId.current = store.read(draftKey)?.editId;
           return true;

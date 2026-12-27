@@ -52,6 +52,30 @@ describe("composer drafts", () => {
     expect(first.read(task("b"))?.text).toBe("from the second window");
   });
 
+  it.each(["", "Shared brief"])(
+    "does not pair another window's words with a new file in a reply opened on %j",
+    (text) => {
+      const storage = memoryStorage();
+      const first = createComposerDraftStore(() => storage);
+      const second = createComposerDraftStore(() => storage);
+      const key = reply("card");
+      const files = [{ mediaType: "text/plain", name: "notes.txt", part: null, sizeBytes: 3 }];
+      if (text) first.update(key, { text });
+      first.open(key);
+      const close = second.open(key);
+      expect(first.update(key, { text: "Check the original" })).toBe(true);
+      expect(second.update(key, { files })).toBe(false);
+      expect(second.read(key)).toMatchObject({ text: "Check the original", files: [] });
+
+      close();
+      second.open(key);
+      expect(second.update(key, { files })).toBe(true);
+      expect(first.update(key, { text: "Use a different revision" })).toBe(false);
+      expect(second.update(key, { text: "Print with my notes" })).toBe(true);
+      expect(first.read(key)).toMatchObject({ text: "Print with my notes", files });
+    },
+  );
+
   it("shows one person none of another person's or another Deployment's drafts", () => {
     const drafts = createComposerDraftStore(memoryStorage);
     const storage = memoryStorage();
