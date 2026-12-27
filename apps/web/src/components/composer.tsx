@@ -20,7 +20,7 @@ import {
   type DictationSelection,
 } from "@opensteer/client/dictation";
 import { DictationStatus, DictationLive, useDictation } from "./dictation.js";
-import { useMainComputerAway, useVoiceOn } from "@opensteer/client/react";
+import { useMainComputerAway, useResumeDelay, useVoiceOn } from "@opensteer/client/react";
 import { observeResize } from "@opensteer/shared/resizeObserver";
 import {
   useCallback,
@@ -740,6 +740,8 @@ export function Composer({
     !hasContent &&
     quote === null &&
     !submitting;
+  const showStop = running && onStop !== undefined;
+  const delayResume = useResumeDelay(showStop ? "stop" : resumable ? "resume" : undefined);
   const resume = useCallback(async () => {
     if (!onResume || resuming || disabled || readOnly) return;
     setResuming(true);
@@ -786,9 +788,10 @@ export function Composer({
     )
       return true;
     if (event.key === "Enter" && !event.shiftKey) {
-      if (resumable && !dictating && editorRef.current?.readSnapshot().text.trim() === "")
-        void resume();
-      else void finishAndSend(canQueue && (event.metaKey || event.ctrlKey) ? "queue" : "auto");
+      if (resumable && !dictating && editorRef.current?.readSnapshot().text.trim() === "") {
+        // Stop gives focus back to the field. A held Enter can follow it there.
+        if (!delayResume && !event.repeat) void resume();
+      } else void finishAndSend(canQueue && (event.metaKey || event.ctrlKey) ? "queue" : "auto");
       return true;
     }
     if (
@@ -900,7 +903,6 @@ export function Composer({
     hasText,
   );
 
-  const showStop = running && onStop !== undefined;
   // Sent while a turn runs, a message reaches the agent where it is; its menu can make it wait.
   const canQueue = running && variant === "work" && hasContent;
   // While a turn runs the slot belongs to Stop; the send arrow comes back the
@@ -1076,8 +1078,10 @@ export function Composer({
         <button
           aria-label="Resume"
           className="composer__send composer__resume"
-          disabled={resuming || disabled || readOnly}
-          onClick={() => void resume()}
+          disabled={delayResume || resuming || disabled || readOnly}
+          onClick={(event) => {
+            if (event.detail <= 1) void resume();
+          }}
           title="Resume"
           type="button"
         >

@@ -243,14 +243,25 @@ describe("a connected agent's one view on the phone", () => {
     await vi.waitFor(() => expect(dockButton("stop")).not.toBeNull());
     expect(dockButton("stop")!.getAttribute("aria-label")).toBe("Stop Claude");
     expect(dockButton("resume")).toBeNull();
-    await act(async () => dockButton("stop")!.click());
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const first = dockButton("stop")!;
+    await act(async () => first.click());
     expect(stop).toHaveBeenCalledExactlyOnceWith(mockAgentWorkAgents.working);
     // Stopped, it offers Resume in Stop's place, and nowhere to watch.
     await vi.waitFor(() => expect(dockButton("resume")).not.toBeNull());
     expect(dockButton("stop")).toBeNull();
     expect(dockButton("watch")).toBeNull();
     expect(dockButton("resume")!.getAttribute("aria-label")).toBe("Resume Claude");
-    await act(async () => dockButton("resume")!.click());
+    const next = dockButton("resume")!;
+    await act(async () => next.click());
+    expect(stop).toHaveBeenCalledOnce();
+    expect(resume).not.toHaveBeenCalled();
+    expect(next).not.toBe(first);
+    expect(next.disabled).toBe(true);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(600)));
+    expect(next.disabled).toBe(false);
+    vi.useRealTimers();
+    await act(async () => next.click());
     expect(resume).toHaveBeenCalledExactlyOnceWith(mockAgentWorkAgents.working);
     // Resumed, it works again from its next call, and can be stopped again at any time.
     await vi.waitFor(() => expect(dockButton("resume")).toBeNull());
