@@ -24,12 +24,14 @@ export function continueOnMainOffer(input: {
   /** The task's automations; absent until they are read, and when that failed. */
   readonly automations?: readonly ThreadAutomation[] | undefined;
   readonly runQueue: readonly RunQueueEntry[];
+  /** Whether the Home has made the task: until then only this device knows it, and nothing moves it. */
+  readonly made: boolean;
   readonly thread: Parameters<typeof threadStartWait>[0]["thread"] & {
     readonly folder?: string | null | undefined;
   };
 }): ContinueOnMainOffer | null {
   const { environments, thread } = input;
-  if (thread.status === "archived") return null;
+  if (!input.made || thread.status === "archived") return null;
   const here = environments.find(({ id }) => id === thread.environmentId);
   const main = environments.find(({ kind }) => kind === "main");
   // One that wakes for its work needs no other computer.

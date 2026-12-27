@@ -14,6 +14,7 @@ import {
   type BrowserPageContentPart,
 } from "@opensteer/core";
 import type { HostApiCommand, HostApiCommandInput } from "@opensteer/protocol";
+import type { HostSnapshot } from "./client.js";
 
 export type PendingSendCommand = Extract<
   HostApiCommandInput,
@@ -27,6 +28,21 @@ export type StoredCommand = Extract<
   HostApiCommand,
   { readonly type: "thread.sendMessage" | "thread.start" }
 >;
+
+/**
+ * A new task names its computer only where that is another one than the main computer: it may reach
+ * the Home after a switch, and then starts on whichever is the main one. Its AI account still says
+ * where it was written for.
+ */
+export function forTheMainComputer(
+  command: PendingStartCommand,
+  environments: HostSnapshot["environments"],
+): PendingStartCommand {
+  const { environmentId, ...unnamed } = command;
+  return command.execution && environments.find(({ id }) => id === environmentId)?.kind === "main"
+    ? unnamed
+    : command;
+}
 
 export function isOutboxCommand(command: HostApiCommand): command is StoredCommand {
   return command.type === "thread.sendMessage" || command.type === "thread.start";

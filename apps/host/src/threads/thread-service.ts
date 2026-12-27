@@ -197,7 +197,7 @@ export class ThreadService {
       let notPicked = false;
       if (!(await store.hasAcceptedThreadInput(actor.userId, command.idempotencyKey))) {
         const id = command.threadId ?? createId("thread");
-        const moved = await this.movedFromCloud(actor, command);
+        const moved = await this.movedAlong(actor, command);
         inItsPlace = moved && moved.inItsPlace;
         const placed = await this.placeNewTask(
           actor,
@@ -283,24 +283,31 @@ export class ThreadService {
     });
   }
   /**
-   * A new task that a person's device kept until Opensteer had left the Cloud Computer it was
-   * written for. Nothing starts there any more, so it goes to the main computer like the tasks that
-   * were there. Any other computer is one the person can still choose, and stays chosen.
+   * A new task that a person's device kept until Opensteer had left the computer it was written
+   * for goes to the main computer, like the tasks that were there. One that names no computer was
+   * for the main one, whichever that is; and on a Cloud Computer nothing starts any more. Any other
+   * computer is one the person can still choose, and stays chosen, as a folder there does.
    */
-  private async movedFromCloud(actor: ThreadActor, command: Command<"thread.start">) {
+  private async movedAlong(actor: ThreadActor, command: Command<"thread.start">) {
     const { followingWork, runners, store } = this.options;
     const { execution, folder } = command;
     if (actor.kind !== "person" || !followingWork || !execution) return null;
     const environmentId =
       command.environmentId ??
       (await store.getHarnessInstance(execution.harnessInstanceId))?.environmentId;
+    if (!environmentId) return null;
+    const inOwnFolder = !!folder && isAbsoluteThreadFolder(folder);
+    const forTheMainOne =
+      !command.environmentId &&
+      !inOwnFolder &&
+      (await store.getEnvironment(environmentId))?.kind !== "main";
     if (
-      !environmentId ||
-      runners.takesWork(environmentId) ||
-      !(await followingWork.leftInCloud(actor.userId, environmentId))
+      !forTheMainOne &&
+      (runners.takesWork(environmentId) ||
+        !(await followingWork.leftInCloud(actor.userId, environmentId)))
     )
       return null;
-    if (folder && isAbsoluteThreadFolder(folder))
+    if (inOwnFolder)
       throw new OpensteerError({
         code: "conflict",
         reason: "folder-left-in-cloud",

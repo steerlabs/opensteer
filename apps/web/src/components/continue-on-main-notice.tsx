@@ -12,9 +12,11 @@ import { act, failureWords } from "./use-action.js";
 
 /** Above a task's composer while it waits for a computer that isn't the main one. */
 export function ContinueOnMainNotice({
+  made,
   runQueue,
   thread,
 }: {
+  readonly made: boolean;
   readonly runQueue: readonly RunQueueEntry[];
   readonly thread: ThreadSummary;
 }) {
@@ -26,12 +28,13 @@ export function ContinueOnMainNotice({
     useCallback(
       (snapshot: HostSnapshot) =>
         continueOnMainOffer({
+          made,
           environments: snapshot.environments,
           automations: snapshot.threadAutomations[thread.id],
           runQueue,
           thread,
         }),
-      [runQueue, thread],
+      [made, runQueue, thread],
     ),
     (a, b) =>
       a === b ||

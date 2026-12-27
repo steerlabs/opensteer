@@ -782,6 +782,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   const continueOffer =
     thread && canRespond && snapshot.voiceHistory === null
       ? continueOnMainOffer({
+          made: true,
           environments: snapshot.environments,
           automations: snapshot.automations,
           runQueue: threadDetail.runQueue,
