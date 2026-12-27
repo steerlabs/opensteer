@@ -1,5 +1,5 @@
 import { DeploymentIdSchema } from "@opensteer/core";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import { act, failureWords } from "../use-action.js";
 import { SetupFrame } from "../first-run/setup-frame.js";
@@ -86,6 +86,9 @@ export function DeviceRemovedScreen({
   );
 }
 
+/** Confirming takes a few seconds after a switch or a restart: until then there is nothing to do. */
+const confirmsWithinMs = 10_000;
+
 export function DeviceSignInScreen({
   bridge,
   deploymentId,
@@ -109,6 +112,15 @@ export function DeviceSignInScreen({
   const [pending, setPending] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [takesLong, setTakesLong] = useState(false);
+  useEffect(() => {
+    if (!confirming) return;
+    const timer = setTimeout(() => setTakesLong(true), confirmsWithinMs);
+    return () => {
+      clearTimeout(timer);
+      setTakesLong(false);
+    };
+  }, [confirming, deploymentId]);
   const retry = () => {
     setRetrying(true);
     setError(null);
@@ -140,6 +152,14 @@ export function DeviceSignInScreen({
       .catch((reason: unknown) => setError(failureWords(reason)))
       .finally(() => setPending(false));
   };
+  if (confirming && !takesLong && !error)
+    return (
+      <SetupFrame
+        art={<span aria-hidden className="setup-spinner" />}
+        stepKey="device-opening"
+        title="Opening Opensteer…"
+      />
+    );
   return (
     <SetupFrame
       description={

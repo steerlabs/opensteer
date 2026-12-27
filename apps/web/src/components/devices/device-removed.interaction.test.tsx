@@ -53,6 +53,36 @@ it("says that signing in again failed, and takes it back on the next try", async
   expect(alert()).toBe("Couldn't confirm you were signed in.");
 });
 
+it("only opens for the seconds that confirming takes, and offers to leave once it takes long", async () => {
+  vi.useFakeTimers();
+  try {
+    const screen = (confirming: boolean) => (
+      <DeviceSignInScreen
+        bridge={bridge() as never}
+        confirming={confirming}
+        deploymentId={deploymentId}
+        name="Studio"
+      />
+    );
+    await show(screen(true));
+    await act(async () => vi.advanceTimersByTime(9_999));
+    expect(document.body.textContent).toContain("Opening Opensteer…");
+    expect(document.querySelector("button")).toBeNull();
+    await act(async () => vi.advanceTimersByTime(1));
+    expect(document.body.textContent).toContain("Checking this computer’s connection");
+    expect(document.body.textContent).toContain("Leave this Opensteer");
+    // A question for the person never waits.
+    await act(async () => root!.render(screen(false)));
+    expect(document.body.textContent).toContain("Sign in again");
+    // The next time it is confirmed, the seconds begin anew.
+    await act(async () => root!.render(screen(true)));
+    expect(document.body.textContent).toContain("Opening Opensteer…");
+    expect(document.querySelector("button")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("says it when the passwords saved on a removed computer stayed there", async () => {
   const kept = "This Mac was removed. The passwords saved on it were kept.";
   const removed = (passwordsKept: boolean) => (
