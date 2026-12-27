@@ -165,6 +165,91 @@ integration("Cloud browser lifetime", () => {
     expect((await named({})).statusCode).toBe(200);
     expect(await said()).toEqual([{ deploymentId }]);
   });
+  it("opens on the address people reach the Home at, and on nobody else's", async () => {
+    const { account, id } = await f.buy();
+    const computer = (await f.getDesired(id))!;
+    const boot = await f.bootable(computer);
+    expect((await f.complete(computer)).statusCode).toBe(200);
+    expect((await f.report((await f.getDesired(id))!)).json()).toEqual({ recorded: true });
+    const home = f.fakeHome({ hostname: computer.hostname, boot });
+    expect(await home.claim()).toBe(true);
+    await addExit();
+    const as = (credential: string) => (method: "POST" | "DELETE", url: string, payload: object) =>
+      f.http({ method, url, payload, headers: { authorization: `Bearer ${credential}` } });
+    const operationId = () => `cop_${randomUUID()}`;
+    /** A Home asks for its connection address. The answer is the one people open. */
+    const reachable = async (credential: string, hostInstanceId: string) => {
+      const made = await as(credential)("POST", "/v1/host/connect/provision", {
+        operationId: operationId(),
+        hostInstanceId,
+        localOrigin: "http://127.0.0.1:4310",
+      });
+      expect(made.statusCode, made.body).toBe(200);
+      return (made.json() as { routeOrigin: string }).routeOrigin;
+    };
+    const send = as(home.state.hostCredential!);
+    const { browserId } = (await send("POST", "/v1/cloud-computers/browser/placement", {})).json()
+      .hosted;
+    const openedOn = async (parent: string) => {
+      const input = {
+        browserId,
+        deviceSessionId: randomUUID(),
+        grantId: null,
+        signedInAt: f.now.toISOString(),
+        expiresAt: new Date(+f.now + 3_600_000).toISOString(),
+        parent,
+      };
+      const answer = await send("POST", "/v1/cloud-computers/browser/open", input);
+      if (answer.statusCode === 200) {
+        expect(answer.json()).toEqual({ url: expect.stringMatching(/^https:/) });
+        expect(writes().at(-1)?.body).toMatchObject({ parent });
+      } else expect(answer.json()).toMatchObject({ error: { code: "bad_request" } });
+      return answer.statusCode;
+    };
+    const { hostInstanceId } = home.authority.document;
+    const own = await reachable(home.state.hostCredential!, hostInstanceId);
+    expect(own).not.toBe("https://" + computer.hostname);
+    expect(await openedOn(own)).toBe(200);
+
+    // Other Homes, with addresses as good as this one: the same person's, and somebody else's.
+    const elsewhere = [];
+    for (const { id } of [account, await f.createAccount()]) {
+      const { credential, host } = await insertMacDeployment(db, id);
+      elsewhere.push(await reachable(credential, host.hostInstanceId));
+    }
+    const { hostname } = new URL(own);
+    for (const parent of [
+      ...elsewhere,
+      own.replace("https:", "http:"),
+      own + ":8443",
+      own + "/",
+      own + ".elsewhere.test",
+      "https://sub." + hostname,
+      "https://" + hostname.slice(hostname.indexOf(".") + 1),
+    ])
+      expect(await openedOn(parent), parent).toBe(400);
+
+    const before = "connect-before.example.test";
+    const until = (legacyUntil: Date) =>
+      db
+        .updateTable("deploymentConnectResources")
+        .set({ legacyHostname: before, legacyUntil })
+        .where("deploymentId", "=", deploymentId)
+        .execute();
+    expect(await openedOn("https://" + before)).toBe(400);
+    await until(new Date(+f.now + 60_000));
+    expect(await openedOn("https://" + before)).toBe(200);
+    await until(new Date(+f.now - 1));
+    expect(await openedOn("https://" + before)).toBe(400);
+
+    const gone = await send("DELETE", "/v1/host/connect", {
+      operationId: operationId(),
+      hostInstanceId,
+    });
+    expect(gone.statusCode, gone.body).toBe(200);
+    expect(await openedOn(own)).toBe(400);
+  });
+
   it("requires the Home deployment credential and returns no cacheable ticket or caller-selected identity", async () => {
     controller.mockClear();
     const { account, id } = await f.buy();
