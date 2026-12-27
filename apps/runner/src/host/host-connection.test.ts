@@ -2014,6 +2014,112 @@ describe("ReconnectingHostConnection reconnect timers", () => {
     }
   });
 
+  it.each([
+    { name: "three plain refusals in a row", reasons: [undefined, undefined, undefined], told: 1 },
+    { name: "two of them", reasons: [undefined, undefined], told: 0 },
+    {
+      name: "three with another answer between them",
+      reasons: [undefined, undefined, "runner-sign-in-required", undefined],
+      told: 0,
+    },
+  ])("says it isn't recognized after $name: $told", async ({ reasons, told }) => {
+    const environmentId = createId("environment");
+    const runnerId = createId("runner");
+    const server = createServer();
+    await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+    const address = server.address() as AddressInfo;
+    const webSockets = new WebSocketServer({ server, path: "/internal/v1/runners" });
+    let attempts = 0;
+    webSockets.on("connection", (socket) => {
+      const attempt = attempts++;
+      if (attempt >= reasons.length) {
+        socket.close(4010, "Runner identity was revoked");
+        return;
+      }
+      const reason = reasons[attempt];
+      socket.send(
+        JSON.stringify({
+          challengeId: RunnerChallengeIdSchema.parse(`rch_${randomUUID()}`),
+          expiresAt: new Date(Date.now() + 30_000).toISOString(),
+          hostSessionId: randomUUID(),
+          nonce: randomUUID(),
+          proofFormatVersion: 2,
+          runEventsVersion: 2,
+          type: "host.challenge",
+        }),
+      );
+      socket.once("message", () => {
+        socket.send(
+          JSON.stringify({
+            error: {
+              code: "forbidden",
+              message: "Runner authentication failed",
+              ...(reason ? { reason } : {}),
+              retryable: false,
+            },
+            type: "host.error",
+          }),
+        );
+        socket.close(4003, "Runner refused");
+      });
+    });
+    const pair = generateKeyPairSync("ed25519");
+    const identity = {
+      createdAt: new Date().toISOString(),
+      environmentId,
+      lastConnectionGeneration: 3,
+      privateKey: pair.privateKey,
+      publicKey: pair.publicKey,
+      publicKeyPem: pair.publicKey.export({ format: "pem", type: "spki" }).toString(),
+      runnerId,
+      version: 3 as const,
+    };
+    const onNotRecognized = vi.fn();
+    const connection = new ReconnectingHostConnection({
+      bootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
+      config: {
+        browserBridge: undefined,
+        dataDirectory: "/tmp/opensteer-not-recognized-test",
+        deploymentShape: { kind: "personal" },
+        environmentId,
+        hostUrl: new URL(`http://127.0.0.1:${address.port}`),
+        maxConcurrentTriggerPrograms: 4,
+        mode: "development",
+        modules: ["shell"],
+        name: "Mac added after the copy",
+        nodeExecutable: process.execPath,
+        runnerId,
+        runnerKind: "local",
+      } as unknown as RunnerConfig,
+      identity,
+      identityStore: { acceptHostConnection: async () => identity },
+      logger: { error: () => undefined, info: () => undefined },
+      onNotRecognized,
+      runtimeVersion: "test",
+      shellModule: {
+        descriptor: {
+          hostPublicKey:
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH",
+          platform: "darwin",
+        },
+        helperBinary: process.execPath,
+        hostKeyPath: "/runner/shell_host_ed25519",
+      },
+    });
+    const random = vi.spyOn(Math, "random").mockReturnValue(0);
+    try {
+      await connection.run(new AbortController().signal);
+      expect(attempts).toBe(reasons.length + 1);
+      expect(onNotRecognized).toHaveBeenCalledTimes(told);
+    } finally {
+      random.mockRestore();
+      connection.close();
+      for (const client of webSockets.clients) client.terminate();
+      await new Promise<void>((resolvePromise) => webSockets.close(() => resolvePromise()));
+      await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()));
+    }
+  });
+
   it("reports settings.json in the Agent home its welcome names before it attaches", async () => {
     const agentHome = await realpath(await mkdtemp(join(tmpdir(), "opensteer-settings-attach-")));
     const settings = { backgroundModels: { naming: [{ engine: "codex" }] } };
