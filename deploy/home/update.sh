@@ -174,9 +174,9 @@ update_home() (
   if $pinned && [[ -s $home_dir/update.trial.wait || ${retry_failed:-false} == true ]]; then
     # shellcheck source=deploy/home/update-trial.sh
     source "$release_dir/update-trial.sh"
-    if [[ ${retry_failed:-false} == true ]] || trial_needs_stop "$identity"; then
+    if trial_needs_stop "$identity"; then
       stopped_trial=true
-    elif trial_paused "$identity"; then
+    elif [[ ${retry_failed:-false} != true ]] && trial_paused "$identity" before-fetch; then
       echo "Waiting before trying this database copy again. Another release can still be installed."
       return 0
     fi
@@ -219,10 +219,16 @@ update_home() (
   # The way back is on this machine before anything stops: every image the running release runs.
   images_present || fail "The running release's images are not all on this machine for a rollback. Nothing was changed."
   # The release readies itself with its own code: its images, sandbox policies and units.
-  OPENSTEER_HOME_STOPPED_TRIAL=$stopped_trial OPENSTEER_HOME_OFFERED_AT=$offered_at \
-    OPENSTEER_HOME_RETRY=${retry_failed:-false} run_release "$to" release-prepare || {
-    local preparation=$?
+  local preparation
+  while true; do
+    OPENSTEER_HOME_STOPPED_TRIAL=$stopped_trial OPENSTEER_HOME_OFFERED_AT=$offered_at \
+      OPENSTEER_HOME_RETRY=${retry_failed:-false} run_release "$to" release-prepare && break
+    preparation=$?
     if [[ $preparation == 77 && $pinned == true ]]; then
+      if [[ ${retry_failed:-false} == true && $stopped_trial == false ]] && trial_needs_stop "$identity" refused; then
+        stopped_trial=true
+        continue
+      fi
       return 0
     elif [[ $preparation == 78 && $pinned == true ]]; then
       remember_failed "$to" release
@@ -232,7 +238,7 @@ update_home() (
       fail 'The new Home could not be tried here. Nothing was stopped. The next check tries again.'
     fi
     fail 'The release could not be prepared. Nothing was changed.'
-  }
+  done
   if [[ $pod == running ]] && same_migrations "$to"; then
     snapshot_for_update "$to" || fail 'The database could not be dumped before the update. Nothing was changed.'
     offline=0

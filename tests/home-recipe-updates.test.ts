@@ -2398,7 +2398,7 @@ it("rechecks memory after stopping and bounds the time allowed for a larger data
     { encoding: "utf8" },
   );
   expect(result.status, result.stderr).toBe(0);
-  expect(result.stdout.trim().split("\n")).toEqual(["720", "960", "1800"]);
+  expect(result.stdout.trim().split("\n")).toEqual(["420", "600", "900"]);
 });
 
 it.each([
@@ -2422,7 +2422,7 @@ it.each([
 });
 
 it.each([75, 78])(
-  "restarts the original Home after a stopped trial exits %i and waits for another build",
+  "restarts the original Home after a stopped trial exits %i and avoids another stop",
   (status) => {
     pinned(sourceFiles());
     const original = data();
@@ -2436,8 +2436,72 @@ it.each([75, 78])(
     expect(data()).toBe(original);
     expect(existsSync(join(home, "update.pending"))).toBe(false);
     update(newer, "scheduled-update", undefined, fail);
-    expect(lastUpdate()?.result).toBe("not-retried");
+    expect(existsSync(join(home, "update.failed"))).toBe(status === 78);
+    if (status === 78) expect(lastUpdate()?.result).toBe("not-retried");
+    else {
+      ageTrial(50);
+      update(newer, "scheduled-update", undefined, fail);
+      update({ ...newer, images: images("c") }, "scheduled-update", undefined, fail);
+    }
     expect(said().match(/stopped-trial/gu)).toHaveLength(1);
+  },
+);
+
+it("keeps the first wait across three builds and an interrupted live trial", () => {
+  pinned(sourceFiles());
+  update(newer, "scheduled-update", undefined, pressure("memory"));
+  const start = ageTrial(10);
+  const second = { ...newer, images: images("c") };
+  update(second, "scheduled-update", undefined, pressure("memory"));
+  expect(lastUpdate()?.at).toBe(start);
+  const interrupted = trial("ok").replace("echo trial >>", 'kill -KILL "$BASHPID"; echo trial >>');
+  update(second, "scheduled-update", undefined, interrupted);
+  expect(readFileSync(join(home, "update.trial.wait"), "utf8")).toContain(start);
+  ageTrial(25);
+  update({ ...newer, images: images("d") }, "scheduled-update", undefined, pressure("memory"));
+  expect(said().match(/stopped-trial/gu)).toHaveLength(1);
+  expect(lastUpdate()?.result).toBe("updated");
+});
+
+it("keeps serving while a person has recently used the Home", () => {
+  pinned(sourceFiles());
+  update(newer, "scheduled-update", undefined, pressure("memory"));
+  const recent = pressure("memory").replace(
+    'if [[ $* == *"from runs"* ]]',
+    'if [[ $* == *"from auth_sessions"* && $* == *"30 minutes"* ]]; then echo 1; return; fi; if [[ $* == *"from runs"* ]]',
+  );
+  ageTrial(25);
+  update(newer, "scheduled-update", undefined, recent);
+  expect(said()).not.toContain("compose stop");
+  ageTrial(48);
+  update(newer, "scheduled-update", undefined, recent);
+  expect(said()).toContain("stopped-trial");
+});
+
+it("tries the live copy on an operator retry once there is room", () => {
+  pinned(sourceFiles());
+  update(newer, "scheduled-update", undefined, pressure("memory"));
+  const next = update(newer, "update", undefined, trial("ok") + "\nretry_failed=true");
+  expect(next.status, next.stderr).toBe(0);
+  expect(said()).not.toContain("compose stop");
+  expect(said()).toMatch(/\ntrial\n[\s\S]*compose down/u);
+});
+
+it.each(["memory", "timeout"] as const)(
+  "tries an unacknowledged wait report for %s again on the next check",
+  (reason) => {
+    pinned(sourceFiles());
+    const outage =
+      pressure(reason) +
+      `
+    eval "original_$(declare -f ask_account)"
+    ask_account() { [[ $1 != health ]] && original_ask_account "$@"; }
+  `;
+    update(newer, "scheduled-update", undefined, outage);
+    expect(existsSync(join(work, "reported.json"))).toBe(false);
+    update(newer, "scheduled-update", undefined, pressure(reason));
+    expect(compactReport().trialWait).toBe(reason);
+    if (reason === "timeout") expect(said().match(/^trial$/gmu)).toHaveLength(1);
   },
 );
 
@@ -2633,7 +2697,7 @@ it("starts both trial containers without a network and with a named database vol
   }
 });
 
-it("does not blame a release when its limited trial ran out of time", () => {
+it.each([true, false])("allows a slow Host only during a stopped trial (stopped=%s)", (stopped) => {
   const check = spawnSync(
     "bash",
     [
@@ -2651,7 +2715,9 @@ it("does not blame a release when its limited trial ran out of time", () => {
     }
     compose() { :; }
     kill() { :; } # The Docker client is still waiting for the trial Host.
-    timeout() { return 1; }
+    stopped=${stopped}
+    trial_key() { :; }
+    timeout() { ((SECONDS >= 250)); }
     sleep() { SECONDS=$((SECONDS + 250)); }
     cat() { if [[ $* == /proc/sys/kernel/random/uuid ]]; then echo fixture; else command cat "$@"; fi; }
     update_machine_healthy() { :; }
@@ -2664,7 +2730,7 @@ it("does not blame a release when its limited trial ran out of time", () => {
     ],
     { encoding: "utf8" },
   );
-  expect(check.status, check.stderr).toBe(1);
+  expect(check.status, check.stderr).toBe(stopped ? 0 : 1);
 });
 
 it.each([

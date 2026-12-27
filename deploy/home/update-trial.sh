@@ -60,9 +60,9 @@ room_for_trial() {
   # Only request growth for a shortfall. The extra space stays on the disk
   # after the trial. A repeat check before the pull includes the images.
   if [[ ${1:-} == stopped ]]; then
-    # Allow another minute per GiB, at most half an hour in all.
-    trial_seconds=$((600 + 60 * (size / 1073741824 + 1)))
-    if ((trial_seconds > 1800)); then trial_seconds=1800; fi
+    # Five minutes plus one per GiB, at most fifteen minutes in all.
+    trial_seconds=$((300 + 60 * ((size + 1073741823) / 1073741824)))
+    if ((trial_seconds > 900)); then trial_seconds=900; fi
   fi
   need=$((512 + size / 524288))
   if [[ ${1:-} == before-pull ]]; then need=$((need + $(release_image_mib))); fi
@@ -128,6 +128,7 @@ trial_host() {
     ' trial "$identity" "${command[@]}" >/dev/null 2>&1 9>&- &
   pid=$!
   until=$((SECONDS + 240))
+  if [[ ${stopped:-false} == true ]]; then until=$deadline; fi
   while ((SECONDS < until)); do
     trial_can_continue || return 1
     if ! kill -0 "$pid" 2>/dev/null; then
@@ -147,7 +148,7 @@ trial_host() {
     sleep 1
   done
   wait_reason=timeout
-  echo 'The trial Host did not start within 240 seconds.' >&2
+  echo 'The trial Host did not start in time.' >&2
   return 1
 }
 
@@ -204,25 +205,54 @@ run_update_trial() {
 # A failed or interrupted copy is expensive. Check the feed every minute as
 # usual, but give this exact build an hour before spending that time again.
 trial_paused() {
-  local stamp build now
+  local stamp build reason sent now
+  # Let the candidate retry a missing acknowledgement before pulling any
+  # images. Its own pause still rules out a second copy.
   [[ -s $home_dir/update.trial.wait ]] &&
-    read -r stamp build _ < "$home_dir/update.trial.wait" &&
+    read -r stamp build _ reason sent < "$home_dir/update.trial.wait" &&
+    [[ ${2:-} != before-fetch || $reason != timeout || $sent != 0 ]] &&
     [[ $build == "$1" && $stamp =~ ^[1-9][0-9]{0,10}$ ]] &&
     now=$(date +%s) && ((now >= stamp && now - stamp < 3600))
+}
+
+trial_now() {
+  jq -ner --arg now "${offered_at:-}" 'if $now == "" then now|floor else $now|fromdateiso8601 end'
+}
+
+# Keep all attempted builds until a switch commits. A held release can put
+# an earlier build back on offer. Only the most recent stop sets the day.
+remember_trial_stop() {
+  local file="$home_dir/update.trial.stop" now
+  now=$(trial_now) &&
+    { printf '%s %s\n' "$now" "$1" && { [[ ! -s $file ]] || cat "$file"; }; } > "$file.new" &&
+    publish_file "$file.new" "$file"
 }
 
 # Only an installed updater which can journal the stop may take this route.
 # Keep waiting for disk growth. Stopping writers cannot make the disk larger.
 trial_needs_stop() {
-  local build since reason age
+  local build since reason age last now
   [[ -s $home_dir/update.trial.wait ]] &&
     read -r _ build since reason _ < "$home_dir/update.trial.wait" &&
-    [[ $build == "$1" && ( $reason == memory || $reason == timeout ) ]] &&
-    age=$(jq -ner --arg start "$since" --arg now "${offered_at:-}" \
-      '(if $now == "" then now else ($now|fromdateiso8601) end) - ($start|fromdateiso8601) | floor') &&
+    [[ $reason == memory || $reason == timeout ]] || return 1
+  if [[ ${retry_failed:-false} == true ]]; then
+    [[ $build == "$1" && ( $reason == timeout || ${2:-} == refused ) ]]
+    return
+  fi
+  now=$(trial_now) &&
+    age=$(jq -ner --arg start "$since" --argjson now "$now" '$now - ($start|fromdateiso8601) | floor') &&
     ((age >= 86400)) || return 1
+  # An unsuccessful stop must not take the Home down every hour or every
+  # time another build arrives. A live trial is still welcome.
+  if [[ -s $home_dir/update.trial.stop ]]; then
+    read -r last _ < "$home_dir/update.trial.stop" && [[ $last =~ ^[1-9][0-9]{0,10}$ ]] &&
+      ((now - last >= 86400)) &&
+      awk -v id="$1" '$2 == id {exit 1}' "$home_dir/update.trial.stop" || return 1
+  fi
   ((age >= 172800)) || [[ $(postgres_tool psql -XAtc \
-    "select exists(select 1 from runs where status in ('queued','starting','running','waiting'))::int") == 0 ]]
+    "select (exists(select 1 from runs where status in ('queued','starting','running','waiting'))
+      or exists(select 1 from auth_sessions where last_seen_at > now() - interval '30 minutes'
+        and expires_at > now() and absolute_expires_at > now()))::int") == 0 ]]
 }
 
 # The ordinary status has a strict schema even on older Homes. Put the reason
@@ -234,9 +264,13 @@ report_trial_wait() {
   if [[ -z $since ]]; then since=${offered_at:-${OPENSTEER_HOME_OFFERED_AT:-$(date -u +'%Y-%m-%dT%H:%M:00Z')}}; fi
   record_update_result waiting "$from" "$version" "$since"
   if [[ $prior_reason != "$wait_reason" || ! $sent =~ ^[0-9]{1,11}$ ]] || ((now < sent || now - sent >= 3600)); then
-    sent=$now
-    report=$(jq -ec --arg reason "$wait_reason" 'select(.result=="waiting") | {lastUpdate: ., trialWait: $reason}' "$home_dir/last-update.json") &&
-      ask_account health /dev/null "$report" || echo 'The Account did not acknowledge the update wait.' >&2
+    if report=$(jq -ec --arg reason "$wait_reason" 'select(.result=="waiting") | {lastUpdate: ., trialWait: $reason}' "$home_dir/last-update.json") &&
+      ask_account health /dev/null "$report"; then
+      sent=$now
+    else
+      sent=0
+      echo 'The Account did not acknowledge the update wait.' >&2
+    fi
   fi
   printf '%s %s %s %s %s\n' "$pause" "$build" "$since" "$wait_reason" "$sent" > "$waitfile.new" &&
     publish_file "$waitfile.new" "$waitfile"
@@ -259,11 +293,14 @@ try_migration() (
     echo 'The Home is stopped. The update will check its database offline.'
     return 0
   fi
-  if ! $stopped && [[ ${1:-} != before-pull ]] && same_migrations "$to"; then return 0; fi
+  if ! $stopped && [[ ${1:-} != before-pull ]] && same_migrations "$to"; then
+    rm -f -- "$waitfile" || exit 75
+    return 0
+  fi
   build=$(release_identity "$(release_named "$to")" "$(cat "$to/recipe.sha256")") || exit 75
   if [[ ! -s $waitfile ]] || ! read -r stamp remembered since prior_reason sent < "$waitfile" || [[ $remembered != "$build" ]]; then
     if [[ ${1:-} == before-pull ]]; then return 0; fi
-    since='' prior_reason='' sent=''
+    sent=0
   fi
   if ! $stopped && [[ ${OPENSTEER_HOME_STOPPED_TRIAL:-false} != true && ${OPENSTEER_HOME_RETRY:-false} != true ]] && trial_paused "$build"; then
     echo 'Waiting before trying this database copy again.' >&2
@@ -275,7 +312,7 @@ try_migration() (
   fi
   if ! room_for_trial "$@"; then
     if ! $stopped && [[ -n $wait_reason ]]; then report_trial_wait 0 && exit 77; fi
-    printf '0 %s\n' "$build" > "$waitfile.new" && publish_file "$waitfile.new" "$waitfile" || :
+    printf '0 %s%s\n' "$build" "${since:+ $since $prior_reason $sent}" > "$waitfile.new" && publish_file "$waitfile.new" "$waitfile" || :
     exit 75
   fi
   if [[ ${1:-} == before-pull || ( ${OPENSTEER_HOME_STOPPED_TRIAL:-false} == true && $stopped == false ) ]]; then return 0; fi
@@ -287,12 +324,12 @@ try_migration() (
   trap 'remove_update_trial || exit 75' EXIT
   trap 'exit 75' INT TERM HUP
   stamp=$(date +%s) || exit 75
-  printf '%s %s\n' "$stamp" "$build" > "$waitfile.new" && publish_file "$waitfile.new" "$waitfile" || exit 75
+  printf '%s %s%s\n' "$stamp" "$build" "${since:+ $since $prior_reason $sent}" > "$waitfile.new" && publish_file "$waitfile.new" "$waitfile" || exit 75
   run_update_trial "$trial" "$image" "$postgres" || status=$?
   remove_update_trial || exit 75
   trap - EXIT INT TERM HUP
   if ! $stopped && [[ $wait_reason == timeout ]]; then report_trial_wait "$stamp" && exit 77; fi
-  if $stopped || ((status == 0 || status == 78)); then rm -f -- "$waitfile" || exit 75; fi
+  if ((status == 0 || status == 78)); then rm -f -- "$waitfile" || exit 75; fi
   if $stopped && ((status != 0)); then
     echo 'The trial failed while the Home was stopped. Returning to the previous Home.' >&2
     if ((status == 78)); then exit 78; fi
