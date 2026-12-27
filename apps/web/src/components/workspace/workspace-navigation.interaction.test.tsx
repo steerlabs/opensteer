@@ -724,10 +724,19 @@ describe("sidebar Tasks until Done", () => {
       (button) => button.querySelector(".picker__label")?.textContent === name,
     );
     if (!option) throw new Error(`Missing the ${name} view`);
+    if (name === "Done") expect(option.querySelector(".side-tab-filter__count")).toBeNull();
     await click(option);
     expectView(name);
   }
   const row = (id: string) => document.querySelector(`.side-task[data-thread-id="${id}"]`);
+
+  it("can open an empty Done list from the sidebar", async () => {
+    await mount("/");
+    expect(doneRows()).toEqual([]);
+    await click(shelf());
+    expectView("Done");
+    expect(element(".side-section--tasks").textContent).toContain("Nothing in Done yet.");
+  });
 
   it("keeps a read task listed until it is Done, then opens Done in place without moving Tabs", async () => {
     await mount("/");
@@ -735,10 +744,9 @@ describe("sidebar Tasks until Done", () => {
     expect(row(task.threadId)).not.toBeNull();
     await act(async () => client.setTaskDone(task.threadId, true));
     expect(row(task.threadId)).toBeNull();
-    const count = doneTaskList(client.getSnapshot())!.total;
-    expect(shelf().getAttribute("aria-label")).toBe(
-      `Done, ${count} ${count === 1 ? "task" : "tasks"}`,
-    );
+    expect(shelf().textContent).toBe("Done");
+    expect(shelf().getAttribute("aria-label")).toBe("Done");
+    expect(document.querySelector(".side-done__count")).toBeNull();
     const tabs = element(".side-section--tabs");
     expectView("Active");
     await click(shelf());
