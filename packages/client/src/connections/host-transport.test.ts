@@ -198,7 +198,7 @@ describe("Host transport handling of a 401 response", () => {
     }
   });
 
-  it("times out a stalled 401 session recovery at request timeoutMs with sign-in-required", async () => {
+  it("times out a stalled 401 session recovery at request timeoutMs, and takes no answer for no refusal", async () => {
     vi.useFakeTimers();
     try {
       const { exchange, sessions } = fixture(() =>
@@ -217,13 +217,7 @@ describe("Host transport handling of a 401 response", () => {
       if (!settled.ok) {
         expect(settled.error).toMatchObject({
           code: "timed-out",
-          failure: {
-            code: "unauthorized",
-            reason: "sign-in-required",
-            kind: "session",
-            provenance: "host",
-            retryable: false,
-          },
+          failure: { code: "timed-out", kind: "transport", retryable: true },
         });
       }
       expect(sessions.recoverUnauthorized).toHaveBeenCalledOnce();
