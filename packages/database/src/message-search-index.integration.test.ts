@@ -96,3 +96,34 @@ it("finds words across typographic quotes and spaces once the added index is rea
   );
   expect(indexes.rows).toHaveLength(2);
 });
+
+it("builds over old message shapes and still finds the end of a long message", async () => {
+  const { database, startRunFixture } = await createStoreFixture();
+  const old = await startRunFixture("legacy");
+  const long = await startRunFixture("longmessage");
+  await database
+    .updateTable("threads")
+    .set({ title: "Earlier format" })
+    .where("id", "=", old.thread.id)
+    .execute();
+  await sql`update messages set content='{}'::jsonb
+    where thread_id=${old.thread.id} and published`.execute(database);
+  await sql`update messages set content=jsonb_build_array(null,
+    jsonb_build_object('type', 'text', 'text', null),
+    jsonb_build_object('type', 'text', 'text', repeat('quiet ', 180000) || 'lastword'))
+    where thread_id=${long.thread.id} and published`.execute(database);
+
+  const named = () => searchTaskMessages(database, old.userId, "earlier format");
+  expect(await named()).toMatchObject([{ threadId: old.thread.id, excerpt: "" }]);
+  await buildMessageSearchIndex(database).done;
+  expect(await named()).toMatchObject([{ threadId: old.thread.id, excerpt: "" }]);
+  expect(await searchTaskMessages(database, long.userId, "lastword")).toMatchObject([
+    { threadId: long.thread.id },
+  ]);
+
+  const { rows } = await sql<{ text: string | null }>`
+    select message_search_text(parts) as text from (values
+      (null::jsonb), ('null'), ('""'), ('42'), ('false'), ('[]'), ('[{"type":"text","text":""}]')
+    ) as examples(parts)`.execute(database);
+  expect(rows.map((row) => row.text)).toEqual([null, "", "", "", "", "", ""]);
+});
