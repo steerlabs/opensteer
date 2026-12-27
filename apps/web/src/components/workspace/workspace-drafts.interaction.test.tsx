@@ -121,6 +121,43 @@ it.each(["", "Shared notes"])(
   },
 );
 
+it("keeps both windows' work when a new task is saved separately", async () => {
+  await mount("/", sentOnly);
+  const { deploymentId, user } = client.getSnapshot();
+  const scope = { deploymentId: deploymentId!, userId: user!.id };
+  const key = composerDraftKey(scope, { kind: "task", draftId: homeDraftId });
+  const start = watchStarts();
+  const field = element<HTMLElement>("[data-composer-input]");
+  await act(async () => {
+    await composerDrafts.update(key, { text: "Monday in Tokyo" });
+  });
+  await write(field, "Tuesday in Delhi");
+  await microtasksDrained();
+  const save = await until("The second draft could not be kept", () => {
+    const button = [...document.querySelectorAll("button")].find(
+      (button) => button.textContent === "Save separately",
+    );
+    expect(button).toBeDefined();
+    return button!;
+  });
+  await click(save);
+  await until("The new draft did not open", () => {
+    expect(element("[data-composer-input]")).not.toBe(field);
+  });
+  const id = new URLSearchParams(history.at(-1)?.search).get("draft");
+  expect(id).toBeTruthy();
+  expect(composerDrafts.read(key)?.text).toBe("Monday in Tokyo");
+  expect(composerDrafts.read(composerDraftKey(scope, { kind: "task", draftId: id! }))?.text).toBe(
+    "Tuesday in Delhi",
+  );
+  expect(composerText(element("[data-composer-input]"))).toBe("Tuesday in Delhi");
+  expect(start).not.toHaveBeenCalled();
+  await click(element(".composer__send"));
+  await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
+  expect(start.mock.calls[0]![0].content).toEqual([{ type: "text", text: "Tuesday in Delhi" }]);
+  expect(composerDrafts.read(key)?.text).toBe("Monday in Tokyo");
+});
+
 it("starts the words that were sent, and keeps a revision from another window as the next draft", async () => {
   await mount(() => "/", sentOnly);
   const { deploymentId, user } = client.getSnapshot();
