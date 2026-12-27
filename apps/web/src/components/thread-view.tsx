@@ -24,6 +24,7 @@ import { MainComputerHeldNotice } from "./devices/main-computer-card.js";
 import { useClientConnection, useOutboxTranscript, useTaskStart } from "@opensteer/client/react";
 import {
   chatRecipient,
+  chatLeavesOut,
   hostMessageOutbox,
   managerWords,
   splitLocalMessages,
@@ -331,6 +332,7 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
             moreNodes={transcript.moreNodes ?? false}
             inputQueueError={transcript.inputQueueError}
             entries={transcript.entries}
+            messageContext={transcript.messageContext}
             environmentStatus={environmentStatus}
             computerRemoved={computerRemoved}
             executionPlacements={executionPlacements}
@@ -380,6 +382,7 @@ interface ThreadViewProps {
   moreNodes?: boolean;
   inputQueueError?: unknown;
   entries: readonly TranscriptEntry[];
+  messageContext?: ReturnType<typeof useThreadTranscript>["messageContext"];
   detailCurrent?: boolean;
   /** The Home has made this task; until then only this device knows it. */
   made: boolean;
@@ -401,6 +404,7 @@ const readingPositions = new Map<
   string,
   {
     readonly anchor: ReadingAnchor | null;
+    readonly contextId?: string | undefined;
     readonly scrollTop: number;
     readonly seenSequence: string | null;
   }
@@ -422,6 +426,7 @@ const ThreadView = memo(function ThreadView({
   inputQueueError,
   deploymentId,
   entries,
+  messageContext,
   environmentStatus,
   computerRemoved = false,
   executionPlacements,
@@ -511,11 +516,30 @@ const ThreadView = memo(function ThreadView({
   const earlierFocus = useRef<{ button: HTMLElement; scroller: HTMLElement } | null>(null);
   const earlierMotion = useRef<Animation | null>(null);
   useEffect(() => () => earlierMotion.current?.cancel(), []);
+  const composerKey = `${deploymentId ?? ""}:${userId ?? ""}:${thread.id}`;
   const [revealMessage, setRevealMessage] = useState<{
     readonly id: string;
     /** The move that asked for it: a newer move's frame owns the position instead. */
     readonly move?: number;
+    readonly separate?: boolean;
+  } | null>(() => {
+    const id = readingPositions.get(composerKey)?.contextId;
+    return id ? { id, separate: true } : null;
+  });
+  const context =
+    revealMessage?.separate && messageContext?.messageId === revealMessage.id
+      ? messageContext
+      : undefined;
+  const readingContext = useRef<string | undefined>(undefined);
+  readingContext.current = context?.messageId;
+  const [jumping, setJumping] = useState<{
+    readonly move: number;
+    readonly chatTarget: string | null;
   } | null>(null);
+  const pageRead = useRef(0);
+  const [paging, setPaging] = useState<
+    "earlier" | "later" | "failedEarlier" | "failedLater" | null
+  >(null);
   // A message a link named that this conversation no longer holds, or could not reach.
   const [missingMessage, setMissingMessage] = useState<{
     readonly id: string;
@@ -527,7 +551,8 @@ const ThreadView = memo(function ThreadView({
   // it, where it hangs, and a message a search or a link asked to be shown in
   // it. What the reply under way or a reply's menu opened, that reply owns;
   // what a link opened hangs under the header.
-  const [activityView, setActivityView] = useState<{
+  const [openedActivity, setActivityView] = useState<{
+    readonly entryId?: string | undefined;
     readonly opener: HTMLElement;
     readonly reveal: string | null;
     readonly selection: ConversationActivitySelection;
@@ -541,7 +566,6 @@ const ThreadView = memo(function ThreadView({
   // Each conversation, for each signed-in user of each deployment, has its own
   // composer: its draft, files and unsent message never follow the reader to
   // another one, and nothing that finishes late lands in the wrong one.
-  const composerKey = `${deploymentId ?? ""}:${userId ?? ""}:${thread.id}`;
   useEffect(() => {
     setActivityView(null);
   }, [composerKey]);
@@ -622,36 +646,61 @@ const ThreadView = memo(function ThreadView({
   const history = useThreadHistory(
     hostClient,
     thread,
-    { entries, hasMore: canLoadEarlier, synchronized: detailCurrent },
     {
-      target: revealMessage,
+      entries: context?.entries ?? entries,
+      hasMore: !context && canLoadEarlier,
+      synchronized: detailCurrent,
+    },
+    {
+      target: revealMessage?.separate ? null : revealMessage,
       // The foot keeps itself in view.
       onFill: () => {
         if (!tailRef.current.follows) holdPlace();
       },
       // The whole transcript took the place of the one the jump was made in.
       onFound: () => {
-        if (revealMessage)
-          setPendingReveal({
-            messageId: revealMessage.id,
-            move: revealMessage.move ?? moves.current,
-            found: true,
-          });
+        if (!revealMessage) return;
+        const { id, move } = revealMessage;
+        if (move !== moves.current) return;
+        // A fresh cut may have dropped the message while the whole transcript loaded.
+        const rows = hostClient.getThreadTranscript(thread.id)?.getSnapshot().entries;
+        if (!rows?.some((entry) => entry.kind === "message" && entry.id === id)) {
+          setMissingMessage({ id, unloaded: true });
+          return;
+        }
+        setPendingReveal({ messageId: id, move, found: true });
       },
     },
   );
-  const { chat, conversational, earlier: earlierState } = history;
+  const { chat, conversational } = history;
+  const earlierState = context
+    ? paging === "earlier"
+      ? "loading"
+      : paging === "failedEarlier"
+        ? "failed"
+        : "idle"
+    : history.earlier;
   const loadingEarlier = earlierState === "loading";
   // In work, a message waiting behind the current turn stands unsent at the
   // conversation's foot until a Run takes it. In a conversation the reply under
   // way takes it, so the reader's own waiting words are a sent bubble there.
-  const conversation = useMemo(
+  const tailConversation = useMemo(
     () =>
       withoutOwnAssignment(
         visibleTranscript(entries, inputQueue, { conversation: conversational }),
         thread.id,
       ),
     [conversational, entries, inputQueue, thread.id],
+  );
+  const conversation = useMemo(
+    () =>
+      context
+        ? withoutOwnAssignment(
+            visibleTranscript(context.entries, null, { conversation: conversational }),
+            thread.id,
+          )
+        : tailConversation,
+    [tailConversation, context, conversational, thread.id],
   );
   // This device's waiting messages, drawn where they will stand once sent. They
   // meet the Host's copies before the queue is taken out, so one the Host
@@ -660,12 +709,12 @@ const ThreadView = memo(function ThreadView({
   const withOutbox = useMemo(
     () =>
       projected === entries
-        ? conversation
+        ? tailConversation
         : withoutOwnAssignment(
             visibleTranscript(projected, inputQueue, { conversation: conversational }),
             thread.id,
           ),
-    [conversation, conversational, entries, inputQueue, projected, thread.id],
+    [tailConversation, conversational, entries, inputQueue, projected, thread.id],
   );
   // Links in the transcript name tabs; each chip reads its own from here, so only it follows them.
   const tabSource = useTabSource(hostClient);
@@ -678,12 +727,12 @@ const ThreadView = memo(function ThreadView({
     [conversational, hasQueuedInputs, startsRun, withOutbox],
   );
   const incomingMessages = useMemo(
-    () => incomingTranscriptMessages(conversation, userId, conversational, chat),
-    [chat, conversation, conversational, userId],
+    () => incomingTranscriptMessages(tailConversation, userId, conversational, chat),
+    [chat, tailConversation, conversational, userId],
   );
   const observed = useMemo(
-    () => observedPosition(conversation, conversational, chat),
-    [chat, conversation, conversational],
+    () => observedPosition(tailConversation, conversational, chat),
+    [chat, tailConversation, conversational],
   );
 
   const threadRunQueue = useMemo(
@@ -761,6 +810,7 @@ const ThreadView = memo(function ThreadView({
           },
         );
         readingPositions.set(composerKey, {
+          contextId: readingContext.current,
           anchor: readingAnchor(rows, top),
           scrollTop: scroller.scrollTop,
           seenSequence: seenSequenceRef.current,
@@ -786,8 +836,10 @@ const ThreadView = memo(function ThreadView({
       if (items.has(anchor.key) || (anchor.neighbours ?? []).some((key) => items.has(key))) {
         return;
       }
-      setFollows(true);
-      keepTailInView();
+      if (!readingContext.current) {
+        setFollows(true);
+        keepTailInView();
+      }
       return;
     }
     const delta = anchorCorrection(
@@ -838,6 +890,7 @@ const ThreadView = memo(function ThreadView({
   // foot in its own commit), and the window can get shorter before this reads
   // again: only a move further up than that is the reader's.
   const readScroller = (scrolled: boolean) => {
+    if (readingContext.current) return;
     const scroller = currentScroller();
     if (!scroller) return;
     const before = scrollGeometryRef.current;
@@ -923,12 +976,16 @@ const ThreadView = memo(function ThreadView({
 
   const goToTail = () => {
     moves.current += 1;
+    void hostClient.getThreadTranscript(thread.id)?.readMessageContext?.(null);
+    pageRead.current++;
+    setPaging(null);
     abandonEarlier();
     anchored.current = null;
     releaseAnchor();
-    setPendingReveal(null);
+    setPendingReveal(context ? { messageId: null, move: moves.current, found: false } : null);
     setMissingMessage(null);
     setRevealMessage(null);
+    if (revealMessage?.separate) setActivityView(null);
     setFollows(true);
     keepTailInView();
   };
@@ -1059,10 +1116,23 @@ const ThreadView = memo(function ThreadView({
       earlierFocus.current = { button, scroller };
     setFollows(false);
   };
+  const readBeside = async (side: "earlier" | "later") => {
+    const page = ++pageRead.current;
+    setPaging(side);
+    try {
+      const read = await hostClient.getThreadTranscript(thread.id)?.readMessageContext?.(side);
+      if (page === pageRead.current)
+        setPaging(read ? null : side === "earlier" ? "failedEarlier" : "failedLater");
+    } catch {
+      if (page === pageRead.current)
+        setPaging(side === "earlier" ? "failedEarlier" : "failedLater");
+    }
+  };
   const loadEarlier = () => {
-    if (loadingEarlier) return;
+    if (loadingEarlier || paging === "later") return;
     holdPlace();
-    history.loadEarlier();
+    if (context) void readBeside("earlier");
+    else history.loadEarlier();
   };
   const showWhole = (next: boolean) => {
     setActivityView(null);
@@ -1099,34 +1169,47 @@ const ThreadView = memo(function ThreadView({
     if (pendingReveal.messageId === null) {
       keepTailInView();
     } else {
-      const target = currentScroller()?.querySelector<HTMLElement>(
-        `[data-message-id="${CSS.escape(pendingReveal.messageId)}"]`,
-      );
-      if (!target) return;
-      target.scrollIntoView({ block: "center" });
-      if (pendingReveal.found) {
-        target.classList.add("transcript__found");
-        window.setTimeout(() => target.classList.remove("transcript__found"), 2400);
-      }
       const { messageId, move } = pendingReveal;
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          if (move !== moves.current) return;
-          currentScroller()
-            ?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(messageId)}"]`)
-            ?.scrollIntoView({ block: "center" });
+      const scroller = currentScroller();
+      if (!scroller) return;
+      const selector = `[data-message-id="${CSS.escape(messageId)}"]`;
+      const reveal = () => {
+        if (move !== moves.current) return true;
+        const target = scroller.querySelector<HTMLElement>(selector);
+        if (!target) return false;
+        target.scrollIntoView({ block: "center" });
+        if (pendingReveal.found) {
+          target.classList.add("transcript__found");
+          window.setTimeout(() => target.classList.remove("transcript__found"), 2400);
+        }
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => {
+            if (move === moves.current)
+              scroller.querySelector<HTMLElement>(selector)?.scrollIntoView({ block: "center" });
+          }),
+        );
+        return true;
+      };
+      // A folded turn can disclose its row in a child commit after the parent has laid out.
+      if (!reveal()) {
+        const observer = new MutationObserver(() => {
+          if (!reveal()) return;
+          observer.disconnect();
+          setPendingReveal((current) => (current === pendingReveal ? null : current));
         });
-      });
+        observer.observe(scroller, { subtree: true, childList: true });
+        return () => observer.disconnect();
+      }
     }
     setPendingReveal(null);
   }, [pendingReveal, conversation]);
 
   /**
-   * Moves the reader to one exact message by extending history backward while staying attached to
+   * Reads the page around a distant message while staying attached to
    * the live tail. A message still waiting to be taken is at the foot; one the conversation no
    * longer holds says so rather than doing nothing.
    */
-  const jumpToMessage = async (messageId: string): Promise<boolean> => {
+  const jumpToMessage = async (messageId: string, openRun = false): Promise<boolean> => {
     if (inputQueue?.items.some((item) => item.message.id === messageId)) {
       goToTail();
       setPendingReveal({ messageId, move: moves.current, found: false });
@@ -1135,33 +1218,82 @@ const ThreadView = memo(function ThreadView({
     const move = ++moves.current;
     setMissingMessage(null);
     setFollows(false);
-    setRevealMessage({ id: messageId, move });
-    const missing = (unloaded: boolean) => {
+    abandonEarlier();
+    restoring.current = null;
+    pageRead.current++;
+    setPaging(null);
+    const source = hostClient.getThreadTranscript(thread.id);
+    const tail = source?.getSnapshot().entries ?? [];
+    const contains = (rows: readonly TranscriptEntry[]) =>
+      rows.some((entry) => entry.kind === "message" && entry.id === messageId);
+    // A Run link names the entire activity through the live tail. It needs contiguous history.
+    const nearby = contains(openRun ? tail : tail.slice(-100));
+    const separate = !openRun && !!source?.readMessageContext && !nearby;
+    setJumping({
+      move,
+      chatTarget: chat && !nearby && !separate && !revealMessage?.separate ? messageId : null,
+    });
+    const unavailable = (unloaded: boolean) => {
+      if (move !== moves.current) return false;
+      // A failed new search leaves the previous page where it was. A repair of
+      // a vanished selection has no such page to return to.
+      if (revealMessage?.separate && !source?.getSnapshot().messageContext) goToTail();
       setMissingMessage({ id: messageId, unloaded });
       return false;
     };
-    const alreadyLoaded = (
-      hostClient.getThreadTranscript(thread.id)?.getSnapshot().entries ?? []
-    ).some((entry) => entry.kind === "message" && entry.id === messageId);
-    if (!alreadyLoaded) {
-      let landed: boolean;
-      try {
-        landed = await hostClient.loadEarlierTranscript(thread.id, { throughItemId: messageId });
-      } catch (error) {
+    try {
+      if (!nearby) {
+        const landed =
+          separate && source?.readMessageContext
+            ? await source.readMessageContext({ messageId }, () => move === moves.current)
+            : await hostClient.loadEarlierTranscript(thread.id, { throughItemId: messageId });
         if (move !== moves.current) return false;
-        return missing(!notFound(error));
+        if (!landed) return unavailable(true);
       }
-      if (!landed || move !== moves.current) return false;
-      if (
-        !(hostClient.getThreadTranscript(thread.id)?.getSnapshot().entries ?? []).some(
-          (entry) => entry.kind === "message" && entry.id === messageId,
-        )
-      )
-        return missing(false);
+      if (!separate) void source?.readMessageContext?.(null);
+    } catch (error) {
+      return unavailable(!notFound(error));
+    } finally {
+      setJumping((current) => (current?.move === move ? null : current));
     }
+    const rows = separate
+      ? source?.getSnapshot().messageContext?.entries
+      : source?.getSnapshot().entries;
+    if (!rows || !contains(rows)) return unavailable(false);
+    if (separate && chat && chatLeavesOut(rows, messageId)) history.showWhole(true);
+    setFollows(false);
+    setActivityView(null);
+    setRevealMessage({ id: messageId, move, separate });
     setPendingReveal({ messageId, move, found: true });
     return true;
   };
+
+  // Linked work can arrive in the chat before the history read finishes. Opening
+  // the whole transcript takes over that jump, so the first read cannot report
+  // the message missing or move a reader who has since scrolled away.
+  useEffect(() => {
+    if (!chat || !jumping?.chatTarget || jumping.move !== moves.current) return;
+    const id = jumping.chatTarget;
+    if (!entries.some((entry) => entry.kind === "message" && entry.id === id)) return;
+    if (chatLeavesOut(entries, id)) setRevealMessage({ id, move: ++moves.current });
+  }, [chat, entries, jumping]);
+
+  // A new cut replaces both windows. Read the selected message again against that cut.
+  useEffect(() => {
+    if (!detailCurrent || !revealMessage?.separate || jumping !== null) return;
+    // The store publishes a new hit before this view commits its new selection.
+    // Only a missing page calls for repair, never a different page.
+    if (!messageContext) {
+      void jumpToMessage(revealMessage.id);
+    } else if (context) {
+      if (
+        !context.entries.some((entry) => entry.kind === "message" && entry.id === revealMessage.id)
+      ) {
+        goToTail();
+        setMissingMessage(missingMessage ?? { id: revealMessage.id, unloaded: false });
+      } else if (chat && chatLeavesOut(context.entries, revealMessage.id)) history.showWhole(true);
+    }
+  }, [cuts, detailCurrent, context, chat, jumping]);
 
   /**
    * Activity a search or a link opened hangs under the conversation's name, in
@@ -1183,10 +1315,45 @@ const ThreadView = memo(function ThreadView({
       const source = opener !== null && selection.kind === "turn" && reveal === null;
       const from = source ? opener : (opener ?? headerTitleRef.current);
       if (from === null) return;
-      setActivityView({ opener: from, reveal, selection, source: source ? "reply" : "header" });
+      const activity =
+        context && selection.kind === "turn"
+          ? conversationActivityTurn(
+              groupTranscriptEntries(conversation, {
+                chat,
+                inputQueuePaused: thread.inputQueuePaused,
+              }),
+              selection,
+            )
+          : null;
+      const entryId = reveal ?? activity?.reply?.id ?? activity?.steps[0]?.id;
+      setActivityView({
+        opener: from,
+        reveal,
+        selection,
+        source: source ? "reply" : "header",
+        entryId,
+      });
     },
-    [],
+    [context, conversation, chat, thread.inputQueuePaused],
   );
+  // Paging past a message that split a Run can change the key of a turn.
+  // Keep the panel attached to the actual reply or step that opened it.
+  const activityView = useMemo(() => {
+    if (!context || !openedActivity?.entryId || openedActivity.selection.kind !== "turn")
+      return openedActivity;
+    const id = openedActivity.entryId;
+    const group = groupTranscriptEntries(conversation, {
+      chat,
+      inputQueuePaused: thread.inputQueuePaused,
+    }).find(
+      (group) =>
+        group.kind === "turn" &&
+        (group.turn.reply?.id === id || group.turn.work.some((step) => step.id === id)),
+    );
+    return group
+      ? { ...openedActivity, selection: { kind: "turn" as const, key: group.key } }
+      : null;
+  }, [context, openedActivity, conversation, chat, thread.inputQueuePaused]);
   const openTurnActivity = useCallback(
     (key: string, opener: HTMLElement) => openActivity({ key, kind: "turn" }, opener),
     [openActivity],
@@ -1236,7 +1403,7 @@ const ThreadView = memo(function ThreadView({
     // A Run's link names the message that started it; its Activity opens once that is loaded.
     const runId = linkSearch.get("runId");
     if (runId) releaseLinkParam("runId");
-    void jumpToMessage(anchoredMessageId)
+    void jumpToMessage(anchoredMessageId, !!runId)
       .then((found) => {
         if (found && runId && conversational) openActivity({ kind: "run", runId }, null);
       })
@@ -1389,7 +1556,7 @@ const ThreadView = memo(function ThreadView({
   // A chat can hold work of its own and still have nothing to show, till this device sends to it.
   const nothingShown = chat
     ? history.silent && projected.length === entries.length
-    : withOutbox.length === 0;
+    : (context?.entries ?? withOutbox).length === 0;
   const loadingTranscript = useSyncingPlaceholder(transcriptUnknown && nothingShown, 0);
   const historyStatus =
     (historyState === "loading" && live) || loadingTranscript ? (
@@ -1473,11 +1640,11 @@ const ThreadView = memo(function ThreadView({
     () =>
       live && !atTail
         ? threadComputerUseNow(
-            groupTranscriptEntries(conversation, { inputQueuePaused: thread.inputQueuePaused }),
+            groupTranscriptEntries(tailConversation, { inputQueuePaused: thread.inputQueuePaused }),
             machines,
           )
         : null,
-    [atTail, conversation, live, machines, thread.inputQueuePaused],
+    [atTail, tailConversation, live, machines, thread.inputQueuePaused],
   );
   const threadPlacement =
     executionPlacements.find(
@@ -1833,9 +2000,10 @@ const ThreadView = memo(function ThreadView({
                       className={
                         conversational ? "transcript transcript--conversation" : "transcript"
                       }
+                      data-history={context ? "" : undefined}
                       role="log"
                     >
-                      {canLoadEarlier || loadingEarlier ? (
+                      {(context ? context.earlier : canLoadEarlier) || loadingEarlier ? (
                         <EarlierMessages state={earlierState} onClick={loadEarlier} />
                       ) : null}
                       {/* Gone with the first message, this device's waiting ones too, so
@@ -1872,7 +2040,9 @@ const ThreadView = memo(function ThreadView({
                             followTail={atTail}
                             // Live work appends to the newest window of one cut; a page read does not.
                             liveCut={
-                              detailCurrent && !loadingEarlier ? `${generation}:${cuts}` : null
+                              !context && detailCurrent && !loadingEarlier
+                                ? `${generation}:${cuts}`
+                                : null
                             }
                             pinnedMessageIds={pinnedMessageIds}
                             pinnedRowKeys={pinnedRowKeys}
@@ -1889,14 +2059,14 @@ const ThreadView = memo(function ThreadView({
                             conversation={conversational}
                             chat={chat}
                             log={history.whole}
-                            live={live}
+                            live={!context && live}
                             computers={computers}
-                            entries={local.transcript}
-                            afterQueue={local.afterQueue}
+                            entries={context ? conversation : local.transcript}
+                            afterQueue={context ? [] : local.afterQueue}
                             waitingRequests={scope.waitingRequests}
                             assignments={scope.assignments}
                             inputQueuePaused={thread.inputQueuePaused}
-                            renderPasswordsSuggestion={renderPasswordsSuggestion}
+                            {...(!context ? { renderPasswordsSuggestion } : {})}
                             queued={queued}
                             {...(conversational
                               ? {
@@ -1915,6 +2085,24 @@ const ThreadView = memo(function ThreadView({
                           />
                         </ActiveUsageLimitContext>
                       </TaskHistoryContext>
+                      {context?.later ? (
+                        <div className="transcript__history transcript__history--later">
+                          <div className="transcript__history-divider">
+                            <button
+                              type="button"
+                              className="btn btn--small earlier-button"
+                              disabled={paging === "earlier" || paging === "later"}
+                              onClick={() => void readBeside("later")}
+                            >
+                              {paging === "later"
+                                ? "Loading messages…"
+                                : paging === "failedLater"
+                                  ? "Retry later messages"
+                                  : "Later messages"}
+                            </button>
+                          </div>
+                        </div>
+                      ) : null}
                       {missingMessage ? (
                         <Unavailable
                           backLabel="Close"
@@ -2030,7 +2218,12 @@ const ThreadView = memo(function ThreadView({
                   hostClient={hostClient}
                   id={activityPanelId}
                   inputQueuePaused={thread.inputQueuePaused}
-                  live={live}
+                  live={!context && live}
+                  earlier={
+                    context?.earlier ? (
+                      <EarlierMessages state={earlierState} onClick={loadEarlier} />
+                    ) : null
+                  }
                   onClose={closeActivity}
                   returnFocusTo={activityView.opener}
                   reveal={activityView.reveal}
