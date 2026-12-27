@@ -14,6 +14,7 @@ import {
   reminderTimePassed,
   schedulesClient,
   showRunNow,
+  runControl,
   threadInDirectory,
   watchState,
   watchStopUnconfirmed,
@@ -317,8 +318,23 @@ function ScheduleBody(props: {
           (watch?.tone === "warn" ? (definition.activation?.lastError ?? null) : null));
   const changeable = item.status !== "archived";
   const canResume = item.status === "paused" && !needsRepair && !reminderTimePassed(source, now);
-  const canRun = showRunNow(source);
-  const pauseNotice = automationPauseNotice(item);
+  const canRun = showRunNow(source, item.pauseReason);
+  const occupied = definition.occurrences.some(
+    ({ status }) => status === "running" || status === "pending",
+  );
+  const pauseNotice = automationPauseNotice({ ...item, source });
+  const cancel = useScreenAction<ScheduleDetail["occurrences"][number]["occurrence"], void>(
+    props.hostClient,
+    `trigger-cancel:${item.id}`,
+    {
+      label: "end this run",
+      done: "requested",
+      happened: "this run changed",
+      execute: async (occurrence) => {
+        await schedulesClient(props.hostClient).endRun(occurrence);
+      },
+    },
+  );
   // What it asks in a task of its own, which no row of the task list says.
   const asks = useAsksWithoutRow(props.hostClient).filter(
     ({ request }) => request.originatingThreadId === item.anchor.threadId,
@@ -441,7 +457,7 @@ function ScheduleBody(props: {
             {canRun ? (
               <ActionButton
                 busy={pending === "run"}
-                disabled={pending !== null && pending !== "run"}
+                disabled={occupied || (pending !== null && pending !== "run")}
                 icon="play"
                 label="Run now"
                 onPress={() => props.onAct("run")}
@@ -472,6 +488,7 @@ function ScheduleBody(props: {
       {item.kind !== "watch" ? (
         <View style={styles.runs}>
           <ScheduleGroupHead title="Recent runs" />
+          {cancel.line ? <ActionLine line={cancel.line} onDismiss={cancel.dismiss} /> : null}
           {detail.occurrences.length === 0 ? (
             <AppText role="secondary" style={styles.none} tone="muted">
               It hasn’t run yet.
@@ -480,6 +497,8 @@ function ScheduleBody(props: {
             <View>
               {detail.occurrences.map((run, index) => (
                 <RunRow
+                  busy={cancel.running}
+                  onCancel={changeable ? () => void cancel.run(run.occurrence) : null}
                   first={index === 0}
                   key={run.occurrence.id}
                   last={index === detail.occurrences.length - 1}
@@ -600,6 +619,8 @@ const runGlyph: Record<
 };
 
 const RunRow = memo(function RunRow(props: {
+  readonly busy: boolean;
+  readonly onCancel: (() => void) | null;
   readonly first: boolean;
   readonly last: boolean;
   readonly now: number;
@@ -614,46 +635,58 @@ const RunRow = memo(function RunRow(props: {
   const openable = reply !== undefined && props.reachable.split("\n").includes(reply.run.threadId);
   const when = formatMoment(occurrence.createdAt, props.now);
   const glyph = runGlyph[occurrence.status];
+  const control = runControl(occurrence);
   return (
-    <Pressable
-      accessibilityHint={openable ? "Opens the reply" : undefined}
-      accessibilityLabel={[when, outcome, error, outputNotice]
-        .filter((part) => part !== null)
-        .join(". ")}
-      accessibilityRole={openable ? "button" : "text"}
-      accessibilityState={{ disabled: !openable }}
-      disabled={!openable}
-      onPress={() => {
-        if (reply !== undefined) props.onOpen(reply.run.threadId, reply.run.seedInputId);
-      }}
-      style={({ pressed }) => [
-        styles.run,
-        props.first && styles.rowFirst,
-        props.last && styles.rowLast,
-        !props.first && styles.separated,
-        pressed && styles.pressed,
-      ]}
-    >
-      <View style={styles.runGlyph}>
-        <Symbol name={glyph.name} size={15} tint={glyph.tint} weight="semibold" />
-      </View>
-      <View style={styles.words}>
-        <AppText numberOfLines={2} role="secondaryMedium">
-          {when} · {outcome}
-        </AppText>
-        {error === null ? null : (
-          <AppText numberOfLines={3} role="caption" tone="muted">
-            {error}
+    <>
+      <Pressable
+        accessibilityHint={openable ? "Opens the reply" : undefined}
+        accessibilityLabel={[when, outcome, error, outputNotice]
+          .filter((part) => part !== null)
+          .join(". ")}
+        accessibilityRole={openable ? "button" : "text"}
+        accessibilityState={{ disabled: !openable }}
+        disabled={!openable}
+        onPress={() => {
+          if (reply !== undefined) props.onOpen(reply.run.threadId, reply.run.seedInputId);
+        }}
+        style={({ pressed }) => [
+          styles.run,
+          props.first && styles.rowFirst,
+          props.last && styles.rowLast,
+          !props.first && styles.separated,
+          pressed && styles.pressed,
+        ]}
+      >
+        <View style={styles.runGlyph}>
+          <Symbol name={glyph.name} size={15} tint={glyph.tint} weight="semibold" />
+        </View>
+        <View style={styles.words}>
+          <AppText numberOfLines={2} role="secondaryMedium">
+            {when} · {outcome}
           </AppText>
-        )}
-        {outputNotice === null ? null : (
-          <AppText numberOfLines={3} role="caption" tone="muted">
-            {outputNotice}
-          </AppText>
-        )}
-      </View>
-      {openable ? <Symbol name="chevron.right" size={13} tint={color.mutedDim} /> : null}
-    </Pressable>
+          {error === null ? null : (
+            <AppText numberOfLines={3} role="caption" tone="muted">
+              {error}
+            </AppText>
+          )}
+          {outputNotice === null ? null : (
+            <AppText numberOfLines={3} role="caption" tone="muted">
+              {outputNotice}
+            </AppText>
+          )}
+        </View>
+        {openable ? <Symbol name="chevron.right" size={13} tint={color.mutedDim} /> : null}
+      </Pressable>
+      {control && props.onCancel ? (
+        <ActionButton
+          busy={props.busy}
+          disabled={false}
+          label={control}
+          icon="stop.circle"
+          onPress={props.onCancel}
+        />
+      ) : null}
+    </>
   );
 });
 

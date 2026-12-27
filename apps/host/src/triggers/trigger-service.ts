@@ -386,6 +386,7 @@ export class TriggerService {
     ownerId: UserId,
     input: {
       readonly occurrenceId?: TriggerOccurrenceId;
+      readonly stopRunning?: true;
       readonly triggerId: TriggerId;
     },
     actorThreadId: ThreadId | null,
@@ -398,10 +399,14 @@ export class TriggerService {
       ...(commandIdentity ? { commandIdentity } : {}),
       ...(actorConnectionId ? { actorConnectionId } : {}),
     });
-    if (result.canceledOccurrenceIds.length > 0 && this.#onChanged) {
+    if (result.stopping) this.#onInterruptFiring?.(result.stopping);
+    if ((result.canceledOccurrenceIds.length > 0 || result.stopping) && this.#onChanged) {
       this.#onChanged(input.triggerId);
     }
-    return result;
+    return {
+      canceledOccurrenceIds: result.canceledOccurrenceIds,
+      ...(result.stopping ? { stoppingOccurrenceId: result.stopping.occurrenceId } : {}),
+    };
   }
   async manage(
     ownerId: UserId,
@@ -508,6 +513,7 @@ export class TriggerService {
         return this.cancel(
           ownerId,
           {
+            ...(input.stopRunning ? { stopRunning: input.stopRunning } : {}),
             ...(input.occurrenceId === undefined
               ? {}
               : {

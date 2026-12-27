@@ -165,27 +165,27 @@ export async function handleTriggerCommand(
         ),
         type: command.type,
       };
-    case "trigger.cancel":
+    case "trigger.cancel": {
+      if (command.stopRunning && !command.occurrenceId)
+        throw new OpensteerError({ code: "bad_request", message: "Choose a manual run to stop." });
+      const result = await triggers.cancel(
+        ownerId,
+        {
+          ...(command.occurrenceId ? { occurrenceId: command.occurrenceId } : {}),
+          ...(command.stopRunning ? { stopRunning: command.stopRunning } : {}),
+          triggerId: command.triggerId,
+        },
+        null,
+        identity,
+      );
       return {
-        canceledOccurrenceIds: [
-          ...(
-            await triggers.cancel(
-              ownerId,
-              {
-                ...(command.occurrenceId
-                  ? {
-                      occurrenceId: command.occurrenceId,
-                    }
-                  : {}),
-                triggerId: command.triggerId,
-              },
-              null,
-              identity,
-            )
-          ).canceledOccurrenceIds,
-        ],
+        canceledOccurrenceIds: [...result.canceledOccurrenceIds],
+        ...(result.stoppingOccurrenceId
+          ? { stoppingOccurrenceId: result.stoppingOccurrenceId }
+          : {}),
         type: command.type,
       };
+    }
     case "trigger.secrets.set": {
       const { type, idempotencyKey, ...requestFields } = command;
       const requestSummary = sanitizeCommandRequestWithSecretDigests({
