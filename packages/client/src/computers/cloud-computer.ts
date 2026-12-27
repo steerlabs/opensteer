@@ -214,9 +214,11 @@ export function cloudComputerDetail(view: CloudComputerView, locale?: string): C
           }))
         : null,
     canSuspend: !deletionPending && (view.status === "ready" || view.status === "needs_attention"),
-    // Only the operator brings back a given one that ended.
+    // Its person brings back a given one that Opensteer left, and only the operator one that ended.
     canResume:
-      view.status === "suspended" && !view.canResubscribe && !(view.given && view.lapseDeletesAt),
+      view.status === "suspended" &&
+      !view.canResubscribe &&
+      (view.canReturn === true || !(view.given && view.lapseDeletesAt)),
     canDelete: !deletionPending,
   };
 }

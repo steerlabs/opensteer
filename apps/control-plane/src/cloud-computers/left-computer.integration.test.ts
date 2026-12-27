@@ -96,7 +96,11 @@ for (const snapshotCapacity of [3, undefined])
         })) as { deploymentCredential: string; epoch: number };
       return { host, credential: done.deploymentCredential, epoch: done.epoch };
     }
-    async function moveToMac(person: Person, home: Home): Promise<Home> {
+    async function moveToMac(
+      person: Person,
+      home: Home,
+      underWay?: () => Promise<unknown>,
+    ): Promise<Home> {
       const device = { kind: "device", deviceId: "device-mac", name: "Studio Mac" };
       const transferId = await offer(home, device);
       const claimed = await f.requestAs(person, "POST", accountTransferClaimPath(transferId), {
@@ -105,6 +109,7 @@ for (const snapshotCapacity of [3, undefined])
         deviceId: device.deviceId,
       });
       expect(claimed.statusCode, claimed.body).toBe(200);
+      await underWay?.();
       return finish(transferId, claimed.json(), testHost(home.host.deploymentId));
     }
     /** Boots the computer's next Home, which takes the person's Opensteer from `home`. */
@@ -412,6 +417,127 @@ for (const snapshotCapacity of [3, undefined])
         expect(await cloud.browsers.placement(deploymentId)).toEqual({ browserId: own!.browser });
         expect(controller.mock.calls.map(([call]) => call.path)).not.toContain("/close");
         expect(stripe.cancel).not.toHaveBeenCalled();
+      },
+    );
+
+    it.runIf(snapshotCapacity)(
+      "a given one comes back when its person resumes it, with every browser profile",
+      async () => {
+        const { person, id, home, deploymentId } = await settle(true);
+        await cloud.browsers.setLimit(id, 2);
+        await cloud.browsers.make(deploymentId, { key: randomUUID(), name: "Work" });
+        const further = (await browser(id)).find(({ state }) => state === "first")!.browser;
+        const opens = async (browserId: string) =>
+          cloud.browsers.open(
+            deploymentId,
+            {
+              deviceSessionId: randomUUID(),
+              grantId: null,
+              signedInAt: f.now.toISOString(),
+              expiresAt: new Date(+f.now + 60 * day).toISOString(),
+            },
+            browserId,
+          );
+        expect(await opens(further)).toHaveProperty("url");
+        const before = await row(id);
+        const profiles = await browser(id);
+        expect(profiles).toHaveLength(2);
+        const resume = (as: Person) =>
+          f.requestAs(as, "POST", `${accountCloudComputerPath(id)}/resume`);
+
+        const mac = await moveToMac(person, home);
+        expect(await cloud.show(id, person.id)).toMatchObject({ left: true, canReturn: true });
+        expect(await browser(id)).toEqual(profiles);
+        // Nobody else, and not while an operator holds it.
+        expect((await resume(await f.createAccount())).statusCode).toBe(404);
+        await cloud.mutate(id, "operator-suspend", undefined, "Ask us first.");
+        expect(await cloud.show(id, person.id)).not.toHaveProperty("canReturn");
+        await resume(person);
+        expect(await row(id)).toMatchObject({ state: "suspended", billingStatus: "canceled" });
+        await cloud.mutate(id, "operator-unsuspend");
+
+        f.now = new Date(+f.now + 20 * day);
+        const answers = await Promise.all([resume(person), resume(person)]);
+        for (const answer of answers) {
+          expect(answer.statusCode, answer.body).toBe(200);
+          expect(answer.json()).toMatchObject({
+            id,
+            given: true,
+            status: "preparing",
+            adoptsDeploymentId: deploymentId,
+          });
+        }
+        expect(await row(id)).toMatchObject({
+          state: "active",
+          billingStatus: "active",
+          billingLapsedAt: null,
+          leftAt: null,
+          generation: before.generation + 1,
+          hostname: before.hostname,
+          workspaceAllocated: true,
+        });
+        expect((await moveOnto(id, mac)).epoch).toBe(4);
+        await f.heard(deploymentId);
+        const back = await cloud.show(id, person.id);
+        expect(back).toMatchObject({ status: "ready", deploymentId });
+        expect(back).not.toHaveProperty("canReturn");
+        expect(await browser(id)).toEqual(profiles);
+        for (const { browser: profile } of profiles)
+          expect(await opens(profile)).toHaveProperty("url");
+        expect(controller.mock.calls.map(([call]) => call.path)).not.toContain("/close");
+        expect(stripe.cancel).not.toHaveBeenCalled();
+      },
+    );
+
+    for (const when of ["after Opensteer left", "while Opensteer is leaving"] as const)
+      it.runIf(snapshotCapacity)(
+        `a given one that is taken back ${when} is not its person's to resume, until given again`,
+        async () => {
+          const { person, id, home, deploymentId } = await settle(true);
+          const before = await row(id);
+          const leaving = when === "while Opensteer is leaving";
+          const takeBack = () => cloud.takeBack(id);
+          await moveToMac(person, home, leaving ? takeBack : undefined);
+          if (!leaving) await takeBack();
+          const view = await cloud.show(id, person.id);
+          expect(view).toMatchObject({
+            status: "suspended",
+            reason: "Opensteer ended this Cloud Computer.",
+          });
+          expect(view).not.toHaveProperty("canReturn");
+          await f.requestAs(person, "POST", `${accountCloudComputerPath(id)}/resume`);
+          expect(await row(id)).toMatchObject({
+            state: "suspended",
+            billingStatus: "canceled",
+            generation: before.generation,
+          });
+
+          await cloud.give(person.id, { forTheirOpensteer: true });
+          expect(await row(id)).toMatchObject({
+            state: "active",
+            takenBackAt: null,
+            leftAt: null,
+            generation: before.generation + 1,
+            adoptDeploymentId: deploymentId,
+          });
+        },
+      );
+
+    it.runIf(snapshotCapacity)(
+      "says that a given one is taken back only when it is, also while its person resumes it",
+      async () => {
+        const { person, id, home } = await settle(true);
+        await moveToMac(person, home);
+        const [taken] = await Promise.allSettled([
+          cloud.takeBack(id),
+          f.requestAs(person, "POST", `${accountCloudComputerPath(id)}/resume`),
+        ]);
+        const { state, takenBackAt } = await row(id);
+        expect({ state, ended: takenBackAt !== null }).toEqual(
+          taken.status === "fulfilled"
+            ? { state: "suspended", ended: true }
+            : { state: "active", ended: false },
+        );
       },
     );
 

@@ -839,6 +839,24 @@ const migrationProvider = {
             add column copy_ahead boolean not null default false`.execute(db);
         },
       },
+      "0085_given_taken_back": {
+        async up(db) {
+          // Everybody who reads a Cloud Computer waits behind this while it waits for the table. As
+          // in 0082 it steps back soon, lets them through and tries again.
+          await sql`set local lock_timeout = '200ms'`.execute(db);
+          await sql`do $$ begin
+            for attempt in 1..40 loop
+              begin
+                alter table public.cloud_computers add column taken_back_at timestamptz;
+                return;
+              exception when lock_not_available or deadlock_detected then
+                if attempt = 40 then raise; end if;
+                perform pg_sleep(0.3);
+              end;
+            end loop;
+          end $$`.execute(db);
+        },
+      },
     };
   },
 };
