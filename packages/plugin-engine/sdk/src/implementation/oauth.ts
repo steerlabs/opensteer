@@ -760,9 +760,9 @@ export const makeOAuth = (
   const currentBrokerClient = (id: FirstPartyOAuthClientId, broker: BrokeredOAuthAttempt) =>
     Effect.gen(function* () {
       let clients = firstPartyClients();
-      // A Home can start before its Account link is active. Re-read an empty configuration
+      // Account may have offered other clients before this one was available. Recheck
       // on demand, never from the transaction that checks a result before committing it.
-      if (!clients.size && options?.broker?.loadClients) {
+      if (!clients.has(id) && options?.broker?.loadClients) {
         if ((yield* inTransaction) || !(yield* options.broker.loadClients())) return undefined;
         clients = firstPartyClients();
       }
@@ -3133,6 +3133,14 @@ export const makeOAuth = (
           const ready = `ready_${yield* nextId}`;
           const committed = yield* transaction(db, (tx) =>
             Effect.gen(function* () {
+              // Account removal and reconnect lock the account before its grant. The same order here
+              // lets them wait for this renewal, or it for them, never each for the other.
+              yield* query(() =>
+                tx.updateMany("accounts", {
+                  where: (b) => b("id", "=", account.id),
+                  set: { createdAt: account.createdAt },
+                }),
+              );
               const saved = yield* query(() =>
                 tx.findFirst("accounts", { where: (b) => b("id", "=", account.id) }),
               );
