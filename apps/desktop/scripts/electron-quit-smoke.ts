@@ -287,9 +287,17 @@ async function run(): Promise<void> {
     fetch: (id, url, init) => network.partitionFetch(id, url, init),
     runtime: supervisor,
   });
+  const privateOrigin = "https://quit-smoke.invalid";
+  // The Home makes this change only while a person's request for it stands. Every trial opens the
+  // same Home, so one key finds the first trial's request again instead of asking for another.
+  await rpc("commands.dispatch", {
+    type: "personal.remoteAccess.request",
+    idempotencyKey: "0b7a4c1e-5d1f-4c0a-9a55-6a1f0c7e2d43",
+    intent: { action: "configure", mode: "private", privateOrigin },
+  });
   const remoteStatus = await remoteHost.configure(runtime, {
     mode: "private",
-    routeOrigin: "https://quit-smoke.invalid",
+    routeOrigin: privateOrigin,
     schemaVersion: 1,
   });
   assert.equal(remoteStatus.mode, "private");
