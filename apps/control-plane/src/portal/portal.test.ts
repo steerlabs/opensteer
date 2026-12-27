@@ -117,7 +117,9 @@ describe("public portal routes", () => {
     const home = await app.inject({ url: "/", headers });
     expect(home.body).toContain("Welcome to Opensteer");
     expect(home.body).toContain('href="https://download.test/app">Get the app</a>');
-    expect(home.headers["content-security-policy"]).not.toContain("script-src");
+    // The one script every page has, and no other.
+    expect(home.headers["content-security-policy"]).toMatch(/script-src 'sha256-[^' ]+'$/u);
+    expect(home.body.match(/<script/gu)).toHaveLength(1);
     // On a phone, "Get the app" is this phone's store.
     const phone = await app.inject({
       url: "/",
