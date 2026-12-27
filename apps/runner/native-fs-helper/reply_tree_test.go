@@ -42,54 +42,43 @@ func TestReplyTree(t *testing.T) {
 	}
 }
 
-func TestPlainCopyBound(t *testing.T) {
-	path := t.TempDir()
-	src, err := os.CreateTemp(path, "file")
+func TestChangedOrUnreadableReplyFile(t *testing.T) {
+	dir := t.TempDir()
+	input := filepath.Join(dir, "score")
+	if err := os.WriteFile(input, []byte("first"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(input)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer src.Close()
-	if err := src.Truncate(maxPlainBytes + 1); err != nil {
-		t.Fatal(err)
-	}
-	if err := copyPlain(src, nil, maxPlainBytes+1, 0); !errors.Is(err, errPlainLimit) {
-		t.Fatal(err)
-	}
-}
-
-// A truncating writer may have finished its next write before the stage was
-// checked. Re-read that file, leaving intentional empty files alone.
-func TestRecentlyEmptiedFile(t *testing.T) {
-	dir := t.TempDir()
-	source, target := filepath.Join(dir, "live"), filepath.Join(dir, "stage")
-	for _, d := range []string{source, target} {
-		if err := os.Mkdir(d, 0700); err != nil {
-			t.Fatal(err)
-		}
-		for _, name := range []string{"empty", "changed"} {
-			if err := os.WriteFile(filepath.Join(d, name), nil, 0600); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	if err := os.WriteFile(filepath.Join(source, "changed"), []byte("finished"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	root, err := os.OpenRoot(source)
+	root, err := os.OpenRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	_, err = checkCapturedTree(root, target, 0)
+	out, err := os.OpenRoot(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := os.ReadFile(filepath.Join(target, "changed"))
-	if err != nil || string(got) != "finished" {
-		t.Fatalf("got %q, %v", got, err)
+	defer out.Close()
+	if err := os.Truncate(input, 10); err != nil {
+		t.Fatal(err)
 	}
-	if b, err := os.ReadFile(filepath.Join(target, "empty")); err != nil || len(b) != 0 {
-		t.Fatal("empty file changed", err)
+	if err = copyReplyFile(root, out, "score", info, new(int64)); !errors.Is(err, errUnstable) {
+		t.Fatalf("changed file accepted: %v", err)
+	}
+	if err := os.Remove(input); err != nil {
+		t.Fatal(err)
+	}
+	if err = copyReplyFile(root, out, "score", info, new(int64)); err == nil {
+		t.Fatal("silently skipped missing file")
+	}
+	if err := os.Mkdir(input, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = copyReplyFile(root, out, "score", info, new(int64)); !errors.Is(err, errUnstable) {
+		t.Fatalf("directory swap accepted: %v", err)
 	}
 }
 
@@ -148,22 +137,5 @@ func TestPublishRefusesReplacement(t *testing.T) {
 	defer fd.Close()
 	if err := publishReply(int(fd.Fd()), "mine", int(fd.Fd()), "theirs"); err == nil {
 		t.Fatal("replaced an empty folder")
-	}
-}
-
-func TestBrokenReplyIdentity(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "manifest.json")
-	if err := os.WriteFile(path, []byte(`{"version":1,"id":"invalid","bytes":20,"savedAt":100,"home":"/home","source":"project"}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	root, err := openFilesystemRoot(dir, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer root.close()
-	var info replyManifest
-	if readReplyRecord(root, "manifest.json", &info) == nil && info.valid() {
-		t.Fatal("unusable identity was accepted")
 	}
 }

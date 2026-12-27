@@ -12,8 +12,7 @@ func cloneReplyFile(_, _ *os.File) error { return errors.ErrUnsupported }
 func replyChange(info os.FileInfo) int64 { return info.Sys().(*syscall.Stat_t).Ctimespec.Nano() }
 
 func cloneDirectory(source, parent int, name string) error {
-	const cloneACL = 0x0004
-	return unix.Fclonefileat(source, parent, name, unix.CLONE_NOFOLLOW|cloneACL)
+	return unix.Fclonefileat(source, parent, name, unix.CLONE_NOFOLLOW|unix.CLONE_NOOWNERCOPY)
 }
 
 func publishReply(from int, name string, to int, dest string) error {
@@ -26,4 +25,8 @@ func birthTimeAt(parent int, name string) int64 {
 		return 0
 	}
 	return st.Btim.Nano()
+}
+
+func makeReplyReadable(parent int, name string) error {
+	return unix.Fchmodat(parent, name, 0700, unix.AT_SYMLINK_NOFOLLOW)
 }

@@ -5,8 +5,6 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -18,42 +16,32 @@ import (
 )
 
 type replyOperation struct {
-	Op, Key, Folder, ID string
-	Max                 int64
-	Remove              []string
+	Op, Key, Folder string
+	Max             int64
+}
+
+type replySource struct {
+	Path    string
+	File    string
+	Created int64
+}
+
+func sourceOf(dir *os.File, path string) (replySource, error) {
+	st, err := statOpenFile(dir)
+	return replySource{path, st.identity.fileID, birthTimeAt(int(dir.Fd()), ".")}, err
 }
 
 type replyManifest struct {
-	Version  int           `json:"version"`
-	ID       string        `json:"id"`
-	Home     string        `json:"home"`
-	Source   string        `json:"source"`
-	SourceID replyIdentity `json:"sourceId"`
-	Bytes    int64         `json:"bytes"`
-	SavedAt  int64         `json:"savedAt"`
-	key      string
-}
-
-// In particular, ext4 can reuse the inode as soon as a folder disappears.
-type replyIdentity struct {
-	directoryIdentityResult
-	Created int64 `json:"created"`
-}
-
-func replyID(parent int, name string, st nodeStat) replyIdentity {
-	return replyIdentity{directoryIdentityFromStat(st), birthTimeAt(parent, name)}
+	Source  replySource
+	Bytes   int64
+	key     string
+	created time.Time
 }
 
 const replyUUID = `[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}`
 
 var forkName = regexp.MustCompile(`^Forks/try-[a-f0-9]{32}$`)
 var savedKey = regexp.MustCompile(`^save-run_` + replyUUID + `-[0-9]+$`)
-var savedID = regexp.MustCompile(`^` + replyUUID + `$`)
-
-func (m replyManifest) valid() bool {
-	_, _, err := relativeParts(m.Source, false)
-	return err == nil && filepath.IsAbs(m.Home) && m.Version == 1 && savedID.MatchString(m.ID) && m.Bytes > 0 && m.SavedAt > 0
-}
 
 // Check each component including the private store's parents before creating
 // anything. The two roots may be reached via different mounts from /.
@@ -80,14 +68,14 @@ func replyRoot(path string, create bool) (*filesystemRoot, error) {
 		fd = next
 	}
 	var st unix.Stat_t
-	if err = unix.Fstat(fd, &st); err != nil || (create && st.Mode&0077 != 0) {
+	if err = unix.Fstat(fd, &st); err != nil || (create && (st.Mode&0077 != 0 || st.Uid != uint32(os.Geteuid()))) {
 		unix.Close(fd)
 		return nil, errUnstable
 	}
 	return &filesystemRoot{fd: fd, device: uint64(st.Dev)}, nil
 }
 
-// Only private stages and discarded saves enter here. Never descend through
+// Only stages and discarded saves enter here. Never descend through
 // a link or mount. Go's module cache, for example, has read-only directories.
 func removeReply(root *filesystemRoot, parent int, name string) error {
 	st, err := root.statNodeAt(parent, name)
@@ -97,56 +85,47 @@ func removeReply(root *filesystemRoot, parent int, name string) error {
 	if st.kind != "directory" {
 		return unix.Unlinkat(parent, name, 0)
 	}
+	if err = makeReplyReadable(parent, name); err != nil {
+		return err
+	}
 	fd, err := root.openDirectoryAt(parent, name)
 	if err != nil {
 		return err
 	}
 	dir := os.NewFile(uintptr(fd), name)
 	defer dir.Close()
-	if err := dir.Chmod(0700); err != nil {
-		return err
-	}
 	names, err := dir.Readdirnames(-1)
 	if err != nil {
 		return err
 	}
 	for _, child := range names {
-		if err := removeReply(root, fd, child); err != nil {
-			return err
-		}
+		_ = removeReply(root, fd, child)
 	}
 	return unix.Unlinkat(parent, name, unix.AT_REMOVEDIR)
 }
 
-// Never follow even a manifest or receipt link. One damaged save must not
-// prevent access to other replies.
-func readReplyRecord(root *filesystemRoot, path string, target any) error {
-	fd, st, err := root.openNode(strings.Split(path, "/"))
+func (m *replyManifest) read(store *filesystemRoot, entry os.DirEntry) bool {
+	info, err := entry.Info()
+	if err != nil || !info.IsDir() || !savedKey.MatchString(m.key) {
+		return false
+	}
+	m.created = info.ModTime()
+	fd, st, err := store.openNode([]string{m.key, "manifest.json"})
 	if err != nil {
-		return err
+		return false
 	}
-	file := os.NewFile(uintptr(fd), path)
-	defer file.Close()
-	if st.kind != "file" {
-		return errUnstable
+	defer unix.Close(fd)
+	data, err := readRegularFile(fd, st)
+	if err != nil || json.Unmarshal(data, m) != nil || m.Bytes <= 0 || time.Since(m.created) >= 7*24*time.Hour {
+		return false
 	}
-	if st.size > 32768 {
-		return errUnstable
-	}
-	data, err := io.ReadAll(io.LimitReader(file, 32769))
+	root, err := replyRoot(m.Source.Path, false)
 	if err != nil {
-		return err
+		return false
 	}
-	return json.Unmarshal(data, target)
-}
-
-func writeReplyRecord(path string, value any) error {
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err != nil {
-		return err
-	}
-	err = json.NewEncoder(file).Encode(value)
-	return errors.Join(err, file.Close())
+	defer root.close()
+	source, err := statNodeHandle(root.fd)
+	return err == nil && source.identity.fileID == m.Source.File && birthTimeAt(root.fd, ".") == m.Source.Created
 }
 
 func runReplyTree(args []string) error {
@@ -154,236 +133,172 @@ func runReplyTree(args []string) error {
 	if len(args) != 3 || json.Unmarshal([]byte(args[2]), &op) != nil {
 		return errUnstable
 	}
-	result, err := op.run(args[0], args[1])
-	if err != nil {
-		reason := "unavailable"
-		switch {
-		case errors.Is(err, unix.ENOSPC), errors.Is(err, unix.EDQUOT):
-			reason = "full"
-		case errors.Is(err, errPlainLimit):
-			reason = "size"
-		}
-		result = map[string]string{"reason": reason}
+	err := op.run(args[0], args[1])
+	if err == nil {
+		return json.NewEncoder(os.Stdout).Encode(map[string]bool{"copied": true})
 	}
-	return json.NewEncoder(os.Stdout).Encode(result)
+	reason := "unavailable"
+	if errors.Is(err, unix.ENOENT) {
+		reason = "missing"
+	}
+	return json.NewEncoder(os.Stdout).Encode(map[string]string{"reason": reason})
 }
 
-func (op replyOperation) run(path, homePath string) (any, error) {
-	if strings.HasPrefix(path+"/", homePath+"/") || strings.HasPrefix(homePath+"/", path+"/") {
-		return nil, errUnstable
-	}
-	home, err := replyRoot(homePath, false)
+// The helper owns the cwd for this single operation. One lock excludes any
+// other helper, so stages still here after acquiring it were interrupted.
+func (op replyOperation) run(path, homePath string) error {
+	store, err := replyRoot(path, op.Op != "purge")
 	if err != nil {
-		return nil, err
-	}
-	defer home.close()
-	store, err := replyRoot(path, true)
-	if err != nil {
-		return nil, err
+		return err
 	}
 	defer store.close()
-	if store.device != home.device {
-		return nil, errUnstable
-	}
-	// One lock per private store. After a killed helper no other process can
-	// still be writing a previous stage once this lock has been acquired.
 	if err = unix.Flock(store.fd, unix.LOCK_EX); err != nil {
-		return nil, err
+		return err
 	}
 	if err = unix.Fchdir(store.fd); err != nil {
-		return nil, err
+		return err
 	}
 	entries, err := os.ReadDir(".")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	var saves []replyManifest
-	var total int64
-	keys := []string{}
-	var selected *replyManifest
+	var total, stuck int64
+	found := false
 	for _, entry := range entries {
 		key := entry.Name()
-		switch {
-		case strings.HasPrefix(key, "stage-"):
-			_ = removeReply(store, store.fd, key)
-		case op.Op == "clean" && strings.HasPrefix(key, "work-"):
-			folder := "Forks/" + key[5:]
-			if !forkName.MatchString(folder) {
-				continue
-			}
-			if slices.Contains(op.Remove, folder) {
-				discardFork(home, store, folder, key)
-			} else if info, e := entry.Info(); e == nil && time.Since(info.ModTime()) > time.Hour {
-				keys = append(keys, folder)
-			}
-		case strings.HasPrefix(key, "save-"):
-			m := replyManifest{key: key}
-			if !savedKey.MatchString(key) || !entry.IsDir() || slices.Contains(op.Remove, key) ||
-				readReplyRecord(store, key+"/manifest.json", &m) != nil || !m.valid() || m.Bytes > op.Max {
-				_ = removeReply(store, store.fd, key)
-				continue
-			}
-			tree, e := pinReplySource(store, key+"/tree")
-			if e != nil {
-				_ = removeReply(store, store.fd, key)
-				continue
-			}
-			tree.Close()
-			if m.Home == homePath {
-				if op.Op == "clean" || op.Key == key {
-					dir, e := pinReplySource(home, m.Source)
-					if errors.Is(e, fs.ErrNotExist) {
-						_ = removeReply(store, store.fd, key)
-						continue
-					}
-					if e == nil {
-						st, statErr := statNodeHandle(int(dir.Fd()))
-						id := replyID(int(dir.Fd()), ".", st)
-						dir.Close()
-						if statErr == nil && id != m.SourceID {
-							_ = removeReply(store, store.fd, key)
-							continue
-						}
-					}
-				}
-				if key == op.Key {
-					selected = &m
-				}
-				keys = append(keys, key)
-			}
-			saves = append(saves, m)
-			total += m.Bytes
+		m := replyManifest{key: key}
+		if !strings.HasPrefix(key, "save-") && !strings.HasPrefix(key, "stage-") {
+			continue
 		}
+		if op.Op == "purge" || !m.read(store, entry) || m.Bytes > op.Max {
+			if removeReply(store, store.fd, key) != nil {
+				// Charge an expired copy until removal succeeds, without
+				// throwing away healthy saves to pay for an unknown size.
+				if m.Bytes <= 0 {
+					m.Bytes = op.Max
+				}
+				stuck += m.Bytes
+			}
+			continue
+		}
+		if key == op.Key && strings.HasPrefix(m.Source.Path, homePath+"/") {
+			found = true
+		}
+		saves = append(saves, m)
+		total += m.Bytes
 	}
-	if op.Op == "clean" {
-		return keys, nil
+	if op.Op == "sweep" || op.Op == "purge" {
+		return nil
 	}
-	if !savedKey.MatchString(op.Key) {
-		return nil, errUnstable
+	if !savedKey.MatchString(op.Key) || strings.HasPrefix(path+"/", homePath+"/") || strings.HasPrefix(homePath+"/", path+"/") {
+		return errUnstable
 	}
-	if op.Op == "open" && selected == nil {
-		return map[string]string{"reason": "missing"}, nil
-	}
-	if op.Op == "save" && selected != nil {
-		return map[string]string{"savedId": selected.ID}, nil
-	}
-	stage, err := os.MkdirTemp(".", "stage-")
+	home, err := replyRoot(homePath, false)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	defer removeReply(store, store.fd, stage)
-	fd, err := store.openDirectoryAt(store.fd, stage)
-	if err != nil {
-		return nil, err
+	defer home.close()
+	if op.Op == "open" {
+		if !found {
+			return unix.ENOENT
+		}
+		if !forkName.MatchString(op.Folder) {
+			return errUnstable
+		}
+		src, err := pinReplySource(store, op.Key+"/tree")
+		if err != nil {
+			return err
+		}
+		defer src.Close()
+		dest, name, err := home.openParent(strings.Split(op.Folder, "/"), true)
+		if err != nil {
+			return err
+		}
+		defer unix.Close(dest)
+		// Agent home and the private store can be separate Docker volumes.
+		// The final, no-replace rename must stay on the destination mount.
+		if err = unix.Fchdir(dest); err != nil {
+			return err
+		}
+		return stageReply(home, dest, "Unfinished fork-", name, src, nil)
 	}
-	defer unix.Close(fd)
-	if op.Op == "open" && forkName.MatchString(op.Folder) {
-		return op.open(home, store, fd, selected.ID)
+	if op.Op != "save" {
+		return errUnstable
 	}
-	if op.Op != "save" || !savedID.MatchString(op.ID) {
-		return nil, errUnstable
+	if found {
+		return nil
 	}
 	src, err := pinReplySource(home, op.Folder)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer src.Close()
+	source, err := sourceOf(src, filepath.Join(homePath, op.Folder))
+	if err != nil {
+		return err
+	}
+	return stageReply(store, store.fd, "stage-", op.Key, src, func(stage string, size int64) error {
+		m := replyManifest{Source: source, Bytes: size + 8192}
+		if m.Bytes+stuck > op.Max {
+			return errPlainLimit
+		}
+		data, err := json.Marshal(m)
+		if err != nil {
+			return err
+		}
+		if err = os.WriteFile(stage+"/manifest.json", data, 0600); err != nil {
+			return err
+		}
+		slices.SortFunc(saves, func(a, b replyManifest) int { return a.created.Compare(b.created) })
+		total += stuck
+		count := len(saves)
+		for _, save := range saves {
+			if total+m.Bytes <= op.Max && count < 64 {
+				break
+			}
+			if removeReply(store, store.fd, save.key) == nil {
+				total -= save.Bytes
+				count--
+			}
+		}
+		if total+m.Bytes > op.Max || count >= 64 {
+			return errPlainLimit
+		}
+		return nil
+	})
+}
+
+func stageReply(root *filesystemRoot, parent int, prefix, name string, src *os.File, save func(string, int64) error) (err error) {
+	stage, err := os.MkdirTemp(".", prefix)
+	if err != nil {
+		return err
+	}
+	defer unix.Unlinkat(parent, stage, unix.AT_REMOVEDIR)
+	fd, err := root.openDirectoryAt(parent, stage)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	// Only descend via the pinned descriptor, even if the person renamed
+	// the stage in Forks while it was being filled.
+	defer func() {
+		if err != nil {
+			_ = removeReply(root, fd, "tree")
+			if save != nil {
+				_ = unix.Unlinkat(fd, "manifest.json", 0)
+			}
+		}
+	}()
 	size, err := captureReplyTree(src, fd, "tree")
 	if err != nil {
-		return nil, err
+		return err
 	}
-	source, err := statNodeHandle(int(src.Fd()))
-	if err != nil {
-		return nil, err
+	if save == nil {
+		return publishReply(fd, "tree", parent, name)
 	}
-	m := replyManifest{Version: 1, ID: op.ID, Home: homePath, Source: op.Folder,
-		SourceID: replyID(int(src.Fd()), ".", source), Bytes: size + 8192, SavedAt: time.Now().UnixMilli()}
-	if m.Bytes > op.Max {
-		return nil, errPlainLimit
+	if err = save(stage, size); err != nil {
+		return err
 	}
-	if err = writeReplyRecord(stage+"/manifest.json", m); err != nil {
-		return nil, err
-	}
-	slices.SortFunc(saves, func(a, b replyManifest) int { return int(a.SavedAt - b.SavedAt) })
-	for i, save := range saves {
-		if total+m.Bytes <= op.Max && len(saves)-i < 64 {
-			break
-		}
-		if removeReply(store, store.fd, save.key) == nil {
-			total -= save.Bytes
-		}
-	}
-	if total+m.Bytes > op.Max {
-		return nil, errPlainLimit
-	}
-	if err = publishReply(store.fd, stage, store.fd, op.Key); err != nil {
-		return nil, err
-	}
-	return map[string]string{"savedId": op.ID}, nil
-}
-
-func (op replyOperation) open(home, store *filesystemRoot, fd int, id string) (any, error) {
-	src, err := pinReplySource(store, op.Key+"/tree")
-	if err != nil {
-		return nil, err
-	}
-	defer src.Close()
-	if _, err = captureReplyTree(src, fd, "tree"); err != nil {
-		return nil, err
-	}
-	dest, name, err := home.openParent(strings.Split(op.Folder, "/"), true)
-	if err != nil {
-		return nil, err
-	}
-	defer unix.Close(dest)
-	st, err := store.statNodeAt(fd, "tree")
-	if err != nil {
-		return nil, err
-	}
-	receipt := "work-" + name
-	if err = writeReplyRecord(receipt, replyID(fd, "tree", st)); err != nil {
-		return nil, err
-	}
-	if err = publishReply(fd, "tree", dest, name); err != nil {
-		os.Remove(receipt)
-		return nil, err
-	}
-	return map[string]string{"savedId": id}, nil
-}
-
-func discardFork(home, store *filesystemRoot, folder, receipt string) {
-	var expected replyIdentity
-	if readReplyRecord(store, receipt, &expected) != nil {
-		return
-	}
-	parent, name, err := home.openParent(strings.Split(folder, "/"), false)
-	if err != nil {
-		return
-	}
-	defer unix.Close(parent)
-	st, err := home.statNodeAt(parent, name)
-	trash := "discard-" + name
-	if errors.Is(err, unix.ENOENT) {
-		// A crash may interrupt removal after the move into private storage.
-		moved, e := store.statNodeAt(store.fd, trash)
-		if errors.Is(e, unix.ENOENT) || (e == nil && replyID(store.fd, trash, moved) == expected && removeReply(store, store.fd, trash) == nil) {
-			os.Remove(receipt)
-		}
-		return
-	}
-	if err != nil || st.kind != "directory" || replyID(parent, name, st) != expected {
-		return
-	}
-	// Quarantine first, then verify the moved object again before any chmod.
-	if publishReply(parent, name, store.fd, trash) != nil {
-		return
-	}
-	st, err = store.statNodeAt(store.fd, trash)
-	if err != nil || replyID(store.fd, trash, st) != expected {
-		_ = publishReply(store.fd, trash, parent, name)
-		return
-	}
-	if removeReply(store, store.fd, trash) == nil {
-		os.Remove(receipt)
-	}
+	return publishReply(parent, stage, parent, name)
 }
