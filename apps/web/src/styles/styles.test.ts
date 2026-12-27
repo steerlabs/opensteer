@@ -70,6 +70,12 @@ test("no control or list is left to the browser's own look by a class no stylesh
   expect(unstyled).toEqual([]);
 });
 
+test("wrapped conversation matches keep their height in the scrolling results list", () => {
+  const css = readFileSync(fileURLToPath(new URL("thread.css", import.meta.url)), "utf8");
+  const row = /\.thread-find__result \{([^}]*)\}/.exec(css)?.[1] ?? "";
+  expect(row).toMatch(/flex-shrink:\s*0/u);
+});
+
 /**
  * A Messaging account's sentences (its paused note, what its connection reports) are read
  * whole: the rule for its rows never cuts a line short.
