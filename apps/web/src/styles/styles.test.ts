@@ -187,21 +187,26 @@ test("only a button a company turned off looks off, and only its list cuts a lon
   expect(list).not.toContain("grid-template-columns");
 });
 
-test("copy sign-in pickers truncate long names with ellipsis and Settings popovers inherit light mode", () => {
+test("copy sign-in pickers truncate long names with ellipsis", () => {
   const settings = readFileSync(fileURLToPath(new URL("settings.css", import.meta.url)), "utf8");
   const valueRule =
     /\.browser-profile-settings__copy-select-value\s*\{([^}]*)\}/u.exec(settings)?.[1] ?? "";
   expect(valueRule).toMatch(/overflow:\s*hidden/u);
   expect(valueRule).toMatch(/text-overflow:\s*ellipsis/u);
   expect(valueRule).toMatch(/white-space:\s*nowrap/u);
+});
 
-  const accessRules = readFileSync(
-    fileURLToPath(new URL("../components/access/rules.css", import.meta.url)),
-    "utf8",
-  );
-  expect(accessRules).toMatch(
-    /body:has\(\.dialog--large \.settings-layout,\s*\.settings--alone,\s*\.setup-frame\)\s*>\s*\.popover/u,
-  );
+test("the workspace, Settings and dialogs inherit one system palette", () => {
+  const tokens = readFileSync(fileURLToPath(new URL("tokens.css", import.meta.url)), "utf8");
+  const light = /@media \(prefers-color-scheme: light\)\s*\{\s*:root\s*\{([^}]*)\}/u.exec(
+    tokens,
+  )?.[1];
+  expect(light).toContain("color-scheme: light");
+  expect(light).toContain("--bg: #f8f7f5");
+  expect(light).toContain("--text: #24211f");
+  expect(tokens).toContain("color-scheme: dark");
+  const html = readFileSync(fileURLToPath(new URL("../../index.html", import.meta.url)), "utf8");
+  expect(html).toContain('name="color-scheme" content="light dark"');
 });
 
 test("Chrome extension popup shared-sites list never overflows horizontally", () => {
