@@ -393,6 +393,113 @@ it("is not offered again once the last one ended somewhere else", async () => {
   expect(seen).not.toHaveBeenCalled();
 });
 
+it.each(["starts work", "switches runs"])(
+  "asks again if the chat %s while Turn off is open",
+  async (change) => {
+    await mount("/", { mock: { automations: "absent" } });
+    const running = client
+      .getSnapshot()
+      .threads.find((item) => item.listed && item.status === "running")!;
+    const id = change === "starts work" ? own : running.id;
+    await text(id, "Ada");
+    const done = vi.spyOn(client, "setTaskDone").mockResolvedValue(undefined);
+    await act(async () => {
+      row(id).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    });
+    await click(choice(managerWords.turnOff)!);
+    const snapshot = client.getSnapshot();
+    if (change === "starts work") {
+      expect(thread(id).status).toBe("idle");
+      expect(dialog()?.textContent).not.toMatch(/work stops/iu);
+      vi.spyOn(client, "getSnapshot").mockReturnValue({
+        ...snapshot,
+        threads: snapshot.threads.map((item) =>
+          item.id === id ? { ...item, status: "running" } : item,
+        ),
+      });
+    } else {
+      expect(dialog()?.textContent).toMatch(/work stops/iu);
+      expect(snapshot.runQueue.some((run) => run.threadId === id)).toBe(true);
+      vi.spyOn(client, "getSnapshot").mockReturnValue({
+        ...snapshot,
+        runQueue: snapshot.runQueue.map((run) =>
+          run.threadId === id ? { ...run, id: "replacement-run" } : run,
+        ),
+      });
+    }
+    await click(answer("Turn off"));
+    expect(done).not.toHaveBeenCalled();
+    expect(dialog()?.textContent).toMatch(/work stops/iu);
+    await click(answer("Turn off"));
+    expect(done).toHaveBeenCalledExactlyOnceWith(id, true);
+  },
+);
+
+it("warns that Turn off pauses automations in separate tasks, which ordinary Done leaves running", async () => {
+  await mount("/");
+  await act(async () => {
+    await client.setTaskDone(own, true);
+    await client.setTaskDone(own, false);
+  });
+  const { accessMode, environmentId, harnessInstanceId, modelSelection } = thread(own);
+  await act(async () => {
+    const child = await client.seedTask({
+      accessMode,
+      environmentId,
+      harnessInstanceId,
+      modelSelection,
+      parentThreadId: own,
+      title: "Price watch",
+    });
+    await client.dispatch({
+      type: "trigger.create",
+      idempotencyKey: "price-watch",
+      input: {
+        anchorThreadId: child.id,
+        name: "Price watch",
+        source: { kind: "watch" },
+        script: { interpreter: null, text: "void 0" },
+      },
+    });
+  });
+  const done = vi.spyOn(client, "setTaskDone");
+  await click(element(".side-row-action", row(own)));
+  expect(done).toHaveBeenCalledExactlyOnceWith(own, true);
+  await act(async () => client.setTaskDone(own, false));
+  expect(client.getSnapshot().threadAutomations[own]).toMatchObject([
+    { name: "Price watch", paused: false, ended: false },
+  ]);
+  // A separate automation alone needs no question. Mention it when Done already has to ask.
+  await act(async () => {
+    await client.dispatch({
+      type: "trigger.create",
+      idempotencyKey: "local-watch",
+      input: {
+        anchorThreadId: own,
+        name: "Local watch",
+        source: { kind: "watch" },
+        script: { interpreter: null, text: "void 0" },
+      },
+    });
+  });
+  await click(element(".side-row-action", row(own)));
+  expect(dialog()?.textContent).toMatch(/paus.*automation.*this task/iu);
+  expect(dialog()?.textContent).toMatch(/independent automations.*report.*reopen/iu);
+  await click(answer("Cancel"));
+  await text(own, "Ada");
+  await act(async () => {
+    row(own).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  });
+  await click(choice(managerWords.turnOff)!);
+  expect(dialog()?.textContent).toContain("Turn off Ada?");
+  expect(dialog()?.textContent).toMatch(/paus.*automation.*(?:own|other|separate) tasks/iu);
+  expect(dialog()?.textContent).toMatch(/reopen.*(?:won['’]t|doesn['’]t|will not|does not)/iu);
+  expect(dialog()?.textContent).toMatch(/automation tasks.*queued messages.*requests/iu);
+  expect(dialog()?.textContent).not.toMatch(/keep running|reports/iu);
+  await click(answer("Cancel"));
+  expect(thread(own).doneAt).toBeNull();
+});
+
 it("is turned off from its menus, never marked Done, and the next task takes its place", async () => {
   await mount(`/tasks/${own}`);
   await text(own, "Ada");
@@ -407,6 +514,7 @@ it("is turned off from its menus, never marked Done, and the next task takes its
   expect(choice("Mark unread")).toBeDefined();
   expect(choice("Remind me…")).toBeUndefined();
   await click(choice(managerWords.turnOff)!);
+  expect(dialog()?.textContent).toMatch(/any automation tasks.*queued messages.*requests.*pause/iu);
   await click(answer("Cancel"));
 
   await click(element(".conv-header__menu"));
