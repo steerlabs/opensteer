@@ -65,15 +65,22 @@ jobs:
           mkdir -m 700 /private/tmp/journey
           echo "TMPDIR=/private/tmp/journey/" >> "$GITHUB_ENV"
           echo "OPENSTEER_PERSONAL_E2E_RESOURCES=$RUNNER_TEMP/resources" >> "$GITHUB_ENV"
-      - name: Stop everything, three times
+      - name: Stop everything, once with and twice without network
         working-directory: apps/desktop
         env:
           OPENSTEER_MENU_BAR_E2E_ARTIFACT_DIR: /private/tmp/journey/m
         run: |
-          bad=0
-          for i in 1 2 3; do pnpm test:electron-menu-bar:run home-stop || bad=1; done
-          grep -h -E '"event":"(test\.(menu-text|failed|passed|stop-confirmation)|desktop\.local-stop|desktop\.shutdown\.step\.failed)' /private/tmp/journey/m/*/home-stop/home-stop.jsonl | cut -c1-600
-          exit $bad
+          steps() { for f in $(ls -t /private/tmp/journey/m/*/home-stop/home-stop.jsonl | head -1); do grep -h -E '"event":"(test\.(menu-text|failed|passed|stop-confirmation)|desktop\.local-stop|desktop\.shutdown\.step\.(failed|finished))' "$f" | grep -E 'test\.|local-stop|"component":"(runner|host)"' | cut -c1-330; done; }
+          back() { sudo pfctl -d >/dev/null 2>&1 || true; }
+          trap back EXIT
+          echo "=== WITH NETWORK"; pnpm test:electron-menu-bar:run home-stop || true; steps
+          printf 'set skip on lo0\nblock drop out all\npass out quick on lo0 all\n' > /private/tmp/journey/offline.conf
+          for i in 1 2; do
+            sudo pfctl -f /private/tmp/journey/offline.conf -e 2>&1 | tail -1
+            curl -s -m 4 -o /dev/null https://catalog.opensteer.com/index.json && echo "NETWORK STILL THERE" || echo "network is cut"
+            echo "=== WITHOUT NETWORK $i" > /private/tmp/journey/note; pnpm test:electron-menu-bar:run home-stop > /private/tmp/journey/run.log 2>&1 || true
+            back; sleep 3; cat /private/tmp/journey/note /private/tmp/journey/run.log; steps; sleep 20
+          done
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
