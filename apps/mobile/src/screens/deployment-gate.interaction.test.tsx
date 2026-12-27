@@ -2,14 +2,41 @@
 import type { DeploymentId } from "@opensteer/core";
 import type { ClientIssue } from "@opensteer/client/feedback";
 import { presentConnectionGate } from "@opensteer/client/feedback";
-import { desktopUpdateView } from "@opensteer/client/settings";
+import type { DesktopUpdates } from "@opensteer/client/settings";
+import type { Alert } from "react-native";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DeploymentRow } from "../client/deployment-rows.js";
 
 const navigation = vi.hoisted(() => ({ reset: vi.fn() }));
-const updates = vi.hoisted(() => ({ onAction: vi.fn() }));
+const alert = vi.hoisted(() => vi.fn<typeof Alert.alert>());
+let report: Parameters<DesktopUpdates["subscribeWhileVisible"]>[0];
+const updates = vi.hoisted(
+  () =>
+    ({
+      request: vi.fn<DesktopUpdates["request"]>().mockRejectedValue(new Error("Offline")),
+      status: vi.fn(),
+      subscribeWhileVisible(listener) {
+        report = listener;
+        listener({
+          operation: null,
+          revision: "host:1",
+          state: {
+            status: "available",
+            channel: "stable",
+            currentVersion: "0.1.300",
+            latestVersion: "0.2.0",
+            availableVersion: "0.2.0",
+            downloadPercent: null,
+            failed: null,
+          },
+          supported: true,
+        });
+        return () => undefined;
+      },
+    }) satisfies DesktopUpdates,
+);
 const mobile = vi.hoisted(() => ({
   rows: [] as DeploymentRow[],
   selection: { deploymentId: null as string | null, hostClient: null, session: null },
@@ -20,17 +47,20 @@ vi.mock("@react-navigation/elements", async () => ({
   HeaderHeightContext: (await import("react")).createContext<number | undefined>(undefined),
 }));
 vi.mock("react-native", () => ({
+  Alert: { alert },
   Platform: { OS: "ios", Version: "26", select: (options: { ios?: unknown }) => options.ios },
   ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   StyleSheet: { create: (styles: object) => styles, hairlineWidth: 1 },
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
 }));
+vi.mock("../ui/foreground.js", () => ({ useAppForeground: () => true }));
 vi.mock("@react-navigation/native", () => ({
+  useIsFocused: () => true,
   useNavigation: () => ({ canGoBack: () => false, goBack: vi.fn(), navigate: vi.fn() }),
 }));
 vi.mock("../navigation-ref.js", () => ({ resetToDeployments: navigation.reset }));
 vi.mock("../ui/mobile-client-context.js", () => ({
-  useMobileClient: () => ({}),
+  useMobileClient: () => ({ desktopUpdates: () => updates }),
   useMobileSelector: (select: (state: unknown) => unknown) => select(mobile),
   useMobileState: () => mobile,
 }));
@@ -87,33 +117,6 @@ vi.mock("./gate-asleep-line.js", () => ({ GateAsleepLine: () => null }));
 const phone = vi.hoisted(() => ({ controller: null as object | null }));
 vi.mock("../iphone-apps/context.js", () => ({ useOptionalIphoneApps: () => phone.controller }));
 vi.mock("../phone-setup/removed-view.js", () => ({ RemovedView: () => null }));
-vi.mock("./use-deployment-update.js", () => ({
-  useDeploymentUpdate: (_deploymentId: string, name: string) => ({
-    view: desktopUpdateView({
-      computerName: name,
-      failure: null,
-      now: 0,
-      requesting: false,
-      stalled: false,
-      status: {
-        operation: null,
-        revision: "host:1",
-        state: {
-          status: "available",
-          channel: "stable",
-          currentVersion: "0.1.300",
-          latestVersion: "0.2.0",
-          availableVersion: "0.2.0",
-          downloadPercent: null,
-          failed: null,
-        },
-        supported: true,
-      },
-    }),
-    onAction: updates.onAction,
-  }),
-}));
-
 const { DeploymentGate } = await import("./deployment-gate.js");
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -124,6 +127,8 @@ afterEach(() => {
   mobile.rows = [];
   mobile.selection = { deploymentId: null, hostClient: null, session: null };
   phone.controller = null;
+  alert.mockClear();
+  updates.request.mockClear();
 });
 
 /*
@@ -229,16 +234,37 @@ describe("a phone and its computer on versions that don't work together", () => 
     return container;
   };
 
-  it("updates the computer from here when it is the older one", async () => {
+  it("warns once on the phone before updating the older computer", async () => {
     const container = await show("host-too-old");
     expect(container.textContent).toContain("Update Opensteer on Studio Mac.");
     const update = [...container.querySelectorAll("button")].find(
       ({ textContent }) => textContent === "Update to 0.2.0",
     );
     await act(async () => update!.click());
-    expect(updates.onAction).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ kind: "request", intent: { action: "update" } }),
+    expect(updates.request).not.toHaveBeenCalled();
+    expect(alert).toHaveBeenCalledOnce();
+    const [, message, buttons] = alert.mock.calls[0]!;
+    expect(message).toContain("Studio Mac");
+    expect(message).toContain("Finish sign-ins first.");
+    expect(message).toMatch(/check .*before repeating/i);
+    expect(buttons).toContainEqual(expect.objectContaining({ style: "cancel" }));
+    await act(async () => buttons!.find((button) => button.text === "Update")!.onPress!());
+    expect(updates.request).toHaveBeenCalledExactlyOnceWith({
+      idempotencyKey: expect.any(String),
+      intent: { action: "update" },
+    });
+  });
+
+  it("ignores a phone confirmation after the computer stops offering the update", async () => {
+    const container = await show("host-too-old");
+    const update = [...container.querySelectorAll("button")].find(
+      ({ textContent }) => textContent === "Update to 0.2.0",
     );
+    await act(async () => update!.click());
+    const buttons = alert.mock.calls[0]![2]!;
+    act(() => report({ supported: true, revision: "host:2", state: null, operation: null }));
+    await act(async () => buttons.find((button) => button.text === "Update")!.onPress!());
+    expect(updates.request).not.toHaveBeenCalled();
   });
 
   // Its Update button is the route gate's own, pressed in updates/use-app-updates.test.tsx.

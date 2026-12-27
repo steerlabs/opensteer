@@ -61,8 +61,10 @@ describe("what a remote computer's updates offer", () => {
       confirm: {
         title: "Update all your devices?",
         confirmLabel: "Update",
-        plan: { targetVersion: "0.1.401", description: "Opensteer 0.1.401" },
-        body: expect.stringContaining("Studio Mac updates to 0.1.401 and restarts."),
+        plan: { targetVersion: "0.1.401", description: "Opensteer 0.1.401 is available." },
+        body: expect.stringContaining(
+          "Studio Mac checks for updates and restarts if one is available.",
+        ),
       },
     });
     expect(shown.channelAction).toMatchObject({
@@ -76,7 +78,10 @@ describe("what a remote computer's updates offer", () => {
     });
     for (const action of [shown.action, shown.channelAction]) {
       if (action?.kind !== "request") throw new Error("Expected a confirmed action.");
-      expect(action.confirm.body).toContain("Agents pause during the restart and pick up after.");
+      expect(action.confirm.body).toContain(
+        "Restarting can interrupt work. Finish sign-ins first. Check what went through before repeating an action.",
+      );
+      expect(action.confirm.body).not.toContain("pick up after");
       expect(action.confirm.body).toContain("Your other computers follow");
     }
   });
@@ -90,6 +95,7 @@ describe("what a remote computer's updates offer", () => {
     if (action?.kind !== "request") throw new Error("Expected a confirmed action.");
     expect(action.confirm.plan?.targetVersion).toBeNull();
     expect(action.confirm.body).toContain("restarts if one is available");
+    expect(action.confirm.body).toContain("Finish sign-ins first.");
     expect(action.confirm.body).toContain("Phones update from their app store.");
     expect(action.confirm.body).not.toContain("0.1.401");
   });

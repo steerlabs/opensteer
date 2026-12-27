@@ -3,6 +3,8 @@ import type { DesktopUpdateMode, DesktopUpdateState } from "@opensteer/protocol/
 /** Official download page when automatic self-update cannot complete. */
 export const opensteerDownloadUrl = "https://opensteer.com/download";
 
+export const switchBetaAndUpdateLabel = "Switch to Beta & update";
+
 export type DesktopUpdatePendingAction = DesktopUpdateMode | "channel";
 
 export interface DesktopUpdateActivity {
@@ -177,7 +179,11 @@ export function desktopAppUpdateRemedy(activity: DesktopUpdateActivity): Desktop
         };
       }
       return {
-        primary: { label: "Try again", command: "install", busy: false },
+        primary: {
+          label: "Try again",
+          command: state.failed === "download" ? "stage" : "check",
+          busy: false,
+        },
         fallback: downloadFallback,
         detail:
           error ??
@@ -197,7 +203,7 @@ export function desktopAppUpdateRemedy(activity: DesktopUpdateActivity): Desktop
       if (state.channel === "stable") {
         return {
           primary: {
-            label: "Switch to Beta & update",
+            label: switchBetaAndUpdateLabel,
             command: "switch-beta-install",
             busy: false,
           },
@@ -208,7 +214,7 @@ export function desktopAppUpdateRemedy(activity: DesktopUpdateActivity): Desktop
         };
       }
       return {
-        primary: { label: "Try again", command: "install", busy: false },
+        primary: { label: "Try again", command: "check", busy: false },
         fallback: downloadFallback,
         detail: error ?? "No newer Beta release was found yet.",
       };

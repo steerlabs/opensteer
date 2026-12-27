@@ -1,4 +1,5 @@
 import {
+  dialog,
   Menu,
   type BaseWindow,
   type Input,
@@ -10,7 +11,7 @@ import type {
   DesktopUpdateState,
   DesktopPersonalTabCommand,
 } from "@opensteer/protocol/desktop";
-import { menuBarComputer } from "@opensteer/client/computers";
+import { desktopUpdateRestartWarning } from "@opensteer/client/settings";
 import { desktopBridgeChannels } from "../bridge/desktop-bridge-channels.js";
 import type { DesktopHomeUiState } from "../home-ui/desktop-home-ui.js";
 import { pointMenu, type DesktopPointSettings } from "./point.js";
@@ -135,16 +136,51 @@ export function showDesktopUpdateMenuItem(menu: Menu | null, state: DesktopUpdat
   }
 }
 
-function updateItems(updates: {
+/** The same question for an update found by a check and one already in the menu. Rejects unasked. */
+export async function offerDesktopUpdate({
+  release = "The update",
+  restart,
+  download,
+}: {
+  readonly release?: string;
+  readonly restart: () => void;
+  readonly download?: () => void;
+}) {
+  const buttons = download
+    ? ["Download and Restart", "Download", "Later"]
+    : ["Restart to Update", "Later"];
+  const { response } = await dialog.showMessageBox({
+    type: "info",
+    message: download ? `${release} is available` : `${release} is ready to install`,
+    detail: desktopUpdateRestartWarning,
+    buttons,
+    defaultId: buttons.length - 1,
+    cancelId: buttons.length - 1,
+  });
+  if (response === 0) restart();
+  else if (response === 1) download?.();
+}
+
+interface UpdateActions {
   readonly check: () => void;
   readonly download: () => void;
   readonly restart: () => void;
-}): MenuItemConstructorOptions[] {
+  /** The question before a restart couldn't be asked, so nothing restarts. */
+  readonly restartUnasked: (error: unknown) => void;
+}
+
+function updateItems(updates: UpdateActions): MenuItemConstructorOptions[] {
   return [
     { id: "check-for-updates", label: "Check for Updates…", click: updates.check },
     { id: "download-update", label: "Download Update…", visible: false, click: updates.download },
     { id: "downloading-update", label: "Downloading Update…", visible: false, enabled: false },
-    { id: "restart-to-update", label: "Restart to Update", visible: false, click: updates.restart },
+    {
+      id: "restart-to-update",
+      label: "Restart to Update",
+      visible: false,
+      click: () =>
+        void offerDesktopUpdate({ restart: updates.restart }).catch(updates.restartUnasked),
+    },
   ];
 }
 
@@ -197,16 +233,8 @@ function homeUiItems(homeUi: HomeUiActions): MenuItemConstructorOptions[] {
 export function createDesktopApplicationMenu(options: {
   readonly exit?: { visible: boolean; forget: () => void };
   readonly displayName?: string;
-  readonly updates?: {
-    readonly check: () => void;
-    readonly download: () => void;
-    readonly restart: () => void;
-  };
-  /** Quit puts the app away in the menu bar; only Quit Completely stops it. */
-  readonly quit?: {
-    readonly hide: () => void;
-    readonly completely: () => void;
-  };
+  readonly updates?: UpdateActions;
+  readonly quit?: () => void;
   readonly workspaceContents: (window: BaseWindow) => WebContents | null;
   readonly pointSettings?: DesktopPointSettings;
   readonly browserKey?: (key: DesktopForwardedKey) => void;
@@ -220,14 +248,7 @@ export function createDesktopApplicationMenu(options: {
           id: "quit",
           label: `Quit ${name}`,
           accelerator: "CommandOrControl+Q",
-          click: options.quit.hide,
-        },
-        {
-          id: "quit-completely",
-          label: mac
-            ? `Quit ${name} Completely`
-            : `Quit ${name} Completely on ${menuBarComputer(process.platform)}`,
-          click: options.quit.completely,
+          click: options.quit,
         },
       ]
     : [{ role: "quit", label: `Quit ${name}` }];

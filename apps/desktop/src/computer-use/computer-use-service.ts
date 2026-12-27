@@ -87,7 +87,7 @@ export const computerUseHelperExitTimeoutMs = 1_000;
 
 /**
  * Computer use's place in the desktop's shutdown, which every way this app
- * quits runs: Quit Completely, a restart to install an update, and macOS
+ * quits runs: Quit, a restart to install an update, and macOS
  * ending it. Its two seconds cover the bridges and the bounded exit request.
  */
 export function computerUseShutdownStep(computerUse: Pick<ComputerUseService, "stop">) {
@@ -660,7 +660,7 @@ export class ComputerUseService {
   }
 
   /**
-   * This app is quitting — Quit Completely, a restart to install an update, or
+   * This app is quitting — Quit, a restart to install an update, or
    * macOS ending it. Every bridge closes, then the helper this app used is
    * asked to exit with it (`helper.exit`), and the connection closes. Quitting
    * never waits on the helper past `exitTimeoutMs`: a helper that does not
