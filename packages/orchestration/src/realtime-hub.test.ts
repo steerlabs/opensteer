@@ -1,5 +1,5 @@
 import { createId, type UserId } from "@opensteer/core";
-import type { HostToClientMessage } from "@opensteer/protocol";
+import { homeUpdatingCloseCode, type HostToClientMessage } from "@opensteer/protocol";
 import {
   scopedPersonalApiVersion,
   ScopedHostMessageSchema,
@@ -556,4 +556,18 @@ it("holds the tabs of a browser signed in through the website with its grant, un
   expect(hub.accountGrants()).toEqual([{ sessionId: browser, grantId }]);
   hub.closeSession(browser);
   expect(hub.accountGrants()).toEqual([]);
+});
+
+it("tells every app that the Home goes to update, also one that comes back before it is gone", () => {
+  const hub = new RealtimeHub();
+  const owner = createId("user");
+  const first = connect(hub, owner);
+  hub.leaveToUpdate();
+  const again = connect(hub, owner);
+  for (const { close } of [first, again])
+    expect(close.mock.calls).toEqual([[homeUpdatingCloseCode, "Opensteer is updating"]]);
+  expect(hub.connectedUserIds()).toEqual([]);
+  // The stop that follows has nobody left to tell anything else.
+  hub.closeAll();
+  expect(first.close).toHaveBeenCalledTimes(1);
 });

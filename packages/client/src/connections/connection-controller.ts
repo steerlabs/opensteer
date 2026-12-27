@@ -13,7 +13,7 @@ import {
   type RealtimeLiveness,
 } from "../host/lifecycle.js";
 import { classifyClientFailure, unrefTimer, type ClientFailure } from "./operation-error.js";
-import { HostTransportError } from "./host-transport-error.js";
+import { homeUpdatingReason, HostTransportError } from "./host-transport-error.js";
 
 export interface ClientScope {
   readonly authorityKey: string;
@@ -125,6 +125,8 @@ export interface ConnectionControllerOptions {
 }
 
 const defaultOfflineBackoffBaseMs = 1_500;
+/** How long a Home that went to update is said to be updating. */
+const homeUpdateMs = 60_000;
 export const defaultOfflineBackoffMaximumMs = 15_000;
 
 /** Abort reasons that end a probe without failing the lease. */
@@ -160,6 +162,9 @@ class SessionConnectionController implements ConnectionController {
   #probeFollowsNetwork = false;
   #lastProbeAt = 0;
   #backgroundAt: number | null = null;
+  /** Until then the Home counts as updating, as it said when it went. */
+  #updatingUntil = 0;
+  #updating: ReturnType<typeof setTimeout> | null = null;
   #recovery = 0;
   #retryNotBefore = 0;
   #unreadable = 0;
@@ -288,6 +293,7 @@ class SessionConnectionController implements ConnectionController {
     this.#restart(true);
   };
   stop = (): void => {
+    this.#clearUpdating();
     this.#recovery++;
     this.#desired = false;
     this.#attempt = 0;
@@ -418,6 +424,7 @@ class SessionConnectionController implements ConnectionController {
       this.#recovery++;
       this.#lease = lease;
       this.#clearHold();
+      this.#clearUpdating();
       this.#publish({
         phase: "ready",
         trying: false,
@@ -508,13 +515,36 @@ class SessionConnectionController implements ConnectionController {
   ): ClientIssue {
     return {
       code: "connection",
-      reason: network === "offline" ? "offline" : unreachable ? "unreachable" : "reconnecting",
+      reason:
+        network === "offline"
+          ? "offline"
+          : Date.now() < this.#updatingUntil
+            ? "updating"
+            : unreachable
+              ? "unreachable"
+              : "reconnecting",
       ...(this.#state.name ? { name: this.#state.name } : {}),
       ...(this.#state.route ? { route: this.#state.route } : {}),
       ...(this.#state.asleep !== undefined ? { asleep: this.#state.asleep } : {}),
       ...(this.#state.signedOut ? { signedOut: true } : {}),
       target: this.#state.target,
     };
+  }
+  /** An update takes seconds. One that isn't over after a minute is said to be what it looks like. */
+  #wentToUpdate(): void {
+    this.#clearUpdating();
+    this.#updatingUntil = Date.now() + homeUpdateMs;
+    this.#updating = setTimeout(() => {
+      this.#clearUpdating();
+      if (this.#state.issue?.reason === "updating")
+        this.#publish({ issue: this.#connectionIssue(true) });
+    }, homeUpdateMs);
+    unrefTimer(this.#updating);
+  }
+  #clearUpdating(): void {
+    if (this.#updating) clearTimeout(this.#updating);
+    this.#updating = null;
+    this.#updatingUntil = 0;
   }
   #failed(failure: ClientFailure, explicit = false): void {
     const accessLost =
@@ -544,6 +574,7 @@ class SessionConnectionController implements ConnectionController {
       });
       return;
     }
+    if (failure.reason === homeUpdatingReason) this.#wentToUpdate();
     this.#waiting({
       phase: "recovering",
       network: this.#osNetwork,

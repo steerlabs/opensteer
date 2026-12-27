@@ -37,6 +37,9 @@ export class HostCapacityError extends Error {
 }
 
 /** The legacy code remains available when a peer cannot carry the observed failure. */
+/** The Home said that it goes away to update (`homeUpdatingCloseCode`). */
+export const homeUpdatingReason = "home-updating";
+
 export class HostTransportError extends ClientOperationError {
   readonly code: HostTransportErrorCode;
   readonly retryable: boolean;

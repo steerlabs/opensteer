@@ -680,6 +680,21 @@ describe("the main computer while it is asleep", () => {
     });
   });
 
+  it("says that Opensteer is updating wherever it would say that the computer is away", () => {
+    const issue = { code: "connection", reason: "updating" } as const;
+    const words = { title: "Opensteer is updating", detail: "It’ll be back in a moment." };
+    for (const home of ["cloud", "server", "computer"] as const) {
+      expect(mainComputerAwayFor({ ...state, issue }, { home })).toMatchObject(words);
+      expect(presentClientIssue({ ...issue, home })).toEqual({ ...words, action: null });
+    }
+    expect(presentConnectionGate({ ...(state as ClientConnectionState), issue }, "cloud")).toEqual({
+      ...words,
+      action: null,
+    });
+    // Past the quiet moment only, as for any other reason.
+    expect(mainComputerAwayFor({ ...state, issue, showInterruption: false })).toBeNull();
+  });
+
   it("holds only once the computer can't be reached past the quiet moment, unless known not asleep", () => {
     expect(mainComputerAwayFor(state)?.title).toBe("Tim's MacBook Pro is asleep");
     expect(mainComputerAwayFor({ ...state, asleep: true })?.title).toBe(

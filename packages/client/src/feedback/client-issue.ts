@@ -1,4 +1,4 @@
-import { cantOpenText } from "@opensteer/control-plane-protocol";
+import { cantOpenText, updatingText } from "@opensteer/control-plane-protocol";
 import { companyGateReason } from "@opensteer/protocol";
 import {
   classifyClientFailure,
@@ -353,6 +353,7 @@ export function mainComputerAwayFor(
   options: { readonly home?: AwayHome } = {},
 ): MainComputerAwayWords | null {
   const issue = state.issue;
+  if (state.showInterruption && state.phase !== "ready" && isUpdating(issue)) return updatingText;
   const asleep = state.asleep ?? issue?.asleep;
   const away =
     state.showInterruption &&
@@ -363,6 +364,15 @@ export function mainComputerAwayFor(
     ((options.home ?? "computer") !== "computer" || state.signedOut === true || asleep !== false);
   return away ? mainComputerAwayWords(state.name, state.signedOut === true, options) : null;
 }
+
+/** The Home said that it goes away to update; `ConnectionController` ends this after a minute. */
+const isUpdating = (issue: ClientIssue | null) =>
+  issue?.code === "connection" && issue.reason === "updating";
+const updatingPresentation: ClientIssuePresentation = {
+  title: updatingText.title,
+  detail: updatingText.detail,
+  action: null,
+};
 
 /** A sleeping or paused computer comes back by itself; a server or a Cloud Computer is retried. */
 function awayPresentation(
@@ -404,6 +414,7 @@ export function presentClientIssue(issue: ClientIssue): ClientIssuePresentation 
     action: ClientIssuePresentation["action"] = null,
     detail: string | null = null,
   ): ClientIssuePresentation => ({ title, detail, action });
+  if (isUpdating(issue)) return updatingPresentation;
   switch (issue.code) {
     case "connection":
       return issue.reason === "offline"
@@ -618,6 +629,7 @@ export function presentConnectionGate(
       detail: null,
       action: null,
     };
+  if (isUpdating(issue)) return updatingPresentation;
   const route = state.route ?? issue.route ?? null;
   const sameComputer = route === "same-computer";
   const value = {
@@ -699,6 +711,7 @@ export function presentConnectionDetail(
 ): ClientIssuePresentation {
   const name = clientDisplayName(issue.name, issue.target);
   const subject = clientDisplayName(issue.name, issue.target, true);
+  if (isUpdating(issue)) return updatingPresentation;
   switch (issue.code) {
     case "connection":
       return issue.reason === "offline"

@@ -5,6 +5,7 @@ import { createClientAction } from "../actions/client-action.js";
 import {
   expectedMutationSessionHeader,
   lastTabIcon,
+  homeUpdatingCloseCode,
   unsupportedVersionCloseCode,
 } from "@opensteer/protocol";
 import type { ScopedClientMessage } from "@opensteer/protocol/personal-sync";
@@ -582,6 +583,35 @@ describe("personal connection admission", () => {
         showInterruption: true,
         issue: { code: "update-app" },
       });
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it("hears that its Home goes away to update, and forgets it once it is back", async () => {
+    const host = new MockPersonalHost();
+    const sockets: MockPersonalSocket[] = [];
+    const client = new HttpHostClient({
+      baseUrl: "http://scoped-host",
+      webSocketFactory: () => {
+        const socket = host.connect() as MockPersonalSocket;
+        sockets.push(socket);
+        return socket;
+      },
+    });
+    const leave = () =>
+      sockets
+        .at(-1)!
+        .emit("close", { code: homeUpdatingCloseCode, reason: "Opensteer is updating" });
+    const issue = () => client.connection.getSnapshot().issue;
+    try {
+      await client.load();
+      expect(client.connection.getSnapshot().phase).toBe("ready");
+      leave();
+      await vi.waitFor(() => expect(issue()).toMatchObject({ reason: "updating" }));
+      await vi.waitFor(() => expect(sockets.length).toBeGreaterThan(1));
+      await vi.waitFor(() => expect(client.connection.getSnapshot().phase).toBe("ready"));
+      expect(issue()).toBeNull();
     } finally {
       client.dispose();
     }

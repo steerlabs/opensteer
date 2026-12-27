@@ -1,9 +1,10 @@
 import type { AuthSessionId, RunId, ThreadId, UserId } from "@opensteer/core";
-import type {
-  HostToClientMessage,
-  Screen,
-  WorkspaceRequest,
-  WorkspaceResult,
+import {
+  homeUpdatingCloseCode,
+  type HostToClientMessage,
+  type Screen,
+  type WorkspaceRequest,
+  type WorkspaceResult,
 } from "@opensteer/protocol";
 import type { PersonalScope } from "@opensteer/protocol/personal-sync";
 import type { PersonalResourceKind } from "@opensteer/protocol/resources";
@@ -72,6 +73,7 @@ export class RealtimeHub {
   readonly #reads = new Set<{ readonly sessionId: AuthSessionId; ended: boolean }>();
   #head = "0";
   #fronts = 0;
+  #updating = false;
 
   observe(listener: (notice: HostToClientMessage) => void, userId?: UserId): () => void {
     const observer = { listener, ...(userId ? { userId } : {}) };
@@ -97,6 +99,10 @@ export class RealtimeHub {
 
   registerConnection(input: Omit<Connection, "answers" | "asked">): () => void {
     const connection: Connection = { ...input, asked: new Map() };
+    if (this.#updating) {
+      this.#sayUpdating(connection);
+      return () => {};
+    }
     this.#connections.add(connection);
     connection.sync.wake(this.#head);
     return () => {
@@ -167,6 +173,19 @@ export class RealtimeHub {
     this.#release(connection);
     connection.sink.close(4003, reason);
     connection.sync.close(reason);
+  }
+
+  /** Tells every app why this Home goes now, and any that connects again before it is gone. */
+  leaveToUpdate(): void {
+    this.#updating = true;
+    for (const connection of this.#connections) {
+      this.#release(connection);
+      this.#sayUpdating(connection);
+    }
+  }
+
+  #sayUpdating({ sink }: Connection): void {
+    sink.close(homeUpdatingCloseCode, "Opensteer is updating");
   }
 
   closeAll(reason = "Personal Host closed"): void {

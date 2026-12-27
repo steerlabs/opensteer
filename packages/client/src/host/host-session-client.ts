@@ -10,6 +10,7 @@ import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import {
   companyCapability,
   companyGateReason,
+  homeUpdatingCloseCode,
   unsupportedVersionCloseCode,
 } from "@opensteer/protocol";
 import type {
@@ -35,7 +36,7 @@ import {
   ClientOperationError,
   unrefTimer,
 } from "../connections/operation-error.js";
-import { HostTransportError } from "../connections/host-transport-error.js";
+import { homeUpdatingReason, HostTransportError } from "../connections/host-transport-error.js";
 import { HostResponseDeadline } from "../connections/host-response-deadline.js";
 import { readBoundedResponse } from "@opensteer/shared/boundedJson";
 import { assertMessageLogin, disposeMessageOutbox } from "./message-outbox.js";
@@ -6009,6 +6010,8 @@ export class HttpHostClient {
       if (event.code === 4401 || (event.code === 4003 && event.reason === "Session ended"))
         this.#expireSession();
       else if (event.code === 4403) this.#socketFailed(sessionRefusal(403));
+      else if (event.code === homeUpdatingCloseCode)
+        this.#socketFailed(new HostTransportError("unreachable", { reason: homeUpdatingReason }));
       else {
         if (event.code !== unsupportedVersionCloseCode) {
           failed();

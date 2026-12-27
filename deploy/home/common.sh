@@ -1488,6 +1488,16 @@ stop_for_switch() {
     compose up -d --wait --wait-timeout 240 --pull never postgres; }
 }
 
+# say_updating FROM: the running Host hears that it stops for an update, so that every app says so
+# instead of that Opensteer doesn't respond. Only the release whose code this is is known to listen
+# (apps/host/src/main.ts): for any other Host the signal could be its end. It holds nothing up.
+say_updating() {
+  local host
+  if [[ -n ${OPENSTEER_HOME_UPDATING:-} && $1 -ef $release_dir ]] && host=$(host_container); then
+    docker kill --signal SIGUSR2 "$host" > /dev/null 2>&1 || :
+  fi
+}
+
 # cutover FROM TO [ROLLBACK_RECORD]: the switch from the running release FROM to the prepared TO: update.pending is
 # written, FROM stops what must stop, TO starts with its own code and passes its gate, and
 # `current` is renamed to TO: the commit. Returns 0 when TO is current; 1 when TO's own gate
@@ -1518,6 +1528,7 @@ cutover() {
       return 5
     fi
   fi
+  say_updating "$from"
   if ! { release_dir=$from stop_for_switch "$to" &&
     { [[ ${OPENSTEER_HOME_UPDATING:-} != 1 ]] || release_dir=$from snapshot_for_update "$to"; } &&
     { run_release "$to" release-gate || { rejected=$?; false; }; } &&

@@ -3,6 +3,7 @@ import type {
   ClientConnection,
   ClientConnectionState,
 } from "../connections/connection-controller.js";
+import { updatingText } from "@opensteer/control-plane-protocol";
 import {
   mainComputerAwayFor,
   mainComputerAwayWords,
@@ -11,6 +12,7 @@ import {
 
 const noConnection = () => () => {};
 const detached = () => null;
+const updatingKey = "updating";
 
 export function useClientConnection(connection: ClientConnection): ClientConnectionState;
 export function useClientConnection(
@@ -44,12 +46,19 @@ export function useMainComputerAway(
 ): MainComputerAwayWords | null {
   const read = useCallback(() => {
     const state = connection?.getSnapshot();
-    if (!state || !mainComputerAwayFor(state)) return null;
+    const away = state && mainComputerAwayFor(state);
+    if (!away) return null;
+    if (away === updatingText) return updatingKey;
     return `${state.signedOut ? "1" : "0"}:${state.name ?? ""}`;
   }, [connection]);
   const key = useSyncExternalStore(connection?.subscribe ?? noConnection, read, read);
   return useMemo(
-    () => (key === null ? null : mainComputerAwayWords(key.slice(2), key.startsWith("1:"))),
+    () =>
+      key === null
+        ? null
+        : key === updatingKey
+          ? updatingText
+          : mainComputerAwayWords(key.slice(2), key.startsWith("1:")),
     [key],
   );
 }
