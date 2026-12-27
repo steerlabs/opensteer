@@ -1537,6 +1537,29 @@ integration.sequential("Trigger failure auto-pause", () => {
     expect((await detail(trigger.id, fixture.userId)).trigger.status).toBe("paused");
   });
 
+  it("records a due schedule on a removed task without authorizing dispatch", async ({
+    storeFixture,
+  }) => {
+    const { createFixture, createScheduleTrigger, triggers, database } = storeFixture;
+    const fixture = await createFixture("removed-anchor");
+    const { trigger } = await createScheduleTrigger(fixture, "removed-anchor");
+    await database
+      .updateTable("threads")
+      .set({ removedAt: new Date() })
+      .where("id", "=", fixture.threadId)
+      .execute();
+    await database
+      .updateTable("triggers")
+      .set({ nextFireAt: new Date(Date.now() - 1000) })
+      .where("id", "=", trigger.id)
+      .execute();
+    const { occurrences } = await triggers.claimDueSchedules(new Date());
+    expect(occurrences.map((run) => run.triggerId)).toEqual([trigger.id]);
+    await expect(triggers.loadDispatchContext(occurrences[0]!.commandId)).rejects.toMatchObject({
+      code: "forbidden",
+    });
+  });
+
   it("cancels a scheduled occurrence still in the queue on Pause", async ({ storeFixture }) => {
     const { createFixture, createScheduleTrigger, triggers, database } = storeFixture;
     const fixture = await createFixture("pause-schedule");

@@ -2627,7 +2627,11 @@ export class TriggerStore {
         await seam?.afterDueRead?.();
         // Held or lost, read as one fact in one statement: a chat that started waiting since the
         // due read is held (nothing created, nothing moved); only an end pauses the automation.
-        const standing = await triggerLaunchStanding(transaction, trigger);
+        // Claim the due time even for a removed legacy anchor. Handing work to a
+        // computer is a separate decision and still requires an open task.
+        const standing = await triggerLaunchStanding(transaction, trigger, {
+          requireOpenTask: false,
+        });
         await seam?.afterAuthority?.();
         if (standing.kind === "waiting" || standing.kind === "held") return held;
         if (standing.kind === "refused" || standing.kind === "lost") {
@@ -3924,7 +3928,11 @@ async function enqueueOccurrence(
   readonly occurrence: TriggerOccurrence;
   readonly wasDuplicate: boolean;
 }> {
-  await requireTriggerLaunchAuthority(transaction, trigger, { allowAnchorStopHeld: true });
+  const admissionChecks = {
+    allowAnchorStopHeld: true,
+    requireOpenTask: input.source.kind !== "schedule",
+  };
+  await requireTriggerLaunchAuthority(transaction, trigger, admissionChecks);
   const revision = await transaction
     .selectFrom("triggerRevisions")
     .select(["id", executableProgram.as("executable"), acceptsManualRun.as("manual")])
@@ -3963,9 +3971,7 @@ async function enqueueOccurrence(
       message: `Automation already has ${MAX_PENDING_TRIGGER_OCCURRENCES} pending occurrences, its durable limit`,
     });
   }
-  const admission = await requireTriggerLaunchAuthority(transaction, trigger, {
-    allowAnchorStopHeld: true,
-  });
+  const admission = await requireTriggerLaunchAuthority(transaction, trigger, admissionChecks);
   const occurrenceId = createId("triggerOccurrence");
   const commandId = createId("command");
   const now = new Date();
@@ -4529,7 +4535,7 @@ export function triggerAnchorStopIsHeld(error: unknown): boolean {
 async function triggerLaunchStanding(
   database: Kysely<DatabaseSchema> | Transaction<DatabaseSchema>,
   trigger: Pick<TriggerRow, "anchorThreadId" | "createdBy" | "originConnectionId">,
-  options?: { readonly lockAnchor?: boolean },
+  options?: { readonly lockAnchor?: boolean; readonly requireOpenTask?: boolean },
 ): Promise<
   | Awaited<ReturnType<typeof lineageExecutionStanding>>
   | { readonly kind: "refused"; readonly reason: string }
@@ -4544,19 +4550,19 @@ async function triggerLaunchStanding(
       userId: trigger.createdBy,
       agentConnectionId: trigger.originConnectionId,
     },
-    { ...options, requireOpenTask: true },
+    { requireOpenTask: true, ...options },
   );
 }
 async function requireTriggerLaunchAuthority(
   database: Kysely<DatabaseSchema> | Transaction<DatabaseSchema>,
   trigger: Pick<TriggerRow, "anchorThreadId" | "createdBy" | "originConnectionId">,
-  options?: { readonly lockAnchor?: boolean; readonly allowAnchorStopHeld?: boolean },
+  options?: {
+    readonly lockAnchor?: boolean;
+    readonly allowAnchorStopHeld?: boolean;
+    readonly requireOpenTask?: boolean;
+  },
 ) {
-  const standing = await triggerLaunchStanding(
-    database,
-    trigger,
-    options?.lockAnchor ? { lockAnchor: true } : undefined,
-  );
+  const standing = await triggerLaunchStanding(database, trigger, options);
   if (standing.kind === "waiting") throw new TriggerChatWaiting(companyHolds(database));
   if (standing.kind === "held") {
     if (options?.allowAnchorStopHeld) return { environmentId: standing.environmentId };
