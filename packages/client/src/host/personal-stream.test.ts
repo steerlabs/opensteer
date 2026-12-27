@@ -5202,17 +5202,70 @@ describe("task lists from the shell and its pages", () => {
       },
     );
 
-    it("does not bring back a removed page task when a Done reply wins the race with a reread", async () => {
-      const home = await slowDone("a page");
+    it.each(["push", "push then repair", "repair", "detail"] as const)(
+      "keeps an unavailable task out when its Done reply arrives after %s",
+      async (loss) => {
+        const home = await slowDone(loss === "detail" ? "the shell" : "a page");
+        try {
+          if (loss === "detail") {
+            home.client.activateThread(home.id);
+            await vi.waitFor(() => expect(home.host.details.has(home.id)).toBe(true));
+          }
+          const answer = home.client.setTaskDone(home.id, true);
+          await vi.waitFor(() => expect(home.commands).toHaveLength(1));
+          if (loss === "detail") {
+            home.host.socket().deliver({
+              ...home.host.details.get(home.id)!,
+              type: "host.removed",
+              reason: "unavailable",
+            } as never);
+            expect(home.client.getSnapshot().threadLookups[home.id]).toBe("missing");
+          }
+          if (loss === "push" || loss === "push then repair")
+            home.host.commit([{ entityKind: "task", entityId: home.id, operation: "remove" }]);
+          if (loss === "repair" || loss === "push then repair")
+            home.host.repairShell([], { recentTaskIds: [], nextBefore: null });
+          home.confirm(0, time, "1");
+          await answer;
+          expect(heldThread(home.client.getSnapshot(), home.id)).toBeNull();
+          expect(home.listed().open[0]).toBe(0);
+          expect(home.listed().done[0]).toBe(0);
+        } finally {
+          home.client.dispose();
+        }
+      },
+    );
+
+    it("takes a page-only task out of Done on Reopen before the list push", async () => {
+      const home = await slowDone();
       try {
-        const answer = home.client.setTaskDone(home.id, true);
+        const { id } = home.older[0]!;
+        const inDone = () =>
+          home.client
+            .getSnapshot()
+            .doneTasks[mainDoneTasks]?.entries.some(({ thread }) => thread.id === id);
+        expect(inDone()).toBe(true);
+        const answer = home.client.setTaskDone(id, false);
         await vi.waitFor(() => expect(home.commands).toHaveLength(1));
-        home.host.commit([{ entityKind: "task", entityId: home.id, operation: "remove" }]);
-        home.confirm(0, time, "1");
+        const row = { ...task, id, status: "idle" as const, revision: "2" };
+        home.commands.shift()!(
+          Response.json({
+            ok: true,
+            data: {
+              type: "thread.done.set",
+              thread: detailThread(row).thread,
+              asOfSequence: "2",
+              wasDuplicate: false,
+            },
+          }),
+        );
         await answer;
-        expect(heldThread(home.client.getSnapshot(), home.id)).toBeNull();
-        expect(home.listed().open[0]).toBe(0);
-        expect(home.listed().done[0]).toBe(0);
+        expect(inDone()).toBe(false);
+        home.host.commit([upsert("task", id, row)]);
+        expect(inDone()).toBe(false);
+        expect(
+          home.client.getSnapshot().tasks!.entries.filter(({ thread }) => thread.id === id),
+        ).toHaveLength(1);
       } finally {
         home.client.dispose();
       }

@@ -100,7 +100,11 @@ export class ThreadStateProjection {
       const preferFull = onlyCompact && !compact;
       onlyCompact = compact && (order > 0 || onlyCompact);
       for (const key of fields) {
-        const value = values[key];
+        // Before Done reasons existed, every supplied Done time meant a person's choice.
+        const value =
+          key === "doneReason" && values.doneAt !== undefined
+            ? (values.doneReason ?? null)
+            : values[key];
         if (value === undefined || (supplied.has(key) && !preferFull)) continue;
         Reflect.set(view, key, value);
         supplied.add(key);

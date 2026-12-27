@@ -1524,13 +1524,20 @@ export class HttpHostClient {
     expectedSessionId?: AuthSessionId,
   ): Promise<HostApiCommandOutput> {
     const viewer = this.#viewerGeneration;
+    const cut = this.#shellCut;
     const result = await this.#dispatch(command, expectedSessionId);
     if (viewer !== this.#viewerGeneration || this.#disposed) return result;
-    if (
-      "thread" in result &&
-      "asOfSequence" in result &&
-      !this.#removedTasks.has(result.thread.id)
-    ) {
+    if ("thread" in result && "asOfSequence" in result) {
+      const shell = this.#stream.shell.getSnapshot();
+      // A repair retires this cut's removals. An older answer alone cannot
+      // establish that a task missing from the new cut is still available.
+      if (
+        this.#removedTasks.has(result.thread.id) ||
+        (cut !== this.#shellCut &&
+          !shell.tasks.has(result.thread.id) &&
+          (shell.through === null || BigInt(result.asOfSequence) <= BigInt(shell.through)))
+      )
+        return result;
       const thread = this.#threadState.reconcile(
         toThreadSummary(
           result.thread,
@@ -1929,6 +1936,7 @@ export class HttpHostClient {
       const state = detail.transcript.getSnapshot();
       if (state.removed) {
         clearPlaces();
+        this.#removeTask(threadId);
         this.#clearDetailReads(threadId, true);
         const threads = this.#snapshot.threads.filter(({ id }) => id !== threadId);
         const lookups = Object.entries(this.#snapshot.threadLookups)
@@ -1936,6 +1944,7 @@ export class HttpHostClient {
           .slice(-127);
         this.#update({
           ...this.#snapshot,
+          ...this.#changedLists(threadId),
           threads,
           threadLookups: { ...Object.fromEntries(lookups), [threadId]: "missing" },
         });
@@ -2401,13 +2410,12 @@ export class HttpHostClient {
       // loaded, from the new cut's cursors. Until then the old pages stay on screen; where this
       // cut needs no page, nothing would replace them, so they go now.
       this.#shellCut++;
-      if (this.#openPages && this.#removedTasks.size) {
-        this.#openPages = {
-          ...this.#openPages,
-          entries: this.#openPages.entries.filter(
-            ({ thread }) => !this.#removedTasks.has(thread.id),
-          ),
-        };
+      if (this.#removedTasks.size) {
+        const keep = ({ thread }: TaskEntry) => !this.#removedTasks.has(thread.id);
+        if (this.#openPages)
+          this.#openPages = { ...this.#openPages, entries: this.#openPages.entries.filter(keep) };
+        if (this.#donePages)
+          this.#donePages = { ...this.#donePages, entries: this.#donePages.entries.filter(keep) };
       }
       this.#removedTasks.clear();
       this.#legacyGroups =
@@ -2462,8 +2470,7 @@ export class HttpHostClient {
           doneMoves.push({ row, was, now: !("removed" in row) && isDoneTask(row) });
         }
         if ("removed" in row) {
-          this.#removedTasks.add(row.id);
-          this.#threadState.forget(row.id);
+          this.#removeTask(row.id);
           removedUsage.add(row.id);
           continue;
         }
@@ -4883,7 +4890,8 @@ export class HttpHostClient {
     const state = this.#stream.shell.getSnapshot();
     const ids = new Set<string>();
     const settled = (thread: OpenTaskFacts) => isOpenTask(thread, "settled");
-    for (const row of state.tasks.values()) if (settled(row)) ids.add(row.id);
+    for (const row of state.tasks.values())
+      if (!this.#removedTasks.has(row.id) && settled(row)) ids.add(row.id);
     for (const { thread } of pages?.entries ?? [])
       if (!state.tasks.has(thread.id) && !this.#removedTasks.has(thread.id) && settled(thread))
         ids.add(thread.id);
@@ -5104,16 +5112,13 @@ export class HttpHostClient {
           remove(active, before);
           cache.byId.delete(id);
         }
+        if (this.#removedTasks.has(id)) continue;
         const row = state.tasks.get(id);
         const source = row
           ? this.#shellEntry(row)
-          : this.#removedTasks.has(id)
-            ? undefined
-            : [
-                ...(this.#openPages?.entries ?? []),
-                ...this.#activePages,
-                ...this.#groupedPages,
-              ].find(({ thread }) => thread.id === id);
+          : [...(this.#openPages?.entries ?? []), ...this.#activePages, ...this.#groupedPages].find(
+              ({ thread }) => thread.id === id,
+            );
         if (!source) continue;
         const entry = this.#currentEntry(source);
         cache.byId.set(id, entry);
@@ -5129,7 +5134,9 @@ export class HttpHostClient {
       );
     const byId = new Map<string, TaskEntry>();
     for (const entry of [
-      ...[...state.tasks.values()].map((row) => this.#shellEntry(row)),
+      ...[...state.tasks.values()]
+        .filter((row) => !this.#removedTasks.has(row.id))
+        .map((row) => this.#shellEntry(row)),
       ...paged(this.#openPages?.entries ?? []),
       ...paged(this.#activePages),
       ...paged(this.#groupedPages),
@@ -5151,15 +5158,26 @@ export class HttpHostClient {
     return { open, active };
   }
 
-  #publishThread(thread: ThreadSummary) {
+  #removeTask(id: string) {
+    this.#removedTasks.add(id);
+    this.#threadState.forget(id);
+  }
+
+  #changedLists(id: string) {
     const state = this.#stream.shell.getSnapshot();
-    const lists =
-      state.snapshot && this.#openCache?.byId.has(thread.id)
-        ? this.#taskLists(state, { tasks: state.tasks, changes: [thread] })
-        : undefined;
+    if (!state.snapshot) return;
+    if (
+      !this.#openCache?.byId.has(id) &&
+      !this.#donePages?.entries.some(({ thread }) => thread.id === id)
+    )
+      return;
+    return this.#taskLists(state, { tasks: state.tasks, changes: [{ id }] });
+  }
+
+  #publishThread(thread: ThreadSummary) {
     this.#update({
       ...this.#snapshot,
-      ...lists,
+      ...this.#changedLists(thread.id),
       threads: upsertThread(this.#snapshot.threads, thread),
     });
   }

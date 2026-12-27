@@ -351,3 +351,17 @@ it("keeps a held task's work sequence when more than 128 other tasks leave the l
   expect(state.view(row).work).toEqual(idleTaskWork);
   expect(state.reconcile(row, cut, undefined, {}, cut).work).toEqual(idleTaskWork);
 });
+
+it("does not carry a quiet reason over a Done time from a Home without reasons", () => {
+  const state = new ThreadStateProjection();
+  const row = {
+    id: createId("thread"),
+    doneAt: "2026-01-01T00:00:00.000Z",
+    status: "idle",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    work: idleTaskWork,
+    pendingRequests: 0,
+  } as ThreadSummary;
+  state.reconcile({ ...row, doneReason: "quiet" }, SequenceSchema.parse("1"));
+  expect(state.reconcile(row, SequenceSchema.parse("2")).doneReason).toBeNull();
+});
