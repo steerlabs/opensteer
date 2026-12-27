@@ -337,11 +337,10 @@ try {
       await done;
     }
     if (running()) run("osascript", ["-e", `tell ${appScript} to quit`], true);
-    if (mirror?.pid) {
-      run("sudo", ["pkill", "-TERM", "-P", String(mirror.pid)], true);
+    if (mirror?.pid && mirror.exitCode === null && mirror.signalCode === null) {
+      const done = new Promise<void>((resolve) => mirror!.once("close", () => resolve()));
       mirror.kill("SIGTERM");
-      if (mirror.exitCode === null && mirror.signalCode === null)
-        await new Promise<void>((resolve) => mirror!.once("close", () => resolve()));
+      await done;
     }
     const shipIt = path.join(homedir(), `Library/Caches/${bundleId}.ShipIt`);
     for (const name of ["ShipIt_stderr.log", "ShipIt_stdout.log", "ShipItState.plist"]) {
