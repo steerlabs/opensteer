@@ -2293,7 +2293,7 @@ it("checks the room again before pulling a build whose trial had to wait", () =>
   expect(said().match(/^pulled$/gmu)).toHaveLength(2);
 });
 
-const pressure = (reason: "memory" | "disk" | "timeout", busy = false, status = 0) =>
+const pressure = (reason: "memory" | "disk" | "timeout" | "ok", busy = false, status = 0) =>
   trial(reason) +
   `
   eval "before_$(declare -f compose)"
@@ -2369,6 +2369,32 @@ it("does not migrate a release held while the stopped trial ran", () => {
   expect(said()).not.toMatch(/pg_dump|pg_restore|^gate$/mu);
   expect(current()).toBe(`releases/${running}`);
   expect(existsSync(join(home, "update.pending"))).toBe(false);
+});
+
+it("asks once more if the Account did not answer after the stopped trial", () => {
+  pinned(sourceFiles());
+  const result = update(
+    newer,
+    "update",
+    undefined,
+    pressure("memory") +
+      `
+    retry_failed=true
+    sleep() { :; }
+    eval "connected_$(declare -f ask_account)"
+    ask_account() {
+      if [[ $1 == release-feed && -s "$home_dir/update.pending" && ! -e "${work}/miss" ]]; then
+        touch "${work}/miss"
+        return 1
+      fi
+      connected_ask_account "$@"
+    }
+  `,
+  );
+  expect(existsSync(join(work, "miss"))).toBe(true);
+  expect(result.status, result.stderr).toBe(0);
+  expect(said().match(/stopped-trial/gu)).toHaveLength(1);
+  expect(lastUpdate()?.result).toBe("updated");
 });
 
 it("rechecks memory after stopping and bounds the time allowed for a larger database", () => {
@@ -2458,9 +2484,27 @@ it("keeps the first wait across three builds and an interrupted live trial", () 
   update(second, "scheduled-update", undefined, interrupted);
   expect(readFileSync(join(home, "update.trial.wait"), "utf8")).toContain(start);
   ageTrial(25);
-  update({ ...newer, images: images("d") }, "scheduled-update", undefined, pressure("memory"));
+  const third = { ...newer, images: images("d") };
+  update(third, "scheduled-update", undefined, pressure("memory"));
+  expect(said()).not.toContain("stopped-trial");
+  update(third, "scheduled-update", undefined, pressure("memory"));
   expect(said().match(/stopped-trial/gu)).toHaveLength(1);
   expect(lastUpdate()?.result).toBe("updated");
+});
+
+it("tries a new build live when memory returns after a day", () => {
+  pinned(sourceFiles());
+  update(newer, "scheduled-update", undefined, pressure("memory"));
+  ageTrial(25);
+  const result = update(
+    { ...newer, images: images("c") },
+    "scheduled-update",
+    undefined,
+    pressure("ok"),
+  );
+  expect(result.status, result.stderr).toBe(0);
+  expect(said()).not.toContain("compose stop");
+  expect(said()).toMatch(/\ntrial\n[\s\S]*compose down/u);
 });
 
 it("keeps serving while a person has recently used the Home", () => {
@@ -3002,6 +3046,25 @@ it.each([
     ...(result === "updated" ? { toVersion: "1.2.4" } : {}),
   });
   expect(existsSync(join(work, "reported.json"))).toBe(false);
+});
+
+it("reports an interrupted operator retry after it went from a live check to a stop", () => {
+  pinned(sourceFiles());
+  const fail =
+    pressure("memory") +
+    `
+    retry_failed=true
+    eval "normal_$(declare -f run_release)"
+    run_release() {
+      [[ $2 != release-trial ]] || kill -KILL "$BASHPID"
+      normal_run_release "$@"
+    }
+  `;
+  const result = update(newer, "update", undefined, fail);
+  expect(result.status).not.toBe(0);
+  expect(existsSync(join(home, "update.pending"))).toBe(true);
+  expect(resumeMaintenance().lastUpdate).toMatchObject({ result: "failed", fromVersion: "1.2.3" });
+  expect(current()).toBe(`releases/${running}`);
 });
 
 it("preserves a rollback reported just before the updater stopped", () => {

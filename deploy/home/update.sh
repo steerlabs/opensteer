@@ -77,11 +77,20 @@ settled() {
     record_update_result updated '' "$1"
 }
 
+note_update_check() {
+  printf '%s %s %s\n' "${1##*/}" "$2" "$(update_result_id)" > "$home_dir/update.recorded" ||
+    fail 'The update could not be noted. Nothing was changed.'
+}
+
 confirm_release() {
-  ask_account release-feed "$manifest.check" &&
-    jq -e --slurpfile release "$manifest" --slurpfile recipe "$manifest.recipe" '
-      (.release | {version, images}) == $release[0] and .recipe == $recipe[0]
-    ' "$manifest.check" >/dev/null
+  # This build only gets one automatic stop. Give a missing answer one
+  # more chance, but honor a changed or held release immediately.
+  if ! ask_account release-feed "$manifest.check"; then
+    [[ ${1:-} == after-trial ]] && sleep 2 && ask_account release-feed "$manifest.check" || return 1
+  fi
+  jq -e --slurpfile release "$manifest" --slurpfile recipe "$manifest.recipe" '
+    (.release | {version, images}) == $release[0] and .recipe == $recipe[0]
+  ' "$manifest.check" >/dev/null
 }
 
 # update_home [MANIFEST.json]: the Home's next release, prepared whole in its own directory beside
@@ -107,8 +116,7 @@ update_home() (
   # with no switch (e.g. a 304) need not write another result.
   trap 'if (($? == 0)) && ! $prepared; then : > "$home_dir/update.recorded"; fi
         rm -f -- "$manifest"*; if ! $prepared && [[ -n $to ]]; then prune_releases "$to"; fi' EXIT
-  printf '%s %s %s\n' "${from##*/}" "$old_version" "$(update_result_id)" > "$home_dir/update.recorded" ||
-    fail 'The update could not be noted. Nothing was changed.'
+  note_update_check "$from" "$old_version"
   if [[ $# == 2 ]]; then
     cp -- "$2" "$manifest" || fail 'The release manifest could not be read. Nothing was changed.'
   elif $pinned; then
@@ -226,6 +234,9 @@ update_home() (
     preparation=$?
     if [[ $preparation == 77 && $pinned == true ]]; then
       if [[ ${retry_failed:-false} == true && $stopped_trial == false ]] && trial_needs_stop "$identity" refused; then
+        # The live attempt published "waiting", closing the first record.
+        # A cut during the stopped attempt needs its own result.
+        note_update_check "$from" "$old_version"
         stopped_trial=true
         continue
       fi

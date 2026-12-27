@@ -234,9 +234,9 @@ trial_needs_stop() {
   local build since reason age last now
   [[ -s $home_dir/update.trial.wait ]] &&
     read -r _ build since reason _ < "$home_dir/update.trial.wait" &&
-    [[ $reason == memory || $reason == timeout ]] || return 1
+    [[ $build == "$1" && ( $reason == memory || $reason == timeout ) ]] || return 1
   if [[ ${retry_failed:-false} == true ]]; then
-    [[ $build == "$1" && ( $reason == timeout || ${2:-} == refused ) ]]
+    [[ $reason == timeout || ${2:-} == refused ]]
     return
   fi
   now=$(trial_now) &&

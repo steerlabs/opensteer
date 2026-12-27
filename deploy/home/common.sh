@@ -1512,7 +1512,7 @@ cutover() {
     if ! { remember_trial_stop "$identity" &&
       release_dir=$from compose stop "${services[@]}" &&
       { run_release "$to" release-trial || { rejected=$?; false; }; } &&
-      confirm_release; }; then
+      confirm_release after-trial; }; then
       release_dir=$from stop_switch || return 3
       ((rejected == 78)) && return 6
       return 5
