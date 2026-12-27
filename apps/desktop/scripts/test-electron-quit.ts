@@ -65,6 +65,14 @@ const alive = (pid: number) => {
     return false;
   }
 };
+/** Ends a process. One that has gone meanwhile is what the caller wants; nothing else is. */
+const end = (pid: number) => {
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+  }
+};
 // The watchdog path: stop only the process trees of the children this driver started and recorded.
 // It never matches a process by name or command line; the `finally` below keeps its own sweep.
 const cleanupOwnedChildren = () => {
@@ -349,7 +357,7 @@ try {
           assert(Date.now() < hangDeadline);
           await delay(25);
         }
-        for (const { pid } of [...before].reverse()) if (alive(pid)) process.kill(pid, "SIGKILL");
+        for (const { pid } of [...before].reverse()) end(pid);
       } else appleQuit();
       const result = await withTimeout(exited, desktopShutdownTimeoutMs + 1_000, {
         timeoutError: () => new Error(`${trial} exceeded quit bound`),
@@ -565,8 +573,7 @@ try {
   } catch {
     /* No owned processes remain. */
   }
-  for (const pid of remaining.split(/\s+/u).filter(Boolean).map(Number))
-    if (alive(pid)) process.kill(pid, "SIGKILL");
+  for (const pid of remaining.split(/\s+/u).filter(Boolean).map(Number)) end(pid);
   for (const { pid } of processInventory().filter(({ command }) =>
     command.startsWith(`${resources}/`),
   )) {

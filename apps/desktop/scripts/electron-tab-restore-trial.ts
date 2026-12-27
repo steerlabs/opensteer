@@ -12,6 +12,7 @@ import {
 } from "@opensteer/browser-runtime-core/test-support";
 import { createId } from "@opensteer/core";
 import { ElectronBrowserLauncher } from "../src/browser/electron-browser-launcher.js";
+import { faviconPatienceMs } from "../src/browser/electron-page-bridge.js";
 import { smokeDesktopDownloads } from "./test-support/smoke-downloads.js";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -96,8 +97,12 @@ export async function runTabRestoreTrial(input: {
     webContents
       .getAllWebContents()
       .find((contents) => contents.getURL() === `${fixture}${pathname}`);
-  const wait = async (assertion: () => Promise<boolean> | boolean, name: string) => {
-    const deadline = Date.now() + 20_000;
+  const wait = async (
+    assertion: () => Promise<boolean> | boolean,
+    name: string,
+    timeoutMs = 20_000,
+  ) => {
+    const deadline = Date.now() + timeoutMs;
     while (!(await assertion())) {
       assert(Date.now() < deadline, `Timed out: ${name}`);
       await delay(25);
@@ -783,6 +788,8 @@ export async function runTabRestoreTrial(input: {
       async () =>
         rows(await bootstrap()).length === 3 && rows(await bootstrap()).every((row) => row.iconRef),
       "durable site icons",
+      // As long as the app itself waits for a tab nobody looks at on a busy Mac.
+      faviconPatienceMs,
     );
     const value = await record("committed");
     assert.equal(rows(value).length, 3);
