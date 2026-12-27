@@ -81,7 +81,8 @@ const server = createServer(async (incoming, outgoing) => {
           name: "Bash",
           input: { command, description: "Run what was asked", timeout: 600000 },
         }
-      : { type: "text", text: `Answer: ${said.slice(0, 160)}` };
+      : // Without a tool it is asked to name the task: by what the command says.
+        { type: "text", text: (command?.replace(/^echo /, "") ?? `Answer: ${said}`).slice(0, 60) };
   console.log(
     new Date().toISOString().slice(11, 23),
     cut ? "cut off before" : "",
