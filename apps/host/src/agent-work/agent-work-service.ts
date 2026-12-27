@@ -1497,20 +1497,13 @@ export async function withAgentOperationReceipt<Result>(
   }
 }
 
-const stoppedBeforeSendNext =
-  "Nothing was sent. The person stopped you in Opensteer: stop, tell them, and ask them to press Resume there.";
+const stoppedBeforeSendNext = "Nothing was sent. Ask the person before starting again.";
 const refusedBeforeSendNext = "Nothing was sent. Check the current state before trying again.";
-const workStoppedBeforeSendNext =
-  "Nothing was sent. The person stopped this work: ask them before starting again.";
 
-/**
- * A refused operation's refusal, told again. `running`: this call passed the Stop gate, so a Stop
- * that refused it is over (or was the device's, not the agent's) and Resume is not the next step.
- */
+/** A stopped operation records what ended. Only the live connection check can call for Resume. */
 export function agentOperationRefusal(
   decision: AgentOperationDecision | null,
   ending?: AgentOperationEnding | null,
-  running = false,
 ): OpensteerError {
   if (decision?.by === "refused")
     return new OpensteerError({
@@ -1523,7 +1516,7 @@ export function agentOperationRefusal(
             : "authority-changed",
       message: decision.message,
       ...(decision.reason === "stopped"
-        ? { next: running ? workStoppedBeforeSendNext : stoppedBeforeSendNext }
+        ? { next: stoppedBeforeSendNext }
         : decision.reason === "changed" || ending
           ? { next: refusedBeforeSendNext }
           : {}),
@@ -1569,15 +1562,8 @@ function unsentRefusal(
   const refusal = ended ?? (error instanceof OpensteerError ? error : null);
   if (!refusal) return undefined;
   const { message } = refusal;
-  if (refusal.reason === agentStoppedReason)
+  if (refusal.reason === agentStoppedReason || refusal.reason === workStoppedReason)
     return { code: "stopped_by_person", reason: "stopped", message, next: stoppedBeforeSendNext };
-  if (refusal.reason === workStoppedReason)
-    return {
-      code: "stopped_by_person",
-      reason: "stopped",
-      message,
-      next: workStoppedBeforeSendNext,
-    };
   if (refusal.reason === "authority-changed")
     return { code: "access_changed", reason: "authority", message };
 
