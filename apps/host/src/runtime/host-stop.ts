@@ -4,11 +4,27 @@ import type { HostRuntime } from "./runtime.js";
 /** Often enough that a hung step is named well before the supervisor kills the Host. */
 const slowStopLogIntervalMs = 1_000;
 
+function exitHost(code: number, signal?: string): void {
+  if (
+    code === 0 &&
+    process.exitCode === undefined &&
+    (signal === "SIGTERM" || signal === "SIGINT") &&
+    (process.platform === "darwin" || process.platform === "linux")
+  ) {
+    // Even process.exit() joins native workers, including DNS lookups that
+    // outlive an aborted request. Only after close has released the database
+    // and its lock, let the original signal finish a process that lingers.
+    setTimeout(() => process.kill(process.pid, signal), 100).unref();
+    return;
+  }
+  process.exit(code || process.exitCode || 0);
+}
+
 /** Exits once closed, so a handle left open can't hold the process until it is killed. */
 export async function stopHost(
   runtime: Pick<HostRuntime, "app" | "close" | "closingStep"> & { drain?: () => Promise<void> },
   signal: string,
-  exit: (code: number) => void = (code) => process.exit(code),
+  exit: (code: number) => void = (code) => exitHost(code, signal),
 ): Promise<void> {
   const { log } = runtime.app;
   const started = performance.now();
@@ -60,21 +76,23 @@ export async function stopHostOnAuthorityLoss(
  */
 export function hostStopper(
   runtime: Pick<HostRuntime, "app" | "close" | "closingStep"> & { drain?: () => Promise<void> },
-  exit: (code: number) => void = (code) => process.exit(code),
+  exit?: (code: number) => void,
 ): { signal(name: string): void; authorityLost(error: Error): void } {
   let stopping = false;
   let lost = false;
   let exited = false;
-  const once = (code: number) => {
+  const once = (code: number, signal?: string) => {
     if (exited) return;
     exited = true;
-    exit(lost ? 1 : code);
+    const status = lost ? 1 : code;
+    if (exit) exit(status);
+    else exitHost(status, signal);
   };
   return {
     signal(name) {
       if (stopping) return;
       stopping = true;
-      void stopHost(runtime, name, once);
+      void stopHost(runtime, name, (code) => once(code, name));
     },
     authorityLost(error) {
       lost = true;
