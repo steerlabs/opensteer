@@ -1,4 +1,9 @@
-import { messageSearchIndexDefinition, messageSearchIndexName } from "./message-search-index.js";
+import {
+  messageSearchIndexDefinition,
+  messageSearchIndexName,
+  wordSearchMigration,
+  installMessageSearchWords,
+} from "./message-search-index.js";
 import { applyUiSelection, uiSelectionMigrationName } from "./ui-selection-migration.js";
 export { uiSelectionMigrationName } from "./ui-selection-migration.js";
 import {
@@ -2053,6 +2058,7 @@ export function migrationProvider(options?: {
               [hostedBrowserLogoutNotifyMigrationName]: { up: applyHostedBrowserLogoutNotify },
               [retainedHistoryIndexesMigrationName]: { up: applyRetainedHistoryIndexes },
               [companyConnectionMigrationName]: { up: applyCompanyConnection },
+              [wordSearchMigration]: { up: installMessageSearchWords },
             }
           : {}),
       };
