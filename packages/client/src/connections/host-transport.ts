@@ -332,9 +332,7 @@ export class HostTransport {
           throw controller.signal.reason;
         if (
           error instanceof HostTransportError &&
-          (error.code === "deployment-changed" ||
-            error.code === "response-too-large" ||
-            (error.code === "timed-out" && error.failure.code === "unauthorized"))
+          (error.code === "deployment-changed" || error.code === "response-too-large")
         )
           throw error;
         const timedOut =
@@ -534,28 +532,10 @@ export class HostTransport {
         if (signal.aborted) abortRecovery();
         else signal.addEventListener("abort", abortRecovery, { once: true });
       });
-      let outcome: Awaited<ReturnType<HostSessionRecovery["recoverUnauthorized"]>>;
-      try {
-        outcome = await deadline.wait(
-          Promise.race([sessions.recoverUnauthorized(selected), abandoned]),
-        );
-      } catch (error) {
-        const timedOut =
-          !request.signal?.aborted &&
-          ((signal.aborted &&
-            signal.reason instanceof HostTransportError &&
-            signal.reason.code === "timed-out") ||
-            (error instanceof HostTransportError && error.code === "timed-out"));
-        if (timedOut)
-          throw new HostTransportError("timed-out", {
-            code: "unauthorized",
-            reason: "sign-in-required",
-            retryable: false,
-            provenance: "host",
-            kind: "session",
-          });
-        throw error;
-      }
+      // One that hangs is no refusal: like one that finds nobody, it can be tried again.
+      const outcome = await deadline.wait(
+        Promise.race([sessions.recoverUnauthorized(selected), abandoned]),
+      );
       signal.throwIfAborted();
       if (outcome instanceof HostSignInOutcomeError && outcome.outcome.status === "update-required")
         return Response.json(

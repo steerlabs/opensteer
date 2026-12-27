@@ -207,10 +207,20 @@ export class HostSessionExchange {
         },
         async (response, signal) => {
           if (!response.ok) {
+            if (response.status === 401 || (await isHostsNo(response, signal))) {
+              await response.body?.cancel();
+              throw this.#fail(key, new HostSessionExchangeError("blocked", blockedDetail));
+            }
             if (await isVersionRefusal(response, signal)) {
               throw this.#fail(key, clientTooOldError());
             }
-            throw this.#fail(key, exchangeFailure(response.status));
+            throw this.#fail(
+              key,
+              new HostSessionExchangeError(
+                "unavailable",
+                "This Opensteer could not open a session right now.",
+              ),
+            );
           }
           let payload: unknown;
           try {
@@ -300,10 +310,7 @@ export class HostSessionExchange {
           this.#unauthenticatedUntil.set(key, this.#now().getTime() + unauthenticatedCooldownMs);
           return "unauthenticated";
         }
-        if (response.status === 403 || response.status === 404) {
-          await response.body?.cancel();
-          return "blocked";
-        }
+        if (await isHostsNo(response, signal)) return "blocked";
         if (!response.ok) {
           const reason = await refusalReason(response, signal);
           if (isClientTooOldReason(reason)) {
@@ -442,6 +449,27 @@ async function isVersionRefusal(response: Response, signal: AbortSignal): Promis
   return isClientTooOldReason(await refusalReason(response, signal));
 }
 
+/**
+ * Whether the Host itself keeps this device out. A 404 without the Host's own words comes from the
+ * way to it, as while its computer is still starting, and says nothing about this device.
+ */
+async function isHostsNo(response: Response, signal: AbortSignal): Promise<boolean> {
+  if (response.status === 403) {
+    await response.body?.cancel();
+    return true;
+  }
+  if (response.status !== 404) return false;
+  try {
+    const payload = (await readBoundedJson(response, { ...boundedJsonOptions, signal })) as {
+      readonly error?: unknown;
+    } | null;
+    return HostApiErrorSchema.safeParse(payload?.error).success;
+  } catch {
+    if (signal.aborted) throw signal.reason;
+    return false;
+  }
+}
+
 /** The reason a Host gave with its refusal, where it could mean something here. */
 async function refusalReason(response: Response, signal: AbortSignal): Promise<string | undefined> {
   if (response.status === 426) {
@@ -462,16 +490,6 @@ async function refusalReason(response: Response, signal: AbortSignal): Promise<s
     if (signal.aborted) throw signal.reason;
     return undefined;
   }
-}
-
-function exchangeFailure(status: number): HostSessionExchangeError {
-  if (status === 401 || status === 403 || status === 404) {
-    return new HostSessionExchangeError("blocked", blockedDetail);
-  }
-  return new HostSessionExchangeError(
-    "unavailable",
-    "This Opensteer could not open a session right now.",
-  );
 }
 
 const boundedJsonOptions = {
