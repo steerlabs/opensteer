@@ -212,6 +212,76 @@ describe("Thread placement", () => {
     expect(accountNote(account!)).toBe(label);
   });
 
+  it("says why the Home rules an account out, not when its computer is back", () => {
+    const reason = "Your company allows other AI services only.";
+    const away = (computer: EnvironmentSummary, executeTasks: boolean): EnvironmentSummary => ({
+      ...computer,
+      workspaceReturn: {
+        reason: "restarting",
+        expectedAt: "2026-12-26T12:02:00.000Z",
+        expiresAt: "2026-12-26T12:04:00.000Z",
+      },
+      connected: false,
+      status: "disconnected",
+      can: { executeTasks, wakeWorkspace: true },
+    });
+    const ready = environment("environment-main", "main", "Cloud Computer", [
+      { driverKind: "codex", readiness: "configured" },
+    ]);
+    const [codex] = harnesses.filter(
+      ({ driverKind, environmentId }) =>
+        driverKind === "codex" && environmentId === "environment-main",
+    );
+    const ruledOut = [
+      threadPlacementOptions([away(ready, false)], [{ ...codex!, refused: reason }]),
+      threadPlacementOptions(
+        [
+          away(
+            {
+              ...ready,
+              harnessDrivers: [
+                { driverKind: "codex", readiness: "unavailable", reason, withheld: true },
+              ],
+            },
+            true,
+          ),
+        ],
+        [codex!],
+      ),
+      threadPlacementOptions(
+        [
+          away(
+            {
+              ...ready,
+              harnessCatalogs: ready.harnessCatalogs.map(
+                (catalog) =>
+                  ({
+                    ...catalog,
+                    models:
+                      catalog.status === "ready"
+                        ? catalog.models.map((model) => ({
+                            ...model,
+                            unavailableReason: reason,
+                            withheld: true,
+                          }))
+                        : [],
+                  }) as never,
+              ),
+            },
+            true,
+          ),
+        ],
+        [codex!],
+      ),
+    ];
+    for (const [account] of ruledOut) {
+      expect(account).toMatchObject({ available: false, detail: reason, withheld: true });
+      expect(account).not.toHaveProperty("returning");
+    }
+    const [restarting] = threadPlacementOptions([away(ready, false)], [codex!]);
+    expect(restarting?.returning).toBe("Restarting, about 2 min");
+  });
+
   it("offers the accounts of a computer that sleeps only where a task wakes it, and no sign-in there", () => {
     const awake = environment("environment-main", "main", "Cloud Computer", [
       { driverKind: "codex", readiness: "configured" },

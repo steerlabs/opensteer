@@ -297,7 +297,17 @@ export function wakingWords({
     : `Waking ${name}.`;
 }
 
+/** What the Home rules out stays so once its computer is back: it says why, never when. */
 function placementOption(
+  environment: EnvironmentSummary,
+  harness: HarnessSummary,
+  localRunner: LocalRunnerIdentity | null,
+): ThreadPlacementOption {
+  const { returning, ...option } = placementState(environment, harness, localRunner);
+  return returning === undefined || option.withheld ? option : { ...option, returning };
+}
+
+function placementState(
   environment: EnvironmentSummary,
   harness: HarnessSummary,
   localRunner: LocalRunnerIdentity | null,
