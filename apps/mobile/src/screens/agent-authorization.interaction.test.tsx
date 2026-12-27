@@ -3,7 +3,7 @@
 import { act } from "react";
 import { readAsDrawn } from "./read-as-drawn.test-support.js";
 import { createRoot, type Root } from "react-dom/client";
-import type { AgentConnectionConsent } from "@opensteer/protocol";
+import { hostApi, type AgentConnectionConsent } from "@opensteer/protocol";
 import { mockConnectedAgents } from "@opensteer/client/mock";
 import { HostClientRequestError } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
@@ -119,7 +119,6 @@ function more(key: string): NativeSettingsRow {
 }
 /** Chooses only what is picked, then opens the main computer in place. */
 async function pickOnMac() {
-  await press(row("scope", "selected"));
   await press(row("devices", `device:${macMini}`));
 }
 function turn(target: NativeSettingsRow, on: boolean) {
@@ -178,7 +177,7 @@ describe("agent consent on the phone", () => {
     });
   });
 
-  it("opens on everything the person allows, and says who asks and what it can never do", async () => {
+  it("opens on a new profile alone, as the web does, and says who asks and what it can never do", async () => {
     await open(consentHost());
     const form = ready();
     expect(form.title).toBe("An agent wants to connect");
@@ -193,14 +192,18 @@ describe("agent consent on the phone", () => {
         "You didn’t start connecting “Grok” from Opensteer. Only allow it if you started it yourself.",
     });
     expect(form.destination).toBe("Access goes to grok.com. Anyone who runs that service gets it.");
-    await vi.waitFor(() =>
-      expect(ready().sections?.map(({ key }) => key)).toEqual(["scope", "mode"]),
-    );
+    await vi.waitFor(() => expect(row("scope", "selected")).toMatchObject({ selected: true }));
     expect(row("scope", "everything")).toMatchObject({
       kind: "choice",
       label: "Everything I’ve allowed",
-      selected: true,
+      selected: false,
     });
+    // Said without opening anything: the one device with something, and what it is.
+    expect(section("scope").footer?.text).toBe("1 profile");
+    const devices = section("devices").rows;
+    expect(devices[0]).toMatchObject({ label: "Mac mini", detail: "New dedicated profile" });
+    expect(devices.slice(1).every((each) => "value" in each && each.value === "Off")).toBe(true);
+    expect(row("tasks", "tasks")).toMatchObject({ value: false });
     expect(section("mode").rows.map(({ label }) => label)).toEqual(["Ask me", "Don’t ask"]);
     expect(row("mode", "approval-required")).toMatchObject({ selected: true });
     expect(section("mode").footer?.text).toContain("It can never do more than you allow.");
@@ -221,6 +224,10 @@ describe("agent consent on the phone", () => {
     if (profile?.kind !== "toggle") throw new Error("no browser profile on the Mac");
     expect(profile.value).toBe(false);
     await turn(profile, true);
+    expect(row("devices", mac)).toMatchObject({
+      detail: `${profile.label}, New dedicated profile`,
+    });
+    await turn(row("devices", `${mac}/new`), false);
     expect(row("devices", mac)).toMatchObject({ detail: profile.label });
     expect(section("scope").footer?.text).toBe("1 device");
     expect(section("shared").footer?.text).toContain(`signed in to in ${profile.label}`);
@@ -264,8 +271,6 @@ describe("agent consent on the phone", () => {
       } as never;
     });
     await open(client);
-    await pickOnMac();
-    await turn(row("devices", `device:${macMini}/new`), true);
     await press(row("mode", "full-access"));
     await allow();
     expect(ready().error).toBe("The connection couldn’t be approved. Try again.");
@@ -301,12 +306,146 @@ describe("agent consent on the phone", () => {
     expect(state.goBack).not.toHaveBeenCalled();
   });
 
+  it("lets a Home that doesn't say where profiles can live place the new one", async () => {
+    const client = consentHost();
+    const { browserProfileHomes: _unsaid, ...older } = client.getSnapshot();
+    vi.spyOn(client, "getSnapshot").mockReturnValue(older as ReturnType<typeof client.getSnapshot>);
+    const dispatch = vi.spyOn(client, "dispatch").mockImplementation(async (command) =>
+      command.type === "browser.profile.create"
+        ? ({
+            type: "browser.profile.create",
+            profile: { id: created, name: "Grok", homeRunnerId: null },
+          } as never)
+        : ({ type: "connection.authorize", completionPath: "/oauth/done" } as never),
+    );
+    await open(client);
+    await vi.waitFor(() =>
+      expect(row("devices", `device:${macMini}`)).toMatchObject({
+        detail: "New dedicated profile",
+      }),
+    );
+    await allow();
+    const sent = dispatch.mock.calls.map(([command]) => command);
+    for (const command of sent)
+      expect(hostApi["commands.dispatch"].payload.safeParse(command).success).toBe(true);
+    // It names no Device: that Home would not know which ones may.
+    expect((sent[0] as { input: object }).input).toEqual({ name: "Grok" });
+    expect(sent[1]).toMatchObject({
+      decision: {
+        accessMode: "approval-required",
+        grant: {
+          scope: "selected",
+          tasks: false,
+          resources: [{ kind: "browser-profile", profileId: created }],
+        },
+      },
+    });
+  });
+
+  /** Every switch for a new profile, wherever it is drawn. */
+  const newSwitches = () =>
+    ready()
+      .sections!.flatMap(({ rows }) => rows)
+      .filter((each) => each.kind === "toggle" && each.label === "New dedicated profile");
+  function telling(client: MockHostClient, told: { homes?: string[]; machines?: boolean }) {
+    const real = client.getSnapshot.bind(client);
+    let kept: { from: unknown; as: ReturnType<typeof real> } | null = null;
+    vi.spyOn(client, "getSnapshot").mockImplementation(() => {
+      const from = real();
+      if (kept?.from === from) return kept.as;
+      const { browserProfileHomes: _homes, ...rest } = from;
+      const as = {
+        ...rest,
+        ...(told.homes ? { browserProfileHomes: told.homes } : {}),
+        ...(told.machines === false ? { machines: [] } : {}),
+      } as ReturnType<typeof real>;
+      kept = { from, as };
+      return as;
+    });
+    return (next: typeof told) => {
+      told = next;
+      kept = null;
+    };
+  }
+
+  it("shows the new profile on its device when the Home says late where one can live", async () => {
+    const client = consentHost();
+    const tell = telling(client, {});
+    await open(client);
+    await vi.waitFor(() => expect(section("tasks").rows).toHaveLength(1));
+    // An edit keeps the draft made before the Home said it.
+    await turn(row("tasks", "tasks"), true);
+    tell({ homes: [macMini] });
+    await turn(row("tasks", "tasks"), false);
+    expect(row("devices", `device:${macMini}`)).toMatchObject({ detail: "New dedicated profile" });
+    await pickOnMac();
+    expect(newSwitches()).toMatchObject([{ value: true }]);
+    // Allow makes it where the page says, not wherever the Home would.
+    const dispatch = vi.spyOn(client, "dispatch").mockRejectedValueOnce(new Error("offline"));
+    await allow();
+    expect(dispatch.mock.calls[0]![0]).toMatchObject({
+      type: "browser.profile.create",
+      input: { homeRunnerId: macMini },
+    });
+    await turn(newSwitches()[0]!, false);
+    expect(section("scope").footer?.text).toBe("Nothing yet");
+  });
+
+  it("can turn the new profile back on when only another device that could hold one is listed", async () => {
+    const client = consentHost();
+    const studio = client.getSnapshot().machines.find(({ name }) => name === "Studio Mac")!;
+    telling(client, { homes: [macMini, studio.selfRunnerId ?? studio.id] });
+    const read = client.getAccess.bind(client);
+    vi.spyOn(client, "getAccess").mockImplementation(async (...input) => {
+      const view = await read(...input);
+      return { ...view, devices: view.devices.filter(({ deviceId }) => deviceId !== macMini) };
+    });
+    await open(client);
+    const own = () => section("profiles").rows.find(({ key }) => key === "new")!;
+    await vi.waitFor(() => expect(own()).toMatchObject({ value: true }));
+    await turn(own(), false);
+    expect(own()).toMatchObject({ value: false });
+    await turn(own(), true);
+    expect(own()).toMatchObject({ value: true });
+  });
+
+  it.each([
+    ["before the devices are read", { machines: false }, true],
+    ["on a device this page doesn't list", { homes: [macMini] }, false],
+  ])("always has a switch for the profile Allow makes: %s", async (_when, told, listed) => {
+    const client = consentHost();
+    telling(client, told);
+    if (!listed) {
+      const read = client.getAccess.bind(client);
+      vi.spyOn(client, "getAccess").mockImplementation(async (...input) => {
+        const view = await read(...input);
+        return { ...view, devices: view.devices.filter(({ deviceId }) => deviceId !== macMini) };
+      });
+    }
+    const dispatch = vi.spyOn(client, "dispatch");
+    await open(client);
+    await vi.waitFor(() => expect(row("scope", "selected")).toMatchObject({ selected: true }));
+    expect(section("scope").footer?.text).toBe("1 profile");
+    expect(newSwitches()).toMatchObject([{ value: true }]);
+    await turn(newSwitches()[0]!, false);
+    await allow();
+    expect(dispatch.mock.calls.map(([command]) => command)).toEqual([
+      expect.objectContaining({
+        type: "connection.authorize",
+        decision: expect.objectContaining({
+          grant: { scope: "selected", tasks: false, resources: [] },
+        }),
+      }),
+    ]);
+  });
+
   it("gives nothing of a plugin whose tools were all unticked", async () => {
     const client = consentHost();
     const dispatch = vi.spyOn(client, "dispatch");
     const linear = "plugin:plg_linear";
     await open(client);
-    await press(row("scope", "selected"));
+    await pickOnMac();
+    await turn(row("devices", `device:${macMini}/new`), false);
     await turn(row("plugins", linear), true);
     await press(more(linear));
     expect(row("plugins", `${linear}:selected`)).toMatchObject({
@@ -329,6 +468,7 @@ describe("agent consent on the phone", () => {
     const client = consentHost();
     const dispatch = vi.spyOn(client, "dispatch");
     await open(client);
+    await press(row("scope", "everything"));
     expect(ready().sections?.map(({ key }) => key)).toEqual(["scope", "mode"]);
     // The fine print says what the choice allows: below Full access it asks first, at Full access
     // it and its tasks can change settings.
@@ -421,8 +561,6 @@ describe("agent consent on the phone", () => {
       who: { heading: "Verified", verified: true },
     });
     await act(async () => ready().onLabel("Mine"));
-    await pickOnMac();
-    await turn(row("devices", `device:${macMini}/new`), true);
     await turn(row("tasks", "tasks"), true);
     await press(row("mode", "full-access"));
     expect(ready().notice).toBeNull();
@@ -474,7 +612,6 @@ describe("agent consent on the phone", () => {
 
   it("offers every choice, none of them ruled out", async () => {
     await open(consentHost());
-    await press(row("scope", "selected"));
     for (const key of ["scope", "tasks", "mode"])
       for (const candidate of section(key).rows)
         expect("disabled" in candidate ? candidate.disabled : false).toBe(false);
@@ -543,6 +680,8 @@ describe("agent consent on the phone", () => {
       );
     await act(async () => render("a".repeat(43)));
     await vi.waitFor(() => expect(ready().selectionInvalid).toBe(false));
+    // Nothing to make first: the held answer is the approval's own.
+    await press(row("scope", "everything"));
     await allow();
     expect(finish).toBeTypeOf("function");
     await act(async () => render("b".repeat(43)));
@@ -685,10 +824,11 @@ it("uses the same two modes and chosen plugin sources when authorizing a sign-in
   const dispatch = vi.spyOn(client, "dispatch");
   await open(client);
   await vi.waitFor(() =>
-    expect(row("scope", "everything")).toMatchObject({ selected: true, disabled: false }),
+    expect(row("scope", "selected")).toMatchObject({ selected: true, disabled: false }),
   );
   expect(section("mode").rows.map((r) => r.label)).toEqual(["Ask me", "Don’t ask"]);
-  await press(row("scope", "selected"));
+  await pickOnMac();
+  await turn(row("devices", `device:${macMini}/new`), false);
   // Two accounts: one is chosen, and has only its reading tools.
   await press(row("plugins", "plugin:plg_gmail"));
   await turn(row("plugins", "plugin:plg_gmail:0"), true);

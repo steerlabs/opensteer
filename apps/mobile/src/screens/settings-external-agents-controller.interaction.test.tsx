@@ -124,7 +124,7 @@ async function nameToken(name: string) {
   await act(async () => field.onChange(name));
 }
 async function createToken() {
-  await vi.waitFor(() => expect(tokenRow("everything")).toMatchObject({ selected: true }));
+  await vi.waitFor(() => expect(tokenRow("selected")).toMatchObject({ selected: true }));
   const create = tokenRow("create");
   if (create?.kind !== "primary" || create.disabled) throw new Error("cannot create");
   await act(async () => create.onPress());
@@ -612,6 +612,12 @@ describe("Connected agents on the phone", () => {
       .map((command) => (command as { idempotencyKey: string }).idempotencyKey);
     expect(keys).toHaveLength(2);
     expect(keys[1]).toBe(keys[0]);
+    // Untouched, the token is given nothing, and no profile is made for it.
+    const sent = dispatch.mock.calls.map(([command]) => command);
+    expect(sent.some(({ type }) => type === "browser.profile.create")).toBe(false);
+    expect(sent.find(({ type }) => type === "connection.token.create")).toMatchObject({
+      grant: { scope: "selected", tasks: false, resources: [] },
+    });
     const made = state.sheet!.made!;
     expect(made).toEqual({ token: expect.stringMatching(/^ost_mcp_/u), url: address });
     await act(async () => state.sheet!.onTab("prompt"));
@@ -829,13 +835,11 @@ it("lists grants and creates a token with the same selected access form", async 
   await act(async () => connectRow().onPress());
   await act(async () => state.sheet!.onTab("token"));
   const get = tokenRow;
+  // It starts with nothing chosen, as on the web.
   await vi.waitFor(() =>
-    expect(get("everything")).toMatchObject({ selected: true, disabled: false }),
+    expect(get("selected")).toMatchObject({ selected: true, disabled: false }),
   );
-  const name = get("name"),
-    selected = get("selected");
-  if (name?.kind !== "input" || selected?.kind !== "choice") throw new Error("no form");
-  await act(async () => selected.onPress());
+  expect(tokenSection("scope")?.footer?.text).toBe("Nothing yet");
   const field = get("name");
   if (field?.kind !== "input") throw new Error("no field");
   await act(async () => field.onChange("CI script"));
