@@ -80,6 +80,9 @@ function toldToWait(test: TestContext) {
       return held && plugin === pluginId && (workflowRun !== undefined) === step;
     }).length;
   return {
+    /** A run's next step asks: what it did before is written down. */
+    next: (plugin: string) =>
+      vi.waitFor(() => expect(times(plugin, true)).toBeGreaterThanOrEqual(1), within),
     /** From now on, each of these asks three times more, and is told so. */
     again: (...plugins: string[]) => {
       asked.mockClear();
@@ -217,6 +220,8 @@ it.for<readonly [string, (rules: SystemFolderContent) => SystemFolderContent]>([
     folder = broken(rules);
     await done({ type: "company.check" });
     answerFirst();
+    // A step cut off by the restart would be done again, and hear no second answer.
+    await waits.next(company);
     await makeDue(home);
     await restart();
     const unavailable = expect.stringMatching(/^Your company's settings on this computer can't/u);
