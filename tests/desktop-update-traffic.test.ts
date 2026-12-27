@@ -1,9 +1,19 @@
 import { test, expect } from "vitest";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { captureCounters, captureFilter } from "../scripts/public-download/traffic-policy.js";
+
+test("the download guest signals its capture and mirror through their launch handles", () => {
+  const source = (file: string) =>
+    readFileSync(path.join(import.meta.dirname, "../scripts/public-download", file), "utf8");
+  const capture = source("traffic.ts");
+  const guest = source("eu-guest.ts");
+  expect(capture + guest).not.toMatch(/\b(?:killall|pkill)\b/u);
+  expect(capture).toContain('child.kill("SIGINT")');
+  expect(guest).toContain('mirror.kill("SIGTERM")');
+});
 
 // The capture filter is libpcap syntax; prove it with a real tcpdump wherever one is installed.
 const tcpdump = spawnSync("sh", ["-c", "command -v tcpdump"], { encoding: "utf8" }).stdout.trim();

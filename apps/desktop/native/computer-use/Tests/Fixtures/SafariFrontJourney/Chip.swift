@@ -287,6 +287,7 @@ extension SafariFront {
     let textEditPath = "/System/Applications/TextEdit.app"
     let textEditConfiguration = NSWorkspace.OpenConfiguration()
     textEditConfiguration.activates = false
+    textEditConfiguration.createsNewApplicationInstance = true
     let textEdit = try await NSWorkspace.shared.open([note], withApplicationAt: URL(fileURLWithPath: textEditPath),
       configuration: textEditConfiguration)
     Owned.apps.append(textEdit)
