@@ -19,7 +19,6 @@ PYREPORT
     xcrun simctl shutdown "$simulator" >/dev/null 2>&1 || true
     xcrun simctl delete "$simulator" >/dev/null 2>&1 || true
   fi
-  osascript -e 'tell application "Simulator" to quit' >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 trap 'exit 130' INT

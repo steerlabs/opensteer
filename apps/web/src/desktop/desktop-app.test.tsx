@@ -3126,6 +3126,16 @@ it("offers an Update button on pre-shell client-too-old blocks instead of a dead
       (b) => b.textContent === "Update to 0.1.825",
     );
     await act(async () => updateButton?.click());
+    // The question shows on this early screen too, and nothing installs before the answer.
+    const restart = await vi.waitFor(() => {
+      const found = [...document.querySelectorAll<HTMLButtonElement>("[role=dialog] button")].find(
+        (b) => b.textContent === "Restart",
+      );
+      expect(found).toBeDefined();
+      return found!;
+    });
+    expect(update).toHaveBeenLastCalledWith("check");
+    await act(async () => restart.click());
     expect(update).toHaveBeenLastCalledWith("install");
   } finally {
     await act(async () => root.unmount());

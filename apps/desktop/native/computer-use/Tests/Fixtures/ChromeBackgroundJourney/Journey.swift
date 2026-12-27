@@ -337,23 +337,13 @@ final class PersonStream: @unchecked Sendable {
     for variant in ["R2", "R3", "acceptance"].contains(selected) ? [] : ["chrome-covered"] {
       do { try await freeze(variant) }
       catch { rows.append(["journey": "R1", "variant": variant, "status": "invalid", "error": String(describing: error)]); try save() }
-      for appURL in [chrome, fixture] {
-        for app in NSWorkspace.shared.runningApplications where app.bundleURL?.resolvingSymlinksInPath() == appURL.resolvingSymlinksInPath() {
-          if let stamp = ProcessStamp.of(app.processIdentifier), !owned.contains(stamp) { owned.append(stamp) }
-        }
-      }
       for stamp in owned where stamp.processIdentifier != coverPID { await stop(stamp.processIdentifier) }
     }
     for app in ["R1", "R3"].contains(selected) ? [] : ["chrome"] {
       for route in ["point-click", "targeted-type", "untargeted-type", "shortcut", "scroll", "batch"] {
         do { try await focus(app, route) }
         catch { rows.append(["journey": "R2", "app": app, "route": route, "status": "invalid", "error": String(describing: error)]); try save() }
-        for appURL in [chrome, fixture] {
-        for app in NSWorkspace.shared.runningApplications where app.bundleURL?.resolvingSymlinksInPath() == appURL.resolvingSymlinksInPath() {
-          if let stamp = ProcessStamp.of(app.processIdentifier), !owned.contains(stamp) { owned.append(stamp) }
-        }
-      }
-      for stamp in owned where stamp.processIdentifier != coverPID { await stop(stamp.processIdentifier) }
+        for stamp in owned where stamp.processIdentifier != coverPID { await stop(stamp.processIdentifier) }
       }
     }
     if ["R3", "acceptance", "all", "sweep"].contains(selected) {
@@ -586,7 +576,6 @@ final class PersonStream: @unchecked Sendable {
     if route == "cold-observe" || route == "observe" {
       observed = try await observe(target, monitor)
       pid = target.processIdentifier ?? 0
-      if !owned.contains(where: { $0.processIdentifier == pid }), let stamp = ProcessStamp.of(pid) { owned.append(stamp) }
     } else {
       let actions: [ActionRequest]
       if route == "batch" {

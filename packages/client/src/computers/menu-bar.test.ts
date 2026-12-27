@@ -178,6 +178,20 @@ describe("menu bar header", () => {
     expect(status.moreHomes).toBe("+1 more");
   });
 
+  it("still names the selected Home when its row is folded into the count", () => {
+    const deviceHomes = ["a", "b", "c", "d"].map((id) => ({
+      ...office(),
+      name: id,
+      deploymentId: `dep_${id}`,
+    }));
+    const status = menuBarStatus({
+      ...base,
+      deviceHomes,
+      thisMac: { deploymentId: "dep_d", machine: thisMac() },
+    });
+    expect(status.thisMac?.homeName).toBe("d");
+  });
+
   it("draws the slash only when no Home can be reached", () => {
     expect(menuBarStatus({ ...base, deviceHomes: [office("failed")] }).icon.unreachable).toBe(true);
   });

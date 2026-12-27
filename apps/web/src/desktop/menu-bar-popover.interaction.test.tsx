@@ -178,6 +178,19 @@ describe("Right now", () => {
 });
 
 describe("This Mac", () => {
+  it("names the selected Home next to the switch but keeps Stop Mac-wide", async () => {
+    const value = bridge({ ...menuBarStates.twoHomes, thisMac: menuBarStates.remoteHome.thisMac });
+    const view = await render(value);
+    try {
+      expect(view.node.querySelector("#menu-bar-this-mac")?.textContent).toContain("Office Mini");
+      expect(view.button("Stop everything on this Mac")).toBeDefined();
+      await act(async () => value.push(menuBarStates.remoteHome));
+      expect(view.node.querySelector("#menu-bar-this-mac")?.textContent).toBe("This Mac");
+    } finally {
+      await view.close();
+    }
+  });
+
   it("writes a switch against the revision it shows", async () => {
     const value = bridge(menuBarStates.localHome);
     const view = await render(value);

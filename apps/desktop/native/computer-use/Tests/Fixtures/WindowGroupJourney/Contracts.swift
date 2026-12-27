@@ -113,6 +113,13 @@ import ApplicationServices
   }
 
   static func run(out: URL, fixture: URL, pid: pid_t) async throws {
+    let idle = try AppResolver.record(forBundleAtPath: "/System/Applications/TextEdit.app")
+      .unwrap("TextEdit record")
+    func idleRunning() -> Bool {
+      NSRunningApplication.runningApplications(withBundleIdentifier: idle.identity.bundleId)
+        .contains { !$0.isTerminated }
+    }
+    try require(!idleRunning(), "TextEdit must be closed before the picker journey")
     var failures: [String] = []
     let fixtureRecord = try AppResolver.record(forBundleAtPath: fixture.path).unwrap("fixture identity")
     let state = AppSessionState(identity: fixtureRecord.identity, path: fixture.path)
@@ -322,18 +329,7 @@ import ApplicationServices
     try require(ownerWindows.contains { $0.serverWindowID == b.serverWindowID }, "Owner picker omitted B")
     // The picker lists only what is open: an approved app that is not running
     // lists no windows and is still not running afterwards.
-    let idle = try AppResolver.record(forBundleAtPath: "/System/Applications/TextEdit.app")
-      .unwrap("TextEdit record")
-    func idleRunning() -> Bool {
-      NSRunningApplication.runningApplications(withBundleIdentifier: idle.identity.bundleId)
-        .contains { !$0.isTerminated }
-    }
-    for running in NSRunningApplication.runningApplications(
-      withBundleIdentifier: idle.identity.bundleId)
-    { running.forceTerminate() }
-    let quitDeadline = Date().addingTimeInterval(5)
-    while idleRunning(), Date() < quitDeadline { try await Task.sleep(nanoseconds: 100_000_000) }
-    try require(!idleRunning(), "TextEdit did not quit before the picker check")
+    try require(!idleRunning(), "TextEdit opened during the journey")
     let idleWindows = try await SessionWindows.ownerWindows(record: idle, budget: .unlimited)
       .windows
     try await Task.sleep(nanoseconds: 1_000_000_000)

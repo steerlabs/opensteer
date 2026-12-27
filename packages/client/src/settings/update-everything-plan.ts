@@ -49,8 +49,8 @@ function outcome(
           intent === "channel"
             ? "Switches first and may restart to update."
             : targetVersion === null
-              ? "Checks for updates and restarts if one is available. Agents pause during the restart."
-              : "Updates now and restarts. Agents there pause and pick up after.",
+              ? "Checks for updates and restarts if one is available."
+              : "Updates now and restarts.",
       };
     case "computer": {
       const version = machine.runtimeVersion;

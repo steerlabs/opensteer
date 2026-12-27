@@ -71,10 +71,15 @@ export class DesktopUpdateController {
     return () => this.#stopFollowing();
   };
 
+  /** Reconnect only. A confirmed request can reuse the key if the first reply was lost. */
   retry = (): void => {
-    this.#publish({ failure: null });
+    const { status } = this.#snapshot;
+    // Keep an active restart visible, but don't offer the previous actions while reconnecting.
+    this.#publish({
+      failure: null,
+      status: desktopUpdateActive(status?.operation) ? status : null,
+    });
     this.#follow();
-    if (this.#unanswered) void this.#send(this.#unanswered.request);
   };
 
   request = (intent: DesktopUpdateIntent): void => {
@@ -114,12 +119,17 @@ export class DesktopUpdateController {
     this.#stopFollowing();
     const following = new AbortController();
     this.#following = following;
-    this.#updates.subscribeWhileVisible((status) => this.#receive(status), {
-      signal: following.signal,
-      onError: (error) => {
-        if (this.#following === following) this.#lost(failureOf(error));
+    this.#updates.subscribeWhileVisible(
+      (status) => {
+        if (this.#following === following) this.#receive(status);
       },
-    });
+      {
+        signal: following.signal,
+        onError: (error) => {
+          if (this.#following === following) this.#lost(failureOf(error));
+        },
+      },
+    );
   }
 
   #stopFollowing(): void {

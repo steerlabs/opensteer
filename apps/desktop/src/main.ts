@@ -190,6 +190,7 @@ import {
 } from "./app/electron-window.js";
 import {
   createDesktopApplicationMenu,
+  offerDesktopUpdate,
   sendHeldTabClose,
   showDesktopHomeUiMenu,
   showDesktopUpdateMenuItem,
@@ -344,7 +345,7 @@ import { BrowserVideoPower } from "./app/browser-video-power.js";
 import { desktopBrowserExit } from "./browser-exit/macos.js";
 import { PowerKeepAwakeService, keepAwakePreferenceFileStore } from "./app/power-keep-awake.js";
 import { followSwitchAway, SwitchNotice } from "./app/switch-notice.js";
-import { mainComputerWords } from "@opensteer/client/computers";
+import { mainComputerWords, menuBarWords } from "@opensteer/client/computers";
 import { DesktopMenuBar } from "./app/menu-bar.js";
 import { homeHostApi, hostApiData } from "./connections/desktop-host-api.js";
 import { computerName } from "@opensteer/shared/computerName";
@@ -454,37 +455,34 @@ const confirmQuit = parentedQuitQuestion({
   ...quitQuestionWindow,
   focus: () => app.focus({ steal: true }),
 });
-/** What Quit hid before the app had started, until a person opens it again meanwhile. */
-const putAway = new Set<BaseWindow>();
 const quitRouting = new DesktopQuitRouting({
   shutdown,
   confirm: confirmQuit,
-  hideWindows: () => {
-    for (const window of BaseWindow.getAllWindows()) {
-      if (window.isVisible()) putAway.add(window);
-      window.hide();
-    }
+  tellFailed: async () => {
+    app.focus({ steal: true });
+    await dialog.showMessageBox({
+      type: "error",
+      message: menuBarWords("menubar.quit.failed"),
+      detail: menuBarWords("menubar.quit.failedBody"),
+    });
   },
   log: reportEvent,
 });
 quitRouting.installAtReady(app, (quit) =>
   Menu.setApplicationMenu(createDesktopApplicationMenu({ quit, workspaceContents: () => null })),
 );
-/** Opened by hand while it was still starting, whether out of sight or put away by Quit. */
+/** Opened by hand while it was still starting, before the main window was ready. */
 let openedBeforeStart = false;
 const openBeforeStart = () => {
   if (activeMainProcess) return;
   openedBeforeStart = true;
-  quitRouting.openedBeforeStart();
-  for (const window of putAway) if (!window.isDestroyed()) window.showInactive();
-  putAway.clear();
 };
 app.on("activate", openBeforeStart);
 app.on("second-instance", openBeforeStart);
 app.on("window-all-closed", () => {
   // Closing the last window destroys its renderer to reclaim memory; Opensteer
   // stays alive in the menu bar with its local Home, runners, and main-process
-  // notification streams until Quit Opensteer Completely is requested.
+  // notification streams until Quit Opensteer is requested.
 });
 app.on("open-url", (event, url) => {
   if (opensPage(url)) {
@@ -765,10 +763,9 @@ async function runDesktop(
   const wasOpenedAtLogin =
     process.platform === "darwin" && app.getLoginItemSettings().wasOpenedAtLogin;
   const opensInSight = () =>
-    !quitRouting.quitBeforeStart &&
-    (openedBeforeStart ||
-      (!relaunchedHidden &&
-        shouldOpenDesktopWindowAtLaunch({ arguments: process.argv, wasOpenedAtLogin })));
+    openedBeforeStart ||
+    (!relaunchedHidden &&
+      shouldOpenDesktopWindowAtLaunch({ arguments: process.argv, wasOpenedAtLogin }));
   // Everything below may assume the key's answer is in, whichever it is.
   const keychainAnswered = await waitForProtectedStorage({
     available: () => protectedStorage.isAsyncEncryptionAvailable(),
@@ -1501,7 +1498,7 @@ async function runDesktop(
     glassPreload: path.join(import.meta.dirname, "glass-preload.cjs"),
     onError: (error) => reportNonFatal("desktop.browser.presentation-failed", error),
     log: (event, fields) => reportEvent(event, fields),
-    quit: () => quitRouting.actions.hide(),
+    quit: quitRouting.quit,
   });
   const passkeys = new DesktopPasskeyRequests({
     presentations: browserPresentation,
@@ -3075,7 +3072,7 @@ async function runDesktop(
         if (appWindow === window) {
           appWindow = null;
         }
-        background?.windowVisibility(false);
+        background?.windowClosed();
         backgroundUpdate?.evaluate();
         desktopNotifications.setWindowOpen(false);
       });
@@ -3187,7 +3184,7 @@ async function runDesktop(
     },
     bridgeToken,
     preloadPath,
-    quit: () => quitRouting.actions.hide(),
+    quit: quitRouting.quit,
   });
   shutdown.setUpdateRecovery(() => {
     updater.recordInstallFailed();
@@ -3233,43 +3230,27 @@ async function runDesktop(
   const restartFromMenu = () => {
     void runLocalUpdate("install").catch(() => reportEvent("desktop.update.restart-refused", {}));
   };
+  const downloadFromMenu = () => {
+    void runLocalUpdate("stage").catch(() => reportEvent("desktop.update.download-refused", {}));
+  };
   const checkForUpdates = async () => {
     const state = await runLocalUpdate("check");
     const name = app.getName();
-    if (state.status === "available") {
-      const version = state.availableVersion ? ` ${state.availableVersion}` : "";
-      const { response } = await dialog.showMessageBox({
-        type: "info",
-        message: "Update available",
-        detail: `${name}${version} is available.`,
-        buttons: ["Download and Restart", "Download", "Later"],
-        defaultId: 0,
-        cancelId: 2,
-      });
-      if (response === 0) {
+    if (state.status === "available" || state.status === "downloaded") {
+      const release = state.availableVersion ? `${name} ${state.availableVersion}` : name;
+      const showProgress = (action: () => void) => () => {
         void mainProcess.activate().catch(() => undefined);
-        void runLocalUpdate("install").catch(() =>
-          reportEvent("desktop.update.restart-refused", {}),
-        );
-      } else if (response === 1) {
-        void mainProcess.activate().catch(() => undefined);
-        void runLocalUpdate("stage").catch(() =>
-          reportEvent("desktop.update.download-refused", {}),
-        );
-      }
-      return;
-    }
-    if (state.status === "downloaded") {
-      const version = state.availableVersion ? ` ${state.availableVersion}` : "";
-      const { response } = await dialog.showMessageBox({
-        type: "info",
-        message: "Update ready to install",
-        detail: `${name}${version} has been downloaded.`,
-        buttons: ["Restart to Update", "Later"],
-        defaultId: 0,
-        cancelId: 1,
-      });
-      if (response === 0) restartFromMenu();
+        action();
+      };
+      await offerDesktopUpdate(
+        state.status === "available"
+          ? {
+              release,
+              restart: showProgress(restartFromMenu),
+              download: showProgress(downloadFromMenu),
+            }
+          : { release, restart: restartFromMenu },
+      );
       return;
     }
     const follows = state.follows;
@@ -3449,11 +3430,6 @@ async function runDesktop(
   const dock = process.platform === "darwin" ? app.dock : undefined;
   background = new DesktopBackgroundMode({
     shutdown,
-    window: {
-      hide: () => {
-        if (appWindow && !appWindow.isDestroyed()) appWindow.close();
-      },
-    },
     ...(dock
       ? {
           dock: {
@@ -3523,7 +3499,7 @@ async function runDesktop(
             },
           }
         : {}),
-      quit: quitRouting.actions,
+      quit: quitRouting.quit,
       pointSettings,
       displayName: resolveDesktopAppBranding(app.getVersion()).displayName,
       workspaceContents: (window) => (mainWindows.owns(window) ? window.webContents : null),
@@ -3557,11 +3533,10 @@ async function runDesktop(
                 void checkForUpdates().catch((error: unknown) =>
                   reportNonFatal("desktop.update.menu-check-failed", error),
                 ),
-              download: () =>
-                void runLocalUpdate("stage").catch(() =>
-                  reportEvent("desktop.update.download-refused", {}),
-                ),
+              download: downloadFromMenu,
               restart: restartFromMenu,
+              restartUnasked: (error) =>
+                reportNonFatal("desktop.update.restart-question-failed", error),
             },
           }
         : {}),
@@ -3795,9 +3770,7 @@ async function runDesktop(
       },
       openRow: ({ deploymentId, threadId }) => openAppAt(taskPath(threadId), deploymentId),
       openSettings: () => openAppAt(appRoutes.settings),
-      quitCompletely: async () => {
-        await background?.quitCompletely();
-      },
+      quitCompletely: quitRouting.quitSettled,
     },
     ipcMain,
     screen,

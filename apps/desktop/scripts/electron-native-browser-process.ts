@@ -7,7 +7,7 @@ import { z } from "zod";
 
 const runFile = promisify(execFile);
 
-/** The caller starts a detached process group belonging only to this case. */
+/** Follow this case’s child and descendants observed under a recorded parent. */
 export async function watchNativeCaseProcess(
   child: ChildProcess,
   deadlineMs: number,
@@ -34,7 +34,7 @@ export async function watchNativeCaseProcess(
     });
   });
   const inventory = async () => {
-    const { stdout } = await runFile("/bin/ps", ["-axo", "pid=,ppid=,pgid=,lstart=,comm="], {
+    const { stdout } = await runFile("/bin/ps", ["-axo", "pid=,ppid=,lstart=,comm="], {
       timeout: 2000,
       env: { ...process.env, LC_ALL: "C" },
     }).catch((error: unknown) => {
@@ -43,16 +43,14 @@ export async function watchNativeCaseProcess(
       throw error;
     });
     return stdout.split("\n").flatMap((line) => {
-      const match =
-        /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\w+\s+\w+\s+\d+\s+\d+:\d+:\d+\s+\d+)\s+(.+)$/.exec(line);
+      const match = /^\s*(\d+)\s+(\d+)\s+(\w+\s+\w+\s+\d+\s+\d+:\d+:\d+\s+\d+)\s+(.+)$/.exec(line);
       return match
         ? [
             {
               pid: Number(match[1]),
               parent: Number(match[2]),
-              group: Number(match[3]),
-              identity: match[4]!,
-              command: match[5]!,
+              identity: match[3]!,
+              command: match[4]!,
             },
           ]
         : [];
@@ -60,11 +58,9 @@ export async function watchNativeCaseProcess(
   };
   const discover = async () => {
     const rows = await inventory();
-    const root = rows.find((row) => row.pid === child.pid);
+    // A detached group number may be reused once the leader has exited.
+    const root = rows.find((row) => row.pid === child.pid && row.parent === process.pid);
     if (!exited && root && !identities.has(root.pid)) identities.set(root.pid, root.identity);
-    for (const row of rows)
-      if (row.group === child.pid && !identities.has(row.pid))
-        identities.set(row.pid, row.identity);
     let added = true;
     while (added) {
       added = false;
@@ -97,15 +93,8 @@ export async function watchNativeCaseProcess(
   scan();
   const poll = setInterval(scan, 250);
   const signalOwned = async (signal: NodeJS.Signals) => {
-    const rows = await discover().catch(() => []);
-    if (child.pid && (!exited || rows.some((row) => row.group === child.pid))) {
-      try {
-        process.kill(-child.pid, signal);
-        signals.push({ pid: child.pid, signal, group: true });
-      } catch {
-        /* The entire owned group may already have exited. */
-      }
-    }
+    const rows = await discover();
+    if (!exited && !rows.some((row) => row.pid === child.pid)) child.kill(signal);
     for (const row of rows.reverse()) {
       try {
         process.kill(row.pid, signal);
@@ -123,7 +112,7 @@ export async function watchNativeCaseProcess(
     )) {
       try {
         // Fast shutdown closes client connections and removes PostgreSQL's IPC
-        // before its supervisor or process group can be force-killed.
+        // before its supervisor can be force-killed.
         process.kill(row.pid, "SIGINT");
         signals.push({ pid: row.pid, signal: "SIGINT", group: false });
         postgresShutdowns.push({ pid: row.pid, started: row.identity, signal: "SIGINT" });

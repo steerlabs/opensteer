@@ -203,6 +203,9 @@ export function MenuBarPopover({ bridge }: { readonly bridge: OpensteerMenuBarBr
         <section aria-labelledby="menu-bar-this-mac" className="menu-bar__section">
           <h2 className="menu-bar__heading" id="menu-bar-this-mac">
             {menuBarWords("menubar.thisMac", {}, bridge.platform)}
+            {status.homes.length > 1 && status.thisMac?.homeName
+              ? ` · ${status.thisMac.homeName}`
+              : null}
           </h2>
           {status.thisMac ? (
             <ThisMacSwitches
@@ -373,7 +376,7 @@ function ThisMacSwitches({
               <span className="chip chip--ok">{menuBarWords("menubar.switch.on")}</span>
             ) : (
               <input
-                aria-labelledby={labelId}
+                aria-labelledby={`menu-bar-this-mac ${labelId}`}
                 checked={changing ? pending.on : item.on}
                 className="switch"
                 disabled={busy || !thisMac.editable || revision === null}

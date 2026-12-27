@@ -1,6 +1,7 @@
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { useRemoteDesktopUpdate } from "@opensteer/client/react";
 import {
+  desktopUpdateRestartWarning,
   OriginDesktopUpdates,
   updateEverythingPlan,
   type DesktopUpdateAction,
@@ -16,8 +17,6 @@ import { Dialog } from "../../dialog.js";
 import { SettingsGroup, SettingsRow, type SettingsView } from "../primitives.js";
 import { useHomeComputer } from "../../devices/use-home-computer.js";
 import { Notice } from "../../notice.js";
-
-type RequestAction = Extract<DesktopUpdateAction, { readonly kind: "request" }>;
 
 function ResultNotice({ result }: { readonly result: DesktopUpdateResult | null }) {
   if (result === null) return null;
@@ -47,19 +46,18 @@ export function RemoteDesktopUpdateSection({ view }: { readonly view: SettingsVi
       ? new BridgeDesktopUpdates(bridge.deploymentUpdates, deployment.id)
       : null;
   }, [deployment?.id, deployment?.onThisComputer, hostClient]);
-  const { run, view: model } = useRemoteDesktopUpdate(
-    updates,
-    mainComputerName,
-    visible && updates !== null,
-    async () => {
-      const bridge = desktopBridge();
-      if (bridge) {
-        if ((await bridge.getDeploymentAccessSnapshot()).account.status !== "signed-in")
-          await bridge.signIn();
-      } else window.location.reload();
-    },
-  );
-  const [confirming, setConfirming] = useState<RequestAction | null>(null);
+  const {
+    run,
+    view: model,
+    confirming,
+    setConfirming,
+  } = useRemoteDesktopUpdate(updates, mainComputerName, visible && updates !== null, async () => {
+    const bridge = desktopBridge();
+    if (bridge) {
+      if ((await bridge.getDeploymentAccessSnapshot()).account.status !== "signed-in")
+        await bridge.signIn();
+    } else window.location.reload();
+  });
   if (updates === null || model.hidden) return null;
   const plan = confirming?.confirm.plan;
   const rows = plan
@@ -124,7 +122,14 @@ export function RemoteDesktopUpdateSection({ view }: { readonly view: SettingsVi
           onClose={() => setConfirming(null)}
           title={confirming.confirm.title}
         >
-          <p>{plan && rows[0]?.kind === "home" ? plan.description : confirming.confirm.body}</p>
+          {plan && rows[0]?.kind === "home" ? (
+            <>
+              <p>{plan.description}</p>
+              <p>{desktopUpdateRestartWarning}</p>
+            </>
+          ) : (
+            <p>{confirming.confirm.body}</p>
+          )}
           <UpdatePlanRows rows={rows} />
         </Dialog>
       ) : null}

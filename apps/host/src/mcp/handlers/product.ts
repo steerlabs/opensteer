@@ -564,6 +564,7 @@ export class ProductToolHandlers {
     const plugin = readsListedTasksOnly(caller);
     const folder = input.folder ? normalizeThreadFolder(input.folder) : undefined;
     const page = await this.#store.agentThreadPageForOwner({
+      omitTotal: true,
       ...(parentThreadId ? { parentThreadId } : {}),
       ...(input.cursor ? { before: input.cursor } : {}),
       // Reserve link and work bytes before the database chooses the page's cursor.

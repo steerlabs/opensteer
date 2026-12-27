@@ -59,6 +59,8 @@ jobs:
         run: |
           mkdir -p "$HOME/opensteer-job"
           printf '%s' "$RUNNER_NAME" > "$HOME/opensteer-job/guest-job"
+          # The mark of a Mac that may be thrown away: a first start replaces and ends helpers of the app.
+          touch "$HOME/.opensteer-test-guest"
           cp scripts/test-vm/fixture-authority-files.sh "$HOME/opensteer-job/"
           bash scripts/test-vm/fixture-keychain.sh begin "$RUNNER_NAME"
           # PostgreSQL's socket path may have 104 bytes at most.

@@ -167,10 +167,38 @@ it("keeps a device out of Account and still offers Sign out for a browser", asyn
     expect(rows.map((row) => row.key)).not.toContain(mac.id);
     expect(row("sessions", login.id)).toMatchObject({ actions: [{ label: "Sign out" }] });
     expect(row("sessions", main.id)).toMatchObject({ actions: [{ label: "Sign out" }] });
+    await press(row("sessions", "devices"));
+    expect(state.navigate).toHaveBeenCalledWith("SettingsDevices", { deploymentId: "deployment" });
     await act(async () => root.render(<AccountSettingsController sessionId={mac.id} />));
+    expect(row("session", "devices")).toMatchObject({
+      label: "Manage devices",
+      detail: expect.stringContaining(mac.deviceLabel),
+    });
     expect(
       state.page!.sections.flatMap((section) => section.rows.map((row) => row.key)),
     ).not.toContain("sign-out");
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it("does not send someone looking for a former browser login to Devices", async () => {
+  const root = await mount(<AccountSettingsController sessionId={createId("authSession")} />);
+  try {
+    expect(row("session", "missing")).toMatchObject({ label: "This sign-in is no longer listed." });
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it("explains that signing out a main computer ends this login only", async () => {
+  const root = await mount(<AccountSettingsController sessionId={main.id} />);
+  try {
+    await press(row("session", "sign-out"));
+    const { Alert } = await import("react-native");
+    expect(vi.mocked(Alert.alert).mock.calls.at(-1)?.[1]).toBe(
+      "This ends only the selected sign-in. The computer stays in Devices.",
+    );
   } finally {
     act(() => root.unmount());
   }

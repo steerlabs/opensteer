@@ -56,7 +56,6 @@ const allowed: Readonly<Record<string, { readonly count: number; readonly reason
   "apps/desktop/src/app/background-mode.ts": { count: 1, reason: reasons.desktop },
   "apps/desktop/src/app/local-stop.ts": { count: 1, reason: reasons.desktop },
   "apps/desktop/src/app/menu-bar.ts": { count: 4, reason: reasons.desktop },
-  "apps/desktop/src/app/quit-routing.ts": { count: 1, reason: reasons.desktop },
   "apps/desktop/src/app/update-transfer.ts": {
     count: 1,
     reason:
