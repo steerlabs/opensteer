@@ -1,4 +1,7 @@
 import { processStopTimeoutMs } from "@opensteer/shared/processControl";
+import { withTimeout } from "@opensteer/shared/withTimeout";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { hostStopper, stopHost, stopHostOnAuthorityLoss } from "./host-stop.js";
 
@@ -24,6 +27,55 @@ it("exits once closed, so a leftover handle cannot hold the process until it is 
   expect(exit).toHaveBeenCalledExactlyOnceWith(0);
   expect(vi.getTimerCount()).toBe(0);
 });
+
+it.runIf(process.platform === "darwin" || process.platform === "linux")(
+  "finishes closing and exits even when a native lookup cannot finish",
+  async () => {
+    vi.useRealTimers();
+    // Hold the sole worker in a native read, so lookup can't finish and even
+    // process.exit() would wait for the pool. No external network required.
+    const script = `
+      import { lookup } from "node:dns";
+      import { read } from "node:fs";
+      import { hostStopper } from "${new URL("./host-stop.ts", import.meta.url).href}";
+      read(0, Buffer.alloc(1), 0, 1, null, () => {});
+      lookup("localhost", () => console.log("lookup finished"));
+      const stopper = hostStopper({
+        app: { log: { info: (_, message) => console.log(message) } },
+        drain: async () => console.log("drained"),
+        close: async () => console.log("closed"),
+      });
+      process.once("SIGTERM", () => stopper.signal("SIGTERM"));
+      process.kill(process.pid, "SIGTERM");
+    `;
+    const child = spawn(
+      process.execPath,
+      ["--import", "tsx", "--input-type=module", "-e", script],
+      {
+        env: { ...process.env, UV_THREADPOOL_SIZE: "1" },
+        stdio: ["pipe", "pipe", "inherit"],
+      },
+    );
+    let output = "";
+    child.stdout.on("data", (chunk) => (output += chunk));
+    const closed = once(child, "close");
+    try {
+      const result = await withTimeout(closed, 3_000, {
+        timeoutError: () => new Error(`Host still running after ${output}`),
+      });
+      expect(output.trim().split("\n")).toEqual([
+        "Opensteer Host shutting down",
+        "drained",
+        "closed",
+        "Opensteer Host stopped",
+      ]);
+      expect(result).toEqual([null, "SIGTERM"]);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      await closed;
+    }
+  },
+);
 
 it("names the stuck step before the supervisor's kill", async () => {
   const { exit, log, stop } = fixture(() => new Promise(() => undefined));
