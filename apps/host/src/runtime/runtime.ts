@@ -105,6 +105,7 @@ import { PluginService, PluginServiceError } from "../plugins/plugin-service.js"
 import {
   hasUnfinishedPluginWorkflows,
   pluginAccountRecords,
+  pluginRenewalsUnderWay,
   skipRestoredPluginSchedules,
 } from "../plugins/engine-storage.js";
 import { PluginStopCoordinator } from "../plugins/plugin-stop-coordinator.js";
@@ -6202,6 +6203,7 @@ export async function createHostRuntime(
       state: mainComputerState,
       inFlight: () => readHomeWorkInFlight(database),
       changesRunning: () => sealedHome.holders(),
+      renewalsUnderWay: () => pluginRenewalsUnderWay(database),
       fence: (sealed) => sealedHome.fence(sealed),
       // The copy a move takes along then knows that no watch runs any more.
       stopWork: async () => {

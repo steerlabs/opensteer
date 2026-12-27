@@ -1079,6 +1079,15 @@ export function engineAccounts(options: {
         const plugins = yield* RemovingAccount;
         plugins?.push(...affected);
       }),
+    // A renewal can replace the saved sign-in at the service too. Only the computer that may work
+    // now does that: none while it is sealed for a move, has moved, or waits for its lease.
+    accountRenewing: () =>
+      storage(
+        engineHomeTransaction(
+          sql,
+          async (database, stores) => !(await stores.homeWorkHeldAtClaim(database)),
+        ),
+      ),
     // Hold the same dispatch fence as disconnect until the SDK's settlement transaction ends.
     accountAuthorizationLost: ({ id }) => fence(id).pipe(Effect.andThen(purge(id)), Effect.asVoid),
     oauthClientCreated: (client) => rememberCreation("oauth-client", client),

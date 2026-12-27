@@ -3193,12 +3193,32 @@ export const makeOAuth = (
         const renewed = yield* Effect.uninterruptible(
           Effect.gen(function* () {
             const claimedAt = new Date(yield* Clock.currentTimeMillis);
-            yield* query(() =>
-              db.updateMany("oauthGrants", {
-                where: (b) => b.and(b("id", "=", account.id), b("status", "=", row.status)),
-                set: { status: claim, updatedAt: claimedAt },
-              }),
-            );
+            const take = (tx: Query) =>
+              query(() =>
+                tx.updateMany("oauthGrants", {
+                  where: (b) => b.and(b("id", "=", account.id), b("status", "=", row.status)),
+                  set: { status: claim, updatedAt: claimedAt },
+                }),
+              );
+            const accountRenewing = lifecycle?.accountRenewing;
+            if (accountRenewing === undefined) yield* take(db);
+            else {
+              const allowed = yield* transaction(db, (tx) =>
+                accountRenewing(account).pipe(Effect.tap((may) => (may ? take(tx) : Effect.void))),
+              );
+              if (!allowed) {
+                // As for a service that cannot answer now: a token that still holds is used.
+                if (
+                  !refused &&
+                  (grant.expiresAt === undefined || grant.expiresAt > claimedAt.getTime())
+                )
+                  return held(grant.fields);
+                return yield* new OAuthRenewalFailed({
+                  account: account.id,
+                  reason: "service_unavailable",
+                });
+              }
+            }
             const current = yield* query(() =>
               db.findFirst("oauthGrants", { where: (b) => b("id", "=", account.id) }),
             );

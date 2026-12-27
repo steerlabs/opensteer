@@ -148,4 +148,46 @@ describe("MainComputerSeal", () => {
     await expect(seal.seal("trf_1", controller.signal)).rejects.toThrow("cancelled");
     expect(steps).toEqual(["mark", "stop-work"]);
   });
+
+  it("waits for a sign-in that is being renewed, and is tried again while one goes on", async () => {
+    const state = new MemoryMainComputerState();
+    await state.ensure();
+    let now = 0;
+    let looks = 0;
+    let endsAfter = 3;
+    const ports = {
+      state,
+      inFlight: async () => ({
+        runs: [],
+        runningOccurrences: 0,
+        dispatchedCommands: 0,
+        openOperations: 0,
+        activeDeliveries: 0,
+      }),
+      renewalsUnderWay: async () => {
+        looks += 1;
+        return looks > endsAfter ? 0 : 1;
+      },
+      stopRun: async () => undefined,
+      settle: async () => undefined,
+      wakeWork: () => undefined,
+      graceMs: 3_000,
+      stopGraceMs: 3_000,
+      pollMs: 1_000,
+      sleep: async (ms: number) => {
+        now += ms;
+      },
+      now: () => now,
+    };
+    await new MainComputerSeal(ports).seal("trf_1");
+    expect(looks).toBeGreaterThan(endsAfter);
+
+    looks = 0;
+    endsAfter = Number.POSITIVE_INFINITY;
+    await expect(new MainComputerSeal(ports).seal("trf_1")).rejects.toMatchObject({
+      name: "SealStillInFlight",
+      retryable: true,
+      cause: new Error("Still under way: 1 sign-in renewals"),
+    });
+  });
 });
