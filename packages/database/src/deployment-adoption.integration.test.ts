@@ -1315,6 +1315,12 @@ describeStore("restoring a backup", (test) => {
       .set({ leaseRenewedAt: new Date("2026-12-24T19:52:45.000Z") })
       .execute();
     await resumeAfterRestore(f.database, await restore(f));
+    // An older handoff doesn't say when the copy was made: the estimate outlives Resume.
+    const renewed = await recordLeaseRenewed(f.database, {
+      leaseUntil: new Date(Date.now() + 60_000),
+      renewedAt: new Date(),
+    });
+    expect(mainComputerStatus(renewed)).toMatchObject({ restoredFrom: "2026-12-24T19:52:45.000Z" });
 
     const outcome = async (threadId: ThreadId) => {
       // Its computer proved the stop of the Run that was at work.

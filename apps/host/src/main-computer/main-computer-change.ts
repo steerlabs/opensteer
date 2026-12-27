@@ -1,10 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
-import type {
-  ArchiveManifestSummary,
-  HostTransferArchiveRequest,
-  TransferTarget,
-  TransferView,
-  WaitingCloudComputer,
+import {
+  transferCopyNames,
+  type ArchiveManifestSummary,
+  type HostTransferArchiveRequest,
+  type TransferTarget,
+  type TransferView,
+  type WaitingCloudComputer,
 } from "@opensteer/control-plane-protocol/main-computer";
 import {
   OpensteerError,
@@ -981,7 +982,8 @@ export class MainComputerChange {
     const copies = this.#ports.copies!;
     copies.begin();
     const since = this.#now();
-    let [asks, heardAt] = [copies.asks, since];
+    // Each copy has a receiver of its own: one that goes on says nothing of the other.
+    const heard = transferCopyNames.map((name) => ({ name, asks: copies.asks(name), at: since }));
     // One that has files of this move did ask, before this Home last started.
     const late = (ms: number) => !copies.asked && change.fraction === 0 && this.#now() - since > ms;
     const cloud = change.target.kind === "cloud-computer";
@@ -995,8 +997,11 @@ export class MainComputerChange {
       if (copies.caughtUp) return "copied";
       if (change.ahead && (await this.#ports.copyPause?.())) return "pause";
       if (cloud && late(firstPartsAskedMs)) return "never-asked";
-      if (copies.asks !== asks) [asks, heardAt] = [copies.asks, this.#now()];
-      const silentMs = this.#now() - heardAt;
+      for (const copy of heard) {
+        const asks = copies.asks(copy.name);
+        if (asks !== copy.asks) Object.assign(copy, { asks, at: this.#now() });
+      }
+      const silentMs = this.#now() - Math.min(...heard.map(({ at }) => at));
       if (silentMs > targetGoneMs) return "silent";
       const waits = !cloud && (late(macAsksMs) || silentMs > macSilentMs);
       if (waits !== waited) {

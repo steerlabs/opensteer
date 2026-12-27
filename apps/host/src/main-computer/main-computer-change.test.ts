@@ -174,7 +174,10 @@ describe("a move whose files travel first", () => {
   /** The copies as the targets' computers bring them on. */
   const fakeCopies = () => ({
     asked: true,
-    asks: 1,
+    heard: { host: 1, "agent-home": 1 },
+    asks(name: "host" | "agent-home") {
+      return this.heard[name];
+    },
     caughtUp: false,
     done: null as string | null,
     fraction: null as number | null,
@@ -760,9 +763,9 @@ describe("a move whose files travel first", () => {
     };
     await change.start(cloud);
     await vi.waitFor(() => expect(recorded(state).step).toBe("copying"));
-    const asks = copies.asks;
+    const asks = copies.asks("host");
     await Promise.all([ask("host"), ask("agent-home")]);
-    expect(copies.asks).toBe(asks + 2);
+    expect([copies.asks("host"), copies.asks("agent-home")]).toEqual([asks + 1, asks + 1]);
     await vi.waitFor(() => expect(seals()).toBe(1));
 
     // Both lines drop now: neither asks under the seal, and the pause ends.
@@ -895,7 +898,12 @@ describe("a move whose files travel first", () => {
     expect(await said()).not.toHaveProperty("waitsForTarget");
     advance(1);
     await vi.waitFor(async () => expect(await said()).toMatchObject({ waitsForTarget: true }));
-    copies.asks += 1;
+    // Only one of its two files goes on: the other still waits.
+    copies.heard.host += 1;
+    copies.fraction = 0.6;
+    await vi.waitFor(() => expect(recorded(state).fraction).toBe(0.6));
+    expect(await said()).toMatchObject({ waitsForTarget: true });
+    copies.heard["agent-home"] += 1;
     await vi.waitFor(async () => expect(await said()).not.toHaveProperty("waitsForTarget"));
     change.close();
   });
@@ -910,10 +918,12 @@ describe("a move whose files travel first", () => {
       await vi.waitFor(() => expect(recorded(state).fraction).toBe(0.4));
       // It was heard just before the day was over: the day begins again.
       advance(24 * 60 * 60_000 - 1);
-      copies.asks += 1;
+      copies.heard = { host: 2, "agent-home": 2 };
       copies.fraction = 0.5;
       await vi.waitFor(() => expect(recorded(state).fraction).toBe(0.5));
       advance(24 * 60 * 60_000);
+      // One receiver that goes on asking doesn't speak for the other.
+      copies.heard.host += 1;
       copies.fraction = 0.6;
       await vi.waitFor(() => expect(recorded(state).fraction).toBe(0.6));
       expect(state.row!.change).not.toBeNull();

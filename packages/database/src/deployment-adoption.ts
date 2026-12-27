@@ -906,12 +906,12 @@ export async function holdAfterRestore(
       throw new Error(
         "This backup belongs to a Home in a move. Resolve the move before restoring.",
       );
+    // An older handoff doesn't say when the copy was made: its last lease is close to that.
+    const restoredFrom = snapshotCreatedAt ?? main?.leaseRenewedAt;
     const hold = {
       restoreId: sql<string>`gen_random_uuid()`,
-      // Keep the reviewed copy time independent of both Resume and future lease renewals.
-      pendingBackups: jsonValue(
-        snapshotCreatedAt ? { restoredFrom: snapshotCreatedAt.toISOString() } : {},
-      ),
+      // Keep the copy's time independent of both Resume and future lease renewals.
+      pendingBackups: jsonValue(restoredFrom ? { restoredFrom: restoredFrom.toISOString() } : {}),
       pausedAt: now,
       leaseUntil: null,
       // Restoring a backup never restarts a copy to the cloud.
