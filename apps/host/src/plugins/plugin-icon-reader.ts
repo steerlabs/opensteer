@@ -86,7 +86,10 @@ async function fetchIcon(policy: UrlPolicy, src: string, signal: AbortSignal) {
  * Only the fetch is timed: drawing can't be cancelled, so it keeps its permit until it settles,
  * and the size limits above are what bound it.
  */
-export const pluginIconReader = (policies: Readonly<Record<PluginIconOrigin, UrlPolicy>>) =>
+export const pluginIconReader = (
+  policies: Readonly<Record<PluginIconOrigin, UrlPolicy>>,
+  stopping?: AbortSignal,
+) =>
   Effect.gen(function* () {
     const permits = yield* Semaphore.make(8);
     const read = (key: string) => {
@@ -94,9 +97,13 @@ export const pluginIconReader = (policies: Readonly<Record<PluginIconOrigin, Url
       const bytes = inlineIconBytes(src);
       const fetched: Effect.Effect<Uint8Array | null, unknown> = bytes
         ? Effect.succeed(bytes)
-        : Effect.tryPromise((signal) => fetchIcon(policies[origin], src, signal)).pipe(
-            Effect.timeout("10 seconds"),
-          );
+        : Effect.tryPromise((signal) =>
+            fetchIcon(
+              policies[origin],
+              src,
+              stopping ? AbortSignal.any([signal, stopping]) : signal,
+            ),
+          ).pipe(Effect.timeout("10 seconds"));
       return fetched.pipe(
         Effect.flatMap((found) =>
           found === null ? Effect.succeed(null) : Effect.tryPromise(() => normalize(found)),
@@ -129,13 +136,16 @@ export const readPluginIcons = (
   ).pipe(Effect.map((icons) => icons.flat()));
 
 /** The Home's own reader. It keeps what it read for as long as the Host runs. */
-export function homePluginIcons() {
+export function homePluginIcons(stopping: AbortSignal) {
   const read = Effect.runSync(
-    pluginIconReader({
-      catalog: defaultUrlPolicy,
-      // A plugin names its own icon, so it is read only from a public HTTPS address.
-      plugin: httpsOnlyUrlPolicy,
-    }),
+    pluginIconReader(
+      {
+        catalog: defaultUrlPolicy,
+        // A plugin names its own icon, so it is read only from a public HTTPS address.
+        plugin: httpsOnlyUrlPolicy,
+      },
+      stopping,
+    ),
   );
   return (sources: ReadonlyMap<string, PluginIconSource>) =>
     Effect.runPromise(readPluginIcons(read, sources));
