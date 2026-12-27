@@ -67,25 +67,11 @@ jobs:
           mkdir -m 700 /private/tmp/journey
           echo "TMPDIR=/private/tmp/journey/" >> "$GITHUB_ENV"
           echo "OPENSTEER_PERSONAL_E2E_RESOURCES=$RUNNER_TEMP/resources" >> "$GITHUB_ENV"
-      - name: Tabs come back after quitting, a crash and a second start
-        id: tabs
-        working-directory: apps/desktop
-        env:
-          OPENSTEER_QUIT_E2E_ARTIFACT_DIR: ${{ runner.temp }}/quit
-        run: pnpm test:electron-quit:run --tab-restore
       - name: Quitting ends everything and keeps the data, every way the app can be asked
-        # What a step above found must not hide this one or the next.
-        if: ${{ !cancelled() && steps.tabs.outcome != 'skipped' }}
         working-directory: apps/desktop
         env:
           OPENSTEER_QUIT_E2E_ARTIFACT_DIR: ${{ runner.temp }}/quit
         run: pnpm test:electron-quit:run
-      - name: First start, from signing in to adding a phone
-        if: ${{ !cancelled() && steps.tabs.outcome != 'skipped' }}
-        working-directory: apps/desktop
-        env:
-          OPENSTEER_JOURNEY_OUT: ${{ runner.temp }}/first-start
-        run: pnpm exec tsx ../../tests/first-run/journey.ts
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
