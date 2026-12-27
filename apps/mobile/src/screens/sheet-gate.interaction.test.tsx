@@ -431,6 +431,55 @@ describe("Search without its computer", () => {
 });
 
 describe("a sheet whose contents this phone never keeps", () => {
+  it("offers one inline retry for edit history and preserves the page cursor", async () => {
+    const { connection } = controlled("ready");
+    const page = (revision: number, text: string) => ({
+      hasMore: revision > 0,
+      revisions: [
+        {
+          author: { kind: "human", displayName: "Alex", userId: "usr" },
+          content: [{ text, type: "text" }],
+          createdAt: "2026-11-14T12:00:00.000Z",
+          deviceLabel: null,
+          revision,
+        },
+      ],
+    });
+    const listMessageRevisions = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("First page failed"))
+      .mockResolvedValueOnce(page(1, "Book the ferry for Saturday"))
+      .mockRejectedValueOnce(new Error("Earlier page failed"))
+      .mockResolvedValueOnce(page(0, "Find a ferry"));
+    open({
+      connection,
+      host: { connection, getSnapshot: () => ({ user: { id: "usr" } }), listMessageRevisions },
+    });
+    const container = await render(
+      sheet(MessageHistoryScreen as ComponentType<never>, { messageId: "msg_1", threadId }),
+    );
+    expect(buttons(container)).toEqual(["Close", "Try again"]);
+    expect(container.querySelector('[data-role="action-line"] button')?.textContent).toBe(
+      "Try again",
+    );
+    await act(async () => press(container, "Try again"));
+    expect(buttons(container)).toEqual(["Close", "Earlier versions"]);
+    await act(async () => press(container, "Earlier versions"));
+    expect(container.textContent).toContain("Book the ferry for Saturday");
+    expect(container.textContent).toContain("Couldn't load earlier versions.");
+    expect(buttons(container)).toEqual(["Close", "Earlier versions"]);
+    await act(async () => press(container, "Earlier versions"));
+    expect(container.textContent).toContain("2 versions");
+    expect(container.textContent).toContain("Find a ferry");
+    expect(buttons(container)).toEqual(["Close"]);
+    expect(listMessageRevisions.mock.calls).toEqual([
+      [threadId, "msg_1", undefined],
+      [threadId, "msg_1", undefined],
+      [threadId, "msg_1", 1],
+      [threadId, "msg_1", 1],
+    ]);
+  });
+
   it("says a message's versions need a connection, tries again, and reads them once it is back", async () => {
     const { connection, move, retry } = controlled("recovering");
     const listMessageRevisions = vi.fn(async () => ({
