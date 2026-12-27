@@ -1767,10 +1767,15 @@ export class LocalRunnerService {
           await this.#requireSignIn(deploymentId, row.generation);
           return;
         }
-        // The Host may only just be starting. After these few tries its Runner goes on asking,
-        // ever more slowly, and each time the Host refuses it this begins again.
-        const delayMs = this.#bindRetryDelaysMs[retry];
-        if (delayMs === undefined) return;
+        // The Host may only just be starting. Nobody else would begin these tries again where its
+        // Runner is connected already, as after a switch, so they go on, ever more slowly.
+        const given = this.#bindRetryDelaysMs;
+        const delayMs =
+          given[retry] ??
+          Math.min(
+            longestBindRetryDelayMs,
+            (given.at(-1) ?? 1_000) * 2 ** (retry - given.length + 1),
+          );
         await new Promise<void>((resolve) => setTimeout(resolve, delayMs).unref());
         if (!currentIntent()) return;
       }
@@ -3818,6 +3823,7 @@ function connectionStopProblem(count: number): string {
 }
 
 const defaultBindRetryDelaysMs: readonly number[] = [1_000, 3_000, 10_000];
+const longestBindRetryDelayMs = 60_000;
 const autoBindCooldownMs = 2_000;
 
 /** What only the person can mend, by signing in or adding this Mac again. */
