@@ -179,6 +179,11 @@ export function ComposerShelf({
             )}
             {shelf.dropping ? <DropGhost /> : null}
           </ul>
+          {overflow.overflowing && pieces.length > 1 ? (
+            <span aria-hidden className="composer-shelf__status">
+              {pieces.length} items
+            </span>
+          ) : null}
         </div>
       ) : null}
       <UploadSummary pieces={pieces} />

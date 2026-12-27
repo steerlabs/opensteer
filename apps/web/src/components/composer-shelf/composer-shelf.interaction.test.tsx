@@ -145,6 +145,31 @@ describe("the composer's shelf", () => {
     expect(node.querySelector(".composer-shelf")).toBeNull();
   });
 
+  it("shows the total while some of the included items are out of view", () => {
+    const { node } = mount({
+      chips: [],
+      items: [staged("air"), staged("notes"), staged("review")],
+    });
+    const row = node.querySelector("ul")!;
+    let width = 370;
+    Object.defineProperties(row, {
+      clientWidth: { get: () => width },
+      scrollWidth: { value: 600 },
+    });
+    const measure = () =>
+      act(() => {
+        row.dispatchEvent(new Event("scroll"));
+      });
+    measure();
+    expect(node.textContent).toContain("3 items");
+    row.scrollLeft = 230;
+    measure();
+    expect(node.textContent).toContain("3 items");
+    width = 600;
+    measure();
+    expect(node.textContent).not.toContain("3 items");
+  });
+
   it("draws places alone as a line, cleanly titled, and turns every piece into a tile with a file", () => {
     const { node, update } = mount({ chips: [linkedIn, notes], items: [] });
     const shelf = node.querySelector(".composer-shelf")!;
