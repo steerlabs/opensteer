@@ -528,7 +528,10 @@ const ThreadView = memo(function ThreadView({
       : undefined;
   const readingContext = useRef<string | undefined>(undefined);
   readingContext.current = context?.messageId;
-  const [jumping, setJumping] = useState<number | null>(null);
+  const [jumping, setJumping] = useState<{
+    readonly move: number;
+    readonly chatTarget: string | null;
+  } | null>(null);
   const pageRead = useRef(0);
   const [paging, setPaging] = useState<
     "earlier" | "later" | "failedEarlier" | "failedLater" | null
@@ -652,12 +655,16 @@ const ThreadView = memo(function ThreadView({
       },
       // The whole transcript took the place of the one the jump was made in.
       onFound: () => {
-        if (revealMessage)
-          setPendingReveal({
-            messageId: revealMessage.id,
-            move: revealMessage.move ?? moves.current,
-            found: true,
-          });
+        if (!revealMessage) return;
+        const { id, move } = revealMessage;
+        if (move !== moves.current) return;
+        // A fresh cut may have dropped the message while the whole transcript loaded.
+        const rows = hostClient.getThreadTranscript(thread.id)?.getSnapshot().entries;
+        if (!rows?.some((entry) => entry.kind === "message" && entry.id === id)) {
+          setMissingMessage({ id, unloaded: true });
+          return;
+        }
+        setPendingReveal({ messageId: id, move, found: true });
       },
     },
   );
@@ -1205,7 +1212,6 @@ const ThreadView = memo(function ThreadView({
       return true;
     }
     const move = ++moves.current;
-    setJumping(move);
     setMissingMessage(null);
     setFollows(false);
     abandonEarlier();
@@ -1219,6 +1225,10 @@ const ThreadView = memo(function ThreadView({
     // A Run link names the entire activity through the live tail. It needs contiguous history.
     const nearby = contains(openRun ? tail : tail.slice(-100));
     const separate = !openRun && !!source?.readMessageContext && !nearby;
+    setJumping({
+      move,
+      chatTarget: chat && !nearby && !separate && !revealMessage?.separate ? messageId : null,
+    });
     const unavailable = (unloaded: boolean) => {
       if (move !== moves.current) return false;
       // A failed new search leaves the previous page where it was. A repair of
@@ -1240,7 +1250,7 @@ const ThreadView = memo(function ThreadView({
     } catch (error) {
       return unavailable(!notFound(error));
     } finally {
-      setJumping((current) => (current === move ? null : current));
+      setJumping((current) => (current?.move === move ? null : current));
     }
     const rows = separate
       ? source?.getSnapshot().messageContext?.entries
@@ -1253,6 +1263,16 @@ const ThreadView = memo(function ThreadView({
     setPendingReveal({ messageId, move, found: true });
     return true;
   };
+
+  // Linked work can arrive in the chat before the history read finishes. Opening
+  // the whole transcript takes over that jump, so the first read cannot report
+  // the message missing or move a reader who has since scrolled away.
+  useEffect(() => {
+    if (!chat || !jumping?.chatTarget || jumping.move !== moves.current) return;
+    const id = jumping.chatTarget;
+    if (!entries.some((entry) => entry.kind === "message" && entry.id === id)) return;
+    if (chatLeavesOut(entries, id)) setRevealMessage({ id, move: ++moves.current });
+  }, [chat, entries, jumping]);
 
   // A new cut replaces both windows. Read the selected message again against that cut.
   useEffect(() => {
