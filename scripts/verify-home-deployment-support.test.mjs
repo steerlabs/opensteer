@@ -673,13 +673,16 @@ case "$*" in
     esac ;;
   *init*) echo "created restic repository" ;;
   *"snapshots --latest 1"*) exit 0 ;;
+  *"tag --json --set opensteer-home 1234abcd"*)
+    echo '{"message_type":"changed","old_snapshot_id":"1234abcd","new_snapshot_id":"0123abcd"}' ;;
   *backup*)
+    case "$*" in *"--tag opensteer-interrupted"*) : ;; *) exit 8 ;; esac
     echo '{"message_type":"status","percent_done":0.5,"files_done":3,"total_files":6}'
     case $RESTIC_REPOSITORY in
       slow) sleep 5; echo "upload returned" >&2 ;;
       failing) echo 'Fatal: unable to save snapshot: connection reset by peer' >&2; exit 1 ;;
     esac
-    echo '{"message_type":"summary","snapshot_id":"0123abcd"}' ;;
+    echo '{"message_type":"summary","snapshot_id":"1234abcd"}' ;;
 esac
 `,
     { mode: 0o755 },
@@ -714,6 +717,7 @@ exit "$status"
     durable_marker() { :; }
     postgres_tool() { echo database; }
     start_pod() {
+      if [[ -e $home_dir/upload ]]; then echo "upload still present" >&2; return 1; fi
       if [[ $RESTIC_REPOSITORY == restart && ! -e $home_dir/restarting ]]; then
         touch "$home_dir/restarting"
         echo restarting
@@ -726,7 +730,26 @@ exit "$status"
       echo started
     }
     touch "$home_dir/auth_secret" "$home_dir/environment_id"
+    # The daemon's upload survives a disconnected Docker client until explicitly removed.
+    upload_id_fixture=${"c".repeat(64)}
+    docker() {
+      case "$*" in
+        "start --attach $upload_id_fixture")
+          restic_container "$(cat "$home_dir/upload")" "$hostname" ;;
+        "wait $upload_id_fixture") echo 0 ;;
+        "stop $upload_id_fixture")
+          [[ -f $staging/database.dump ]] && touch "$home_dir/stopped" ;;
+        "rm -f $upload_id_fixture")
+          rm "$home_dir/upload" ;;
+        *) return 1 ;;
+      esac
+    }
     restic_container() (
+      if [[ $1 == create ]]; then
+        printf '%s' "$2" > "$home_dir/upload"
+        echo "$upload_id_fixture"
+        exit 0
+      fi
       cd -- ${quote(backups)}
       local script=\${1//\\/backups\\//./} argument arguments=()
       script=\${script//\\/tmp\\//./}
@@ -881,7 +904,11 @@ for (const [stage, repository, signalAt] of [
       assert.equal(sibling.exitCode, null);
       assert.equal(sibling.signalCode, null);
       assert.doesNotMatch(stderr, /upload returned/u);
-      if (stage === "upload") assert.doesNotMatch(stdout, /snapshot .* saved/u);
+      if (stage === "upload") {
+        assert.doesNotMatch(stdout, /snapshot .* saved/u);
+        assert.equal(existsSync(resolve(home, "stopped")), true);
+      }
+      assert.equal(existsSync(resolve(home, "upload")), false);
       assert.match(stdout, /Uploaded 50%.*\nrecovering\nstarted\n$/su);
       assert.equal(stdout.match(/^started$/gmu)?.length, 1);
       assert.match(

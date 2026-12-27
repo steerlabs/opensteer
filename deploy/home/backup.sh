@@ -31,7 +31,9 @@ volume_mounts() {
 
 restic_container() {
   local restic_image=${OPENSTEER_HOME_RESTIC_IMAGE:-restic/restic:0.18.1@sha256:39d9072fb5651c80d75c7a811612eb60b4c06b32ffe87c2e9f3c7222e1797e76}
-  docker run --rm --user 0:0 --network "${OPENSTEER_HOME_BACKUP_NETWORK:-bridge}" \
+  local mode=(run --rm)
+  if [[ $1 == create ]]; then mode=(create); shift; fi
+  docker "${mode[@]}" --user 0:0 --network "${OPENSTEER_HOME_BACKUP_NETWORK:-bridge}" \
     --cap-drop ALL --cap-add DAC_OVERRIDE --cap-add CHOWN --cap-add FOWNER \
     --security-opt no-new-privileges:true --entrypoint /bin/sh \
     "${backup_mounts[@]}" --mount "type=bind,src=$staging,dst=/snapshot" \
@@ -126,7 +128,7 @@ check_backup_repository() {
 }
 
 backup_home() {
-  local snapshot_id completed_at
+  local snapshot_id completed_at pending_id container_id
   check_backup_repository
   echo 'Stopping Home services to capture the database and files together.'
   durable_marker "$home_dir/backup.resume"
@@ -137,16 +139,37 @@ backup_home() {
   cp "$identity_secrets/"{auth_secret,environment_id} "$staging/"
   volume_mounts /snapshot/volumes ,readonly
   echo 'Uploading the encrypted snapshot.'
-  restic_container "$restic_script"'
+  # Keep the daemon's exact ID before starting it. Disconnecting the client
+  # does not stop a running container. Make restic itself receive the signal.
+  container_id=$(restic_container create "$restic_script"'
     export RESTIC_PROGRESS_FPS=0.2
-    snapshot backup --json --host "$1" --tag opensteer-home --exclude=/snapshot/volumes/runner-data/private/reply-folders \
+    set -- backup --json --host "$1" --tag opensteer-interrupted --exclude=/snapshot/volumes/runner-data/private/reply-folders \
       /snapshot/database.dump /snapshot/auth_secret /snapshot/environment_id /snapshot/volumes
-  ' "$hostname" | tee "$staging/restic-result.jsonl" | jq --unbuffered -r '
+    if [ -f /backups/ca.pem ]; then set -- --cacert /backups/ca.pem "$@"; fi
+    exec restic --no-cache "$@"
+  ' "$hostname")
+  [[ $container_id =~ ^[0-9a-f]{64}$ ]] || fail "Docker did not identify the backup container."
+  upload_id=$container_id
+  docker start --attach "$upload_id" | tee "$staging/restic-result.jsonl" | jq --unbuffered -r '
     select(.message_type == "status") |
     "Uploaded \((.percent_done // 0) * 100 | floor)% (\(.files_done // 0) of \(.total_files // 0) files)"'
+  [[ $(docker wait "$upload_id") == 0 ]] || fail "The backup upload did not finish."
+  remove_upload
+  pending_id=$(jq -ser '.[] | select(.message_type == "summary") | .snapshot_id' "$staging/restic-result.jsonl")
+  [[ $pending_id =~ ^[0-9a-f]{8,64}$ ]] || fail "Missing backup snapshot ID."
+
+  # Only a completed upload may become the latest Home backup. Finish this
+  # short publication and report its new ID together, even on interruption.
+  volume_args=()
+  trap '' INT TERM HUP
+  snapshot_id=$(restic_container "$restic_script"'
+    snapshot tag --json --set opensteer-home "$1"
+  ' "$pending_id" | jq -ser --arg old "$pending_id" '
+    .[] | select(.message_type == "changed" and .old_snapshot_id == $old) | .new_snapshot_id')
+  [[ $snapshot_id =~ ^[0-9a-f]{8,64}$ ]] || fail "Could not confirm the saved snapshot."
   completed_at=$(date -u +'%Y-%m-%dT%H:%M:%SZ')
-  snapshot_id=$(jq -ser '.[] | select(.message_type == "summary") | .snapshot_id | select(test("^[0-9a-f]{8,64}$"))' "$staging/restic-result.jsonl")
   printf 'snapshot %s saved\n' "$snapshot_id"
+  backup_signals
   echo 'Starting Home services.'
   if ! start_pod; then
     resume_after_backup=false
@@ -348,11 +371,29 @@ restore_home() {
   restore_rollback
 }
 
+remove_upload() {
+  local remaining
+  # A signal can arrive just as removal succeeds. In that case verify absence
+  # by full ID. An unavailable daemon cannot establish that it is safe to start.
+  if ! docker rm -f "$upload_id" >/dev/null; then
+    remaining=$(docker ps -aq --no-trunc --filter "id=$upload_id") || return 1
+    [[ -z $remaining ]] || return 1
+  fi
+  upload_id=
+}
+
 cleanup_backup() {
   local result=$?
   trap '' INT TERM HUP
   trap - EXIT
   if [[ -n ${backup_signal:-} ]]; then echo "The operation was stopped by $backup_signal." >&2; fi
+  if [[ -n $upload_id ]]; then
+    docker stop "$upload_id" >/dev/null || true
+    # Removal confirms that even an unresponsive uploader is gone before
+    # we discard its inputs or let the Home write to its volumes again.
+    remove_upload ||
+      fail "Could not remove the backup container. The Home was left stopped."
+  fi
   if $cleanup_restore; then
     restore_rollback || echo 'Restore recovery is pending. The journal was retained.' >&2
   fi
@@ -373,16 +414,20 @@ cleanup_backup() {
   exit "$result"
 }
 
+backup_signals() {
+  trap 'backup_signal=SIGINT; exit 130' INT
+  trap 'backup_signal=SIGTERM; exit 143' TERM
+  trap 'backup_signal=SIGHUP; exit 129' HUP
+}
+
 # This job owns staging until its EXIT trap has finished recovering the Home.
 backup_operation() {
   set +m
   # Bash may unwind a function's locals before its EXIT handler. These
   # belong to the worker process and live through its last cleanup.
-  staging= resume_after_backup=false cleanup_restore=false
+  staging= upload_id= resume_after_backup=false cleanup_restore=false
   trap cleanup_backup EXIT
-  trap 'backup_signal=SIGINT; exit 130' INT
-  trap 'backup_signal=SIGTERM; exit 143' TERM
-  trap 'backup_signal=SIGHUP; exit 129' HUP
+  backup_signals
   if $interrupted; then exit 143; fi
   staging=$(mktemp -d "$home_dir/backup.XXXXXX")
   if [[ $action == snapshots ]]; then
