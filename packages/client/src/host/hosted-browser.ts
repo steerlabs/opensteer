@@ -318,6 +318,12 @@ export class HostedBrowser {
   signOut() {
     this.frame.signOut();
   }
+  preopen() {
+    if (this.frame.watch) return;
+    const snapshot = rawSnapshot(this.#client.getSnapshot());
+    if (snapshot.session === "authentication-required") return;
+    this.frame.preopen();
+  }
   cancel() {
     for (const pending of this.#pending.values()) pending.reject(this.refusal());
     for (const reload of this.#reloads) reload();
