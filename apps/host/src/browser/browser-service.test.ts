@@ -5609,6 +5609,111 @@ describe("BrowserService", () => {
     expect(await guestOn([main, laptop], false)).toMatchObject({ runnerId: main.runnerId });
   });
 
+  it("opens a person's Guest and unhomed profile pages on their Mac even when a Cloud Computer has a cloud browser", async () => {
+    const keys = generateKeyPairSync("ed25519");
+    const runtime = await startFakeRuntime(keys.publicKey, "host-primary", {
+      targetedStreaming: true,
+    });
+    const ownerId = createId("user");
+    const [main, laptop, studio] = [testRunner({}), testRunner({}), testRunner({})];
+    const setup = (runners: TestBrowserRunner[]) => {
+      const repository = new MemoryBrowserRepository(ownerId);
+      repository.mainRunnerId = main.runnerId;
+      const cloudProfile = repository.addHostedProfile("Cloud", main.runnerId);
+      const unhomedProfile = repository.addHostedProfile("Legacy");
+      const service = placementService({
+        keys,
+        ownerId,
+        repository,
+        runtime,
+        runners,
+        personal: true,
+        cloudComputer: true,
+      });
+      service.hosted = {
+        runs: (runnerId: RunnerId | null | undefined) => runnerId === main.runnerId,
+        ofProfile: (profileId: string | null | undefined) =>
+          profileId === cloudProfile.id ? ({ catalog: { profileId } } as never) : undefined,
+        placement: {
+          kind: "runner",
+          runnerId: main.runnerId,
+          label: "Cloud Computer",
+          runtimeId: null,
+          environmentIds: [],
+          available: true,
+          hosted: {
+            browserId: "cloud-main",
+            computerId: main.runnerId,
+            profileId: cloudProfile.id,
+          },
+        },
+        close: async () => undefined,
+      } as unknown as BrowserService["hosted"];
+      return { service, cloudProfile, unhomedProfile };
+    };
+
+    // One connected Mac: unplaced Guest and unhomed saved profile both open on that Mac.
+    const one = setup([laptop]);
+    expect(
+      (
+        await one.service.openTab(ownerId, {
+          type: "browser.tab.open",
+          identity: { kind: "guest" },
+          idempotencyKey: "guest-one",
+        })
+      ).session.placement,
+    ).toMatchObject({ runnerId: laptop.runnerId });
+    expect(
+      (
+        await one.service.openTab(ownerId, {
+          type: "browser.tab.open",
+          identity: { kind: "profile", profileId: one.unhomedProfile.id },
+          idempotencyKey: "unhomed-one",
+        })
+      ).session.placement,
+    ).toMatchObject({ runnerId: laptop.runnerId });
+
+    // Explicit Cloud Computer placement still refuses Guest and cloud profile via this door.
+    await expect(
+      one.service.openTab(ownerId, {
+        type: "browser.tab.open",
+        identity: { kind: "guest" },
+        placement: { kind: "runner", runnerId: main.runnerId },
+        idempotencyKey: "guest-cloud-explicit",
+      }),
+    ).rejects.toMatchObject({ message: "Guest is unavailable on this Cloud Computer." });
+    await expect(
+      one.service.openTab(ownerId, {
+        type: "browser.tab.open",
+        identity: { kind: "profile", profileId: one.cloudProfile.id },
+        idempotencyKey: "cloud-profile-wrong-door",
+      }),
+    ).rejects.toMatchObject({ message: "Create this tab in the cloud browser." });
+
+    // Two connected Macs: ambiguous refusal lists only the Macs, never the Cloud Computer.
+    const two = setup([laptop, studio]);
+    await expect(
+      two.service.openTab(ownerId, {
+        type: "browser.tab.open",
+        identity: { kind: "guest" },
+        idempotencyKey: "guest-two",
+      }),
+    ).rejects.toMatchObject({
+      reason: "browser-placement-ambiguous",
+      details: { placements: [{ runnerId: laptop.runnerId }, { runnerId: studio.runnerId }] },
+    });
+
+    // Zero connected Macs: Guest is unavailable on this Cloud Computer.
+    const none = setup([]);
+    await expect(
+      none.service.openTab(ownerId, {
+        type: "browser.tab.open",
+        identity: { kind: "guest" },
+        idempotencyKey: "guest-none",
+      }),
+    ).rejects.toMatchObject({ message: "Guest is unavailable on this Cloud Computer." });
+  });
+
   it.each(["person", "agent"] as const)(
     "opens a homed profile on a browser-only device for a %s",
     async (caller) => {
