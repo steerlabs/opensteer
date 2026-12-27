@@ -2,6 +2,7 @@ import { createId, HarnessIdSchema, type RunnerId } from "@opensteer/core";
 import {
   runnerPlannedStopCapability,
   runnerPowerStateCapability,
+  runnerUpdateStopCapability,
   type HostToRunnerMessage,
   type RunnerStopping,
   type RunnerConnectionFence,
@@ -58,7 +59,9 @@ function makeIdentity(
     bootId,
     capabilities: [
       ...(options.powerCapable === false ? [] : [runnerPowerStateCapability]),
-      ...(options.plannedStopCapable ? [runnerPlannedStopCapability, "runner-update-stop-v1"] : []),
+      ...(options.plannedStopCapable
+        ? [runnerPlannedStopCapability, runnerUpdateStopCapability]
+        : []),
     ],
     connectionGeneration: generation,
     connectionId,
