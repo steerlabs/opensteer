@@ -8,6 +8,10 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { CompanyService } from "../company/company-service.js";
+import { HostAuthenticator } from "../identity/auth.js";
+import { AgentHomeFiles } from "../threads/agent-home-files.js";
+import { ComputerWoke } from "../threads/rooted-file-reader.js";
 import {
   codexThreadOf,
   codexUsageFrames,
@@ -205,6 +209,39 @@ integration("Host, Runner, and Codex harness integration", () => {
         });
       } finally {
         connection.mockRestore();
+      }
+      // A wake retries the read. A failed wake would still create a chat-only task.
+      // Either wait can outlive both the login and the company's permission.
+      const forks = () => active.host.store.database.selectFrom("threads").select("id").execute();
+      const before = await forks();
+      for (const ended of ["session", "company"]) {
+        for (const outcome of ["retry", "copied", "asleep"]) {
+          const session = vi.spyOn(HostAuthenticator.prototype, "authenticateSession");
+          const gate = vi.spyOn(CompanyService.prototype, "closed", "get");
+          const opening = vi
+            .spyOn(AgentHomeFiles.prototype, "openReply")
+            .mockImplementationOnce(async () => {
+              if (ended === "session")
+                session.mockRejectedValue(
+                  new OpensteerError({ code: "unauthorized", message: "This session ended." }),
+                );
+              else gate.mockReturnValue(true);
+              if (outcome === "retry") throw new ComputerWoke();
+              return outcome === "copied" ? { copied: true } : { reason: "asleep" };
+            });
+          try {
+            await expect(request()).resolves.toMatchObject({
+              ok: false,
+              error: ended === "session" ? { code: "unauthorized" } : { reason: "company-gate" },
+            });
+            expect(opening).toHaveBeenCalledTimes(1);
+            expect(await forks()).toHaveLength(before.length);
+          } finally {
+            opening.mockRestore();
+            session.mockRestore();
+            gate.mockRestore();
+          }
+        }
       }
       expect(JSON.stringify(active.wire!.frames)).not.toContain("SCORE=private");
     },
