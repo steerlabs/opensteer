@@ -1273,6 +1273,14 @@ describe("the drawer's head and recent tasks", () => {
     ).toBe(true);
   });
 
+  it("keeps Done reachable without a count even before the first task is finished", async () => {
+    const { actions: chosen, container } = await panel();
+    const done = control(container, /^Done$/u);
+    expect(done.textContent).toBe("Done");
+    act(() => done.click());
+    expect(chosen.onOpenDone).toHaveBeenCalledOnce();
+  });
+
   it("ends Tasks with Scheduled, which opens the tasks set to run on their own", async () => {
     const { actions: chosen, container } = await panel();
     const scheduled = control(container, /^Scheduled$/u);

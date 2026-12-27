@@ -187,7 +187,7 @@ try {
           "the finish lacks its page, Done or Open screen",
         );
         await shot("iphone-asks-first");
-        await button("Done").click();
+        await dialog.getByRole("button", { name: "Done", exact: true }).click();
         await dialog.waitFor({ state: "detached" });
         await openDevice(page, title.replace(/’s screen is set up$/u, ""));
         await chosen(page, "Ask first");
