@@ -3206,6 +3206,7 @@ export async function enqueueThreadInputInTransaction(
       preconditions.driver!,
       mode,
       catalog,
+      pickedAccount !== request.execution?.harnessInstanceId,
     );
     const modelSelection = validated?.modelSelection ?? execution.modelSelection;
     execution = { ...execution, modelSelection };

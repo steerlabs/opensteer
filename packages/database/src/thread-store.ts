@@ -282,6 +282,11 @@ export interface EnqueueThreadInputRequest {
     driver: HarnessId,
     mode: ThreadAccessMode,
     catalog: import("@opensteer/protocol").HarnessInstanceCatalog | null,
+    /**
+     * It goes on with the account in the place of the one picked. Like work that moved along, it
+     * may wait for the person's sign-in there, so the model isn't checked now.
+     */
+    movedAlong?: boolean,
   ) => { modelSelection: ModelSelection; accessModes: readonly ThreadAccessMode[] };
   readonly compaction?: import("@opensteer/core").CompactionSendChoice;
   readonly maintenance?: import("@opensteer/core").RunMaintenance;

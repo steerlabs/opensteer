@@ -217,6 +217,7 @@ export class ThreadService {
                 account.driverKind,
                 accessMode,
                 await store.getHarnessCatalog(environmentId, account.id),
+                moved !== null,
               ).modelSelection
             : selection.modelSelection,
           ...(command.folder ? { folder: command.folder } : {}),
@@ -405,11 +406,12 @@ export class ThreadService {
     carried = false,
   ): Promise<NonNullable<EnqueueThreadInputRequest["validateExecution"]>> {
     const allowed = await this.options.store.getAllowedModels();
-    return (environmentId, driver, mode, catalog) => ({
+    return (environmentId, driver, mode, catalog, movedAlong = false) => ({
       accessModes: assertAccessModeEnforceable(this.options.runners, environmentId, driver, mode),
-      modelSelection: carried
-        ? selection
-        : assertModelSelectionAvailable(catalog ?? undefined, selection, allowed).modelSelection,
+      modelSelection:
+        carried || movedAlong
+          ? selection
+          : assertModelSelectionAvailable(catalog ?? undefined, selection, allowed).modelSelection,
     });
   }
   private attachmentCheck(

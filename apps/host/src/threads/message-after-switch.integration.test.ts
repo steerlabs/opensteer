@@ -206,8 +206,8 @@ async function home(f: StoreFixture) {
     async takeOver() {
       work.wake();
       await work.idle();
+      // Nobody has signed in to them there yet, as after a first switch.
       const accounts = await store.listHarnessInstances({ environmentIds: [laptop.environmentId] });
-      for (const one of accounts) await f.recordReadyHarnessCatalog(laptop.environmentId, one);
       return (named: HarnessInstanceId) => accounts.find(({ cameFrom }) => cameFrom === named)!.id;
     },
     work,
