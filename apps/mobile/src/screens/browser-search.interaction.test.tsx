@@ -1030,7 +1030,11 @@ it("asks where to open Guest only when the Host needs a choice, preserving the a
     [...container.querySelectorAll('[aria-label^="Open as Guest on "]')].map((el) =>
       el.getAttribute("aria-label"),
     ),
-  ).toEqual(["Open as Guest on Mac mini", "Open as Guest on Studio Mac"]);
+  ).toEqual([
+    "Open as Guest on Alex's iPhone",
+    "Open as Guest on Mac mini",
+    "Open as Guest on Studio Mac",
+  ]);
   await submit();
   expect(w.open).toHaveBeenCalledOnce();
   const mac = button("Open as Guest on Mac mini");
