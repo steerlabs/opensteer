@@ -527,6 +527,8 @@ export interface WorkspaceNavigation {
     options?: {
       /** The unsent task to open there. */
       readonly draftId?: string;
+      /** Carry the keyboard from New task into the reply on this navigation only. */
+      readonly focusReply?: boolean;
       readonly focusRequest?: string;
       readonly messageId?: string;
       /** A subagent of this conversation to open in its place, read-only. */
@@ -544,6 +546,7 @@ export interface WorkspaceNavigation {
   readonly address: () => Address;
   /** Only for the commit of a person's choice. Never replayed from history. */
   readonly wasChosen: (tabId: string) => boolean;
+  readonly shouldFocusReply: (path: string) => boolean;
   /** An agent showed this tab, until something else is chosen: it leaves the keyboard alone. */
   readonly shownByAgent: (tabId: string) => boolean;
   /** Tab row, viewfinder, chip: the place only (opens Work from Talk). */
@@ -682,9 +685,20 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
   // The same address can be reached by a person, a restore or a background update.
   // A child can take an unclaimed keyboard during this navigation's layout effects.
   const choice = useRef<TabId | null>(null);
+  const reply = useRef<string | null>(null);
+  const shouldFocusReply = useCallback(
+    (path: string) =>
+      reply.current === path &&
+      (document.activeElement === document.body ||
+        document.activeElement?.matches("[data-composer-input]") === true),
+    [],
+  );
   const wasChosen = useCallback((tabId: string) => choice.current === tabId, []);
   useLayoutEffect(() => {
     choice.current = null;
+    // The first task's editor may mount after the route, once its data arrives.
+    // Leaving the task spends the intent, including on a later trip through history.
+    if (reply.current !== location.pathname) reply.current = null;
   }, [location]);
   const agentTab = useRef<TabId | null>(null);
   const shownByAgent = useCallback((tabId: string) => agentTab.current === tabId, []);
@@ -752,6 +766,7 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
   }, []);
   const openConversation = useCallback<WorkspaceNavigation["openConversation"]>(
     (path, options) => {
+      reply.current = options?.focusReply ? path : null;
       // A path may carry its own query (All tasks' filter); the place shown stays beside it.
       const [pathname = path, query = ""] = path.split("?", 2);
       if (options?.watch) {
@@ -920,6 +935,7 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
       address,
       placeOpening: 0,
       wasChosen,
+      shouldFocusReply,
       shownByAgent,
       pendingPlace,
       beginPlaceOperation,
@@ -941,6 +957,7 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
     [
       address,
       wasChosen,
+      shouldFocusReply,
       shownByAgent,
       pendingPlace,
       beginPlaceOperation,

@@ -670,6 +670,35 @@ describe("breakpoints change layout, never the conversation", () => {
 });
 
 describe("focus never lands on the body", () => {
+  it("keeps typing in the reply after starting a task from the keyboard", async () => {
+    await mount("/", { mock: { replies: "brief" } });
+    const field = element<HTMLElement>("[data-composer-input]");
+    await write(field, "Prepare a field guide");
+    field.focus();
+    await pressEnter(field);
+    await until("the task did not open", () => {
+      expect(field.isConnected).toBe(false);
+      expect(document.querySelector(".transcript")?.textContent).toContain("Prepare a field guide");
+    });
+    expect(document.activeElement).toBe(element("[data-composer-input]"));
+  });
+
+  it("leaves the keyboard alone if focus moved off the field before starting", async () => {
+    await mount("/", { mock: { replies: "brief" } });
+    const field = element<HTMLElement>("[data-composer-input]");
+    await write(field, "Prepare a second guide");
+    const start = element<HTMLButtonElement>(".composer__send");
+    start.focus();
+    await click(start);
+    await until("the task did not open", () => {
+      expect(field.isConnected).toBe(false);
+      expect(document.querySelector(".transcript")?.textContent).toContain(
+        "Prepare a second guide",
+      );
+    });
+    expect(document.activeElement).not.toBe(element("[data-composer-input]"));
+  });
+
   it("a focused face that leaves hands focus to its tab row", async () => {
     await mount("/");
     const place = pageTab();
