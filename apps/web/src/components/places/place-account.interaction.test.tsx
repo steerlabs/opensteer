@@ -1,8 +1,10 @@
 // @vitest-environment happy-dom
+import "fake-indexeddb/auto";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DeploymentAccessSnapshot, OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
+import { composerDraftKey, composerDrafts } from "../composer-drafts.js";
 import { SignOutDialog } from "./place-account.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -28,10 +30,12 @@ const click = (label: string) => act(async () => button(label).click());
 async function show({
   preview = async () => [],
   main = false,
+  hereName = null,
   elsewhere = false,
 }: {
   preview?: OpensteerDesktopBridge["accountSignOutPreview"];
   main?: boolean;
+  hereName?: string | null;
   elsewhere?: boolean;
 } = {}) {
   const close = vi.fn();
@@ -50,6 +54,7 @@ async function show({
             {
               account: { available: true, email: "ada@example.test", status: "signed-in", subject },
               mainComputer: {
+                hereName,
                 here: main ? "main" : "none",
                 elsewhere: elsewhere ? { deploymentId: "studio", name: "Studio" } : null,
                 // A computer the account's Opensteer elsewhere already counts as one of its own.
@@ -63,6 +68,54 @@ async function show({
   await render("ada");
   return { bridge, close, confirm, render };
 }
+
+it.each([
+  { kind: "plain", main: false, leaves: [] },
+  { kind: "pause", main: true, leaves: [] },
+  { kind: "remove", main: false, leaves: [studio] },
+  { kind: "pause and remove", main: true, leaves: [studio, lab] },
+])("warns about the drafts it clears at sign-out ($kind)", async ({ main, leaves }) => {
+  const key = composerDraftKey(
+    { deploymentId: "lab", userId: "ada" },
+    { kind: "task", draftId: "first" },
+  );
+  const draft = {
+    text: "Unsent",
+    files: [{ mediaType: "text/plain", name: "notes.txt", part: null, sizeBytes: 3 }],
+  };
+  await composerDrafts.update(key, draft);
+  await show({ main, preview: async () => leaves });
+  const question = text();
+  expect(composerDrafts.read(key)).toMatchObject(draft);
+  await click(!main && leaves.length ? "Sign out and remove" : "Sign out");
+  await vi.waitFor(() => expect(composerDrafts.read(key)).toBeNull());
+  expect(question).toContain("You may lose unsent drafts and their attachments in this app.");
+  expect(question).not.toContain("Nothing on this computer is deleted");
+});
+
+it("warns about possible draft loss even when the app cannot clear its drafts", async () => {
+  const key = composerDraftKey(
+    { deploymentId: "studio", userId: "ada" },
+    { kind: "task", draftId: "kept" },
+  );
+  await composerDrafts.update(key, { text: "Still here" });
+  const clear = vi
+    .spyOn(composerDrafts, "clearAll")
+    .mockRejectedValueOnce(new Error("Storage unavailable"));
+  try {
+    const { close } = await show();
+    const question = text();
+    await click("Sign out");
+    expect(close).toHaveBeenCalledOnce();
+    expect(clear).toHaveBeenCalledOnce();
+    expect(composerDrafts.read(key)?.text).toBe("Still here");
+    expect(question).not.toContain("Signing out clears");
+    expect(question).toContain("You may lose unsent drafts and their attachments in this app.");
+  } finally {
+    clear.mockRestore();
+    await composerDrafts.clearAll();
+  }
+});
 
 it("waits for the membership list and retries a failed read in place", async () => {
   const read = Promise.withResolvers<readonly (typeof studio)[]>();
@@ -78,29 +131,88 @@ it("waits for the membership list and retries a failed read in place", async () 
   bridge.accountSignOutPreview.mockResolvedValue([studio]);
   await click("Try again");
   expect(text()).toContain(
-    "Opensteer’s browser profiles and saved passwords on this computer are deleted.",
+    "Once this computer is removed from Studio, agents lose access and linked Opensteer sign-ins end.",
   );
-  // The account's Opensteer is named after a person; without the computer's own name, the
-  // computer it runs on goes unnamed.
-  expect(text()).toContain("Your agents keep running on your other computer.");
-  expect(text()).not.toContain("running on Studio");
+  expect(text()).toContain("You lose the browser profiles kept here for that Opensteer.");
+  expect(text()).toContain("Local copies may remain until Opensteer restarts.");
   expect(button("Sign out and remove").className).toContain("btn--destructive");
   expect(button("Sign out and remove").disabled).toBe(false);
   await click("Sign out and remove");
   expect(confirm).toHaveBeenCalledOnce();
 });
 
+it("warns that signing out fails this computer’s work and pauses its automations", async () => {
+  await show({ elsewhere: true, preview: async () => [studio] });
+  expect(button("Sign out and remove").disabled).toBe(false);
+  expect(text()).toContain(
+    "Once this computer is removed from Studio, agents lose access and linked Opensteer sign-ins end.",
+  );
+  expect(text()).toContain("Its waiting and running tasks fail");
+  expect(text()).toMatch(/automations (will )?pause/i);
+  expect(text()).not.toContain("Your agents keep running");
+});
+
+it.each([
+  { hereName: "Workshop", hosted: "Workshop", leaves: [studio, lab], names: "Studio and Lab" },
+  { hereName: null, hosted: "the Opensteer on this computer", leaves: [studio], names: "Studio" },
+])(
+  "separates the pause in $hosted from work lost in other Homes",
+  async ({ hereName, hosted, leaves, names }) => {
+    await show({ main: true, hereName, preview: async () => leaves });
+    expect(text()).toContain(`Agents in ${hosted} pause until you sign in here again.`);
+    expect(text()).toContain("Its tasks and files stay on this computer.");
+    expect(text()).toContain(
+      "Even idle tasks may never run again. Adding the computer back won’t restore them.",
+    );
+    expect(text()).toContain(
+      `Once this computer is removed from ${names}, agents lose access and linked Opensteer sign-ins end.`,
+    );
+    expect(text()).toContain(
+      leaves.length === 1
+        ? "You lose the browser profiles kept here for that Opensteer."
+        : "You lose the browser profiles kept here for those Opensteers.",
+    );
+    expect(text()).toContain("Local copies may remain until Opensteer restarts.");
+    expect(button("Sign out").className).toContain("btn--destructive");
+  },
+);
+
+it.each(["MacIntel", "Win32"])(
+  "warns about possible loss of saved passwords only on a Mac at account sign-out (%s)",
+  async (platform) => {
+    vi.stubGlobal("navigator", { platform });
+    try {
+      await show({ elsewhere: true, preview: async () => [studio] });
+      expect(text()).toContain("browser profiles");
+      if (platform === "MacIntel") {
+        expect(text()).toMatch(/tries to (erase|delete).*passwords, cards and iPhone passcodes/i);
+        expect(text()).toContain("other Opensteers");
+        expect(text()).toMatch(/screen control through this Mac stops/i);
+      } else {
+        expect(text()).not.toMatch(/passwords|passcodes|cards|through this Mac/i);
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);
+
 it("says the agents pause on the computer they run on, and keeps the confirmation open until the stop finishes", async () => {
   const { close, confirm } = await show({ main: true });
   expect(text()).toContain("Sign out and pause your agents?");
   expect(text()).toContain("They pause until you sign in here again.");
   expect(text()).toContain("Tasks and files stay on this computer.");
+  expect(text()).not.toMatch(
+    /idle tasks may never run again|linked Opensteer sign-ins|once this computer is removed/i,
+  );
   expect(text()).not.toContain("main computer");
-  expect(text()).not.toContain("browser profiles");
+  expect(text()).not.toMatch(
+    /browser profiles|passwords|tasks waiting|automations|fail|local copies/i,
+  );
   const stop = Promise.withResolvers<void>();
   confirm.mockImplementationOnce(() => stop.promise);
   const action = button("Sign out");
-  // Nothing is deleted, so nothing is red.
+  // No device is removed.
   expect(action.className).toContain("btn--primary");
   await act(async () => {
     action.click();
@@ -119,12 +231,15 @@ it("says the agents pause on the computer they run on, and keeps the confirmatio
 
 it("requires a fresh confirmation if the list of what it leaves changes while the dialog is open", async () => {
   const { bridge, confirm } = await show({ main: true, preview: async () => [studio] });
-  expect(text()).toContain("browser profiles and saved passwords on this computer are deleted");
+  expect(text()).toContain("You lose the browser profiles kept here for that Opensteer.");
   expect(button("Sign out").className).toContain("btn--destructive");
   bridge.accountSignOutPreview.mockResolvedValue([studio, lab]);
   await click("Sign out");
   expect(confirm).not.toHaveBeenCalled();
   expect(text()).toContain("Your devices changed");
+  expect(text()).toContain(
+    "Once this computer is removed from Studio and Lab, agents lose access and linked Opensteer sign-ins end.",
+  );
   await click("Sign out");
   expect(confirm).toHaveBeenCalledOnce();
 });

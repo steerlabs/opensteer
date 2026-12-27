@@ -1,9 +1,10 @@
+import { deviceRemovalProfiles, phoneProfileRemoval } from "@opensteer/client/computers";
 import { clientDisplayName } from "@opensteer/client/feedback";
 import type { MachineSummary } from "@opensteer/protocol";
 import { Alert } from "react-native";
 import type { AccountSignOutRemoval, MobileClient } from "../client/mobile-client.js";
 import { thisPhoneNoun } from "../computers/phone-noun.js";
-import { phoneKeepsScreen } from "../iphone-apps/phone-kept.js";
+import { listedPhone, phoneKeepsScreen } from "../iphone-apps/phone-kept.js";
 
 /*
  * The one home for "this phone signs out", in two kinds:
@@ -38,12 +39,19 @@ export function phoneAgentsWords(agents: PhoneAgents): string | null {
  * What signing this phone's app out of an Opensteer does to the phone there: screen control set
  * up there keeps it listed. `screen` is undefined where that Home can't be read now.
  */
-export function phoneLeaves(noun: string, deploymentName: string, screen?: boolean): string {
-  const profiles = `Browser profiles kept on this ${noun} for it are deleted.`;
-  if (screen === true)
-    return `This ${noun} stays in ${deploymentName} with screen control only. ${profiles}`;
-  if (screen === false) return `This ${noun} is removed from ${deploymentName}. ${profiles}`;
-  return `The Opensteer app on this ${noun} signs out of ${deploymentName}. If screen control is set up there, the ${noun} stays with screen control only. ${profiles}`;
+export function phoneLeaves(
+  noun: string,
+  deploymentName: string,
+  screen?: boolean,
+  profiles = `Browser profiles kept on this ${noun} for it are deleted.`,
+): string {
+  const outcome =
+    screen === true
+      ? `this ${noun} stays listed with screen control only.`
+      : screen === false
+        ? `this ${noun} is removed.`
+        : `this ${noun} stays listed only if screen control is set up.`;
+  return `When ${deploymentName} receives the sign-out request, ${outcome} ${profiles} ${phoneProfileRemoval}`;
 }
 
 /**
@@ -51,7 +59,7 @@ export function phoneLeaves(noun: string, deploymentName: string, screen?: boole
  * Opensteer keeps it, with screen control only, once its devices have been read, and nothing about
  * it before.
  */
-export type PhoneThere = { readonly screen?: boolean } | null;
+export type PhoneThere = { readonly screen?: boolean; readonly profileLoss?: string } | null;
 
 /**
  * Read from the Opensteer as this phone holds it: a phone whose screen control is set up stays
@@ -63,14 +71,24 @@ export function thisPhoneThere(
     | null
     | undefined,
   deploymentId: string,
-  home: { readonly machines: readonly MachineSummary[] } | null | undefined,
+  home:
+    | {
+        readonly machines: readonly MachineSummary[];
+        readonly browserProfiles?: Parameters<typeof deviceRemovalProfiles>[1];
+      }
+    | null
+    | undefined,
 ): PhoneThere {
   if (enrollment?.deploymentId !== deploymentId) return null;
-  const screen = phoneKeepsScreen(
-    home?.machines,
-    enrollment.state === "enrolled" ? enrollment.runnerId : null,
-  );
-  return screen === undefined ? {} : { screen };
+  const runnerId = enrollment.state === "enrolled" ? enrollment.runnerId : null;
+  const screen = phoneKeepsScreen(home?.machines, runnerId);
+  const phone = listedPhone(home?.machines ?? [], runnerId);
+  const profileLoss =
+    phone && home?.browserProfiles && deviceRemovalProfiles(phone, home.browserProfiles, true);
+  return {
+    ...(screen === undefined ? {} : { screen }),
+    ...(profileLoss ? { profileLoss } : {}),
+  };
 }
 
 export interface PhoneSignOutWords {
@@ -121,7 +139,7 @@ export function phoneLeavesWords(
     detail: sentences([
       input.phone === null
         ? `This ${noun} forgets its sign-in for ${input.name}.`
-        : phoneLeaves(noun, input.name, input.phone.screen),
+        : phoneLeaves(noun, input.name, input.phone.screen, input.phone.profileLoss),
       phoneAgentsWords(input.agents),
     ]),
     cancel: "Cancel",

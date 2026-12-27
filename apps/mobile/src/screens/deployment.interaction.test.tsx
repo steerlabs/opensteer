@@ -273,7 +273,7 @@ describe("Account screen", () => {
     ];
     expect(title).toBe("Sign out of Opensteer on this iPhone?");
     expect(message).toBe(
-      "This iPhone is removed from Tim's MacBook Pro. Browser profiles kept on this iPhone for it are deleted. Your agents keep running on Tim's MacBook Pro.",
+      "When Tim's MacBook Pro receives the sign-out request, this iPhone is removed. Browser profiles kept on this iPhone for it are deleted. You may need to restart the app to finish deleting them. Your agents keep running on Tim's MacBook Pro.",
     );
     expect(buttons.map((button) => [button.text, button.style])).toEqual([
       ["Cancel", "cancel"],
@@ -292,7 +292,7 @@ describe("Account screen", () => {
     press("Sign out");
     const [, message] = state.alertCalls[0] as [string, string];
     expect(message).toBe(
-      "The Opensteer app on this iPhone signs out of Tim's MacBook Pro. If screen control is set up there, the iPhone stays with screen control only. Browser profiles kept on this iPhone for it are deleted. Your agents stay on Tim's MacBook Pro.",
+      "When Tim's MacBook Pro receives the sign-out request, this iPhone stays listed only if screen control is set up. Browser profiles kept on this iPhone for it are deleted. You may need to restart the app to finish deleting them. Your agents stay on Tim's MacBook Pro.",
     );
   });
 

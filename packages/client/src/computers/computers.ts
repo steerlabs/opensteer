@@ -6,7 +6,14 @@ import type {
   RunnerDevicePlatform,
 } from "@opensteer/protocol";
 import { formatRelativeTime } from "../host/thread-list-model.js";
-import { hasAndroidScreen, phoneHasApp, phoneScreenStatus } from "../integrations/phone-screen.js";
+import {
+  hasAndroidScreen,
+  phoneHasApp,
+  phonePlatform,
+  phoneRemovalCopy,
+  phoneScreenStatus,
+  screenControlAttached,
+} from "../integrations/phone-screen.js";
 import { deviceWords } from "./devices-copy.js";
 import { deviceStoppedLabel, isDeviceAsleep } from "./devices.js";
 
@@ -102,31 +109,44 @@ export function orderDevices<Device extends { readonly id: string; readonly name
   );
 }
 
-/**
- * What removing a device deletes: the browser profiles that live on it and
- * their sign-ins, or null when none do. A device that is away erases its files
- * only when it next learns it was removed, so that is all it is promised.
- */
+/** The Home removes a profile even when it cannot confirm deletion on the device. */
 export function deviceRemovalProfiles(
   machine: Pick<MachineSummary, "id" | "name" | "status" | "selfRunnerId" | "capabilities">,
   profiles: readonly { readonly homeRunnerId: string | null; readonly name: string }[],
+  here = false,
 ): string | null {
   const runnerId = machineSelfRunnerId(machine);
   if (!runnerId) return null;
   const held = profiles.filter(({ homeRunnerId }) => homeRunnerId === runnerId);
   if (held.length === 0) return null;
-  const deleted =
-    held.length === 1
-      ? `Its browser profile ${held[0]!.name} and its sign-ins are deleted.`
-      : `Its ${held.length} browser profiles and their sign-ins are deleted.`;
-  return machine.status === "online"
-    ? deleted
-    : `${deleted} ${machine.name} erases ${held.length === 1 ? "it" : "them"} the next time it connects.`;
+  const one = held.length === 1;
+  const subject = one ? `the browser profile ${held[0]!.name}` : `${held.length} browser profiles`;
+  return here
+    ? `Opensteer deletes ${subject} and the sign-ins saved in ${one ? "it" : "them"}.`
+    : `Opensteer removes ${subject}.`;
 }
 
-/** Only a Mac has Opensteer Passwords, and removing the Mac erases all that is saved there. */
+const unnamedProfiles = "Opensteer removes any browser profiles kept on it.";
+const localCopies = "Local copies and saved sign-ins may remain";
+export const desktopProfileRemoval = "Local copies may remain until Opensteer restarts.";
+export const phoneProfileRemoval = "You may need to restart the app to finish deleting them.";
+export { phoneProfileRemoval as androidProfileRemoval };
+
+/** One vault per Mac user, shared by all Homes. A vault the Mac cannot identify stays. */
 export const macRemovalErases =
-  "The passwords, cards and iPhone passcodes saved in Opensteer on it are deleted too.";
+  "Phone screen control through this Mac stops. Opensteer tries to erase all its saved passwords, cards and iPhone passcodes on the Mac, even for other Opensteers.";
+
+/** A local sign-out can finish before the Home receives the removal request. */
+export function computerRemovalWorkIn(names?: string): string {
+  const from = names ? ` from ${names}` : "";
+  return (
+    `Once this computer is removed${from}, agents lose access and linked Opensteer sign-ins end. ` +
+    "Its waiting and running tasks fail and its automations pause. " +
+    "Even idle tasks may never run again. Adding the computer back won’t restore them."
+  );
+}
+
+export const computerRemovalWork = computerRemovalWorkIn();
 
 /** The managed computer can keep running after its device connection is removed. */
 export function deviceRemovalImpact(
@@ -134,7 +154,6 @@ export function deviceRemovalImpact(
   profiles: Parameters<typeof deviceRemovalProfiles>[1],
   environments: readonly Pick<EnvironmentSummary, "kind" | "runnerId" | "managedWorkspace">[] = [],
 ): string {
-  const profileLoss = deviceRemovalProfiles(machine, profiles);
   const runnerId = machineSelfRunnerId(machine);
   // Only the Home says which computer is the managed one, never a name or platform.
   const managed =
@@ -142,14 +161,77 @@ export function deviceRemovalImpact(
     environments.some(
       (env) => env.kind === "local" && env.runnerId === runnerId && env.managedWorkspace,
     );
-  if (!managed) {
-    const lost = profileLoss ?? "Browser profiles kept on it are deleted.";
-    return machine.device?.platform === "macos" ? `${lost} ${macRemovalErases}` : lost;
-  }
-  const warning =
-    "Removing this device doesn’t stop Linux. It can keep running and incur charges. " +
-    "To stop Linux, go to Settings → Account → Opensteer Cloud Computer.";
-  return profileLoss ? `${profileLoss} ${warning}` : warning;
+  const loss = deviceRemovalProfiles(machine, profiles) ?? (managed ? null : unnamedProfiles);
+  const mac = machine.device?.platform === "macos";
+  const warning = managed
+    ? "Removing this device doesn’t stop Linux. It can keep running and incur charges. " +
+      "To stop Linux, go to Settings → Account → Opensteer Cloud Computer."
+    : mac
+      ? macRemovalErases
+      : null;
+  return [
+    loss ? `${loss} ${localCopies}.` : null,
+    mac && machine.status !== "online" ? "Erasure must wait until the Mac reconnects." : null,
+    warning,
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+/** A computer leaves one Home, either here or from another device. */
+export function computerRemovalCopy(input: {
+  readonly machine: Parameters<typeof deviceRemovalImpact>[0];
+  readonly thisDevice: boolean;
+  readonly profiles: Parameters<typeof deviceRemovalImpact>[1];
+  readonly environments?: Parameters<typeof deviceRemovalImpact>[2];
+}) {
+  const { machine, thisDevice, profiles, environments } = input;
+  const impact = thisDevice
+    ? [
+        deviceRemovalProfiles(machine, profiles, true) ??
+          "Opensteer’s browser profiles here are deleted.",
+        desktopProfileRemoval,
+        machine.device?.platform === "macos" ? macRemovalErases : null,
+        "Your files stay.",
+      ]
+        .filter(Boolean)
+        .join(" ")
+    : deviceRemovalImpact(machine, profiles, environments);
+  return {
+    label: thisDevice ? "Sign out and remove this computer" : "Remove",
+    title: thisDevice ? "Sign out and remove this computer?" : `Remove ${machine.name}?`,
+    body: `${computerRemovalWork} ${impact}`,
+    confirm: thisDevice ? "Sign out and remove" : "Remove",
+  };
+}
+
+/** Only the phone's own app holds profiles. A screen driver may be a different computer. */
+export function phoneRemovalWithProfiles(
+  machine: Parameters<typeof deviceRemovalImpact>[0] &
+    Pick<MachineSummary, "kind" | "drivers" | "phoneDisplay">,
+  profiles: Parameters<typeof deviceRemovalProfiles>[1],
+  deploymentName: string,
+) {
+  const app = phoneHasApp(machine) || !machine.phoneDisplay;
+  const copy = phoneRemovalCopy({
+    name: machine.name,
+    deploymentName,
+    app,
+    screen: screenControlAttached(machine),
+    ios: phonePlatform(machine) === "ios",
+    previouslyPaired: machine.phoneDisplay?.setup.location === "driver-mac",
+  });
+  if (!app) return copy;
+  // The screen alone can put a phone online. Only its app can erase local profiles.
+  return {
+    ...copy,
+    body: [
+      copy.body,
+      deviceRemovalProfiles(machine, profiles) ?? unnamedProfiles,
+      `${localCopies} until the app reconnects.`,
+      phoneProfileRemoval,
+    ].join(" "),
+  };
 }
 
 export const deviceConnectedNoticeLifetimeMs = 7 * 24 * 60 * 60 * 1_000;

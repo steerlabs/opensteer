@@ -431,19 +431,24 @@ export function phoneRemovalCopy(input: {
   readonly app: boolean;
   readonly screen: boolean;
   readonly ios: boolean;
+  /** An iPhone can retain the pairing after its last Mac disconnects. */
+  readonly previouslyPaired?: boolean;
 }) {
-  const { name } = input;
-  const stops = input.app
-    ? `Signs the Opensteer app out on ${name}${input.screen ? " and turns off screen control" : ""}`
-    : `Turns off screen control and removes ${name} from ${input.deploymentName}`;
+  const { name, app, screen } = input;
+  const remove = screen ? "Turns off screen control and removes" : "Removes";
+  const stops = app
+    ? `Signs the Opensteer app out on ${name}${screen ? " and turns off screen control" : ""}`
+    : `${remove} ${name} from ${input.deploymentName}`;
   return {
     label: "Remove phone",
-    detail: `${input.app ? `Signs out the Opensteer app${input.screen ? " and turns off screen control" : ""}` : "Turns off screen control and removes it"}.`,
+    detail: app
+      ? `Signs out the Opensteer app${screen ? " and turns off screen control" : ""}.`
+      : `${remove} it.`,
     title: `Remove ${name}?`,
     body: [
       `${stops}.`,
       "Agents lose access right away, and its access settings and tab are removed.",
-      input.ios && input.screen
+      input.ios && (screen || !app || input.previouslyPaired)
         ? "Developer Mode and Trust stay on the iPhone until you turn them off there."
         : null,
     ]

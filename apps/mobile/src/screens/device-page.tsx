@@ -325,7 +325,11 @@ function DevicePage(props: {
     thisDevice && machine.kind !== "home" && machine.revocable
       ? {
           name: deploymentName,
-          phone: thisPhoneThere(enrollment, props.deploymentId, { machines }) ?? {},
+          phone:
+            thisPhoneThere(enrollment, props.deploymentId, {
+              machines,
+              browserProfiles: profiles,
+            }) ?? {},
           agents: agentsOn,
         }
       : null;

@@ -292,8 +292,12 @@ it("signs out from Settings › Account on this computer", async () => {
     ),
   );
   expect(topDialog().textContent).toContain(
-    "Opensteer’s browser profiles and saved passwords on this computer are deleted.",
+    "Once this computer is removed from Lab Mac, agents lose access and linked Opensteer sign-ins end.",
   );
+  expect(topDialog().textContent).toContain(
+    "You lose the browser profiles kept here for that Opensteer.",
+  );
+  expect(topDialog().textContent).toContain("Local copies may remain until Opensteer restarts.");
   const confirm = [...topDialog().querySelectorAll<HTMLButtonElement>("button")].find(
     (button) => button.textContent === "Sign out and remove",
   )!;

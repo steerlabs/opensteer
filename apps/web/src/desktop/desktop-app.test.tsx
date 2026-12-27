@@ -2649,9 +2649,9 @@ describe("the main computer's entry screens", () => {
     expect(mac.text()).toContain(ada.email);
     await act(async () => mac.button("Switch account").click());
     expect(mac.bridge.signOut).not.toHaveBeenCalled();
-    // Not one of the account's devices yet: signing out removes nothing here.
+    // Even before joining, the app can hold unsent drafts.
     await vi.waitFor(() => expect(mac.text()).toContain("Sign out of Opensteer?"));
-    expect(mac.text()).toContain("Nothing on this computer is deleted.");
+    expect(mac.text()).toContain("You may lose unsent drafts and their attachments in this app.");
     expect(mac.text()).not.toContain("Your browser will open");
     await act(async () => mac.button("Sign out").click());
     expect(mac.bridge.signOut).toHaveBeenCalledTimes(1);

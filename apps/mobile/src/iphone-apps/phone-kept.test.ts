@@ -2,19 +2,24 @@ import type { MachineSummary } from "@opensteer/protocol";
 import { describe, expect, it } from "vitest";
 import { listedPhone, phoneKeepsScreen } from "./phone-kept.js";
 
-const machines = (roles?: readonly string[]) =>
+const machines = (roles?: readonly string[], screenAttached = true) =>
   [
     { id: "rnr_other", selfRunnerId: null },
     {
       id: "dev_phone",
       selfRunnerId: "rnr_phone",
-      drivers: roles?.map((role) => ({ role, runnerId: "rnr_x", attached: false })),
+      drivers: roles?.map((role) => ({
+        role,
+        runnerId: role === "self" ? "rnr_phone" : "rnr_mac",
+        attached: role === "self" || screenAttached,
+      })),
     },
   ] as unknown as readonly MachineSummary[];
 
 describe("whether a Home keeps this phone when its app signs out", () => {
-  it("keeps it with screen control set up there, attached right now or not", () => {
+  it("keeps it only with an attached screen driver", () => {
     expect(phoneKeepsScreen(machines(["self", "screen"]), "rnr_phone")).toBe(true);
+    expect(phoneKeepsScreen(machines(["self", "screen"], false), "rnr_phone")).toBe(false);
     expect(phoneKeepsScreen(machines(["self"]), "rnr_phone")).toBe(false);
   });
 

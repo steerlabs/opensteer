@@ -555,14 +555,19 @@ describe("leaving", () => {
     expect(controller.owner.leaving?.()).toBeNull();
     fake.device.enrolledTo({ deploymentId, name: "Phone" });
     expect(controller.owner.leaving?.()).toEqual({ deploymentId });
-    const listed = (roles: readonly string[]) =>
+    const listed = (roles: readonly string[], attached = true) =>
       fakeHost({
         machines: [
-          { id: fake.device.runnerId(), drivers: roles.map((role) => ({ role })) },
+          {
+            id: fake.device.runnerId(),
+            drivers: roles.map((role) => ({ role, attached: role === "self" || attached })),
+          },
         ] as unknown as readonly MachineSummary[],
       }).client;
     controller.attachHost({ deploymentId, hostClient: listed(["self", "screen"]) });
     expect(controller.owner.leaving?.()).toEqual({ deploymentId, screen: true });
+    controller.attachHost({ deploymentId, hostClient: listed(["self", "screen"], false) });
+    expect(controller.owner.leaving?.()).toEqual({ deploymentId, screen: false });
     controller.attachHost({ deploymentId, hostClient: listed(["self"]) });
     expect(controller.owner.leaving?.()).toEqual({ deploymentId, screen: false });
   });

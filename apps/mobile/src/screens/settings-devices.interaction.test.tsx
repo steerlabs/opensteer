@@ -177,12 +177,13 @@ it.each([
     known: "not known",
     leaving: { deploymentId: "dep_studio" },
     leaves:
-      "The Opensteer app on this iPhone signs out of Studio. If screen control is set up there, the iPhone stays with screen control only.",
+      "When Studio receives the sign-out request, this iPhone stays listed only if screen control is set up.",
   },
   {
     known: "as Studio last said",
     leaving: { deploymentId: "dep_studio", screen: true },
-    leaves: "This iPhone stays in Studio with screen control only.",
+    leaves:
+      "When Studio receives the sign-out request, this iPhone stays listed with screen control only.",
   },
 ])(
   "asks before using this phone here, leaving the other Opensteer in the shared words: $known",
@@ -202,7 +203,7 @@ it.each([
       await act(async () => here.onPress());
       expect(state.sheets.at(-1)).toMatchObject({
         title: "Use this iPhone here instead?",
-        message: `${leaves} Browser profiles kept on this iPhone for it are deleted. Your agents keep running on Studio. Then you set it up here.`,
+        message: `${leaves} Browser profiles kept on this iPhone for it are deleted. You may need to restart the app to finish deleting them. Your agents keep running on Studio. Then you set it up here.`,
         options: ["Use it here", "Cancel"],
         destructiveButtonIndex: 0,
       });

@@ -1,10 +1,12 @@
 // @vitest-environment happy-dom
+import "fake-indexeddb/auto";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MockHostClient } from "@opensteer/client/mock";
 import { rpcFailure } from "@opensteer/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BrowserAccount, SignInAgain } from "./browser-account.js";
+import { composerDraftKey, composerDrafts } from "./composer-drafts.js";
 import { useSignOutRequest } from "./places/place-account.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -66,6 +68,11 @@ function button(label: string) {
 
 it("asks before signing out only this browser, then leaves through the website", async () => {
   const { client, submitted } = await show("https://app.opensteer.test");
+  const key = composerDraftKey(
+    { deploymentId: "studio", userId: "alex" },
+    { kind: "thread", threadId: "second" },
+  );
+  await composerDrafts.update(key, { text: "Unsent" });
   // Signed in, the browser remembers which account, for a sign-in that ends later.
   expect(window.localStorage.getItem("opensteer.account-email")).toBe("alex@example.com");
   await act(async () => button("Sign out…").click());
@@ -73,13 +80,14 @@ it("asks before signing out only this browser, then leaves through the website",
   expect(dialog.textContent).toContain("Sign out of this browser?");
   expect(dialog.textContent).toContain("Your agents keep running on Mac mini.");
   expect(dialog.textContent).toContain("Your phone and computers stay signed in.");
-  // Nothing here deletes anything: Sign out is the plain primary move.
+  const question = dialog.textContent;
   expect(button("Sign out").className).toContain("btn--primary");
   expect(dialog.querySelector(".btn--destructive")).toBeNull();
 
   await act(async () => button("Cancel").click());
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(client.getSnapshot().session).toBe("authenticated");
+  expect(composerDrafts.read(key)?.text).toBe("Unsent");
 
   await act(async () => button("Sign out…").click());
   await act(async () => button("Sign out").click());
@@ -92,6 +100,8 @@ it("asks before signing out only this browser, then leaves through the website",
   expect(text()).toContain("Signing out…");
   expect(window.localStorage.getItem("opensteer.signed-out-here")).toBe("1");
   expect(window.localStorage.getItem("opensteer.account-email")).toBeNull();
+  expect(composerDrafts.read(key)).toBeNull();
+  expect(question).toContain("You may lose unsent drafts and their attachments in this browser.");
 });
 
 it("says when signing out didn't finish, and stays signed in", async () => {
