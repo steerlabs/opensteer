@@ -121,6 +121,27 @@ const untouched = {
   ConversationActivity: 0,
 };
 
+it("shows the saved reminder date and time on the snoozed task", async () => {
+  await open(expenses);
+  const when = new Date(2028, 0, 6, 8, 30);
+  fixture.publish((snapshot) => ({
+    ...snapshot,
+    tasks: {
+      ...snapshot.tasks!,
+      entries: snapshot.tasks!.entries.map((entry) =>
+        entry.thread.id === expenses
+          ? { ...entry, thread: { ...entry.thread, snoozedUntil: when.toISOString() } }
+          : entry,
+      ),
+    },
+  }));
+  const row = element('.side-task[data-thread-id="' + expenses + '"] .side-task__main');
+  expect(document.querySelector(".sidebar")?.textContent).toContain("Snoozed");
+  const time = when.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  expect(row.textContent).toContain(time);
+  expect(row.getAttribute("aria-label")).toContain(time);
+});
+
 describe("what does not concern the open task", () => {
   beforeEach(() => open(expenses));
 
