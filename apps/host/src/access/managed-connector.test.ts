@@ -91,6 +91,8 @@ describe("ManagedConnector", () => {
     expect(launches).toHaveLength(1);
     expect(launches[0]).toEqual(expect.arrayContaining(["run", "--token-file", tokenFile]));
     expect(launches[0]).not.toContain("tunnel-token-value");
+    // The grace period is also the time limit of its goodbye to Cloudflare (its registration client).
+    expect(launches[0]?.[launches[0].indexOf("--grace-period") + 1]).toBe("1s");
     expect(remoteAccess.publishManagedProjection).toHaveBeenLastCalledWith("ready");
 
     // A running connector is only checked, not started again.
