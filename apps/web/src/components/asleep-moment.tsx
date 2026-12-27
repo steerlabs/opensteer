@@ -15,11 +15,8 @@ import type { ToolEntry } from "@opensteer/client/host";
 import { useCloudComputer } from "@opensteer/client/react";
 import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router";
 import { useShell } from "./app-shell.js";
-import { useHomeKind } from "./devices/home-facts.js";
-import { useSignInInvitePending } from "./sign-in-invite.js";
-import { cloudComputerAccountFor, cloudComputerPath } from "./settings/sections/cloud-computer.js";
+import { cloudComputerAccountFor } from "./settings/sections/cloud-computer.js";
 
 /** This device's memory of the Cloud Computer suggestion; storage can be missing or blocked. */
 function readMemory(): CloudSuggestionMemory | null {
@@ -41,11 +38,9 @@ function writeMemory(memory: CloudSuggestionMemory): void {
  * Whether the Cloud Computer suggestion shows for this moment, read once when the moment
  * appears, and remembered on this device the first time it does.
  */
-function useCloudSuggestion(moment: string, homeKind: HomeKind | null, held = false) {
-  // One prompt at a time: while this Mac's Opensteer is invited to sign in, this waits.
-  const [visible, setVisible] = useState(
-    () =>
-      !held && cloudSuggestionVisible({ homeKind, memory: readMemory(), moment, now: Date.now() }),
+function useCloudSuggestion(moment: string, homeKind: HomeKind | null) {
+  const [visible, setVisible] = useState(() =>
+    cloudSuggestionVisible({ homeKind, memory: readMemory(), moment, now: Date.now() }),
   );
   useEffect(() => {
     if (!visible) return;
@@ -100,20 +95,8 @@ export function GateAsleepLine(props: {
 /** Under a step the Home refused because the Device it needed is asleep. */
 export function AsleepStepLine({ tool }: { readonly tool: ToolEntry }) {
   const { snapshot } = useShell();
-  const navigate = useNavigate();
-  const home = useHomeKind();
   const failure = asleepToolFailure(tool, snapshot.machines);
-  const held = useSignInInvitePending();
-  const suggestion = useCloudSuggestion(`tool:${tool.callId}`, home.kind, held);
-  if (!failure) return null;
-  return (
-    <p className="asleep-moment">
-      <span>{failure.line}</span>
-      {suggestion.visible ? (
-        <Suggestion onNotNow={suggestion.dismiss} onOpen={() => void navigate(cloudComputerPath)} />
-      ) : null}
-    </p>
-  );
+  return failure ? <p className="asleep-moment">{failure.line}</p> : null;
 }
 
 /** Whether a step's output is the Home's asleep refusal, without reading anything else. */
