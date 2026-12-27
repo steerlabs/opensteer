@@ -385,7 +385,8 @@ export function Sidebar({
   useDoneTasks(hostClient);
   const doneList = useMemo(() => doneTaskList(directory.snapshot), [directory.snapshot]);
   const doneRows = doneList?.rows ?? list.done;
-  const doneCount = doneList ? doneList.total : doneRows.length;
+  // Unread tasks stay in Active. Once all pages are here, count what Done shows.
+  const doneCount = doneList?.hasMore ? doneList.total : doneRows.length;
   const [quietSeen, markQuietSeen] = useQuietSeen(quietSeenScope(directory.snapshot));
   const moved = useMemo(() => quietlyMoved(doneList, quietSeen, Date.now()), [doneList, quietSeen]);
   const showView = (next: TaskView) => {

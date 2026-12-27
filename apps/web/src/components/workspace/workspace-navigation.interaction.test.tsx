@@ -780,6 +780,25 @@ describe("sidebar Tasks until Done", () => {
   }
   const row = (id: string) => document.querySelector(`.side-task[data-thread-id="${id}"]`);
 
+  it("counts only tasks listed in Done after the last page, leaving unread work in Active", async () => {
+    await mount("/");
+    const unread = openTasks().open.find((item) => item.canBeDone && item.unread && !item.done)!;
+    const read = await readTask();
+    await act(async () => {
+      await client.setTaskDone(read.threadId, true);
+      await client.setTaskDone(unread.threadId, true);
+    });
+    expect(doneTaskList(client.getSnapshot())?.hasMore).toBe(false);
+    expect(row(unread.threadId)).not.toBeNull();
+    const count = doneRows().length;
+    expect(shelf().getAttribute("aria-label")).toBe(
+      `Done, ${count} ${count === 1 ? "task" : "tasks"}`,
+    );
+    await click(shelf());
+    expect(row(read.threadId)).not.toBeNull();
+    expect(row(unread.threadId)).toBeNull();
+  });
+
   it("keeps a read task listed until it is Done, then opens Done in place without moving Tabs", async () => {
     await mount("/");
     const task = await readTask();
