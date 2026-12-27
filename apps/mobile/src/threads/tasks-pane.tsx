@@ -239,7 +239,9 @@ export function TasksPane(props: {
         kind: "empty",
         text: moreAsked
           ? `No matches in loaded tasks for “${query.trim()}”. Show more to search older tasks.`
-          : `No tasks match “${query.trim()}”.`,
+          : list.hasMoreGroups
+            ? `No matches in loaded tasks for “${query.trim()}”.`
+            : `No tasks match “${query.trim()}”.`,
       });
     } else {
       rows.push({
