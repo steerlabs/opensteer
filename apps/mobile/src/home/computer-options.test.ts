@@ -6,7 +6,9 @@ const computer = (
   environmentId: string,
   name: string,
   detail: string,
-  state: Partial<Pick<ExecutionComputer, "agentsStopped" | "canExecuteTasks" | "online">> = {},
+  state: Partial<
+    Pick<ExecutionComputer, "agentsStopped" | "canExecuteTasks" | "online" | "temporary">
+  > = {},
 ): ExecutionComputer => ({
   agentsStopped: false,
   canExecuteTasks: true,
@@ -24,10 +26,16 @@ const computer = (
 const computers = [
   computer("env-home", "Mac mini", "Home · Online"),
   computer("env-temp-on", "Cloud GPU", "Temporary · Online"),
-  computer("env-temp-off", "Build box", "Temporary · Offline", {
-    canExecuteTasks: false,
-    online: false,
-  }),
+  computer(
+    "env-temp-off",
+    "Build box",
+    "Temporary · Reconnect if offline. After 10 minutes offline, Opensteer can remove it and mark unfinished work failed.",
+    {
+      temporary: true,
+      canExecuteTasks: false,
+      online: false,
+    },
+  ),
   computer("env-stopped", "Studio Mac", "Stopped on Studio Mac · since 9:45 AM", {
     agentsStopped: true,
   }),
@@ -44,7 +52,12 @@ describe("computerOptions", () => {
       [
         { disabled: false, label: "Mac mini", selected: true },
         { disabled: false, label: "Cloud GPU", selected: false },
-        { disabled: true, label: "Build box · Offline", selected: false },
+        {
+          disabled: true,
+          label:
+            "Build box · Temporary · Reconnect if offline. After 10 minutes offline, Opensteer can remove it and mark unfinished work failed.",
+          selected: false,
+        },
         { disabled: true, label: "Studio Mac", selected: false },
       ],
     );

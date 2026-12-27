@@ -2166,6 +2166,12 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
               {mainComputerLine}
               <CompanyHeldNotice deploymentId={props.deploymentId} hostClient={hostClient} />
               {copyNotice ? <ComposerNotice>{copyNotice}</ComposerNotice> : null}
+              {taskComputer?.temporary &&
+              !taskComputer.online &&
+              !computerPending &&
+              !computerRemoved ? (
+                <ComposerNotice tone="waiting">{taskComputer.detail}</ComposerNotice>
+              ) : null}
               {continueOffer ? (
                 <ComposerNotice
                   action={{
