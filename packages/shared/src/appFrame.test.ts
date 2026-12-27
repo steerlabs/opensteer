@@ -1,6 +1,11 @@
 import { runInNewContext } from "node:vm";
 import { expect, it, vi } from "vitest";
-import { appContentHeight, appThemeScript, prepareAppHtml } from "./appFrame.js";
+import {
+  appContentHeight,
+  appThemeScript,
+  prepareAppHtml,
+  previewScriptOffset,
+} from "./appFrame.js";
 import { appBridgeRequestHeader, appBridgeTokenHeader, appSdkBootstrapSnippet } from "./appSdk.js";
 it("injects the size and theme bridge before an app's scripts while preserving its doctype", () => {
   const html =
@@ -458,4 +463,13 @@ it("validates UI actions including real browser surface tabIds and press-gates n
     appUiActionRequest({ action: "draft-message", folder: "/Users/me/\u202e/.ssh" }),
   ).toBeNull();
   expect(appUiActionRequest({ action: "draft-message" })).toBeNull();
+});
+
+it("waits for a preview's split prologue and leaves its encoding and head in place", () => {
+  const prologue =
+    '\xef\xbb\xbf<!-- a > b --><!doctype html><html lang="en"><head title="a > b"><meta charset="utf-8">';
+  for (let end = 0; end <= prologue.length; end++)
+    expect(previewScriptOffset(prologue.slice(0, end)), String(end)).toBe(-1);
+  expect(previewScriptOffset(prologue + "<script>")).toBe(prologue.length);
+  expect(previewScriptOffset("<header>")).toBe(0);
 });

@@ -18,6 +18,7 @@ import { appMaxBytes, refused, type AppId, type RunnerId, type ThreadId } from "
 import {
   appFrameHeaders,
   prepareAppHtml,
+  previewScriptOffset,
   appIdFromAppHost,
   appOriginKey,
   type AppTheme,
@@ -356,33 +357,81 @@ function appOriginCacheControl(value: string | undefined): string {
     .filter((directive) => directive && !/^(?:public|private|s-maxage=.*)$/iu.test(directive));
   return ["private", ...directives].join(", ");
 }
-export function appOriginCookies(value: string | undefined): string | undefined {
-  const cookies = (value ?? "")
-    .split(/; ?/u)
-    .filter((cookie) => {
-      const separator = cookie.indexOf("=");
-      const name = separator < 0 ? cookie : cookie.slice(0, separator);
-      return separator > 7 && name.startsWith("__Host-") && name !== appGatewayCookieName;
-    })
-    .map((cookie) => cookie.slice(7));
-  return cookies.length ? cookies.join("; ") : undefined;
+
+// Self-contained so the page and the gateway use exactly the same translation.
+function appCookies(reserved: string) {
+  return {
+    read(value: string | undefined): string | undefined {
+      const cookies = (value ?? "")
+        .split(/; ?/u)
+        .filter((cookie) => {
+          const separator = cookie.indexOf("=");
+          const name = separator < 0 ? cookie : cookie.slice(0, separator);
+          return separator > 7 && name.startsWith("__Host-") && name !== reserved;
+        })
+        .map((cookie) => cookie.slice(7));
+      return cookies.length ? cookies.join("; ") : undefined;
+    },
+    write(value: string): string | undefined {
+      const [pair = "", ...attributes] = value.split(";");
+      const separator = pair.indexOf("=");
+      const name = pair.slice(0, separator);
+      if (
+        separator <= 0 ||
+        !/^[^=;\s]+$/u.test(name) ||
+        name === reserved.slice(7) ||
+        name === reserved
+      )
+        return undefined;
+      const kept = attributes.filter((attribute) =>
+        /^\s*(?:HttpOnly\s*$|(?:Expires|Max-Age)=)/iu.test(attribute),
+      );
+      return `__Host-${pair}; Path=/; Secure; SameSite=None; Partitioned${kept.map((attribute) => `;${attribute}`).join("")}`;
+    },
+  };
 }
-export function appOriginSetCookie(value: string): string | undefined {
-  const [pair = "", ...attributes] = value.split(";");
-  const separator = pair.indexOf("=");
-  const name = pair.slice(0, separator);
-  if (
-    separator <= 0 ||
-    !/^[^=;\s]+$/u.test(name) ||
-    name === "opensteer-app" ||
-    name === appGatewayCookieName
-  )
-    return undefined;
-  const kept = attributes.filter((attribute) =>
-    /^\s*(?:HttpOnly\s*$|(?:Expires|Max-Age)=)/iu.test(attribute),
-  );
-  return `__Host-${pair}; Path=/; Secure; SameSite=None; Partitioned${kept.map((attribute) => `;${attribute}`).join("")}`;
+export const { read: appOriginCookies, write: appOriginSetCookie } =
+  appCookies(appGatewayCookieName);
+
+// Only the reserved name goes into the document. The native accessor still enforces
+// HttpOnly. The gateway filters every request even if the page replaces this adapter.
+const previewCookies = Buffer.from(`<script>(()=>{
+  const native=Object.getOwnPropertyDescriptor(Document.prototype,"cookie");
+  const {read,write}=(${appCookies.toString()})(${JSON.stringify(appGatewayCookieName)});
+  Object.defineProperty(document,"cookie",{
+    configurable:true,
+    get(){return read(native.get.call(document))??""},
+    set(value){
+      const cookie=write(String(value).trim());
+      if(cookie)native.set.call(document,cookie);
+    }
+  });
+  document.currentScript.remove();
+})();</script>`);
+
+// Only inspect a bounded prefix. A streaming dev server need not finish the page
+// before its scripts run. Keep the original bytes, including split UTF-8 sequences.
+async function* previewDocument(response: Readable) {
+  const limit = 8192;
+  let prefix: Buffer | undefined = Buffer.alloc(0);
+  for await (const chunk of response) {
+    if (!prefix) {
+      yield chunk;
+      continue;
+    }
+    prefix = Buffer.concat([prefix, chunk]);
+    const offset = previewScriptOffset(prefix.subarray(0, limit).toString("latin1"));
+    if (offset >= 0) {
+      yield prefix.subarray(0, offset);
+      yield previewCookies;
+      yield prefix.subarray(offset);
+    } else if (prefix.length >= limit) yield prefix;
+    else continue;
+    prefix = undefined;
+  }
+  if (prefix) yield prefix;
 }
+
 export function appOriginRequestHeaders(
   headers: IncomingHttpHeaders,
   preview = false,
@@ -615,6 +664,23 @@ export async function requestAppHttp(input: {
         /* Relative redirects already resolve inside the frame. */
       }
     }
+  }
+  if (
+    input.preview &&
+    input.originMode &&
+    input.headers["sec-fetch-mode"] === "navigate" &&
+    response.statusCode === 200 &&
+    input.method !== "HEAD" &&
+    (response.headers["content-encoding"] ?? "identity") === "identity" &&
+    !response.headers["content-disposition"] &&
+    /^text\/html(?:;\s*charset="?utf-8"?)?$/iu.test(outgoing["content-type"])
+  ) {
+    delete outgoing["content-length"];
+    return {
+      status: 200,
+      headers: outgoing,
+      body: Readable.from(previewDocument(response), { objectMode: false }),
+    };
   }
   if (
     !input.preview &&
