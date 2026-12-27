@@ -1,3 +1,4 @@
+import { cancelStoppedDispatch, firingMayRun, firingStopped } from "./firing-policy.js";
 import { PersonalRevisionSchema } from "@opensteer/protocol/resources";
 import { assignmentWasCancelled, lineageExecutionStanding } from "./execution-authority.js";
 import { assertRequestRevision, refreshRequestState } from "./request-persistence.js";
@@ -1892,7 +1893,7 @@ function chatRunHeld(database: Kysely<DatabaseSchema>) {
           and ${connectionWaits(database)}))`;
 }
 /** A move can pause an automation with a scheduled or webhook firing already
- * queued. A deliberate Run now stays available while paused, as before.
+ * queued. A deliberate Run now stays available during an explicit pause.
  * A paused chat holds all its work, and a company every program where its limit does. Check at
  * listing and again at claim. */
 function firingHeld(
@@ -1901,14 +1902,13 @@ function firingHeld(
 ) {
   if (programsHeld(companyOf(database).policy)) return sql<boolean>`true`;
   return sql<boolean>`exists (
-        select 1 from trigger_occurrences held_occurrence
-        join triggers held_trigger on held_trigger.id = held_occurrence.trigger_id
+        select 1 from trigger_occurrences
+        join triggers on triggers.id = trigger_occurrences.trigger_id
         left join agent_connections
-          on agent_connections.id = coalesce(held_occurrence.connection_id,
-            held_trigger.origin_connection_id)
-        where held_occurrence.command_id = ${commandId}
-          and ((held_trigger.status = 'paused' and held_occurrence.event #>> '{source,kind}' <> 'manual')
-            or (${connectionWaits(database)})))`;
+          on agent_connections.id = coalesce(trigger_occurrences.connection_id,
+            triggers.origin_connection_id)
+        where trigger_occurrences.command_id = ${commandId}
+          and (not (${firingMayRun}) or (${connectionWaits(database)})))`;
 }
 function triggerWorkHeld(database: Kysely<DatabaseSchema>) {
   return sql<boolean>`(commands.type = 'trigger.execute'
@@ -2087,19 +2087,25 @@ export async function markCommandFrameSent(
 ): Promise<void> {
   await commitPersonalMutation(database, async (transaction) => {
     const now = new Date();
-    // Follow lock-order.ts: trigger_occurrences (120) before commands (218).
-    await transaction
+    // Stop and dispatch contend for the same occurrence before either locks
+    // its command. The registry treats a refusal here as proven unsent.
+    const occurrence = await transaction
       .updateTable("triggerOccurrences")
       .set({ frameSentAt: now, provenNotStartedAt: null, updatedAt: now })
       .where("commandId", "=", commandId)
       .where("status", "=", "running")
-      .execute();
-    await transaction
+      .where(sql<boolean>`not (${firingStopped})`)
+      .executeTakeFirst();
+    if (occurrence.numUpdatedRows === 0n)
+      throw new OpensteerError({ code: "conflict", message: "This run is no longer active." });
+    const command = await transaction
       .updateTable("commands")
       .set({ frameSentAt: now, updatedAt: now })
       .where("id", "=", commandId)
       .where("status", "=", "dispatched")
-      .execute();
+      .executeTakeFirst();
+    if (command.numUpdatedRows === 0n)
+      throw new OpensteerError({ code: "conflict", message: "This run is no longer active." });
   });
 }
 
@@ -2122,24 +2128,25 @@ export async function retryCommand(
       .where("status", "=", "dispatched")
       .executeTakeFirst();
     if (!observed) return;
-    if (
-      observed.type === "trigger.execute" &&
-      observed.frameSentAt !== null &&
-      !options?.provenNotStarted
-    ) {
-      throw new OpensteerError({
-        code: "conflict",
-        message: "Cannot retry an automation firing after its dispatch frame was sent.",
-      });
-    }
     if (observed.type === "trigger.execute") {
-      await transaction
+      const [occurrence] = await transaction
         .selectFrom("triggerOccurrences")
-        .select("id")
+        .select([firingStopped.as("stopped"), "frameSentAt"])
         .where("commandId", "=", commandId)
         .orderBy("id", "asc")
         .forNoKeyUpdate()
         .execute();
+      // Sending the frame takes the same occurrence lock first.
+      if (
+        (observed.frameSentAt !== null || occurrence?.frameSentAt != null) &&
+        !options?.provenNotStarted
+      )
+        throw new OpensteerError({
+          code: "conflict",
+          message: "Cannot retry an automation firing after its dispatch frame was sent.",
+        });
+      if (occurrence?.stopped)
+        return cancelStoppedDispatch(transaction, commandId, options?.provenNotStarted);
     }
     const run = observed.runId
       ? await transaction
