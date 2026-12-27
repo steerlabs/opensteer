@@ -859,6 +859,31 @@ describe("a phone's screen control", () => {
     );
   });
 
+  it("names the profile and sign-ins lost when this phone signs out but keeps screen control", async () => {
+    state.enrollment = { state: "enrolled", runnerId: pixelApp, deploymentId: "dep_fixture" };
+    await open(
+      agentPhone,
+      async (host) => {
+        expect(
+          host.getSnapshot().browserProfiles.filter((profile) => profile.homeRunnerId === pixelApp),
+        ).toMatchObject([{ name: "Shopping" }]);
+        await act(async () => press("remove"));
+        expect(asked().message).toContain("When Alex's Mac receives the sign-out request");
+        expect(asked().message).toContain("stays listed with screen control only");
+        expect(asked().message).toContain("browser profile Shopping and the sign-ins saved in it");
+        expect(asked().message).toContain("restart the app");
+        expect(asked().message).not.toMatch(/Personal|automations|tasks waiting|passwords/i);
+        expect(asked().go).toMatchObject({ text: "Sign out", style: "destructive" });
+      },
+      (snapshot) => ({
+        ...listed(agentPhone, pixel)(snapshot),
+        browserProfiles: snapshot.browserProfiles.map((profile) =>
+          profile.name === "Shopping" ? { ...profile, homeRunnerId: pixelApp } : profile,
+        ),
+      }),
+    );
+  });
+
   it("tells a phone without screen control how to set it up, and signs it out and removes it", async () => {
     state.enrollment = { state: "enrolled", runnerId: pixelApp, deploymentId: "dep_fixture" };
     await open(
@@ -878,12 +903,11 @@ describe("a phone's screen control", () => {
         // control it leaves, its browser profiles are deleted, and the agents go on.
         await act(async () => press("remove"));
         expect(asked().title).toBe(`Sign out of Alex's Mac on this ${thisPhoneNoun}?`);
-        expect(asked().message).toMatch(
-          new RegExp(
-            `^This ${thisPhoneNoun} is removed from Alex's Mac\\. Browser profiles kept on this ${thisPhoneNoun} for it are deleted\\. Your agents (keep running|stay) on .+\\.$`,
-            "u",
-          ),
+        expect(asked().message).toContain(
+          `When Alex's Mac receives the sign-out request, this ${thisPhoneNoun} is removed. Browser profiles kept on this ${thisPhoneNoun} for it are deleted.`,
         );
+        expect(asked().message).toContain("restart the app");
+        expect(asked().message).toMatch(/ Your agents (keep running|stay) on .+\.$/u);
         expect(asked().go).toMatchObject({ text: "Sign out", style: "destructive" });
       },
       listed(agentPhone, pixelAppOnly),
@@ -903,7 +927,7 @@ describe("a phone's screen control", () => {
         await act(async () => press("remove"));
         expect(asked().title).toBe(`Sign out of Alex's Mac on this ${thisPhoneNoun}?`);
         expect(asked().message).toContain(
-          `This ${thisPhoneNoun} stays in Alex's Mac with screen control only. Browser profiles kept on this ${thisPhoneNoun} for it are deleted.`,
+          `When Alex's Mac receives the sign-out request, this ${thisPhoneNoun} stays listed with screen control only. Browser profiles kept on this ${thisPhoneNoun} for it are deleted.`,
         );
         expect(asked().message).toMatch(/ Your agents (keep running|stay) on .+\.$/u);
         expect(asked().go).toMatchObject({ text: "Sign out", style: "destructive" });

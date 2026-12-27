@@ -9,7 +9,8 @@ import {
   computerGlyph,
   computerVersionLine,
   deviceAsleepDetail,
-  deviceRemovalImpact,
+  computerRemovalCopy,
+  phoneRemovalWithProfiles,
   deviceTemporaryDetail,
   deviceWords,
   homeKeptWords,
@@ -25,7 +26,6 @@ import {
 import {
   phoneHasApp,
   phonePlatform,
-  phoneRemovalCopy,
   phoneScreenAttachedMacs,
   phoneScreenDisconnectCopy,
   phoneScreenMac,
@@ -209,37 +209,7 @@ function PendingDeviceDetail({
   );
 }
 
-export function deviceRemovalCopy(input: {
-  readonly machine: Pick<
-    MachineSummary,
-    "id" | "name" | "status" | "selfRunnerId" | "capabilities" | "device"
-  >;
-  readonly thisDevice: boolean;
-  readonly profiles: Parameters<typeof deviceRemovalImpact>[1];
-  readonly environments?: Parameters<typeof deviceRemovalImpact>[2];
-}): { readonly title: string; readonly body: string; readonly confirm: string } {
-  if (input.thisDevice)
-    return {
-      title: "Sign out and remove this computer?",
-      body: `Agents can no longer use this computer. Opensteer’s browser profiles here are deleted${
-        input.machine.device?.platform === "macos"
-          ? ", and so are the passwords, cards and iPhone passcodes saved in it"
-          : ""
-      }. Your files stay.`,
-      confirm: "Sign out and remove",
-    };
-  return {
-    title: `Remove ${input.machine.name}?`,
-    body: [
-      "It is signed out and your agent can’t use it.",
-      input.machine.status === "online" ? null : "It finishes the next time it connects.",
-      deviceRemovalImpact(input.machine, input.profiles, input.environments),
-    ]
-      .filter((part): part is string => part !== null)
-      .join(" "),
-    confirm: "Remove",
-  };
-}
+export { computerRemovalCopy as deviceRemovalCopy };
 
 function DeviceDetail({
   machine,
@@ -259,9 +229,6 @@ function DeviceDetail({
   const version = home && homeKind.kind === "server" ? null : computerVersionLine(machine);
   const phone = isPhoneMachine(machine);
   const platform = phonePlatform(machine);
-  const hasScreen = Boolean(machine.phoneDisplay);
-  // The Opensteer app is on it, so removing the phone signs it out.
-  const phoneApp = phone && (phoneHasApp(machine) || !hasScreen);
   const screenMac = phoneScreenMac(machine);
   const attachedMacs = phoneScreenAttachedMacs(machine);
   const hereDriver =
@@ -316,22 +283,13 @@ function DeviceDetail({
       .filter((driver) => driver.runnerId !== runnerId)
       .map((driver) => driver.runnerName);
   const removal = phone
-    ? phoneRemovalCopy({
-        name: machine.name,
-        deploymentName,
-        app: phoneApp,
-        screen: hasScreen,
-        ios: platform === "ios",
-      })
-    : {
-        label: leavesHere ? "Sign out and remove this computer" : "Remove",
-        ...deviceRemovalCopy({
-          machine,
-          thisDevice: leavesHere,
-          profiles: snapshot.browserProfiles,
-          environments: snapshot.environments,
-        }),
-      };
+    ? phoneRemovalWithProfiles(machine, snapshot.browserProfiles, deploymentName)
+    : computerRemovalCopy({
+        machine,
+        thisDevice: leavesHere,
+        profiles: snapshot.browserProfiles,
+        environments: snapshot.environments,
+      });
   const turnOff = phoneScreenTurnsOff(machine) ? phoneScreenTurnOffCopy(machine.name) : null;
   const confirmation =
     confirming?.kind === "disconnect"
