@@ -15,6 +15,26 @@ function client(respond: (input: RequestInfo | URL) => Response) {
 }
 
 describe("HostedOAuthBrokerClient refusals", () => {
+  it("ends status reads at shutdown but lets a result pull update its retry generation", async () => {
+    const stopping = new AbortController();
+    const requests: AbortSignal[] = [];
+    const broker = new HostedOAuthBrokerClient({
+      fetch: async (_, init) => {
+        requests.push(init!.signal!);
+        throw new Error("offline");
+      },
+      readSignal: stopping.signal,
+      hostCredential: "osc_host",
+      issuer: new URL("https://accounts.example.test"),
+    });
+    const id = HostedOAuthAttemptIdSchema.parse(`hoa_${crypto.randomUUID()}`);
+    await expect(broker.status(id)).rejects.toMatchObject({ retryable: true });
+    await expect(broker.pull(id)).rejects.toMatchObject({ retryable: true });
+    await expect(broker.acknowledge(id)).rejects.toMatchObject({ retryable: true });
+    stopping.abort();
+    expect(requests.map((signal) => signal.aborted)).toEqual([true, false, false]);
+  });
+
   it("redeems only a valid app return with the Host credential and validates the status", async () => {
     const attemptId = HostedOAuthAttemptIdSchema.parse(`hoa_${crypto.randomUUID()}`);
     const result = {

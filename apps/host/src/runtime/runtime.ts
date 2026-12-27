@@ -1315,6 +1315,7 @@ export async function createHostRuntime(
     const accountGrantVerifier = config.personalAccountIssuer
       ? new RemotePersonalAccountGrantVerifier({
           audience: config.canonicalOrigin.origin,
+          signal: stopping.signal,
           ...(options.personalAccountGrantFetch
             ? { fetch: options.personalAccountGrantFetch }
             : {}),
@@ -2381,6 +2382,7 @@ export async function createHostRuntime(
     const hostedOAuthBroker = hostedOAuthBrokerIssuer
       ? {
           broker: new HostedOAuthBrokerClient({
+            readSignal: stopping.signal,
             ...(options.accountControlFetch ? { fetch: options.accountControlFetch } : {}),
             hostCredential: async () => {
               return (
@@ -5428,6 +5430,7 @@ export async function createHostRuntime(
     const pluginCatalog = new PluginCatalog(
       new CatalogFeed({
         url: options.pluginCatalog?.url ?? officialCatalogUrl,
+        signal: stopping.signal,
         directory: join(dataDirectory, "plugin-catalog"),
         minimumEpoch: defaultPluginsEpoch,
       }),
@@ -5507,6 +5510,7 @@ export async function createHostRuntime(
     } satisfies Omit<PluginUpdaterOptions, "changed" | "directory" | "releaseVersion">;
     const pluginUpdater = new PluginUpdater({
       ...pluginSteps,
+      stopping: stopping.signal,
       company: { begin: (context) => companyPlugins.begin(context) },
       changed: (owner, pluginId) => pluginsChanged(owner, { pluginIds: [pluginId] }),
       directory: join(dataDirectory, "plugin-catalog"),
@@ -6058,6 +6062,7 @@ export async function createHostRuntime(
     const app = await createHostServer(
       {
         ...administrationServices,
+        fetch: fetchUntil(stopping.signal),
         superseded: () => leaseKeeper?.superseded === true,
         sealedHome,
         exportArchive: (output) =>
