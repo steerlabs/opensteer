@@ -272,6 +272,11 @@ export interface ResourceLifecycle {
    * and the grant stays as it is, so that a later use renews it.
    */
   readonly accountRenewing?: (account: Account) => Effect.Effect<boolean, StorageError>;
+  /**
+   * Asked before locking the app in the transaction that claims a managed webhook source.
+   * Returning false leaves setup, retries and removal for a later pass.
+   */
+  readonly webhookSourceReconciling?: () => Effect.Effect<boolean, StorageError>;
   /** Purge data derived from a permanently refused grant. The scope closes after settlement. */
   readonly accountAuthorizationLost?: (
     account: Account,

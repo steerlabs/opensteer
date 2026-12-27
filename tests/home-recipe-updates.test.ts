@@ -1722,6 +1722,58 @@ it.each([
   },
 );
 
+it.each([
+  // 1 GiB live database, 2560 MiB trial, 4600 MiB images. Only the data disk grows.
+  ["data full after pull", "", "20000", "2559", "2", false, "8960"],
+  ["data full when stopped", "stopped", "20000", "2559", "2", false, "8960"],
+  ["only system short after pull", "", "100", "2560", "2", true, ""],
+  ["data full before pull", "before-pull", "20000", "2559", "2", false, "8960"],
+  ["only system short before pull", "before-pull", "4599", "20000", "2", false, ""],
+  ["separate disks exactly fit", "before-pull", "4600", "2560", "2", true, ""],
+  ["shared disk short", "before-pull", "7159", "7159", "1", false, "13560"],
+  ["shared disk exactly fits", "before-pull", "7160", "7160", "1", true, ""],
+  ["unknown volume space", "", "20000", "unknown", "2", false, ""],
+  ["unknown image space", "before-pull", "unknown", "20000", "2", false, ""],
+  ["unknown volume device", "before-pull", "20000", "20000", "?", false, ""],
+] as const)(
+  "checks the filesystems that actually hold the trial and images: %s",
+  (_scenario, phase, systemFree, volumeFree, volumeDevice, fits, expected) => {
+    const result = spawnSync(
+      "bash",
+      [
+        "-c",
+        `
+    source "$1/common.sh"
+    source "$1/update-trial.sh"
+    docker() { echo /docker; }
+    release_image_mib() { echo 4600; }
+    postgres_tool() { echo 1073741824; }
+    awk() { if [[ \${!#} == /proc/meminfo ]]; then echo 1536; else command awk "$@"; fi; }
+    stat() {
+      case \${!#} in /docker) echo 1;; /docker/volumes) echo '${volumeDevice}';; *) return 1;; esac
+    }
+    df() {
+      case \${!#} in
+        /docker) used=2100; free='${systemFree}'; if [[ '${volumeDevice}' == 1 ]]; then used=6400; fi ;;
+        /docker/volumes) used=6400; free='${volumeFree}';;
+        *) return 1;;
+      esac
+      printf 'fs\\n/device 30000 %s %s 20%% /\\n' "$used" "$free"
+    }
+    request_update_space() { echo "$1"; }
+    room_for_trial "$2" || exit 75
+  `,
+        "trial",
+        source,
+        phase,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(result.status, result.stderr).toBe(fits ? 0 : 75);
+    expect(result.stdout.trim()).toBe(expected);
+  },
+);
+
 it("takes the database copy only once the old Home has stopped writing", () => {
   pinned(release("B"));
   const result = update(newer);

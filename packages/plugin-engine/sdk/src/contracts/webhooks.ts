@@ -268,8 +268,8 @@ export const WebhookSourceHost = Symbol.for("pluginEngine/WebhookSourceHost");
 export interface WebhookSourceDispatcher {
   /**
    * Reconcile up to `limit` webhook sources: saved intent first, then due retries. Succeeds with
-   * `true` when the batch was full of saved intent, so more may be waiting and the host should run
-   * another pass now instead of at its next wake.
+   * `true` when a full batch of saved intent made progress, so the host should run another pass
+   * now. A batch that could claim nothing waits for the next wake.
    */
   readonly tick: (limit: number) => Effect.Effect<boolean, StorageError>;
   /** When saved intent, a retry or an expired lease is next due; null when every source is ready. */

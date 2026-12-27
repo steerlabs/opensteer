@@ -116,6 +116,7 @@ import {
   hasUnfinishedPluginWorkflows,
   pluginAccountRecords,
   pluginRenewalsUnderWay,
+  pluginWebhookChangesUnderWay,
   skipRestoredPluginSchedules,
 } from "../plugins/engine-storage.js";
 import { PluginStopCoordinator } from "../plugins/plugin-stop-coordinator.js";
@@ -6448,6 +6449,7 @@ export async function createHostRuntime(
       inFlight: () => readHomeWorkInFlight(database),
       changesRunning: () => sealedHome.holders(),
       renewalsUnderWay: () => pluginRenewalsUnderWay(database),
+      webhookChangesUnderWay: () => pluginWebhookChangesUnderWay(database),
       fence: (sealed) => sealedHome.fence(sealed),
       // The copy a move takes along then knows that no watch runs any more.
       stopWork: async () => {
