@@ -26,6 +26,7 @@ import {
   replyPlaces,
   sameConversationSurfaceSource,
 } from "./surfaces.js";
+import { placeList } from "./places.js";
 import { ThreadStateProjection } from "./thread-state.js";
 
 const base = new MockHostClient({ latencyMs: 0 }).getSnapshot();
@@ -154,6 +155,35 @@ describe("liveWork", () => {
 });
 
 describe("a conversation's tabs", () => {
+  it("visits the layout once for all working tasks and again only when it changes", () => {
+    const tabs = Array.from({ length: 150 }, (_, i) =>
+      page(`tab-${i}`, "example.com", i === 1 ? [threadId(1), threadId(2)] : []),
+    );
+    const source = snapshot([], tabs);
+    const places = placeList(source);
+    let visits = 0;
+    places.forEach((place, index) => {
+      Object.defineProperty(places, index, {
+        get() {
+          visits++;
+          return place;
+        },
+      });
+    });
+    for (let i = 1; i <= 60; i++) {
+      const keys = conversationSurfaces(source, threadId(i)).map((item) => item.key);
+      expect(keys).toEqual(i <= 2 ? ["tab-1"] : []);
+    }
+    expect(visits).toBeLessThanOrEqual(tabs.length + 2);
+    visits = 0;
+    expect(conversationSurfaces({ ...source }, threadId(3))).toEqual([]);
+    expect(visits).toBe(0);
+
+    const changed = snapshot([], [page("tab-1", "example.com", [threadId(3)])]);
+    expect(conversationSurfaces(changed, threadId(1))).toEqual([]);
+    expect(conversationSurfaces(changed, threadId(3)).map((item) => item.key)).toEqual(["tab-1"]);
+  });
+
   it("lists every kind of tab its work uses in the person's order, a worker's included", () => {
     const worker = threadId(2);
     const source = {
@@ -162,7 +192,7 @@ describe("a conversation's tabs", () => {
         [
           tabFixture({ tabId: tabId("phone"), kind: "phone", usedBy: [{ taskId: worker }] }),
           page("unused", "example.com"),
-          page("page", "amazon.com", [threadId(1)]),
+          page("page", "amazon.com", [threadId(1), worker]),
           tabFixture({ tabId: tabId("window"), kind: "window", usedBy: [{ taskId: threadId(1) }] }),
         ],
       ),
@@ -179,7 +209,10 @@ describe("a conversation's tabs", () => {
       "page",
       "window",
     ]);
-    expect(conversationSurfaces(source, worker).map((item) => item.key)).toEqual(["phone"]);
+    expect(conversationSurfaces(source, worker).map((item) => item.key)).toEqual(["phone", "page"]);
+    expect(
+      conversationSurfaces({ ...source, assignments: {} }, threadId(1)).map((item) => item.key),
+    ).toEqual(["page", "window"]);
     expect(sameConversationSurfaceSource(source, { ...source, browserProfiles: [] })).toBe(false);
     expect(sameConversationSurfaceSource(source, { ...source })).toBe(true);
   });
