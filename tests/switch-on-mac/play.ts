@@ -264,8 +264,10 @@ class Computer {
     );
     await this.signIn("Continue with Google");
     const offered = [first, "Continue", "Skip for now", "Open Opensteer"];
+    // A computer added to an Opensteer can show that Opensteer's page before its own first step.
+    let begun = false;
     await until("the New task page", 300_000, async () => {
-      if ((await this.text()).includes("What do you want to get done")) return true;
+      if (begun && (await this.text()).includes("What do you want to get done")) return true;
       const page = await this.page();
       for (const name of offered) {
         const button = page
@@ -274,6 +276,7 @@ class Computer {
           .first();
         if ((await button.isVisible()) && (await button.isEnabled())) {
           await button.click({ timeout: 3_000 });
+          if (name === first) begun = true;
           say(this.name, "pressed", name);
           await pause(1_500);
           return false;
