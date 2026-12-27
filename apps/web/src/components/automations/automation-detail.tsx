@@ -32,16 +32,23 @@ import { Popover } from "../popover.js";
 import { usePopUps } from "../pop-up.js";
 import { conversationPath, useMinuteClock } from "../../ui-utils.js";
 import {
+  automationArchiveNotice,
+  automationPauseNotice,
   automationShape,
   prunedOutputNotice,
+  reminderNeedsRepair,
+  reminderTimeHelp,
+  reminderTimePassed,
   runOutcome,
   runOutput,
   scheduleStatusWord,
+  showRunNow,
   describeEvent,
   describeRepeating,
   formatFullMoment,
   formatCountdown,
   formatMoment,
+  inactiveWatchDescription,
   latestRun,
   placeAutomation,
   withAutomationWait,
@@ -76,15 +83,7 @@ function AutomationDetail({ triggerId }: { readonly triggerId: string }) {
     <div className="page">
       <PageTopbar onOpenNavigation={openMobileNavigation} title="Automation" />
       <div className="page__inner">
-        {missing ? (
-          <>
-            <PageHeader back={<BackToAutomations />} title="Automation not found" />
-            <p className="card__empty">
-              It was deleted, or it belongs to someone else. Its messages stay in their
-              conversation.
-            </p>
-          </>
-        ) : null}
+        {missing ? <PageHeader back={<BackToAutomations />} title="Automation not found" /> : null}
         {error && !detail && !missing ? (
           <>
             <PageHeader back={<BackToAutomations />} title="Automation" />
@@ -178,13 +177,14 @@ function AutomationView({
   const problem = placement?.problem ?? null;
   const schedule =
     detail.revision.source.kind === "schedule" ? detail.revision.source.schedule : null;
-  const onceAt = schedule?.kind === "at" ? schedule.at : null;
-  const elapsed = onceAt !== null && Date.parse(onceAt) <= now;
+  const needsRepair = reminderNeedsRepair(detail);
+  const onceAt = schedule?.kind === "at" && !needsRepair ? schedule.at : null;
+  const elapsed = reminderTimePassed(summary.source, now);
   const [pending, setPending] = useState(false);
   const [changingTime, setChangingTime] = useState(false);
-  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [confirmingArchive, setConfirmingArchive] = useState(false);
   const [secretsUnreadableDetected, setSecretsUnreadableDetected] = useState(false);
-  const deleteRef = useRef<HTMLButtonElement | null>(null);
+  const archiveRef = useRef<HTMLButtonElement | null>(null);
   const conversation = conversationPath(trigger.anchorThreadId);
   const conversationTitle = conversationName(detail.anchorThreadTitle);
 
@@ -229,7 +229,7 @@ function AutomationView({
         if (outcome.issue) popUps.failed(presentClientIssue(outcome.issue).title);
         return "";
       }
-      return "Running now";
+      return "Queued";
     });
 
   const cancelRun = (occurrenceId: string) =>
@@ -244,9 +244,9 @@ function AutomationView({
       return "Canceled";
     });
 
-  const remove = () =>
+  const archive = () =>
     act(async () => {
-      setConfirmingDelete(false);
+      setConfirmingArchive(false);
       await client.dispatch({
         idempotencyKey: mutationIdempotencyKey(`trigger-status:${trigger.id}`),
         status: "archived",
@@ -254,15 +254,13 @@ function AutomationView({
         type: "trigger.status.set",
       });
       void navigate("/automations");
-      return `Deleted “${trigger.name}”`;
+      return `Archived “${trigger.name}”`;
     });
 
-  // Choosing a new time is choosing that it should go off: a paused one is
-  // resumed with it.
   const changeTime = (at: string) =>
     act(async () => {
       if (!schedule || schedule.kind !== "at") return null;
-      await client.dispatch({
+      const saved = await client.dispatch({
         idempotencyKey: mutationIdempotencyKey(`trigger-update:${trigger.id}`),
         input: {
           expectedRevisionId: detail.revision.id,
@@ -271,28 +269,23 @@ function AutomationView({
         triggerId: trigger.id,
         type: "trigger.update",
       });
-      if (trigger.status === "paused") {
-        await client.dispatch({
-          idempotencyKey: mutationIdempotencyKey(`trigger-status:${trigger.id}`),
-          status: "active",
-          triggerId: trigger.id,
-          type: "trigger.status.set",
-        });
-      }
       await refresh();
       setChangingTime(false);
+      if (saved.type === "trigger.update" && saved.trigger.status === "paused") {
+        return "Time saved. Choose Resume to turn the reminder back on.";
+      }
       return `Moved to ${formatMoment(at, Date.now(), true)}`;
     });
 
-  const canResume = trigger.status === "paused" && !(shape === "once" && elapsed);
-  const canPause = trigger.status === "active" && shape !== "once";
-  const canRun = shape !== "watch";
+  const canResume = trigger.status === "paused" && !elapsed && !needsRepair;
+  const pauseNotice = automationPauseNotice(trigger);
+  const canRun = showRunNow(summary.source);
 
   return (
     <>
       <PageHeader
         back={<BackToAutomations />}
-        description={statusSentence({ detail, machine, now, problem, shape })}
+        description={statusSentence({ detail, machine, now, problem })}
         title={trigger.name}
       />
 
@@ -304,12 +297,13 @@ function AutomationView({
           conversationTitle={conversationTitle}
           detail={detail}
           problem={problem}
+          timeHelp={needsRepair ? null : reminderTimeHelp(summary, now, "web")}
         />
       ) : null}
 
       {archived ? null : (
         <div className="automation-actions">
-          {shape === "once" ? (
+          {onceAt !== null ? (
             <button
               aria-expanded={changingTime}
               className={`btn btn--small${problem ? " btn--primary" : ""}`}
@@ -340,8 +334,9 @@ function AutomationView({
               Run now
             </button>
           ) : null}
-          {canPause ? (
+          {trigger.status === "active" ? (
             <button
+              aria-describedby={pauseNotice ? "automation-pause-note" : undefined}
               className="btn btn--small"
               disabled={pending}
               onClick={() => void setStatus("paused")}
@@ -354,43 +349,45 @@ function AutomationView({
             aria-haspopup="dialog"
             className="btn btn--small btn--ghost btn--danger"
             disabled={pending}
-            onClick={() => setConfirmingDelete(true)}
-            ref={deleteRef}
+            onClick={() => setConfirmingArchive(true)}
+            ref={archiveRef}
             type="button"
           >
-            Delete
+            Archive
           </button>
-          {confirmingDelete && deleteRef.current ? (
+          {confirmingArchive && archiveRef.current ? (
             <Popover
-              anchor={deleteRef.current}
+              anchor={archiveRef.current}
               className="automation-confirm"
-              label={`Delete ${trigger.name}?`}
-              onClose={() => setConfirmingDelete(false)}
+              label={`Archive ${trigger.name}?`}
+              onClose={() => setConfirmingArchive(false)}
               role="dialog"
             >
-              <p className="automation-confirm__question">Delete “{trigger.name}”?</p>
-              <p className="automation-confirm__detail">
-                It won’t run again, and this can’t be undone. What it already said stays in its
-                conversation.
-              </p>
+              <p className="automation-confirm__question">Archive “{trigger.name}”?</p>
+              <p className="automation-confirm__detail">{automationArchiveNotice(trigger.kind)}</p>
               <div className="automation-confirm__actions">
                 <button
                   className="btn btn--small btn--ghost"
                   data-autofocus
-                  onClick={() => setConfirmingDelete(false)}
+                  onClick={() => setConfirmingArchive(false)}
                   type="button"
                 >
                   Keep it
                 </button>
                 <button
                   className="btn btn--small btn--danger"
-                  onClick={() => void remove()}
+                  onClick={() => void archive()}
                   type="button"
                 >
-                  Delete
+                  Archive
                 </button>
               </div>
             </Popover>
+          ) : null}
+          {pauseNotice ? (
+            <span className="field__hint" id="automation-pause-note">
+              {pauseNotice}
+            </span>
           ) : null}
         </div>
       )}
@@ -540,30 +537,30 @@ function statusSentence(input: {
   readonly machine: string | null;
   readonly now: number;
   readonly problem: string | null;
-  readonly shape: ReturnType<typeof automationShape>;
 }): string {
-  const { detail, machine, now, problem, shape } = input;
+  const { detail, machine, now, problem } = input;
   const { trigger } = detail;
   const latest = detail.occurrences[0];
   const source = detail.revision.source;
-  if (trigger.status === "archived") {
-    return shape === "once" && latest?.status === "succeeded"
-      ? `It ran ${formatMoment(latest.completedAt ?? latest.createdAt, now, true)} and is finished.`
-      : "It was deleted and won’t run again.";
-  }
+  if (trigger.status === "archived") return "Archived. No new runs can start.";
   if (latest?.status === "pending" && problem) return "Waiting to run.";
   if (latest?.status === "pending" || latest?.status === "running") {
     const run = latestRun(summaryOf(detail).latestOccurrence, now);
     if (run?.text === "Waiting for its computer") return "Waiting for its computer to run it.";
     if (run) return `${run.text}.`;
   }
-  if (problem && source.kind === "schedule" && source.schedule.kind === "at") {
-    return `It was due ${formatMoment(source.schedule.at, now, true)}.`;
-  }
   if (trigger.status === "paused") {
-    return trigger.pauseReason
+    return trigger.pauseReason || source.kind === "watch"
       ? `${scheduleStatusWord(trigger.status, trigger.pauseReason)}.`
-      : "Paused. It won’t run until you resume it.";
+      : "Paused. It won’t run automatically.";
+  }
+  if (
+    problem &&
+    source.kind === "schedule" &&
+    source.schedule.kind === "at" &&
+    reminderTimePassed(source, now)
+  ) {
+    return `It was due ${formatMoment(source.schedule.at, now, true)}.`;
   }
   if (source.kind === "webhook") return "It runs each time its webhook is called.";
   if (source.kind === "watch") {
@@ -572,8 +569,8 @@ function statusSentence(input: {
       : "It keeps running, watching for changes.";
   }
   return source.schedule.kind === "cron"
-    ? "It runs on its schedule until you pause or delete it."
-    : "It runs once, then it’s done.";
+    ? "It runs on its schedule until you pause or archive it."
+    : "It’s scheduled to run once.";
 }
 
 /** What went wrong, the program's own words for it, and where Opensteer can help fix it. */
@@ -582,11 +579,13 @@ function ProblemNotice({
   conversationTitle,
   detail,
   problem,
+  timeHelp,
 }: {
   readonly conversation: string;
   readonly conversationTitle: string;
   readonly detail: TriggerDetail;
   readonly problem: string;
+  readonly timeHelp: string | null;
 }) {
   const latest = detail.occurrences[0];
   const reported =
@@ -598,8 +597,12 @@ function ProblemNotice({
         <p className="automation-problem__what">{problem}</p>
         {reported ? <InlineFailure>{reported.trim()}</InlineFailure> : null}
         <p className="automation-problem__help">
-          Ask Opensteer in <AreaLink to={conversation}>{conversationTitle}</AreaLink> to look into
-          it, or change it here.
+          {timeHelp ?? (
+            <>
+              Ask Opensteer in <AreaLink to={conversation}>{conversationTitle}</AreaLink> to look
+              into it, or change it here.
+            </>
+          )}
         </p>
       </div>
     </InlineFailure>
@@ -646,6 +649,9 @@ function When({
         ) : null}
       </>
     );
+  }
+  if (shape === "watch" && detail.trigger.status !== "active") {
+    return inactiveWatchDescription(detail.activation);
   }
   if (shape === "watch" && detail.activation) {
     const state = watchState(detail.activation.observed, detail.activation.contactLostAt, now);
@@ -815,7 +821,6 @@ function RunRow({
   const reply = downstream[0];
   const error = triggerOccurrenceErrorMessage(occurrence.error);
   const output = runOutput(occurrence);
-  const started = occurrence.event.source.kind === "manual" ? "You ran it" : null;
   return (
     <div className="automation-run">
       <span className={`automation-run__glyph automation-run__glyph--${glyph.tone}`}>
@@ -826,7 +831,9 @@ function RunRow({
           <time dateTime={occurrence.createdAt} title={formatFullMoment(occurrence.createdAt)}>
             {formatMoment(occurrence.createdAt, now)}
           </time>
-          {started ? <span className="automation-run__source">{started}</span> : null}
+          {occurrence.event.source.kind === "manual" ? (
+            <span className="automation-run__source">Manual run</span>
+          ) : null}
         </span>
         <span className="automation-run__outcome">
           {runOutcome(

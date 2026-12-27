@@ -36,6 +36,12 @@ export function automationShape(source: TriggerSource): AutomationShape {
   return source.schedule.kind === "at" ? "once" : "repeating";
 }
 
+/** A manual run is separate from a scheduled reminder and would leave it armed. */
+export function showRunNow(source: TriggerSource): boolean {
+  const shape = automationShape(source);
+  return shape === "repeating" || shape === "webhook";
+}
+
 export const automationGlyph = {
   once: "clock",
   repeating: "repeat",
@@ -44,6 +50,9 @@ export const automationGlyph = {
 } as const satisfies Record<AutomationShape, string>;
 
 export type AutomationGroup = "attention" | "upcoming" | "repeating" | "events" | "paused";
+
+export const upcomingReminderNote =
+  "A reminder leaves this list when its scheduled run succeeds. Any messages stay in their conversations.";
 
 /** The page's sections, in the order a person reads them. */
 export const automationGroups: readonly { readonly id: AutomationGroup; readonly title: string }[] =
@@ -72,17 +81,15 @@ export interface AutomationPlacement {
 
 /**
  * Where one automation belongs. Something needs its owner when Opensteer
- * paused it, when its last run failed, or when a one-time automation's moment
- * came and went without a successful run — a successful one finishes it and it
- * leaves the list.
+ * paused it, when its last run failed, or when a reminder missed its scheduled time.
  */
 export function placeAutomation(summary: PlaceableAutomation, now: number): AutomationPlacement {
   const shape = automationShape(summary.source);
   if (summary.status === "paused") {
-    if (summary.pauseReason) return attention(summary.pauseReason);
-    if (shape === "once" && onceAt(summary.source) <= now) {
-      return attention("Its time passed while it was paused.");
+    if (reminderTimePassed(summary.source, now)) {
+      return attention([reminderTimeWarning, summary.pauseReason].filter(Boolean).join(" "));
     }
+    if (summary.pauseReason) return attention(summary.pauseReason);
     return { group: "paused", problem: null };
   }
   if (summary.waitingReason) return attention(summary.waitingReason);
@@ -142,7 +149,7 @@ export function placeAutomation(summary: PlaceableAutomation, now: number): Auto
       );
     case "succeeded":
     case undefined:
-      return attention("Its time passed before it could run.");
+      return attention(reminderTimeWarning);
   }
 }
 
@@ -150,10 +157,45 @@ function attention(problem: string): AutomationPlacement {
   return { group: "attention", problem };
 }
 
-function onceAt(source: TriggerSource): number {
-  return source.kind === "schedule" && source.schedule.kind === "at"
-    ? Date.parse(source.schedule.at)
-    : Number.POSITIVE_INFINITY;
+const reminderTimeWarning = "Its scheduled time has passed.";
+
+export function reminderTimePassed(source: TriggerSource, now: number): boolean {
+  return (
+    source.kind === "schedule" &&
+    source.schedule.kind === "at" &&
+    Date.parse(source.schedule.at) <= now
+  );
+}
+
+/** A reminder without a script needs repair before the Home accepts a time edit or Resume. */
+export function reminderNeedsRepair({ revision }: TriggerDetail): boolean {
+  return revision.script === null && automationShape(revision.source) === "once";
+}
+
+/** An elapsed reminder can still be queued or running. Only suggest a new time
+ * for a missed or failed reminder, or one that can't resume at its original time. */
+export function reminderTimeHelp(
+  reminder: PlaceableAutomation,
+  now: number,
+  surface: "web" | "mobile",
+): string | null {
+  if (
+    reminder.status === "archived" ||
+    reminder.nextFireAt ||
+    !reminderTimePassed(reminder.source, now)
+  )
+    return null;
+  if (
+    reminder.status === "active" &&
+    reminder.latestOccurrence &&
+    reminder.latestOccurrence.status !== "failed"
+  )
+    return null;
+  const action =
+    surface === "mobile" ? "Use Change time on the web or your Mac" : "Choose Change time";
+  return reminder.status === "paused"
+    ? `${action}, then choose Resume.`
+    : `${action} to set a new time.`;
 }
 
 export interface AutomationSection<Item extends PlaceableAutomation = TriggerSummary> {
@@ -167,7 +209,18 @@ export function sectionAutomations<Item extends PlaceableAutomation>(
   items: readonly Item[],
   now: number,
 ): readonly AutomationSection<Item>[] {
-  const placed = items.map((item) => ({ ...placeAutomation(item, now), item }));
+  const placed = items.map((item) => {
+    const { group, problem } = placeAutomation(item, now);
+    // The warning takes the place of the status in a list row.
+    if (item.status === "paused" && reminderTimePassed(item.source, now)) {
+      return {
+        group,
+        item,
+        problem: `${scheduleStatusWord(item.status, item.pauseReason)}. ${problem}`,
+      };
+    }
+    return { group, item, problem };
+  });
   return automationGroups.flatMap(({ id, title }) => {
     const members = placed
       .filter(({ group }) => group === id)
@@ -370,8 +423,12 @@ export function watchState(
   }
 }
 
-/** A run not started this long after it was queued is waiting on its computer. */
-const startGraceMilliseconds = 60_000;
+/** After a minute, say what a queued run is waiting for. */
+function pendingRun(createdAt: string, now: number): { text: string; tone: Tone } {
+  return now - Date.parse(createdAt) < 60_000
+    ? { text: "Queued", tone: "accent" }
+    : { text: "Waiting for its computer", tone: "warn" };
+}
 
 function exitCodeSuffix(exitCode: number | null | undefined): string {
   return exitCode !== null && exitCode !== undefined ? ` (exit ${exitCode})` : "";
@@ -407,9 +464,7 @@ export function latestRun(
           }
         : { text: "Running now", tone: "accent" };
     case "pending":
-      return now - Date.parse(occurrence.createdAt) < startGraceMilliseconds
-        ? { text: "Starting", tone: "accent" }
-        : { text: "Waiting for its computer", tone: "warn" };
+      return pendingRun(occurrence.createdAt, now);
   }
 }
 
@@ -425,9 +480,7 @@ export function runOutcome(
   const exit = exitCodeSuffix(occurrence.exitCode);
   switch (occurrence.status) {
     case "pending":
-      return now - Date.parse(occurrence.createdAt) < 60_000
-        ? "Starting"
-        : "Waiting for its computer";
+      return pendingRun(occurrence.createdAt, now).text;
     case "running":
       return occurrence.contactLostAt
         ? `Running as far as Opensteer knows — contact lost ${formatMoment(occurrence.contactLostAt, now, true)}`
@@ -465,6 +518,37 @@ export function runOutput(occurrence: TriggerOccurrence): string | null {
   return parts.length > 0 ? parts.join("\n\n") : null;
 }
 
+const watchStopWarning = "The watch may still be running.";
+
+/** A stop request can reach the Home before its computer confirms the stop. */
+export function watchStopUnconfirmed(activation: TriggerDetail["activation"]): boolean {
+  return (
+    activation !== null && activation.observed !== "stopped" && activation.observed !== "expired"
+  );
+}
+
+export function inactiveWatchDescription(activation: TriggerDetail["activation"]): string {
+  return watchStopUnconfirmed(activation) ? watchStopWarning : "Continuous watch";
+}
+
+/** A watch runs continuously and has no queue of individual runs. */
+function stopEffects(kind: TriggerSummary["kind"]): string {
+  return kind === "watch"
+    ? `asks the watch to stop and closes its pending approval requests. ${watchStopWarning}`
+    : "cancels queued runs, asks running ones to stop and closes this automation’s pending approval requests.";
+}
+
+export function automationPauseNotice(
+  automation: Pick<TriggerSummary, "kind" | "status">,
+): string | undefined {
+  return automation.status === "active" ? `Pausing ${stopEffects(automation.kind)}` : undefined;
+}
+
+export function automationArchiveNotice(kind: TriggerSummary["kind"]): string {
+  const history = kind === "watch" ? "logs" : "run history";
+  return `Archiving removes it from the list and permanently prevents new runs. It ${stopEffects(kind)} The script, ${history}, messages and saved secrets stay. You can still remove secrets.`;
+}
+
 export function scheduleStatusWord(
   status: TriggerSummary["status"],
   pauseReason: string | null,
@@ -474,6 +558,6 @@ export function scheduleStatusWord(
       ? "Paused by Opensteer"
       : "Paused"
     : status === "archived"
-      ? "Deleted"
+      ? "Archived"
       : "Active";
 }

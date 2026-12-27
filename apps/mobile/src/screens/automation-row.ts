@@ -4,6 +4,7 @@ import {
   formatMoment,
   formatNextRun,
   latestRun,
+  upcomingReminderNote,
   watchState,
   type AutomationSection,
   type ScheduleItem,
@@ -135,8 +136,7 @@ function watchTrailing(watch: ScheduleItem["watch"]): AutomationRowTrailing {
 
 /** A section's words under its rows, where it has any. */
 export function sectionNote(id: AutomationSection["id"]): string | null {
-  if (id === "upcoming") return "Once a one-time automation has run, it leaves this list.";
-  return null;
+  return id === "upcoming" ? upcomingReminderNote : null;
 }
 
 /** The props both platforms' lists draw from. */
