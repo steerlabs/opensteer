@@ -32,6 +32,8 @@ interface Session {
   runId: RunId;
   readonly running: Map<string, Running>;
   state: "live" | "stopping" | "retiring";
+  /** Its engine is ending: what runs now is what its task will hear of. */
+  ending?: true;
   scrub: (text: string) => string;
   listener?: NodeJS.Timeout;
   detachedCheck?: NodeJS.Timeout;
@@ -78,6 +80,7 @@ export class BackgroundWork {
     session.runId = runId;
     session.scrub = scrub;
     session.state = "live";
+    delete session.ending;
     return (event: HarnessBackgroundEvent) => {
       if (this.#sessions.get(scope) !== session || session.state !== "live") return;
       const previous = session.running.get(event.id);
@@ -204,9 +207,10 @@ export class BackgroundWork {
     look: () => Promise<readonly { readonly id: string; readonly program: string }[] | undefined>,
   ): Promise<void> {
     const session = this.#sessions.get(scope);
-    if (!session) return;
+    if (!session || session.ending) return;
     const found = await look().catch(() => undefined);
-    if (this.#sessions.get(scope) !== session) return;
+    // A look that began before its engine's end may come back when all has ended already.
+    if (this.#sessions.get(scope) !== session || session.ending) return;
     if (found) {
       const ids = new Set(found.map(({ id }) => id));
       let ended = false;
@@ -292,7 +296,10 @@ export class BackgroundWork {
   /** An engine may report cancellation as it closes. The Runner knows why it closed. */
   retiring(scope: string) {
     const session = this.#sessions.get(scope);
-    if (session?.state === "live") session.state = "retiring";
+    if (!session) return;
+    if (session.state === "live") session.state = "retiring";
+    session.ending = true;
+    clearTimeout(session.detachedCheck);
   }
 
   /** The session ended, and what it had running with it, which its agent does not know. */

@@ -141,6 +141,29 @@ it("lists what the agent detached, stays for none of it, and tells the task when
   tracker.close();
 });
 
+it("tells of all that ran when its engine began to end, whatever a late look finds", async () => {
+  const { tracker, lists, reports, publish } = setup();
+  publish({ type: "ended", id: "one", outcome: "completed" });
+  const build = { id: "a", program: "build" };
+  const look = vi.fn(async () => [build]);
+  await tracker.follow("scope", look);
+  // One look is on its way as the engine begins to end, and the next one is due soon after.
+  const late = Promise.withResolvers<never[]>();
+  const looking = tracker.follow("scope", () => late.promise);
+  tracker.retiring("scope");
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(look).toHaveBeenCalledOnce();
+  late.resolve([]);
+  await looking;
+  await tracker.follow("scope", async () => []);
+  expect(lists().at(-1)).toMatchObject({ items: [{ id: "a" }] });
+  tracker.retire("scope", true, "Stopped to make room for another engine.");
+  expect(reports()).toMatchObject([
+    { text: "Stopped to make room for another engine.\n- build", wakes: false },
+  ]);
+  tracker.close();
+});
+
 it("lets this Runner restart while only news that is on disk waits for the Home", async () => {
   const { tracker, publish, binding } = setup();
   publish({ type: "ended", id: "one", outcome: "completed" });

@@ -106,6 +106,24 @@ it("forgets a unit only after two looks without it, and none for a look without 
   expect(restarted.tell).not.toHaveBeenCalled();
 });
 
+it("looks again after a first look without an answer", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const running: { units: Units | undefined } = { units: undefined };
+  const { kept, list } = runner("one", running);
+  kept.look(first, run);
+  await vi.advanceTimersByTimeAsync(2_000);
+  await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+  running.units = [{ name: "build.service", threadId: first }];
+  await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1));
+  await vi.advanceTimersByTimeAsync(60_000);
+  const noted = async () =>
+    JSON.parse(await readFile(join(directory, "kept-units.json"), "utf8")).units;
+  await vi.waitFor(async () =>
+    expect(await noted()).toEqual([{ name: "build.service", runId: run, threadId: first }]),
+  );
+  await kept.close();
+});
+
 it("tells a loss that it cannot note, and the next Runner tells the same", async () => {
   const before = runner("one", { units: [{ name: "build.service", threadId: first }] });
   before.kept.look(first, run);

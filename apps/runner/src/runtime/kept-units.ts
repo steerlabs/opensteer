@@ -46,6 +46,8 @@ export class KeptUnits {
   #timer: NodeJS.Timeout | undefined;
   /** Whether the timer waits because a Run ended. */
   #due = false;
+  /** The last look found no answer, or it could not be noted: nobody knows what runs. */
+  #unanswered = false;
   #closed = false;
 
   constructor(options: {
@@ -79,7 +81,7 @@ export class KeptUnits {
   async close(): Promise<void> {
     this.#closed = true;
     clearTimeout(this.#timer);
-    if (this.#due) await this.#look();
+    if (this.#due || this.#unanswered) await this.#look();
     await this.#work;
   }
 
@@ -113,8 +115,11 @@ export class KeptUnits {
   #look(): Promise<void> {
     this.#due = false;
     return this.#then(async () => {
+      this.#unanswered = true;
       const found = await this.#list();
-      if (found) await this.#keep(found);
+      if (!found) return;
+      await this.#keep(found);
+      this.#unanswered = false;
     }).then(() => {
       if (!this.#due) this.#wait();
     });
@@ -140,10 +145,10 @@ export class KeptUnits {
       await this.#save({ ...this.#note, units });
   }
 
-  /** While there are any, so that one that ended by itself is not called lost later. */
+  /** While there are any, or may be, so that one that ended by itself is not called lost later. */
   #wait(ms = 60_000) {
     clearTimeout(this.#timer);
-    if (this.#closed || !(this.#due || this.#note.units.length)) return;
+    if (this.#closed || !(this.#due || this.#unanswered || this.#note.units.length)) return;
     this.#timer = setTimeout(() => void this.#look(), ms).unref();
   }
 
