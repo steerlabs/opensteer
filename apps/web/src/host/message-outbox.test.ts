@@ -574,11 +574,11 @@ describe("Edit's hand-back to the composer draft", () => {
     drafts.update(key, {
       quote: { messageId: createId("message"), attribution: "Other", excerpt: "Other" },
     });
-    expect(restoreComposerDraft(drafts, scope, entry, () => environmentId)).toBe("occupied");
+    expect(restoreComposerDraft(drafts, scope, entry, environmentId)).toBe("occupied");
     expect(drafts.read(key)?.text).toBe("Newer draft");
     drafts.update(key, { quote: null });
-    expect(restoreComposerDraft(drafts, scope, entry, () => environmentId)).toBe("restored");
-    expect(restoreComposerDraft(drafts, scope, entry, () => environmentId)).toBe("restored");
+    expect(restoreComposerDraft(drafts, scope, entry, environmentId)).toBe("restored");
+    expect(restoreComposerDraft(drafts, scope, entry, environmentId)).toBe("restored");
     expect(drafts.read(key)).toMatchObject({
       files: [{ part: file }],
       quote: { messageId: quotedMessageId },

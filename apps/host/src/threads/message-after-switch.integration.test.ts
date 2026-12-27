@@ -119,6 +119,7 @@ async function home(f: StoreFixture) {
   return {
     account,
     connected,
+    unreachable: (runnerId: RunnerId) => runners.revoke(runnerId),
     laptop,
     task,
     know: (known: boolean) => {
@@ -142,11 +143,17 @@ async function home(f: StoreFixture) {
         },
         idempotencyKey,
       }),
-    start: (idempotencyKey: string, harnessInstanceId: HarnessInstanceId, folder?: string) =>
+    /** Without `chosen`, for the main computer: a device names only another one. */
+    start: (
+      idempotencyKey: string,
+      harnessInstanceId: HarnessInstanceId,
+      folder?: string,
+      chosen: EnvironmentId | null = task.environmentId,
+    ) =>
       threads.start(person, {
         type: "thread.start",
         content: [{ type: "text", text: idempotencyKey }],
-        environmentId: task.environmentId,
+        ...(chosen ? { environmentId: chosen } : {}),
         execution: {
           accessMode: "approval-required",
           harnessInstanceId,
@@ -353,6 +360,46 @@ describeStore("what a person wrote before the main computer changed, and sent af
       reason: "folder-left-in-cloud",
       retryable: false,
     });
+  });
+
+  it("a new task for the main computer starts on the one that is it now", async ({
+    storeFixture: f,
+  }) => {
+    const h = await home(f);
+    h.connected(h.task.runnerId, h.task.environmentId);
+    const work = await h.account(h.task.environmentId, "Work");
+    const before = await h.start("before", work.id, undefined, null);
+    expect(before.thread.environmentId).toBe(h.task.environmentId);
+    await h.switchToLaptop({ cloud: false });
+    const counterpart = await h.takeOver();
+    const there = {
+      environmentId: h.laptop.environmentId,
+      harnessInstanceId: counterpart(work.id),
+    };
+    // Whether the former one, an ordinary computer now, can be reached or not.
+    for (const reached of [true, false]) {
+      if (!reached) await h.unreachable(h.task.runnerId);
+      const started = await h.start(`waited ${reached}`, work.id, undefined, null);
+      expect(started.thread).toMatchObject(there);
+      expect(await placeOf(f, started.run!.id)).toEqual(there);
+      expect(await h.start(`waited ${reached}`, work.id, undefined, null)).toMatchObject({
+        wasDuplicate: true,
+        thread: { id: started.thread.id },
+      });
+    }
+    expect(await h.start("before", work.id, undefined, null)).toMatchObject({
+      wasDuplicate: true,
+      thread: { id: before.thread.id },
+    });
+    // What the person chose there stays there: the computer itself, or a folder on it.
+    for (const start of [
+      () => h.start("chosen", work.id),
+      () => h.start("in a folder", work.id, "/srv/project", null),
+    ])
+      await expect(start()).rejects.toMatchObject({
+        message: "The computer chosen for this work isn’t connected",
+        retryable: true,
+      });
   });
 
   it("keeps the company's AI and the person's own apart, and to the company's limits", async ({

@@ -646,8 +646,13 @@ describe("setting up a personal manager", () => {
           text: managerWords.hello,
         },
       ],
-      environmentId: main.id,
     });
+    // No computer named is the main one.
+    expect(command).not.toHaveProperty("environmentId");
+    expect(
+      snapshot.harnesses.find(({ id }) => id === command!.execution?.harnessInstanceId)
+        ?.environmentId,
+    ).toBe(main.id);
     expect(command).not.toHaveProperty("groupId");
     expect(onManager).toHaveBeenCalledExactlyOnceWith(false);
     expect(onGroup).not.toHaveBeenCalled();
@@ -1683,10 +1688,10 @@ it("starts a sleeping Cloud Computer with the first words, and sends the task at
   await vi.waitFor(() => expect(create).toHaveBeenCalledTimes(1));
   expect(create).toHaveBeenCalledWith(
     expect.objectContaining({
-      environmentId: main.id,
       execution: expect.objectContaining({ harnessInstanceId: account.id }),
     }),
   );
+  expect(create.mock.calls[0]![0]).not.toHaveProperty("environmentId");
   expect(wake).toHaveBeenCalledOnce();
 });
 
