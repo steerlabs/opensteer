@@ -22,7 +22,9 @@ export async function installMessageSearchWords(database: Kysely<unknown>) {
     language sql immutable strict parallel safe as $$
       select translate(coalesce(string_agg(part->>'text', ' ' order by n), ''),
         U&'\\00A0\\202F\\2018\\2019\\201C\\201D', U&'  \\0027\\0027\\0022\\0022')
-      from jsonb_array_elements(parts) with ordinality as items(part,n)
+      from jsonb_array_elements(
+        case when jsonb_typeof(parts) = 'array' then parts else '[]'::jsonb end
+      ) with ordinality as items(part,n)
       where part->>'type'='text' and jsonb_typeof(part->'text')='string'
     $$
   `.execute(database);
@@ -50,11 +52,19 @@ export function messageMatches(database: Kysely<DatabaseSchema>, search: string)
   return sql<boolean>`${vector} @@ plainto_tsquery('simple', ${searchWords(database, search)})`;
 }
 
+// A task found by name shows the original words, even while its index is building.
+export const originalMessageText = sql<string>`(
+  select coalesce(string_agg(part->>'text', ' ' order by n), '')
+  from jsonb_array_elements(
+    case when jsonb_typeof(messages.content) = 'array' then messages.content else '[]'::jsonb end
+  ) with ordinality as items(part,n)
+  where part->>'type'='text' and jsonb_typeof(part->'text')='string'
+)`;
+
 export function messageExcerpt(database: Kysely<DatabaseSchema>, query: string) {
   const text = ready.has(database.getExecutor().adapter)
     ? sql`message_search_text(messages.content)`
-    : sql`(select string_agg(part->>'text', ' ') from jsonb_array_elements(messages.content) part
-          where part->>'type'='text')`;
+    : originalMessageText;
   return sql<string>`left(ts_headline('simple', ${text}, plainto_tsquery('simple', ${searchWords(database, query)}),
         'StartSel="", StopSel="", MaxFragments=2, MinWords=4, MaxWords=12'), 320)`;
 }
