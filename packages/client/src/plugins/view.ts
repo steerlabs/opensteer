@@ -2,6 +2,7 @@ import {
   devicePermissionLabel,
   DeviceIdSchema,
   permissionIsOff,
+  type AppHostedView,
   type DeviceId,
   type MacPluginApp,
   type MacPluginPermission,
@@ -14,6 +15,7 @@ import {
   type PluginInstallationView,
   type PluginPlatform,
   type PluginRequirementTarget,
+  type PluginServerView,
   type PluginSummaryView,
   type PluginVersionView,
 } from "@opensteer/protocol";
@@ -144,10 +146,64 @@ function failedUpdate(plugin: PluginSummaryView): string | null {
   return `Version ${plugin.chosenVersion} couldn’t be installed on ${names(refused)}. ${kept} keeps working.`;
 }
 
+/** A cloud copy has its own data. Older Homes only identify a server by its local kind. */
+export function pluginCloudView(plugin: Pick<PluginSummaryView, "server">, hosted: AppHostedView) {
+  const server = hosted.kind ? hosted.kind === "server" : plugin.server?.kind === "start";
+  const saved = hosted.persistentData || Boolean(hosted.releases?.hasVolume);
+  const clearsData = server && !hosted.persistentData;
+  const files = hosted.persistentData
+    ? "Only files in the cloud server’s ./data folder use persistent storage."
+    : clearsData
+      ? "An update can clear files saved on this cloud server."
+      : null;
+  const storage =
+    saved && !hosted.persistentData
+      ? [
+          "The saved disk is detached and may still incur storage charges. Publishing with persistent storage reconnects it.",
+          files,
+        ]
+          .filter(Boolean)
+          .join(" ")
+      : files;
+  const onUpdate = hosted.persistentData
+    ? `${files} Publishing without persistent storage can detach the disk and make those files unavailable.`
+    : files;
+  return { server, saved, clearsData, storage, onUpdate };
+}
+
+function versionChange(
+  plugin: PluginSummaryView,
+  version: number,
+  hosted: AppHostedView | null,
+  sharingMayChange: boolean,
+) {
+  const local = `Choosing version ${version} of ${plugin.name} keeps your local data.`;
+  if (!plugin.shared && !sharingMayChange) return local;
+  const live = plugin.shared && hosted?.live?.sourceVersion === version;
+  if (plugin.shared && !live && !hosted?.operation && hosted?.failure?.sourceVersion === version)
+    return `${local} This version didn’t publish. To update the link after switching, choose Try again under Sharing.`;
+  // Only the active version reports whether it has a page. A saved version might not be shareable.
+  const condition = sharingMayChange ? "If sharing is on when you switch, " : "";
+  const shared = live
+    ? "Anyone with the link already sees this version."
+    : `${condition}Opensteer can automatically publish shareable pages to anyone with the link. The link may keep showing the previous page.`;
+  if (live && !hosted?.operation) return `${local} ${shared}`;
+  return [
+    local,
+    shared,
+    hosted?.operation && "A preview or update is in progress.",
+    hosted && pluginCloudView(plugin, hosted).onUpdate,
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
 /** A version in the list of them: what is said of it, and what may be chosen there. */
 export function pluginVersionView(
   plugin: PluginSummaryView,
   { active, version }: Pick<PluginVersionView, "active" | "version">,
+  hosted: AppHostedView | null = null,
+  { sharingMayChange = false }: { readonly sharingMayChange?: boolean } = {},
 ): {
   readonly note: string | null;
   /** `confirm`: what is said before it is done; null where one press does it. */
@@ -167,7 +223,7 @@ export function pluginVersionView(
           { label: "Keep this version", confirm: `${plugin.name} stays on version ${version}.` }
         : {
             label: "Use this version",
-            confirm: `${plugin.name} will run version ${version} using its existing data.`,
+            confirm: versionChange(plugin, version, hosted, sharingMayChange),
           },
     };
   // Chosen already, it can only be tried again where it could not be installed.
@@ -369,22 +425,55 @@ function platformNoun(platforms: readonly PluginPlatform[] | null): string {
   return platforms?.length === 1 && platforms[0] === "macos" ? "Mac" : "computer";
 }
 
+type PluginComputers = readonly Pick<MachineSummary, "id" | "status">[];
+
+/** A stopped installation still reads "stopped" when its computer goes offline. */
+function pluginDataRemoval(
+  places: readonly PluginInstallationView[],
+  machines: PluginComputers,
+  kind: PluginServerView["kind"] | undefined,
+) {
+  // The current version may no longer list computers used by other versions.
+  if (!places.length)
+    return "Opensteer may delete any data it managed for other versions on any computer. Files on offline computers may remain even after they reconnect.";
+  // Removal includes data from other versions, even if the current server runs independently.
+  const deletion =
+    kind === "attach"
+      ? "Opensteer may delete any data it managed for other versions. It leaves the server’s own files alone."
+      : "Opensteer tries to delete the plugin data it manages.";
+  const away = places.filter(
+    ({ state, deviceId }) =>
+      state === "offline" ||
+      machines.some(({ id, status }) => id === deviceId && status === "offline"),
+  );
+  if (!away.length) return deletion;
+  const reconnect = away.length === 1 ? "it reconnects" : "they reconnect";
+  return `${deletion} Files on ${names(away)} may remain even after ${reconnect}.`;
+}
+
 /** What removing a plugin does, the thing the person would miss most first. */
-export function pluginRemoval(plugin: Pick<InstalledPluginView, "plugin" | "hosted">) {
+export function pluginRemoval(
+  plugin: Pick<InstalledPluginView, "plugin" | "hosted">,
+  machines: PluginComputers = [],
+) {
   const { name, server, accounts } = plugin.plugin;
   const places = server?.installations ?? [];
   return {
     label: `Remove ${name}`,
-    title: `Remove ${name}?`,
+    title: places.length ? `Remove ${name} from every computer?` : `Remove ${name}?`,
     lines: [
       places.some(({ channel }) => channel === "imessage")
         ? "Texting Opensteer through iMessage stops."
         : null,
       places.length
-        ? `It’s taken off ${names(places)}, and what you chose for it is forgotten.`
+        ? `Opensteer forgets this plugin’s settings on ${names(places)}.`
         : "What you chose for it is forgotten.",
+      "Removal can delete data this plugin saved in Opensteer.",
+      pluginDataRemoval(places, machines, server?.kind),
       `If you add it again, it starts with everything ${places.length ? `its ${platformNoun(server?.platforms ?? null)} allows` : "allowed"}${server?.app ? ", and macOS may ask again" : ""}.`,
-      plugin.hosted ? "Its cloud copy and share links go too." : null,
+      plugin.hosted
+        ? "Opensteer requests deletion of the cloud copy and its saved data. Any share links may still work until deletion finishes."
+        : null,
       accounts.length ? "The accounts you connected stay saved." : null,
     ].filter((line) => line !== null),
     confirm: "Remove",
@@ -392,13 +481,19 @@ export function pluginRemoval(plugin: Pick<InstalledPluginView, "plugin" | "host
 }
 
 /** The same, for one of the computers it is on. */
-export function pluginComputerRemoval(name: string, place: PluginInstallationView) {
+export function pluginComputerRemoval(
+  name: string,
+  place: PluginInstallationView,
+  machines: PluginComputers = [],
+  kind?: PluginServerView["kind"],
+) {
   return {
     title: `Remove ${name} from ${place.name}?`,
     lines: [
       place.channel === "imessage"
         ? `Texting Opensteer through iMessage stops, because it runs on ${place.name}.`
         : null,
+      pluginDataRemoval([place], machines, kind),
       `What you chose for it there is forgotten${place.permissions.length ? ", and macOS may ask again if you add it back" : ""}. It stays on your other computers.`,
     ].filter((line) => line !== null),
     confirm: "Remove",

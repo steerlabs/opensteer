@@ -9,6 +9,7 @@ import {
   type AppShareView,
   type HostClient,
 } from "@opensteer/client/host";
+import { pluginCloudView } from "@opensteer/client/plugins";
 import type { AppHostedBlocker } from "@opensteer/core";
 import type { InstalledPluginView } from "@opensteer/protocol";
 import { useEffect, useState, type ReactNode } from "react";
@@ -130,7 +131,7 @@ export function usePluginShareSections(input: {
     });
   }
   if (hosted && input.cloud !== false) {
-    const server = hosted.kind ? hosted.kind === "server" : plugin.plugin.server?.kind === "start";
+    const { server, storage } = pluginCloudView(plugin.plugin, hosted);
     // One the Home refuses is only taken away, like one that is archived.
     const archived = hosted.status === "archived" || view.refused !== null;
     const current = hosted.releases?.current;
@@ -152,12 +153,7 @@ export function usePluginShareSections(input: {
         opens: true,
         onPress: () => setLogs(true),
       });
-    if (hosted.releases?.hasVolume && !hosted.persistentData)
-      rows.push({
-        key: "volume",
-        kind: "text",
-        label: "Saved data is detached. Storage charges may continue.",
-      });
+    if (storage) rows.push({ key: "storage", kind: "text", label: storage });
     rows.push({
       key: "remove",
       kind: "button",
