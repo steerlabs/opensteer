@@ -578,7 +578,12 @@ describeStore("a selected grant's listings show only what it names", (it) => {
             isRunnerConnected: () => true,
             moduleReadiness: () => "ready",
           },
-          computerApps: { status: () => [], attached: () => false, deviceStatus: () => null },
+          computerApps: {
+            status: () => [],
+            screenAttachment: () => null,
+            deviceStatus: () => null,
+            displayStream: () => null,
+          },
           browser: {
             listAgentProfiles: async () => [
               profileRow(profile, "Granted profile"),

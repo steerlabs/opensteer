@@ -26,7 +26,6 @@ import {
   DeviceIdSchema,
   type ExecutionPreferencesViewSchema,
 } from "@opensteer/core";
-import { androidPhoneDefinitionId, iphoneScreenDefinitionId } from "@opensteer/core";
 import { runnerMaxAsleepDurationMs } from "@opensteer/orchestration";
 import { deviceAccess, RunnerModuleNameSchema } from "@opensteer/protocol";
 import { AdministrationService } from "../../administration/administration-service.js";
@@ -118,10 +117,10 @@ export class AdministrationToolHandlers {
     const lent = await this.#lent(caller);
     const selectedLent = lent?.grant.scope === "selected" ? lent : null;
     const grantedDevices = selectedLent ? selectedLent.deviceIds : null;
-    const grantedPhones = new Set(
-      (selectedLent?.things ?? []).flatMap(({ deviceId, thing }) =>
-        thing === "screen" ? [deviceId] : [],
-      ),
+    const grantedPhones = new Map(
+      (selectedLent?.things ?? [])
+        .filter(({ thing }) => thing === "screen")
+        .map((screen) => [screen.deviceId, screen]),
     );
     let scoped = page;
     if (grantedDevices) {
@@ -199,39 +198,17 @@ export class AdministrationToolHandlers {
         runtimeVersion: null,
         ownedByViewer: true,
       })),
-      devices: scoped.devices.map((device) => {
-        const deviceBindings = drivers.filter((binding) => binding.deviceId === device.id);
-        const { screenDriver, view } = projectDeviceDrivers(
+      devices: scoped.devices.map((device) => ({
+        device,
+        ...projectDeviceDrivers(
           device,
-          deviceBindings,
+          drivers.filter((binding) => binding.deviceId === device.id),
           hub,
-          (id) => byRunner.get(id)?.name,
-        );
-        const screenRunner = screenDriver && byRunner.get(screenDriver.runnerId);
-        const android = device.platform === "android";
-        return {
-          device,
-          ...view,
-          screenAsleep:
-            !!screenRunner &&
-            !screenRunner.revokedAt &&
-            runners.asleepSince(screenRunner.id, screenRunner.connectionGeneration) !== null,
-          screenStopped:
-            !!screenRunner &&
-            !screenRunner.revokedAt &&
-            runners.agentsStoppedSince(screenRunner.id) !== null,
-          screenConnected: android
-            ? hub.attached(device.id, androidPhoneDefinitionId)
-            : !!screenRunner &&
-              !screenRunner.revokedAt &&
-              runners.identityForRunner(screenRunner.id)?.connectionGeneration ===
-                screenRunner.connectionGeneration &&
-              hub.attached(device.id, iphoneScreenDefinitionId),
-          screenStatus: hub.deviceStatus(device.id),
-          ...(android ? { screenApps: hub.status(device.id) } : {}),
-          phoneAccess: allowedLevel(rules.thing(device.id, "screen")),
-        };
-      }),
+          byRunner,
+          runners,
+        ),
+        phoneAccess: allowedLevel(rules.thing(device.id, "screen")),
+      })),
     });
     return {
       nextCursor: scoped.nextCursor,
@@ -266,19 +243,23 @@ export class AdministrationToolHandlers {
             // listed, so the agent can say the person may turn it on, but it is named and said to
             // be off, with nothing it reports now (memory, load, power, running tasks, screen).
             const agentsMayUse = deviceSwitchAdmits(device.accessPolicy, "use");
-            const display =
-              agentsMayUse && grantedPhones.has(device.id) ? summary?.phoneDisplay : null;
+            const screen = grantedPhones.get(device.id);
             const phoneDisplay =
-              display &&
-              lentPhoneDisplay(display, (runnerId) =>
-                drivers.some(
-                  (binding) =>
-                    binding.runnerId === runnerId &&
-                    binding.role === "self" &&
-                    binding.detachedAt === null &&
-                    grantedDevices.has(binding.deviceId),
-                ),
-              );
+              agentsMayUse && screen && selectedLent && summary?.phoneDisplay
+                ? lentPhoneDisplay(
+                    summary.phoneDisplay,
+                    (runnerId) =>
+                      drivers.some(
+                        (binding) =>
+                          binding.runnerId === runnerId &&
+                          binding.role === "self" &&
+                          binding.detachedAt === null &&
+                          grantedDevices.has(binding.deviceId),
+                      ),
+                    screen,
+                    selectedLent.grant,
+                  )
+                : null;
             const holdsDevice =
               agentsMayUse &&
               self !== undefined &&

@@ -1713,6 +1713,11 @@ it.each([
       expect(hub.appStatus(phoneId, "android-phone")).toEqual(ready);
       expect(hub.reportsApp(phoneId, "android-phone")).toBe("reported");
       expect(hub.attached(phoneId, "android-phone")).toBe(true);
+      expect(hub.screenAttachment(phoneId)).toEqual({
+        runnerId: helperId,
+        generation: 4,
+        connectionGeneration: stream.fence.connectionGeneration,
+      });
       expect(hub.attached(phoneId)).toBe(true);
       expect(hub.attached(phoneId, "iphone-screen")).toBe(false);
       // One phone, however many of its Runners speak for it; no Mac relays it.

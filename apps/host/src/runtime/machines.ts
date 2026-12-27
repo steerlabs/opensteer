@@ -601,13 +601,27 @@ export function machineModuleIsRoutable(readiness: RunnerModuleReadiness | undef
 export function projectDeviceDrivers(
   device: { readonly id: DeviceId; readonly platform: string | null },
   bindings: readonly import("@opensteer/database").DeviceDriverRecord[],
-  hub: Partial<
-    Pick<
-      import("../computer-apps/computer-app-hub.js").ComputerAppHub,
-      "activeScreenRunnerId" | "screenDriverLiveState"
-    >
+  hub: Pick<
+    import("../computer-apps/computer-app-hub.js").ComputerAppHub,
+    | "activeScreenRunnerId"
+    | "screenDriverLiveState"
+    | "screenAttachment"
+    | "status"
+    | "deviceStatus"
+    | "displayStream"
   >,
-  name: (id: RunnerId) => string | undefined,
+  byRunner: ReadonlyMap<
+    RunnerId,
+    {
+      readonly name: string;
+      readonly connectionGeneration: number | string;
+      readonly revokedAt: Date | null;
+    }
+  >,
+  runners: Pick<
+    import("@opensteer/orchestration").RunnerRegistry,
+    "identityForRunner" | "asleepSince" | "agentsStoppedSince"
+  >,
 ) {
   const self =
     bindings.find((binding) => binding.role === "self" && !binding.detachedAt) ??
@@ -633,7 +647,7 @@ export function projectDeviceDrivers(
       return [
         {
           runnerId,
-          runnerName: name(runnerId) ?? "Computer",
+          runnerName: byRunner.get(runnerId)?.name ?? "Computer",
           generation,
           attached: detachedAt === null,
           active: detachedAt === null && live.active,
@@ -654,18 +668,52 @@ export function projectDeviceDrivers(
             runnerId: binding.runnerId,
             generation: binding.generation,
             attached: binding.detachedAt === null,
-            runnerName: name(binding.runnerId) ?? "Computer",
+            runnerName: byRunner.get(binding.runnerId)?.name ?? "Computer",
           },
         ]
       : [],
   );
+  const android = device.platform === "android";
+  const runner = screenDriver && byRunner.get(screenDriver.runnerId);
+  const generation = runner && !runner.revokedAt ? Number(runner.connectionGeneration) : undefined;
+  // A reconnect or a new assignment can overtake the inventory read. A phone
+  // may still report control or recovery information without a video stream.
+  const attachment = screenDriver && hub.screenAttachment(deviceId);
+  const connected =
+    !!screenDriver &&
+    generation !== undefined &&
+    !!attachment &&
+    attachment.runnerId === screenDriver.runnerId &&
+    attachment.generation === screenDriver.generation &&
+    attachment.connectionGeneration === generation &&
+    runners.identityForRunner(screenDriver.runnerId)?.connectionGeneration === generation;
+  const stream = connected ? hub.displayStream(deviceId) : null;
+  const live = stream && stream !== "unsupported" ? stream : null;
+  const status = connected && !android ? hub.deviceStatus(deviceId) : null;
   return {
-    screenDriver,
-    view: {
-      selfRunnerId: self?.detachedAt === null ? self.runnerId : null,
-      drivers,
-      ...(screenDrivers.length ? { screenDrivers } : {}),
-    },
+    selfRunnerId: self?.detachedAt === null ? self.runnerId : null,
+    drivers,
+    ...(screenDrivers.length ? { screenDrivers } : {}),
+    screenAsleep:
+      !!screenDriver &&
+      generation !== undefined &&
+      runners.asleepSince(screenDriver.runnerId, generation) !== null,
+    screenStopped:
+      !!screenDriver &&
+      generation !== undefined &&
+      runners.agentsStoppedSince(screenDriver.runnerId, generation) !== null,
+    screenConnected: connected,
+    screenStatus:
+      status &&
+      screenDriver &&
+      status.runnerId === screenDriver.runnerId &&
+      status.connectionGeneration === generation &&
+      status.driverGeneration === screenDriver.generation
+        ? status
+        : null,
+    displayStreamSupported: !!live,
+    androidInputSupported: live?.sharedInput === 1 && live.phoneOwnerControl === 1,
+    ...(android && connected ? { screenApps: hub.status(deviceId) } : {}),
   };
 }
 
@@ -682,6 +730,9 @@ export interface MachineDeviceInput {
   readonly selfRunnerId: import("@opensteer/core").RunnerId | null;
   readonly screenStatus: import("@opensteer/protocol").RunnerIntegrationsDeviceStatus | null;
   readonly screenConnected: boolean;
+  readonly displayStreamSupported: boolean;
+  /** Older Android helpers can stream video without accepting owner input. */
+  readonly androidInputSupported?: boolean;
   readonly screenAsleep?: boolean;
   /** The Mac driving this phone's screen had agents stopped by its person. */
   readonly screenStopped?: boolean;
@@ -728,6 +779,8 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
     selfRunnerId,
     screenStatus,
     screenConnected,
+    displayStreamSupported,
+    androidInputSupported,
     screenAsleep,
     screenStopped,
     phoneAccess,
@@ -763,7 +816,6 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
         : undefined;
     const phone = screen !== null || androidDriver !== null;
     const selected = screen ? "iphone-screen" : "android-phone";
-    const displayStreamSupported = input.computerUseDisplayStreamSupported?.get(device.id) ?? false;
     const phoneComputerUse = projectPhoneComputerUse(
       screen
         ? screenStatus
@@ -840,7 +892,8 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
           input:
             phoneAccess !== "read-write"
               ? available(false, "approval-required")
-              : display.state === "ready" && screen && screenStatus?.inputVersion !== 1
+              : display.state === "ready" &&
+                  (screen ? screenStatus?.inputVersion !== 1 : !androidInputSupported)
                 ? available(false, "unsupported")
                 : display,
           navigationButtons: screen
