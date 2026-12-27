@@ -15,6 +15,7 @@ export const accountWire = [
   "packages/protocol/src/problems.ts",
   "deploy/home/machine-status.sh",
   "deploy/home/update.sh",
+  "deploy/home/update-trial.sh",
   "deploy/home/install.sh",
   "deploy/home/managed-boot.sh",
   "deploy/home/managed-adopt.py",
