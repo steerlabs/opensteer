@@ -87,6 +87,12 @@ export function ordinaryAccountReady(root, main, live, source) {
 // Sample again immediately before exposing a release. A rollback during the
 // build leaves only a private draft, which the ordinary release can complete.
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    console.log(
+      "Usage: node .github/scripts/home-account.mjs\nFails unless the serving Account can work with the Home built from SHA.",
+    );
+    process.exit(0);
+  }
   const live = await servingSource();
   const ready =
     process.env.ORDINARY === "true"
