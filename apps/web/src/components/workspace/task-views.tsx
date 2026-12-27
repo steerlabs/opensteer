@@ -9,8 +9,8 @@ import {
   sectionAutomations,
   type HostClient,
   type HostSnapshot,
+  type ScheduleItem,
 } from "@opensteer/client/host";
-import type { TriggerSummary } from "@opensteer/triggers";
 import { automationPath, useMinuteClock } from "../../ui-utils.js";
 import { machineOf, type AutomationsRead } from "../automations/use-automations.js";
 import { Icon, type IconName } from "../icon.js";
@@ -169,9 +169,9 @@ export function TaskViewSwitch({
 
 /** What Scheduled lists: the person's own automations, those needing them first. */
 export function scheduledAutomations(
-  summaries: readonly TriggerSummary[],
+  summaries: readonly ScheduleItem[],
   now: number,
-): readonly { readonly item: TriggerSummary; readonly problem: string | null }[] {
+): readonly { readonly item: ScheduleItem; readonly problem: string | null }[] {
   return sectionAutomations(summaries, now).flatMap((section) => section.items);
 }
 
@@ -261,7 +261,7 @@ export function ScheduledRows({
               ? "Paused"
               : shape === "once" && item.nextFireAt
                 ? formatMoment(item.nextFireAt, now)
-                : describeCadence(item.source, machineOf(snapshot, item.anchorThreadId)));
+                : describeCadence(item.source, machineOf(snapshot, item.anchor.threadId)));
           const { name } = item;
           const glyph: IconName = problem ? "alert-circle" : automationGlyph[shape];
           return (
