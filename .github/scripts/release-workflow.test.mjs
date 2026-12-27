@@ -506,7 +506,7 @@ test("the macOS build installs the Go toolchain every bundled Go module needs be
     assert.ok(options["cache-dependency-path"].split("\n").includes(module), module);
   }
 });
-function fixture({ publishedInsider = true } = {}) {
+function fixture({ publishedInsider = true, homeTrials = true } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), "release-plan-"));
   const git = (...args) =>
     execFileSync("git", ["-C", root, ...args], {
@@ -518,6 +518,10 @@ function fixture({ publishedInsider = true } = {}) {
   git("config", "user.email", "release@opensteer.invalid");
   git("config", "commit.gpgsign", "false");
   writeFileSync(path.join(root, "package.json"), JSON.stringify({ version: "1.2.3" }));
+  if (homeTrials) {
+    mkdirSync(path.join(root, ".github/workflows"), { recursive: true });
+    writeFileSync(path.join(root, ".github/workflows/home-release.yml"), "trial");
+  }
   git("add", ".");
   git("commit", "-m", "base");
   writeFileSync(path.join(root, "change"), "first");
@@ -777,6 +781,23 @@ test("builds can start with main CI but neither Account nor Home can proceed wit
   await assert.rejects(gate(), /Check must succeed/);
 });
 
+test("no Home is built from a commit without Home trials, whichever way chose it", (t) => {
+  const f = fixture({ homeTrials: false });
+  t.after(f.close);
+  const { sha, tag } = f.source;
+  const release = { id: 55, tag_name: tag, target_commitish: sha, prerelease: true };
+  f.state.releases.push({ ...release, immutable: true, draft: false });
+  const home = (options) => preflight({ ...f.automatic(), home: true, ...options }, f.run);
+  // The live Account already runs this very commit, or the Insider proves its rollout.
+  for (const live of [sha, undefined])
+    for (const prepare of [true, false])
+      assert.equal(
+        home({ live, prepare }).supersededBy,
+        "waiting for the first desktop with Home trials",
+        `${live ? "same Account" : "Insider"}, prepare=${prepare}`,
+      );
+});
+
 test("eight Homes reserve first-page space for an Insider until a newer Beta arrives", (t) => {
   const f = fixture();
   t.after(f.close);
@@ -831,8 +852,6 @@ test("an Account wire change waits for an immutable desktop release of that exac
   t.after(f.close);
   const live = f.source.sha;
   mkdirSync(path.join(f.root, ".github/scripts"), { recursive: true });
-  mkdirSync(path.join(f.root, ".github/workflows"), { recursive: true });
-  writeFileSync(path.join(f.root, ".github/workflows/home-release.yml"), "trial");
   writeFileSync(path.join(f.root, ".github/scripts/home-images.sh"), "changed signed document");
   f.git("add", ".");
   f.git("commit", "-m", "change");
