@@ -1324,8 +1324,8 @@ test.each(["activating", "relinked", "starting", "early"] as const)(
     expect(await use()).toMatchObject({ ok: true });
     const saved = async () =>
       (
-        await sql<{ encrypted: Buffer; credentials: Buffer; ready: boolean }>`
-        select g.encrypted, a.encrypted_credentials as credentials, g.status like 'ready_%' as ready
+        await sql<{ encrypted: Buffer; credentials: Buffer; status: string }>`
+        select g.encrypted, a.encrypted_credentials as credentials, g.status
         from plugin_engine.plugin_engine_oauth_grants g join plugin_engine.plugin_engine_accounts a on a.id = g.id
         where g.id = ${account}`.execute(database)
       ).rows[0]!;
@@ -1346,8 +1346,16 @@ test.each(["activating", "relinked", "starting", "early"] as const)(
         error: { response: { code: "OAuthRenewalFailed" } },
       });
       expect(providerRefreshes).toBe(asked);
-      const after = await saved();
-      expect(after.ready).toBe(true);
+      // A renewal of the engine's own can hold the grant right now. It ends by itself and keeps it.
+      const after = await vi.waitFor(
+        async () => {
+          const now = await saved();
+          expect(now.status).not.toMatch(/^refresh_/u);
+          return now;
+        },
+        { interval: 100, timeout: 20_000 },
+      );
+      expect(after.status).toMatch(/^ready_/u);
       expect(after.encrypted.equals(before.encrypted)).toBe(true);
       expect(after.credentials.equals(before.credentials)).toBe(true);
     } finally {
