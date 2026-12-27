@@ -271,6 +271,16 @@
 
 /* ---- A piece's controls ---- */
 
+.shelf-piece__open {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: inherit;
+  min-width: 0;
+  height: 100%;
+  text-align: start;
+}
+
 .shelf-piece__action {
   display: grid;
   flex: none;
