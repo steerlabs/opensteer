@@ -381,9 +381,7 @@ it("manages a server's cloud copy: logs, environment, restart and deletion", asy
   });
   expect(section.textContent).toContain("API_TOKEN");
   expect(section.textContent).not.toContain("s3cret");
-  expect(section.textContent).toContain(
-    "What people save in this plugin is cleared each time you update it.",
-  );
+  expect(section.textContent).toContain("An update can clear files saved on this cloud server.");
 
   await click("Delete cloud copy");
   expect(section.textContent).toContain("Delete the cloud copy? Its links stop working.");
@@ -411,10 +409,19 @@ it("warns that deleting a server with saved data removes it", async () => {
     hostedServer({ persistentData: true, live }),
   );
   expect(section.textContent).toContain(
-    "What people save in this plugin, like accounts and uploads, stays when you update it.",
+    "Only files in the cloud server’s ./data folder use persistent storage.",
   );
   await click("Delete cloud copy");
   expect(section.textContent).toContain("Delete the cloud copy and everything saved in it?");
+});
+
+it("warns about temporary files even when a saved disk is detached", async () => {
+  const { section } = await shown(
+    "Ferry tracker",
+    hostedServer({ live, releases: { current: null, previous: null, hasVolume: true } }),
+  );
+  expect(section.textContent).toContain("saved disk is detached");
+  expect(section.textContent).toContain("can clear files saved on this cloud server");
 });
 
 it("shares an archived copy again in the one step, waking it on the Home", async () => {
