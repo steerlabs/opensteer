@@ -1231,6 +1231,9 @@ const ThreadView = memo(function ThreadView({
       setMissingMessage({ id: messageId, unloaded });
       return false;
     };
+    // Read into the conversation itself, the message can arrive on its own before this read ends.
+    // A page open around another message stays until this one is there.
+    if (!separate && !revealMessage?.separate) setRevealMessage({ id: messageId, move });
     try {
       if (!nearby) {
         const landed =
