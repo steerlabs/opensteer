@@ -7,6 +7,7 @@ import {
   browserUsageRunBatchSize,
   browserUsageTabsPerRun,
   createBrowserSessionId,
+  type LocalProfileBinding,
   type PendingAgentEvent,
   type RunnerDescriptor,
   type RunnerModuleName,
@@ -3524,6 +3525,103 @@ describeStore("PostgreSQL store", (it) => {
     // A runner re-sends the tombstones it keeps on every attach: nothing new is archived.
     expect(await store.reconcileBrowserProfileInventory(claim)).toEqual({ archived: false });
   });
+  describe("where the Home was restored from a copy older than what a computer holds", () => {
+    const deletionOf = (binding: LocalProfileBinding) => ({
+      phase: "deleted" as const,
+      binding,
+      deletionId: randomUUID(),
+      erasure: "deleted" as const,
+    });
+
+    it("leaves a profile it has no record of on that computer, and records none for it", async ({
+      storeFixture,
+    }) => {
+      const { store, database } = storeFixture;
+      const { binding } = await nativeProfileFixture(storeFixture, "after-the-copy");
+      const newer = () => ({
+        ...binding,
+        profileId: createId("browserProfile"),
+        bindingId: randomUUID(),
+      });
+      const kept = newer();
+      const profiles = () =>
+        database.selectFrom("browserProfiles").select("id").orderBy("id").execute();
+      const before = await profiles();
+      expect(
+        await store.reconcileBrowserProfileInventory({ phase: "ready", binding: kept }),
+      ).toEqual({ archived: false, unrecorded: true });
+      expect(await store.reconcileBrowserProfileInventory(deletionOf(newer()))).toEqual({
+        archived: false,
+      });
+      expect(await profiles()).toEqual(before);
+      await expect(store.getBrowserProfileStorage(kept.profileId)).rejects.toMatchObject({
+        code: "not_found",
+      });
+      await expect(store.bindBrowserProfile(kept)).rejects.toMatchObject({ code: "not_found" });
+    });
+
+    it("takes back the place of a profile first opened after the copy", async ({
+      storeFixture,
+    }) => {
+      const { store } = storeFixture;
+      const { binding } = await nativeProfileFixture(storeFixture, "opened-after-the-copy");
+      expect(await store.reconcileBrowserProfileInventory({ phase: "ready", binding })).toEqual({
+        archived: false,
+      });
+      expect(await store.getBrowserProfileStorage(binding.profileId)).toEqual({
+        kind: "local",
+        binding,
+        initialized: true,
+      });
+    });
+
+    it("deletes a profile first opened and deleted after the copy", async ({ storeFixture }) => {
+      const { store } = storeFixture;
+      const { binding } = await nativeProfileFixture(storeFixture, "deleted-after-the-copy");
+      const claim = deletionOf(binding);
+      expect(await store.reconcileBrowserProfileInventory(claim)).toEqual({ archived: true });
+      // The computer names it again each time it connects.
+      expect(await store.reconcileBrowserProfileInventory(claim)).toEqual({ archived: false });
+      await expect(
+        store.reconcileBrowserProfileInventory({
+          ...claim,
+          binding: { ...binding, bindingId: randomUUID() },
+        }),
+      ).rejects.toMatchObject({ code: "conflict" });
+      await expect(store.getBrowserProfileStorage(binding.profileId)).rejects.toMatchObject({
+        code: "not_found",
+      });
+    });
+
+    it("still refuses a profile whose home is another computer", async ({ storeFixture }) => {
+      const { store, database } = storeFixture;
+      const { binding, ownerId } = await nativeProfileFixture(storeFixture, "elsewhere");
+      const other = createId("runner");
+      await enrollTestRunner(store, {
+        allowedModules: ["agents", "browser", "integrations", "messaging", "shell"],
+        modules: reachOnlyModules,
+        createdBy: ownerId,
+        environmentId: createId("environment"),
+        name: "Other computer",
+        runnerId: other,
+        runnerKind: "local",
+        tokenSuffix: "native-profile-elsewhere-other",
+      });
+      await database
+        .updateTable("browserProfiles")
+        .set({ homeRunnerId: other })
+        .where("id", "=", binding.profileId)
+        .execute();
+      await expect(
+        store.reconcileBrowserProfileInventory({ phase: "ready", binding }),
+      ).rejects.toMatchObject({ code: "conflict" });
+      await expect(
+        store.reconcileBrowserProfileInventory(deletionOf(binding)),
+      ).rejects.toMatchObject({ code: "conflict" });
+      expect(await store.getBrowserProfileStorage(binding.profileId)).toEqual({ kind: "unbound" });
+    });
+  });
+
   it("counts unfinished erasures against profile creation capacity until disk deletion completes", async ({
     storeFixture,
   }) => {

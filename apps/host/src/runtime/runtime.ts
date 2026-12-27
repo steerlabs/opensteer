@@ -1819,6 +1819,7 @@ export async function createHostRuntime(
         await browser.fenceLocalProfile(profileId);
       },
       onProfileArchived: () => realtime.refreshObservedBrowserUsage(),
+      onUnrecorded: (profileId, runnerId) => logUnrecordedBrowserProfile(profileId, runnerId),
     });
     const runnerBrowsers = new RunnerBrowserRuntimeRouter({
       registry: browserRelay,
@@ -1837,6 +1838,8 @@ export async function createHostRuntime(
       console.warn("Browser usage recording failed", error);
     };
     let logMissingBrowserActor: (sessionId: string, bindingId: string) => void = () => undefined;
+    let logUnrecordedBrowserProfile: (profileId: string, runnerId: string) => void = () =>
+      undefined;
     await store.recoverConnectionCdpAttempts();
     // Before the company is loaded, which `findPersonalSettings` asks.
     const readManagedMainRunner = async () =>
@@ -6352,6 +6355,11 @@ export async function createHostRuntime(
       if (bindingId.startsWith("run:"))
         app.log.info({ sessionId, runId: bindingId.slice(4) }, "Browser Run has no actor");
     };
+    logUnrecordedBrowserProfile = (profileId, runnerId) =>
+      app.log.warn(
+        { profileId, runnerId },
+        "A computer holds a browser profile without a record here; it stays there, closed",
+      );
     logComputerLifecycle = (event, details) => app.log.info(details, event);
     logHostedApps = (message, details) => app.log.warn(details, message);
     reportHarnessAuthenticationNudgeError = (environmentId, error) =>
