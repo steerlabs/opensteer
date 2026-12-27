@@ -10,7 +10,6 @@ import {
   dialog,
   Menu,
   powerMonitor,
-  session,
   utilityProcess,
   webContents,
 } from "electron";
@@ -19,6 +18,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID }
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { configureDesktopApplicationPaths } from "../src/app/application-paths.js";
 import { createDesktopApplicationMenu } from "../src/app/application-menu.js";
@@ -26,7 +26,6 @@ import { DesktopBackgroundMode } from "../src/app/background-mode.js";
 import { DesktopQuitRouting } from "../src/app/quit-routing.js";
 import { DesktopShutdown } from "../src/app/desktop-shutdown.js";
 import { ElectronHostNetwork } from "../src/app/electron-host-network.js";
-import { electronBrowserPartition } from "../src/browser/electron-browser-launcher.js";
 import { readDesktopConfiguration } from "../src/config.js";
 import { openDesktopPrivateFilesystemSync } from "../src/secrets/desktop-private-files.js";
 import { NativePersonalDeploymentCredentials } from "../src/secrets/personal-deployment-credentials.js";
@@ -287,9 +286,17 @@ async function run(): Promise<void> {
     fetch: (id, url, init) => network.partitionFetch(id, url, init),
     runtime: supervisor,
   });
+  const privateOrigin = "https://quit-smoke.invalid";
+  // The Home makes this change only while a person's request for it stands. Every trial opens the
+  // same Home, so one key finds the first trial's request again instead of asking for another.
+  await rpc("commands.dispatch", {
+    type: "personal.remoteAccess.request",
+    idempotencyKey: "0b7a4c1e-5d1f-4c0a-9a55-6a1f0c7e2d43",
+    intent: { action: "configure", mode: "private", privateOrigin },
+  });
   const remoteStatus = await remoteHost.configure(runtime, {
     mode: "private",
-    routeOrigin: "https://quit-smoke.invalid",
+    routeOrigin: privateOrigin,
     schemaVersion: 1,
   });
   assert.equal(remoteStatus.mode, "private");
@@ -486,20 +493,27 @@ async function run(): Promise<void> {
     idempotencyKey: randomUUID(),
     input: { profileId, initialUrl: normalUrl, reuseExisting: false },
   });
-  const normalPage = webContents
-    .getAllWebContents()
-    .find((contents) => contents.getURL() === normalUrl);
-  assert(normalPage);
+  // A session's start is answered before its page has reached the address.
+  const pageAt = async (url: string) => {
+    const deadline = Date.now() + 10_000;
+    for (;;) {
+      const found = webContents.getAllWebContents().find((contents) => contents.getURL() === url);
+      if (found) return found;
+      assert(Date.now() < deadline, `No page reached ${url}`);
+      await delay(50);
+    }
+  };
+  const normalPage = await pageAt(normalUrl);
   const largeValue = "Q".repeat(3 * 1_024 * 1_024);
   const expectedHash = createHash("sha256").update(largeValue).digest("hex");
-  const page = webContents.getAllWebContents().find((contents) => contents.getURL() === pageUrl);
-  assert(page);
+  const page = await pageAt(pageUrl);
   const hashLargeValue = async () =>
     createHash("sha256")
       .update(z.string().parse(await page.executeJavaScript("localStorage.getItem('large-proof')")))
       .digest("hex");
 
-  const profileSession = session.fromPartition(electronBrowserPartition(`profile:${profileId}`));
+  // The profile's own store, the one that has to survive.
+  const profileSession = page.session;
   if (saved) {
     assert.equal(await page.executeJavaScript("localStorage.getItem('quit-proof')"), "durable");
     assert(
@@ -544,6 +558,7 @@ async function run(): Promise<void> {
         url: `ws://127.0.0.1:${manifest.hostPort}/v1/browser-sessions/${opened.session.id}/connect`,
         authorization: null,
         requestOrigin: origin,
+        headers: apiVersionHeaders(),
       },
       {
         open: () => undefined,
