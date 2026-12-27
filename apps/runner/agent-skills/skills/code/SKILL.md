@@ -1,6 +1,6 @@
 ---
 name: code
-description: Read before you change files in a git repository. Where to work beside other tasks, and pull requests.
+description: Read before you change files in a git repository. Where to work beside other tasks.
 ---
 
 # Code projects
@@ -19,8 +19,3 @@ Helpers on one job share the lead's folder and branch. They can commit their own
 - If you lead a **separate job**, leave the project's folder and branch alone. Use your own git worktree beside it (`git worktree add ../shop-search -b search`). Tell the person where it is and pass its folder to helpers.
 
 Remove your own worktree once its changes are merged and nothing is unsaved.
-
-## In the person's task list
-
-- When the person has a group for this project, put your task into it (`thread.group.set`).
-- When you open a pull request, put its number at the end of your task's title, such as "Dark mode #42". Tick the task off once it is merged and nothing is left for the person.
