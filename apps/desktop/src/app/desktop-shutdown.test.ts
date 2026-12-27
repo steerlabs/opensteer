@@ -25,7 +25,7 @@ function fixture(hideWindow?: () => void, beforeExit?: (settled: boolean) => voi
   const application = Object.assign(new EventEmitter(), { exit: vi.fn() });
   const log = vi.fn();
   const shutdown = new DesktopShutdown({
-    application: application as unknown as Pick<App, "on" | "exit">,
+    application: application as unknown as Pick<App, "on" | "once" | "exit">,
     power: new EventEmitter() as unknown as Pick<PowerMonitor, "on">,
     log,
     ...(hideWindow ? { hideWindow } : {}),
@@ -41,6 +41,24 @@ function addedExitListeners(): (() => void)[] {
     .filter((listener) => !existing.includes(listener))
     .map((listener) => () => listener.call(process, 0));
 }
+it.each(["SIGTERM", "SIGINT"] as const)(
+  "takes %s back from Electron once the app is ready, and hears it once",
+  async (signal) => {
+    const { application, log } = fixture();
+    const taken = vi.spyOn(process, "on");
+    application.emit("ready");
+    // Failure mode: Electron calls the signal a person's Quit, and a waiting update still installs.
+    expect(taken).toHaveBeenCalledWith(signal, expect.any(Function));
+    taken.mockRestore();
+    process.emit(signal);
+    await vi.advanceTimersByTimeAsync(1);
+    const asked = log.mock.calls.filter(([event]) => String(event).includes("shutdown.started"));
+    expect(asked).toEqual([
+      ["desktop.shutdown.started", expect.objectContaining({ reason: signal })],
+    ]);
+    expect(log).not.toHaveBeenCalledWith("desktop.shutdown.request-repeated", expect.anything());
+  },
+);
 it("hides the window before any step takes away what its page depends on", async () => {
   const calls: string[] = [];
   const { shutdown } = fixture(() => calls.push("hide"));
@@ -260,7 +278,7 @@ it.each([
     const application = Object.assign(new EventEmitter(), { exit: vi.fn() });
     const power = new EventEmitter();
     const shutdown = new DesktopShutdown({
-      application: application as unknown as Pick<App, "on" | "exit">,
+      application: application as unknown as Pick<App, "on" | "once" | "exit">,
       power: power as unknown as Pick<PowerMonitor, "on">,
       log: vi.fn(),
     });

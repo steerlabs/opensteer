@@ -1541,7 +1541,7 @@ it("refuses to invoke install if the archive vanishes during local refresh or be
     const recover = vi.fn();
     const destroyWindows = vi.fn();
     const shutdown = new DesktopShutdown({
-      application: appMock as unknown as Pick<import("electron").App, "on" | "exit">,
+      application: appMock as unknown as Pick<import("electron").App, "on" | "once" | "exit">,
       power: new EventEmitter() as unknown as Pick<import("electron").PowerMonitor, "on">,
       log: vi.fn(),
     });
