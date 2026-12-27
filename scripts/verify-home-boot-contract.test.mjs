@@ -298,12 +298,11 @@ compose() { :; }
 postgres_tool() { printf 'database'; }
 volume_mounts() { :; }
 restic_container() {
-  if [[ $1 == create ]]; then echo "${"c".repeat(64)}"
-  else echo '{"message_type":"changed","old_snapshot_id":"1234abcd","new_snapshot_id":"${snapshotId}"}'; fi
+  if [[ $1 == create ]]; then echo "${"c".repeat(64)}"; fi
 }
 docker() {
   if [[ $1 == wait ]]; then echo 0; fi
-  if [[ $1 == start ]]; then echo '{"message_type":"summary","snapshot_id":"1234abcd"}'; fi
+  if [[ $1 == start ]]; then echo '{"message_type":"summary","snapshot_id":"${snapshotId}"}'; fi
 }
 start_pod() { :; }
 action=$1

@@ -128,7 +128,7 @@ check_backup_repository() {
 }
 
 backup_home() {
-  local snapshot_id completed_at pending_id container_id
+  local snapshot_id completed_at container_id
   check_backup_repository
   echo 'Stopping Home services to capture the database and files together.'
   durable_marker "$home_dir/backup.resume"
@@ -143,7 +143,7 @@ backup_home() {
   # does not stop a running container. Make restic itself receive the signal.
   container_id=$(restic_container create "$restic_script"'
     export RESTIC_PROGRESS_FPS=0.2
-    set -- backup --json --host "$1" --tag opensteer-interrupted --exclude=/snapshot/volumes/runner-data/private/reply-folders \
+    set -- backup --json --host "$1" --tag opensteer-home --exclude=/snapshot/volumes/runner-data/private/reply-folders \
       /snapshot/database.dump /snapshot/auth_secret /snapshot/environment_id /snapshot/volumes
     if [ -f /backups/ca.pem ]; then set -- --cacert /backups/ca.pem "$@"; fi
     exec restic --no-cache "$@"
@@ -155,21 +155,10 @@ backup_home() {
     "Uploaded \((.percent_done // 0) * 100 | floor)% (\(.files_done // 0) of \(.total_files // 0) files)"'
   [[ $(docker wait "$upload_id") == 0 ]] || fail "The backup upload did not finish."
   remove_upload
-  pending_id=$(jq -ser '.[] | select(.message_type == "summary") | .snapshot_id' "$staging/restic-result.jsonl")
-  [[ $pending_id =~ ^[0-9a-f]{8,64}$ ]] || fail "Missing backup snapshot ID."
-
-  # Only a completed upload may become the latest Home backup. Finish this
-  # short publication and report its new ID together, even on interruption.
-  volume_args=()
-  trap '' INT TERM HUP
-  snapshot_id=$(restic_container "$restic_script"'
-    snapshot tag --json --set opensteer-home "$1"
-  ' "$pending_id" | jq -ser --arg old "$pending_id" '
-    .[] | select(.message_type == "changed" and .old_snapshot_id == $old) | .new_snapshot_id')
-  [[ $snapshot_id =~ ^[0-9a-f]{8,64}$ ]] || fail "Could not confirm the saved snapshot."
+  snapshot_id=$(jq -ser '.[] | select(.message_type == "summary") | .snapshot_id' "$staging/restic-result.jsonl")
+  [[ $snapshot_id =~ ^[0-9a-f]{8,64}$ ]] || fail "Missing backup snapshot ID."
   completed_at=$(date -u +'%Y-%m-%dT%H:%M:%SZ')
   printf 'snapshot %s saved\n' "$snapshot_id"
-  backup_signals
   echo 'Starting Home services.'
   if ! start_pod; then
     resume_after_backup=false

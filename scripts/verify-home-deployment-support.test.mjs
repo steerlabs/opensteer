@@ -673,10 +673,9 @@ case "$*" in
     esac ;;
   *init*) echo "created restic repository" ;;
   *"snapshots --latest 1"*) exit 0 ;;
-  *"tag --json --set opensteer-home 1234abcd"*)
-    echo '{"message_type":"changed","old_snapshot_id":"1234abcd","new_snapshot_id":"0123abcd"}' ;;
+  *"tag --"*) exit 9 ;;
   *backup*)
-    case "$*" in *"--tag opensteer-interrupted"*) : ;; *) exit 8 ;; esac
+    case "$*" in *"--tag opensteer-home"*) : ;; *) exit 8 ;; esac
     echo '{"message_type":"status","percent_done":0.5,"files_done":3,"total_files":6}'
     case $RESTIC_REPOSITORY in
       slow) sleep 5; echo "upload returned" >&2 ;;
@@ -829,7 +828,7 @@ await test("a backup shows its progress and starts the Home again after a late f
       "Saving the database.",
       "Uploading the encrypted snapshot.",
       "Uploaded 50% (3 of 6 files)",
-      "snapshot 0123abcd saved",
+      "snapshot 1234abcd saved",
       "Starting Home services.",
       "started",
       "",
