@@ -1,4 +1,5 @@
 import { observeResize } from "@opensteer/shared/resizeObserver";
+import { AttachmentIdSchema } from "@opensteer/core";
 import type { ShelfPiece, ShelfStatus } from "@opensteer/client/composer-shelf";
 import type { HostClient } from "@opensteer/client/host";
 import {
@@ -12,6 +13,7 @@ import {
 import type { StagedAttachment } from "../attachments/use-staged-attachments.js";
 import { Icon } from "../icon.js";
 import type { ContextChip } from "../workspace/composer-context.js";
+import { FileViewer } from "../references/file-viewer.js";
 import { ShelfPreview } from "./shelf-preview.js";
 import { DropGhost, FilePiece, ImagePiece, PlacePiece } from "./shelf-piece.js";
 import type { WebComposerShelf } from "./use-composer-shelf.js";
@@ -117,6 +119,10 @@ export function ComposerShelf({
 
   if (shelf.empty) return null;
   const shown = previewing === null ? null : pieces.find((piece) => piece.key === previewing);
+  const attachmentId =
+    shown?.kind === "file" && shown.source.part
+      ? AttachmentIdSchema.safeParse(shown.source.part.artifactId).data
+      : undefined;
   return (
     <div className="composer-shelf" data-density={shelf.density}>
       {shelf.reply ? (
@@ -171,6 +177,7 @@ export function ComposerShelf({
                 <FilePiece
                   disabled={disabled}
                   key={piece.key}
+                  onPreview={hostClient ? setPreviewing : null}
                   onRemove={removeFile}
                   onRetry={onRetry}
                   piece={piece}
@@ -179,6 +186,11 @@ export function ComposerShelf({
             )}
             {shelf.dropping ? <DropGhost /> : null}
           </ul>
+          {overflow.overflowing && pieces.length > 1 ? (
+            <span aria-hidden className="composer-shelf__status">
+              {pieces.length} items
+            </span>
+          ) : null}
         </div>
       ) : null}
       <UploadSummary pieces={pieces} />
@@ -188,6 +200,14 @@ export function ComposerShelf({
           onDismiss={onDismissNotice}
           onRetry={onRetry}
           status={shelf.status}
+        />
+      ) : null}
+      {attachmentId && hostClient ? (
+        <FileViewer
+          client={hostClient}
+          input={{ source: { kind: "attachment", attachmentId } }}
+          onClose={() => setPreviewing(null)}
+          threadId={null}
         />
       ) : null}
       {shown && shown.kind === "image" ? (
