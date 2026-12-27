@@ -73,6 +73,7 @@ async function setup(test: TestContext) {
     ),
   };
   const refresh = vi.fn(async () => {});
+  const stopping = new AbortController();
   const changed = vi.fn();
   const reconcile = vi.fn<PluginUpdaterOptions["server"]["reconcile"]>(async () => true);
   const fromCatalog = vi.fn(async () => structuredClone(home.plugins));
@@ -82,6 +83,7 @@ async function setup(test: TestContext) {
   });
   const open = (releaseVersion = "1.0.0") => {
     const updater = new PluginUpdater({
+      stopping: stopping.signal,
       catalog: {
         refresh,
         newest: async () => (id) => home.releases.get(id),
@@ -137,6 +139,7 @@ async function setup(test: TestContext) {
     home,
     publisher,
     refresh,
+    stopping,
     changed,
     reconcile,
     fromCatalog,
@@ -153,6 +156,19 @@ const mac = (name: string) => ({
   runnerId: `run_${name}` as RunnerId,
   name,
   had: [] as string[],
+});
+
+it("does not install a cached update or report an outage when Home cancels its catalog check", async (test) => {
+  const { home, publisher, refresh, open, wake, stopping } = await setup(test);
+  home.releases.set("mail", release("mail", "new"));
+  home.plugins.push(installed("mail"));
+  refresh.mockImplementationOnce(async () => {
+    stopping.abort();
+    throw stopping.signal.reason;
+  });
+  await wake(open());
+  expect(home.errors).toEqual([]);
+  expect(publisher.update).not.toHaveBeenCalled();
 });
 
 it("asks the catalog at boot, when work may start and about every six hours, and touches nothing current", async (test) => {

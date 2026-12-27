@@ -55,6 +55,35 @@ async function directory(context: TestContext) {
   return path;
 }
 
+test("quitting Home ends a stalled catalog read without replacing the last complete index", async (context) => {
+  const stalled = Promise.withResolvers<void>();
+  let reads = 0;
+  const server = createServer((_, response) => {
+    if (++reads === 1) return void response.end(indexOf(1));
+    response.write('{"version":1,');
+    stalled.resolve();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  context.onTestFinished(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("No port");
+  const stopping = new AbortController();
+  const feed = new CatalogFeed({
+    url: `http://127.0.0.1:${address.port}/index.json`,
+    signal: stopping.signal,
+  });
+  await feed.read();
+  const reading = feed.read();
+  await stalled.promise;
+  stopping.abort();
+  await expect(reading).rejects.toThrow("could not be read");
+  expect(await feed.kept()).toMatchObject({ epoch: 1 });
+});
+
 test("takes a document only below the index and exactly as the index lists it", async (context) => {
   const served = {
     "/feed/apps/listed.json": document("@demo/listed"),

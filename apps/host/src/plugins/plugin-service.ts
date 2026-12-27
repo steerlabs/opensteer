@@ -1299,7 +1299,7 @@ export class PluginService {
     for (const [ref, src] of Object.entries(catalog ?? {}))
       sources.set(ref, { src, origin: "catalog" });
     this.#readIcons ??= import("./plugin-icon-reader.js").then((reader) =>
-      reader.homePluginIcons(),
+      reader.homePluginIcons(this.#resourceAbort.signal),
     );
     return { icons: await (await this.#readIcons)(sources) };
   }
