@@ -102,6 +102,39 @@ const readers: Record<string, (tx: Transaction<DatabaseSchema>, f: Fixture) => P
 };
 
 describeStore("Personal readers", (it) => {
+  it("looks up assignments only for the tasks on the agent's page", async ({ storeFixture }) => {
+    const { database, createRunFixture } = storeFixture;
+    const f = await createRunFixture("assignments");
+    await sql`
+      insert into threads (id, lineage_root_thread_id, purpose, title, icon_source, color,
+        environment_id, harness_instance_id, model_selection, created_by, created_by_principal_id)
+      select task.id, task.id, 'task', 'Settled task', icon_source, color,
+        environment_id, harness_instance_id, model_selection, created_by, created_by_principal_id
+      from threads cross join (select 'thr_' || gen_random_uuid() as id from generate_series(1, 1999)) task
+      where threads.id = ${f.threadId}
+    `.execute(database);
+    await sql`analyze threads, delegations`.execute(database);
+    await database.transaction().execute(async (tx) => {
+      const probes = async () =>
+        (
+          await sql<{ calls: number }>`
+          select (seq_scan + coalesce(idx_scan, 0))::int as calls from pg_stat_xact_user_tables
+          where relid = 'delegations'::regclass`.execute(tx)
+        ).rows[0]!.calls;
+      const before = await probes();
+      const page = await agentThreadPageForOwner(tx, {
+        ownerId: f.userId,
+        scope: { kind: "personal" },
+        scopeId: f.userId,
+        maxItems: 25,
+        omitTotal: true,
+      });
+      expect(page.threads).toHaveLength(25);
+      expect(page.window.hasMore).toBe(true);
+      expect(page.window.totalItems).toBeUndefined();
+      expect((await probes()) - before).toBeLessThanOrEqual(30);
+    });
+  });
   it("searches tasks by words through the message index, never by reading every message", async ({
     storeFixture,
   }) => {

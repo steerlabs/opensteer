@@ -491,7 +491,7 @@ interface AgentThreadListEntry {
 }
 export interface AgentThreadListPage {
   readonly threads: readonly AgentThreadListEntry[];
-  readonly window: DurableWindow;
+  readonly window: Omit<DurableWindow, "totalItems"> & { readonly totalItems?: number };
 }
 export type AgentThreadListScope =
   | {
@@ -981,6 +981,8 @@ export async function agentThreadPageForOwner(
     readonly changedSince?: Date;
     readonly done?: boolean;
     readonly hasPendingRequests?: boolean;
+    /** The agent's tool only returns a cursor, never a count. */
+    readonly omitTotal?: boolean;
     readonly omitPendingRequests?: boolean;
     readonly connectionAuthority?: Extract<ThreadCallerAuthority, { kind: "connection" }>;
   },
@@ -1117,25 +1119,27 @@ export async function agentThreadPageForOwner(
       }
       const [rows, countRow] = await Promise.all([
         page
-          .leftJoinLateral(
-            (eb) => {
-              let assignment = eb
-                .selectFrom("delegations as d")
-                .innerJoin("threads as parent", "parent.id", "d.parentThreadId")
-                .select(["d.id as assignmentId", "d.status as taskStatus"])
-                .whereRef("d.childThreadId", "=", "threads.id");
-              if (input.parentThreadId)
-                assignment = assignment.where("d.parentThreadId", "=", input.parentThreadId);
-              return assignment
-                .orderBy(sql`(d.status = 'open')`, "desc")
-                .orderBy("d.createdAt", "desc")
-                .orderBy("d.id", "desc")
-                .limit(1)
-                .as("task");
-            },
-            (join) => join.onTrue(),
-          )
-          .select(["task.assignmentId", "task.taskStatus"])
+          // This value affects neither the order nor the page boundary. As a scalar projection,
+          // PostgreSQL reads it only for the result rows and the one lookahead.
+          .select((eb) => {
+            let assignment = eb
+              .selectFrom("delegations as d")
+              .innerJoin("threads as parent", "parent.id", "d.parentThreadId")
+              .select(
+                sql<{ id: AssignmentId; status: AssignmentSummary["status"] }>`
+                json_build_object('id', d.id, 'status', d.status)
+              `.as("value"),
+              )
+              .whereRef("d.childThreadId", "=", "threads.id");
+            if (input.parentThreadId)
+              assignment = assignment.where("d.parentThreadId", "=", input.parentThreadId);
+            return assignment
+              .orderBy(sql`(d.status = 'open')`, "desc")
+              .orderBy("d.createdAt", "desc")
+              .orderBy("d.id", "desc")
+              .limit(1)
+              .as("assignment");
+          })
           .select([
             "threads.environmentId",
             "threads.id",
@@ -1189,13 +1193,16 @@ export async function agentThreadPageForOwner(
           .orderBy("threads.id", "desc")
           .limit(maxItems + 1)
           .execute(),
-        base.select(({ fn }) => fn.countAll<string>().as("count")).executeTakeFirstOrThrow(),
+        input.omitTotal
+          ? undefined
+          : base.select(({ fn }) => fn.countAll<string>().as("count")).executeTakeFirstOrThrow(),
       ]);
       const window = boundedSerializedPrefix(
         rows
           .slice(0, maxItems)
           .map(
             ({
+              assignment,
               newMessages,
               firstNewAt,
               questionsAnswered,
@@ -1209,6 +1216,8 @@ export async function agentThreadPageForOwner(
               const dismissedCount =
                 questionsDismissed === undefined ? 0 : Number(questionsDismissed);
               return {
+                assignmentId: assignment?.id ?? null,
+                taskStatus: assignment?.status ?? null,
                 ...row,
                 pendingRequests: row.pendingRequests ?? 0,
                 createdAt: row.createdAt.toISOString(),
@@ -1242,7 +1251,7 @@ export async function agentThreadPageForOwner(
             hasMore && oldest && oldestOrder
               ? encodeWindowCursor(cursorKind, cursorScope, oldestOrder, oldest.id)
               : null,
-          totalItems: safeCount(countRow.count),
+          ...(countRow ? { totalItems: safeCount(countRow.count) } : {}),
         },
       };
     },
