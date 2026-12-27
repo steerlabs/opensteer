@@ -82,6 +82,7 @@ vi.mock("react-native", () => {
       refreshControl?: ReactNode;
       renderItem: (info: { index: number; item: never; section: never }) => ReactNode;
       renderSectionHeader: (info: { section: never }) => ReactNode;
+      renderSectionFooter: (info: { section: never }) => ReactNode;
       sections: readonly { data: readonly never[]; title: string }[];
     }) => (
       <div>
@@ -97,6 +98,7 @@ vi.mock("react-native", () => {
                     {props.renderItem({ index, item, section: section as never })}
                   </div>
                 ))}
+                {props.renderSectionFooter({ section: section as never })}
               </section>
             ))}
         {props.ListFooterComponent}
@@ -314,6 +316,12 @@ describe("Schedules", () => {
       expected.map(({ title }) => title),
     );
     expect(expected.map(({ id }) => id)).toContain("attention");
+    expect(screen.querySelector('[data-section="Needs attention"]')?.textContent).toContain(
+      "renew passport",
+    );
+    expect(screen.querySelector('[data-section="Coming up"]')?.textContent).toMatch(
+      /scheduled run succeeds/i,
+    );
     sections.forEach((section, index) =>
       expect(
         [...section.querySelectorAll("button")].map(
@@ -457,7 +465,7 @@ describe("Schedules", () => {
     reached.mockRestore();
     f.emit({ connection: "connected" });
     await shown(list, "Morning email summary", "the list never loaded by itself");
-    await shown(detail, "Run now", "the automation never loaded by itself");
+    await shown(detail, "Runs in", "the automation never loaded by itself");
   });
 
   it("keeps the last list through a lost connection and says it is offline", async () => {
@@ -537,7 +545,70 @@ describe("One schedule", () => {
     const screen = detailScreen(summary.id);
     await shown(screen, words, "watch state was missing");
     expect(screen.textContent).toContain("Watching continuously");
+    expect(screen.textContent).not.toMatch(/Recent runs|hasn’t run yet/i);
   });
+
+  it.each(["paused", "archived"] as const)(
+    "shows a watch that may still be running while %s",
+    async (status) => {
+      const f = host();
+      const summary = await named(f, "Downloads folder");
+      const wire = unwrapRpcResult(await f.mock.rpc["triggers.get"]({ triggerId: summary.id }));
+      if (!wire.activation) throw new Error("Watch fixture lacks activation");
+      f.get.mockResolvedValue({
+        ok: true,
+        data: {
+          ...wire,
+          trigger: { ...wire.trigger, status },
+          activation: {
+            ...wire.activation,
+            desired: "stopped",
+            observed: "running",
+            runnerId: createId("runner"),
+          },
+        },
+      });
+      const screen = detailScreen(summary.id);
+      await shown(screen, "Runs in", "the watch never loaded");
+      expect(screen.textContent).toMatch(/may still be running/i);
+      expect(screen.textContent).not.toMatch(/Watching continuously|hasn’t run yet/i);
+    },
+  );
+
+  it.each(["backoff", "running", "halted", "stopped", "expired"] as const)(
+    "preserves the last error for an archived watch with an unconfirmed stop (%s)",
+    async (observed) => {
+      const f = host();
+      const summary = await named(f, "Downloads folder");
+      const wire = unwrapRpcResult(await f.mock.rpc["triggers.get"]({ triggerId: summary.id }));
+      if (!wire.activation) throw new Error("Watch fixture lacks activation");
+      const lastError = "The folder is unavailable.";
+      f.get.mockResolvedValue({
+        ok: true,
+        data: {
+          ...wire,
+          trigger: { ...wire.trigger, status: "archived" },
+          activation: {
+            ...wire.activation,
+            desired: "stopped",
+            observed,
+            lastError,
+            contactLostAt: observed === "running" ? new Date().toISOString() : null,
+            runnerId: createId("runner"),
+          },
+        },
+      });
+      const screen = detailScreen(summary.id);
+      await shown(screen, "Archived", "the archived watch never loaded");
+      expect(screen.textContent).not.toMatch(/Restarting after it stopped|Watching continuously/);
+      if (observed === "stopped" || observed === "expired") {
+        expect(screen.textContent).not.toContain(lastError);
+      } else {
+        expect(screen.textContent).toMatch(/may still be running/i);
+        expect(screen.textContent).toContain(`Last error · ${lastError}`);
+      }
+    },
+  );
 
   it("can resume and pause a continuous watch without offering a one-off run", async () => {
     const f = host();
@@ -548,13 +619,206 @@ describe("One schedule", () => {
     press(button(screen, "Resume"));
     await vi.waitFor(() => expect(button(screen, "Pause").disabled).toBe(false), { timeout: 2000 });
     expect(screen.querySelector('[aria-label="Run now"]')).toBeNull();
+    expect(screen.textContent).not.toMatch(/cancels queued runs/i);
+    expect(screen.textContent).toMatch(/closes .*pending approval requests/i);
+    expect.soft(screen.textContent).toMatch(/asks .*watch to stop/i);
     press(button(screen, "Pause"));
     await vi.waitFor(() => expect(button(screen, "Resume").disabled).toBe(false), {
       timeout: 2000,
     });
+    expect(screen.textContent).not.toMatch(/may still be running/i);
     expect(f.dispatch.mock.calls.map(([command]) => command.type)).toEqual([
       "trigger.status.set",
       "trigger.status.set",
+    ]);
+  });
+
+  it.each(["Reminder: buy groceries", "Reminder: renew passport"])(
+    "keeps Run now off a one-time reminder before and after Pause (%s)",
+    async (name) => {
+      const f = host();
+      const summary = await named(f, name);
+      const screen = detailScreen(summary.id);
+      await shown(screen, "Active", "the reminder never loaded");
+      expect.soft(screen.querySelector('[aria-label="Run now"]')).toBeNull();
+      await act(async () => button(screen, "Pause").click());
+      await shown(screen, "Paused", "the reminder never paused");
+      expect(screen.querySelector('[aria-label="Run now"]')).toBeNull();
+    },
+  );
+
+  it("warns about queued and running work before pausing a reminder", async () => {
+    const f = host();
+    const summary = await named(f, "Reminder: buy groceries");
+    const screen = detailScreen(summary.id);
+    await act(async () => undefined);
+    await shown(screen, "Next run", "the reminder never loaded");
+    expect(button(screen, "Pause").disabled).toBe(false);
+    expect(screen.textContent).toMatch(/cancels queued runs/i);
+    expect(screen.textContent).toMatch(/asks .* to stop/i);
+    expect(screen.textContent).toMatch(/closes .*pending approval requests/i);
+    await act(async () => button(screen, "Pause").click());
+    await shown(screen, "Resume", "the reminder never paused");
+    expect(screen.textContent).not.toMatch(/cancels queued runs/i);
+  });
+
+  it.each(["Reminder: buy groceries", "Reminder: renew passport"])(
+    "offers the original task for script repair before rescheduling %s",
+    async (name) => {
+      const f = host();
+      const summary = await named(f, name);
+      const detail = unwrapRpcResult(await f.mock.rpc["triggers.get"]({ triggerId: summary.id }));
+      const pauseReason = "Needs an update: ask your agent";
+      f.get.mockResolvedValue({
+        ok: true,
+        data: {
+          ...detail,
+          revision: { ...detail.revision, script: null },
+          trigger: { ...detail.trigger, status: "paused", nextFireAt: null, pauseReason },
+        },
+      });
+      const screen = detailScreen(summary.id);
+      await shown(screen, pauseReason, "the repair guidance never appeared");
+      expect.soft(screen.textContent).not.toMatch(/Change time|Resume/);
+      press(button(screen, /^Runs in /));
+      expect(pushed()).toEqual([
+        {
+          payload: { name: "Thread", params: { deploymentId, threadId: summary.anchorThreadId } },
+          type: "PUSH",
+        },
+      ]);
+    },
+  );
+
+  it("cannot resume a reminder paused after its failed run until its time changes", async () => {
+    const f = host();
+    const summary = await named(f, "Reminder: renew passport");
+    const screen = detailScreen(summary.id);
+    await shown(screen, "Active", "the overdue reminder never loaded");
+    expect.soft(screen.textContent).toMatch(/Change time.*web.*Mac/);
+    expect(screen.textContent).not.toContain("Resume");
+    await act(async () => button(screen, "Pause").click());
+    await shown(screen, "Paused", "the reminder never paused");
+    expect.soft(screen.querySelector('[aria-label="Resume"]')).toBeNull();
+    expect(screen.textContent).toMatch(/time has passed/i);
+    expect(screen.textContent).toMatch(/Change time.*web.*Mac.*Resume/);
+  });
+
+  it.each(["missed", "system pause", "pending"] as const)(
+    "explains the next step for an overdue reminder (%s)",
+    async (state) => {
+      const f = host();
+      const summary = await named(f, "Reminder: renew passport");
+      const detail = unwrapRpcResult(await f.mock.rpc["triggers.get"]({ triggerId: summary.id }));
+      const paused = state === "system pause";
+      const reason = "Its computer was removed.";
+      f.get.mockResolvedValue({
+        ok: true,
+        data: {
+          ...detail,
+          trigger: {
+            ...detail.trigger,
+            status: paused ? "paused" : "active",
+            pauseReason: paused ? reason : null,
+          },
+          occurrences:
+            state === "pending"
+              ? [
+                  {
+                    ...detail.occurrences[0]!,
+                    status: "pending",
+                    startedAt: null,
+                    completedAt: null,
+                    exitCode: null,
+                    error: null,
+                    stderr: "",
+                  },
+                ]
+              : [],
+        },
+      });
+      const screen = detailScreen(summary.id);
+      await shown(screen, "Recent runs", "the reminder never loaded");
+      expect(screen.querySelector('[aria-label="Run now"]')).toBeNull();
+      expect(screen.querySelector('[aria-label="Resume"]')).toBeNull();
+      if (state === "pending") {
+        expect(screen.textContent).not.toMatch(/Change time|time has passed/i);
+        return;
+      }
+      if (paused) {
+        expect(screen.textContent).toContain("Paused by Opensteer");
+        expect(screen.textContent).toContain(reason);
+        expect.soft(screen.textContent).toMatch(/Change time.*Resume/);
+      } else {
+        expect(screen.textContent).not.toContain("Resume");
+      }
+      expect.soft(screen.textContent).toMatch(/time has passed/i);
+      expect(screen.textContent).toMatch(/Change time.*web.*Mac/);
+    },
+  );
+
+  it("shows Archived even if the last scheduled run succeeded", async () => {
+    const f = host();
+    const summary = await named(f, "Reminder: renew passport");
+    const detail = unwrapRpcResult(await f.mock.rpc["triggers.get"]({ triggerId: summary.id }));
+    // A run can finish while the person archives the reminder. The reason is not on the wire.
+    const run = detail.occurrences[0]!;
+    f.get.mockResolvedValue({
+      ok: true,
+      data: {
+        ...detail,
+        trigger: {
+          ...detail.trigger,
+          status: "archived",
+          nextFireAt: null,
+          updatedAt: new Date().toISOString(),
+        },
+        occurrences: [{ ...run, status: "succeeded", error: null, exitCode: 0, stderr: "" }],
+      },
+    });
+    const screen = detailScreen(summary.id);
+    await shown(screen, "Recent runs", "the archived reminder never loaded");
+    expect(screen.querySelector('[aria-label="Pause"]')).toBeNull();
+    expect(screen.querySelector('[aria-label="Run now"]')).toBeNull();
+    expect(screen.textContent).toContain("Finished without a message");
+    expect(screen.textContent).not.toContain("Change time");
+    expect(screen.textContent).not.toContain("Each run posts");
+    expect(screen.querySelector("main div[aria-label]")?.getAttribute("aria-label")).toBe(
+      "Archived",
+    );
+  });
+
+  it("opens a reply in the task that received it without promising a post in the original task", async () => {
+    const f = host();
+    const summary = await named(f, "GitHub deploys");
+    const detail = unwrapRpcResult(await f.mock.rpc["triggers.get"]({ triggerId: summary.id }));
+    const reply = detail.downstreamRuns[0]!;
+    const other = f.snapshot().threads.find(({ id }) => id !== summary.anchorThreadId)!;
+    f.get.mockResolvedValue({
+      ok: true,
+      data: {
+        ...detail,
+        downstreamRuns: [
+          {
+            ...reply,
+            threadTitle: other.title,
+            run: { ...reply.run, threadId: ThreadIdSchema.parse(other.id) },
+          },
+        ],
+      },
+    });
+    const screen = detailScreen(summary.id);
+    await shown(screen, "Recent runs", "the webhook never loaded");
+    expect.soft(screen.textContent).not.toContain("Each run posts");
+    press(button(screen, /Opensteer replied in/));
+    expect(pushed()).toEqual([
+      {
+        payload: {
+          name: "Thread",
+          params: { deploymentId, threadId: other.id, messageId: reply.run.seedInputId },
+        },
+        type: "PUSH",
+      },
     ]);
   });
 
@@ -722,6 +986,7 @@ describe("One schedule", () => {
       expect.objectContaining({ triggerId: summary.id, type: "trigger.run" }),
     );
     expect(controls()).toBe(before + 1);
+    expect(screen.textContent).toContain("Queued");
   });
 
   it("shows recent runs and an honest warning when the run answer is lost", async () => {
@@ -735,13 +1000,9 @@ describe("One schedule", () => {
       throw new Error("Lost answer");
     });
     press(button(screen, "Run now"));
-    await shown(
-      screen,
-      "Couldn't confirm this schedule started.",
-      "run uncertainty was never shown",
-    );
+    await shown(screen, "Couldn't confirm the run was queued.", "run uncertainty was never shown");
     expect(f.dispatch).toHaveBeenCalledTimes(1);
-    // The run it started, and Check.
+    // The queued run and Check.
     expect(screen.querySelectorAll("button[aria-label]").length).toBe(before + 2);
     // Check asks again under the same key; the Host answers for the first run.
     press(button(screen, "Check"));
@@ -764,11 +1025,7 @@ describe("One schedule", () => {
     f.dispatch.mockRejectedValueOnce(new Error("Lost answer"));
     f.get.mockRejectedValue(new Error("Unable to read runs"));
     press(button(screen, "Run now"));
-    await shown(
-      screen,
-      "Couldn't confirm this schedule started.",
-      "run uncertainty was never shown",
-    );
+    await shown(screen, "Couldn't confirm the run was queued.", "run uncertainty was never shown");
     expect(f.dispatch).toHaveBeenCalledTimes(1);
   });
 

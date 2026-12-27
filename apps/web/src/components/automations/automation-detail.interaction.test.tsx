@@ -2,17 +2,22 @@ import { HostTransportError } from "@opensteer/client/connections";
 // @vitest-environment happy-dom
 import { act, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { MemoryRouter, Route, Routes } from "react-router";
+import { MemoryRouter, Route, Routes, useNavigate } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { MockHostClient } from "@opensteer/client/mock";
+import { TRIGGER_SCRIPT_UPDATE_REASON } from "@opensteer/triggers/models";
 import { schedulesClient, unwrapRpcResult, type HostClient } from "@opensteer/client/host";
 import { SettingsLayerContext } from "../workspace/navigation.js";
 import { AutomationDetailPage } from "./automation-detail.js";
+import { AutomationsPage } from "./automations-page.js";
 import { AutomationEditorPage } from "./automation-editor.js";
 
-const harness = vi.hoisted(() => ({ client: null as unknown as HostClient }));
+const harness = vi.hoisted(() => ({ client: null as unknown as HostClient, done: vi.fn() }));
+let back!: () => void;
 let openSettings!: (open: boolean) => void;
 function UnderSettings({ children }: { readonly children: ReactNode }) {
+  const navigate = useNavigate();
+  back = () => void navigate(-1);
   const [open, setOpen] = useState(false);
   openSettings = setOpen;
   return <SettingsLayerContext value={{ open } as never}>{children}</SettingsLayerContext>;
@@ -24,23 +29,29 @@ vi.mock("../app-shell.js", () => ({
     openMobileNavigation: () => {},
   }),
 }));
-vi.mock("../pop-up.js", () => ({ usePopUps: () => ({ done: vi.fn(), failed: vi.fn() }) }));
+vi.mock("../start-task.js", () => ({ useStartTask: () => vi.fn() }));
+vi.mock("../pop-up.js", () => ({ usePopUps: () => ({ done: harness.done, failed: vi.fn() }) }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
 let client: MockHostClient;
 afterEach(() => {
   act(() => root?.unmount());
   client?.dispose();
+  harness.done.mockClear();
   document.body.replaceChildren();
 });
-async function mount() {
+async function mount(kind: "cron" | "at" | "overdue" | "watch" = "cron") {
   client = new MockHostClient({ latencyMs: 0 });
   await client.load();
   harness.client = client;
   const triggers = unwrapRpcResult(await client.rpc["triggers.list"]({})).triggers;
-  const trigger = triggers.find(
-    (t) => t.source.kind === "schedule" && t.source.schedule.kind === "cron",
-  )!;
+  const trigger = triggers.find((t) => {
+    if (kind === "watch") return t.kind === "watch" && t.status === "active";
+    if (t.source.kind !== "schedule") return false;
+    return kind === "overdue"
+      ? t.source.schedule.kind === "at" && t.nextFireAt === null
+      : t.source.schedule.kind === kind && t.nextFireAt !== null;
+  })!;
   const node = document.createElement("div");
   document.body.append(node);
   root = createRoot(node);
@@ -49,6 +60,7 @@ async function mount() {
       <MemoryRouter initialEntries={[`/automations/${trigger.id}`]}>
         <UnderSettings>
           <Routes>
+            <Route path="/automations" element={<h1>Automations</h1>} />
             <Route path="/automations/:triggerId" element={<AutomationDetailPage />} />
             <Route path="/automations/:triggerId/edit" element={<AutomationEditorPage />} />
           </Routes>
@@ -152,9 +164,360 @@ it("opens the code editor once the connection returns, after a read the outage i
   expect(node.querySelector("form")?.textContent).toContain("(America/Los_Angele)");
 });
 
+async function pausedAutomation(kind: "cron" | "at") {
+  const { node, trigger } = await mount(kind);
+  await act(async () => {
+    await schedulesClient(client).act(trigger.id, "pause");
+  });
+  await vi.waitFor(() => expect(button(node, "Resume")).toBeDefined());
+  return { node, trigger };
+}
+
+it("saves a new reminder time without resuming it", async () => {
+  const { node, trigger } = await pausedAutomation("at");
+  const dispatch = vi.spyOn(client, "dispatch");
+  await act(async () => button(node, "Change time").click());
+  const field = node.querySelector<HTMLInputElement>('input[type="datetime-local"]')!;
+  const time = "2099-06-12T09:30";
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, time);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => button(node, "Save time").click());
+  await vi.waitFor(() => expect(node.contains(field)).toBe(false));
+  const saved = unwrapRpcResult(await client.rpc["triggers.get"]({ triggerId: trigger.id }));
+  expect(saved.revision.source).toMatchObject({ schedule: { at: new Date(time).toISOString() } });
+  expect.soft(dispatch.mock.calls.map(([command]) => command.type)).toEqual(["trigger.update"]);
+  expect(saved.trigger).toMatchObject({ status: "paused", nextFireAt: null });
+  expect(harness.done).toHaveBeenCalledWith(expect.stringMatching(/Resume/));
+  expect(button(node, "Resume").disabled).toBe(false);
+  await act(async () => button(node, "Resume").click());
+  await vi.waitFor(() => expect(button(node, "Pause")).toBeDefined());
+  const resumed = unwrapRpcResult(await client.rpc["triggers.get"]({ triggerId: trigger.id }));
+  expect(resumed.trigger).toMatchObject({
+    status: "active",
+    nextFireAt: new Date(time).toISOString(),
+  });
+});
+
+it.each(["at", "overdue"] as const)(
+  "keeps the reason for a system pause visible on a reminder (%s)",
+  async (kind) => {
+    const { node, trigger } = await mount(kind);
+    await act(async () => {
+      await schedulesClient(client).act(trigger.id, "pause");
+    });
+    const detail = unwrapRpcResult(await client.rpc["triggers.get"]({ triggerId: trigger.id }));
+    Object.defineProperty(client, "rpc", {
+      value: new Proxy(client.rpc, {
+        get(target, key) {
+          if (key !== "triggers.get") return Reflect.get(target, key);
+          return async () => ({
+            ok: true,
+            data: {
+              ...detail,
+              trigger: { ...detail.trigger, pauseReason: "Its computer was removed." },
+            },
+          });
+        },
+      }),
+    });
+    await act(async () => {
+      await schedulesClient(client).detail(trigger.id).refresh();
+    });
+    expect(node.textContent).toContain("Its computer was removed.");
+    const status = node.querySelector(".page__description")?.textContent;
+    expect.soft(status).toContain("Paused by Opensteer");
+    if (kind === "overdue") {
+      expect(button(node, "Resume")).toBeUndefined();
+      expect(node.querySelector(".automation-problem__body")?.textContent).toMatch(
+        /Change time.*Resume/,
+      );
+    } else {
+      expect(status).not.toContain("was due");
+      expect(button(node, "Resume").disabled).toBe(false);
+    }
+  },
+);
+
+it.each(["at", "overdue"] as const)(
+  "links to the task for script repair before changing a reminder (%s)",
+  async (kind) => {
+    const { node, trigger } = await mount(kind);
+    const detail = unwrapRpcResult(await client.rpc["triggers.get"]({ triggerId: trigger.id }));
+    Object.defineProperty(client.rpc, "triggers.get", {
+      value: async () => ({
+        ok: true,
+        data: {
+          ...detail,
+          revision: { ...detail.revision, script: null },
+          trigger: {
+            ...detail.trigger,
+            status: "paused",
+            nextFireAt: null,
+            pauseReason: TRIGGER_SCRIPT_UPDATE_REASON,
+          },
+        },
+      }),
+    });
+    await act(async () => {
+      await schedulesClient(client).detail(trigger.id).refresh();
+    });
+    const notice = node.querySelector(".automation-problem__body")!;
+    expect(notice.textContent).toContain(TRIGGER_SCRIPT_UPDATE_REASON);
+    expect
+      .soft(notice.querySelector("a")?.getAttribute("href"))
+      .toBe(`/tasks/${trigger.anchorThreadId}`);
+    expect.soft(notice.textContent).not.toMatch(/Change time|Resume/);
+    expect.soft(button(node, "Resume")).toBeUndefined();
+    expect(button(node, "Change time")).toBeUndefined();
+  },
+);
+
+it("lets a person pause a one-time reminder on the web", async () => {
+  const { node, trigger } = await mount("at");
+  const pause = button(node, "Pause");
+  expect(pause).toBeDefined();
+  await act(async () => pause.click());
+  await vi.waitFor(() => expect(button(node, "Resume")).toBeDefined());
+  const detail = unwrapRpcResult(await client.rpc["triggers.get"]({ triggerId: trigger.id }));
+  expect(detail.trigger).toMatchObject({ status: "paused", nextFireAt: null });
+});
+
+it.each(["at", "overdue"] as const)(
+  "offers Change time without a separate run for a one-time reminder (%s)",
+  async (kind) => {
+    const { node } = await mount(kind);
+    expect(button(node, "Change time").disabled).toBe(false);
+    expect.soft(button(node, "Run now")).toBeUndefined();
+    await act(async () => button(node, "Pause").click());
+    await vi.waitFor(() => expect(button(node, "Pause")).toBeUndefined());
+    if (kind === "overdue") {
+      expect(node.querySelector(".page__description")?.textContent).toContain("Paused");
+      expect(node.querySelector(".automation-problem__body")?.textContent).toMatch(
+        /Change time.*Resume/,
+      );
+    }
+    expect(button(node, "Change time").disabled).toBe(false);
+    expect(button(node, "Run now")).toBeUndefined();
+  },
+);
+
+it("describes only automatic runs as paused when a manual run still works", async () => {
+  const { node, trigger } = await pausedAutomation("cron");
+  const description = node.querySelector(".page__description")?.textContent;
+  await act(async () => button(node, "Run now").click());
+  await vi.waitFor(() => expect(node.querySelector(".automation-run__source")).not.toBeNull());
+  const detail = unwrapRpcResult(await client.rpc["triggers.get"]({ triggerId: trigger.id }));
+  expect(detail.trigger).toMatchObject({ status: "paused", nextFireAt: null });
+  expect(detail.occurrences[0]?.event.source.kind).toBe("manual");
+  expect(description).toMatch(/won’t run automatically/i);
+});
+
+it("explains what Pause does to queued and running work before the click", async () => {
+  const { node } = await mount();
+  await act(async () => button(node, "Run now").click());
+  await vi.waitFor(() => expect(node.querySelector(".automation-run__source")).not.toBeNull());
+  const pause = button(node, "Pause");
+  expect(pause.disabled).toBe(false);
+  const notice = document.getElementById(pause.getAttribute("aria-describedby")!);
+  expect(notice?.textContent).toMatch(/cancels queued runs/i);
+  expect(notice?.textContent).toMatch(/asks .* to stop/i);
+  expect(notice?.textContent).toMatch(/closes .*pending approval requests/i);
+});
+
+it("reports a queued run while the computer has yet to start it", async () => {
+  const { node, trigger } = await mount();
+  await act(async () => button(node, "Run now").click());
+  await vi.waitFor(() => expect(harness.done).toHaveBeenCalled());
+  const detail = unwrapRpcResult(await client.rpc["triggers.get"]({ triggerId: trigger.id }));
+  expect(detail.occurrences[0]).toMatchObject({ status: "pending", startedAt: null });
+  expect.soft(harness.done).toHaveBeenCalledWith("Queued");
+  expect.soft(node.querySelector(".page__description")?.textContent).toBe("Queued.");
+  expect.soft(node.querySelector(".automation-run__source")?.textContent).toBe("Manual run");
+  expect(node.querySelector(".automation-run__outcome")?.textContent).toBe("Queued");
+});
+
+async function openArchiveConfirmation(node: HTMLElement) {
+  const action = node.querySelector<HTMLButtonElement>(
+    '.automation-actions [aria-haspopup="dialog"]',
+  )!;
+  const rect = new DOMRect(10, 10, 80, 32);
+  vi.spyOn(action, "getClientRects").mockReturnValue(Object.assign([rect], { item: () => rect }));
+  await act(async () => action.click());
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  return { action, dialog };
+}
+
+it("explains the uncertain stop of a watch before pausing or archiving it", async () => {
+  const { node } = await mount("watch");
+  const pause = document.getElementById(button(node, "Pause").getAttribute("aria-describedby")!);
+  expect.soft(pause?.textContent).toMatch(/asks .*watch to stop/i);
+  const { dialog } = await openArchiveConfirmation(node);
+  expect.soft(dialog.textContent).toMatch(/asks .*watch to stop/i);
+  expect.soft(dialog.textContent).toMatch(/may still be running/i);
+  expect(dialog.textContent).toContain("logs");
+  expect(dialog.textContent).toMatch(/removes .*from the list/i);
+  expect(dialog.textContent).not.toMatch(/queued runs/i);
+});
+
+it("keeps an unconfirmed watch stop visible on the archived page", async () => {
+  const { node, trigger } = await mount("watch");
+  const detail = unwrapRpcResult(await client.rpc["triggers.get"]({ triggerId: trigger.id }));
+  Object.defineProperty(client.rpc, "triggers.get", {
+    value: async () => ({
+      ok: true,
+      data: {
+        ...detail,
+        trigger: { ...detail.trigger, status: "archived" },
+        activation: { ...detail.activation, desired: "stopped", observed: "running" },
+      },
+    }),
+  });
+  await act(async () => {
+    await schedulesClient(client).detail(trigger.id).refresh();
+  });
+  expect(node.textContent).toContain("Archived");
+  expect(node.textContent).toMatch(/may still be running/i);
+  expect(node.textContent).not.toContain("Watching continuously");
+});
+
+it("explains before archiving that the script, recent runs and messages stay", async () => {
+  const { node, trigger } = await mount();
+  await act(async () => {
+    await client.dispatch({
+      type: "trigger.secrets.set",
+      idempotencyKey: "before-archive",
+      triggerId: trigger.id,
+      set: { EXAMPLE: "placeholder" },
+    });
+    await schedulesClient(client).detail(trigger.id).refresh();
+  });
+  const before = unwrapRpcResult(await client.rpc["triggers.get"]({ triggerId: trigger.id }));
+  const { action, dialog } = await openArchiveConfirmation(node);
+  expect.soft(action.textContent?.trim()).toBe("Archive");
+  expect.soft(dialog.textContent).toMatch(/removes .*from the list/i);
+  expect.soft(dialog.textContent).toMatch(/script/i);
+  expect.soft(dialog.textContent).toMatch(/secrets.*(stay|remain|kept)/i);
+  expect.soft(dialog.textContent).toMatch(/remove .*secrets/i);
+  expect.soft(dialog.textContent).toMatch(/recent runs|run history/i);
+  expect.soft(dialog.textContent).toMatch(/messages|conversation/i);
+  expect.soft(dialog.textContent).toMatch(/pending approval requests/i);
+  expect.soft(dialog.textContent).toMatch(/queued runs/i);
+  expect(dialog.textContent).toMatch(/can’t be undone|can’t undo|permanent/i);
+  await act(async () => button(dialog, action.textContent!.trim()).click());
+  await vi.waitFor(() => expect(harness.done).toHaveBeenCalled());
+  expect.soft(harness.done).toHaveBeenCalledWith(expect.stringContaining("Archived"));
+  const list = unwrapRpcResult(await client.rpc["triggers.list"]({})).triggers;
+  expect(list.some(({ id }) => id === trigger.id)).toBe(false);
+  await act(async () => back());
+  await vi.waitFor(() => expect(node.textContent).toContain(trigger.name));
+  const advanced = node.querySelector<HTMLDetailsElement>("details.automation-advanced")!;
+  await act(async () => advanced.querySelector("summary")!.click());
+  expect(advanced.open).toBe(true);
+  expect(advanced.textContent).toContain(before.revision.script!.text);
+  expect(before.occurrences.length).toBeGreaterThan(0);
+  expect(node.querySelectorAll(".automation-run")).toHaveLength(before.occurrences.length);
+  expect(node.textContent).not.toContain("Edit code");
+  expect(node.querySelector(".page__description")?.textContent).toMatch(/archived/i);
+  expect(node.querySelector("#secrets")?.textContent).toContain("EXAMPLE");
+  expect(button(node, "Replace")).toBeUndefined();
+  await act(async () => button(node, "Remove").click());
+  await act(async () => button(node, "Confirm remove").click());
+  await vi.waitFor(() =>
+    expect(node.querySelector("#secrets")?.textContent).not.toContain("EXAMPLE"),
+  );
+});
+
+it.each(["at", "overdue"] as const)(
+  "keeps an archived reminder distinct from its successful manual run (%s)",
+  async (kind) => {
+    const { node, trigger } = await mount(kind);
+    await act(async () => {
+      await schedulesClient(client).act(trigger.id, "run");
+    });
+    const detail = unwrapRpcResult(await client.rpc["triggers.get"]({ triggerId: trigger.id }));
+    const run = detail.occurrences[0]!;
+    expect(run.event.source.kind).toBe("manual");
+    if (detail.revision.source.kind !== "schedule" || detail.revision.source.schedule.kind !== "at")
+      throw new Error("Expected a reminder");
+    expect(Date.parse(run.createdAt) < Date.parse(detail.revision.source.schedule.at)).toBe(
+      kind === "at",
+    );
+    Object.defineProperty(client.rpc, "triggers.get", {
+      value: async () => ({
+        ok: true,
+        data: {
+          ...detail,
+          trigger: { ...detail.trigger, status: "archived", nextFireAt: null },
+          occurrences: [
+            {
+              ...run,
+              status: "succeeded",
+              exitCode: 0,
+              startedAt: run.createdAt,
+              completedAt: run.createdAt,
+            },
+          ],
+        },
+      }),
+    });
+    await act(async () => {
+      await schedulesClient(client).detail(trigger.id).refresh();
+    });
+    expect(node.textContent).toContain("Finished without a message");
+    expect(node.querySelector(".page__description")?.textContent).toMatch(/archived/i);
+  },
+);
+
+it("keeps the code editor read-only if the automation is archived while open", async () => {
+  const { node, trigger } = await mount();
+  await act(async () =>
+    node.querySelector<HTMLAnchorElement>(`a[href="/automations/${trigger.id}/edit"]`)!.click(),
+  );
+  await vi.waitFor(() => expect(node.querySelector("form")).not.toBeNull());
+  await act(async () => {
+    await client.dispatch({
+      idempotencyKey: "archive-while-editing",
+      type: "trigger.status.set",
+      triggerId: trigger.id,
+      status: "archived",
+    });
+    await schedulesClient(client).detail(trigger.id).refresh();
+  });
+  expect(node.querySelector("form")).toBeNull();
+  expect(node.textContent).toMatch(/archived/i);
+  expect(node.querySelector(".page__description")?.textContent).toMatch(/code/i);
+  expect(node.textContent).not.toMatch(/next run|deleted/i);
+});
+
+it("keeps a failed reminder on the list and explains when a scheduled run removes it", async () => {
+  client = new MockHostClient({ latencyMs: 0 });
+  await client.load();
+  harness.client = client;
+  const node = document.createElement("div");
+  document.body.append(node);
+  root = createRoot(node);
+  await act(async () =>
+    root!.render(
+      <MemoryRouter>
+        <AutomationsPage />
+      </MemoryRouter>,
+    ),
+  );
+  await vi.waitFor(() => expect(node.textContent).toContain("Coming up"));
+  expect(node.querySelector('[aria-labelledby="automations-attention"]')?.textContent).toContain(
+    "renew passport",
+  );
+  expect(node.querySelector(".automations-group__hint")?.textContent).toMatch(
+    /scheduled run succeeds/i,
+  );
+});
+
 it("offers every control", async () => {
   const { node } = await mount();
-  for (const label of ["Delete", "Run now", "Edit code"]) expect(node.textContent).toContain(label);
+  for (const label of ["Archive", "Run now", "Edit code"])
+    expect(node.textContent).toContain(label);
 });
 it("shows live webhook address, marks legacy automations as needing an update without prefilling code, and preserves spaces in interpreter argv (AA5)", async () => {
   client = new MockHostClient({ latencyMs: 0 });
