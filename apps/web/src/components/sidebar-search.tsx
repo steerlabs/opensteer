@@ -103,6 +103,7 @@ export function SidebarSearch({
   children,
   fallbackFocusRef,
   hasMore,
+  readingGroups,
   hostClient,
   inputRef,
   listsRef,
@@ -124,6 +125,7 @@ export function SidebarSearch({
   /** Takes the keyboard when where it was, or the row chosen, cannot: the search button. */
   readonly fallbackFocusRef: RefObject<HTMLElement | null>;
   readonly hasMore: boolean;
+  readonly readingGroups?: boolean;
   readonly hostClient: HostClient;
   readonly inputRef: RefObject<HTMLInputElement | null>;
   readonly listsRef: RefObject<HTMLDivElement | null>;
@@ -300,7 +302,7 @@ export function SidebarSearch({
                   ) : null
                 ) : (
                   <p className="sidebar__empty">
-                    {hasMore
+                    {hasMore || readingGroups
                       ? `Nothing in your tabs or loaded tasks matches “${query.trim()}”.`
                       : `Nothing matches “${query.trim()}”.`}
                   </p>
