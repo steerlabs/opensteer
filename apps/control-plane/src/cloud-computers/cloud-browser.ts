@@ -695,6 +695,37 @@ export class CloudBrowsers {
       .execute();
   }
 
+  /**
+   * Whether a page of this origin is this computer's own, and so may show its browser. What the
+   * Home sends is only compared, whole, with what the Account itself knows of exactly that Home.
+   */
+  async #ownPage(parent: string, deploymentId: string, hostname: string) {
+    if (
+      parent === "https://" + hostname ||
+      parent === this.options.portalOrigin ||
+      parent === desktopHostRouteOrigin ||
+      desktopHomeUiDeploymentId(parent) === deploymentId
+    )
+      return true;
+    // People reach the Home at its connection address, which is not the computer's. One it had
+    // before counts for as long as it still leads there.
+    const reached = await this.db
+      .selectFrom("deploymentConnectResources")
+      .select(["hostname", "legacyHostname", "legacyUntil"])
+      .where("deploymentId", "=", deploymentId as never)
+      .where("state", "in", ["ready", "rotating"])
+      .executeTakeFirst();
+    if (!reached) return false;
+    const { legacyHostname, legacyUntil } = reached;
+    return (
+      parent === "https://" + reached.hostname ||
+      (legacyHostname !== null &&
+        legacyUntil !== null &&
+        legacyUntil > this.options.now() &&
+        parent === "https://" + legacyHostname)
+    );
+  }
+
   async open(deploymentId: string, input: Person | null, browserId?: string) {
     return this.#operations.open(
       (operation) => this.#open(operation, deploymentId, input, browserId),
@@ -718,13 +749,7 @@ export class CloudBrowsers {
     // The authenticated Home selects a page. Account decides whether it is one of
     // this computer's pages. A native top-level view and an agent select none.
     const parent = input?.parent;
-    if (
-      parent !== undefined &&
-      parent !== "https://" + current.hostname &&
-      parent !== this.options.portalOrigin &&
-      parent !== desktopHostRouteOrigin &&
-      desktopHomeUiDeploymentId(parent) !== deploymentId
-    )
+    if (parent !== undefined && !(await this.#ownPage(parent, deploymentId, current.hostname)))
       throw new ControlPlaneError("bad_request", "Invalid browser parent");
     const frame = parent === undefined ? {} : { parent };
     if (watch && current.state === "first") return { asleep: true };
