@@ -2648,7 +2648,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
     this.#lifetime.abort(new Error("Host connection stopped"));
     for (const controller of this.#homeFileRequests.values()) controller.abort();
     this.#homeFileRequests.clear();
-    void this.#homeFiles?.close().catch(() => undefined);
+    const filesClosed = this.#homeFiles?.close().catch(() => undefined);
     this.#outputImagePublishes.clear();
     await withTimeout(
       Promise.allSettled([
@@ -2664,6 +2664,8 @@ export class AgentsWorkSession implements RunnerWorkSession {
       connectionOperationStopWaitMs,
       { timeoutError: () => new Error("Runner connection cleanup timed out") },
     ).catch(() => undefined);
+    // The next connection can resume or remove the same copy folder as soon as we return.
+    await filesClosed;
   }
 
   settled(): boolean {

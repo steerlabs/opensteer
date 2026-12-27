@@ -287,7 +287,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
       "$20.00 a month",
     );
     expect(page.textContent).toContain(
-      "If Opensteer runs on one of your computers, it stays there until you move it. When your Cloud Computer is ready, you choose when, and that computer stays one of your devices. Sign in to your sites and AI accounts again on the Cloud Computer.",
+      "If Opensteer runs on one of your computers, everything in it is copied to your Cloud Computer while you work: tasks, messages, automations, connected apps and your agents’ files. You switch when you like, in Devices. Sign in to your sites and AI accounts once on your Cloud Computer.",
     );
   });
 
@@ -309,7 +309,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
       accountDeployments: [{ id: "dep_mac", source: "account" }],
     });
     expect(page.textContent).toContain(
-      "Opensteer already runs on another computer. To move it there, open Devices and choose Change… next to Your agents run on.",
+      "Opensteer already runs on another computer. To move it there, open Devices and press Switch.",
     );
     expect(
       [...document.querySelectorAll("button")].some(
@@ -318,7 +318,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
     ).toBe(false);
   });
 
-  it("sends a second computer to the one Opensteer runs on, and sells and moves it there", async () => {
+  it("sends a second computer to the one Opensteer runs on, sells it there and says where to switch", async () => {
     const offered = () =>
       [...document.querySelectorAll("button")].some(
         ({ textContent }) => textContent === "Continue to checkout",
@@ -331,7 +331,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
     expect(second.textContent).toContain(
       "Opensteer already runs on another computer. To get a Cloud Computer, open Opensteer on that computer and go to Account in Settings.",
     );
-    expect(second.textContent).not.toContain("choose Change…");
+    expect(second.textContent).not.toContain("press Switch");
     expect(offered()).toBe(false);
     act(() => root!.unmount());
     second.remove();
@@ -344,7 +344,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
     await act(async () => button(there, "Continue to checkout").click());
     vi.spyOn(account, "read").mockResolvedValue(await scene("waiting").read());
     await act(async () => window.dispatchEvent(new Event("focus")));
-    await vi.waitFor(() => expect(button(there, "Move Opensteer…").disabled).toBe(false));
+    await vi.waitFor(() => expect(there.textContent).toContain("until you switch, in Devices."));
   });
 
   it("opens checkout on the Opensteer website and watches for the computer it creates", async () => {
@@ -906,9 +906,10 @@ describe("Opensteer Cloud Computer on desktop", () => {
   it("offers to move on the current Mac Home, and starts nothing by itself", async () => {
     const bridge = bridgeFor(scene("waiting"));
     const page = await mount(bridge, { deploymentId: cloudDeployment });
-    expect(page.textContent).toContain("Change… next to Your agents run on");
+    expect(page.textContent).toContain("until you switch, in Devices");
     expect(page.textContent).toContain("Your subscription has started");
-    expect(button(page, "Move Opensteer…").disabled).toBe(false);
+    expect(page.textContent).not.toContain("Switch");
+    expect(page.querySelector('a[href*="devices"]')?.textContent).toBe("Devices");
     expect(bridge.select).not.toHaveBeenCalled();
     expect(bridge.cloudComputerAct).not.toHaveBeenCalled();
   });
@@ -917,8 +918,8 @@ describe("Opensteer Cloud Computer on desktop", () => {
     const account = scene("waiting");
     const bridge = bridgeFor(account);
     const page = await mount(bridge, { deploymentId: "other" });
-    expect(page.textContent).not.toContain("Move Opensteer…");
-    expect(page.textContent).toContain("nothing runs on it until you move Opensteer there");
+    expect(page.textContent).not.toContain("Switch");
+    expect(page.textContent).toContain("goes on running where it is until you switch");
     vi.spyOn(account, "read").mockResolvedValue(await scene("preparing").read());
     await act(async () => button(page, "Check status").click());
     expect(page.textContent).toContain("Setting up your computer");

@@ -216,11 +216,20 @@ describe("App when a browser's sign-in ended", () => {
     portalOrigin: "https://app.opensteer.test",
   };
 
+  /** Its sign-in ran out, or somebody ended it: the computer says so, and the person is asked. */
+  const asked = async (client: MockHostClient) => {
+    vi.stubGlobal("fetch", async () => Response.json({ stands: false }));
+    const first = renderApp(client);
+    expect(first).toContain("Getting Opensteer ready…");
+    expect(first).not.toContain("Signing you in…");
+    await runEffectsTwice();
+    await vi.waitFor(() => expect(renderApp(client)).toContain("Sign in again"));
+    return renderApp(client);
+  };
+
   it("signs in again through the website, naming the account it last showed", async () => {
     installWindow(undefined, { "opensteer.account-email": "alex@example.test" }, connectAddress);
-    const client = createClient(throughWebsite);
-    const markup = renderApp(client);
-    expect(markup).toContain("Sign in again");
+    const markup = await asked(createClient(throughWebsite));
     expect(markup).toContain("Your sign-in in this browser ended.");
     expect(markup).toContain("alex@example.test");
     expect(markup).toContain("Continue with Apple");
@@ -229,9 +238,9 @@ describe("App when a browser's sign-in ended", () => {
     expect(markup).not.toContain("no way to sign in");
   });
 
-  it("asks without a name when this browser never knew it", () => {
+  it("asks without a name when this browser never knew it", async () => {
     installWindow(undefined, {}, connectAddress);
-    const markup = renderApp(createClient(throughWebsite));
+    const markup = await asked(createClient(throughWebsite));
     expect(markup).toContain("Sign in to pick up where you left off.");
   });
 
@@ -274,30 +283,24 @@ describe("App when a browser's sign-in ended", () => {
     };
     expect(renderApp(client, { openSetup: true })).toContain("setup");
     snapshot = { ...snapshot, session: "authentication-required" };
-    const ended = renderApp(client);
-    expect(ended).toContain("Sign in again");
-    expect(ended).not.toContain("Signing you in…");
-    await runEffectsTwice();
+    await asked(client);
     expect(browser.local.get("opensteer.signed-out-here")).toBe("1");
 
     hooks.reset();
     const reloaded = installWindow(undefined, Object.fromEntries(browser.local), connectAddress);
     const reloadedClient = createClient(cloud);
     const reloadedBegin = spyOnBeginOidc(reloadedClient);
-    const again = renderApp(reloadedClient);
-    expect(again).toContain("Sign in again");
-    expect(again).not.toContain("Signing you in…");
-    await runEffectsTwice();
+    await asked(reloadedClient);
     expect(beginOidcSignIn).not.toHaveBeenCalled();
     expect(reloadedBegin).not.toHaveBeenCalled();
     expect(browser.assign).not.toHaveBeenCalled();
     expect(reloaded.assign).not.toHaveBeenCalled();
   });
 
-  it("signs a page the website opened back in through the website, even signed out here", () => {
+  it("signs a page the website opened back in through the website, even signed out here", async () => {
     installWindow(undefined, { "opensteer.signed-out-here": "1" }, connectAddress);
     const cloud = { ...identityConfig, portalOrigin: "https://app.opensteer.test" };
-    expect(renderApp(createClient(cloud))).toContain("Sign in again");
+    await asked(createClient(cloud));
   });
 });
 

@@ -86,6 +86,8 @@ import { UsageLimitRecoveryService } from "../agents/usage-limit-recovery-servic
 import { FollowingWork } from "../main-computer/following-work.js";
 import { UiBuildService } from "../ui/ui-build-service.js";
 import { createHostRuntime } from "../runtime/runtime.js";
+import { MainComputerLeaseKeeper } from "../main-computer/lease-keeper.js";
+import * as power from "../main-computer/spare-network.js";
 import { archivedTreeDeletions } from "./archived-tree-deletions.js";
 import { ensureArchivedHostTrees } from "./archived-trees.js";
 import { receiveHostCopy } from "./arrived-copies.js";
@@ -248,7 +250,6 @@ it(
         promotedRunnerId: null,
         runsSettledUnknown: 1,
         occurrencesSettledUnknown: 1,
-        automationsSkipped: [],
       });
       const movedHome = destination.config.personal!.agentHome;
       expect(await readlink(join(movedHome, "skills", "notes"))).toBe("../MEMORY.md");
@@ -405,7 +406,7 @@ it(
 );
 
 it(
-  "moves a Home onto a computer already one of its devices: schedules due before do not catch up",
+  "moves a Home onto a computer already one of its devices: a schedule due before is still due there",
   async () => {
     const scratch = await realpath(await mkdtemp(join(tmpdir(), "opensteer-onto-device-")));
     try {
@@ -475,13 +476,13 @@ it(
         formerMainRunnerIds: [run.runnerId],
         promotedRunnerId: deviceRunnerId,
         occurrencesSettledUnknown: 1,
-        automationsSkipped: [idle.id],
       });
       expect(await readdir(join(destination.config.dataDirectory, "ui-builds"))).toEqual([]);
       const triggers = new TriggerStore(target.database);
       const active = await triggers.getForOwner(idle.id, run.userId, 1);
       expect(active?.trigger.status).toBe("active");
-      expect(Date.parse(active!.trigger.nextFireAt!)).toBeGreaterThan(now.getTime());
+      // It was only due, and nothing of it had begun: it runs here, once.
+      expect(active!.trigger.nextFireAt).toBe(overdue.toISOString());
       const paused = await triggers.getForOwner(occurrence.triggerId, run.userId, 1);
       expect(paused?.trigger).toMatchObject({
         status: "paused",
@@ -489,12 +490,13 @@ it(
         pauseReason: expect.stringContaining("still be running on the old computer"),
       });
       const notices = await new AutomationFailureStore(target.database).listDue();
-      expect(notices).toHaveLength(2);
-      expect(notices.find((n) => n.triggerId === idle.id)?.reason).toBe("skipped-after-move");
-      expect(notices.find((n) => n.triggerId === occurrence.triggerId)).toMatchObject({
-        reason: "started-unknown",
-        destinationThreadId: run.threadId,
-      });
+      expect(notices).toMatchObject([
+        {
+          destinationThreadId: run.threadId,
+          reason: "started-unknown",
+          triggerId: occurrence.triggerId,
+        },
+      ]);
 
       const beforeResume = Date.now();
       const resumed = await triggers.setStatus({
@@ -1575,6 +1577,7 @@ it(
       }
 
       const transferId = "dtr_mac_1";
+      let purchased = false;
       let begun: unknown = null;
       let offered: HostTransferCopyRequest | null = null;
       let ready: {
@@ -1598,6 +1601,15 @@ it(
             epoch: 1,
             leaseSeconds: 3600,
             leaseGeneration: 1,
+            ...(!begun
+              ? {
+                  waitingCloudComputer: {
+                    computerId: "cc_1",
+                    name: "Cloud Computer",
+                    ...(purchased ? { copyAhead: true } : {}),
+                  },
+                }
+              : {}),
             transfer: begun
               ? {
                   transferId,
@@ -1626,7 +1638,15 @@ it(
         return new Response(JSON.stringify({ error: "unexpected" }), { status: 404 });
       };
 
-      const runtime = await createHostRuntime(config, { accountControlFetch });
+      // Do not depend on whether the Mac running this test is plugged in.
+      const start = vi.spyOn(MainComputerLeaseKeeper.prototype, "start");
+      const monitor = vi.spyOn(power, "copyPauseMonitor").mockReturnValue(async () => null);
+      let lease: MainComputerLeaseKeeper;
+      const runtime = await createHostRuntime(config, { accountControlFetch }).finally(() => {
+        lease = start.mock.contexts[0] as MainComputerLeaseKeeper;
+        start.mockRestore();
+        monitor.mockRestore();
+      });
       try {
         // 1. Owner archive download (POST /maintenance/v1/archive) exports with the in-memory key.
         const ownerHeaders = await claimPrivateMachineOwner(runtime, config);
@@ -1711,15 +1731,15 @@ it(
         // sealed archive here, with the same key, and serves it to the one that takes the Home:
         // only with the download token it told the Account.
         await runtime.app.listen({ host: "127.0.0.1", port });
-        const started = await runtime.app.inject({
-          method: "POST",
-          url: "/v1/rpc/commands.dispatch",
-          headers: { ...ownerHeaders, "content-type": "application/json" },
-          payload: move,
-        });
-        expect(started.statusCode, started.body).toBe(200);
-        await vi.waitFor(() => expect(offered).not.toBeNull(), { timeout: 60_000 });
-        expect(ready).toBeNull();
+        // A waiting computer and even a full owner export are not consent to upload anything.
+        expect(begun).toBeNull();
+        expect((await readMainComputer(runtime.store.database))?.waitingCloudComputerId).toBe(
+          "cc_1",
+        );
+        purchased = true;
+        await lease!.renewNow();
+        await vi.waitFor(() => expect(offered).not.toBeNull(), { timeout: 10_000 });
+        expect((await readMainComputer(runtime.store.database))?.sealedAt).toBeNull();
         const { archiveId, dataKey, downloadToken } = offered!;
         const copy = (name: TransferCopyName) => ({
           name,
@@ -1728,14 +1748,33 @@ it(
         });
         const offer = { transferId, deploymentId, archiveId };
         const linuxHome = join(scratch, "linux", "Opensteer");
-        await expect(
+        const fetchBoth = () =>
           Promise.all([
             receiveHostCopy(join(scratch, "arrived"), { ...offer, copies: [copy("host")] }),
             arriveAgentHome(linuxHome, { ...offer, ...copy("agent-home") }),
-          ]),
-        ).resolves.toEqual([0, 0]);
+          ]);
+        // Both receivers go away when the first copy rests. No handover or installation.
+        await expect(fetchBoth()).resolves.toEqual([8, 8]);
+        expect(offered).toMatchObject({ resting: true });
+        expect(ready).toBeNull();
+        expect((await readMainComputer(runtime.store.database))?.sealedAt).toBeNull();
         const there = agentHomeArrival(linuxHome, archiveId).directories["agent-home"];
         expect(await readFile(join(there, "NOTE.md"), "utf8")).toBe("mac note\n");
+        await writeFile(join(agentHome, "NOTE.md"), "changed after the first copy\n");
+
+        const started = await runtime.app.inject({
+          method: "POST",
+          url: "/v1/rpc/commands.dispatch",
+          headers: { ...ownerHeaders, "content-type": "application/json" },
+          payload: move,
+        });
+        expect(started.statusCode, started.body).toBe(200);
+        await vi.waitFor(() => expect(offered).not.toHaveProperty("resting"), { timeout: 60_000 });
+        expect(ready).toBeNull();
+        await expect(fetchBoth()).resolves.toEqual([0, 0]);
+        expect(await readFile(join(there, "NOTE.md"), "utf8")).toBe(
+          "changed after the first copy\n",
+        );
         await vi.waitFor(() => expect(ready).not.toBeNull(), { timeout: 60_000 });
         expect(begun).toMatchObject({ archive: "source" });
         const moved = ready!;

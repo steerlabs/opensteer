@@ -1,6 +1,5 @@
-import { AccountRuntimeOwner } from "@opensteer/client/auth";
 import { expect, it, vi } from "vitest";
-import { HostSessionExchange, type NativeOAuthManager } from "@opensteer/client/auth";
+import type { NativeOAuthManager } from "@opensteer/client/auth";
 import { DeploymentCatalogSchema } from "@opensteer/client/connections";
 import {
   clientLoginId,
@@ -21,9 +20,9 @@ import { createSecureRecordStore } from "../platform/secure-record-store.js";
 import { createPersonalSessionStore } from "./personal-session-store.js";
 import { createNetworkHostPort } from "./host-port.js";
 
-it.each([false, true])(
-  "recovers an expired maintenance session across an epoch mismatch; wrong identity=%s",
-  async (wrongIdentity) => {
+it.each(["valid", "wrong identity", "expired", "signed out", "revoked"] as const)(
+  "uses only the current phone session for maintenance across an epoch mismatch (%s)",
+  async (state) => {
     const connection = testDeploymentConnection({ kind: "personal", route: { kind: "connect" } });
     if (connection.reachability !== "routed") throw new Error("Expected route");
     const deploymentId = connection.authority.document.deploymentId;
@@ -34,18 +33,17 @@ it.each([false, true])(
       }),
     );
     const token = `${"a".repeat(43)}.${"b".repeat(43)}=`;
-    await sessions.save({
-      deploymentId,
-      token,
-      expiresAt: "2020-01-01T00:00:00.000Z",
-      absoluteExpiresAt: "2020-01-01T00:00:00.000Z",
-    });
-    const authority = wrongIdentity
-      ? testDeploymentConnection({
-          kind: "personal",
-          deploymentId: "dep_0192f4a1-4444-4000-8000-000000000004",
-        }).authority
-      : connection.authority;
+    const expiresAt = state === "expired" ? "2020-01-01T00:00:00.000Z" : "2099-01-01T00:00:00.000Z";
+    if (state !== "signed out")
+      await sessions.save({ deploymentId, token, expiresAt, absoluteExpiresAt: expiresAt });
+    const before = await sessions.load(deploymentId);
+    const authority =
+      state === "wrong identity"
+        ? testDeploymentConnection({
+            kind: "personal",
+            deploymentId: "dep_0192f4a1-4444-4000-8000-000000000004",
+          }).authority
+        : connection.authority;
     const status = { supported: true, state: null, operation: null, revision: "host:0" };
     const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
       const url = String(input);
@@ -59,30 +57,11 @@ it.each([false, true])(
           bootstrapMethods: ["connect-grant"],
           capabilities: ["message-execution-v1"],
         });
-      return new Headers(init?.headers).has("authorization")
+      return state !== "revoked" && new Headers(init?.headers).has("authorization")
         ? Response.json(status)
         : Response.json({}, { status: 401 });
     });
-    const exchange = new HostSessionExchange({
-      application: "mobile",
-      account: { issuePersonalHostSessionGrant: vi.fn() },
-      fetch: (_id, input, init) => fetch(input, init),
-    });
-    const establish = vi.spyOn(exchange, "establish").mockResolvedValue({
-      credentialDelivery: "header",
-      credential: {
-        token,
-        expiresAt: "2099-01-01T00:00:00.000Z",
-        absoluteExpiresAt: "2099-01-01T00:00:00.000Z",
-      },
-    } as Awaited<ReturnType<HostSessionExchange["establish"]>>);
-    const owner = new AccountRuntimeOwner(null);
-    const oauth = {
-      accountRuntime: () => owner,
-      subscribe: () => () => {},
-      subscribeHostCredentials: () => () => {},
-      authorizationHeader: vi.fn(),
-    } as unknown as NativeOAuthManager;
+    const oauth = { authorizationHeader: vi.fn() } as unknown as NativeOAuthManager;
     const port = createNetworkHostPort({
       fetch,
       now: () => new Date(),
@@ -94,8 +73,9 @@ it.each([false, true])(
       },
       openWebSocket: vi.fn(),
       origin: { app: "ios", device: "phone" },
-    })({ oauth, sessions, sessionExchange: exchange });
+    })({ oauth, sessions });
     const updates = port.desktopUpdates({
+      authorizationHeader: port.credentials.authorization,
       deploymentId,
       catalog: {
         load: async () =>
@@ -109,17 +89,20 @@ it.each([false, true])(
         subscribe: () => () => {},
       },
     });
-    if (wrongIdentity) {
+    if (state === "wrong identity") {
       await expect(updates.status()).rejects.toMatchObject({ reason: "invalid-response" });
-      expect(establish).not.toHaveBeenCalled();
       expect(
         fetch.mock.calls.every(([, init]) => !new Headers(init?.headers).has("authorization")),
       ).toBe(true);
-    } else {
+    } else if (state === "valid") {
       await expect(updates.status()).resolves.toEqual(status);
-      expect(establish).toHaveBeenCalledOnce();
-      expect(await sessions.authorization(deploymentId, new Date())).toContain(token);
+    } else {
+      await expect(updates.status()).rejects.toMatchObject({ reason: "unauthorized" });
     }
+    expect(
+      fetch.mock.calls.filter(([input]) => String(input).includes("/maintenance/")),
+    ).toHaveLength(state === "wrong identity" ? 0 : 1);
+    expect(await sessions.load(deploymentId)).toEqual(before);
   },
 );
 
@@ -349,18 +332,7 @@ it("renegotiates a stale attach once and keeps the PersonalRemote authorization 
     return ws;
   });
 
-  const owner = new AccountRuntimeOwner(null);
-  const oauth = {
-    accountRuntime: () => owner,
-    subscribe: () => () => {},
-    subscribeHostCredentials: () => () => {},
-    authorizationHeader: vi.fn(),
-  } as unknown as NativeOAuthManager;
-  const exchange = new HostSessionExchange({
-    application: "mobile",
-    account: { issuePersonalHostSessionGrant: vi.fn() },
-    fetch: (_id, input, init) => fetch(input, init),
-  });
+  const oauth = { authorizationHeader: vi.fn() } as unknown as NativeOAuthManager;
   const port = createNetworkHostPort({
     fetch,
     now: () => new Date(),
@@ -372,7 +344,7 @@ it("renegotiates a stale attach once and keeps the PersonalRemote authorization 
     },
     openWebSocket: openWebSocket as never,
     origin: { app: "ios", device: "phone" },
-  })({ oauth, sessions, sessionExchange: exchange });
+  })({ oauth, sessions });
 
   const authorization = createHostAuthorization(() =>
     sessions.authorization(deploymentId, new Date(), viewLoginId),

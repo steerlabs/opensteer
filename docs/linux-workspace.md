@@ -43,17 +43,17 @@ Optional workspaces use **Start Linux**, **Stop Linux** and **Keep Linux stopped
 
 ## Move Opensteer from a Mac
 
-Opensteer stays on your Mac until you move it. When your Cloud Computer is
-ready, Opensteer says so. Choose **Move Opensteer…** there, or open
-**Devices → Main computer → Change…** at any time later. Keep the Mac awake
-until the move is done. Moving stops work in progress.
+Opensteer stays on your Mac until you switch. Your Cloud Computer has its own
+row in **Devices**: choose **Switch** there whenever you like. Your files go
+first, while you work. Then agents pause until the rest has moved. Keep the Mac
+awake until the row says that your agents run on the Cloud Computer.
 
 Your Mac stays connected as a device. Your tasks, schedules and watches move to
 the Cloud Computer and go on there once it has connected. Those that work in a
 folder outside Agent home stay on the Mac with that folder and need it awake.
-**Change…** says how many before you confirm. Choose **Continue on** in such a
-task to go on without that folder. Sign in to your AI accounts on the Cloud
-Computer.
+Choose **Continue on** in such a task to go on without that folder. Sign in to your AI accounts on the Cloud
+Computer. To go back, open the Mac in **Devices** and choose **Switch** beside
+**Run your agents here**.
 
 Opensteer moves your Agent home, including `AGENTS.md` and memory files,
 to the computer the first time it connects. What your agents remember about you

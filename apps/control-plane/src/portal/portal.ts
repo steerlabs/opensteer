@@ -85,6 +85,9 @@ export const portalInstallPath = "/install";
 export const portalPersonalConnectPath = (deploymentId: string) =>
   `/deployments/${encodeURIComponent(deploymentId)}/connect`;
 const portalFlowLifetimeMilliseconds = 10 * 60 * 1_000;
+// Leave room for the session and other headers even when tabs abandon long return paths.
+const portalFlowCookieBudget = 6 * 1_024;
+const portalFlowState = /^[A-Za-z0-9_-]{43}$/u; // 32 random bytes in base64url
 /** How often the page following a Cloud Computer's setup loads `/` again, in seconds. */
 const cloudSetupRefreshSeconds = 5;
 const renewalDay = new Intl.DateTimeFormat("en-US", {
@@ -185,7 +188,8 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
   const { auth, fonts, portalSessions, publicOrigin, store } = dependencies;
   const secure = origin.protocol === "https:";
   const sessionCookieName = secure ? "__Host-opensteer.portal" : "opensteer.portal";
-  const flowCookieName = secure ? "__Host-opensteer.portal-flow" : "opensteer.portal-flow";
+  const legacyFlowCookie = secure ? "__Host-opensteer.portal-flow" : "opensteer.portal-flow";
+  const flowPrefix = `${legacyFlowCookie}.`;
   const callbackUri = portalCallbackUri(origin);
 
   const sessionCookie = (token: string, expiresAt: Date) =>
@@ -194,12 +198,29 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
       secure,
     });
   const clearSessionCookie = () => expiredCookie(sessionCookieName, { secure });
-  const flowCookie = (flow: PortalFlow) =>
-    serializeCookie(flowCookieName, Buffer.from(JSON.stringify(flow)).toString("base64url"), {
+
+  // Tabs share the browser's cookies. Each sign-in must survive another tab starting or
+  // finishing its own, even when both starts saw exactly the same incoming cookies.
+  function startFlow(request: FastifyRequest, reply: FastifyReply, flow: PortalFlow): void {
+    const value = Buffer.from(JSON.stringify(flow)).toString("base64url");
+    const cookie = serializeCookie(flowPrefix + flow.state, value, {
       maxAgeSeconds: Math.floor(portalFlowLifetimeMilliseconds / 1_000),
       secure,
     });
-  const clearFlowCookie = () => expiredCookie(flowCookieName, { secure });
+    // Browsers normally send same-path cookies oldest first. Keep the newest that fit.
+    let bytes = cookie.length;
+    for (const entry of (request.headers.cookie ?? "").split(";").reverse()) {
+      const separator = entry.indexOf("=");
+      if (separator === -1) continue;
+      const name = entry.slice(0, separator).trim();
+      if (!name.startsWith(flowPrefix) || !portalFlowState.test(name.slice(flowPrefix.length)))
+        continue;
+      bytes += entry.length + 1;
+      if (bytes > portalFlowCookieBudget)
+        void reply.header("set-cookie", expiredCookie(name, { secure }));
+    }
+    void reply.header("set-cookie", cookie);
+  }
 
   async function readSession(
     request: FastifyRequest,
@@ -775,7 +796,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
           ...(query.provider ? { prompt: "login", provider: query.provider } : {}),
           ...(query.reauthenticate ? { max_age: "0", prompt: "login" } : {}),
         }).toString();
-        appendSetCookie(reply, flowCookie(flow));
+        startFlow(request, reply, flow);
         return reply.redirect(authorize.toString(), 302);
       });
 
@@ -783,13 +804,18 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         guard(request);
         void reply.header("cache-control", "no-store");
         const query = CallbackQuerySchema.parse(request.query);
-        const flow = readFlow(readCookie(request, flowCookieName));
-        appendSetCookie(reply, clearFlowCookie());
+        if (!query.state || !portalFlowState.test(query.state)) return renderRestart(reply);
+        const name = flowPrefix + query.state;
+        const value = readCookie(request, name);
+        // A sign-in started before the update can still finish with its original cookie.
+        const flow = readFlow(value ?? readCookie(request, legacyFlowCookie));
         // State binds the answer to this browser's request; `iss` binds it to
         // the one authorization server the portal ever asks.
-        if (!flow || !query.state || !matchesState(flow.state, query.state)) {
-          return renderRestart(reply);
-        }
+        if (!flow || !matchesState(flow.state, query.state)) return renderRestart(reply);
+        appendSetCookie(
+          reply,
+          expiredCookie(value === undefined ? legacyFlowCookie : name, { secure }),
+        );
         if (query.iss !== undefined && query.iss !== publicOrigin.origin) {
           return renderRestart(reply);
         }

@@ -45,9 +45,13 @@ export function keepAwakePreferenceFileStore(filePath: string): KeepAwakePrefere
   };
 }
 
+/** It carries Cloud Browser traffic, or Opensteer is on its way here or away from here. */
+type KeepAwakeReason = "browser-exit" | "switch-here" | "switch-away";
+
 /**
  * Holds a macOS/Windows/Linux app-suspension power assertion while:
- *   1. "Keep this Mac awake while plugged in" is enabled, AND
+ *   1. "Keep this Mac awake while plugged in" is enabled, or something here lasts that a sleep
+ *      would only interrupt (`KeepAwakeReason`), AND
  *   2. the computer is on AC power (never drains battery).
  *
  * Holding the assertion even while idle prevents idle sleep while plugged in so
@@ -61,9 +65,10 @@ export class PowerKeepAwakeService {
     | ((event: string, fields?: Readonly<Record<string, string | number | boolean>>) => void)
     | undefined;
   #enabled = false;
-  #exitCarrying = false;
-  setExitCarrying(active: boolean) {
-    this.#exitCarrying = active;
+  readonly #reasons = new Set<KeepAwakeReason>();
+  hold(reason: KeepAwakeReason, active: boolean) {
+    if (active) this.#reasons.add(reason);
+    else this.#reasons.delete(reason);
     this.#reconcile();
   }
   #explicitlySet = false;
@@ -143,7 +148,8 @@ export class PowerKeepAwakeService {
   }
 
   #reconcile(): void {
-    const shouldHold = !this.#disposed && (this.#enabled || this.#exitCarrying) && this.#onAcPower;
+    const wanted = this.#enabled || this.#reasons.size > 0;
+    const shouldHold = !this.#disposed && wanted && this.#onAcPower;
     if (shouldHold) {
       if (!this.holding) {
         this.#blockerId = this.#blocker.start("prevent-app-suspension");

@@ -273,7 +273,6 @@ export interface MoveView {
 
 /** Said once, after the fact. */
 export type MoveNotice =
-  | { readonly kind: "moved-away"; readonly computerName: string | null }
   | { readonly kind: "move-stopped" }
   | { readonly kind: "start-new-later" | "go-on-later"; readonly until: string }
   | { readonly kind: "start-new-failed" | "go-on-failed" };
@@ -398,7 +397,6 @@ export class MainComputerMove {
   #problem: MoveProblem | null = null;
   #notice: MoveNotice | null = null;
   /** This Mac's own copy that was set aside when Opensteer moved away. */
-  #leftHostInstanceId: string | null = null;
   /** A Start new the Account wanted a recent sign-in for, kept for the account that chose it. */
   #afterSignIn: {
     readonly deploymentId: string;
@@ -421,6 +419,7 @@ export class MainComputerMove {
   /** The step under way on this Mac's Home now, if any: a suspension waits for it. */
   #inFlight: Promise<unknown> | null = null;
   #again = false;
+  #transferChanged = false;
   #retry = 0;
   #cancelTimer: (() => void) | null = null;
   #cancelLook: (() => void) | null = null;
@@ -457,7 +456,9 @@ export class MainComputerMove {
 
   /** Whether a move to this Mac is under way that an update here would only disturb. */
   get holdsUpdate(): boolean {
-    return this.#ours() !== null && this.#problem !== "update";
+    return (
+      !this.#disposed && this.#holds === 0 && this.#ours() !== null && this.#problem !== "update"
+    );
   }
 
   view(): MoveView | null {
@@ -514,23 +515,6 @@ export class MainComputerMove {
     this.#emit();
   }
 
-  /** Opensteer moved to another computer and this Mac's own copy, `hostInstanceId`, was set aside. */
-  movedAway(hostInstanceId: string): void {
-    this.#leftHostInstanceId = hostInstanceId;
-    this.#notice = {
-      kind: "moved-away",
-      computerName: this.#movedTo(this.#listed?.listed ?? null),
-    };
-    this.#emit();
-  }
-
-  /** The computer Opensteer runs on now; null while the list was read before it moved there. */
-  #movedTo(listed: ListedOpensteer | null): string | null {
-    return listed && listed.activeHostInstanceId !== this.#leftHostInstanceId
-      ? (listed.mainComputer?.name ?? null)
-      : null;
-  }
-
   /** At launch: carries on with a move the app quit during. */
   async resume(): Promise<void> {
     await this.#load();
@@ -543,16 +527,13 @@ export class MainComputerMove {
    */
   observe(listed: ListedOpensteer | null): void {
     const account = this.#ports.account.identity();
+    const previous = this.#listedOurs();
+    // Remember news through the current pass, which may still set a retry for the old transfer.
+    this.#transferChanged ||=
+      previous?.activeHostInstanceId !== listed?.activeHostInstanceId ||
+      previous?.transfer?.transferId !== listed?.transfer?.transferId ||
+      previous?.transfer?.state !== listed?.transfer?.state;
     this.#listed = account ? { account, listed } : null;
-    const computerName = this.#movedTo(listed);
-    if (
-      this.#notice?.kind === "moved-away" &&
-      computerName !== null &&
-      computerName !== this.#notice.computerName
-    ) {
-      this.#notice = { kind: "moved-away", computerName };
-      this.#emit();
-    }
     if (listed?.leaseExpired && this.#kept?.deploymentId !== listed.deploymentId)
       void this.#ports.home.kept(listed.deploymentId).then(
         (kept) => {
@@ -561,7 +542,7 @@ export class MainComputerMove {
         },
         (error: unknown) => this.#ports.log?.("desktop.main-computer-move.kept-unread", error),
       );
-    void this.nudge();
+    this.#changed();
   }
 
   /**
@@ -611,13 +592,14 @@ export class MainComputerMove {
     this.#generation += 1;
     this.#lookSoon(null);
     this.#copying?.abort();
+    this.#emit();
     let released = false;
     const release = () => {
       if (released) return;
       released = true;
       this.#holds -= 1;
       if (this.#holds > 0) return;
-      void this.nudge();
+      this.#changed();
     };
     try {
       await this.#inFlight;
@@ -645,13 +627,11 @@ export class MainComputerMove {
       if (sameAccount(this.#ports.account.identity(), waiting.account))
         void this.#chooseAgain(waiting.deploymentId, waiting.fromKept);
     }
-    if (this.#problem !== "sign-in") return;
-    this.#problem = null;
-    this.#retry = 0;
-    this.#cancelTimer?.();
-    this.#cancelTimer = null;
-    this.#emit();
-    void this.nudge();
+    if (this.#problem === "sign-in" && this.#ours()) {
+      this.#problem = null;
+      this.#resetRetry();
+    }
+    this.#changed();
   }
 
   /** After downloads that never authenticated: download it again, as many times as before. */
@@ -674,8 +654,7 @@ export class MainComputerMove {
     await this.#ports.account.cancel(record.transferId);
     this.#copying?.abort();
     this.#problem = null;
-    this.#cancelTimer?.();
-    this.#cancelTimer = null;
+    this.#resetRetry();
     await this.nudge();
   }
 
@@ -748,9 +727,9 @@ export class MainComputerMove {
   dispose(): void {
     this.#disposed = true;
     this.#abort.abort(new Error("Opensteer is quitting."));
-    this.#cancelTimer?.();
-    this.#cancelTimer = null;
+    this.#resetRetry();
     this.#lookSoon(null);
+    this.#emit();
     this.#listeners.clear();
   }
 
@@ -877,6 +856,10 @@ export class MainComputerMove {
       this.#ports.log?.("desktop.main-computer-move.record-unreadable", error);
       return;
     }
+    if (this.#transferChanged) {
+      this.#transferChanged = false;
+      this.#resetRetry();
+    }
     if (!this.#record) {
       await this.#noticeChangeHere();
       return;
@@ -895,7 +878,11 @@ export class MainComputerMove {
       }
       // The Account's word first, even while waiting on the person: a move it finished, or one
       // that ended without this Mac, is settled before any step here pauses or goes on.
-      if (await this.#settledByAccount(record)) return;
+      if (await this.#settledByAccount(record)) {
+        // The next Change may aim here already: its news came while this one was still ending.
+        if (!this.#record) await this.#noticeChangeHere();
+        return;
+      }
       if (this.#problem === "sign-in" || this.#problem === "update" || this.#problem === "download")
         return;
       switch (record.step) {
@@ -1037,7 +1024,7 @@ export class MainComputerMove {
     this.#retry = 0;
     if (outcome === "again") this.#again = true;
     // Nothing offered yet, everything here, or offered no longer: the Account says how it goes on.
-    else this.#schedule(this.#pollMilliseconds, () => void this.nudge());
+    else this.#schedule(this.#pollMilliseconds);
   }
 
   async #receive(record: MoveRecord, offer: TransferCopyOffer) {
@@ -1193,7 +1180,7 @@ export class MainComputerMove {
     if (state === "superseded") return this.#stop(record);
     // Completion is the Account naming this Host; the next pass reads it.
     this.#problem = null;
-    this.#schedule(this.#pollMilliseconds, () => void this.nudge());
+    this.#schedule(this.#pollMilliseconds);
   }
 
   async #write(record: MoveRecord): Promise<MoveRecord> {
@@ -1297,15 +1284,27 @@ export class MainComputerMove {
     this.#retry =
       this.#retry === 0 ? firstRetryMilliseconds : Math.min(this.#retry * 2, maxRetryMilliseconds);
     this.#emit();
-    this.#schedule(this.#retry, () => void this.nudge());
+    this.#schedule(this.#retry);
   }
 
-  #schedule(ms: number, run: () => void): void {
+  #resetRetry(): void {
+    this.#retry = 0;
+    this.#cancelTimer?.();
+    this.#cancelTimer = null;
+  }
+
+  #schedule(ms: number): void {
     this.#cancelTimer?.();
     this.#cancelTimer = this.#setTimer(() => {
       this.#cancelTimer = null;
-      run();
+      void this.nudge();
     }, ms);
+  }
+
+  // Whose move this is can change even while a retry is waiting or a pass is suspended.
+  #changed(): void {
+    this.#emit();
+    void this.nudge();
   }
 
   #emit(): void {

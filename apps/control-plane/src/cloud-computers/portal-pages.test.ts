@@ -192,10 +192,9 @@ describe("Cloud Computer website pages", () => {
       refusal: null,
     });
     for (const fact of [
-      "that computer stays one of your devices",
-      "it stays there until you move it",
-      "you choose when",
-      "Sign in to your sites and AI accounts again on the Cloud Computer.",
+      "You switch when you like, in Devices",
+      "everything in it is copied to your Cloud Computer while you work: tasks, messages, automations, connected apps and your agents’ files",
+      "Sign in to your sites and AI accounts once on your Cloud Computer.",
     ])
       expect(body).toContain(words(fact));
     expect(body).not.toContain(words("stays connected"));
@@ -420,12 +419,12 @@ describe("Cloud Computer website pages", () => {
   it("shows an Account with Opensteer elsewhere why it cannot check out, in place", () => {
     const refusal = cloudComputerRefusal(
       "conflict",
-      "Opensteer already runs on another computer. To move it there, open Devices and choose Change… next to Your agents run on.",
+      "Opensteer already runs on another computer. To move it there, open Devices and press Switch.",
       "account-opensteer-exists",
     );
     expect(refusal).toEqual({
       sentence: "Opensteer already runs on another computer.",
-      next: "To move it there, open Devices and choose Change… next to Your agents run on.",
+      next: "To move it there, open Devices and press Switch.",
     });
     const body = cloudComputerCheckoutBody({
       account,

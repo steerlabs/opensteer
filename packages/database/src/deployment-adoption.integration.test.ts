@@ -20,6 +20,7 @@ import {
   clearRestoredMainComputer,
   holdAfterRestore,
   installRestoreFence,
+  leftCloudComputers,
   type RestoreFence,
   settleRestoredWork,
   settleSealedHomeWork,
@@ -37,7 +38,7 @@ import {
   writeMainComputerChange,
 } from "./main-computer-store.js";
 import { environmentAgentsOff } from "./device-store.js";
-import { personalComputerGrant } from "./runner-store.js";
+import { managedWorkspaceEnrollmentPrefix, personalComputerGrant } from "./runner-store.js";
 import { testRunnerDescriptor } from "./runner-fixture.test-support.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { beginPersonalRunFinish } from "./personal-run-state.js";
@@ -50,13 +51,12 @@ import {
 } from "./store.integration.test-support.js";
 
 /**
- * Adopts the fixture's own database as if it had just been restored from an archive made at
- * `archiveCreatedAt`: the marker an adoption begins with, then the adoption itself.
+ * Adopts the fixture's own database as if it had just been restored from an archive: the
+ * marker an adoption begins with, then the adoption itself.
  */
 async function adopt(
   f: StoreFixture,
   options: {
-    readonly archiveCreatedAt?: Date;
     readonly now?: Date;
     /** The Change is aimed at a device of this Opensteer, whose environment the target keeps. */
     readonly promote?: { readonly runnerId: RunnerId; readonly environmentId: EnvironmentId };
@@ -81,7 +81,6 @@ async function adopt(
       database,
       {
         deploymentId: deployment.id,
-        archiveCreatedAt: options.archiveCreatedAt ?? new Date(),
         source: {
           hostInstanceId: deployment.activeHostInstanceId,
           epoch: deployment.epoch,
@@ -525,7 +524,7 @@ describeStore("adopting a Deployment", (test) => {
     expect(rows.get(ids.started)).toMatchObject({ status: "unknown", ...unclaimed });
   });
 
-  test("a change does not fire on the new computer what was due before the archive", async ({
+  test("a change fires on the new computer, once, what came due while the source rested", async ({
     storeFixture: f,
   }) => {
     const task = await f.createRunFixture("adopt-due");
@@ -541,30 +540,23 @@ describeStore("adopting a Deployment", (test) => {
         schedule: { expression: "0 9 * * *", kind: "cron", timezone: "UTC" },
       },
     });
-    const archiveCreatedAt = new Date(Date.now() - 60_000);
     await f.database
       .updateTable("triggers")
-      .set({ nextFireAt: new Date(archiveCreatedAt.getTime() - 60_000) })
+      .set({ nextFireAt: new Date(Date.now() - 60_000) })
       .where("id", "=", created.trigger.id)
       .execute();
     const now = new Date();
 
-    const report = await adopt(f, { archiveCreatedAt, now });
+    await adopt(f, { now });
 
-    expect(report.automationsSkipped).toEqual([created.trigger.id]);
-    const trigger = await f.database
-      .selectFrom("triggers")
-      .select("nextFireAt")
-      .where("id", "=", created.trigger.id)
-      .executeTakeFirstOrThrow();
-    expect(trigger.nextFireAt!.getTime()).toBeGreaterThan(now.getTime());
+    // It fires here, once, and nobody is told that it was skipped.
+    expect((await f.triggers.claimDueSchedules()).occurrences).toMatchObject([
+      { triggerId: created.trigger.id },
+    ]);
+    expect((await f.triggers.claimDueSchedules()).occurrences).toHaveLength(0);
     expect(
-      await f.database
-        .selectFrom("automationFailureNotices")
-        .select("reason")
-        .where("triggerId", "=", created.trigger.id)
-        .execute(),
-    ).toEqual([{ reason: "skipped-after-move" }]);
+      await f.database.selectFrom("automationFailureNotices").select("reason").execute(),
+    ).toEqual([]);
   });
 
   test("after a change, what signs in from outside keeps working", async ({ storeFixture: f }) => {
@@ -637,6 +629,41 @@ describeStore("adopting a Deployment", (test) => {
       ownerUserId: task.userId,
       kind: expect.any(String),
     });
+  });
+
+  test("after a change, knows the computer it left in the cloud, and never a computer of the person's", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.createRunFixture("adopt-left-cloud");
+    const main = await mainComputer(f);
+    const left = async () => [...(await leftCloudComputers(f.database, task.userId))];
+    const now = new Date();
+    await f.database
+      .insertInto("runnerEnrollments")
+      .values({
+        id: `ren_${randomUUID()}`,
+        name: "Cloud Computer",
+        tokenHash: randomUUID(),
+        allowedModules: jsonValue(personalComputerGrant),
+        createdBy: task.userId,
+        ownerKind: "deployment",
+        ownerUserId: null,
+        idempotencyKey: `${managedWorkspaceEnrollmentPrefix}cc_1`,
+        requestFingerprint: randomUUID(),
+        runnerKind: "main",
+        expiresAt: now,
+        consumedAt: now,
+        runnerId: main.runnerId,
+        createdAt: now,
+      })
+      .execute();
+    // Opensteer still runs on it.
+    expect(await left()).toEqual([]);
+    await adopt(f);
+    expect(await left()).toEqual([main.runnerId]);
+    // One of the person's own enrolls under a key of its own.
+    await f.database.updateTable("runnerEnrollments").set({ idempotencyKey: "a-mac" }).execute();
+    expect(await left()).toEqual([]);
   });
 
   for (const [files, tasks] of [
@@ -974,6 +1001,20 @@ describeStore("restoring a backup", (test) => {
     await restore(f);
     await expect(remoteAccessChanges(f)).resolves.toEqual([{ state: "succeeded" }]);
   });
+  test("restoring a copy in progress forgets the preparation and never resumes it as a move", async ({
+    storeFixture: f,
+  }) => {
+    await f.createRunFixture("restore-preparation");
+    await ensureMainComputerRow(f.database);
+    const target = { kind: "cloud-computer", computerId: "cc_1" };
+    await writeMainComputerChange(f.database, { step: "copying", ahead: "copying", target });
+    await expect(restore(f)).rejects.toThrow(/Home in a move/u);
+    await writeMainComputerChange(f.database, { step: "waiting", ahead: "copying", target });
+    const id = await restore(f);
+    expect(await readMainComputer(f.database)).toMatchObject({ change: null, restoreId: id });
+    await resumeAfterRestore(f.database, id);
+    expect((await readMainComputer(f.database))!.change).toBeNull();
+  });
   test("takes a backup made after a move that ended by itself, and none of an open move", async ({
     storeFixture: f,
   }) => {
@@ -1091,10 +1132,9 @@ describeStore("restoring a backup", (test) => {
         schedule: { expression: "0 9 * * *", kind: "cron", timezone: "UTC" },
       },
     });
-    const archiveCreatedAt = new Date(Date.now() - 60_000);
     await f.database
       .updateTable("triggers")
-      .set({ nextFireAt: new Date(archiveCreatedAt.getTime() - 60_000) })
+      .set({ nextFireAt: new Date(Date.now() - 60_000) })
       .where("id", "=", created.trigger.id)
       .execute();
     const now = new Date();

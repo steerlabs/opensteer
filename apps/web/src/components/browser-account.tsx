@@ -3,10 +3,12 @@ import { unwrapRpcResult, type HostClient, type HostSnapshot } from "@opensteer/
 import { useHostSelector } from "@opensteer/client/react";
 import type { DeploymentAccessSnapshot } from "@opensteer/protocol/desktop";
 import { shellPerson } from "../account/shell-person.js";
+import { leaveToSignIn, signInStands } from "../account/sign-in-stands.js";
 import { rememberSignedOutHere } from "../account/signed-out-here.js";
 import {
   accountPortalAccountUrl,
   accountPortalSignInUrl,
+  accountPortalSilentSignInUrl,
   leaveThroughAccountPortal,
   websiteSignInOrigin,
 } from "../portal/account-portal.js";
@@ -206,11 +208,36 @@ async function endThisBrowsersSession(hostClient: HostClient): Promise<void> {
 /**
  * This browser's session with an Opensteer the website opens has ended (it expired, or was signed
  * out elsewhere). Signing in again goes through the website with the person's provider, and the
- * website opens this Opensteer again.
+ * website opens this Opensteer again. Where nobody ended it, and Opensteer only switched to
+ * another computer, the website does that at once, with nothing to press.
  */
-export function SignInAgain({ portalOrigin }: { readonly portalOrigin: string }) {
+export function SignInAgain({
+  leaving,
+  opening,
+  portalOrigin,
+}: {
+  /** What shows while the website signs this browser in. */
+  readonly leaving: ReactNode;
+  /** What shows until it is known who does it. */
+  readonly opening: ReactNode;
+  readonly portalOrigin: string;
+}) {
   const [email] = useState(rememberedAccountEmail);
   const [going, setGoing] = useState(false);
+  const [stands] = useState(signInStands);
+  const [byItself, setByItself] = useState<boolean>();
+  useEffect(() => {
+    let shown = true;
+    void stands.then((does) => {
+      if (!shown) return;
+      setByItself(does);
+      if (does) leaveToSignIn(accountPortalSilentSignInUrl(portalOrigin));
+    });
+    return () => {
+      shown = false;
+    };
+  }, [portalOrigin, stands]);
+  if (byItself !== false) return byItself ? leaving : opening;
   return (
     <SetupFrame
       account={false}

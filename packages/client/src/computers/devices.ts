@@ -58,9 +58,12 @@ export const deviceAsleepExplanation = deviceWords("devices.asleep.explain");
  * Whether the Home currently reports this Device as asleep (disconnected after
  * its Runner reported going to sleep, within the Home's sleep window).
  */
-export function isDeviceAsleep(machine: Pick<MachineSummary, "status" | "asleepSince">): boolean {
+export function isDeviceAsleep(
+  machine: Pick<MachineSummary, "status" | "asleepSince" | "unconfirmed">,
+): boolean {
   return (
     machine.status === "offline" &&
+    !machine.unconfirmed &&
     typeof machine.asleepSince === "string" &&
     machine.asleepSince.length > 0
   );
@@ -136,7 +139,10 @@ export function devicesView(input: {
   readonly sessions: readonly AuthSessionSummary[];
   readonly hereId: string | null;
 }): DevicesView {
-  const machines = input.machines.filter((machine) => !isServiceMachine(machine));
+  const machines = input.machines.filter(
+    (machine) => !isServiceMachine(machine) && !machine.leftBehind,
+  );
+  const sessions = input.sessions.filter(({ leftBehind }) => !leftBehind);
   const ids = new Set(machines.map((machine) => machine.id));
   const rank = (machine: MachineSummary) =>
     machine.id === input.hereId ? 0 : isHomeDevice(machine) ? 1 : 2;
@@ -145,7 +151,7 @@ export function devicesView(input: {
       .sort((a, b) => rank(a) - rank(b))
       .map((machine) => ({
         machine,
-        sessions: input.sessions.filter((session) => session.deviceId === machine.id),
+        sessions: sessions.filter((session) => session.deviceId === machine.id),
         label: machine.name,
         asleep: isDeviceAsleep(machine),
         asleepDetail: deviceAsleepDetail(machine),
@@ -156,7 +162,7 @@ export function devicesView(input: {
           (isHomeDevice(machine) ? deviceWords("devices.tag.main") : computerStatus(machine).label),
         thisDevice: machine.id === input.hereId,
       })),
-    alsoSignedIn: input.sessions
+    alsoSignedIn: sessions
       .filter((session) => !session.deviceId || !ids.has(session.deviceId))
       .map((session) => ({
         session,

@@ -9162,6 +9162,10 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 120
+              },
+              "copyAhead": {
+                "type": "boolean",
+                "const": true
               }
             },
             "required": [
@@ -10182,6 +10186,10 @@
         "type": "string",
         "minLength": 1,
         "maxLength": 4096
+      },
+      "resting": {
+        "type": "boolean",
+        "const": true
       }
     },
     "required": [

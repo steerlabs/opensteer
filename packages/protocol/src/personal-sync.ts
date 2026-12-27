@@ -489,12 +489,21 @@ export const MainComputerStatusSchema = z.object({
         fraction: z.number().min(0).max(1),
         /** The files travel first while agents go on working; absent once they pause. */
         whileWorking: z.literal(true).optional(),
+        /** About how many minutes the files still take; only while that is measured. */
+        minutesLeft: z.int().positive().optional(),
+        /** The other Mac has asked for no file yet: its person has to sign in on it first. */
+        waitsForTarget: z.literal(true).optional(),
       }),
       z.object({ step: z.literal("waiting-for-other-computer") }),
       /** Stopped by the person; it stays here once the Account confirms. */
       z.object({ step: z.literal("stopping") }),
     ])
     .nullable(),
+  /**
+   * When the switch in `change`, or the copying to `waitingCloudComputer`, began: its name, which
+   * Stop sends back. Absent without one, and from older Homes.
+   */
+  startedAt: z.iso.datetime().optional(),
   /**
    * Where Opensteer is moving, or moved, to: a Mac by its name, or a Cloud Computer. Null when it
    * isn't moving or the Home no longer knows; absent from older Homes.
@@ -508,10 +517,16 @@ export const MainComputerStatusSchema = z.object({
     .optional(),
   /**
    * A Cloud Computer of the account is ready and waits for this Opensteer. Nothing moves until the
-   * person starts it; `notNow` once they answered so, or stopped the move.
+   * person starts it; `notNow` once they answered so, or stopped the move. `copied` is how much of
+   * the files is there already, 1 once all are; absent while none go ahead, and from older Homes.
    */
   waitingCloudComputer: z
-    .object({ computerId: z.string().min(1).max(200), notNow: z.boolean() })
+    .object({
+      computerId: z.string().min(1).max(200),
+      notNow: z.boolean(),
+      copied: z.number().min(0).max(1).optional(),
+      waitingFor: z.enum(["battery", "network"]).optional(),
+    })
     .optional(),
   /**
    * The last move ended by itself and Opensteer stayed here: why, until another one starts. Absent
@@ -521,6 +536,8 @@ export const MainComputerStatusSchema = z.object({
     .object({
       reason: z.enum(["disk-full", "write-failed", "archive-refused"]),
       at: z.iso.datetime(),
+      /** The Cloud Computer said that its Opensteer is older than this one's data. */
+      cloudComputerIsOlder: z.literal(true).optional(),
     })
     .optional(),
 });

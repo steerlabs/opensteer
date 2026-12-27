@@ -60,11 +60,21 @@ export function mainComputerStatus(
 ): MainComputerStatus | undefined {
   if (!row) return undefined;
   const state = moveStanding(row) ?? (row.pausedAt === null ? "ok" : "waiting-to-confirm");
-  const change = row.change as {
+  const recorded = row.change as {
     step?: MainComputerChangeStep;
     fraction?: number;
-    target?: { kind?: string; name?: string };
+    minutesLeft?: number;
+    waitsForTarget?: true;
+    target?: { kind?: string; name?: string; computerId?: string };
+    startedAt?: string;
+    ahead?: "beginning" | "copying" | "copied";
+    waitingFor?: "battery" | "network" | null;
+    dismissed?: true;
   } | null;
+  // Files that go ahead are no move: every app offers the Cloud Computer they go to, as before.
+  const ahead = recorded?.ahead ? recorded : null;
+  const change = ahead ? null : recorded;
+  const waiting = ahead?.target?.computerId ?? row.waitingCloudComputerId;
   const target =
     change?.target?.kind === "cloud-computer"
       ? ({ kind: "cloud-computer" } as const)
@@ -98,16 +108,29 @@ export function mainComputerStatus(
                 step: "backing-up",
                 fraction:
                   change.step === "attaching" ? 1 : Math.min(Math.max(change.fraction ?? 0, 0), 1),
-                ...(change.step === "copying" ? { whileWorking: true as const } : {}),
+                ...(change.step === "copying"
+                  ? {
+                      whileWorking: true as const,
+                      ...(change.minutesLeft ? { minutesLeft: change.minutesLeft } : {}),
+                      ...(change.waitsForTarget ? { waitsForTarget: true as const } : {}),
+                    }
+                  : {}),
               }
             : { step: "preparing" },
     target: change?.step ? target : null,
+    ...(recorded?.startedAt ? { startedAt: recorded.startedAt } : {}),
     ...(row.stayed ? { stayed: row.stayed } : {}),
-    ...(state === "ok" && !change?.step && row.waitingCloudComputerId
+    ...(state === "ok" && !change?.step && waiting
       ? {
           waitingCloudComputer: {
-            computerId: row.waitingCloudComputerId,
-            notNow: row.declinedCloudComputerIds.includes(row.waitingCloudComputerId),
+            computerId: waiting,
+            notNow: ahead ? !!ahead.dismissed : row.declinedCloudComputerIds.includes(waiting),
+            ...(ahead && ahead.step !== "cancelling"
+              ? {
+                  copied: Math.min(Math.max(ahead.fraction ?? 0, 0), 1),
+                  ...(ahead.waitingFor ? { waitingFor: ahead.waitingFor } : {}),
+                }
+              : {}),
           },
         }
       : {}),
@@ -520,6 +543,7 @@ export interface HomeWorkInFlight {
     readonly runId: RunId;
     readonly threadId: ThreadId;
     readonly requestedBy: UserId;
+    readonly bindingGeneration: number | null;
   }[];
   readonly runningOccurrences: number;
   readonly dispatchedCommands: number;
@@ -528,13 +552,20 @@ export interface HomeWorkInFlight {
   readonly activeDeliveries: number;
 }
 
+/**
+ * The key of a Run's stop for a move: one stop, however often one pause asks. A pause that took too
+ * long lets the Run go on with a new attempt, and the next pause of the same move stops that one.
+ */
+export const moveStopKey = (transferId: string, run: HomeWorkInFlight["runs"][number]) =>
+  `seal:${transferId}:${run.runId}:${run.bindingGeneration}`;
+
 /** What a sealed Home still has in flight; a quiesced archive waits until it is all settled. */
 export async function readHomeWorkInFlight(
   database: Kysely<DatabaseSchema>,
 ): Promise<HomeWorkInFlight> {
   const runs = await database
     .selectFrom("runs")
-    .select(["id as runId", "threadId", "requestedBy"])
+    .select(["id as runId", "threadId", "requestedBy", "bindingGeneration"])
     .where("status", "in", ["starting", "running", "waiting"])
     .orderBy("id")
     .execute();

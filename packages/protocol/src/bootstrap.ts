@@ -65,6 +65,8 @@ export const HostBootstrapEnvironmentSchema = z.object({
   agentsStoppedSince: z.string().nullable().optional(),
   /** Opensteer moved here and this computer still takes over the agents' files: work waits. */
   filesArriving: z.literal(true).optional(),
+  /** Opensteer moved here a moment ago, and what its tasks left behind goes on here by itself. */
+  takingOver: z.literal(true).optional(),
 });
 
 export const HostBootstrapHarnessSchema = z.object({

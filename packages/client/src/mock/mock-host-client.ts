@@ -4300,8 +4300,9 @@ type MockHistoryWindow = {
 /** Main computer states the preview opens on (`?mock-main=` on web). */
 export const mockMainComputerScenes = [
   "ok",
+  "cloud-copying",
   "cloud-ready",
-  "cloud-put-off",
+  "cloud-stayed",
   "moving",
   "moving-copying",
   "moving-packing",
@@ -4323,21 +4324,33 @@ export function mockMainComputerStatus(
     target: null,
   };
   const to = { kind: "mac" as const, name: "Alex's MacBook Pro" };
+  const startedAt = "2026-12-26T01:00:00.000Z";
   switch (scene) {
     case "ok":
       return ok;
+    case "cloud-copying":
     case "cloud-ready":
-    case "cloud-put-off":
+    case "cloud-stayed":
       return {
         ...ok,
-        waitingCloudComputer: { computerId: "cc_mock_ready", notNow: scene === "cloud-put-off" },
+        startedAt,
+        waitingCloudComputer: {
+          computerId: "cc_mock_ready",
+          notNow: false,
+          copied: scene === "cloud-copying" ? 0.46 : 1,
+        },
+        ...(scene === "cloud-stayed"
+          ? { stayed: { reason: "disk-full" as const, at: "2026-12-26T01:00:00.000Z" } }
+          : {}),
       };
+    // Agents work on until the Home says `moving`.
     case "moving":
-      return { ...ok, state: "moving", change: { step: "preparing" }, target: to };
+      return { ...ok, change: { step: "preparing" }, startedAt, target: to };
     case "moving-copying":
       return {
         ...ok,
-        change: { step: "backing-up", fraction: 0.4, whileWorking: true },
+        change: { step: "backing-up", fraction: 0.4, whileWorking: true, minutesLeft: 20 },
+        startedAt,
         target: to,
       };
     case "moving-packing":
@@ -4345,6 +4358,7 @@ export function mockMainComputerStatus(
         ...ok,
         state: "moving",
         change: { step: "backing-up", fraction: 0.4 },
+        startedAt,
         target: to,
       };
     case "moving-waiting":
@@ -4352,10 +4366,11 @@ export function mockMainComputerStatus(
         ...ok,
         state: "moving",
         change: { step: "waiting-for-other-computer" },
+        startedAt,
         target: to,
       };
     case "stopping":
-      return { ...ok, state: "moving", change: { step: "stopping" }, target: to };
+      return { ...ok, change: { step: "stopping" }, startedAt, target: to };
     case "paused":
       return { ...ok, state: "waiting-to-confirm" };
     case "moved":
@@ -9253,13 +9268,26 @@ class MockHostState {
     if (command.type === "mainComputer.change.notNow") {
       const next = {
         ...status,
-        waitingCloudComputer: { computerId: command.computerId, notNow: true },
+        waitingCloudComputer: {
+          ...status.waitingCloudComputer,
+          computerId: command.computerId,
+          notNow: true,
+        },
       };
       this.update({ ...this.snapshot, mainComputer: next });
       return next;
     }
     if (command.type === "mainComputer.change.cancel") {
-      const next = { ...status, state: "ok" as const, change: null, target: null };
+      const { startedAt: _startedAt, waitingCloudComputer: waiting, ...rest } = status;
+      const next = {
+        ...rest,
+        state: "ok" as const,
+        change: null,
+        target: null,
+        ...(waiting
+          ? { waitingCloudComputer: { computerId: waiting.computerId, notNow: true } }
+          : {}),
+      };
       this.update({ ...this.snapshot, mainComputer: next });
       return next;
     }
@@ -9270,8 +9298,8 @@ class MockHostState {
         : null;
     const next = {
       ...status,
-      state: "moving" as const,
       change: { step: "preparing" as const },
+      startedAt: new Date().toISOString(),
       target: name === null ? { kind: "cloud-computer" as const } : { kind: "mac" as const, name },
     };
     this.update({ ...this.snapshot, mainComputer: next });

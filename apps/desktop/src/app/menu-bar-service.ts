@@ -60,6 +60,8 @@ export interface DesktopMenuBarServiceOptions {
   readonly openAtLogin: () => Promise<MenuBarInput["openAtLogin"]>;
   /** Tells desktop main whether any of this Mac's Homes wants it awake while plugged in. */
   readonly onPowerStateObserved?: (state: { readonly keepAwakeWhilePluggedIn: boolean }) => void;
+  /** This Mac's own Home as just read; null when there is none, or it didn't answer. */
+  readonly onHostedRead?: (read: HomeRead | null) => void;
   readonly log: ShutdownLog;
 }
 
@@ -283,6 +285,7 @@ export class DesktopMenuBarService {
       ...[...homes].map((deploymentId) => published(this.#readName(deploymentId))),
       this.#readKeepAwake([...deviceHomes, ...(hostedHome ? [hostedHome] : [])], machines),
     ]);
+    this.#options.onHostedRead?.(this.#hostedRead);
   }
 
   /**

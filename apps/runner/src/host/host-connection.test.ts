@@ -60,6 +60,7 @@ import {
 } from "./host-connection.js";
 import { LocalMcpServers } from "../computer-apps/local-mcp-servers.js";
 import { RunnerRuntime } from "../runtime/runtime.js";
+import { AgentHomeCopy } from "../folders/agent-home-copy.js";
 import { AgentHomeManager } from "../folders/agent-home.js";
 import type { MachineFactsSource } from "../machine-facts.js";
 import {
@@ -364,6 +365,57 @@ describe("AgentsWorkSession", () => {
       expect(onSignIn).toBeUndefined();
       expect(onPrepared).toBeUndefined();
     }
+  });
+
+  it("keeps the next connection waiting for the last writer of Agent home", async () => {
+    const finish = Promise.withResolvers<void>();
+    const closing = vi.spyOn(AgentHomeCopy.prototype, "close").mockReturnValue(finish.promise);
+    const sink = new CausallyOrderedRunnerSink({ send: async () => undefined });
+    const runtime = {
+      appServers: { observe: () => () => undefined },
+      observeAgentHomeSettings: () => undefined,
+      observeAgentHomeSkills: () => undefined,
+      setHostRunRetryEvents: () => undefined,
+      setHostMessagePhaseEvents: () => undefined,
+      setHostRunWorking: () => undefined,
+      setLiveReaders: () => undefined,
+      setHostBackgroundWork: () => undefined,
+      setHostRunPlacement: () => undefined,
+      subscribeHarnessPreparation: () => () => undefined,
+      subscribeHarnessSignIn: () => () => undefined,
+    } as unknown as RunnerRuntime;
+    const work = new AgentsWorkSession({
+      agents: {
+        runtime,
+        runFileOptions: { dataDirectory: tmpdir(), helperBinary: testNativeFsHelperBinary },
+      },
+      environmentId: () => createId("environment"),
+      fail: vi.fn(),
+      fence: new RunnerConnectionFenceLedger(),
+      heartbeatNow: () => undefined,
+      hostTransport: createHostTransport({
+        hostOrigin: new URL("http://localhost"),
+        mode: "development",
+      }),
+      signFileTransfer: () => "",
+      signal: new AbortController().signal,
+      sink,
+    });
+    const closed = vi.fn();
+    vi.useFakeTimers();
+    const ended = work.close().then(closed);
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(closing).toHaveBeenCalledOnce();
+      expect(closed).not.toHaveBeenCalled();
+    } finally {
+      finish.resolve();
+      await ended;
+      vi.useRealTimers();
+      closing.mockRestore();
+      sink.close();
+    }
+    expect(closed).toHaveBeenCalledOnce();
   });
 
   it("answers empty-inspection host.reconcile-harnesses without calling inspectHarnesses", async () => {

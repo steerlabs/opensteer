@@ -221,6 +221,8 @@ function desktop() {
       onHostWebSocketEvent: listen(socketListeners),
       onLocalExecutionStatusChanged: () => () => undefined,
       onNotificationActivated: () => () => undefined,
+      reauthorize: vi.fn(async () => undefined),
+      reopenSignIn: vi.fn(async () => undefined),
       reverifyHome: async () => ({
         capabilities: access.deployments[0]?.capabilities ?? [],
         currentApiVersion: access.deployments[0]?.currentApiVersion ?? 1,
@@ -926,6 +928,47 @@ it("keeps the starting screen for a Mac with nothing saved", async () => {
   await opened.shows("Starting Opensteer");
   await mac.goLive(opened);
   expect(mac.early).toEqual([]);
+});
+
+it("stays open through a switch to this computer, with the sign-in it asks for above the message box", async () => {
+  const mac = desktop();
+  const opened = await mac.open(mac.at("connected"));
+  await opened.shows(mac.title);
+  type Move = NonNullable<NonNullable<DeploymentAccessSnapshot["mainComputer"]>["move"]>;
+  const switches = (
+    problem: Move["problem"],
+    status: DeploymentAccessSnapshot["account"]["status"] = "signed-in",
+  ) => {
+    const move = { kind: "change", step: "fetching", until: null, problem } as const;
+    const main = { accountKnown: true, elsewhere: null, here: "none", hereName: null } as const;
+    opened.emit(
+      mac.at(
+        "connected",
+        {},
+        { account: { ...ada, status }, mainComputer: { ...main, online: true, move } },
+      ),
+    );
+    expect(opened.container.textContent).toContain(mac.title);
+  };
+  const says = async (words: string) =>
+    vi.waitFor(() => expect(document.querySelector(".composer-notice")?.textContent).toBe(words));
+  const press = (label: string) =>
+    [...document.querySelectorAll<HTMLButtonElement>(".composer-notice button")]
+      .find(({ textContent }) => textContent === label)!
+      .click();
+
+  switches("sign-in");
+  await says("Sign in to Opensteer to finish switchingSign in");
+  // The one way on can't be closed.
+  expect(document.querySelectorAll(".composer-notice button")).toHaveLength(1);
+  press("Sign in");
+  await vi.waitFor(() => expect(opened.bridge.reauthorize).toHaveBeenCalledOnce());
+  switches("sign-in", "authorizing");
+  await says("Finish signing in to Opensteer in your browserOpen again");
+  press("Open again");
+  await vi.waitFor(() => expect(opened.bridge.reopenSignIn).toHaveBeenCalledOnce());
+  switches(null);
+  await vi.waitFor(() => expect(document.querySelector(".composer-notice")).toBeNull());
 });
 
 /** The frames that showed `title` before main attached the Host: only saved state could. */

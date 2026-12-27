@@ -1,6 +1,7 @@
 import { constants as fsConstants } from "node:fs";
 import { copyFile, mkdir, open, readdir, rm } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type { TransferCopyOffer } from "@opensteer/control-plane-protocol/main-computer-completion";
 import {
   archiveCopyRoots,
@@ -58,8 +59,7 @@ export async function receiveHostCopy(
 
 /**
  * Brings both of a move's copies to a computer that has Agent home itself: the Home's own files as
- * above, and Agent home beside the one here, for the Runner to put in place. Its answer is the first
- * that is not 0. Where one ends or fails the other stops too, and goes on when this is run again.
+ * above, and Agent home beside the one here, for the Runner to put in place.
  */
 export async function receiveCopies(
   folder: string,
@@ -69,24 +69,52 @@ export async function receiveCopies(
 ): Promise<number> {
   const copy = offer.copies.find(({ name }) => name === "agent-home");
   if (!copy) throw new Error("This offer has no Agent home");
+  return sideBySide(
+    [
+      (either) => receiveHostCopy(folder, offer, either),
+      (either) => arriveAgentHome(agentHome, { ...offer, ...copy }, either),
+    ],
+    signal,
+  );
+}
+
+/** As a Cloud Computer's machines do, a copy that has everything asks again after a moment. */
+const askAgainMs = 10_000;
+
+/**
+ * Brings copies side by side until each has everything. Its answer is the first that is not 0:
+ * where one ends or fails the others stop too, and go on when this is run again.
+ *
+ * To have everything holds for one pause of the Home they come from. If another copy takes too long
+ * for it, everybody there goes on working, and the next pause waits until each has asked again.
+ */
+export async function sideBySide(
+  copies: readonly ((signal: AbortSignal) => Promise<number>)[],
+  signal?: AbortSignal,
+  wait = (until: AbortSignal) => delay(askAgainMs, undefined, { signal: until }),
+): Promise<number> {
   const ended = new AbortController();
   const either = AbortSignal.any([ended.signal, ...(signal ? [signal] : [])]);
-  /** How the first of them ended that did not bring everything. */
   let first: { readonly status: number } | { readonly error: unknown } | undefined;
   const end = (how: NonNullable<typeof first>) => {
     first ??= how;
     ended.abort(new Error("The other copy ended"));
   };
+  const done = new Set<unknown>();
   await Promise.all(
-    [
-      receiveHostCopy(folder, offer, either),
-      arriveAgentHome(agentHome, { ...offer, ...copy }, either),
-    ].map((copying) =>
-      copying.then(
-        (status) => void (status !== 0 && end({ status })),
-        (error: unknown) => end({ error }),
-      ),
-    ),
+    copies.map(async (bring) => {
+      try {
+        for (;;) {
+          const status = await bring(either);
+          if (status === 0) done.add(bring);
+          if (status !== 0 || done.size === copies.length) return end({ status });
+          await wait(either);
+          done.delete(bring);
+        }
+      } catch (error) {
+        end({ error });
+      }
+    }),
   );
   if (first && "error" in first) throw first.error;
   return first?.status ?? 0;

@@ -272,6 +272,45 @@ describe("Machines projection", () => {
     expect(MachineListSummarySchema.parse(refused)).toEqual(refused);
   });
 
+  it("doesn't claim to know how a device is that had no time to come back since the Home started", () => {
+    const [soon, back, long] = projectMachines({
+      apps: new Map(),
+      access: new Map(),
+      deploymentOwnsMainComputer: false,
+      pendingRunners: [],
+      threadsByEnvironment: new Map(),
+      runners: [
+        runner({ connected: false, unconfirmed: true }),
+        runner({ connected: true, unconfirmed: true }),
+        runner({ connected: false }),
+      ],
+    });
+    // Apps from before this read it as they did.
+    expect(soon).toMatchObject({ status: "offline", unconfirmed: true });
+    expect(back).not.toHaveProperty("unconfirmed");
+    expect(long).not.toHaveProperty("unconfirmed");
+    expect(MachineListSummarySchema.parse(soon)).toEqual(soon);
+  });
+
+  it("says that Opensteer left a Cloud Computer behind, unless it is there after all", () => {
+    const [left, back, other] = projectMachines({
+      apps: new Map(),
+      access: new Map(),
+      deploymentOwnsMainComputer: false,
+      pendingRunners: [],
+      threadsByEnvironment: new Map(),
+      runners: [
+        runner({ connected: false, leftBehind: true }),
+        runner({ connected: true, leftBehind: true }),
+        runner({ connected: false }),
+      ],
+    });
+    expect(left?.leftBehind).toBe(true);
+    expect(back).not.toHaveProperty("leftBehind");
+    expect(other).not.toHaveProperty("leftBehind");
+    expect(MachineListSummarySchema.parse(left)).toEqual(left);
+  });
+
   it("shows an unredeemed enrollment as the modules it will be allowed", () => {
     const pending: MachinePendingRunnerInput = {
       deviceProfile: null,

@@ -245,7 +245,7 @@ function placeholderFor(
 ): string {
   if (!canCreate) return "This computer can’t start tasks right now.";
   return (
-    blockedChoiceReason(execution) ??
+    (modelsRead ? blockedChoiceReason(execution) : null) ??
     (execution.selection || !modelsRead ? ready : "Choose an available model to start.")
   );
 }

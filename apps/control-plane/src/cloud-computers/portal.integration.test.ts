@@ -304,6 +304,7 @@ integration("Cloud Computer website pages", () => {
     const checkout = await page(path, person);
     expect(checkout.body).toContain('type="checkbox" name="personalLinux" value="1" required');
     expect(checkout.body).toContain(escapeHtml(cloudWords("cloud.personal.consent")));
+    expect(checkout.body).toContain('name="copyAhead" value="1"');
     const requestId = checkoutRequestId(checkout.body);
     expect((await post(path, person, { requestId: oldId })).status).toBe(409);
     expect((await post(path, person, { requestId })).status).toBe(409);
@@ -324,6 +325,7 @@ integration("Cloud Computer website pages", () => {
     const accepted = await post(path, person, {
       requestId,
       personalLinux: "1",
+      copyAhead: "1",
       timeZone: field.value,
     });
     expect(accepted.headers.get("location")).toBe(checkoutUrl);
@@ -341,10 +343,10 @@ integration("Cloud Computer website pages", () => {
     expect(
       await database
         .selectFrom("cloudComputerCheckouts")
-        .select("timeZone")
+        .select(["timeZone", "copyAhead"])
         .where("requestId", "=", requestId)
         .executeTakeFirstOrThrow(),
-    ).toEqual({ timeZone: null });
+    ).toEqual({ timeZone: null, copyAhead: true });
     expect(setupPersonalLinux).not.toHaveBeenCalled();
     const id = computer!.id;
     await heardHome(id, person.id);
@@ -404,19 +406,21 @@ integration("Cloud Computer website pages", () => {
       await left(null);
       expect(checkout.body).not.toContain('type="checkbox"');
       expect(checkout.body).not.toContain('name="timeZone"');
+      expect(checkout.body).not.toContain('name="copyAhead"');
       expect(checkout.body.includes('name="personalLinux"')).toBe(personal);
       const requestId = checkoutRequestId(checkout.body);
       const data = { requestId, ...(personal ? { personalLinux: "1" } : {}) };
       expect((await post(path, person, data)).status).toBe(400);
-      expect((await post(path, person, { ...data, renew: id })).headers.get("location")).toBe(
-        checkoutUrl,
-      );
+      expect(
+        (await post(path, person, { ...data, renew: id, copyAhead: "1" })).headers.get("location"),
+      ).toBe(checkoutUrl);
       const recorded = await database
         .selectFrom("cloudComputerCheckouts")
-        .select("personalLinux")
+        .select(["personalLinux", "copyAhead"])
         .where("requestId", "=", requestId)
         .executeTakeFirstOrThrow();
       expect(recorded.personalLinux).toBe(personal);
+      expect(recorded.copyAhead).toBe(false);
     },
   );
 

@@ -110,7 +110,7 @@ import {
 } from "./main-computer/move-copies.js";
 import { registerTransferArchiveDownload } from "./main-computer/transfer-archive.js";
 import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
-import { followingWork, requirePersonalOwner } from "@opensteer/database";
+import { followingWork, leftCloudComputers, requirePersonalOwner } from "@opensteer/database";
 
 import { readAutomaticModelPreview } from "./agents/automatic-models.js";
 import { registerDesktopUpdateMaintenance } from "./access/personal-desktop-update-routes.js";
@@ -479,6 +479,8 @@ const HarnessAuthenticationParamsSchema = z.strictObject({
  * computers than one page holds is not a shape this surface serves, so it asks
  * each registry for its maximum in one go rather than inventing a cursor.
  */
+/** Devices of a Home that starts are back within seconds: a switch of the main computer took them ten. */
+const deviceReturnMs = 30_000;
 const machinePageLimit = 100;
 
 export type HomeReads = Omit<import("./mcp/handlers/commands.js").OwnerStateReads, "machines"> & {
@@ -502,7 +504,7 @@ export interface HostServerDependencies {
   /** The sealed archive of the move this Home is sealed for, once written. */
   /** A move's copies, and what of them is offered (`registerMoveCopies`). */
   readonly moveCopies?: {
-    readonly copies: Pick<MoveCopies, "heard" | "next">;
+    readonly copies: Pick<MoveCopies, "heard" | "heardItContinuesRuns" | "next">;
     readonly offered: (transferId: string) => Promise<MoveCopyOffer | null>;
   };
   readonly transferArchive?: (
@@ -516,6 +518,8 @@ export interface HostServerDependencies {
     ownerId: UserId,
     threadId: import("@opensteer/core").ThreadId,
   ) => Promise<void>;
+  /** The main computer is about to take over what followed it (`FollowingWork.takingOver`). */
+  readonly takingOver?: () => boolean;
   /**
    * Moving Opensteer to another computer: the person's alone. Absent on a Home without an
    * Opensteer account's main computer (development, `deploy/home`).
@@ -526,7 +530,7 @@ export interface HostServerDependencies {
       /** The command's idempotency key. */
       press: string,
     ) => Promise<MainComputerStatus>;
-    readonly cancelChange: () => Promise<MainComputerStatus>;
+    readonly cancelChange: (startedAt?: string) => Promise<MainComputerStatus>;
     readonly notNow: (computerId: string) => Promise<MainComputerStatus>;
     readonly releaseLease?: () => Promise<void>;
     readonly renewLease?: () => Promise<void>;
@@ -1005,6 +1009,14 @@ export async function createHostServer(
     changed: () => dependencies.resourceRevisions.bump("machine"),
   });
   app.addHook("onClose", async () => phoneUpdates.close());
+  // Until each had time to connect again, a device that hasn't may be asleep or on its way.
+  let devicesComeBack = true;
+  const cameBack = setTimeout(() => {
+    devicesComeBack = false;
+    dependencies.resourceRevisions.bump("machine");
+  }, deviceReturnMs);
+  cameBack.unref();
+  app.addHook("onClose", async () => clearTimeout(cameBack));
   const auxiliaryChallenges = new PendingConnections();
   const browserSocketSessions = new WeakMap<
     object,
@@ -1587,7 +1599,8 @@ export async function createHostServer(
   ): Promise<Omit<MachineProjectionInput, "deploymentOwnsMainComputer">> => {
     await requirePersonalOwner(store.database, ownerId);
     const includeDeployment = true;
-    const [runnerPage, pendingRunners] = await Promise.all([
+    const [left, runnerPage, pendingRunners] = await Promise.all([
+      leftCloudComputers(store.database, ownerId),
       store.listRunners({
         includeDeployment,
         includeOtherOwners: includeDeployment,
@@ -1714,6 +1727,8 @@ export async function createHostServer(
         return {
           updateRequired: runner.updateRequired,
           signInRequired: runner.signInRequiredAt !== null,
+          unconfirmed: devicesComeBack,
+          leftBehind: left.has(runner.id),
           phoneUpdate: phoneUpdates.projection(runner.id, runner.connectionGeneration, !!live),
           allowedModules: runner.allowedModules,
           capabilities: runner.capabilities,
@@ -3505,7 +3520,7 @@ export async function createHostServer(
               ? await mainComputer.startChange(command.target, command.idempotencyKey)
               : command.type === "mainComputer.change.notNow"
                 ? await mainComputer.notNow(command.computerId)
-                : await mainComputer.cancelChange(),
+                : await mainComputer.cancelChange(command.startedAt),
         };
       }
       case "personal.accountLink.unlink": {

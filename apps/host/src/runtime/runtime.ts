@@ -245,6 +245,7 @@ import {
   acquireDeploymentAuthorityLease,
   buildMessageSearchIndex,
   readHomeDatabaseBytes,
+  moveStopKey,
   readHomeWorkInFlight,
   readMainComputer,
   resumeAfterRestore,
@@ -402,6 +403,7 @@ import {
   requireReadyMoveDevice,
 } from "../main-computer/main-computer-change.js";
 import { MoveCopies, localCopy } from "../main-computer/move-copies.js";
+import { copyPauseMonitor } from "../main-computer/spare-network.js";
 import { agentHomeCopy } from "../transfer/agent-home-copy.js";
 import {
   removeTransferArchive,
@@ -4200,7 +4202,11 @@ export async function createHostRuntime(
                   reportHarnessCatalogConvergenceError(error);
                   return;
                 }
-                if (current()) catalogResetCompleted.add(identity.connectionId);
+                if (current()) {
+                  catalogResetCompleted.add(identity.connectionId);
+                  // Also after a first try that failed: nothing else says so where no AI is enabled.
+                  followingWork?.wake();
+                }
                 // Rejoin a sign-in that could have finished during the outage.
                 // Registration and catalog capture can continue in parallel.
                 for (const environmentId of identity.environmentIds) {
@@ -5041,6 +5047,7 @@ export async function createHostRuntime(
           runners.identityForEnvironment(environmentId)?.connectionId ?? "",
         ),
       onAccountAdded: (environmentId) => administrationCatalogs?.schedule(environmentId),
+      onTakenOver: () => resourceRevisions.bump("environment"),
       onError: (error) =>
         app.log.warn({ err: error }, "Placing work on the new main computer failed"),
     });
@@ -5757,7 +5764,9 @@ export async function createHostRuntime(
       runnerRegistry
         ?.identityForRunner(id as RunnerId)
         ?.capabilities.includes(agentHomeCopyCapability) === true;
+    const copyPause = copyPauseMonitor();
     const moveCopies = new MoveCopies({
+      spareNetwork: async () => (await copyPause()) !== null,
       open: async (offer, name) =>
         name === "agent-home" && agentHomeApart
           ? agentHomeCopy({
@@ -5812,6 +5821,7 @@ export async function createHostRuntime(
             }
           : {}),
         continueOnMainComputer: (ownerId, threadId) => movedWork.continueTask(ownerId, threadId),
+        takingOver: () => movedWork.takingOver,
         resumeRestore: async (restoreId) => {
           await resumeAfterRestore(database, restoreId, skipRestoredPluginSchedules);
           waitingForResume = false;
@@ -5836,7 +5846,8 @@ export async function createHostRuntime(
               mainComputer: {
                 startChange: (target, press) =>
                   mainComputerReady(mainComputerChange).start(target, press),
-                cancelChange: () => mainComputerReady(mainComputerChange).cancel(),
+                cancelChange: (startedAt) =>
+                  mainComputerReady(mainComputerChange).cancel(startedAt),
                 notNow: (computerId) => mainComputerReady(mainComputerChange).notNow(computerId),
                 releaseLease: () => mainComputerReady(leaseKeeper).release(),
                 renewLease: () => mainComputerReady(leaseKeeper).renewNow(),
@@ -6197,12 +6208,14 @@ export async function createHostRuntime(
           app.log.warn({ err: error }, "Watch reconciliation failed during seal");
         });
       },
-      stopRun: async (run, idempotencyKey) => {
+      stopRun: async (run, transferId) => {
         try {
           await commands.sendControl({
             type: "run.interrupt",
-            idempotencyKey,
+            idempotencyKey: moveStopKey(transferId, run),
             keepQueueRunning: true,
+            // An older Opensteer cannot go on with a Run that was cut off: there it ends here.
+            ...(moveCopies.continuesRuns(transferId) ? { forMove: true as const } : {}),
             requestedBy: run.requestedBy,
             runId: run.runId,
             threadId: run.threadId,
@@ -6248,11 +6261,12 @@ export async function createHostRuntime(
                   }),
               }),
             remove: async (transferId) => {
-              await moveCopies.close();
+              await moveCopies.close(transferId);
               await removeTransferArchive(dataDirectory, transferId);
             },
           },
           copies: moveCopies,
+          copyPause,
           deploymentId: deployment.id,
           hostInstanceId: deployment.activeHostInstanceId,
           resolveTarget: async (target) => {
@@ -6326,8 +6340,8 @@ export async function createHostRuntime(
           },
           onTransfer: (transfer, sentAt) => mainComputerChange?.onTransfer(transfer, sentAt),
           onWaitingCloudComputer: (computer) => {
-            void mainComputerState
-              .recordWaitingCloudComputer(computer?.computerId ?? null)
+            void mainComputerChange
+              ?.offer(computer)
               .catch(reportMainComputerError("Recording the waiting Cloud Computer failed"));
           },
           onError: (error) => app.log.warn({ err: error }, "Main computer lease renewal failed"),

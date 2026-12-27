@@ -274,7 +274,7 @@ export interface ComputerStatus {
 
 /**
  * How a device is, in the one set of words every app shows for it — Devices, the footer,
- * Change…, the chooser and the menu bar: a person's own computer or phone is Awake, or Asleep with
+ * the chooser and the menu bar: a person's own computer or phone is Awake, or Asleep with
  * when it was last seen; a Cloud Computer or a server never sleeps, so it is On or Not responding.
  */
 export function computerPresence(input: {
@@ -353,6 +353,8 @@ export function computerStatus(
   // The person's Stop on the computer itself says more than online or offline.
   const stopped = deviceStoppedLabel(machine, now);
   if (stopped) return { label: stopped, tone: "waiting" };
+  if (machine.unconfirmed)
+    return { label: deviceWords("devices.status.connecting"), tone: "waiting" };
   const alwaysOn = options.alwaysOn === true || isServerMachine(machine);
   if (machine.status === "online")
     return { label: computerPresence({ awake: true, alwaysOn }), tone: "online" };

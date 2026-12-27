@@ -339,6 +339,8 @@ import { watchNetworkReturn } from "./app/network-return.js";
 import { BrowserVideoPower } from "./app/browser-video-power.js";
 import { desktopBrowserExit } from "./browser-exit/macos.js";
 import { PowerKeepAwakeService, keepAwakePreferenceFileStore } from "./app/power-keep-awake.js";
+import { followSwitchAway, SwitchNotice } from "./app/switch-notice.js";
+import { mainComputerWords } from "@opensteer/client/computers";
 import { DesktopMenuBar } from "./app/menu-bar.js";
 import { homeHostApi, hostApiData } from "./connections/desktop-host-api.js";
 import {
@@ -1523,7 +1525,7 @@ async function runDesktop(
     packaged: app.isPackaged,
     resources: process.resourcesPath,
     dataDirectory: loaded.config.dataDirectory,
-    hold: (active) => powerKeepAwake.setExitCarrying(active),
+    hold: (active) => powerKeepAwake.hold("browser-exit", active),
     confirm: async (homeName) =>
       (
         await dialog.showMessageBox({
@@ -2020,6 +2022,25 @@ async function runDesktop(
       method: "POST",
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
+  let listedOpensteer: ReturnType<typeof listedOf> = null;
+  let notificationsOn: (deploymentId: string) => boolean = () => false;
+  // Held until it goes, or Electron collects it and a click does nothing.
+  const switchNotices = new Set<Notification>();
+  const switchNotice = new SwitchNotice({
+    enabled: (deploymentId) => notificationsOn(deploymentId),
+    looking: () => Boolean(appWindow && !appWindow.isDestroyed() && appWindow.isFocused()),
+    show: (title) => {
+      if (!Notification.isSupported()) return;
+      const notification = new Notification({ title });
+      switchNotices.add(notification);
+      notification.once("close", () => switchNotices.delete(notification));
+      notification.once("click", () => {
+        switchNotices.delete(notification);
+        mainProcess.focus();
+      });
+      notification.show();
+    },
+  });
   /**
    * Opensteer moving onto this Mac: a Change aimed here. Its Home is adopted by the
    * supervisor, and this Mac's device Runner of that Opensteer becomes its main one: once this Mac
@@ -2123,6 +2144,7 @@ async function runDesktop(
     },
     opened: (deploymentId) => {
       access.openMoved(deploymentId);
+      switchNotice.done(deploymentId, mainComputerWords("target.thisComputer"));
       // Brought up as the Home became ready, which can be before the Account has confirmed that it
       // runs here: only now is its address sure to be this computer's.
       void personalRemote
@@ -2141,6 +2163,9 @@ async function runDesktop(
     log: reportNonFatal,
   });
   shutdown.signal.addEventListener("abort", () => mainComputerMove.dispose(), { once: true });
+  mainComputerMove.subscribe(() =>
+    powerKeepAwake.hold("switch-here", mainComputerMove.holdsUpdate),
+  );
   /**
    * The old main computer is an ordinary device of that Opensteer now, with its own key: this Mac
    * carries on as that device, never added again. The shelf wrote the handoff down before the
@@ -2168,11 +2193,16 @@ async function runDesktop(
     if (mainComputerMove.active) return;
     await access.handoff(home.deploymentId, async () => {
       await personal.retireMoved(home);
-      mainComputerMove.movedAway(home.hostInstanceId);
       await finishHandoff();
     });
     // Not throttled: the list read before the move still names this Mac.
     await accountDirectoryRefresh.refreshNow("app-focus").catch(() => undefined);
+    const now = listedOpensteer?.activeHostInstanceId !== home.hostInstanceId;
+    switchNotice.done(
+      home.deploymentId,
+      (now && listedOpensteer?.mainComputer?.name) || null,
+      home.hostInstanceId,
+    );
   };
   /** A Change made this Mac the main computer of an Opensteer it was a device of. */
   const settleDeviceBecameMain = async () => {
@@ -2194,6 +2224,7 @@ async function runDesktop(
   };
   observeMainComputers = (facts) => {
     const listed = listedOf(facts[0]);
+    listedOpensteer = listed;
     mainComputerMove.observe(listed);
     // A Mac that was off while Opensteer moved learns it here: the account pins another Host
     // for this Mac's own Opensteer. Its Host is not asked: it may not be running.
@@ -2252,7 +2283,7 @@ async function runDesktop(
         return notice
           ? {
               kind: notice.kind,
-              computerName: notice.kind === "moved-away" ? notice.computerName : null,
+              computerName: null,
               until: "until" in notice ? notice.until : null,
             }
           : null;
@@ -2427,8 +2458,8 @@ async function runDesktop(
     await personal.resumeIfConfigured();
   })().catch((error) => reportNonFatal("desktop.personal.resume-failed", error));
   nativeAuth.subscribe((state) => {
-    if (state.account.status !== "signed-in") return;
-    mainComputerMove.signedIn();
+    if (state.account.status === "signed-in") mainComputerMove.signedIn();
+    else if (!state.account.identity) mainComputerMove.observe(null);
   });
   void mainComputerMove
     .resume()
@@ -2608,6 +2639,8 @@ async function runDesktop(
     path.join(loaded.config.dataDirectory, "notification-preferences.json"),
   );
   await notificationPreferences.load();
+  notificationsOn = (deploymentId) =>
+    notificationPreferences.isEnabled(DeploymentIdSchema.parse(deploymentId));
   const notificationPresenter = new DesktopNotificationPresenter({
     onActivate: (target) => activateNotificationTarget(target),
   });
@@ -3295,6 +3328,14 @@ async function runDesktop(
     browserExitCarrying: browserExit?.carrying === true,
     movingHere: mainComputerMove.holdsUpdate,
   });
+  const observeSwitchAway = followSwitchAway((current) => {
+    powerKeepAwake.hold("switch-away", Boolean(current?.mainComputer?.change));
+    switchNotice.observe(
+      current?.deploymentId ?? null,
+      current?.mainComputer ?? null,
+      current?.machine?.name ?? mainComputerWords("target.thisComputer"),
+    );
+  });
   const menuBarService = new DesktopMenuBarService({
     hostedHome,
     deviceHomes,
@@ -3320,6 +3361,7 @@ async function runDesktop(
       if (keepAwakeWhilePluggedIn !== powerKeepAwake.enabled)
         void powerKeepAwake.setEnabled(keepAwakeWhilePluggedIn);
     },
+    onHostedRead: (read) => observeSwitchAway(access.snapshot(), read),
     log: reportEvent,
   });
   const syncKeepAwakePolicy = () => {
@@ -3330,7 +3372,10 @@ async function runDesktop(
   syncKeepAwakePolicy();
   powerMonitor.on("on-ac", syncKeepAwakePolicy);
   powerMonitor.on("unlock-screen", syncKeepAwakePolicy);
-  const detachKeepAwakeAccess = access.subscribe(syncKeepAwakePolicy);
+  const detachKeepAwakeAccess = access.subscribe((snapshot) => {
+    observeSwitchAway(snapshot);
+    syncKeepAwakePolicy();
+  });
   const detachKeepAwakeRunner = localRunner.subscribe(syncKeepAwakePolicy);
   shutdown.add({
     component: "desktop",

@@ -1,6 +1,6 @@
 import { digestSecret } from "@opensteer/shared/secretDigest";
 import { delay } from "@opensteer/shared/delay";
-import { createHash, createHmac, generateKeyPairSync } from "node:crypto";
+import { createHash, createHmac, generateKeyPairSync, randomUUID } from "node:crypto";
 import { SignJWT, exportJWK } from "jose";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -82,6 +82,7 @@ integration("IdentityService", () => {
         auth_accounts,
         auth_sessions,
         users,
+        deployment_predecessors,
         deployments
       restart identity cascade
     `.execute(database);
@@ -2677,6 +2678,173 @@ integration("IdentityService", () => {
     expect(afterResponse).toHaveLength(1);
     afterResponse[0]!();
     expect(deferred).toHaveLength(1);
+  });
+
+  describe("a sign-in from before Opensteer switched computers", () => {
+    const routeOrigin = "https://personal-route.example.test";
+    const localOrigin = "http://127.0.0.1:4310";
+    const token = "local-machine-owner-token-with-enough-entropy";
+    /** The same Opensteer on two computers, each with a key of its own, and one row of data. */
+    const computer = (secret: string) =>
+      identityService({
+        exposure: "loopback",
+        initialOwnerEnrollment: {
+          expiresAt: new Date(Date.now() + 3_600_000),
+          renewable: true,
+          tokenDigest: digestSecret(token),
+        },
+        localMachineOwner: { displayName: "You", email: "owner@personal.opensteer.invalid" },
+        localPasswordEnabled: false,
+        secret,
+      });
+    const minutes = (count: number) => new Date(Date.now() + count * 60_000);
+    const signedIn = async (delivery: "cookie" | "header") => {
+      const before = computer("the-key-of-the-former-computer-of-32-bytes-at-least");
+      const now = computer("the-key-of-the-computer-it-runs-on-now-32-bytes-too");
+      await before.initialize();
+      const owner = await before.claimLocalMachineOwner(
+        token,
+        new Headers({ origin: localOrigin }),
+      );
+      await database
+        .updateTable("personalRemoteAccess")
+        .set({ generation: 3, mode: "connect", routeOrigin, updatedAt: new Date() })
+        .where("singletonKey", "=", "personal")
+        .executeTakeFirstOrThrow();
+      const signIn = async (at: IdentityService, app = false) => {
+        const issued = await database.transaction().execute((transaction) =>
+          at.issuePersonalRemoteSession(transaction, {
+            ...(delivery === "cookie" && !app ? { accountGrantId: randomUUID() } : {}),
+            delivery,
+            now: new Date(),
+            routeGeneration: 3,
+            routeKind: "connect",
+            routeOrigin,
+            userAgent: null,
+          }),
+        );
+        return {
+          id: issued.data.session.id,
+          headers: new Headers(
+            issued.data.delivery === "header"
+              ? { authorization: `PersonalRemote ${issued.data.credential.token}` }
+              : { cookie: sessionCookieHeader(issued.headers) },
+          ),
+        };
+      };
+      const device = await signIn(before);
+      return {
+        before,
+        device,
+        now,
+        owner: owner.data.session,
+        signIn,
+        switchComputers: () =>
+          database
+            .insertInto("deploymentPredecessors")
+            .values({
+              hostInstanceId: createId("hostInstance"),
+              epoch: 1,
+              verificationKeys: JSON.stringify([]) as never,
+              supersededAt: new Date(Date.now() + 1),
+              publicOrigin: null,
+            })
+            .execute(),
+        ends: async () =>
+          (
+            await database
+              .selectFrom("authSessions")
+              .select("expiresAt")
+              .where("id", "=", device.id)
+              .executeTakeFirst()
+          )?.expiresAt,
+      };
+    };
+
+    for (const delivery of ["cookie", "header"] as const)
+      it(`stands at the new computer, which can't admit it, and soon gives way to the next (${delivery})`, async () => {
+        const { before, device, ends, now, owner, signIn, switchComputers } =
+          await signedIn(delivery);
+        const app = await signIn(before, true);
+        const listed = async (at: IdentityService, leftBehind?: true) =>
+          (await at.listUserSessions(owner.user.id))
+            .filter((session) => session.leftBehind === leftBehind)
+            .map(({ id }) => id)
+            .sort();
+        expect(await listed(before)).toEqual([app.id, device.id, owner.id].sort());
+        expect(await listed(before, true)).toEqual([]);
+        expect(await before.signInStands(device.headers)).toBe(true);
+        // A key that isn't this computer's proves nothing before there was another one.
+        expect(await now.signInStands(device.headers)).toBe(false);
+        await switchComputers();
+        // The person sees it, and can end it, while that device is away. The former computer's own
+        // window can't come back with its sign-in, nor does an app need to.
+        expect(await listed(now)).toEqual(
+          (delivery === "cookie" ? [device.id] : [app.id, device.id]).sort(),
+        );
+        // They are still told of: what somebody wrote under them goes on (`withMessagesBeforeMove`).
+        expect(await listed(now, true)).toEqual(
+          (delivery === "cookie" ? [app.id, owner.id] : [owner.id]).sort(),
+        );
+        // What the person can't see, and so can't end, brings nobody back.
+        expect(await now.signInStands(app.headers)).toBe(delivery === "header");
+        expect(await now.signInStands(device.headers)).toBe(true);
+        const until = (await ends())!;
+        expect(until.getTime()).toBeLessThan(minutes(3).getTime());
+        // Another tab asks a moment later. That doesn't lengthen it.
+        expect(await now.signInStands(device.headers)).toBe(true);
+        expect(await ends()).toEqual(until);
+        await database
+          .updateTable("authSessions")
+          .set({ expiresAt: minutes(-1) })
+          .where("id", "=", device.id)
+          .execute();
+        expect(await now.signInStands(device.headers)).toBe(false);
+      });
+
+    it("doesn't once the person signed that device out, before the switch or after it", async () => {
+      for (const after of [false, true]) {
+        await sql`truncate table deployment_predecessors, auth_sessions, users, owner_enrollments, auth_admissions restart identity cascade`.execute(
+          database,
+        );
+        const { before, device, now, owner, switchComputers } = await signedIn("header");
+        if (after) await switchComputers();
+        await (after ? now : before).revokeSession(owner, device.id);
+        if (!after) await switchComputers();
+        expect(await now.signInStands(device.headers)).toBe(false);
+      }
+    });
+
+    it("doesn't once it ran out, was turned off with the address, or is offered in another way", async () => {
+      const { device, now, switchComputers } = await signedIn("cookie");
+      await switchComputers();
+      const credential = decodeURIComponent(device.headers.get("cookie")!.split("=", 2)[1]!);
+      for (const headers of [
+        new Headers(),
+        new Headers({ cookie: "__Host-opensteer.session=made-up" }),
+        new Headers({
+          cookie: `__Host-opensteer.session=${encodeURIComponent(`${"a".repeat(43)}.${"b".repeat(43)}=`)}`,
+        }),
+        new Headers({ authorization: `PersonalRemote ${credential}` }),
+        new Headers({ authorization: `Bearer ${credential}` }),
+      ])
+        expect(await now.signInStands(headers)).toBe(false);
+      await database
+        .updateTable("authSessions")
+        .set({ absoluteExpiresAt: minutes(-1) })
+        .where("id", "=", device.id)
+        .execute();
+      expect(await now.signInStands(device.headers)).toBe(false);
+    });
+
+    it("says of one made at the new computer what admits it there", async () => {
+      const { now, owner, signIn, switchComputers } = await signedIn("header");
+      await switchComputers();
+      const device = await signIn(now);
+      expect(await now.signInStands(device.headers)).toBe(true);
+      await now.revokeSession(owner, device.id);
+      expect(await now.signInStands(device.headers)).toBe(false);
+    });
   });
 
   it("revokes a header-delivered session when the signed route generation moves", async () => {

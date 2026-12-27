@@ -1,3 +1,4 @@
+import { sql } from "kysely";
 import { expect } from "vitest";
 import {
   admitExecution,
@@ -32,6 +33,7 @@ import {
 import { readPersonalShellSnapshot } from "./snapshot-store.js";
 import { settleSealedHomeWork } from "./deployment-adoption.js";
 import {
+  moveStopKey,
   readHomeDatabaseBytes,
   readHomeWorkInFlight,
   resolveMainComputerTarget,
@@ -520,6 +522,184 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
       .executeTakeFirstOrThrow();
     expect(settled.status).toBe("failed");
     expect(settled.failure).toMatchObject({ code: "execution_termination_unproven" });
+  });
+
+  for (const forMove of [true, false])
+    it(`${forMove ? "lets a Run stopped for a move go on, told what it was doing" : "ends a Run a person stopped"}`, async ({
+      storeFixture,
+    }) => {
+      const { database, store, startRunFixture } = storeFixture;
+      const f = await startRunFixture("main-computer-stop");
+      const report = (
+        event: Pick<Parameters<typeof pendingEvent>[0], "ordinal" | "type" | "data">,
+      ) =>
+        store.commitRunnerEvent({
+          environmentId: f.environmentId,
+          runnerBootId: f.runnerBootId,
+          runnerId: f.runnerId,
+          event: pendingEvent({
+            environmentId: f.environmentId,
+            bindingGeneration: f.bindingGeneration,
+            runId: f.run.id,
+            threadId: f.threadId,
+            ...event,
+          } as Parameters<typeof pendingEvent>[0]),
+        });
+      await report({
+        ordinal: 1,
+        type: "tool.started",
+        data: {
+          callId: "mail",
+          tool: { namespace: "claude", name: "Bash" },
+          arguments: { command: "send-the-report --to ada" },
+        },
+      });
+      await store.enqueueRunnerControl({
+        type: "run.interrupt",
+        idempotencyKey: "main-computer-stop",
+        keepQueueRunning: true,
+        ...(forMove ? { forMove } : {}),
+        requestedBy: f.userId,
+        runId: f.run.id,
+        threadId: f.threadId,
+      });
+      await report({ ordinal: 2, type: "run.interrupted", data: { status: "interrupted" } });
+      expect((await readHomeWorkInFlight(database)).runs).toEqual([]);
+      const run = await database
+        .selectFrom("runs")
+        .select(["status", "interruptedCause"])
+        .where("id", "=", f.run.id)
+        .executeTakeFirstOrThrow();
+      expect(run).toEqual({ status: forMove ? "queued" : "interrupted", interruptedCause: null });
+      const notes = JSON.stringify(
+        await database
+          .selectFrom("messages")
+          .select("content")
+          .where("threadId", "=", f.threadId)
+          .where("kind", "=", "continuation")
+          .execute(),
+      );
+      if (!forMove) return expect(notes).toBe("[]");
+      expect(notes).toContain("to switch to another computer");
+      // What it had begun may have happened: it is told so, and what it was.
+      expect(notes).toContain("check before repeating anything with side effects");
+      expect(notes).toContain("send-the-report --to ada");
+    });
+
+  it("stops an agent again in the next pause of the same move, after it went on in between", async ({
+    storeFixture,
+  }) => {
+    const { database, store, startRunFixture } = storeFixture;
+    const f = await startRunFixture("main-computer-second-pause");
+    await ensureMainComputerRow(database);
+    await recordLeaseRenewed(database, {
+      leaseUntil: new Date(Date.now() + hour),
+      renewedAt: new Date(),
+    });
+    const transferId = "transfer-twice";
+    let bindingGeneration = f.bindingGeneration;
+    for (const ordinal of [1, 2]) {
+      await sealMainComputer(database, { transferId, at: new Date() });
+      const { runs } = await readHomeWorkInFlight(database);
+      expect(runs).toMatchObject([{ runId: f.run.id, bindingGeneration }]);
+      const stop = () =>
+        store.enqueueRunnerControl({
+          type: "run.interrupt",
+          idempotencyKey: moveStopKey(transferId, runs[0]!),
+          keepQueueRunning: true,
+          forMove: true,
+          requestedBy: f.userId,
+          runId: f.run.id,
+          threadId: f.threadId,
+        });
+      // A pause that is tried again asks for the same stop.
+      expect(await stop()).toMatchObject({ wasDuplicate: false });
+      expect(await stop()).toMatchObject({ wasDuplicate: true });
+      await store.commitRunnerEvent({
+        environmentId: f.environmentId,
+        runnerBootId: f.runnerBootId,
+        runnerId: f.runnerId,
+        event: pendingEvent({
+          environmentId: f.environmentId,
+          bindingGeneration,
+          runId: f.run.id,
+          threadId: f.threadId,
+          ordinal,
+          type: "run.interrupted",
+          data: { status: "interrupted" },
+        }),
+      });
+      expect((await readHomeWorkInFlight(database)).runs).toEqual([]);
+      const { status } = await database
+        .selectFrom("runs")
+        .select("status")
+        .where("id", "=", f.run.id)
+        .executeTakeFirstOrThrow();
+      expect(status).toBe("queued");
+      if (ordinal === 2) break;
+      // The last files took too long: everybody goes on until the next pause.
+      await unsealMainComputer(database, transferId);
+      const execute = (await store.listPendingCommands()).find(
+        ({ runId, type }) => runId === f.run.id && type === "run.execute",
+      )!;
+      expect(await store.claimCommand(execute.id, "second-pause-dispatcher")).not.toBeNull();
+      ({ bindingGeneration } = await store.acquireExecutionBinding({
+        bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+        continuationIdentity: testContinuationIdentity,
+        harnessInstanceId: f.harnessInstance.id,
+        leaseTokenHash: "second-pause-lease",
+        runnerBootId: f.runnerBootId,
+        runnerId: f.runnerId,
+        runId: f.run.id,
+        threadId: f.threadId,
+      }));
+    }
+  });
+
+  it("ends a Run stopped for a move when nothing can take its place, and records its report", async ({
+    storeFixture,
+  }) => {
+    const { database, store, startRunFixture } = storeFixture;
+    const f = await startRunFixture("main-computer-refused");
+    await store.enqueueRunnerControl({
+      type: "run.interrupt",
+      idempotencyKey: "main-computer-refused",
+      keepQueueRunning: true,
+      forMove: true,
+      requestedBy: f.userId,
+      runId: f.run.id,
+      threadId: f.threadId,
+    });
+    await sql`create function refuse_replacement() returns trigger language plpgsql as $$
+      begin raise check_violation; end $$`.execute(database);
+    await sql`create trigger refuse_replacement before insert on commands
+      for each row when (new.type = 'run.execute' and new.run_id = ${sql.lit(f.run.id)})
+      execute function refuse_replacement()`.execute(database);
+    // Its lease is good: were the report not recorded, the Runner would send it again without end.
+    expect(
+      await store.commitRunnerEvent({
+        environmentId: f.environmentId,
+        runnerBootId: f.runnerBootId,
+        runnerId: f.runnerId,
+        event: pendingEvent({
+          environmentId: f.environmentId,
+          bindingGeneration: f.bindingGeneration,
+          runId: f.run.id,
+          threadId: f.threadId,
+          ordinal: 1,
+          type: "run.interrupted",
+          data: { status: "interrupted" },
+        }),
+      }),
+    ).toMatchObject({ throughOrdinal: 1, replayed: false });
+    expect(
+      await database
+        .selectFrom("runs")
+        .select(["status", "interruptedCause"])
+        .where("id", "=", f.run.id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ status: "interrupted", interruptedCause: "lease-lost" });
+    expect((await readHomeWorkInFlight(database)).runs).toEqual([]);
   });
 
   it("never finishes a task's delegation as failed when the seal could not confirm its Run stopped", async ({
