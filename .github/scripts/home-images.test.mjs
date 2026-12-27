@@ -145,7 +145,7 @@ const part = {
   guard: "passed",
 };
 test("stage pushes this build's OCI files and produces only the Home list for signing", (t) => {
-  for (const guard of ["passed", "migration"]) {
+  for (const guard of ["passed", "migration", "startup", "data", "gateway"]) {
     const { status, stderr, calls, out } = run(t, ["stage", "OUT"], {
       part: { ...part, guard },
       env: publishEnv,
@@ -173,6 +173,18 @@ test("stage pushes this build's OCI files and produces only the Home list for si
     assert.doesNotMatch(calls, /secret-token|^gh /mu);
   }
 });
+test("an inconclusive trial cannot stage images or a list for signing", (t) => {
+  for (const guard of ["images", "setup", "timeout", "unknown"]) {
+    const { status, calls, out } = run(t, ["stage", "OUT"], {
+      part: { ...part, guard },
+      env: publishEnv,
+    });
+    assert.notEqual(status, 0, guard);
+    assert.equal(existsSync(path.join(out, "home/release.json")), false);
+    assert.doesNotMatch(calls, /login|copy|curl/u);
+  }
+});
+
 test("only a successful trial offers the Runner to the cloud and desktop", (t) => {
   const runner = { sha256: digest("runner").slice(7) };
   for (const guard of ["migration", "passed"]) {

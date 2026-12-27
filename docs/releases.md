@@ -31,11 +31,16 @@ tag is `home-vX.Y.Z`. A desktop Beta has `vX.Y.Z-insider`. Desktop may batch com
 is being signed, so some Home numbers never appear on desktop. Each updater reads only its
 own tags. A Beta can include the already published Home for its exact source when available.
 A Stable takes the Home its Beta included. Neither app waits for a Home build or signature.
+Starting with this Beta, Account follows only signed `home-vX.Y.Z` lists. The desktop Beta's
+own `release.json` is no longer signed. The desktop apps themselves are still signed.
 
 The Home list names the installer and the Host, gateway and channel runtime images by digest.
 The build tests those local images on a disposable Home before pushing them to
 `ghcr.io/steerlabs/opensteer-home-*` and reading them back without a login.
-A failed trial still gets a signed verdict so Account holds that version. Its images stay local.
+A migration, startup, data or gateway failure gets a signed verdict so Account holds that
+version. Its images stay local. An image loading or setup failure, or a timeout at any step,
+stops the job before signing or publication. Check the failed step in the log before retrying
+the same version, especially if migration or startup timed out.
 
 Only the isolated `sign` job in `release.yml` on main signs the SHA-256 of the Home's
 `release.json`. It has no checkout, install or environment. Once Account is ready, the

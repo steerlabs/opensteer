@@ -16,8 +16,15 @@ if [[ ${1:-} != --trial ]]; then
   status=0
   sudo -n timeout --kill-after=10 150 bash "$0" --trial "$1" "$work" || status=$?
   verdict=$(cat "$work/step")
-  if ((status == 124 || status == 137)); then verdict=timeout; fi
+  # A builder failure must leave the version available for a retry.
+  if ((status == 124 || status == 137)); then
+    echo "::error::Home trial timeout during $verdict (${SECONDS}s)." >&2
+    exit 1
+  fi
   if ((status == 0)) && [[ -f $work/passed ]]; then verdict=passed; fi
+  case $verdict in
+    images|setup) echo "::error::Home trial failed during $verdict." >&2; exit 1 ;;
+  esac
   jq --arg guard "$verdict" '.guard = $guard' "$list" > "$list.new"
   mv "$list.new" "$list"
   echo "Home trial: $verdict (${SECONDS}s)"

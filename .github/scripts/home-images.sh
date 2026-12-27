@@ -110,8 +110,9 @@ stage() {
     --arg installer "$(shasum -a 256 "$home/opensteer-home.sh" | cut -d' ' -f1)" \
     '.sourceSha == $sha and .version == $version and .installerSha256 == $installer and .restore != null' \
     "$home/home.json" > /dev/null || fail "This is not the Home we built."
-  # A failed trial is signed too so Account can hold it. No registry or Runner publication.
-  jq -e '.guard | type == "string" and length > 0' "$home/home.json" >/dev/null || fail "Missing Home trial."
+  # Only a conclusive trial can consume a version. Account holds signed failures.
+  jq -e '.guard as $g | any("passed", "migration", "startup", "data", "gateway"; . == $g)' \
+    "$home/home.json" >/dev/null || fail "Missing or inconclusive Home trial."
   jq --arg tag "$TAG" --arg runner "$runner_file" 'if .guard == "passed" then . else del(.runner) end | {
     channel:"beta", $tag, version, sourceSha,
     assets: ({"opensteer-home.sh":.installerSha256} +

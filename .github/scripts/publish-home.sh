@@ -35,7 +35,13 @@ draft() {
   gh api "$api" | jq -e --arg sha "$SHA" --arg tag "$TAG" '
     select(.draft and .prerelease and .tag_name == $tag and .target_commitish == $sha)'
 }
-draft >/dev/null
+# --clobber only replaces names we upload. A previous attempt may have included a Runner.
+draft | jq -r --argjson expected "$expected" '
+  .assets[] | .name as $name | select($expected | has($name) | not) | .id' |
+  while read -r asset; do
+    [[ $asset =~ ^[0-9]+$ ]]
+    gh api "repos/$repo/releases/assets/$asset" --method DELETE
+  done
 gh release upload "$TAG" --repo "$repo" --clobber "${files[@]}"
 draft | jq -e --argjson expected "$expected" '
   (.assets | map({key:.name,value:.digest}) | from_entries) == ($expected | map_values("sha256:" + .))' >/dev/null
