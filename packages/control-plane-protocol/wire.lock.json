@@ -3055,6 +3055,10 @@
                   "type": "boolean",
                   "const": true
                 },
+                "canReturn": {
+                  "type": "boolean",
+                  "const": true
+                },
                 "given": {
                   "type": "boolean",
                   "const": true
@@ -3247,6 +3251,10 @@
                   "type": "boolean",
                   "const": true
                 },
+                "canReturn": {
+                  "type": "boolean",
+                  "const": true
+                },
                 "given": {
                   "type": "boolean",
                   "const": true
@@ -3407,6 +3415,10 @@
               "type": "object",
               "properties": {
                 "canResubscribe": {
+                  "type": "boolean",
+                  "const": true
+                },
+                "canReturn": {
                   "type": "boolean",
                   "const": true
                 },
@@ -3819,6 +3831,10 @@
                   "type": "boolean",
                   "const": true
                 },
+                "canReturn": {
+                  "type": "boolean",
+                  "const": true
+                },
                 "given": {
                   "type": "boolean",
                   "const": true
@@ -4011,6 +4027,10 @@
                   "type": "boolean",
                   "const": true
                 },
+                "canReturn": {
+                  "type": "boolean",
+                  "const": true
+                },
                 "given": {
                   "type": "boolean",
                   "const": true
@@ -4200,6 +4220,10 @@
               "type": "object",
               "properties": {
                 "canResubscribe": {
+                  "type": "boolean",
+                  "const": true
+                },
+                "canReturn": {
                   "type": "boolean",
                   "const": true
                 },
@@ -11959,6 +11983,10 @@
                   "type": "boolean",
                   "const": true
                 },
+                "canReturn": {
+                  "type": "boolean",
+                  "const": true
+                },
                 "given": {
                   "type": "boolean",
                   "const": true
@@ -12151,6 +12179,10 @@
                   "type": "boolean",
                   "const": true
                 },
+                "canReturn": {
+                  "type": "boolean",
+                  "const": true
+                },
                 "given": {
                   "type": "boolean",
                   "const": true
@@ -12311,6 +12343,10 @@
               "type": "object",
               "properties": {
                 "canResubscribe": {
+                  "type": "boolean",
+                  "const": true
+                },
+                "canReturn": {
                   "type": "boolean",
                   "const": true
                 },
@@ -12723,6 +12759,10 @@
                   "type": "boolean",
                   "const": true
                 },
+                "canReturn": {
+                  "type": "boolean",
+                  "const": true
+                },
                 "given": {
                   "type": "boolean",
                   "const": true
@@ -12915,6 +12955,10 @@
                   "type": "boolean",
                   "const": true
                 },
+                "canReturn": {
+                  "type": "boolean",
+                  "const": true
+                },
                 "given": {
                   "type": "boolean",
                   "const": true
@@ -13104,6 +13148,10 @@
               "type": "object",
               "properties": {
                 "canResubscribe": {
+                  "type": "boolean",
+                  "const": true
+                },
+                "canReturn": {
                   "type": "boolean",
                   "const": true
                 },
