@@ -374,6 +374,10 @@
   margin-left: auto;
 }
 
+.automation-actions .field__hint {
+  flex-basis: 100%;
+}
+
 .automation-confirm {
   width: min(330px, calc(100vw - 20px));
   padding: var(--space-16);

@@ -8,6 +8,7 @@ import {
   formatNextRun,
   latestRun,
   sectionAutomations,
+  upcomingReminderNote,
   withAutomationWait,
   taskMark,
   threadInDirectory,
@@ -108,10 +109,7 @@ export function AutomationsPage() {
                 ))}
               </div>
               {section.id === "upcoming" ? (
-                <p className="automations-group__hint">
-                  Once a one-time automation has run, it leaves this list. What it said stays in its
-                  conversation.
-                </p>
+                <p className="automations-group__hint">{upcomingReminderNote}</p>
               ) : null}
             </section>
           );
