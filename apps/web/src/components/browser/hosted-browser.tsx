@@ -186,6 +186,9 @@ export function HostedBrowserView({
         }
       : undefined;
   const url = tab?.pendingUrl || tab?.committedUrl || tab?.url || "";
+  const pendingUrl = !tab && !asleep ? (place?.tab.url ?? browser.openingUrl ?? "") : "";
+  const shownUrl = url || pendingUrl;
+  const shownTitle = tab?.title || (!asleep ? place?.title || pendingUrl : "");
   const key = tabId ?? TabIdSchema.parse("opening");
   useBrowserCommandKeys({
     autofillShown: false,
@@ -255,12 +258,20 @@ export function HostedBrowserView({
             : retryMessage;
   const download = useHostedDownloadNotice(state, tab?.id);
   const error = tab?.loadError?.name ?? state.error;
+  const openingBrowser =
+    !asleep && !failure && (opening || (!tabId && browser.creating) || !browser.listed);
+  const activeTab =
+    tab && tabId
+      ? { active: true, id: tabId, title: tab.title, url }
+      : !asleep && shownUrl
+        ? { active: true, id: key, title: shownTitle, url: shownUrl }
+        : undefined;
   return (
     <section
       hidden={!selected}
       inert={!selected}
       className="place place--page"
-      aria-label={tab?.title || "Browser"}
+      aria-label={shownTitle || "Browser"}
       data-place-key={tabId ?? ""}
     >
       <div className="browser-view" data-browser-tab={selected ? (tabId ?? "") : undefined}>
@@ -268,9 +279,7 @@ export function HostedBrowserView({
           <BrowserToolbar
             place={place}
             hosted={browser.placement}
-            activeTab={
-              tab && tabId ? { active: true, id: tabId, title: tab.title, url } : undefined
-            }
+            activeTab={activeTab}
             compact={compact}
             leading={leading}
             disabled={!live}
@@ -279,7 +288,7 @@ export function HostedBrowserView({
               hostClient: client,
               choice: { kind: "profile", profileId: browser.placement.profileId },
             }}
-            loading={!!tab?.loading}
+            loading={!!tab?.loading || openingBrowser}
             security={tab?.loadError ? "error" : url ? deriveBrowserSecurityState(url) : undefined}
             options={place ? {} : undefined}
             canGoBack={tab?.canGoBack}
