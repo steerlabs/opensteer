@@ -159,7 +159,7 @@ it("records one connected notice per joining Mac/phone, Android screen helper's 
     kind: "device-connected",
     deviceId: target.runnerId,
     threadId: null,
-    body: "Tim's iMac connected",
+    body: `${afterReconnect.data.data.notices![0]!.name} was added`,
   });
 
   // Even a connected agent with scope:"everything" cannot dismiss the notice (`not_found`).

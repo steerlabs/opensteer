@@ -10,7 +10,7 @@ import {
 } from "@opensteer/client/host";
 import { HostedLaunch } from "./browser/hosted-browser.js";
 import { clearHostedDownloadCache } from "./browser/hosted-downloads.js";
-import { visibleDeviceConnectedNotices } from "@opensteer/client/computers";
+import { deviceWords, visibleDeviceConnectedNotices } from "@opensteer/client/computers";
 import type { FailureWords } from "@opensteer/client/feedback";
 import {
   CloudComputerSessionProvider,
@@ -1030,8 +1030,7 @@ function DeviceConnected(props: {
   useStandingPopUp(
     "device-connected",
     notice && {
-      title: `${notice.name} joined`,
-      detail: "It signed in to your Opensteer.",
+      title: deviceWords("devices.added", { name: notice.name }),
       onClose: () => seen(notice.deviceId),
       ...(live(notice.deviceId)
         ? {

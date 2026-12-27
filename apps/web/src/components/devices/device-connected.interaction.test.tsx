@@ -9,17 +9,21 @@ import { devicesRoute } from "./device-routes.js";
 
 const notice = () =>
   [...document.querySelectorAll<HTMLElement>(".pop-up")].find((card) =>
-    card.textContent?.includes("joined"),
+    card.textContent?.includes("was added"),
   ) ?? null;
 
 it("uses the phone icon when a phone joins", async () => {
   await mount("/");
-  const phone = client.getSnapshot().machines.find((machine) => machine.device?.form === "phone");
+  const phone = client
+    .getSnapshot()
+    .machines.find((machine) => machine.phoneDisplay && !machine.selfRunnerId);
   if (!phone) throw new Error("The mock Host has no phone");
   client.recordDeviceConnectedNotice({ deviceId: phone.id, name: phone.name });
   const expected = document.createElement("div");
   expected.innerHTML = renderToStaticMarkup(<Icon name="phone" />);
   await vi.waitFor(() => {
+    expect(notice()?.textContent).toContain(`${phone.name} was added`);
+    expect(notice()?.textContent).not.toContain("signed in");
     expect(notice()?.querySelector("svg")?.innerHTML).toBe(
       expected.querySelector("svg")!.innerHTML,
     );
@@ -38,7 +42,7 @@ it("says a new device joined on other devices, opens its page from View, and dis
 
   client.recordDeviceConnectedNotice({ deviceId: other.id, name: other.name });
   await vi.waitFor(() => {
-    expect(notice()?.textContent ?? "").toContain(`${other.name} joined`);
+    expect(notice()?.textContent ?? "").toContain(`${other.name} was added`);
   });
   // Removing a device belongs to its page, where it says what removing it does.
   expect(
