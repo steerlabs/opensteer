@@ -317,6 +317,53 @@ it("cancels a device's setup from Devices, so its token can never join", async (
   expect(history.at(-1)?.path).toBe(devicesRoute);
 });
 
+it("names the profile and sign-ins lost with the phone app, even when the screen has a different runner", async () => {
+  await mount((source) => {
+    source.seedUnifiedPhones();
+    const phone = source.getSnapshot().machines.find(({ id }) => id === mockAgentPhoneRunnerId)!;
+    const app = phone.selfRunnerId!;
+    expect(app).not.toBe(phone.id);
+    source.setBrowserProfileHomes([app], { Shopping: app });
+    expect(
+      source.getSnapshot().browserProfiles.filter((profile) => profile.homeRunnerId === app),
+    ).toMatchObject([{ name: "Shopping" }]);
+    return deviceRoute(phone.id);
+  });
+  await askRemoval();
+  const dialog = document.querySelector(".dialog:not(.dialog--large)")?.textContent ?? "";
+  expect(dialog).toContain("Signs the Opensteer app out on Pixel 7 and turns off screen control.");
+  expect(dialog).toContain("Opensteer removes the browser profile Shopping");
+  expect(dialog).toContain("until the app reconnects");
+  expect(dialog).toMatch(/restart the app/i);
+  expect(dialog).not.toContain("are deleted");
+  expect(dialog).not.toMatch(/Personal|automations|tasks waiting|passwords/i);
+});
+
+it("warns of profile loss when removing a phone with only the app and no known profile names", async () => {
+  await mount(unified(mockGalaxyRunnerId));
+  await askRemoval();
+  const dialog = document.querySelector(".dialog:not(.dialog--large)")?.textContent ?? "";
+  expect(dialog).toContain("Signs the Opensteer app out");
+  expect(dialog).toContain("browser profiles");
+  expect(dialog).toContain("until the app reconnects");
+  expect(dialog).toMatch(/restart the app/i);
+  expect(dialog).not.toMatch(/screen control|automations|tasks waiting|passwords/i);
+});
+
+it("keeps the iPhone pairing warning when removing a disconnected screen-only phone", async () => {
+  await mount((source) => {
+    source.setIphoneScreenState("detached");
+    return deviceRoute(mockIphoneScreenDeviceId);
+  });
+  await askRemoval();
+  const dialog = document.querySelector(".dialog:not(.dialog--large)")?.textContent ?? "";
+  expect(dialog).toContain("Developer Mode and Trust");
+  expect(dialog).toContain("Removes Work iPhone from");
+  expect(dialog).not.toMatch(
+    /turns off screen control|signs the Opensteer app out|browser profile/i,
+  );
+});
+
 it("removes an iPhone of only its screen, and keeps the Mac it went through", async () => {
   const phoneId = mockIphoneScreenDeviceId;
   const macId = mockIphoneScreenDriverId;
@@ -334,7 +381,9 @@ it("removes an iPhone of only its screen, and keeps the Mac it went through", as
   expect(dialog).toContain("Remove Work iPhone?");
   expect(dialog).toContain("Turns off screen control and removes Work iPhone from");
   expect(dialog).toContain("Developer Mode and Trust stay on the iPhone");
-  expect(dialog).not.toContain("Browser profiles");
+  expect(dialog).not.toMatch(
+    /browser profile|sign-ins|tasks waiting|automations|restart|reconnects/i,
+  );
   await confirm("Remove phone");
   await vi.waitFor(
     () => {
@@ -404,6 +453,9 @@ it("removes a phone of only its screen, saying the screen control goes with it",
   const dialog = document.querySelector(".dialog:not(.dialog--large)")?.textContent ?? "";
   expect(dialog).toContain("Turns off screen control and removes Lab Pixel from");
   expect(dialog).not.toContain("Developer Mode");
+  expect(dialog).not.toMatch(
+    /browser profile|sign-ins|tasks waiting|automations|restart|reconnects/i,
+  );
 });
 
 /** Turns Alex's iPhone's screen control off from its page, with the words Android uses too. */

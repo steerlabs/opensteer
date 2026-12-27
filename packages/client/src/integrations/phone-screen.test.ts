@@ -291,6 +291,20 @@ describe("a phone's app and screen", () => {
     expect(phoneScreenTurnsOff({ ...phone(app), phoneDisplay: null })).toBe(false);
   });
 
+  it("removes a disconnected iPhone without claiming to turn off screen control", () => {
+    const copy = phoneRemovalCopy({
+      name: "Work iPhone",
+      deploymentName: "Studio",
+      app: false,
+      screen: false,
+      ios: true,
+    });
+    expect(copy.detail).not.toMatch(/turns off screen control/i);
+    expect(copy.body).toContain("Removes Work iPhone from Studio.");
+    expect(copy.body).toContain("Developer Mode and Trust");
+    expect(copy.body).not.toMatch(/turns off screen control/i);
+  });
+
   it("says what turning screen control off keeps and what removing a phone stops", () => {
     expect(phoneScreenTurnOffCopy("Pixel 9").body).toBe(
       "Agents will no longer see or tap Pixel 9’s screen. The Opensteer app stays signed in on Pixel 9. You can set it up again any time.",

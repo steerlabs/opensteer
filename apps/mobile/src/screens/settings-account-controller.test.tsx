@@ -256,7 +256,7 @@ it("signs this phone's own session out of the Opensteer it is a device of, delet
     expect(title).toBe(`Sign out of ${name} on this iPhone?`);
     // Its screen control there isn't known from this list: it says what is true either way.
     expect(detail).toBe(
-      `The Opensteer app on this iPhone signs out of ${name}. If screen control is set up there, the iPhone stays with screen control only. Browser profiles kept on this iPhone for it are deleted. Your agents keep running on ${clientDisplayName(name)}.`,
+      `When ${name} receives the sign-out request, this iPhone stays listed only if screen control is set up. Browser profiles kept on this iPhone for it are deleted. You may need to restart the app to finish deleting them. Your agents keep running on ${clientDisplayName(name)}.`,
     );
     expect(buttons?.map((button) => [button.text, button.style ?? "default"])).toEqual([
       ["Cancel", "cancel"],
@@ -296,7 +296,7 @@ it("asks first when this phone leaves the account's Opensteer, naming where its 
     const [title, detail, buttons] = vi.mocked(Alert.alert).mock.calls.at(-1)!;
     expect(title).toBe("Sign out of Opensteer on this iPhone?");
     expect(detail).toBe(
-      "This iPhone stays in Studio with screen control only. Browser profiles kept on this iPhone for it are deleted. Your agents keep running on Studio.",
+      "When Studio receives the sign-out request, this iPhone stays listed with screen control only. Browser profiles kept on this iPhone for it are deleted. You may need to restart the app to finish deleting them. Your agents keep running on Studio.",
     );
     expect(buttons?.map((button) => [button.text, button.style ?? "default"])).toEqual([
       ["Cancel", "cancel"],
