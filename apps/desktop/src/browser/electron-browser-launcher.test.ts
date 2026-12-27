@@ -1062,6 +1062,25 @@ it("refuses capture when session storage is oversized or the isolated read is de
     expect(await browser.context.pages()[0]!.captureRestore!()).toBeNull();
     denied = true;
     expect(await browser.context.pages()[0]!.captureRestore!()).toBeNull();
+    // A page that stays silent holds one question, and its late answer is nobody else's.
+    const page = browser.context.pages()[0]!;
+    const worlds: ((world: unknown) => void)[] = [];
+    electron.bootstrap = (method) =>
+      method === "Page.createIsolatedWorld"
+        ? new Promise((resolve) => worlds.push(resolve))
+        : method === "Runtime.evaluate"
+          ? Promise.resolve({ result: { value: null } })
+          : undefined;
+    const first = page.captureRestore!();
+    await vi.waitFor(() => expect(worlds).toHaveLength(1));
+    await expect(page.captureRestore!()).rejects.toThrow("not answered");
+    expect(worlds).toHaveLength(1);
+    worlds[0]!({ executionContextId: 31 });
+    expect(await first).toMatchObject({ sessionStorage: null });
+    const next = page.captureRestore!();
+    await vi.waitFor(() => expect(worlds).toHaveLength(2));
+    worlds[1]!({ executionContextId: 32 });
+    expect(await next).toMatchObject({ sessionStorage: null });
   } finally {
     electron.bootstrap = undefined;
     await browser.close();
@@ -4753,6 +4772,42 @@ describe("Electron geometry lifecycle", () => {
       expect(contents.executeJavaScriptInIsolatedWorld).toHaveBeenCalled();
       expect(page.capture?.read()).toEqual(beforeCapture);
     } finally {
+      unbind();
+      await browser.close();
+    }
+  });
+
+  it("refuses a capture only when the page says so, not when it gives no answer", async () => {
+    const { browser, page, view, unbind } = await launch();
+    const contents = view.webContents;
+    const handlers = (name: string) =>
+      vi
+        .mocked(ipcMain.on)
+        .mock.calls.filter(([channel]) => channel === name)
+        .map(([, listener]) => listener as (event: unknown, payload: unknown) => void);
+    const send = vi.fn();
+    const mainFrame = {
+      frameTreeNodeId: 1,
+      processId: 10,
+      routingId: 1,
+      isDestroyed: () => false,
+      send,
+    };
+    Object.assign(contents, { mainFrame });
+    for (const handler of handlers("opensteer:frame-ready"))
+      handler({ sender: contents, senderFrame: mainFrame }, { contextId: 1, isMainFrame: true });
+    vi.useFakeTimers();
+    try {
+      const unanswered = expect(page.captureRestore!()).rejects.toThrow("timed out");
+      await vi.advanceTimersByTimeAsync(2_000);
+      await unanswered;
+      send.mockImplementationOnce((_channel: string, { requestId }: { requestId: number }) => {
+        for (const handler of handlers("opensteer:rpc-result"))
+          handler({ sender: contents }, { requestId, ok: false, error: "Too much to restore" });
+      });
+      expect(await page.captureRestore!()).toBeNull();
+    } finally {
+      vi.useRealTimers();
       unbind();
       await browser.close();
     }
