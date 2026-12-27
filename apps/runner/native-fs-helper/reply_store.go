@@ -110,7 +110,16 @@ func (m *replyManifest) read(store *filesystemRoot, entry os.DirEntry) bool {
 		return false
 	}
 	m.created = info.ModTime()
-	fd, st, err := store.openNode([]string{m.key, "manifest.json"})
+	dir, err := store.openDirectoryAt(store.fd, m.key)
+	if err != nil {
+		return false
+	}
+	defer unix.Close(dir)
+	tree, err := store.statNodeAt(dir, "tree")
+	if err != nil || tree.kind != "directory" {
+		return false
+	}
+	fd, st, err := store.openNodeAt(dir, "manifest.json")
 	if err != nil {
 		return false
 	}
@@ -163,7 +172,7 @@ func (op replyOperation) run(path, homePath string) error {
 		return err
 	}
 	var saves []replyManifest
-	var total, stuck int64
+	var total int64
 	found := false
 	for _, entry := range entries {
 		key := entry.Name()
@@ -172,14 +181,8 @@ func (op replyOperation) run(path, homePath string) error {
 			continue
 		}
 		if op.Op == "purge" || !m.read(store, entry) || m.Bytes > op.Max {
-			if removeReply(store, store.fd, key) != nil {
-				// Charge an expired copy until removal succeeds, without
-				// throwing away healthy saves to pay for an unknown size.
-				if m.Bytes <= 0 {
-					m.Bytes = op.Max
-				}
-				stuck += m.Bytes
-			}
+			// Retry on the next sweep. A damaged entry has no trustworthy size.
+			_ = removeReply(store, store.fd, key)
 			continue
 		}
 		if key == op.Key && strings.HasPrefix(m.Source.Path, homePath+"/") {
@@ -240,7 +243,7 @@ func (op replyOperation) run(path, homePath string) error {
 	}
 	return stageReply(store, store.fd, "stage-", op.Key, src, func(stage string, size int64) error {
 		m := replyManifest{Source: source, Bytes: size + 8192}
-		if m.Bytes+stuck > op.Max {
+		if m.Bytes > op.Max {
 			return errPlainLimit
 		}
 		data, err := json.Marshal(m)
@@ -251,7 +254,6 @@ func (op replyOperation) run(path, homePath string) error {
 			return err
 		}
 		slices.SortFunc(saves, func(a, b replyManifest) int { return a.created.Compare(b.created) })
-		total += stuck
 		count := len(saves)
 		for _, save := range saves {
 			if total+m.Bytes <= op.Max && count < 64 {
@@ -269,36 +271,72 @@ func (op replyOperation) run(path, homePath string) error {
 	})
 }
 
+// Keeping the descriptor open also keeps the inode from being reused.
+func (root *filesystemRoot) sameReplyDirectory(parent int, name string, fd int) bool {
+	pinned, err := statNodeHandle(fd)
+	if err != nil {
+		return false
+	}
+	current, err := root.statNodeAt(parent, name)
+	return err == nil && current.identity == pinned.identity
+}
+
 func stageReply(root *filesystemRoot, parent int, prefix, name string, src *os.File, save func(string, int64) error) (err error) {
 	stage, err := os.MkdirTemp(".", prefix)
 	if err != nil {
 		return err
 	}
-	defer unix.Unlinkat(parent, stage, unix.AT_REMOVEDIR)
 	fd, err := root.openDirectoryAt(parent, stage)
 	if err != nil {
 		return err
 	}
 	defer unix.Close(fd)
-	// Only descend via the pinned descriptor, even if the person renamed
-	// the stage in Forks while it was being filled.
 	defer func() {
-		if err != nil {
+		if root.sameReplyDirectory(parent, stage, fd) {
+			_ = unix.Unlinkat(parent, stage, unix.AT_REMOVEDIR)
+		}
+	}()
+
+	err = cloneDirectory(int(src.Fd()), fd, "tree")
+	cloned := err == nil
+	if !cloned {
+		if errors.Is(err, unix.ENOSPC) || errors.Is(err, os.ErrExist) {
+			return err
+		}
+		if err = unix.Mkdirat(fd, "tree", 0700); err != nil {
+			return err
+		}
+	}
+	tree, err := root.openDirectoryAt(fd, "tree")
+	if err != nil {
+		return err
+	}
+	defer unix.Close(tree)
+	ours := func() bool {
+		return root.sameReplyDirectory(parent, stage, fd) && root.sameReplyDirectory(fd, "tree", tree)
+	}
+	defer func() {
+		if err != nil && ours() {
 			_ = removeReply(root, fd, "tree")
 			if save != nil {
 				_ = unix.Unlinkat(fd, "manifest.json", 0)
 			}
 		}
 	}()
-	size, err := captureReplyTree(src, fd, "tree")
+	size, err := captureReplyTree(src, tree, cloned)
 	if err != nil {
 		return err
 	}
+	if save != nil {
+		if err = save(stage, size); err != nil {
+			return err
+		}
+	}
+	if !ours() {
+		return errUnstable
+	}
 	if save == nil {
 		return publishReply(fd, "tree", parent, name)
-	}
-	if err = save(stage, size); err != nil {
-		return err
 	}
 	return publishReply(parent, stage, parent, name)
 }

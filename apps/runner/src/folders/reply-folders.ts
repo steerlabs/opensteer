@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { once } from "node:events";
-import { relative } from "node:path";
+import { relative, sep } from "node:path";
 import { promisify } from "node:util";
 import type { RunId } from "@opensteer/core";
 import { ReplyFolderResultSchema, type ReplyFolderResult } from "@opensteer/protocol";
@@ -17,7 +17,7 @@ export class ReplyFolders {
     string,
     { source: string; saving: Promise<boolean>; stop: AbortController }
   >();
-  #canSave = true;
+  #canSave?: boolean;
   readonly #directory: string;
   readonly #helper: string;
   readonly #maxBytes: number;
@@ -48,7 +48,8 @@ export class ReplyFolders {
   }
 
   async sweep(main: boolean) {
-    this.#canSave = false;
+    // Only the first sweep needs to hold off new saves until backup exclusion succeeds.
+    if (!main || this.#canSave === undefined) this.#canSave = false;
     if (!("copied" in (await this.#call("", { op: main ? "sweep" : "purge" })))) return;
     if (main && process.platform === "darwin") {
       await run("/usr/bin/xattr", [
@@ -61,7 +62,7 @@ export class ReplyFolders {
   }
 
   save(home: string, source: string, reply: Reply): Promise<boolean> {
-    if (!this.#canSave) return Promise.resolve(false);
+    if (this.#canSave === false) return Promise.resolve(false);
     const id = key(reply);
     const pending = this.#pending.get(id);
     if (pending) return pending.saving;
@@ -86,7 +87,9 @@ export class ReplyFolders {
   // A follow-up may wait briefly. Kill a stalled helper before giving the
   // next Run the folder so its writes cannot be published for this reply.
   async beforeRun(source: string) {
-    const pending = [...this.#pending.values()].filter((p) => p.source === source);
+    const pending = [...this.#pending.values()].filter(
+      (p) => (p.source + sep).startsWith(source + sep) || (source + sep).startsWith(p.source + sep),
+    );
     if (!pending.length) return;
     const timer = setTimeout(() => pending.forEach((p) => p.stop.abort()), 2000);
     try {

@@ -26,13 +26,14 @@ func TestReplyTree(t *testing.T) {
 	source, err := os.Open(src)
 	must(err)
 	defer source.Close()
-	parent, err := os.Open(path)
+	t.Chdir(path)
+	parent, err := openFilesystemRoot(path, false)
 	must(err)
-	defer parent.Close()
-	_, err = captureReplyTree(source, int(parent.Fd()), "copy")
+	defer parent.close()
+	err = stageReply(parent, parent.fd, "stage-", "copy", source, nil)
 	must(err)
 	must(os.WriteFile(filepath.Join(src, "large"), []byte("new"), 0600))
-	if _, err := captureReplyTree(source, int(parent.Fd()), "copy"); err == nil {
+	if err := stageReply(parent, parent.fd, "stage-", "copy", source, nil); err == nil {
 		t.Fatal("overwrote a working folder")
 	}
 	got, err := os.ReadFile(filepath.Join(dst, "internal"))
@@ -113,7 +114,8 @@ func TestPinnedReplySource(t *testing.T) {
 	if _, err := pinReplySource(home, "project/task"); err == nil {
 		t.Fatal("followed a link above the folder")
 	}
-	if _, err := captureReplyTree(src, home.fd, "copy"); err != nil {
+	t.Chdir(dir)
+	if err := stageReply(home, home.fd, "stage-", "copy", src, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(filepath.Join(dir, "copy", "score"))
@@ -137,5 +139,53 @@ func TestPublishRefusesReplacement(t *testing.T) {
 	defer fd.Close()
 	if err := publishReply(int(fd.Fd()), "mine", int(fd.Fd()), "theirs"); err == nil {
 		t.Fatal("replaced an empty folder")
+	}
+}
+
+func TestReplacedReplyStage(t *testing.T) {
+	for _, swap := range []string{"link", "other directory", "stage"} {
+		t.Run(swap, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Chdir(dir)
+			root, err := openFilesystemRoot(dir, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.close()
+			src, err := os.Open(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer src.Close()
+			var replaced string
+			err = stageReply(root, root.fd, "stage-", "published", src, func(stage string, _ int64) error {
+				replaced = filepath.Join(stage, "tree")
+				if swap == "stage" {
+					replaced = stage
+				}
+				if err := os.Rename(replaced, "moved"); err != nil {
+					t.Fatal(err)
+				}
+				if swap == "link" {
+					if err := os.Symlink("moved", replaced); err != nil {
+						t.Fatal(err)
+					}
+					return nil
+				}
+				if err := os.Mkdir(replaced, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if swap == "other directory" {
+					return errUnstable
+				}
+				return nil
+			})
+			if err == nil {
+				t.Fatal("published a replacement")
+			}
+			if _, err := os.Lstat(replaced); err != nil {
+				t.Fatal("removed a replacement", err)
+			}
+		})
 	}
 }

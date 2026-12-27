@@ -43,14 +43,47 @@ describe.skipIf(process.platform === "win32")("a reply's folder", () => {
   });
   afterEach(async () => rm(root, { recursive: true, force: true }));
 
-  it("finishes saving before the next Run changes this folder", async () => {
+  it.each([".", "..", "child"])(
+    "finishes saving before the next Run changes an overlapping folder (%s)",
+    async (path) => {
+      const copies = new ReplyFolders(cache, { helper });
+      const saving = copies.save(home, source, reply);
+      await copies.beforeRun(join(source, path));
+      await writeFile(join(source, "score"), "5");
+      expect(await saving).toBe(true);
+      expect(await copies.open(home, reply, first)).toEqual({ copied: true });
+      expect(await readFile(join(home, first, "score"), "utf8")).toBe("4");
+    },
+  );
+
+  it("keeps saving while the hourly sweep is in flight", async () => {
     const copies = new ReplyFolders(cache, { helper });
-    const saving = copies.save(home, source, reply);
-    await copies.beforeRun(source);
-    await writeFile(join(source, "score"), "5");
-    expect(await saving).toBe(true);
-    expect(await copies.open(home, reply, first)).toEqual({ copied: true });
-    expect(await readFile(join(home, first, "score"), "utf8")).toBe("4");
+    await mkdir(cache, { mode: 0o700 });
+    if (process.platform === "darwin")
+      await promisify(execFile)("/usr/bin/xattr", [
+        "-w",
+        "com.apple.metadata:com_apple_backup_excludeItem",
+        "test",
+        cache,
+      ]);
+    await copies.sweep(true);
+    const sweep = copies.sweep(true);
+    const saved = await copies.save(home, source, reply);
+    await sweep;
+    expect(saved).toBe(true);
+  });
+
+  it.runIf(process.platform === "darwin")("ignores a broken entry it cannot remove", async () => {
+    const copies = new ReplyFolders(cache, { helper });
+    await mkdir(cache, { mode: 0o700 });
+    const broken = join(cache, "stage-broken");
+    await writeFile(broken, "partial");
+    await promisify(execFile)("chflags", ["uchg", broken]);
+    try {
+      expect(await copies.save(home, source, reply)).toBe(true);
+    } finally {
+      await promisify(execFile)("chflags", ["nouchg", broken]);
+    }
   });
 
   it("drops a stuck save for a follow-up, without delaying other folders", async () => {
@@ -289,6 +322,7 @@ describe.skipIf(process.platform === "win32")("a reply's folder", () => {
     await rm(join(cache, `save-${reply.runId}-1`, "tree"), { recursive: true });
     const next = { ...reply, runId: createId("run") };
     expect(await copies.save(home, source, next)).toBe(true);
+    expect(await readdir(cache)).toEqual(["save-" + next.runId + "-1"]);
     expect(await copies.open(home, reply, second)).toEqual({ reason: "missing" });
     expect(await copies.open(home, next, first)).toEqual({ copied: true });
   });

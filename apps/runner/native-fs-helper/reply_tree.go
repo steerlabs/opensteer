@@ -35,20 +35,15 @@ func pinReplySource(home *filesystemRoot, path string) (*os.File, error) {
 
 // Each helper handles one request. Pin both roots before walking. On APFS
 // walk the clone, elsewhere validate as we copy. Never skip a failed entry.
-func captureReplyTree(src *os.File, dst int, name string) (int64, error) {
+func captureReplyTree(src *os.File, tree int, cloned bool) (int64, error) {
 	cwd, err := os.Open(".")
 	if err != nil {
 		return 0, err
 	}
 	defer cwd.Close()
 	defer cwd.Chdir()
-	err = cloneDirectory(int(src.Fd()), dst, name)
-	cloned := err == nil
 	var from, to *os.Root
 	if !cloned {
-		if errors.Is(err, unix.ENOSPC) || errors.Is(err, fs.ErrExist) {
-			return 0, err
-		}
 		if err = src.Chdir(); err != nil {
 			return 0, err
 		}
@@ -58,15 +53,10 @@ func captureReplyTree(src *os.File, dst int, name string) (int64, error) {
 		}
 		defer from.Close()
 	}
-	if err = unix.Fchdir(dst); err != nil {
+	if err = unix.Fchdir(tree); err != nil {
 		return 0, err
 	}
-	if !cloned {
-		if err = os.Mkdir(name, 0700); err != nil {
-			return 0, err
-		}
-	}
-	to, err = os.OpenRoot(name)
+	to, err = os.OpenRoot(".")
 	if err != nil {
 		return 0, err
 	}
