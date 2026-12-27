@@ -374,7 +374,10 @@ function NewTaskComposer({
 
   // A manager is set up once: Back goes past where it was, not to another.
   const openTask = (threadId: string) =>
-    nav.openConversation(nav.threadPath(threadId), manager ? { replace: true } : undefined);
+    nav.openConversation(nav.threadPath(threadId), {
+      replace: manager,
+      focusReply: document.activeElement === inputRef.current,
+    });
   // A task that had to wait, or whose id its Home picks (one without `task-id-v1`), opens once the
   // Home has made it, unless the person is writing another.
   const [sentKey, setSentKey] = useState<string | null>(null);

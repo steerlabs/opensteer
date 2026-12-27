@@ -94,6 +94,7 @@ import { ComposerNotice, ComposerNoticeArea } from "./composer-notices.js";
 
 export function InputSurface({
   autoContext = false,
+  autoFocus = false,
   variant = "work",
   commands,
   composerHidden = false,
@@ -123,6 +124,7 @@ export function InputSurface({
 }: {
   /** Chat follows the place in front while its draft is untouched; a task's reply never does. */
   autoContext?: boolean;
+  autoFocus?: boolean;
   variant?: "conversation" | "work";
   /** A form the open request collects its own answers in takes the field's place. */
   composerHidden?: boolean;
@@ -350,6 +352,7 @@ export function InputSurface({
             />
           ) : null}
           <Composer
+            autoFocus={autoFocus}
             summarizeFirst={summarize}
             connection={hostClient.connection}
             dictationScope={`${deploymentId}/${userId}/${threadId}`}
