@@ -12,6 +12,7 @@ import {
 import type { StagedAttachment } from "../attachments/use-staged-attachments.js";
 import { Icon } from "../icon.js";
 import type { ContextChip } from "../workspace/composer-context.js";
+import { FileViewer } from "../references/file-viewer.js";
 import { ShelfPreview } from "./shelf-preview.js";
 import { DropGhost, FilePiece, ImagePiece, PlacePiece } from "./shelf-piece.js";
 import type { WebComposerShelf } from "./use-composer-shelf.js";
@@ -171,6 +172,7 @@ export function ComposerShelf({
                 <FilePiece
                   disabled={disabled}
                   key={piece.key}
+                  onPreview={hostClient ? setPreviewing : null}
                   onRemove={removeFile}
                   onRetry={onRetry}
                   piece={piece}
@@ -193,6 +195,14 @@ export function ComposerShelf({
           onDismiss={onDismissNotice}
           onRetry={onRetry}
           status={shelf.status}
+        />
+      ) : null}
+      {shown?.kind === "file" && shown.source.part && hostClient ? (
+        <FileViewer
+          client={hostClient}
+          input={{ source: { kind: "attachment", attachmentId: shown.source.part.artifactId } }}
+          onClose={() => setPreviewing(null)}
+          threadId={null}
         />
       ) : null}
       {shown && shown.kind === "image" ? (
