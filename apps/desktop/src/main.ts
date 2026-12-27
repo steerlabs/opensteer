@@ -322,7 +322,11 @@ import { OpensteerOwnOrigins } from "./passwords/own-origins.js";
 import { PasswordsLoginAuthority } from "./passwords/login-authority.js";
 import { AgentBrowserGate } from "./browser/agent-browser-gate.js";
 import { DesktopLocalStop, localStopFileStore } from "./app/local-stop.js";
-import { parentedQuitQuestion, quitQuestionParentOptions } from "./app/quit-question.js";
+import {
+  parentedQuitFailure,
+  parentedQuitQuestion,
+  quitQuestionParentOptions,
+} from "./app/quit-question.js";
 import { activityIdle, DesktopActivity } from "./app/desktop-activity.js";
 import {
   DesktopNotificationPreferences,
@@ -345,7 +349,7 @@ import { BrowserVideoPower } from "./app/browser-video-power.js";
 import { desktopBrowserExit } from "./browser-exit/macos.js";
 import { PowerKeepAwakeService, keepAwakePreferenceFileStore } from "./app/power-keep-awake.js";
 import { followSwitchAway, SwitchNotice } from "./app/switch-notice.js";
-import { mainComputerWords, menuBarWords } from "@opensteer/client/computers";
+import { mainComputerWords } from "@opensteer/client/computers";
 import { DesktopMenuBar } from "./app/menu-bar.js";
 import { homeHostApi, hostApiData } from "./connections/desktop-host-api.js";
 import { computerName } from "@opensteer/shared/computerName";
@@ -451,21 +455,12 @@ const quitQuestionWindow = {
   createParent: () => new BrowserWindow(quitQuestionParentOptions(app.getName())),
   showMessageBox: (parent, options) => dialog.showMessageBox(parent as BrowserWindow, options),
 } satisfies Parameters<typeof parentedQuitQuestion>[0];
-const confirmQuit = parentedQuitQuestion({
-  ...quitQuestionWindow,
-  focus: () => app.focus({ steal: true }),
-});
+const quitMessageWindow = { ...quitQuestionWindow, focus: () => app.focus({ steal: true }) };
+const confirmQuit = parentedQuitQuestion(quitMessageWindow);
 const quitRouting = new DesktopQuitRouting({
   shutdown,
   confirm: confirmQuit,
-  tellFailed: async () => {
-    app.focus({ steal: true });
-    await dialog.showMessageBox({
-      type: "error",
-      message: menuBarWords("menubar.quit.failed"),
-      detail: menuBarWords("menubar.quit.failedBody"),
-    });
-  },
+  tellFailed: parentedQuitFailure(quitMessageWindow, shutdown.signal),
   log: reportEvent,
 });
 quitRouting.installAtReady(app, (quit) =>
