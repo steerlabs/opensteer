@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import type { MessageEntry } from "../host/client.js";
 import { MockHostClient } from "../mock/mock-host-client.js";
-import { TaskHistoryContext, useTaskHistory } from "./use-task-history.js";
+import { TaskHistoryContext, useTaskHistory, forkNotice } from "./use-task-history.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -66,6 +66,7 @@ async function open(initial: { readonly threadId: string; readonly revision: str
   show(initial);
   return {
     log,
+    host,
     show,
     sent: () => dispatch.mock.calls.map(([command]) => command),
     /** The actions as the row last received them. */
@@ -118,4 +119,106 @@ it("acts on the task now shown, and drops an edit accepted for the one before", 
     expect.objectContaining({ type: "thread.rewind", threadId: "thr_b", expectedRevision: "9" }),
   ]);
   expect(task.log).toEqual(["thr_b opened thr_b-copy", "thr_b restored Earlier words"]);
+});
+
+it("only asks a capable Home for a reply folder and leaves input forks alone", async () => {
+  const task = await open({ threadId: "thr_a", revision: "4" });
+  await act(async () => task.row().fork!("msg_2", true));
+  const snapshot = task.host.getSnapshot();
+  vi.spyOn(task.host, "getSnapshot").mockReturnValue({ ...snapshot, replyFoldersAvailable: true });
+  await act(async () => task.row().fork!("msg_2", true));
+  await act(async () => task.row().fork!("msg_1"));
+  const [older, reply, input] = task.sent();
+  expect(older).not.toHaveProperty("withFiles");
+  expect(reply).toMatchObject({ withFiles: true });
+  expect(input).not.toHaveProperty("withFiles");
+});
+
+it("shows the sleeping computer while it wakes and stays put if the person left", async () => {
+  const task = await open({ threadId: "thr_a", revision: "4" });
+  const snapshot = task.host.getSnapshot();
+  vi.spyOn(task.host, "getSnapshot").mockReturnValue({ ...snapshot, replyFoldersAvailable: true });
+  vi.spyOn(task.host.transcriptFiles, "sleepingComputer").mockReturnValue("Waking your computer…");
+  const result = Promise.withResolvers<{ type: "thread.fork"; threadId: string }>();
+  vi.mocked(task.host.dispatch).mockReturnValueOnce(result.promise as never);
+  vi.useFakeTimers();
+  try {
+    act(() => {
+      task.row().fork!("msg_2", true);
+    });
+    act(() => {
+      vi.advanceTimersByTime(1200);
+    });
+    expect(task.row().opening).toContain("Waking your computer");
+    task.show({ threadId: "thr_b", revision: "5" });
+    expect(task.row().opening).toBeNull();
+    await act(async () => {
+      result.resolve({ type: "thread.fork", threadId: "thr_copy" });
+    });
+    expect(task.log).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(["return", "click again", "late error"])(
+  "keeps one fork through navigation (%s)",
+  async (action) => {
+    const initial = { threadId: "thr_a", revision: "4" };
+    const task = await open(initial);
+    vi.spyOn(task.host, "getSnapshot").mockReturnValue({
+      ...task.host.getSnapshot(),
+      replyFoldersAvailable: true,
+    });
+    vi.spyOn(task.host.transcriptFiles, "sleepingComputer").mockReturnValue(
+      "Waking your computer…",
+    );
+    const result = Promise.withResolvers<{ type: "thread.fork"; threadId: string }>();
+    vi.mocked(task.host.dispatch).mockReturnValueOnce(result.promise as never);
+    vi.useFakeTimers();
+    try {
+      act(() => {
+        task.row().fork!("msg_2", true);
+      });
+      task.show({ threadId: "thr_b", revision: "1" });
+      if (action !== "late error") {
+        if (action === "click again") {
+          act(() => root!.render(null));
+          // Even if support is now unknown, the first request is still running.
+          vi.mocked(task.host.getSnapshot).mockReturnValue({
+            ...task.host.getSnapshot(),
+            replyFoldersAvailable: false,
+          });
+        }
+        task.show(initial);
+        if (action === "click again")
+          act(() => {
+            task.row().fork!("msg_2", true);
+          });
+        act(() => {
+          vi.advanceTimersByTime(1200);
+        });
+        expect(task.row().opening).toContain("Waking your computer");
+        expect(task.host.dispatch).toHaveBeenCalledTimes(1);
+      }
+      await act(async () => {
+        if (action === "late error") result.reject(new Error("Could not open the folder"));
+        else result.resolve({ type: "thread.fork", threadId: "thr_copy" });
+      });
+      expect(task.log).toEqual(action === "click again" ? ["thr_a opened thr_copy"] : []);
+      expect(task.row().opening).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("explains a new copy until its first send", () => {
+  const forkedFrom = { threadId: "thr_a", title: "Race results", copyMessageId: "msg_2" };
+  const thread = { forkedFrom, providerSessionId: null };
+  expect(forkNotice(thread)).toContain("ports");
+  const chatOnly = "Chat only: the folder changed during the copy.";
+  expect(forkNotice({ ...thread, forkedFrom: { ...forkedFrom, chatOnly } })).toBe(chatOnly);
+  expect(forkNotice({ ...thread, runQueued: true })).toBeNull();
+  expect(forkNotice({ ...thread, latestRunStatus: "completed" })).toBeNull();
 });

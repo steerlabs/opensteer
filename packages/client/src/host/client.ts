@@ -325,8 +325,16 @@ export interface ThreadSummary {
   originConnectionId?: string;
   /** The chat or connected agent that started this task ended, so it takes no new messages. */
   endedOrigin?: "chat" | "agent" | null | undefined;
+  forkedFrom?:
+    | {
+        threadId: string;
+        title: string;
+        messageId?: string | undefined;
+        copyMessageId?: string | undefined;
+        chatOnly?: string | undefined;
+      }
+    | undefined;
   /** What the task left running after its replies; null when nothing runs. */
-  forkedFrom?: { threadId: string; title: string } | undefined;
   backgroundWork?: {
     readonly items: readonly {
       readonly id: string;
@@ -1144,6 +1152,7 @@ export interface HostSnapshot {
   taskPreviewAvailable?: boolean;
   /** The Home serves `task-id-v1`: this app names the task it starts, and opens it at once. */
   taskIdAvailable?: boolean;
+  replyFoldersAvailable?: boolean;
   /**
    * Where the person has just put tasks and groups, by ID and in the order they did, until the
    * Home answers each (`placeTask`, `moveTaskGroup`): the task list shows each directly below its

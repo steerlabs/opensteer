@@ -1,5 +1,12 @@
+import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import { Readable } from "node:stream";
-import { OpensteerError, appMaxBytes, type ComputerFolder, type RunnerId } from "@opensteer/core";
+import {
+  OpensteerError,
+  appMaxBytes,
+  type ComputerFolder,
+  type RunnerId,
+  type RunId,
+} from "@opensteer/core";
 import {
   FolderDirectoryPageSchema,
   FolderFileKeySchema,
@@ -14,6 +21,7 @@ import {
   type FolderDirectoryPage,
   type HomeFileRootKind,
   type RunnerHomeFileResult,
+  type ReplyFolderResult,
 } from "@opensteer/protocol";
 import { localFilesMaximumDirectoryOffset } from "@opensteer/shared/files/models";
 import { z } from "zod";
@@ -106,6 +114,41 @@ export class AgentHomeFiles {
       computerId: async () => (await options.agentHome()).computerId,
       transport: options.transport,
     });
+  }
+
+  async openReply(
+    source: { runnerId: RunnerId; runId: RunId; bindingGeneration: number },
+    folder: string,
+    signal: AbortSignal,
+  ): Promise<ReplyFolderResult | { reason: "asleep" }> {
+    let sent = false;
+    try {
+      const reply = await this.options.transport.requestHomeFile(
+        source.runnerId,
+        {
+          type: "host.home-files.reply",
+          runId: source.runId,
+          bindingGeneration: source.bindingGeneration,
+          folder,
+        },
+        AbortSignal.any([signal, this.#lifetime.signal]),
+        () => {
+          sent = true;
+        },
+      );
+      if (reply.ok && reply.data?.kind === "reply") return reply.data.result;
+    } catch (error) {
+      if (!sent) {
+        if (!(error instanceof OpensteerError)) throw error;
+        if (error.reason === "device-asleep") return { reason: "asleep" };
+        return { reason: error.code === "runner_offline" ? "missing" : "unavailable" };
+      }
+    }
+    // The destination may already exist. Never retry on another connection
+    // or claim the person received just a conversation.
+    throw new OperationOutcomeUnknown(
+      "The folder may have been copied, but the computer didn’t confirm it.",
+    );
   }
 
   async list(

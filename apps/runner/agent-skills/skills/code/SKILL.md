@@ -7,7 +7,9 @@ description: Read before you change files in a git repository. Where to work bes
 
 ## Where to work
 
-Run `opensteer_task_list` before your first change. Check for other jobs in this repository, even ones that just started.
+If **Fork from here** gave this task its own `try-` folder, work in that copy directly.
+
+Otherwise, run `opensteer_task_list` before your first change. Check for other jobs in this repository, even ones that just started.
 
 Helpers on one job share the lead's folder and edit separate files. Only the lead commits.
 

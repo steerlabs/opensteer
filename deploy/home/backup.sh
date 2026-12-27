@@ -139,7 +139,7 @@ backup_home() {
   echo 'Uploading the encrypted snapshot.'
   restic_container "$restic_script"'
     export RESTIC_PROGRESS_FPS=0.2
-    snapshot backup --json --host "$1" --tag opensteer-home \
+    snapshot backup --json --host "$1" --tag opensteer-home --exclude=/snapshot/volumes/runner-data/private/reply-folders \
       /snapshot/database.dump /snapshot/auth_secret /snapshot/environment_id /snapshot/volumes
   ' "$hostname" | tee "$staging/restic-result.jsonl" | jq --unbuffered -r '
     select(.message_type == "status") |

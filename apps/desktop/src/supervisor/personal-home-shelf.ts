@@ -44,8 +44,14 @@ export class PersonalHomeShelf {
   readonly #dataDirectory: string;
   /** Where this Mac's own Opensteer has its Agent home, or the link that leads there. */
   readonly agentHome: string;
+  readonly #discardReplies?: ((path: string) => Promise<void>) | undefined;
 
-  constructor(options: { readonly dataDirectory: string; readonly agentHome: string }) {
+  constructor(options: {
+    readonly dataDirectory: string;
+    readonly agentHome: string;
+    readonly discardReplies?: (path: string) => Promise<void>;
+  }) {
+    this.#discardReplies = options.discardReplies;
     this.#dataDirectory = path.resolve(options.dataDirectory);
     this.agentHome = path.resolve(options.agentHome);
   }
@@ -85,6 +91,9 @@ export class PersonalHomeShelf {
     }
     const root = this.#root(home.deploymentId);
     await moveAside(root, `${root}${label}`);
+    const cache = path.join(this.movedRunnerDirectory(home), "private", "reply-folders");
+    await this.#discardReplies?.(cache);
+    await rmdir(cache).catch(() => {});
   }
 
   /** A Home set aside by `setAsideMoved` whose Mac isn't yet that Opensteer's device again. */
@@ -159,6 +168,7 @@ export class PersonalHomeShelf {
         desktopConnectSecretsPath(this.#dataDirectory, home.deploymentId),
         desktopPersonalAccountLinkSecretsPath(this.#dataDirectory, home.deploymentId),
         paths.runtimeDirectory,
+        path.join(paths.runnerDataDirectory, "private", "reply-folders"),
       ].map((file) => path.join(`${root}${label}`, path.relative(root, file))),
     );
     await copyStoppedDirectory(`${root}${label}`, root, copying, stays);

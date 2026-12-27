@@ -12,6 +12,7 @@ it("keeps mounted history menus still while revisions stream and edits at the la
   const client = {
     getSnapshot: () => snapshot,
     subscribe: () => () => {},
+    connection: { getSnapshot: () => ({ scope: null }), subscribe: () => () => {} },
     dispatch,
   } as unknown as HostClient;
   const render = vi.fn();
