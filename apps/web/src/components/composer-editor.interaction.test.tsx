@@ -95,6 +95,20 @@ describe("composer editor", () => {
     expect(editor.readSnapshot().selection).toEqual({ start: start - 3, end: start + task.length });
   });
 
+  it.each([
+    ["ArrowRight", "Time to wait 54 minutes"],
+    ["ArrowLeft", " minutesTime to wait 54"],
+  ])(
+    "places the next keystroke at the selected edge after Select All and %s",
+    (arrow, expected) => {
+      const { field } = mount("Time to wait 54");
+      pressKey(field, "a", mod);
+      pressKey(field, arrow);
+      typeInto(field, " minutes");
+      expect(composerText(field)).toBe(expected);
+    },
+  );
+
   it("steps over a reference in one key press and deletes it whole, as one undo step", () => {
     const source = `a ${task} b`;
     const { field } = mount(source);
