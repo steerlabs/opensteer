@@ -187,17 +187,49 @@ async function prepareFork(
   };
 }
 
+// Each Home has one writer. Cover the gap from the first read through commit
+// without holding a database lock while the Runner copies the folder.
+const openingForks = new WeakMap<Kysely<DatabaseSchema>, Map<string, Promise<unknown>>>();
+
 export async function changeTaskHistory(
   database: Kysely<DatabaseSchema>,
   userId: UserId,
   command: HistoryCommand,
   open?: OpenReply,
+  recheck?: () => Promise<void>,
 ) {
-  // Never hold a database lock across a request to the Runner.
-  const fork =
-    command.type === "thread.fork" && command.withFiles
-      ? await prepareFork(database, userId, command, open)
-      : null;
+  if (command.type !== "thread.fork" || !command.withFiles)
+    return commitTaskHistory(database, userId, command, null);
+
+  let active = openingForks.get(database);
+  if (!active) {
+    active = new Map();
+    openingForks.set(database, active);
+  }
+  const key = JSON.stringify([userId, command.idempotencyKey]);
+  const pending = active.get(key);
+  // A duplicate shares an unconfirmed outcome. On success it rechecks its
+  // own session and replays the command with the usual access and payload checks.
+  const ready = pending ? pending.then(() => null) : prepareFork(database, userId, command, open);
+  const result = ready.then(async (fork) => {
+    await recheck?.();
+    return commitTaskHistory(database, userId, command, fork);
+  });
+  if (pending) return result;
+  active.set(key, result);
+  try {
+    return await result;
+  } finally {
+    active.delete(key);
+  }
+}
+
+function commitTaskHistory(
+  database: Kysely<DatabaseSchema>,
+  userId: UserId,
+  command: HistoryCommand,
+  fork: Awaited<ReturnType<typeof prepareFork>>,
+) {
   return commitPersonalMutation(database, async (tx, mutation) => {
     await requirePersonalOwner(tx, userId);
     const { type, idempotencyKey, ...payload } = command;

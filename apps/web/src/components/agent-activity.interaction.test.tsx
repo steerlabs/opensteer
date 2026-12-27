@@ -241,6 +241,38 @@ describe("AgentTranscript work", () => {
     expect(fork).toHaveBeenLastCalledWith("file", true);
   });
 
+  it.each([false, true])(
+    "keeps Fork on copied replies and only requests files for the linked reply (conversation: %s)",
+    async (conversation) => {
+      const fork = vi.fn();
+      const container = document.createElement("div");
+      document.body.append(container);
+      const root = createRoot(container);
+      roots.push(root);
+      const source = { title: "Race results", messageId: "linked", open: vi.fn() };
+      for (const [id, link] of [
+        ["ordinary", undefined],
+        ["earlier", source],
+        ["linked", source],
+      ] as const) {
+        await act(async () => {
+          root.render(
+            <MemoryRouter>
+              <TaskHistoryContext value={{ fork, edit: vi.fn(), source: link }}>
+                <AgentTranscript
+                  conversation={conversation}
+                  entries={[{ ...note, id, runId: null }]}
+                />
+              </TaskHistoryContext>
+            </MemoryRouter>,
+          );
+        });
+        click(container.querySelector('[aria-label="Fork from here"]'));
+        expect(fork).toHaveBeenLastCalledWith(id, id === "linked");
+      }
+    },
+  );
+
   it.each(mcpPresentationScenarios)(
     "presents %s while running and after completion",
     (name, args, active, done) => {

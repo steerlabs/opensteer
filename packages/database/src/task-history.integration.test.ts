@@ -58,8 +58,26 @@ describeStore("task history", (it) => {
     const fork = (who = userId) => changeTaskHistory(f.database, who, command, open);
     await expect(fork(createId("user"))).rejects.toMatchObject({ code: "not_found" });
     expect(open).not.toHaveBeenCalled();
-    const [a, b] = await Promise.all([fork(), fork()]);
+    const lost = new Error("Runner disconnected");
+    open.mockRejectedValue(lost);
+    await Promise.all([expect(fork()).rejects.toBe(lost), expect(fork()).rejects.toBe(lost)]);
+    expect(open).toHaveBeenCalledTimes(1);
+    open.mockClear().mockResolvedValue({ copied: true });
+    const expiredSession = async () => {
+      throw new Error("Session ended while waiting");
+    };
+    const [a, b] = await Promise.all([
+      fork(),
+      fork(),
+      expect(changeTaskHistory(f.database, userId, command, open, expiredSession)).rejects.toThrow(
+        "Session ended while waiting",
+      ),
+      expect(
+        changeTaskHistory(f.database, userId, { ...command, messageId: createId("message") }, open),
+      ).rejects.toMatchObject({ code: "conflict" }),
+    ]);
     expect(a).toEqual(b);
+    expect(open).toHaveBeenCalledTimes(1);
     if (a.type !== "thread.fork") throw new Error("Expected fork");
     const copy = await f.database
       .selectFrom("threads")

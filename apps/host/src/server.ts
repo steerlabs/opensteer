@@ -3010,11 +3010,8 @@ export async function createHostServer(
             dependencies.store.database,
             userId,
             command,
-            async (source, folder) => {
-              const result = await home.openReply(source, folder, context.signal);
-              await recheck();
-              return result;
-            },
+            (source, folder) => home.openReply(source, folder, context.signal),
+            recheck,
           );
         });
       }

@@ -32,19 +32,20 @@ export function useMessageHistory(message: MessageEntry) {
     : null;
 }
 
-// The last visible trace entry can be a progress note. Only the Run can
-// confirm its reply. A copied reply has no Run of its own.
+// Only the Run can distinguish its reply from a progress note. Copied replies
+// have no Run and keep ordinary Fork. Only the linked copy can ask for files.
 export function useReplyHistory(
   message: MessageEntry,
   run?: Pick<RunEntry, "status" | "replyMessageId"> | null,
 ) {
   const history = useMessageHistory(message);
   const source = history?.source?.messageId === message.id ? history.source : undefined;
-  const settled = message.runId
-    ? run?.status === "completed" && run.replyMessageId === message.id
-    : !!source;
-  const fork = settled ? history?.fork : null;
-  return { source, onFork: fork ? () => fork(message.id, true) : undefined };
+  const withFiles =
+    message.runId === null
+      ? !!source
+      : run?.status === "completed" && run.replyMessageId === message.id;
+  const fork = message.runId === null || withFiles ? history?.fork : null;
+  return { source, onFork: fork ? () => fork(message.id, withFiles) : undefined };
 }
 
 function refused(error: unknown, action: string): FailureWords | null {
