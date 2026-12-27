@@ -16,6 +16,8 @@ import {
   copyAnswerHeader,
   copyContinuesRunsHeader,
   copyMigrationHeader,
+  copySameNameHeader,
+  sameNamesIn,
   type CopyAnswer,
   type CopyPosition,
   type CopyProgress,
@@ -118,6 +120,13 @@ export interface MoveCopiesOptions {
   readonly spareNetwork?: () => Promise<boolean>;
 }
 
+/** Two paths in one of a move's copies whose names are one name on the target's disk. */
+export interface SameName {
+  readonly copy: TransferCopyName;
+  /** Null where the target's word for them is nothing to show anybody. */
+  readonly paths: readonly [string, string] | null;
+}
+
 const moveIsOver = () => new Error("This move is over");
 
 /** What one move's copies are served from. Whoever still asks for an earlier move has only that one's. */
@@ -152,6 +161,8 @@ export class MoveCopies {
   #tooOldFor: string | undefined;
   /** The move whose target said that it goes on with the Runs that are cut off here. */
   #continuesRunsFor: string | undefined;
+  /** The move whose target can't have two of a copy's names. */
+  #sameName: ({ readonly transferId: string } & SameName) | undefined;
 
   constructor(options: MoveCopiesOptions) {
     this.#options = options;
@@ -180,6 +191,16 @@ export class MoveCopies {
   /** Whether the target of this move said that its Opensteer is too old for this Home's database. */
   tooOld(transferId: string): boolean {
     return this.#tooOldFor === transferId;
+  }
+
+  /** Hears which two names of a copy are one on the target's disk (`copySameNameHeader`). */
+  heardSameName(transferId: string, copy: TransferCopyName, paths: SameName["paths"]): void {
+    this.#sameName = { transferId, copy, paths };
+  }
+
+  /** Two names the target of this move can't both have, once it said so. */
+  sameName(transferId: string): SameName | null {
+    return this.#sameName?.transferId === transferId ? this.#sameName : null;
   }
 
   /** Hears that the target of a move goes on with the Runs cut off here (`copyContinuesRunsHeader`). */
@@ -353,7 +374,7 @@ const PositionSchema = z.strictObject({
  */
 export function registerMoveCopies(
   app: FastifyInstance,
-  copies: Pick<MoveCopies, "heard" | "heardItContinuesRuns" | "next">,
+  copies: Pick<MoveCopies, "heard" | "heardItContinuesRuns" | "heardSameName" | "next">,
   offered: (transferId: string) => Promise<MoveCopyOffer | null>,
 ): void {
   app.get<{ Params: { transferId: string; copy: string } }>(
@@ -378,8 +399,14 @@ export function registerMoveCopies(
       // Its own files are fetched by the Home itself; Agent home may be by a newer Runner.
       if (name.data === "host" && request.headers[copyContinuesRunsHeader] === "1")
         copies.heardItContinuesRuns(offer.transferId);
+      const sameName = request.headers[copySameNameHeader];
+      if (typeof sameName === "string")
+        copies.heardSameName(offer.transferId, name.data, sameNamesIn(sameName));
       const knows = request.headers[copyMigrationHeader];
-      if (typeof knows === "string" && copies.heard(offer.transferId, knows))
+      if (
+        sameName !== undefined ||
+        (typeof knows === "string" && copies.heard(offer.transferId, knows))
+      )
         // Nothing travels to it: the move ends in a moment, and this offer with it.
         return reply
           .header(copyAnswerHeader, "unchanged" satisfies CopyAnswer)

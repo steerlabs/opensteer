@@ -292,7 +292,15 @@ export const PersonalDetailThreadSchema = PersonalShellTaskSchema.extend({
    * the last pick waiting ahead of it, one whose Run has not started included.
    */
   nextExecution: MessageExecutionViewSchema.nullable().optional(),
-  forkedFrom: z.object({ threadId: ThreadIdSchema, title: z.string() }).optional(),
+  forkedFrom: z
+    .object({
+      threadId: ThreadIdSchema,
+      title: z.string(),
+      messageId: MessageIdSchema.optional(),
+      copyMessageId: MessageIdSchema.optional(),
+      chatOnly: z.string().max(240).optional(),
+    })
+    .optional(),
   /** What the task left running after its replies. Absent when nothing runs. */
   backgroundWork: z
     .object({
@@ -540,6 +548,11 @@ export const MainComputerStatusSchema = z.object({
       cloudComputerIsOlder: z.literal(true).optional(),
       /** The other computer asked for nothing for a day. */
       targetSilent: z.literal(true).optional(),
+      /**
+       * Two files or folders, by their paths in Agent home, whose names are one name on the other
+       * computer's disk, as `Notes.md` and `notes.md` are on most Macs: one has to be renamed.
+       */
+      sameName: z.tuple([z.string().max(4_500), z.string().max(4_500)]).optional(),
     })
     .optional(),
 });

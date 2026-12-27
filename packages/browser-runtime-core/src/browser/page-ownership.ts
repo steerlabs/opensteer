@@ -137,7 +137,7 @@ export const sleepProtections: Readonly<
   loading: { kind: "condition", fact: "its document is loading", chromium: null },
   unrestorable: {
     kind: "condition",
-    fact: "an earlier capture failed",
+    fact: "an earlier capture had nothing to restore",
     chromium: "kDiscardAttempted",
   },
   address: {

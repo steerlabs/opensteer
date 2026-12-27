@@ -138,6 +138,7 @@ export function useFileWakeNotice(
   client: HostClient,
   threadId: string | null,
   opening: boolean,
+  afterWake = "The file opens once it connects.",
 ): string | null {
   const read = () => (opening ? client.transcriptFiles.sleepingComputer(threadId) : null);
   const waking = useSyncExternalStore(client.subscribe, read, read);
@@ -150,7 +151,7 @@ export function useFileWakeNotice(
       setSlow(false);
     };
   }, [opening]);
-  return slow && waking !== null ? `${waking} The file opens once it connects.` : null;
+  return slow && waking !== null ? `${waking} ${afterWake}` : null;
 }
 
 interface WakeAttempt {

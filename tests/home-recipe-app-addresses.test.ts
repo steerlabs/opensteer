@@ -95,6 +95,12 @@ const suffixLines = () =>
     .split("\n")
     .filter((line) => line.startsWith("OPENSTEER_HOME_APP_HOST_SUFFIX"));
 
+it("leaves temporary reply saves off the backup while keeping working folders", () => {
+  const backup = readFileSync(join(recipe, "backup.sh"), "utf8");
+  expect(backup).toContain("--exclude=/snapshot/volumes/runner-data/private/reply-folders");
+  expect(backup).not.toContain("--exclude=/snapshot/volumes/agent-home");
+});
+
 it("renders the Caddyfile byte-for-byte identical to today when OPENSTEER_HOME_APP_HOST_SUFFIX is unset or empty", () => {
   for (const extra of [
     [],

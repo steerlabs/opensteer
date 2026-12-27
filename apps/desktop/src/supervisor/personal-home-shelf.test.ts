@@ -118,7 +118,12 @@ describe("this Mac's Opensteer set aside, never deleted", () => {
     await writeFile(path.join(agentHome, "notes.md"), "mine");
     const shelf = new PersonalHomeShelf({ dataDirectory: data, agentHome });
     expect(await shelf.kept(older.deploymentId)).toBeNull();
+    await mkdir(path.join(root, "runner", "private", "reply-folders"), { recursive: true });
     await shelf.setAsideMoved(older);
+    const privateDir = path.join(root + ".moved-" + older.hostInstanceId, "runner", "private");
+    expect(await listing(privateDir)).toEqual([]);
+    // Simulate a shelf made by an older release.
+    await mkdir(path.join(privateDir, "reply-folders"));
     const kept = await shelf.kept(older.deploymentId);
     expect(kept).toMatchObject(older);
     expect(Date.now() - Date.parse(kept!.movedAt)).toBeLessThan(60_000);
@@ -131,7 +136,13 @@ describe("this Mac's Opensteer set aside, never deleted", () => {
       expect(await shelf.current()).toEqual({ ...older, hostInstanceId: next });
       expect(await readFile(marker(root), "utf8")).toBe("kept");
       expect(await listing(path.join(root, "host"))).toEqual([]);
-      expect(await listing(root)).toEqual(["host", "personal-secrets.v1.json", "postgres"]);
+      expect(await listing(root)).toEqual([
+        "host",
+        "personal-secrets.v1.json",
+        "postgres",
+        "runner",
+      ]);
+      expect(await listing(path.join(root, "runner", "private"))).toEqual([]);
       // Whatever is done to the copy never reaches the one kept.
       await writeFile(marker(root), attempt);
       expect(await readFile(marker(`${root}.moved-${older.hostInstanceId}`), "utf8")).toBe("kept");

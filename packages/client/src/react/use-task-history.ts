@@ -1,12 +1,23 @@
+import { useFileWakeNotice } from "./use-workspace-wake.js";
 import type { ContentPart } from "@opensteer/core";
-import { createContext, useLayoutEffect, useMemo, useContext, useRef } from "react";
-import type { HostClient, MessageEntry, ThreadSummary } from "../host/client.js";
+import {
+  createContext,
+  useLayoutEffect,
+  useMemo,
+  useContext,
+  useRef,
+  useSyncExternalStore,
+} from "react";
+import type { HostClient, MessageEntry, RunEntry, ThreadSummary } from "../host/client.js";
 import { clientIssue, presentClientIssue, type FailureWords } from "../feedback/index.js";
+import { clientScopeKey } from "../connections/connection-controller.js";
 import { mutationIdempotencyKey } from "../host/rpc-result.js";
 
 export const TaskHistoryContext = createContext<{
   /** Null where the task isn't the person's alone: a chat's or another agent's can't be copied. */
-  fork: ((messageId: string) => void) | null;
+  fork: ((messageId: string, reply?: boolean) => void) | null;
+  opening?: string | null;
+  source?: { messageId: string; title: string; open: () => void } | undefined;
   edit: (message: MessageEntry) => void;
 } | null>(null);
 
@@ -21,6 +32,22 @@ export function useMessageHistory(message: MessageEntry) {
     : null;
 }
 
+// Keep ordinary Fork on every eligible message. Only a confirmed final reply
+// or its linked copy can ask for files.
+export function useReplyHistory(
+  message: MessageEntry,
+  run?: Pick<RunEntry, "status" | "replyMessageId"> | null,
+) {
+  const history = useMessageHistory(message);
+  const source = history?.source?.messageId === message.id ? history.source : undefined;
+  const withFiles =
+    message.runId === null
+      ? !!source
+      : run?.status === "completed" && run.replyMessageId === message.id;
+  const fork = history?.fork;
+  return { source, withFiles, onFork: fork ? () => fork(message.id, withFiles) : undefined };
+}
+
 function refused(error: unknown, action: string): FailureWords | null {
   const issue = clientIssue(error, { operation: "action", label: action });
   if (!issue) return null;
@@ -28,52 +55,121 @@ function refused(error: unknown, action: string): FailureWords | null {
   return { detail, title };
 }
 
+export function forkNotice(
+  thread: Pick<ThreadSummary, "forkedFrom" | "latestRunStatus" | "runQueued" | "providerSessionId">,
+) {
+  if (
+    !thread.forkedFrom?.copyMessageId ||
+    thread.latestRunStatus ||
+    thread.runQueued ||
+    thread.providerSessionId
+  )
+    return null;
+  return (
+    thread.forkedFrom.chatOnly ??
+    "This copies the conversation and folder without copying servers or undoing mail or pushes, and ports, caches and absolute paths may still be shared."
+  );
+}
+
 export const rewindQuestion = "Edit from here?";
 export const rewindDescription =
   "This message returns to the message box and everything after it leaves the chat. Changed files stay as they are.";
 export const rewindAction = "Edit";
 
+// A reply fork can outlive the page that asked for it while the computer wakes.
+// Share only in-flight operations, scoped to the signed-in person and reply.
+const openingReplies = new Map<string, ReturnType<HostClient["dispatch"]>>();
+const listeners = new Set<() => void>();
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+function openOnce(key: string, start: () => ReturnType<HostClient["dispatch"]>) {
+  const pending = openingReplies.get(key);
+  if (pending) return pending;
+  const request = start().finally(() => {
+    openingReplies.delete(key);
+    for (const update of listeners) update();
+  });
+  openingReplies.set(key, request);
+  for (const update of listeners) update();
+  return request;
+}
+
 export function useTaskHistory(
   client: HostClient,
   threadId: string,
   /** What a Voice conversation said is neither edited nor copied: only a task's is. */
-  thread: Pick<ThreadSummary, "originConnectionId" | "purpose" | "revision"> | null | undefined,
-  open: (id: string) => void,
+  thread:
+    | Pick<ThreadSummary, "originConnectionId" | "purpose" | "revision" | "forkedFrom">
+    | null
+    | undefined,
+  open: (id: string, messageId?: string) => void,
   /** Forking or editing did not happen, in the words that say why. */
   failed: (failure: FailureWords) => void,
   confirmEdit: (accept: () => void) => void,
   restore: (words: { text: string; parts: readonly ContentPart[] }) => Promise<boolean>,
 ) {
   const revision = thread?.revision;
+  const from = thread?.forkedFrom;
   const task = thread?.purpose === "task";
   const forkable = !thread?.originConnectionId;
-  const pending = useRef(false);
+  const readScope = () => clientScopeKey(client.connection.getSnapshot().scope);
+  const scope = useSyncExternalStore(client.connection.subscribe, readScope, readScope);
+  const visit = useMemo(() => ({ client, threadId, scope }), [client, threadId, scope]);
+  const pending = useRef<typeof visit | null>(null);
+  const key = JSON.stringify([scope, threadId]) + "\n";
+  const waiting = () => [...openingReplies.keys()].some((id) => id.startsWith(key));
+  const opening = useFileWakeNotice(
+    client,
+    threadId,
+    useSyncExternalStore(subscribe, waiting, waiting),
+    "The fork opens once it connects.",
+  );
   // Menus stay mounted through live revisions. Read the last committed callbacks when
   // clicked, then hold that revision through confirmation so a stale edit is refused.
-  const current = useRef({ threadId, open, failed, revision, confirmEdit, restore });
+  const current = useRef({
+    visit: visit as typeof visit | null,
+    open,
+    failed,
+    revision,
+    confirmEdit,
+    restore,
+  });
   useLayoutEffect(() => {
-    current.current = { threadId, open, failed, revision, confirmEdit, restore };
+    current.current = { visit, open, failed, revision, confirmEdit, restore };
+    return () => {
+      current.current.visit = null;
+    };
   });
   return useMemo(() => {
     if (!task) return null;
-    const fork = async (messageId: string) => {
+    const fork = async (messageId: string, reply = false) => {
       const { open, failed } = current.current;
-      if (pending.current || current.current.threadId !== threadId) return;
-      pending.current = true;
+      if (pending.current === visit || current.current.visit !== visit) return;
+      pending.current = visit;
+      const withFiles =
+        reply &&
+        (openingReplies.has(key + messageId) || client.getSnapshot().replyFoldersAvailable);
       try {
-        const result = await client.dispatch({
-          type: "thread.fork",
-          threadId,
-          messageId,
-          idempotencyKey: mutationIdempotencyKey("fork"),
-        });
-        if (result.type === "thread.fork" && current.current.threadId === threadId)
-          open(result.threadId);
+        const start = () =>
+          client.dispatch({
+            type: "thread.fork",
+            ...(withFiles ? { withFiles: true as const } : {}),
+            threadId,
+            messageId,
+            idempotencyKey: mutationIdempotencyKey("fork"),
+          });
+        const result = await (withFiles ? openOnce(key + messageId, start) : start());
+        if (result.type === "thread.fork" && current.current.visit === visit) open(result.threadId);
       } catch (error) {
         const failure = refused(error, "fork this task");
-        if (failure) failed(failure);
+        if (failure && current.current.visit === visit) failed(failure);
       } finally {
-        pending.current = false;
+        if (pending.current === visit) pending.current = null;
       }
     };
     function edit(message: MessageEntry) {
@@ -84,8 +180,8 @@ export function useTaskHistory(
         return;
       }
       const rewind = async () => {
-        if (pending.current || current.current.threadId !== threadId) return;
-        pending.current = true;
+        if (pending.current === visit || current.current.visit !== visit) return;
+        pending.current = visit;
         try {
           const result = await client.dispatch({
             type: "thread.rewind",
@@ -106,11 +202,18 @@ export function useTaskHistory(
           const failure = refused(error, "edit this message");
           if (failure) failed(failure);
         } finally {
-          pending.current = false;
+          if (pending.current === visit) pending.current = null;
         }
       };
       confirmEdit(() => void rewind());
     }
-    return { fork: forkable ? fork : null, edit };
-  }, [client, threadId, task, forkable]);
+    const source = from?.copyMessageId
+      ? {
+          messageId: from.copyMessageId,
+          title: from.title,
+          open: () => current.current.open(from.threadId, from.messageId),
+        }
+      : undefined;
+    return { fork: forkable ? fork : null, edit, source, opening };
+  }, [client, threadId, task, forkable, from, opening, key, visit]);
 }
