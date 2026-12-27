@@ -19,11 +19,12 @@ function fixture(t) {
   git("config", "user.name", "CI Test");
   git("config", "user.email", "ci@opensteer.invalid");
   git("config", "commit.gpgsign", "false");
-  const commit = (current, minimum) => {
+  const commit = (current, minimum, served) => {
     writeFileSync(
       file,
       `export const hostApiVersion = ${current};\n` +
-        (minimum === undefined ? "" : `export const minimumHostApiVersion = ${minimum};\n`),
+        (minimum === undefined ? "" : `export const minimumHostApiVersion = ${minimum};\n`) +
+        (served === undefined ? "" : `export const minimumServedApiVersion = ${served};\n`),
     );
     git("add", ".");
     git("commit", "-m", `API ${current}`);
@@ -228,6 +229,7 @@ test("checks published Beta releases, skips drafts and unassociated tags, and ve
   f.commit(82, 82);
   f.tag("v0.1.12-insider");
   f.tag("v0.1.11-insider");
+  f.tag("home-v0.1.13");
   let version = "0.1.8";
   const request = async (url) => {
     if (url.includes("itunes.apple.com")) {
@@ -236,7 +238,7 @@ test("checks published Beta releases, skips drafts and unassociated tags, and ve
       return Response.json({ results: [{ trackId: 6790934479, version }] });
     }
     const tag = url.split("/").at(-1);
-    return tag === "v0.1.12-insider"
+    return tag === "v0.1.12-insider" || tag === "home-v0.1.13"
       ? new Response(null, { status: 404 })
       : Response.json({ draft: tag === "v0.1.11-insider", prerelease: true, tag_name: tag });
   };
@@ -345,4 +347,24 @@ test("checks the newest Play submission by versionCode on each track", async (t)
     tag("0.1.24", 102, f.current);
     await checkReleasedApis(f);
   }
+});
+
+test("a cloud Home can lead every app while answering the oldest installed clients", async (t) => {
+  const f = fixture(t);
+  const home = f.commit(83, 81, 80);
+  checkCandidate("cloud-home", home, f.root);
+  f.tag("home-v0.1.99");
+  await checkReleasedApis(f);
+  assert.ok(f.reports.includes("cloud-home home-v0.1.99 serves API 80–83"));
+  assert.ok(f.reports.includes("desktop-beta v0.1.10-insider serves API 81–82"));
+  const incompatible = f.commit(84, 81, 82);
+  assert.throws(
+    () => checkCandidate("cloud-home", incompatible, f.root),
+    /excludes supported devices/,
+  );
+  f.tag("home-v0.1.100");
+  await assert.rejects(
+    checkReleasedApis(f),
+    /cloud-home home-v0.1.100.*excludes supported devices/,
+  );
 });

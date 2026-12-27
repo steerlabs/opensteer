@@ -1,7 +1,14 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { cloudComputerFixture, integration } from "./cloud-computers.test-support.js";
 import { followHomeReleases } from "./home-release-follower.js";
-import { currentHomeRelease, endHomeReleaseHold, holdHomeRelease } from "./home-releases.js";
+import {
+  currentHomeRelease,
+  endHomeReleaseHold,
+  holdHomeRelease,
+  listHomeReleases,
+  noteConfiguredRelease,
+  releasedRunner,
+} from "./home-releases.js";
 
 const releases = "https://github.com/steerlabs/opensteer/releases";
 const digest = (letter: string) => `sha256:${letter.repeat(64)}`;
@@ -11,14 +18,17 @@ const restoreRead = { database: "0270_read_so_far", postgres };
 integration("following the public list of releases", () => {
   const f = cloudComputerFixture();
   const { config, database } = f;
+  Object.assign(config, { restoreRead });
   const image = (name: string, version: string, letter = "a") =>
     `ghcr.io/steerlabs/opensteer-home-${name}:${version}@${digest(letter)}`;
   const listOf = (version: string) => ({
     channel: "beta",
+    tag: `home-v${version}`,
     version,
     sourceSha: "c".repeat(40),
-    assets: { "opensteer-home.sh": "d".repeat(64), "Opensteer-mac-arm64.zip": "f".repeat(64) },
+    assets: { "opensteer-home.sh": "d".repeat(64) },
     home: {
+      guard: "passed",
       images: {
         host: image("host", version),
         gateway: image("gateway", version),
@@ -30,11 +40,11 @@ integration("following the public list of releases", () => {
   /** What the Internet answers. A missing entry is a 404. */
   let answers: Record<string, string>;
   const publish = (version: string, list: unknown = listOf(version)) => {
-    const files = `${releases}/download/v${version}-insider`;
+    const files = `${releases}/download/home-v${version}`;
     answers[`${files}/release.json`] = JSON.stringify(list);
     answers[`${files}/release.json.sigstore.json`] = "{}";
     answers[`${releases}.atom`] =
-      `<link href="${releases}/tag/v${version}-insider"/><link href="${releases}/tag/v9.9.9"/>` +
+      `<link href="${releases}/tag/home-v${version}"/><link href="${releases}/tag/v9.9.9-insider"/>` +
       (answers[`${releases}.atom`] ?? "");
   };
   const requireProof = vi.fn();
@@ -82,14 +92,20 @@ integration("following the public list of releases", () => {
     expect(JSON.parse(new TextDecoder().decode(list))).toEqual(listOf("1.2.10"));
     expect(await currentHomeRelease(database, following)).toEqual({
       version: "1.2.10",
-      installerUrl: `${releases}/download/v1.2.10-insider/opensteer-home.sh`,
+      installerUrl: `${releases}/download/home-v1.2.10/opensteer-home.sh`,
       installerSha256: "d".repeat(64),
       images: { ...config.release.images, ...listOf("1.2.10").home.images },
     });
     // Nothing new, nothing older, nothing asked twice.
-    answers[`${releases}.atom`] = `"${releases}/tag/v1.2.9-insider"`;
+    answers[`${releases}.atom`] = `"${releases}/tag/home-v1.2.9"`;
     expect(await look()).toBeUndefined();
     expect(requireProof).toHaveBeenCalledOnce();
+  });
+
+  it("rejects a signed desktop list with the same version", async () => {
+    publish("1.2.10", { ...listOf("1.2.10"), tag: "v1.2.10-insider" });
+    expect(await look()).toMatchObject({ state: "refused" });
+    expect(await given()).toBe("1.2.3");
   });
 
   it.each([
@@ -97,7 +113,7 @@ integration("following the public list of releases", () => {
       "without a proof",
       "no proof",
       (v: string) => {
-        delete answers[`${releases}/download/v${v}-insider/release.json.sigstore.json`];
+        delete answers[`${releases}/download/home-v${v}/release.json.sigstore.json`];
       },
     ],
     [
@@ -183,12 +199,76 @@ integration("following the public list of releases", () => {
     expect(await given()).toBe("1.2.9");
   });
 
+  it("gives a Linux machine the Runner of what its own Home runs, and none that is held", async () => {
+    const { id } = await f.buy();
+    const runs = async (version: string) => {
+      const report = JSON.stringify({ schema: 1, home: "cloud-computer", version, problems: [] });
+      const row = { report, receivedAt: f.now };
+      await database
+        .insertInto("cloudComputerHealth")
+        .values({ computerId: id, ...row })
+        .onConflict((conflict) => conflict.column("computerId").doUpdateSet(row))
+        .execute();
+    };
+    const claude = { version: "2.1.348", sha512: "8".repeat(128) };
+    const beta = async (version: string, sha256: string, archive = sha256) => {
+      const list = listOf(version);
+      publish(version, {
+        ...list,
+        assets: { ...list.assets, "opensteer-runner-linux-amd64.tar.gz": archive },
+        home: { ...list.home, runner: { sha256, claude } },
+      });
+      return look();
+    };
+    const [first, second, third] = ["1", "2", "3"].map((digit) => digit.repeat(64));
+    const released = (archive?: string) => releasedRunner(database, following, id, archive);
+    const why = expect.stringContaining("Runner");
+    expect(await beta("1.2.9", first!, "7".repeat(64))).toMatchObject({ state: "refused", why });
+    await beta("1.2.9", first!);
+    // Before its Home says what it runs, a computer has what it was made with.
+    expect(await released()).toBeUndefined();
+    const { id: later } = await f.buy();
+    expect(await releasedRunner(database, following, later)).toMatchObject({ sha256: first });
+    await runs("1.2.3");
+    expect(await released()).toBeUndefined();
+    await runs("1.2.9");
+    expect(await released()).toEqual({
+      sha256: first,
+      claude,
+      version: "1.2.9",
+      sourceRevision: "c".repeat(40),
+    });
+
+    // What a Home is given says nothing of it.
+    expect(await currentHomeRelease(database, following)).not.toHaveProperty("runner");
+
+    // The next ones are out, and this Home stays behind, as after an update that failed.
+    await beta("1.2.10", second!);
+    publish("1.2.11");
+    await look();
+    expect(await released(second)).toMatchObject({ sha256: first, givenSince: undefined });
+    await runs("1.2.10");
+    expect(await released(first)).toMatchObject({ sha256: second, givenSince: f.now });
+    // One without a Runner of its own goes on with the one before.
+    await runs("1.2.11");
+    expect(await released()).toMatchObject({ sha256: second });
+
+    await beta("1.2.12", third!);
+    await runs("1.2.12");
+    expect(await released(second)).toMatchObject({ sha256: third, givenSince: f.now });
+    await holdHomeRelease(database, "1.2.12", "tasks stop", f.now);
+    expect(await released(third)).toMatchObject({ sha256: second, givenSince: undefined });
+    expect((await released("5".repeat(64)))!.givenSince).toBeUndefined();
+    // Following switched off, nobody's Runner changes.
+    expect(await releasedRunner(database, { release: config.release }, id)).toBeUndefined();
+  });
+
   it("reads the feed's own links, not what release notes say", async () => {
     publish("1.2.9");
     answers[`${releases}.atom`] +=
-      `<content type="html"><link href="${releases}/tag/v8.0.0-insider"/>\n</content>` +
-      `<content type="html">&lt;a href=&quot;${releases}/tag/v8.0.1-insider&quot;&gt;</content>` +
-      `<title>${releases}/tag/v8.0.2-insider"</title>`;
+      `<content type="html"><link href="${releases}/tag/home-v8.0.0"/>\n</content>` +
+      `<content type="html">&lt;a href=&quot;${releases}/tag/home-v8.0.1&quot;&gt;</content>` +
+      `<title>${releases}/tag/home-v8.0.2"</title>`;
     expect(await look()).toMatchObject({ version: "1.2.9", state: "named" });
   });
 
@@ -237,7 +317,7 @@ integration("following the public list of releases", () => {
     expect(await given()).toBe("1.2.9");
     await holdHomeRelease(database, "1.2.9", "worse", f.now);
     await expect(given()).rejects.toMatchObject({ code: "unavailable" });
-    await endHomeReleaseHold(database, "1.2.3");
+    await endHomeReleaseHold(database, "1.2.3", config.release, f.now);
     expect(await given()).toBe("1.2.3");
   });
 
@@ -248,6 +328,53 @@ integration("following the public list of releases", () => {
     expect(await given()).toBe("1.2.2");
   });
 
+  it.each(["startup", "migration", "timeout", undefined, "unknown"])(
+    "holds a signed release without a successful Home trial (%s), once across replicas",
+    async (guard) => {
+      const list = listOf("1.2.9");
+      publish(list.version, { ...list, home: { ...list.home, guard } });
+      const news = (await Promise.all([look(), look()])).filter(Boolean);
+      expect(news).toEqual([
+        { version: list.version, state: "held", why: expect.stringContaining("trial") },
+      ]);
+      expect(await given()).toBe("1.2.3");
+      expect(await look()).toBeUndefined();
+      publish("1.2.10");
+      expect(await look()).toMatchObject({ state: "named" });
+    },
+  );
+
+  it("holds a failed trial even when the release is also beyond restore", async () => {
+    const list = listOf("1.2.9");
+    list.home.guard = "migration";
+    list.home.restore.database = "0271_unread";
+    publish(list.version, list);
+    expect(await look()).toMatchObject({
+      state: "held",
+      why: expect.stringContaining("migration"),
+    });
+    expect(await given()).toBe("1.2.3");
+    expect(await look()).toBeUndefined();
+    expect(requireProof).toHaveBeenCalledOnce();
+  });
+
+  it("checks the signed restore facts again when a different Account offers the Home", async () => {
+    publish("1.2.9");
+    expect(await look()).toMatchObject({ state: "named" });
+    const older = { ...following, restoreRead: { ...restoreRead, database: "0269_older" } };
+    expect(await currentHomeRelease(database, older)).toEqual(config.release);
+    expect(await given()).toBe("1.2.9");
+  });
+
+  it("does not turn an unproven failure into a hold", async () => {
+    const list = listOf("1.2.9");
+    publish(list.version, { ...list, home: { ...list.home, guard: "migration" } });
+    requireProof.mockImplementation(() => {
+      throw new Error("untrusted");
+    });
+    expect(await look()).toMatchObject({ state: "refused" });
+  });
+
   it("keeps a release another replica named while this one could not read it", async () => {
     publish("1.2.9");
     const news = await look(async (url) => {
@@ -256,6 +383,42 @@ integration("following the public list of releases", () => {
       return new Response("none", { status: 504 });
     });
     expect(news).toBeUndefined();
+    expect(await given()).toBe("1.2.9");
+  });
+
+  it("keeps what another replica's settings name while this one's list refuses it", async () => {
+    const theirs = { ...config.release, version: "1.2.9" };
+    const since = f.now;
+    const later = () => (f.now = new Date(+f.now + 60_000));
+    const row = async () => (await listHomeReleases(database))[0];
+    await noteConfiguredRelease(database, theirs, since);
+    later();
+    publish("1.2.9", { ...listOf("1.2.9"), home: undefined });
+    expect(await look()).toBeUndefined();
+    expect(await row()).toMatchObject({ state: "in-settings", namedAt: since });
+
+    // An Account from before this rule does overwrite it. The next pass puts it right.
+    const lost = { release: null, namedAt: null, why: "It could not be read." };
+    await database.updateTable("homeReleases").set(lost).execute();
+    await noteConfiguredRelease(database, theirs, since);
+    expect(await row()).toMatchObject({ state: "in-settings", namedAt: since });
+
+    // Another build of it in the settings of a third replica: the one that started last stays.
+    const newer = { ...theirs, installerSha256: "9".repeat(64) };
+    const started = later();
+    for (let pass = 0; pass < 2; pass++) {
+      await noteConfiguredRelease(database, newer, started);
+      await noteConfiguredRelease(database, theirs, since);
+      expect(await row()).toMatchObject({ state: "in-settings", namedAt: started });
+    }
+
+    // Once the list holds good, it is given out from there, and both replicas leave it so.
+    later();
+    publish("1.2.9");
+    expect(await look()).toMatchObject({ version: "1.2.9", state: "named" });
+    await noteConfiguredRelease(database, newer, started);
+    await noteConfiguredRelease(database, theirs, since);
+    expect(await row()).toMatchObject({ state: "named", namedAt: f.now });
     expect(await given()).toBe("1.2.9");
   });
 });

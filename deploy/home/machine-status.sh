@@ -35,7 +35,7 @@ record_backup_result() {
     > "$home_dir/last-backup.json.new" && mv -f -- "$home_dir/last-backup.json.new" "$home_dir/last-backup.json"
 }
 
-# record_update_result updated|rolled-back|feed-older|waiting|not-retried|failed [FROM_VERSION] [TO_VERSION] [SINCE]
+# record_update_result updated|rolled-back|feed-older|waiting|not-retried|failed [FROM_VERSION] [TO_VERSION] [SINCE] [CAUSE]
 # SINCE, a time to the minute, is when the result began (an update waiting since then).
 record_update_result() {
   local version='^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$' from=${2:-} to=${3:-} at=${4:-}
@@ -47,11 +47,38 @@ record_update_result() {
     + (if $from == "" then {} else {fromVersion: $from} end)
     + (if $to == "" then {} else {toVersion: $to} end)' \
     > "$home_dir/last-update.json.new" && mv -f -- "$home_dir/last-update.json.new" "$home_dir/last-update.json" &&
-    touch "$home_dir/update.recorded" || { echo "The update's result could not be recorded." >&2; return 0; }
-  # Do not wait for the Host's next health report. It might not start at all.
+    : > "$home_dir/update.recorded" || { echo "The update's result could not be recorded." >&2; return 0; }
+  # Only the compact report carries the cause. Existing Hosts read the saved
+  # status strictly. An operator's rollback says nothing about a release.
   if [[ -f "$home_dir/managed" && -n $from && -n $to && $1 =~ ^(rolled-back|failed|not-retried)$ ]]; then
-    ask_account health /dev/null "$(jq -c '{lastUpdate: .}' "$home_dir/last-update.json")" ||
+    local cause=${5:-local}
+    case $cause in
+      went-back) return 0 ;;
+      release | unconfirmed) ;;
+      *) cause=local ;;
+    esac
+    ask_account health /dev/null "$(jq -c --arg cause "$cause" '{lastUpdate: ., updateFailure: $cause}' "$home_dir/last-update.json")" ||
       echo 'The Account did not acknowledge the failed update.' >&2
+  fi
+}
+
+# After an interruption, the first maintenance pass with a running Home can
+# say which release made it. A failed check alone says nothing about the
+# candidate, so it goes only in the machine status.
+report_interrupted_update() {
+  local before version previous current
+  [[ -s "$home_dir/update.recorded" && ! -e "$home_dir/update.pending" ]] || return 0
+  read -r before version previous < "$home_dir/update.recorded" || return 0
+  # The result may have been renamed into place just before the interruption.
+  if [[ $(update_result_id) != "$previous" ]]; then
+    : > "$home_dir/update.recorded" || :
+    return 0
+  fi
+  current=$(current_release) || return 0
+  if [[ ${current##*/} == "$before" ]]; then
+    record_update_result failed "$version"
+  else
+    record_update_result updated "$version" "$(sed -n 's/^OPENSTEER_HOME_VERSION=//p' "$current/images.env")"
   fi
 }
 
@@ -75,6 +102,7 @@ machine_status_json() {
 # it on a later pass.
 publish_machine_status() {
   local status last="$home_dir/machine-status.last"
+  report_interrupted_update
   status=$(machine_status_json "$@") || return 0
   if [[ -f $last && $(cat "$last") == "$status" && -z $(find "$last" -mmin +5 2>/dev/null) ]]; then
     return 0

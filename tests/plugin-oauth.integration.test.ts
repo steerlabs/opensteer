@@ -24,6 +24,7 @@ import {
   cloneTestDatabase,
   ownTestDatabaseProducer,
 } from "../packages/database/src/test-database.test-support.js";
+import { withLockOrderMode } from "../packages/database/src/lock-order-checker.test-support.js";
 import { seedPersonalFixture } from "../packages/database/src/personal-fixture.test-support.js";
 import { recordPluginAuthor } from "../packages/database/src/plugin-agent-store.test-support.js";
 import { createPersonalRunFixturePort } from "../packages/database/src/personal-run-fixture.test-support.js";
@@ -1324,8 +1325,8 @@ test.each(["activating", "relinked", "starting", "early"] as const)(
     expect(await use()).toMatchObject({ ok: true });
     const saved = async () =>
       (
-        await sql<{ encrypted: Buffer; credentials: Buffer; ready: boolean }>`
-        select g.encrypted, a.encrypted_credentials as credentials, g.status like 'ready_%' as ready
+        await sql<{ encrypted: Buffer; credentials: Buffer; status: string }>`
+        select g.encrypted, a.encrypted_credentials as credentials, g.status
         from plugin_engine.plugin_engine_oauth_grants g join plugin_engine.plugin_engine_accounts a on a.id = g.id
         where g.id = ${account}`.execute(database)
       ).rows[0]!;
@@ -1346,8 +1347,16 @@ test.each(["activating", "relinked", "starting", "early"] as const)(
         error: { response: { code: "OAuthRenewalFailed" } },
       });
       expect(providerRefreshes).toBe(asked);
-      const after = await saved();
-      expect(after.ready).toBe(true);
+      // A renewal of the engine's own can hold the grant right now. It ends by itself and keeps it.
+      const after = await vi.waitFor(
+        async () => {
+          const now = await saved();
+          expect(now.status).not.toMatch(/^refresh_/u);
+          return now;
+        },
+        { interval: 100, timeout: 20_000 },
+      );
+      expect(after.status).toMatch(/^ready_/u);
       expect(after.encrypted.equals(before.encrypted)).toBe(true);
       expect(after.credentials.equals(before.credentials)).toBe(true);
     } finally {
@@ -1465,17 +1474,32 @@ test("a service linked before a move renews on the computer that has the Openste
   const { isAt, runsAt, another, before } = await computers();
   // Every token has run out when it arrives, so each use renews.
   renewedFor = 0;
-  const { use } = await linkExpired();
+  const { account, use } = await linkExpired();
   expect(await use()).toMatchObject({ ok: true });
+  // The engine also renews by itself. The move is recorded while no such renewal is under way: one
+  // that Account let through before the move would still reach the provider after it. The clock is
+  // set back with it, so that nothing asked for since outlives this part of the test.
+  onTestFinished(() => void vi.useRealTimers());
+  const moveTo = (home: typeof before) =>
+    database.transaction().execute(async (tx) => {
+      // Only this test locks the engine's grant from the Home's connection.
+      const { rows } = await withLockOrderMode("off", () =>
+        sql<{ status: string }>`
+          select status from plugin_engine.plugin_engine_oauth_grants
+          where id = ${account} for update`.execute(tx),
+      );
+      expect(rows[0]!.status).toMatch(/^ready_/u);
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() - 121_000 });
+      await isAt(home);
+      return providerRefreshes;
+    });
 
   const [cloud, third] = [another("cloud"), another("third")];
   // There, back, and on to a third one: every sign-in is still the one from the first computer.
   for (const home of [cloud, before, third]) {
-    await isAt(home);
-    const asked = providerRefreshes;
-    // The computer that was left asks once more. Account refuses it and has no result.
-    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() - 121_000 });
+    const asked = await vi.waitFor(() => moveTo(home), { interval: 100, timeout: 20_000 });
     try {
+      // The computer that was left asks once more. Account refuses it and has no result.
       expect(await use()).toMatchObject({ ok: false });
       runsAt(home);
       // A 403 on the pull cannot tell the new Home whether the provider has answered.

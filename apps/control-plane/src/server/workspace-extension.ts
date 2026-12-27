@@ -3,6 +3,7 @@ import type {
   WorkspaceExtensionV1,
   WorkspaceProvider,
 } from "../cloud-computers/workspace-provider.js";
+import { releasedRunner } from "../cloud-computers/home-releases.js";
 import type { ControlPlaneConfig } from "../config.js";
 import { ControlPlaneError } from "./errors.js";
 import type { ControlPlaneDependencies } from "./runtime.js";
@@ -111,6 +112,7 @@ export function workspaceDependencies(
     throw new WorkspaceExtensionError("Account workspace extensions require Cloud Computers.");
 
   const origin = config.publicOrigin.origin;
+  const settings = config.cloudComputers;
   return {
     workspaces: async (database, arrivingAgentHome) => {
       const extension = await loadVersionOne(load);
@@ -119,6 +121,7 @@ export function workspaceDependencies(
           database,
           origin,
           ControlPlaneError,
+          releasedRunner: (db, id, archive) => releasedRunner(db, settings, id, archive),
           ...(arrivingAgentHome ? { arrivingAgentHome } : {}),
         });
         if (isPromise(opening)) {

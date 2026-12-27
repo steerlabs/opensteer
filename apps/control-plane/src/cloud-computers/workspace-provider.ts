@@ -8,10 +8,11 @@ import type {
 } from "@opensteer/control-plane-protocol";
 import type { TransferCopyOffer } from "@opensteer/control-plane-protocol/main-computer-completion";
 import type { FastifyInstance } from "fastify";
-import type { Transaction } from "kysely";
+import type { Kysely, Transaction } from "kysely";
 import type { createControlPlaneDatabase } from "../database/database.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import type { ControlPlaneError } from "../server/errors.js";
+import type { ReleasedRunner } from "./home-releases.js";
 
 /** Named exports of the mounted module. Account owns this database and runs
  * its migrations first. The extension completes its own migrations in open
@@ -27,6 +28,16 @@ export interface WorkspaceExtensionV1 {
      * null at any other time. Absent from an Account from before copies.
      */
     readonly arrivingAgentHome?: (id: CloudComputerId) => Promise<TransferCopyOffer | null>;
+    /**
+     * The Runner a computer's Linux machine is given now, never ahead of what its own Home runs.
+     * Undefined while this Account follows no list. Absent from an Account from before it could.
+     * With an `archive` the machine has, the answer also says since when that one has been given out.
+     */
+    readonly releasedRunner?: (
+      db: Kysely<ControlPlaneDatabaseSchema> | Transaction<ControlPlaneDatabaseSchema>,
+      id: CloudComputerId,
+      archive?: string,
+    ) => Promise<ReleasedRunner | undefined>;
   }): Promise<WorkspaceProvider>;
 }
 

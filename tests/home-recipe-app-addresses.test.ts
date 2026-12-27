@@ -509,6 +509,7 @@ it("takes appHostSuffix during prepare_release on a release upgrade and keeps se
   mkdirSync(candidateDir, { recursive: true });
   for (const file of [
     "common.sh",
+    "update-trial.sh",
     "compose.yaml",
     "install-scheduler.sh",
     "opensteer-home",
@@ -521,6 +522,7 @@ it("takes appHostSuffix during prepare_release on a release upgrade and keeps se
     release_dir="${candidateDir}"
     compose_project() { echo opensteer-home; }
     pod_project() { echo opensteer-home; }
+    pod_state() { echo down; }
     plan_inventory() { :; }
     fetch_release_images() { :; }
     check_release_stamps() { :; }

@@ -532,8 +532,9 @@ describe("an update that did not install", () => {
   const update = (updateResult: "rolled-back" | "waiting" | "not-retried") =>
     problemText({ code: "update.failed", fields: { updateTarget: "home", updateResult } });
 
-  it("says what Opensteer does next, truly, for a release still being published and for one that did not start here", () => {
+  it("says what happens next for a waiting update and for a release that did not start here", () => {
     expect(update("rolled-back")).toBe(problemTable["update.failed"]);
+    expect(update("waiting").words).not.toContain("published");
     expect(update("waiting").next).toContain("tries again by itself");
     expect(update("not-retried").next).toContain("waits for a newer release");
     for (const result of ["waiting", "not-retried"] as const) {

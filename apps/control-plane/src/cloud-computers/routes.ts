@@ -70,6 +70,7 @@ import { ControlPlaneError } from "../server/errors.js";
 import type { CloudComputerClaims } from "./claim.js";
 import { releaseFeedTag, type CloudComputerStore } from "./store.js";
 import { decodeStripeEvent, verifyStripeSignature } from "./stripe.js";
+import { HomeTrialWaitSchema, HomeUpdateFailureSchema } from "./home-releases.js";
 import type { DeploymentTransferService } from "../main-computer/transfers.js";
 
 export interface CloudComputerRouteOptions {
@@ -398,13 +399,20 @@ export function registerCloudComputerRoutes(
   // A Cloud Computer's health report, with the credentials of its backup report: the latest one
   // is kept, and a problem that needs someone is logged for the operator's digest.
   const healthLimit = new BootRateLimit();
-  const health = HomeHealthReportSchema.or(
+  const lastUpdate = HomeHealthReportSchema.shape.lastUpdate.unwrap();
+  const health = z.union([
+    HomeHealthReportSchema,
     z.strictObject({
-      lastUpdate: HomeHealthReportSchema.shape.lastUpdate.unwrap().extend({
-        result: z.enum(["rolled-back", "failed", "not-retried"]),
-      }),
+      lastUpdate: lastUpdate.extend({ result: z.enum(["rolled-back", "failed", "not-retried"]) }),
+      // An older Home sends none.
+      updateFailure: HomeUpdateFailureSchema.optional(),
     }),
-  );
+    // It runs what it has and waits. `at` is when that began.
+    z.strictObject({
+      lastUpdate: lastUpdate.extend({ result: z.literal("waiting") }),
+      trialWait: HomeTrialWaitSchema,
+    }),
+  ]);
   app.post(`${provisionerPath}/health`, { bodyLimit: 16_384 }, async (request, reply) => {
     privateResponse(reply);
     const { id } = params.parse(request.params);
@@ -418,13 +426,21 @@ export function registerCloudComputerRoutes(
     const report = health.safeParse(request.body);
     if (!report.success || ("home" in report.data && report.data.home !== "cloud-computer"))
       throw new ControlPlaneError("bad_request", "Invalid Cloud Computer health report");
-    const { codes, held } = await store.reportHealthForHome(
+    const { codes, update } = await store.reportHealthForHome(
       id,
       request.headers.authorization,
       report.data,
       request.headers[managedWorkspaceHeader] === "1",
     );
-    if (held) logAccountEvent(request.log, "account.home_release.refused", held, held.message);
+    if (update) {
+      const { held, message, version } = update;
+      logAccountEvent(
+        request.log,
+        held ? "account.home_release.refused" : "account.cloud_computer.unhealthy",
+        { computerId: id, codes: ["update.failed"], message, version },
+        message,
+      );
+    }
     if (!("schema" in report.data)) return reply.code(204).send();
     const unhealthy = Object.values(report.data.services ?? {}).some(
       (health) => health === "unhealthy" || health === "stopped",

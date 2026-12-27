@@ -10,7 +10,7 @@ default_home_dir=/etc/opensteer-home
 # sandbox policies and the database dump taken before it. `current` names the one the Home runs.
 # The Home's own state (config.env, volumes.env, secrets, backups, results) lives beside
 # releases/, never in it. The packager, the installer and an update all read this one list.
-release_files=(install.sh managed-boot.sh managed-adopt.sh managed-adopt.py install-managed-unit.sh common.sh firewall.sh backup.sh update.sh machine-status.sh opensteer-home install-scheduler.sh compose.yaml compose.egress.yaml compose.apparmor.yaml compose.ipv6.yaml compose.bbr.yaml compose.managed.yaml compose.local-runner.yaml compose.local-browser.yaml compose.personal-linux.yaml compose.adopt.yaml)
+release_files=(install.sh managed-boot.sh managed-adopt.sh managed-adopt.py install-managed-unit.sh common.sh firewall.sh backup.sh update.sh update-trial.sh machine-status.sh opensteer-home install-scheduler.sh compose.yaml compose.egress.yaml compose.apparmor.yaml compose.ipv6.yaml compose.bbr.yaml compose.managed.yaml compose.local-runner.yaml compose.local-browser.yaml compose.personal-linux.yaml compose.adopt.yaml)
 # The release this code belongs to: its own directory.
 release_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 fail() { printf '%s\n' "$*" >&2; exit 1; }
@@ -223,6 +223,14 @@ home_limits_unused() {
 
 publish_file() {
   sync "$1" && mv -f -- "$1" "$2" && sync "${2%/*}"
+}
+
+# A new result replaces the old file by rename. Its inode changes even when
+# the clock moves backwards or the two reports have the same contents.
+update_result_id() {
+  local file="$home_dir/last-update.json"
+  [[ -f $file ]] || return 0
+  if [[ $OSTYPE == darwin* ]]; then stat -f '%i' "$file"; else stat -c '%i' "$file"; fi
 }
 
 durable_marker() {
@@ -502,8 +510,17 @@ ask_account() {
   status=$(printf 'user = "%s:%s"\n' "$client_id" "$(cat "$home_dir/secrets/oidc_client_secret")" |
     curl -q --config - --basic --silent --proto '=https' --tlsv1.2 \
       --connect-timeout 10 --max-time 20 --max-filesize 16384 \
-      --output "$answer" --write-out '%{http_code}' \
+      --output "$answer" --write-out '%{http_code} %header{date}' \
       ${options[@]+"${options[@]}"} -- "$origin/v1/cloud-computers/$id/$route") || return 1
+  # The Account compares a failure with the time it offered this release.
+  # Remember its own clock on the most recent successful offer, even if this
+  # computer's clock is off. Older curl versions may return just the status.
+  if [[ $route == release-feed && $status == '200 '* ]]; then
+    offered_at=$(LC_ALL=C jq -ner --arg stamp "${status#* }" '
+      $stamp | strptime("%a, %d %b %Y %H:%M:%S GMT") | strftime("%Y-%m-%dT%H:%M:00Z")
+    ' 2>/dev/null) || offered_at=''
+  fi
+  status=${status%% *}
   if $conditional && [[ $status == 304 ]]; then return 3; fi
   [[ $status == "$expected" ]]
 }
@@ -658,7 +675,12 @@ check_release_stamps() {
     image=$(jq -er --arg service "$service" '.services[$service].image' <<< "$config") || return
     actual=$(docker run --rm --network none --user 0:0 --entrypoint cat "$image" /usr/local/share/opensteer/release.json |
       jq -er '.version') || fail "Could not read the $service release stamp."
-    [[ $actual == "$version" ]] || fail "The $service image does not match release $version."
+    if [[ $actual != "$version" ]]; then
+      # A successful read of another version is a release fault. A failed
+      # read, including an image that could not run here, proves nothing.
+      echo "The $service image does not match release $version." >&2
+      exit 78
+    fi
   done
 }
 
@@ -862,7 +884,15 @@ start_pod() {
     return 0
   fi
   compose logs --no-color --tail 20 >&2 || true
-  compose down
+  # A migrated release has already committed. Inspect it before Compose removes
+  # the evidence. Its caller must never restore a dump over a possible write.
+  if [[ ${1:-} == own && -f "$home_dir/managed" ]] && candidate_host_failed && update_machine_healthy; then
+    compose down || return 1
+    return 6
+  fi
+  # A failed gate inspects the candidate first. stop_switch then stops the
+  # whole project under the same lock, also on recovery after a power cut.
+  [[ ${1:-} == gate ]] || compose down
   return 1
 }
 
@@ -1011,6 +1041,7 @@ compose_down_home() {
 
 # Everything an install, its operations and its interrupted ones leave in the Home directory.
 remove_home_files() {
+  rm -f -- "$home_dir/"{update.trial.new,update.trial.wait,update.trial.wait.new,update.trial.stop,update.trial.stop.new}
   rm -rf -- "${home_dir:?}/"{secrets,boot,identity,releases,restore.pending,restore.pending.retired}
   rm -rf -- "$home_dir/"{install,backup,egress,images.placeholder,feed,config.env,Caddyfile}.??????
   rm -f -- "$home_dir/"{current,current.new,previous,previous.new,update.pending,update.pending.new,update.waiting,update.failed,update.failed.new,units.enabled,database.size,config.env,volumes.env,tls.caddy,Caddyfile,setup-link.pending,operation.lock,host.pid,managed,superseded,personal-linux,ipv6.enabled,backup-ca.pem,local-images,backup.resume,runner-apparmor.name,unit-prefix}
@@ -1200,19 +1231,23 @@ room_for_release() {
     { echo "The Home's free disk could not be read." >&2; return 1; }
   ((free >= need)) && return 0
   echo "The Home's disk has $free MiB free; its database dump takes about $need." >&2
-  # A Cloud Computer can run out of room for an update before its disk is 70% full.
-  # Tell the disk service the expected total, preserving any larger request. The next
-  # scheduled update checks actual free space again, even if the disk could not grow.
   if [[ -f "$home_dir/managed" && $state == running ]]; then
-    # shellcheck disable=SC2016
-    compose exec -T host sh -ec '
-      file=${OPENSTEER_HOST_DATA_DIR:-/var/lib/opensteer}/disk-expected-mib
-      if [ -f "$file" ] && [ ! -L "$file" ] && [ "$(head -c 9 "$file")" -ge "$1" ]; then exit 0; fi
-      tmp=$(mktemp "$file.XXXXXX")
-      printf "%s\n" "$1" > "$tmp" && mv -f -- "$tmp" "$file"
-    ' home-disk "$((used + need))" || echo "Could not request more disk space." >&2
+    request_update_space "$((used + need))"
   fi
   return 1
+}
+
+# A Cloud Computer can run out of room for an update before its disk is 70% full.
+# Tell the disk service the expected total, preserving any larger request. The next
+# scheduled update checks actual free space again, even if the disk could not grow.
+request_update_space() {
+  # shellcheck disable=SC2016
+  compose exec -T host sh -ec '
+    file=${OPENSTEER_HOST_DATA_DIR:-/var/lib/opensteer}/disk-expected-mib
+    if [ -f "$file" ] && [ ! -L "$file" ] && [ "$(head -c 9 "$file")" -ge "$1" ]; then exit 0; fi
+    tmp=$(mktemp "$file.XXXXXX")
+    printf "%s\n" "$1" > "$tmp" && mv -f -- "$tmp" "$file"
+  ' home-disk "$1" || echo "Could not request more disk space." >&2
 }
 
 # pod_state: running or down (whether the Home's database runs, which a dump needs); a failed
@@ -1247,7 +1282,7 @@ own_release() {
   case $1 in
     inactive) compose down ;;
     failed) systemctl start --no-block "$(installed_unit_prefix).service" ;;
-    *) start_pod ;;
+    *) start_pod own ;;
   esac
 }
 
@@ -1256,6 +1291,11 @@ own_release() {
 prepare_release() {
   local answer
   [[ $(compose_project) == "$(pod_project)" ]] || fail "The release's Compose project is not this Home's."
+  if [[ -f "$home_dir/managed" ]]; then
+    # shellcheck source=deploy/home/update-trial.sh
+    source "$release_dir/update-trial.sh"
+    prepare_migration before-pull || return
+  fi
   # A managed Home follows what its account gives now, which this release's containers read when
   # its gate starts them (a Home whose running code predates that learns it here).
   if [[ -f "$home_dir/managed" ]] && answer=$(mktemp "$home_dir/feed.XXXXXX"); then
@@ -1273,6 +1313,13 @@ prepare_release() {
   pin_release || fail "The release's images are not all on this machine."
   install_sandbox_policies || fail "The release's sandbox policies could not be read."
   check_units || fail "The release's units are incomplete."
+  if [[ -f "$home_dir/managed" ]]; then prepare_migration; fi
+}
+
+trial_release() {
+  # shellcheck source=deploy/home/update-trial.sh
+  source "$release_dir/update-trial.sh"
+  try_migration stopped
 }
 
 # check_units: the units this release writes, in staging: the main service and each scheduled task's
@@ -1316,10 +1363,39 @@ same_migrations() {
 }
 
 snapshot_for_update() {
+  # Only the updater holding the Home lock writes here. A restart can discard a
+  # partial copy even if power failed during an online dump, before update.pending.
+  local partial="$home_dir/releases/database.dump.new"
   # The pinned PostgreSQL image reads and writes zstd archives. Default gzip keeps
   # writers offline for most of an update with migrations.
-  postgres_tool pg_dump --format=custom --compress=zstd:1 > "$1/database.dump.new" &&
-    [[ -s "$1/database.dump.new" ]] && publish_file "$1/database.dump.new" "$1/database.dump"
+  postgres_tool pg_dump --format=custom --compress=zstd:1 > "$partial" &&
+    [[ -s "$partial" ]] && publish_file "$partial" "$1/database.dump" && return 0
+  rm -f -- "$partial"
+  return 1
+}
+
+# A Host that started and exited by itself or stayed unhealthy is evidence to
+# compare with another Home. Exclude failed creates, other images and kills.
+candidate_host_failed() {
+  local host image id
+  host=$(host_container) && image=$(sed -n 's/^OPENSTEER_HOME_HOST_IMAGE=//p' "$release_dir/images.env") &&
+    id=$(docker image inspect --format '{{.Id}}' "$image") && [[ $id =~ ^sha256:[0-9a-f]{64}$ ]] &&
+    docker inspect --format '{"Image":{{json .Image}},"State":{{json .State}}}' "$host" |
+      jq -e --arg id "$id" '.Image == $id and (.State |
+        .OOMKilled == false and .Error == "" and (.StartedAt | test("^[1-9]")) and
+        ((.Status == "exited" and .ExitCode >= 0 and .ExitCode < 125) or
+         (.Status == "running" and .Health.Status == "unhealthy")))' >/dev/null
+}
+
+# Check the dependencies while the candidate's containers still exist.
+update_machine_healthy() {
+  local root disk free answer
+  root=$(docker info --format '{{.DockerRootDir}}') || return 1
+  for disk in "$home_dir" "$root"; do
+    free=$(df -Pm -- "$disk" | awk 'NR == 2 { print $4 }') &&
+      [[ $free =~ ^[0-9]+$ ]] && ((free >= 256)) || return 1
+  done
+  answer=$(postgres_tool psql -XAtc 'select 1') && [[ $answer == 1 ]]
 }
 
 # A migration runs with no network and no Host. The marker means a migration could have
@@ -1330,15 +1406,28 @@ gate_release() {
   if [[ ${OPENSTEER_HOME_UPDATING:-} == 1 ]]; then
     [[ -s "$release_dir/database.dump" ]] && durable_marker "$release_dir/database.undo" ||
       fail 'The database copy could not be recorded.'
-    result=$(compose_adopt=true compose run --rm -T --no-deps host node dist/deployment-transfer.js check-update) ||
+    if result=$(compose_adopt=true compose run --rm -T --no-deps host node dist/deployment-transfer.js check-update); then
+      case $result in
+        changed) return 0 ;;
+        unchanged) rm -- "$release_dir/database.undo" && sync "$release_dir" || fail 'Could not finish the database check.' ;;
+        *) fail 'The new release did not report its database check.' ;;
+      esac
+    else
+      if [[ $? == 1 && $result == migration-failed && -f "$home_dir/managed" ]] && update_machine_healthy; then
+        echo 'The new release failed during a database migration.' >&2
+        exit 6
+      fi
       fail 'The new release could not update the database.'
-    case $result in
-      changed) return 0 ;;
-      unchanged) rm -- "$release_dir/database.undo" && sync "$release_dir" || fail 'Could not finish the database check.' ;;
-      *) fail 'The new release did not report its database check.' ;;
-    esac
+    fi
   fi
-  start_pod || fail 'The new release did not start.'
+  if ! start_pod gate; then
+    if [[ -n ${OPENSTEER_HOME_UPDATING:-} && -f "$home_dir/managed" ]] &&
+      candidate_host_failed && update_machine_healthy; then
+      echo 'The new Host started but did not stay healthy.' >&2
+      exit 6
+    fi
+    fail 'The new release did not start.'
+  fi
   pid=$(host_pid) || fail 'The new release has no running Host.'
   check_firewall "$pid" || fail "The new release's firewall check failed."
   pod_healthy "$(pod_snapshot)" || fail "The new release's services are not all healthy."
@@ -1405,7 +1494,7 @@ stop_for_switch() {
 # rejected it and FROM is current, TO stopped (the caller starts FROM); 5 when the switch itself
 # failed otherwise (stopping FROM, a sync, the rename), FROM current and TO stopped; 2 when nothing
 # changed; 3 when the next start must finish going back; 4 when TO is current but what follows the
-# switch is not finished.
+# switch is not finished. 6 is like 1 with evidence the candidate ran and failed.
 cutover() {
   local from=$1 to=$2 pending="$home_dir/update.pending"
   # What a record or the link names is on disk before it is named.
@@ -1415,14 +1504,28 @@ cutover() {
     [[ -e $pending ]] && return 3
     return 2
   fi
-  local rejected=false
+  local rejected=0
+  if [[ ${stopped_trial:-false} == true ]]; then
+    # Keep PostgreSQL and the stopped Host's data mount until the copy is
+    # checked. No live migration has run yet. The usual journal covers a cut.
+    echo 'Stopping the Home to try this database change for up to 15 minutes.'
+    if ! { remember_trial_stop "$identity" &&
+      release_dir=$from compose stop "${services[@]}" &&
+      { run_release "$to" release-trial || { rejected=$?; false; }; } &&
+      confirm_release after-trial; }; then
+      release_dir=$from stop_switch || return 3
+      ((rejected == 78)) && return 6
+      return 5
+    fi
+  fi
   if ! { release_dir=$from stop_for_switch "$to" &&
     { [[ ${OPENSTEER_HOME_UPDATING:-} != 1 ]] || release_dir=$from snapshot_for_update "$to"; } &&
-    { run_release "$to" release-gate || { rejected=true && false; }; } &&
+    { run_release "$to" release-gate || { rejected=$?; false; }; } &&
     sync -f -- "$to" && { [[ -z ${3:-} ]] || prepare_rollback "$from" "$3"; } &&
     switch_link "releases/${to##*/}" "$home_dir/current"; } && [[ $(current_release) != "$to" ]]; then
     release_dir=$from stop_switch || return 3
-    $rejected && return 1
+    ((rejected == 6)) && [[ -n ${OPENSTEER_HOME_UPDATING:-} ]] && return 6
+    ((rejected)) && return 1
     return 5
   fi
   # TO is current (the words follow the link, also when its sync failed); until what follows the
@@ -1477,7 +1580,7 @@ finish_switch() {
   else
     read -r from to < "$pending" && [[ -d "$home_dir/releases/$from" ]] &&
       switch_link "releases/$from" "$home_dir/previous" || return
-    rm -f -- "$home_dir/update.failed" || return
+    rm -f -- "$home_dir/update.failed" "$home_dir/update.trial.wait" "$home_dir/update.trial.stop" || return
   fi
   # The link is durable. Nothing may put a pre-update dump over work on this release.
   if [[ -e "$home_dir/current/database.undo" ]]; then
@@ -1490,6 +1593,13 @@ finish_switch() {
 # recover_switch: a switch a stop left halfway, decided by `current` alone: FROM goes back, TO finishes.
 recover_switch() {
   local pending="$home_dir/update.pending" from to current direction
+  if [[ -e "$home_dir/update.trial" ]]; then
+    # shellcheck source=deploy/home/update-trial.sh
+    source "$release_dir/update-trial.sh"
+    remove_update_trial || echo 'Could not remove a stopped trial. The next pass will try again.' >&2
+  fi
+  # Only a published database.dump can be needed to undo a migration.
+  [[ ! -e "$home_dir/releases/database.dump.new" ]] || rm -f -- "$home_dir/releases/database.dump.new" || return
   [[ -e $pending || -L $pending ]] || return 0
   current=$(current_release) || return
   direction=$(sed -n '2p' "$pending") || return

@@ -165,6 +165,7 @@ describe("Account workspace extension", () => {
       database,
       origin: "https://account.example.test:8443",
       ControlPlaneError,
+      releasedRunner: expect.any(Function),
       arrivingAgentHome: expect.any(Function),
     });
     const context = open.mock.calls[0]![0];

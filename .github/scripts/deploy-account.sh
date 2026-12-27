@@ -39,7 +39,16 @@ pinned() {
 build_image() {
   gcloud auth configure-docker "${ACCOUNT_ARTIFACT_IMAGE%%/*}" --quiet
   gcloud artifacts docker images describe "$ACCOUNT_ARTIFACT_IMAGE:$source" >/dev/null 2>&1 && return
+  # Only some main commits become Betas. Import the last available Account cache by digest.
+  # A newer untagged manifest can be an attestation with no image layers.
+  local digest cache=()
+  if digest=$(gcloud artifacts docker images list "$ACCOUNT_ARTIFACT_IMAGE" \
+      --include-tags --filter='tags:*' --sort-by=~updateTime --limit=1 --format='value(version)' 2>/dev/null) &&
+      [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    cache=(--cache-from "$ACCOUNT_ARTIFACT_IMAGE@$digest")
+  fi
   docker build --file deploy/container/Containerfile --target control-plane \
+    --build-arg BUILDKIT_INLINE_CACHE=1 ${cache[@]+"${cache[@]}"} \
     --platform linux/amd64 --build-arg OPENSTEER_RELEASE_VERSION="$VERSION" \
     --build-arg OPENSTEER_SOURCE_REVISION="$source" --tag "$ACCOUNT_ARTIFACT_IMAGE:$source" .
   docker push "$ACCOUNT_ARTIFACT_IMAGE:$source"

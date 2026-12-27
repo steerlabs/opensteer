@@ -6,18 +6,51 @@ rebuilds a selected Insider from the same source and uses the `publish` environm
 for approval. The [desktop](../apps/desktop/README.md) and [mobile](../apps/mobile/README.md)
 guides cover local builds and App Store preparation.
 
-Each Insider also builds the three images a Cloud Computer's Home runs. `release.json` names
-them by version and digest under `home`, beside the Home installer `opensteer-home.sh`. They are pushed to
-`ghcr.io/steerlabs/opensteer-home-*` once the release is out, and read back without a login. A Stable
-takes the images of its Insider. The Runner image is left out: it holds Claude Code, which is not
-ours to pass on.
+## Cloud Home releases
 
-A failed image build or push never holds the apps back. After a failed build, `release.json` has no
-`home`. After a failed push it names images nobody can fetch. Run the failed `home-publish` job again
-within 14 days, while no other release waits, because the rerun would take its place in the queue. Or leave it
-and use the next Insider.
+[Cloud Home release](../.github/workflows/home-release.yml) starts a Home build as main CI starts.
+Only one runs at a time. GitHub keeps one waiting run. On completion of CI the workflow
+selects the newest green first-parent commit, so a late result cannot move the Home list
+backwards. The build checks the exact commit's push CI and its `Check` job before it pushes
+any images. A failed or cancelled push check stops the build before upload and signing.
+A new green completion can recover a cancelled build. Older Mac apps read only ten releases.
+After eight Homes at or above the latest Beta version, further Homes wait for another Beta.
+That leaves space for the app and one other release on the first page.
 
-**How a release reaches Cloud Computers.** Account looks for a newer Insider on startup and every 30 seconds.
+Only Desktop release deploys Account. For an early Home, ten uncached `/healthz` responses
+must agree on the public Account commit in `Opensteer-Source-Revision`. The workflow compares
+the [Home clients](../.github/scripts/home-account-clients.json), protocol schemas, signed
+documents and installer calls with that commit. It checks again before publication. These
+samples can detect a mixed rollout but cannot prove that every replica answered.
+A changed interface or inconclusive sample sends the Home through the ordinary path.
+Desktop release completing wakes this workflow to build from the latest immutable,
+launch-checked Insider, after Account rollout. A confirmed older Account blocks even this path.
+
+A Home uses the same first-parent number as its source would have on desktop. Its prerelease
+tag is `home-vX.Y.Z`. A desktop Beta has `vX.Y.Z-insider`. Desktop may batch commits while a Mac
+is being signed, so some Home numbers never appear on desktop. Each updater reads only its
+own tags. A Beta can include the already published Home for its exact source when available.
+A Stable takes the Home its Beta included. Neither app waits for a Home build or signature.
+Starting with this Beta, Account follows only signed `home-vX.Y.Z` lists. The desktop Beta's
+own `release.json` is no longer signed. The desktop apps themselves are still signed.
+
+The Home list names the installer and the Host, gateway and channel runtime images by digest.
+The build tests those local images on a disposable Home before pushing them to
+`ghcr.io/steerlabs/opensteer-home-*` and reading them back without a login.
+A migration, startup, data or gateway failure gets a signed verdict so Account holds that
+version. Its images stay local. An image loading or setup failure, or a timeout at any step,
+stops the job before signing or publication. Check the failed step in the log before retrying
+the same version, especially if migration or startup timed out.
+
+Only the isolated `sign` job in `release.yml` on main signs the SHA-256 of the Home's
+`release.json`. It has no checkout, install or environment. Once Account is ready, the
+publisher verifies `release.json.sigstore.json` with Account's own verifier and checks every
+draft asset against the files from this run. A cancellation can leave staged images or a
+private draft. A rerun for the same commit can finish the draft. It cannot replace a published
+release. To freeze automatic releases, disable both **Desktop release** and **Cloud Home release**
+and check for runs already in progress.
+
+**How a release reaches Cloud Computers.** Account looks for a newer Home release on startup and every 30 seconds.
 Each managed Home checks once a minute at its own fixed offset and catches up after downtime. Older Homes
 take this change on their previous hourly schedule. Self-hosted Homes still check hourly.
 
@@ -27,11 +60,10 @@ an hour. Account authenticates every check and can reuse its release decision fo
 release changed or Account cannot confirm it, the running Home stays up. A hold after that final check
 cannot cancel a switch already underway.
 
-Account names an Insider only when all of this holds:
+Account chooses the highest eligible Home number, even when two builds finish out of order.
+It keeps the last good version unless all of these checks pass.
 
-- `release.json.sigstore.json` proves that `release.yml` on `main` drafted this very `release.json`. The job `sign`
-  makes it, and nothing else runs there. When that fails, or when an earlier run made the draft and did not sign it,
-  the apps go out all the same with a warning in the run, and Cloud Computers wait for the next Insider.
+- The signature proves the Home tag, version, image and installer digests and a successful trial.
 - Account's own restore was read up to this Home: `home.restore` in `release.json` names its newest migration and its
   PostgreSQL, and `OPENSTEER_CLOUD_COMPUTER_RESTORE_READ_JSON` says how far somebody read. Without that setting Account
   follows nothing and gives out `OPENSTEER_CLOUD_COMPUTER_RELEASE_JSON`. A release already named is compared again
@@ -44,9 +76,20 @@ the settings. The last good release is given out instead, or none, and then a ne
 as with any paid order, one that has never started is cancelled and refunded; one that is to take over an Opensteer, or
 was given, tells its owner to contact support. Nothing ever goes back by itself.
 
+Two different Cloud Computers whose update fails hold the release they were given in the same way, also the one in the
+settings. No single one can, whatever reason it gives: its word is all there is, and a held release also keeps a security
+fix from everybody. The operator is told of the first one, and whether it may still be down. `home-releases` shows it as
+`wentBack`, and the release can be held by hand at once. A Home too old to give a reason counts too. What was one
+computer's own trouble, such as a full disk, does not: that Home reports `update.failed`. A Home that has not been able to
+try a release on a copy of its database for a day says why, and the operator is told. `home-release-unhold <x.y.z>`
+gives the release out again, and no old report counts against it. Another build of the same number in the settings is
+another release.
+
 ## Keeping devices in sync
 
-Desktop and phone updates can arrive in either order. Every release, including
+Cloud Homes, desktop and phone updates can arrive in any order. A Mac can keep opening
+a newer cloud Home. They use the highest API version both speak and the app shows only
+features it knows. The desktop updater offers a new app only once its own build is published. Every release, including
 a rollback or Expo update, must support [API 81](../packages/deployment-authority/src/released-api.ts).
 That includes a phone that has never downloaded an Expo update.
 
@@ -104,13 +147,13 @@ an API it can open. After retiring an API, publish the desktop Beta, then run th
 `build-beta`. Get the App Store build approved before promoting the desktop to Stable, and release
 both together.
 
-The supported surfaces are `desktop-stable`, `desktop-beta`, `ios-app-store`,
+The supported surfaces are `cloud-home`, `desktop-stable`, `desktop-beta`, `ios-app-store`,
 `ios-testflight`, `android-stable` and `android-beta`.
 
 ## Account service
 
-The `account` job deploys the public Account build for the selected Insider
-commit before publication. A manual Insider run also deploys Account when
+The `account` job runs after the Insider draft and requires that commit or a newer one
+to be serving before Insider publication. A manual Insider run also deploys Account when
 `publish` is false. Use an isolated environment for a rehearsal. A customer
 running a local Home never needs this release configuration.
 

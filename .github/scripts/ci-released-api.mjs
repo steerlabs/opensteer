@@ -11,6 +11,7 @@ import {
 } from "../../scripts/mobile-android-release.ts";
 
 const releaseSurfaces = [
+  "cloud-home",
   "desktop-stable",
   "desktop-beta",
   "ios-app-store",
@@ -29,7 +30,7 @@ function git(root, ...args) {
   return execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: "pipe" }).trim();
 }
 
-function apiAt(root, ref) {
+function apiAt(root, ref, surface) {
   const source = git(root, "show", `${ref}:${authority}`);
   const read = (name) => {
     const match = new RegExp(`^export const ${name} = ([1-9][0-9]*);$`, "m").exec(source);
@@ -42,6 +43,11 @@ function apiAt(root, ref) {
     ? read("minimumHostApiVersion")
     : current;
   if (minimum > current) throw Error(`Invalid API window at ${ref}`);
+  if (surface === "cloud-home") {
+    // The Home ships a web app and a server. The latter can still serve retired apps.
+    assertSupportsOldestApi(`cloud-home web at ${ref}`, { minimum, current });
+    return { minimum: read("minimumServedApiVersion"), current };
+  }
   return { minimum, current };
 }
 
@@ -83,13 +89,14 @@ export async function checkReleasedApis({
     root,
     "tag",
     "--list",
+    "home-v*",
     "desktop-v*",
     "v*-insider",
     "mobile-android-build/*",
   ).split("\n");
   const check = (surface, tag) => {
     if (!tag) throw Error(`No published ${surface} tag. Fetch tags before checking released APIs.`);
-    const window = apiAt(root, `refs/tags/${tag}`);
+    const window = apiAt(root, `refs/tags/${tag}`, surface);
     // Published before the version was retired. No new candidate may stop there (`checkCandidate`).
     if (retiredHostApiVersions.includes(window.current)) {
       report(`${surface} ${tag} stops at API ${window.current}, which is retired: it must update`);
@@ -99,30 +106,22 @@ export async function checkReleasedApis({
     report(`${surface} ${tag} serves API ${window.minimum}–${window.current}`);
   };
   check("desktop-stable", desktopTags(tags, stable)[0]?.tag);
-  const insiders = desktopTags(tags, beta);
-  let insider = insiders[0];
-  if (request) {
-    for (const source of insiders) {
+  const newestBeta = async (pattern) => {
+    for (const { tag } of desktopTags(tags, pattern)) {
+      if (!request) return tag;
       const response = await request(
-        `https://api.github.com/repos/steerlabs/opensteer/releases/tags/${source.tag}`,
+        `https://api.github.com/repos/steerlabs/opensteer/releases/tags/${tag}`,
       );
-      if (response.status !== 404) {
-        if (!response.ok)
-          throw Error(`Cannot verify GitHub release ${source.tag} (${response.status})`);
-        const release = await response.json();
-        if (
-          release.tag_name === source.tag &&
-          release.draft === false &&
-          release.prerelease === true
-        ) {
-          insider = source;
-          break;
-        }
-      }
-      insider = undefined;
+      if (response.status === 404) continue;
+      if (!response.ok) throw Error(`Cannot verify GitHub release ${tag} (${response.status})`);
+      const release = await response.json();
+      if (release.tag_name === tag && release.draft === false && release.prerelease === true)
+        return tag;
     }
-  }
-  check("desktop-beta", insider?.tag);
+  };
+  check("desktop-beta", await newestBeta(beta));
+  const home = await newestBeta(/^home-v(\d+\.\d+\.\d+)$/u);
+  if (home) check("cloud-home", home);
 
   // A binary can launch before it downloads an update. Inspect both sources.
   // Only Apple knows which submitted build has cleared manual release. Offline
@@ -192,7 +191,7 @@ export async function checkReleasedApis({
 export function checkCandidate(surface, sha, root = process.cwd()) {
   if (!releaseSurfaces.includes(surface)) throw Error("Unknown release surface");
   if (!/^[0-9a-f]{40}$/u.test(sha)) throw Error("Expected an exact release SHA");
-  const window = apiAt(root, sha);
+  const window = apiAt(root, sha, surface);
   assertSupportsOldestApi(`${surface} at ${sha}`, window);
   if (surface !== "ios-testflight" && surface !== "android-beta") return;
   const home = desktopTags(git(root, "tag", "--list", "v*-insider").split("\n"), beta)[0]?.tag;
