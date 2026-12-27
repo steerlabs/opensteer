@@ -15,7 +15,7 @@ export interface HomeComputerChoice {
 }
 
 /**
- * Every computer as a menu row of one line: its name, and "Asleep" or "Offline" only when it is.
+ * Show the removal warning for an offline temporary computer alongside its name.
  * The chosen one is checked, and one that cannot take a task, or any other while the choice is
  * held, dimmed.
  */
@@ -31,13 +31,16 @@ export function computerOptions(choice: HomeComputerChoice): NativeMenuOption[] 
       disabled,
       icon: computerSymbols[computer.glyph],
       id: computer.environmentId,
-      label: wakesForTask(computer)
-        ? `${computer.name} · Asleep`
-        : computer.canWakeWorkspace
-          ? `${computer.name} · Wake if asleep`
-          : computer.online
-            ? computer.name
-            : `${computer.name} · Offline`,
+      label:
+        computer.temporary && !computer.online
+          ? `${computer.name} · ${computer.detail}`
+          : wakesForTask(computer)
+            ? `${computer.name} · Asleep`
+            : computer.canWakeWorkspace
+              ? `${computer.name} · Wake if asleep`
+              : computer.online
+                ? computer.name
+                : `${computer.name} · Offline`,
       onPress: () => {
         if (!checked && !disabled) choice.onSelect(computer.environmentId);
       },

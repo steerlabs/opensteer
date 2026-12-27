@@ -463,10 +463,12 @@ function computerDetail(
     },
     now,
   );
+  // Task execution can be unavailable on a connected computer.
+  if (temporary && !environment.connected && machine?.status !== "online")
+    return mark([stopped, deviceWords("devices.temporary.away")].filter(Boolean).join(" · "));
   if (stopped) return mark(stopped);
   if (!environment.connected) {
-    // Gone, a temporary computer takes no new task: it is removed unless it returns in time.
-    if (temporary) return `${temporary} · ${deviceWords("devices.temporary.away")}`;
+    if (temporary) return mark("Tasks unavailable");
     return mark(environmentPresence(environment, machine, false));
   }
   if (!environment.can.executeTasks) {

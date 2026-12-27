@@ -2050,6 +2050,14 @@ const ThreadView = memo(function ThreadView({
                     tone="failed"
                   />
                 ) : null}
+                {!voiceThread &&
+                endedOriginMessage === null &&
+                !computerRemoved &&
+                (executionResourcesLoaded || executionResourcesUnreadable) &&
+                taskComputer?.temporary &&
+                !taskComputer.online ? (
+                  <ComposerNotice about="away" title={taskComputer.detail} tone="waiting" />
+                ) : null}
                 {voiceThread || endedOriginMessage !== null ? null : (
                   <ContinueOnMainNotice runQueue={runQueue} thread={thread} />
                 )}
