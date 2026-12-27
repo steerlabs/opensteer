@@ -8,6 +8,7 @@ import {
   homeReleaseHeld,
   listHomeReleases,
   longTrialWait,
+  longUpdateWait,
   newerVersion,
   type HomeRelease,
   type HomeTrialWait,
@@ -2931,6 +2932,11 @@ export class CloudComputerStore {
     const codes = new Set<ProblemCode>(
       problems
         .filter(({ code }) => problemTable[code].severity === "needs-you")
+        // A Home whose update waits runs what it has. It needs someone once that lasts a day.
+        .filter(
+          ({ fields, firstSeenAt }) =>
+            fields.updateResult !== "waiting" || longUpdateWait(firstSeenAt, this.#now()),
+        )
         .map(({ code }) => code),
     );
     return { codes: [...codes], update };

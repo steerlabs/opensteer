@@ -89,17 +89,21 @@ const trialWaits = {
 export const HomeTrialWaitSchema = z.enum(["memory", "disk", "timeout"]);
 export type HomeTrialWait = z.infer<typeof HomeTrialWaitSchema>;
 
-/** What the operator hears of such a wait, once it has lasted a day. Shorter ones end by themselves. */
+/** Whether an update that began to wait at `since` has waited a day. Shorter waits end by themselves. */
+export function longUpdateWait(since: string, now: Date): boolean {
+  return now.getTime() - Date.parse(since) >= 24 * 60 * 60_000;
+}
+
+/** What the operator hears of a long wait to try a release on a copy of a Home's database. */
 export function longTrialWait(
   version: string,
   since: string,
   reason: HomeTrialWait,
   now: Date,
 ): string | undefined {
-  const at = Date.parse(since);
-  if (!(now.getTime() - at >= 24 * 60 * 60_000)) return undefined;
-  const minute = new Date(at).toISOString().slice(0, 16).replace("T", " ");
-  return `A Home has waited since ${minute} UTC to try ${version} on a copy of its database: ${trialWaits[reason]}. It keeps running what it has.`;
+  if (!longUpdateWait(since, now)) return undefined;
+  const minute = new Date(since).toISOString().slice(0, 16).replace("T", " ");
+  return `A Home has waited since ${minute} UTC to try an update, now ${version}, on a copy of its database: ${trialWaits[reason]}. It keeps running what it has.`;
 }
 
 /** Whether `left` is a later version than `right`. Both are plain `x.y.z`. */

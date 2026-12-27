@@ -207,7 +207,9 @@ integration("the release a Cloud Computer is given", () => {
     expect(more).toEqual([]);
     expect(line).toContain(id);
     expect(line).toContain("update.failed");
-    expect(line).toContain("to try 1.2.9 on a copy of its database: it has too little free memory");
+    expect(line).toContain(
+      "to try an update, now 1.2.9, on a copy of its database: it has too little free memory",
+    );
     for (const reason of ["disk", "timeout"])
       expect(await told(second, wait(reason))).toHaveLength(1);
     // One that is no longer given out, and one whose clock runs ahead.
@@ -229,6 +231,39 @@ integration("the release a Cloud Computer is given", () => {
       releases: [{ version: "1.2.9", state: "named", wentBack: null }, {}],
     });
   });
+
+  it.each([
+    ["waiting", 24 * 60],
+    ["not-retried", 0],
+    ["rolled-back", 0],
+  ])(
+    "hears of a %s update in a Host's own report after %i minutes",
+    async (updateResult, after) => {
+      const { post } = await sold();
+      const at = reportTime(f.now);
+      const seen = { count: 1, firstSeenAt: at, lastSeenAt: at };
+      const update = {
+        code: "update.failed",
+        ...seen,
+        fields: { updateTarget: "home", updateResult },
+      };
+      const backup = { code: "backup.overdue", ...seen, fields: {} };
+      const heard = async (...problems: object[]) => {
+        f.logs.length = 0;
+        const health = { schema: 1, home: "cloud-computer", version: "1.2.3", problems };
+        expect((await post(health)).statusCode).toBe(204);
+        return said("account.cloud_computer.unhealthy").map((line) => JSON.parse(line).codes);
+      };
+      if (after) {
+        minutes(after - 2);
+        expect(await heard(update)).toEqual([]);
+        // Whatever else is wrong with the Home is heard at once.
+        expect(await heard(update, backup)).toEqual([["backup.overdue"]]);
+        minutes(2);
+      }
+      expect(await heard(update)).toEqual([["update.failed"]]);
+    },
+  );
 
   /** A running Home that reports a failed update, and whether our operator hears of a hold. */
   const reporter = async () => {
