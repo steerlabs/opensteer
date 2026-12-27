@@ -15,6 +15,7 @@ export const devicesCopy = {
   "devices.phones.empty": "No phones yet. Add a phone to use Opensteer on the go.",
   "devices.tag.main": "Runs your agents",
   "devices.tag.thisDevice": "This device",
+  "devices.added": "{name} was added",
   "devices.add": "Add a device",
   "add.mac": "Mac",
   "add.mac.detail": "Install Opensteer on another Mac. Agents can use it too.",
