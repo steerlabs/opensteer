@@ -192,7 +192,7 @@ export function createComposerDraftStore(
   /** Drafts storage refused: they last until this window closes. */
   const unsaved = new Map<string, string>();
   /** Composers open right now; their rows hold still until they close. */
-  const opened = new Map<string, number>();
+  const opened = new Map<string, { count: number; revision: string | undefined }>();
   const receivers = new Map<string, (returned: ReturnedToDraft) => void>();
   const listeners = new Set<() => void>();
   const contentListeners = new Set<() => void>();
@@ -252,6 +252,13 @@ export function createComposerDraftStore(
     return [...found];
   };
 
+  // A text edit and an upload save independently, but they belong to the
+  // same revision. Never merge either into an unseen edit from another tab.
+  const changed = (key: string, draft: ComposerDraft | null): boolean => {
+    const editor = opened.get(key);
+    return !!editor && !!draft && holdsContent(draft) && editor.revision !== draft.revision;
+  };
+
   const remove = (key: string): boolean => {
     try {
       const store = storage();
@@ -293,16 +300,22 @@ export function createComposerDraftStore(
       replyScope: revision ? draft.replyScope : undefined,
     };
     const value = JSON.stringify(revised);
+    let saved = true;
     try {
       const store = storage();
       if (!store) throw new Error("No storage.");
       store.setItem(key, value);
       unsaved.delete(key);
-      return true;
     } catch {
-      if (keepUnsaved) unsaved.set(key, value);
-      return false;
+      if (!keepUnsaved) return false;
+      unsaved.set(key, value);
+      saved = false;
     }
+    // Saving metadata such as the model pick does not bring a remote edit
+    // into the composer.
+    const editor = opened.get(key);
+    if (editor && !preserveRevision) editor.revision = revised.revision;
+    return saved;
   };
 
   const clear = (key: string, pick?: DraftPick): boolean => {
@@ -346,6 +359,7 @@ export function createComposerDraftStore(
   };
 
   return {
+    changed,
     clear,
     durableDraft,
     reserveEdit(key: string, expectedEditId?: string): string | null {
@@ -399,13 +413,13 @@ export function createComposerDraftStore(
      * reach the sidebar, so typing never redraws it; the row catches up on leaving.
      */
     open(key: string, receive?: (returned: ReturnedToDraft) => void): () => void {
-      opened.set(key, (opened.get(key) ?? 0) + 1);
+      const editor = opened.get(key) ?? { count: 0, revision: read(key)?.revision };
+      editor.count++;
+      opened.set(key, editor);
       if (receive) receivers.set(key, receive);
       publish();
       return () => {
-        const count = (opened.get(key) ?? 1) - 1;
-        if (count > 0) opened.set(key, count);
-        else opened.delete(key);
+        if (--editor.count === 0) opened.delete(key);
         if (receive && receivers.get(key) === receive) receivers.delete(key);
         publish();
       };
@@ -419,6 +433,8 @@ export function createComposerDraftStore(
      */
     restore(key: string, draft: ComposerDraft, returned?: ReturnedToDraft): boolean {
       const saved = write(key, draft, false, returned === undefined);
+      const editor = opened.get(key);
+      if (saved && editor) editor.revision = read(key)?.revision;
       if (saved)
         receivers.get(key)?.(
           returned ?? {
@@ -483,6 +499,7 @@ export function createComposerDraftStore(
       expectedEditId?: string,
     ): boolean {
       const current = read(key);
+      if (changed(key, current)) return false;
       if (expectedEditId !== undefined && current?.editId !== expectedEditId) return false;
       const open = opened.has(key);
       const heldContent = current !== null && holdsContent(current);

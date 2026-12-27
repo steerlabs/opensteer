@@ -3,7 +3,12 @@ import { act } from "react";
 
 import { describe, expect, it, vi, type MockInstance } from "vitest";
 import { MockHostClient } from "@opensteer/client/mock";
-import { HostClientRequestError, placeList, type PlaceItem } from "@opensteer/client/host";
+import {
+  HostClientRequestError,
+  hostMessageOutbox,
+  placeList,
+  type PlaceItem,
+} from "@opensteer/client/host";
 import { BrowserSurfaceIdSchema } from "@opensteer/core";
 
 /** The browser session this device was shown a page tab through. */
@@ -116,6 +121,43 @@ it.each(["", "Shared notes"])(
   },
 );
 
+it("keeps both windows' work when a new task is saved separately", async () => {
+  await mount("/", sentOnly);
+  const { deploymentId, user } = client.getSnapshot();
+  const scope = { deploymentId: deploymentId!, userId: user!.id };
+  const key = composerDraftKey(scope, { kind: "task", draftId: homeDraftId });
+  const start = watchStarts();
+  const field = element<HTMLElement>("[data-composer-input]");
+  await act(async () => {
+    await composerDrafts.update(key, { text: "Monday in Tokyo" });
+  });
+  await write(field, "Tuesday in Delhi");
+  await microtasksDrained();
+  const save = await until("The second draft could not be kept", () => {
+    const button = [...document.querySelectorAll("button")].find(
+      (button) => button.textContent === "Save separately",
+    );
+    expect(button).toBeDefined();
+    return button!;
+  });
+  await click(save);
+  await until("The new draft did not open", () => {
+    expect(element("[data-composer-input]")).not.toBe(field);
+  });
+  const id = new URLSearchParams(history.at(-1)?.search).get("draft");
+  expect(id).toBeTruthy();
+  expect(composerDrafts.read(key)?.text).toBe("Monday in Tokyo");
+  expect(composerDrafts.read(composerDraftKey(scope, { kind: "task", draftId: id! }))?.text).toBe(
+    "Tuesday in Delhi",
+  );
+  expect(composerText(element("[data-composer-input]"))).toBe("Tuesday in Delhi");
+  expect(start).not.toHaveBeenCalled();
+  await click(element(".composer__send"));
+  await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
+  expect(start.mock.calls[0]![0].content).toEqual([{ type: "text", text: "Tuesday in Delhi" }]);
+  expect(composerDrafts.read(key)?.text).toBe("Monday in Tokyo");
+});
+
 it("starts the words that were sent, and keeps a revision from another window as the next draft", async () => {
   await mount(() => "/", sentOnly);
   const { deploymentId, user } = client.getSnapshot();
@@ -124,16 +166,21 @@ it("starts the words that were sent, and keeps a revision from another window as
     { kind: "task", draftId: homeDraftId },
   );
   const create = watchStarts();
-  await write(element("[data-composer-input]"), "Earlier first message");
-  await act(async () => {
-    element<HTMLButtonElement>(".composer__send").click();
-    // The outbox has the first words' revision by the time this one is written.
-    await vi.waitFor(() => expect(storedMessageRecords().join()).toContain("Earlier first"), {
-      timeout: 1000,
-    });
+  const outbox = hostMessageOutbox(client)!;
+  const enqueue = outbox.enqueue;
+  let queued = "";
+  // Write after the outbox has the first revision and before the editor consumes
+  // it. A quick reply can retire the outbox record between two polling ticks.
+  vi.spyOn(outbox, "enqueue").mockImplementationOnce(async (...args) => {
+    const id = await enqueue(...args);
+    queued = storedMessageRecords().join();
     await composerDrafts.update(key, { text: "Revised in another window" });
+    return id;
   });
+  await write(element("[data-composer-input]"), "Earlier first message");
+  await click(element(".composer__send"));
   await vi.waitFor(() => expect(create).toHaveBeenCalledOnce(), { timeout: 1000 });
+  expect(queued).toContain("Earlier first");
   expect(create.mock.calls[0]![0].content).toEqual([
     { type: "text", text: "Earlier first message" },
   ]);

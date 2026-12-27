@@ -25,7 +25,7 @@ import {
   type HostClient,
 } from "@opensteer/client/host";
 import { formatBytes } from "../../app-model.js";
-import { composerDrafts, type DraftFile } from "../composer-drafts.js";
+import { composerDrafts, type ComposerDraft, type DraftFile } from "../composer-drafts.js";
 import { isInlineImageType } from "@opensteer/client/composer-shelf";
 import { artifactPart } from "./attachment-parts.js";
 import { prepareUploadFile, UploadPreparationError } from "./upload-file.js";
@@ -141,7 +141,7 @@ class StagedFiles {
   readonly #deploymentId: string;
   readonly #holder: "answer" | "edit" | "message";
   #place: FileSearchPlace | null;
-  #draftEditId: string | undefined;
+  #draft: Pick<ComposerDraft, "editId" | "files"> | null = null;
   #state: State = noState;
   #unchecked: string[] = [];
   /** Its draft was discarded and may yet be taken back: uploads go on, the draft is left alone. */
@@ -158,9 +158,8 @@ class StagedFiles {
     this.#holder = target.holder ?? "message";
     this.#place = target.place ?? null;
     if (this.#holder !== "message") return;
-    const draft = composerDrafts.read(target.scope);
-    this.#draftEditId = draft?.editId;
-    const saved = draft?.files ?? [];
+    this.#draft = composerDrafts.read(target.scope);
+    const saved = this.#draft?.files ?? [];
     if (saved.length > 0)
       this.#state = { items: saved.map((file) => this.#saved(file)), notice: null };
   }
@@ -286,7 +285,7 @@ class StagedFiles {
 
   takeBack(): void {
     if (sessions.get(this.#scope) !== this || this.#holder !== "message") return;
-    this.#draftEditId = composerDrafts.read(this.#scope)?.editId;
+    this.#draft = composerDrafts.read(this.#scope);
     this.#asideFromDraft = false;
     this.#saveFiles();
   }
@@ -317,21 +316,27 @@ class StagedFiles {
   #saveFiles(): void {
     const files = this.#state.items.map((item) => ({
       mediaType: item.mediaType,
-      ...(item.mention ? { mention: item.mention } : {}),
       name: item.name,
       part: item.part ?? this.#records.get(item.localId)?.part ?? null,
+      ...(item.mention ? { mention: item.mention } : {}),
       sizeBytes: item.sizeBytes,
     }));
     void composerDrafts
       .transaction((drafts) => {
         if (this.#asideFromDraft || sessions.get(this.#scope) !== this) return;
-        // Send consumes the draft before releasing its files. An already
-        // empty tray now belongs to the next edit, even when that has no ID yet.
-        if (
-          (!files.length && !drafts.read(this.#scope)?.files.length) ||
-          drafts.update(this.#scope, { files }, this.#draftEditId)
-        )
-          this.#draftEditId = drafts.read(this.#scope)?.editId;
+        const held = drafts.read(this.#scope);
+        const current = JSON.stringify(held?.files ?? []);
+        // Sending consumes the draft before releasing its files. A returned
+        // message likewise reaches storage before it reaches the tray.
+        if (current === JSON.stringify(files)) {
+          this.#draft = held;
+          return;
+        }
+        // Two windows can share an edit ID or both start without one. Only
+        // replace the files this tray saw, never a different window’s files.
+        if (current !== JSON.stringify(this.#draft?.files ?? [])) return;
+        if (drafts.update(this.#scope, { files }, this.#draft?.editId))
+          this.#draft = drafts.read(this.#scope);
       })
       .catch(() => {});
   }
