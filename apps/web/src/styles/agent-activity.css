@@ -117,6 +117,8 @@
 .reply__line:hover .mark,
 .reply__line:focus-within .mark,
 .reply__line[data-kept] .mark:not(.reply__more),
+.reply:hover > .reply__marks .mark,
+.reply > .reply__marks:focus-within .mark,
 .reply:hover .reply__more,
 .reply--menu .reply__more,
 .msg--assistant__body:hover .msg--assistant__marks .mark,

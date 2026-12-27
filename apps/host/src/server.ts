@@ -1151,17 +1151,18 @@ export async function createHostServer(
     dependencies.browserSources,
     dependencies.discovery.document.canonicalOrigin,
   );
-  const browserSourceRpcOptions: BrowserSourceRpcOptions = {
-    revalidateSession: async (context: HostApiServerContext) => {
-      const current = await dependencies.authenticator.authenticateSession(context.headers, {
-        mutation: true,
+  const revalidateSession = async (context: HostApiServerContext) => {
+    const current = await dependencies.authenticator.authenticateSession(context.headers, {
+      mutation: true,
+    });
+    if (current.id !== context.session?.id)
+      throw new OpensteerError({
+        code: "unauthorized",
+        message: "The approving session changed.",
       });
-      if (current.id !== context.session?.id)
-        throw new OpensteerError({
-          code: "unauthorized",
-          message: "The approving session changed.",
-        });
-    },
+  };
+  const browserSourceRpcOptions: BrowserSourceRpcOptions = {
+    revalidateSession,
     service: dependencies.browserSources,
     passwords: dependencies.passwordSignIns,
     database: dependencies.store.database,
@@ -2995,8 +2996,28 @@ export async function createHostServer(
       case "thread.fork":
       case "thread.rewind":
       case "thread.markUnread":
-      case "thread.reminder":
-        return changeTaskHistory(dependencies.store.database, userId, command);
+      case "thread.reminder": {
+        if (!dependencies.transcriptFiles || command.type !== "thread.fork" || !command.withFiles)
+          return changeTaskHistory(dependencies.store.database, userId, command);
+        const recheck = async () => {
+          await revalidateSession(context);
+          if (dependencies.company?.closed) throw dependencies.company.refusal();
+        };
+        return dependencies.transcriptFiles.withAwakeHome(async (home) => {
+          // A wake retries the whole read. Even a failed wake can lead to a chat-only fork.
+          await recheck();
+          return changeTaskHistory(
+            dependencies.store.database,
+            userId,
+            command,
+            async (source, folder) => {
+              const result = await home.openReply(source, folder, context.signal);
+              await recheck();
+              return result;
+            },
+          );
+        });
+      }
       case "thread.visit": {
         const visit = await dependencies.store.notificationState.visit({
           threadId: command.threadId,
@@ -4493,6 +4514,7 @@ export function advertisedCapabilities(
     "task-id-v1",
     "automation-reschedule-v1",
     "file-pieces-v1",
+    "reply-folders-v1",
     "chat-tasks-v1",
     "company-v1",
     ...(dependencies.passkeys === true ? ["browser-passkeys-v1" as const] : []),

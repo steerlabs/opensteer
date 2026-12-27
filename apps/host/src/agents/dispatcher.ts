@@ -85,6 +85,7 @@ import {
   codeSkillCapability,
   managerSkillCapability,
   taskTitleCapability,
+  replyFoldersCapability,
 } from "@opensteer/protocol";
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
@@ -864,6 +865,15 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
       },
       workspace,
       ...(context.thread.folder ? { folder: context.thread.folder } : {}),
+      ...(context.thread.folder &&
+      workspace.kind === "agent-home" &&
+      context.lineage.personLineage &&
+      context.personalContext &&
+      context.thread.purpose === "task" &&
+      !assignment &&
+      identity.capabilities.includes(replyFoldersCapability)
+        ? { saveReplyFolder: true as const }
+        : {}),
       type: "run.execute",
     });
     // The reachable-computer list shares one size budget with the Thread

@@ -2545,7 +2545,7 @@ export async function createHostRuntime(
       agentHome: async () => (await personalExecution()).options.agentHome,
       transport: options.homeFilesTransport ?? {
         relay: runFileRelay,
-        requestHomeFile: (runnerId, request, signal) =>
+        requestHomeFile: (runnerId, request, signal, onBound) =>
           requiredService(runnerRegistry, "Runner registry").requestHomeFile(
             runnerId,
             request,
@@ -2563,6 +2563,7 @@ export async function createHostRuntime(
                   binding,
                   connectionSignal,
                 );
+              onBound?.(binding, connectionSignal);
             },
           ),
       },
@@ -5698,14 +5699,24 @@ export async function createHostRuntime(
         longRequestHold(caller.claims.runId),
     };
     const transcriptFileServices = createTranscriptFileServices({
-      wake: async (runnerId, signal) =>
-        computerWakes.wakes(runnerId) &&
-        (await computerWakes.wake({
+      wake: async (runnerId, signal, reply) => {
+        const here = () =>
+          reply ? runners.isAgentHomeReady(runnerId) : runners.isRunnerConnected(runnerId);
+        if (!computerWakes.wakes(runnerId) || here()) return false;
+        const failure = await computerWakes.wake({
           runnerId,
           ownerId: (await personalSettings(database)).ownerId,
-          here: () => runners.isRunnerConnected(runnerId),
+          here,
           signal,
-        })) === null,
+        });
+        if (reply && failure)
+          throw new OpensteerError({
+            code: "runner_offline",
+            reason: "device-asleep",
+            message: failure,
+          });
+        return failure === null;
+      },
       authSecret: config.authSecret,
       dataDirectory,
       deploymentId: deployment.id,

@@ -292,7 +292,15 @@ export const PersonalDetailThreadSchema = PersonalShellTaskSchema.extend({
    * the last pick waiting ahead of it, one whose Run has not started included.
    */
   nextExecution: MessageExecutionViewSchema.nullable().optional(),
-  forkedFrom: z.object({ threadId: ThreadIdSchema, title: z.string() }).optional(),
+  forkedFrom: z
+    .object({
+      threadId: ThreadIdSchema,
+      title: z.string(),
+      messageId: MessageIdSchema.optional(),
+      copyMessageId: MessageIdSchema.optional(),
+      chatOnly: z.string().max(240).optional(),
+    })
+    .optional(),
   /** What the task left running after its replies. Absent when nothing runs. */
   backgroundWork: z
     .object({

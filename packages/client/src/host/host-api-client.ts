@@ -272,7 +272,7 @@ async function request<Name extends keyof typeof hostApi>(
       ? transcriptFileContentMaxBytes
       : attachmentMaxBytes
     : (options.personalVersion && personalReadLimit[name]) || 16 * 1_024 * 1_024;
-  const headersTimeoutMs =
+  let headersTimeoutMs =
     // Opening or waking a tab may start its browser first.
     name === "commands.dispatch" &&
     "type" in payload &&
@@ -287,6 +287,14 @@ async function request<Name extends keyof typeof hostApi>(
                 : (call?.body?.size ?? attachmentMaxBytes),
             )
         : hostResponseHeadersTimeoutMs;
+  // A folder fork can wait for a three-minute wake and the local copy.
+  if (
+    name === "commands.dispatch" &&
+    "type" in payload &&
+    payload.type === "thread.fork" &&
+    payload.withFiles
+  )
+    headersTimeoutMs = 240_000;
   const stallTimeoutMs = hostResponseStallTimeoutMs;
   let authenticationRequired = false;
   let answered = false;
