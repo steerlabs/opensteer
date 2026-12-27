@@ -955,13 +955,13 @@ async function main(): Promise<void> {
       : undefined;
   delete process.env.OPENSTEER_RUNNER_SHUTDOWN_RECEIPT;
   delete process.env.OPENSTEER_RUNNER_REMOVAL_RECEIPT;
-  let receivedSignal = false;
-  const stop = (name: string): void => {
+  let receivedSignal: NodeJS.Signals | undefined;
+  const stop = (name: NodeJS.Signals): void => {
     if (receivedSignal) {
       process.stderr.write("Opensteer Runner received a second shutdown signal; exiting now\n");
       process.exit(1);
     }
-    receivedSignal = true;
+    receivedSignal = name;
     if (receipt)
       void readFile(receipt, "utf8")
         .catch(() => null)
@@ -996,6 +996,17 @@ async function main(): Promise<void> {
     throw error;
   } finally {
     for (const [name, handler] of handlers) process.off(name, handler);
+  }
+  if (
+    receivedSignal === "SIGTERM" &&
+    process.exitCode === undefined &&
+    (process.platform === "linux" || (process.platform === "darwin" && receipt))
+  ) {
+    // Work has drained, any requested proof is on disk and the lock is released.
+    // An aborted catalog fetch can still hold a socket or a native DNS lookup.
+    // Even process.exit() waits for Node's worker pool. If Node doesn't exit on
+    // its own, let the original signal take effect. Preserve the update exit code.
+    setTimeout(() => process.kill(process.pid, "SIGTERM"), 100).unref();
   }
 }
 
