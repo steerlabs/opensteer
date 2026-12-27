@@ -713,7 +713,11 @@ function nextStart(fault = "", recovery?: string) {
     [
       "-c",
       `source "$1"
-       compose() { printf 'compose %s (%s)\\n' "$*" "\${release_dir##*/}" >> "${log}"; }
+       # It reads what it is handed, as Docker Compose does: a late writer must not find it gone.
+       compose() {
+         [[ ! -p /dev/stdin ]] || cat > /dev/null
+         printf 'compose %s (%s)\\n' "$*" "\${release_dir##*/}" >> "${log}"
+       }
        docker() { printf 'docker %s\\n' "$*" >> "${log}"; }
        start_pod() { printf 'start_pod (%s)\\n' "\${release_dir##*/}" >> "${log}"; }
        if [[ -n $2 ]]; then source "$2"; fi
