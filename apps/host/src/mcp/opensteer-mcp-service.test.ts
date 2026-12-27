@@ -2389,7 +2389,12 @@ describe("stateless connected-agent calls", () => {
       for (let run = 0; run < 200; run++) opened.push((await openSession(f, "run")).id);
       const before = f.options.longRequestHold.mock.calls.length;
       f.options.longRequestHold.mockImplementation(async () => setUp.promise);
-      const starting = Array.from({ length: 150 }, () => openSession(f, "run"));
+      const starting: ReturnType<typeof openSession>[] = [];
+      for (let run = 0; run < 150; run++) {
+        starting.push(openSession(f, "run"));
+        // macOS keeps 128 new connections waiting and resets the others: let the service take each.
+        await new Promise((resolve) => setImmediate(resolve));
+      }
       await vi.waitFor(() =>
         expect(f.options.longRequestHold.mock.calls.length).toBe(before + 150),
       );
