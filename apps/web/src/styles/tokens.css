@@ -1,8 +1,7 @@
 /* Design tokens — the whole visual system in one file.
 
-   The palette is the product's identity — near-black ground, warm ember
-   accent, Inter for chrome and Fraunces for display — and is intentionally
-   unchanged. What follows it are the four scales every stylesheet draws from:
+   The workspace, setup and Settings share the system palette.
+   What follows it are the four scales every stylesheet draws from:
    space, text, radius, and layer. If a value is not on a scale, it is a
    deliberate one-off and says so at the site. */
 :root {
@@ -397,5 +396,48 @@ html[data-standard-interface] {
     --control-height: var(--touch-target);
     --control-height-sm: var(--touch-target);
     --control-font: var(--text-2xl);
+  }
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --bg: #f8f7f5;
+    --surface: #fff;
+    --surface-elevated: #f9f8f7;
+    --surface-raised: #f1efec;
+    --surface-hover: #e9e6e3;
+    --surface-code: #f1efec;
+    --text: #24211f;
+    --text-soft: #48433f;
+    --muted: #69625d;
+    --muted-dim: #706960;
+    --light: 45 36 28;
+    --line: rgb(var(--light) / 10%);
+    --line-strong: rgb(var(--light) / 18%);
+    --line-hover: rgb(var(--light) / 24%);
+    --rim-control: rgb(var(--light) / 52%);
+    --rim-sheet: var(--line);
+    --rim-plate: var(--line);
+    --rim-selected: var(--line-strong);
+    --scrim-light: rgb(var(--light) / 4%);
+    --sheen: linear-gradient(#ffffff38, transparent);
+    --fill-match: rgb(var(--light) / 2%);
+    --fill-quiet: rgb(var(--light) / 5%);
+    --fill-plate: rgb(var(--light) / 4%);
+    --fill-plate-hover: rgb(var(--light) / 9%);
+    --fill-float: var(--surface);
+    --fill-sheet: var(--bg);
+    --ember: #8a442d;
+    --ember-bright: #75331d;
+    --ember-wash: color-mix(in srgb, var(--ember) 10%, transparent);
+    --rim-accent: var(--ember);
+    --ink-on-ember: #fff;
+    --green: #206f54;
+    --red: #a03530;
+    --red-text: var(--red);
+    --blue: #2d5983;
+    --amber: #94611b;
+    --amber-text: #815516;
   }
 }
