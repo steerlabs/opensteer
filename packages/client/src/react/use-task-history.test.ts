@@ -161,6 +161,58 @@ it("shows the sleeping computer while it wakes and stays put if the person left"
   }
 });
 
+it.each(["return", "click again", "late error"])(
+  "keeps one fork through navigation (%s)",
+  async (action) => {
+    const initial = { threadId: "thr_a", revision: "4" };
+    const task = await open(initial);
+    vi.spyOn(task.host, "getSnapshot").mockReturnValue({
+      ...task.host.getSnapshot(),
+      replyFoldersAvailable: true,
+    });
+    vi.spyOn(task.host.transcriptFiles, "sleepingComputer").mockReturnValue(
+      "Waking your computer…",
+    );
+    const result = Promise.withResolvers<{ type: "thread.fork"; threadId: string }>();
+    vi.mocked(task.host.dispatch).mockReturnValueOnce(result.promise as never);
+    vi.useFakeTimers();
+    try {
+      act(() => {
+        task.row().fork!("msg_2", true);
+      });
+      task.show({ threadId: "thr_b", revision: "1" });
+      if (action !== "late error") {
+        if (action === "click again") {
+          act(() => root!.render(null));
+          // Even if support is now unknown, the first request is still running.
+          vi.mocked(task.host.getSnapshot).mockReturnValue({
+            ...task.host.getSnapshot(),
+            replyFoldersAvailable: false,
+          });
+        }
+        task.show(initial);
+        if (action === "click again")
+          act(() => {
+            task.row().fork!("msg_2", true);
+          });
+        act(() => {
+          vi.advanceTimersByTime(1200);
+        });
+        expect(task.row().opening).toContain("Waking your computer");
+        expect(task.host.dispatch).toHaveBeenCalledTimes(1);
+      }
+      await act(async () => {
+        if (action === "late error") result.reject(new Error("Could not open the folder"));
+        else result.resolve({ type: "thread.fork", threadId: "thr_copy" });
+      });
+      expect(task.log).toEqual(action === "click again" ? ["thr_a opened thr_copy"] : []);
+      expect(task.row().opening).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
 it("explains a new copy until its first send", () => {
   const forkedFrom = { threadId: "thr_a", title: "Race results", copyMessageId: "msg_2" };
   const thread = { forkedFrom, providerSessionId: null };

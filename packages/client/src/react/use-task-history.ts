@@ -1,8 +1,16 @@
 import { useFileWakeNotice } from "./use-workspace-wake.js";
 import type { ContentPart } from "@opensteer/core";
-import { createContext, useLayoutEffect, useMemo, useContext, useRef, useState } from "react";
+import {
+  createContext,
+  useLayoutEffect,
+  useMemo,
+  useContext,
+  useRef,
+  useSyncExternalStore,
+} from "react";
 import type { HostClient, MessageEntry, RunEntry, ThreadSummary } from "../host/client.js";
 import { clientIssue, presentClientIssue, type FailureWords } from "../feedback/index.js";
+import { clientScopeKey } from "../connections/connection-controller.js";
 import { mutationIdempotencyKey } from "../host/rpc-result.js";
 
 export const TaskHistoryContext = createContext<{
@@ -67,6 +75,29 @@ export const rewindDescription =
   "This message returns to the message box and everything after it leaves the chat. Changed files stay as they are.";
 export const rewindAction = "Edit";
 
+// A reply fork can outlive the page that asked for it while the computer wakes.
+// Share only in-flight operations, scoped to the signed-in person and reply.
+const openingReplies = new Map<string, ReturnType<HostClient["dispatch"]>>();
+const listeners = new Set<() => void>();
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+function openOnce(key: string, start: () => ReturnType<HostClient["dispatch"]>) {
+  const pending = openingReplies.get(key);
+  if (pending) return pending;
+  const request = start().finally(() => {
+    openingReplies.delete(key);
+    for (const update of listeners) update();
+  });
+  openingReplies.set(key, request);
+  for (const update of listeners) update();
+  return request;
+}
+
 export function useTaskHistory(
   client: HostClient,
   threadId: string,
@@ -85,47 +116,59 @@ export function useTaskHistory(
   const from = thread?.forkedFrom;
   const task = thread?.purpose === "task";
   const forkable = !thread?.originConnectionId;
-  const pending = useRef(false);
-  const [openingFor, setOpeningFor] = useState<string | null>(null);
+  const readScope = () => clientScopeKey(client.connection.getSnapshot().scope);
+  const scope = useSyncExternalStore(client.connection.subscribe, readScope, readScope);
+  const visit = useMemo(() => ({ client, threadId, scope }), [client, threadId, scope]);
+  const pending = useRef<typeof visit | null>(null);
+  const key = JSON.stringify([scope, threadId]) + "\n";
+  const waiting = () => [...openingReplies.keys()].some((id) => id.startsWith(key));
   const opening = useFileWakeNotice(
     client,
     threadId,
-    openingFor === threadId,
+    useSyncExternalStore(subscribe, waiting, waiting),
     "The fork opens once it connects.",
   );
   // Menus stay mounted through live revisions. Read the last committed callbacks when
   // clicked, then hold that revision through confirmation so a stale edit is refused.
-  const current = useRef({ threadId, open, failed, revision, confirmEdit, restore });
+  const current = useRef({
+    visit: visit as typeof visit | null,
+    open,
+    failed,
+    revision,
+    confirmEdit,
+    restore,
+  });
   useLayoutEffect(() => {
-    current.current = { threadId, open, failed, revision, confirmEdit, restore };
+    current.current = { visit, open, failed, revision, confirmEdit, restore };
     return () => {
-      current.current.threadId = "";
+      current.current.visit = null;
     };
   });
   return useMemo(() => {
     if (!task) return null;
     const fork = async (messageId: string, reply = false) => {
       const { open, failed } = current.current;
-      if (pending.current || current.current.threadId !== threadId) return;
-      pending.current = true;
-      const withFiles = reply && client.getSnapshot().replyFoldersAvailable;
-      if (withFiles) setOpeningFor(threadId);
+      if (pending.current === visit || current.current.visit !== visit) return;
+      pending.current = visit;
+      const withFiles =
+        reply &&
+        (openingReplies.has(key + messageId) || client.getSnapshot().replyFoldersAvailable);
       try {
-        const result = await client.dispatch({
-          type: "thread.fork",
-          ...(withFiles ? { withFiles: true as const } : {}),
-          threadId,
-          messageId,
-          idempotencyKey: mutationIdempotencyKey("fork"),
-        });
-        if (result.type === "thread.fork" && current.current.threadId === threadId)
-          open(result.threadId);
+        const start = () =>
+          client.dispatch({
+            type: "thread.fork",
+            ...(withFiles ? { withFiles: true as const } : {}),
+            threadId,
+            messageId,
+            idempotencyKey: mutationIdempotencyKey("fork"),
+          });
+        const result = await (withFiles ? openOnce(key + messageId, start) : start());
+        if (result.type === "thread.fork" && current.current.visit === visit) open(result.threadId);
       } catch (error) {
         const failure = refused(error, "fork this task");
-        if (failure) failed(failure);
+        if (failure && current.current.visit === visit) failed(failure);
       } finally {
-        pending.current = false;
-        setOpeningFor(null);
+        if (pending.current === visit) pending.current = null;
       }
     };
     function edit(message: MessageEntry) {
@@ -136,8 +179,8 @@ export function useTaskHistory(
         return;
       }
       const rewind = async () => {
-        if (pending.current || current.current.threadId !== threadId) return;
-        pending.current = true;
+        if (pending.current === visit || current.current.visit !== visit) return;
+        pending.current = visit;
         try {
           const result = await client.dispatch({
             type: "thread.rewind",
@@ -158,7 +201,7 @@ export function useTaskHistory(
           const failure = refused(error, "edit this message");
           if (failure) failed(failure);
         } finally {
-          pending.current = false;
+          if (pending.current === visit) pending.current = null;
         }
       };
       confirmEdit(() => void rewind());
@@ -171,5 +214,5 @@ export function useTaskHistory(
         }
       : undefined;
     return { fork: forkable ? fork : null, edit, source, opening };
-  }, [client, threadId, task, forkable, from, opening]);
+  }, [client, threadId, task, forkable, from, opening, key, visit]);
 }
