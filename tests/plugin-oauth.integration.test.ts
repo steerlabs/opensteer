@@ -1473,17 +1473,29 @@ test("a service linked before a move renews on the computer that has the Openste
   const { isAt, runsAt, another, before } = await computers();
   // Every token has run out when it arrives, so each use renews.
   renewedFor = 0;
-  const { use } = await linkExpired();
+  const { account, use } = await linkExpired();
   expect(await use()).toMatchObject({ ok: true });
+  // The engine also renews by itself. The move is recorded while no such renewal is under way: one
+  // that Account let through before the move would still reach the provider after it. The clock is
+  // set back with it, so that nothing asked for since outlives this part of the test.
+  onTestFinished(() => void vi.useRealTimers());
+  const moveTo = (home: typeof before) =>
+    database.transaction().execute(async (tx) => {
+      const { rows } = await sql<{ status: string }>`
+        select status from plugin_engine.plugin_engine_oauth_grants
+        where id = ${account} for update`.execute(tx);
+      expect(rows[0]!.status).toMatch(/^ready_/u);
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() - 121_000 });
+      await isAt(home);
+      return providerRefreshes;
+    });
 
   const [cloud, third] = [another("cloud"), another("third")];
   // There, back, and on to a third one: every sign-in is still the one from the first computer.
   for (const home of [cloud, before, third]) {
-    await isAt(home);
-    const asked = providerRefreshes;
-    // The computer that was left asks once more. Account refuses it and has no result.
-    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() - 121_000 });
+    const asked = await vi.waitFor(() => moveTo(home), { interval: 100, timeout: 20_000 });
     try {
+      // The computer that was left asks once more. Account refuses it and has no result.
       expect(await use()).toMatchObject({ ok: false });
       runsAt(home);
       // A 403 on the pull cannot tell the new Home whether the provider has answered.
