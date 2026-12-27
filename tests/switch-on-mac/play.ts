@@ -418,10 +418,14 @@ async function switchOver(word: string, from: Computer, to: Computer): Promise<v
       `RUN: for i in $(seq 1 900); do date -u +%T >> ${long}.beat; sleep 1; done`,
     ),
   );
-  const beats = (computer: Computer) => {
-    const file = found(computer, `${long}.beat`)[0];
-    return file ? readFileSync(file, "utf8").split("\n").length - 1 : 0;
-  };
+  // A computer that was left keeps the folder it had, set aside: the longest file is the live one.
+  const beats = (computer: Computer) =>
+    Math.max(
+      0,
+      ...found(computer, `${long}.beat`).map(
+        (file) => readFileSync(file, "utf8").split("\n").length - 1,
+      ),
+    );
   await until("the agent works", 90_000, async () => beats(from) > 5).catch(
     async (error: unknown) => {
       say(word, "files of the agent:", found(from, "*.beat").join(" ") || "none");
