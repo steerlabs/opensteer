@@ -114,16 +114,10 @@ interface Snapshot {
   readonly selectedDeploymentId: string | null;
   readonly mainComputer?: Standing;
 }
-interface Shell {
-  readonly environments: readonly {
-    readonly id: string;
-    readonly name: string;
-    readonly connected?: boolean;
-  }[];
-  readonly mainComputer?: {
-    readonly state?: string;
-    readonly change?: { readonly step?: string } | null;
-  };
+interface Environment {
+  readonly connected: boolean;
+  readonly id: string;
+  readonly name: string;
 }
 interface Item {
   readonly kind: string;
@@ -310,6 +304,14 @@ const execution = (computer: Computer) => ({
   harnessInstanceId: computer.harnessId,
   modelSelection: { modelId: "claude-opus-5-6", options: {}, providerId: "anthropic" },
 });
+/** The person's computers, as Opensteer lists the places a task can run on. */
+async function environments(from: Computer): Promise<readonly Environment[]> {
+  const { data } = await from.ask<{ data: { environments: readonly Environment[] } }>(
+    "resources.detail.get",
+    { kind: "environment" },
+  );
+  return data.environments;
+}
 async function startTask(from: Computer, on: Computer, text: string): Promise<string> {
   const started = await from.act<{ thread: { id: string } }>("thread.start", {
     content: [{ text, type: "text" }],
@@ -443,7 +445,7 @@ async function switchOver(word: string, from: Computer, to: Computer): Promise<v
       await to.signIn("Sign in");
     }
     if (standing?.here !== "main") return false;
-    return to.ask<Shell>("personal.shell.get").then((shell) => shell.environments.length > 0);
+    return to.ask("personal.shell.get");
   });
   result.mainAfterSeconds = since();
   const changed = Date.now();
@@ -451,6 +453,24 @@ async function switchOver(word: string, from: Computer, to: Computer): Promise<v
 
   // 1. The computer that was left, with its app still running.
   let refusal = "";
+  let listed = "";
+  let looking = true;
+  void (async () => {
+    for (; looking; await pause(500)) {
+      const now = await environments(to).then(
+        (all) => {
+          const row = all.find(({ name }) => name === from.name);
+          return row
+            ? `${row.connected ? "connected" : "not connected"}${row.id === from.environmentId ? "" : ", under a new number"}`
+            : "not listed";
+        },
+        (error: unknown) => `(${String(error).slice(0, 90)})`,
+      );
+      if (now === listed) continue;
+      listed = now;
+      say(word, to.name, "lists", from.name, "as", now);
+    }
+  })();
   const again = await until(`a task on ${from.name} again`, 240_000, async () => {
     const threadId = await startTask(to, from, `RUN: echo ${word}-again on $HOME`).catch(
       async (error: unknown) => {
@@ -480,6 +500,7 @@ async function switchOver(word: string, from: Computer, to: Computer): Promise<v
       result.leftComputerItWas = answer.includes(`/${from.letter}/home`);
     }
   }
+  looking = false;
   result.sameProcess =
     from.app.process().pid === processBefore && from.app.process().exitCode === null;
   say(word, "the computer that was left:", JSON.stringify(result));
@@ -624,9 +645,9 @@ try {
         name: row.kind === "home" ? a.name : b.name,
       });
   await until("both by name", 30_000, async () => {
-    const { environments } = await a.ask<Shell>("personal.shell.get");
+    const all = await environments(a);
     for (const computer of [a, b])
-      computer.environmentId = environments.find(({ name }) => name === computer.name)?.id ?? "";
+      computer.environmentId = all.find(({ name }) => name === computer.name)?.id ?? "";
     return a.environmentId && b.environmentId;
   });
   for (const computer of [a, b]) await giveModel(a, computer);
